@@ -145,7 +145,7 @@ impl App {
     /// Tidy a finished summary: no name cue in front, and nothing after the
     /// last full sentence (a reply that hit its length limit stops mid-sentence).
     pub(super) fn clean_summary(&self, text: &str) -> String {
-        let mut out = chat::tidy(text);
+        let mut out = chat::tidy(&crate::leakguard::scrub(text));
         let cue = format!("{}:", self.character.name);
         if let Some(rest) = out.strip_prefix(cue.as_str()) {
             out = rest.trim_start().to_string();

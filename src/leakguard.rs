@@ -28,9 +28,21 @@
 //! * a **plain marker**: any other stop string, matched exactly as a server
 //!   would.
 //! * a **control token**: any `<|...|>` or `<｜...｜>` token (ChatML, Llama 3,
-//!   DeepSeek, Harmony), with stray spaces and full-width brackets allowed
-//!   (`< | im_start | >`), plus a few built-in ones (`</s>`, `[INST]`,
-//!   `<start_of_turn>`) matched without regard to letter case.
+//!   DeepSeek, Harmony), plus a few built-in ones (`</s>`, `<s>`, `[INST]`,
+//!   `<start_of_turn>`) matched without regard to letter case. A token is
+//!   recognised however a model garbles it, not only in its exact form:
+//!   stray spaces, zero-width characters and look-alike or full-width
+//!   brackets and bars (`< | im_start | >`), doubled or extra bars and
+//!   brackets (`<|eot_id||>`, `<<|eot_id|>>`), a missing bar or bracket
+//!   (`<|eot_id>`, `<eot_id|>`, `|eot_id|>`), or a token that stops short and
+//!   runs on into text (`<|eot_id|more words`, `<|eot_id and`). Once the
+//!   bar after a token's name has been seen it is a token, whatever follows.
+//!   The names of the common chat-template tokens (`eot_id`, `im_start`, ...)
+//!   are also matched on their own after a `<|`, between bars or in angle
+//!   brackets.
+//!
+//! A bracket directly in front of a token or marker goes with it, so a
+//! cut never leaves a stray `<` behind.
 
 /// Longest body, in characters, of a `<|...|>` token. Real ones are short;
 /// the limit keeps a stray `<|` in prose from holding text back for long.
@@ -59,6 +71,35 @@ const BUILT_IN: &[&str] = &[
     "\n### instruction:",
     "\n### response:",
     "\n### input:",
+    "\n### system:",
+    "\n### user:",
+    "\n### assistant:",
+    "\n### human:",
+    "<\u{ff5c}end\u{2581}of\u{2581}sentence",
+    "<\u{ff5c}begin\u{2581}of\u{2581}sentence",
+    "<s>",
+    "<bos>",
+    "<eos>",
+    "<pad>",
+    "<unk>",
+];
+
+/// Names of the control tokens that chat templates are made of. Each one is
+/// a marker in several shapes (see [`LeakGuard::new`]), so a token that is
+/// mangled past what the `<|...|>` scan reads is still caught. Every shape
+/// starts with a bracket or a bar: a bare name could end a real word.
+const TOKEN_NAMES: &[&str] = &[
+    "eot_id",
+    "eom_id",
+    "im_start",
+    "im_end",
+    "end_of_text",
+    "endoftext",
+    "begin_of_text",
+    "start_header_id",
+    "end_header_id",
+    "start_of_turn",
+    "end_of_turn",
 ];
 
 struct Marker {
@@ -148,6 +189,16 @@ impl LeakGuard {
     /// (the user's name line, the instruct template's own sequences).
     pub fn new(stops: &[String], extra: &[String]) -> LeakGuard {
         let mut markers: Vec<Marker> = BUILT_IN.iter().map(|s| Marker::new(s, true)).collect();
+        for name in TOKEN_NAMES {
+            for form in [
+                format!("<|{name}"),
+                format!("<\u{ff5c}{name}"),
+                format!("|{name}|"),
+                format!("<{name}>"),
+            ] {
+                markers.push(Marker::new(&form, true));
+            }
+        }
         for s in stops.iter().chain(extra) {
             if s.is_empty() {
                 continue;
@@ -235,7 +286,12 @@ impl LeakGuard {
         if let Token::Full(i) = token_at(&self.held) {
             best = Some(best.map_or(i, |b| b.min(i)));
         }
-        best
+        // Brackets in front of a marker that itself starts with one go too
+        // (`<<|im_end`): the cut must not leave a stray `<`.
+        best.map(|b| match self.held[b..].chars().next() {
+            Some(c) if is_open(c) => back_over(&self.held, b),
+            _ => b,
+        })
     }
 
     /// Where the withheld tail of the held text starts.
@@ -252,6 +308,11 @@ impl LeakGuard {
         if let Token::Partial(i, _) = token_at(&self.held) {
             tail = tail.min(i);
         }
+        // The same brackets are held back with it (see `find_match`), so the
+        // result does not depend on where the stream was cut.
+        if self.held[tail..].chars().next().map_or(false, is_open) {
+            tail = back_over(&self.held, tail);
+        }
         // The white space in front of it goes with it: a cut trims it. A
         // very long run is shown instead, so the hold stays small.
         let at = self.held[..tail].trim_end().len();
@@ -263,87 +324,207 @@ impl LeakGuard {
     }
 }
 
+/// Opening brackets: `<` and the look-alikes a tokenizer or model may use.
 fn is_open(c: char) -> bool {
-    c == '<' || c == '\u{ff1c}'
+    matches!(
+        c,
+        '<' | '\u{ff1c}' | '\u{2039}' | '\u{3008}' | '\u{27e8}' | '\u{276c}' | '\u{fe64}' | '\u{2329}'
+    )
 }
 fn is_close(c: char) -> bool {
-    c == '>' || c == '\u{ff1e}'
+    matches!(
+        c,
+        '>' | '\u{ff1e}' | '\u{203a}' | '\u{3009}' | '\u{27e9}' | '\u{276d}' | '\u{fe65}' | '\u{232a}'
+    )
 }
 fn is_bar(c: char) -> bool {
-    c == '|' || c == '\u{ff5c}'
+    matches!(
+        c,
+        '|' | '\u{ff5c}' | '\u{2502}' | '\u{2223}' | '\u{01c0}' | '\u{00a6}' | '\u{2758}' | '\u{23d0}' | '\u{ffe8}'
+    )
 }
+/// Spaces, tabs and zero-width characters, which may sit anywhere in a token.
 fn is_pad(c: char) -> bool {
-    c == ' ' || c == '\t'
+    matches!(c, ' ' | '\t' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{00ad}')
+}
+/// A character of a token's name (`eot_id`, `end▁of▁sentence`, `channel`).
+fn is_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '\u{2581}')
 }
 
-/// The first `<|...|>` / `<｜...｜>` token in `s` (full-width brackets and
-/// spaces next to the bars allowed): a whole one, or one still open at the
-/// end of the text that could yet be completed.
+/// How the text from one opening bracket on reads.
+enum Scan {
+    /// A whole token.
+    Full,
+    /// The text ended while it could still become a token. `true` once a bar
+    /// has been seen: that much is a control token for certain.
+    Open(bool),
+    /// Not a token.
+    No,
+}
+
+/// Judge the text that starts with an opening bracket (`rest[0]`), at most
+/// [`TOKEN_WINDOW`] characters of it. It is a token when:
+///
+/// * bars come right after the bracket (`<|`, `<||`, `< | `) and then
+///   * another bar comes after a name (`<|eot_id|`, `<|eot_id||>`, however
+///     the text goes on): the bar after the name ends the token; or
+///   * a closing bracket comes after a name (`<|eot_id>`: the bar is
+///     missing); or
+///   * a bar and a closing bracket come after anything on one line
+///     (`<|any words|>`); or
+///   * bars and spaces are all there is before the closing bracket
+///     (`<||>`, but not `<|>`, which is an operator); or
+/// * a name comes first, then bars and a closing bracket (`<eot_id|>`).
+fn scan_token(rest: &[char]) -> Scan {
+    let n = rest.len();
+    let mut i = 1;
+    while i < n && is_pad(rest[i]) {
+        i += 1;
+    }
+    if i >= n {
+        return Scan::Open(false);
+    }
+    if !is_bar(rest[i]) {
+        return scan_name_first(rest, i);
+    }
+    let mut bars = 0usize;
+    while i < n && (is_bar(rest[i]) || is_pad(rest[i])) {
+        if is_bar(rest[i]) {
+            bars += 1;
+        }
+        i += 1;
+    }
+    if i >= n {
+        return Scan::Open(true);
+    }
+    if is_close(rest[i]) {
+        return if bars >= 2 { Scan::Full } else { Scan::No };
+    }
+    // The body. `strict` while it holds nothing but name characters and
+    // spaces; `names` counts the name characters.
+    let mut body = 0usize;
+    let mut names = 0usize;
+    let mut strict = true;
+    loop {
+        if i >= n {
+            return Scan::Open(true);
+        }
+        let c = rest[i];
+        if c == '\n' || c == '\r' || is_open(c) {
+            return Scan::No;
+        }
+        if is_close(c) {
+            return if strict && names > 0 { Scan::Full } else { Scan::No };
+        }
+        if is_bar(c) {
+            if strict && names > 0 {
+                return Scan::Full;
+            }
+            let mut j = i + 1;
+            while j < n && is_pad(rest[j]) {
+                j += 1;
+            }
+            if j >= n {
+                return Scan::Open(true);
+            }
+            if is_close(rest[j]) {
+                return Scan::Full;
+            }
+        }
+        body += 1;
+        if body > MAX_TOKEN_BODY {
+            return Scan::No;
+        }
+        if is_name(c) {
+            names += 1;
+        } else if !is_pad(c) {
+            strict = false;
+        }
+        i += 1;
+    }
+}
+
+/// `<eot_id|>`: a name right after the bracket, then bars, then the closing
+/// bracket. `i` is where the name starts.
+fn scan_name_first(rest: &[char], mut i: usize) -> Scan {
+    let n = rest.len();
+    let from = i;
+    while i < n && is_name(rest[i]) {
+        i += 1;
+    }
+    if i == from || i - from > MAX_TOKEN_BODY {
+        return Scan::No;
+    }
+    if i >= n {
+        return Scan::Open(false);
+    }
+    while i < n && is_pad(rest[i]) {
+        i += 1;
+    }
+    if i >= n {
+        return Scan::Open(false);
+    }
+    if !is_bar(rest[i]) {
+        return Scan::No;
+    }
+    while i < n && (is_bar(rest[i]) || is_pad(rest[i])) {
+        i += 1;
+    }
+    if i >= n {
+        return Scan::Open(false);
+    }
+    if is_close(rest[i]) {
+        Scan::Full
+    } else {
+        Scan::No
+    }
+}
+
+/// Move `at` back over the opening brackets right in front of it, so that a
+/// cut at a token in `<<|im_end|>>` takes the first `<` too.
+fn back_over(s: &str, mut at: usize) -> usize {
+    while let Some(c) = s[..at].chars().next_back() {
+        if !is_open(c) {
+            break;
+        }
+        at -= c.len_utf8();
+    }
+    at
+}
+
+/// The first `<|...|>` style token in `s` (see [`scan_token`]): a whole one,
+/// or one still open at the end of the text that could yet be completed.
+/// Offsets are moved back over brackets directly in front of the token.
 fn token_at(s: &str) -> Token {
-    'outer: for (start, c) in s.char_indices() {
+    for (start, c) in s.char_indices() {
         if !is_open(c) {
             continue;
         }
         let rest: Vec<char> = s[start..].chars().take(TOKEN_WINDOW).collect();
         // Reached the end of the text, not just of the window.
         let at_end = rest.len() < TOKEN_WINDOW;
-        let open_or_skip = |weak_or_strong: bool| {
-            if at_end {
-                Some(Token::Partial(start, weak_or_strong))
-            } else {
-                None
-            }
-        };
-
-        let mut i = 1;
-        while i < rest.len() && is_pad(rest[i]) {
-            i += 1;
-        }
-        if i >= rest.len() {
-            match open_or_skip(false) {
-                Some(t) => return t,
-                None => continue 'outer,
-            }
-        }
-        if !is_bar(rest[i]) {
-            continue 'outer;
-        }
-        i += 1;
-        let mut body = 0usize;
-        loop {
-            if i >= rest.len() {
-                match open_or_skip(true) {
-                    Some(t) => return t,
-                    None => continue 'outer,
-                }
-            }
-            let c = rest[i];
-            if is_bar(c) {
-                let mut j = i + 1;
-                while j < rest.len() && is_pad(rest[j]) {
-                    j += 1;
-                }
-                if j >= rest.len() {
-                    match open_or_skip(true) {
-                        Some(t) => return t,
-                        None => continue 'outer,
-                    }
-                }
-                if is_close(rest[j]) {
-                    return Token::Full(start);
-                }
-            }
-            if c == '\n' || c == '\r' || is_open(c) || is_close(c) {
-                continue 'outer;
-            }
-            body += 1;
-            if body > MAX_TOKEN_BODY {
-                continue 'outer;
-            }
-            i += 1;
+        match scan_token(&rest) {
+            Scan::Full => return Token::Full(back_over(s, start)),
+            Scan::Open(strong) if at_end => return Token::Partial(back_over(s, start), strong),
+            _ => {}
         }
     }
     Token::None
+}
+
+/// Run a finished reply through the guard once more, with the built-in
+/// markers only. The stream is already guarded; this is the last line of
+/// defence for text that reaches a chat by any other way (a continuation, a
+/// summary), so that no control token is ever saved in a message.
+pub fn scrub(text: &str) -> String {
+    let mut g = LeakGuard::new(&[], &[]);
+    let first = g.push(text);
+    let mut out = first.text;
+    if !first.stop {
+        out.push_str(&g.finish());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -504,6 +685,92 @@ mod tests {
     }
 
     #[test]
+    fn mangled_control_tokens_are_cut_in_every_split() {
+        for text in [
+            "Fine.<|eot_id||>",
+            "Fine.<||eot_id|>",
+            "Fine.<|eot_id|",
+            "Fine.<|eot_id|more words",
+            "Fine.<|eot_id|\nmore",
+            "Fine.<|eot_id>",
+            "Fine.<eot_id|>",
+            "Fine.<<|eot_id|>>",
+            "Fine.<<<|eot_id|>>>",
+            "Fine.<|eot_id|>>",
+            "Fine.|eot_id|>",
+            "Fine.<|eot_id",
+            "Fine.<|eot_id and then",
+            "Fine.<|eot\u{200b}_id|>",
+            "Fine.<\u{200b}|eot_id|>",
+            "Fine.<|im_start|assistant",
+            "Fine.<|im_end>",
+            "Fine.＜｜eot_id｜＞",
+            "Fine.‹|eot_id|›",
+            "Fine.<|eot_id｜>",
+            "Fine.<｜end▁of▁sentence",
+            "Fine.<|reserved_special_token_12|>",
+            "Fine.<| eot_id ||>",
+            "Fine.< | eot_id | | >",
+            "Fine.<s>",
+            "Fine.<im_end>",
+            "Fine.\n### Assistant:\nmore",
+        ] {
+            for size in 1..=7 {
+                let (s, stopped) = run_split(text, size);
+                assert_eq!(s, "Fine.", "{text:?} chunk size {size}");
+                assert!(stopped, "{text:?} chunk size {size}");
+            }
+            let (s, stopped) = run(&mut guard(), &[text]);
+            assert_eq!((s.as_str(), stopped), ("Fine.", true), "{text:?} in one piece");
+        }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_token_is_kept() {
+        for text in [
+            "a <|> b",
+            "x | y | z",
+            "<b>bold</b>",
+            "<br>",
+            "1 < 2 > 0",
+            "a <3 b",
+            "He said <hello> to her.",
+            "*waves* <3",
+            "use <video> tags",
+            "He is a video",
+        ] {
+            for size in 1..=5 {
+                let (s, st) = run_split(text, size);
+                assert_eq!((s.as_str(), st), (text, false), "{text:?} chunk size {size}");
+            }
+        }
+        // A word that ends the way a marker begins is not eaten at the end.
+        for text in ["I watched a video", "swim", "him", "what a mess"] {
+            let (s, st) = run(&mut guard(), &[text]);
+            assert_eq!((s.as_str(), st), (text, false), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn no_stray_bracket_is_left_in_front_of_a_cut() {
+        for text in ["Fine.<<|im_end|>", "Fine.＜</s>", "Fine.<<<|eot_id", "Fine.<＜<|eot_id|"] {
+            for size in 1..=4 {
+                let (s, st) = run_split(text, size);
+                assert_eq!((s.as_str(), st), ("Fine.", true), "{text:?} chunk size {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn scrub_cleans_a_finished_reply() {
+        assert_eq!(scrub("Fine.<|eot_id||>"), "Fine.");
+        assert_eq!(scrub("a\n\nb<|im_end|>\n<|im_start|>user"), "a\n\nb");
+        assert_eq!(scrub("Plain reply, kept as is. "), "Plain reply, kept as is. ");
+        assert_eq!(scrub(" leading space kept"), " leading space kept");
+        assert_eq!(scrub(""), "");
+    }
+
+    #[test]
     fn broken_token_at_end_of_stream_is_dropped() {
         let (s, st) = run(&mut guard(), &["Goodbye.", "<|im_en"]);
         assert_eq!((s.as_str(), st), ("Goodbye.", false));
@@ -605,6 +872,8 @@ mod tests {
             "She", " says", "\n", "\n\n", " ", "*", "_", ">", "\"", "hi", "<", "|", "｜", "＜", ">",
             "im_start", "im_end", "<|", "|>", "You", ":", "You:", "Bob:", "[", "INST", "]", "[INST]",
             "</s>", "###", " Response", ":", "\r\n", "世界", "🎉", "  ", "\t", "OOC",
+            "eot_id", "||", "<eot_id", "\u{200b}", "<|eot_id", "|eot_id|", "end_header_id", "'", " x",
+            "-", "_id",
         ];
         let mut rng = Rng(0x9e3779b97f4a7c15);
         for case in 0..20_000 {

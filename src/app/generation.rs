@@ -38,7 +38,9 @@ impl App {
 
     /// Clean up a finished reply the way the web UI does.
     pub(super) fn clean_reply(&self, text: &str) -> String {
-        let mut out = chat::tidy(text);
+        // The stream is guarded already; this makes sure no control token is
+        // ever saved in a message, whatever way the text got here.
+        let mut out = chat::tidy(&crate::leakguard::scrub(text));
         if jstr(&self.settings, "main_api") == "textgenerationwebui" {
             let name_prefix = format!("{}:", self.character.name);
             if let Some(rest) = out.strip_prefix(name_prefix.as_str()) {
@@ -62,10 +64,11 @@ impl App {
 
     /// The old text plus the new chunk, or `None` when nothing was added.
     pub(super) fn clean_continuation(&self, orig: &str, chunk: &str) -> Option<String> {
+        let chunk = crate::leakguard::scrub(chunk);
         if chunk.trim().is_empty() {
             return None;
         }
-        let mut out = chat::join_continuation(orig, chunk);
+        let mut out = chat::join_continuation(orig, &chunk);
         if jstr(&self.settings, "main_api") == "textgenerationwebui" && self.trims_sentences() {
             out = textgen::trim_to_end_sentence(&out);
         }
