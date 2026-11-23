@@ -41,6 +41,13 @@
 //!   are also matched on their own after a `<|`, between bars or in angle
 //!   brackets.
 //!
+//! * a **role line**: when the server does not print special tokens (a
+//!   llama.cpp build or preset that hides `<|eot_id|>`), a model that runs on
+//!   into a new turn leaves only the role word behind, alone on a line
+//!   (`\nassistant\n`). The caller passes these as extra markers, derived from
+//!   the instruct template (see `textgen::guard_markers`); they are matched
+//!   exactly, so `\nassistant professor` is text.
+//!
 //! A bracket directly in front of a token or marker goes with it, so a
 //! cut never leaves a stray `<` behind.
 
@@ -82,6 +89,10 @@ const BUILT_IN: &[&str] = &[
     "<eos>",
     "<pad>",
     "<unk>",
+    // `llama-cli` / older llama.cpp builds print this when the model stops.
+    "[end of text]",
+    // Gemma's reserved slots (`<unused12>`): never text.
+    "<unused",
 ];
 
 /// Names of the control tokens that chat templates are made of. Each one is
@@ -100,6 +111,19 @@ const TOKEN_NAMES: &[&str] = &[
     "end_header_id",
     "start_of_turn",
     "end_of_turn",
+    // Llama 4, Granite, DeepSeek, fill-in-the-middle models.
+    "header_start",
+    "header_end",
+    "eot",
+    "startoftext",
+    "begin_of_sentence",
+    "end_of_sentence",
+    "start_of_role",
+    "end_of_role",
+    "python_tag",
+    "fim_prefix",
+    "fim_middle",
+    "fim_suffix",
 ];
 
 struct Marker {
@@ -722,6 +746,59 @@ mod tests {
             }
             let (s, stopped) = run(&mut guard(), &[text]);
             assert_eq!((s.as_str(), stopped), ("Fine.", true), "{text:?} in one piece");
+        }
+    }
+
+    #[test]
+    fn newer_template_tokens_and_server_banners_are_cut() {
+        for text in [
+            "Fine.<|header_start|>user<|header_end|>",
+            "Fine.<|header_start",
+            "Fine.<|eot|>",
+            "Fine.|header_end|>",
+            "Fine.<header_start>",
+            "Fine.<|fim_prefix|>",
+            "Fine.<|start_of_role|>user",
+            "Fine.[end of text]",
+            "Fine. [End of Text]",
+            "Fine.<unused12>",
+            "Fine.<｜begin▁of▁sentence｜>",
+        ] {
+            for size in 1..=7 {
+                let (s, stopped) = run_split(text, size);
+                assert_eq!(s, "Fine.", "{text:?} chunk size {size}");
+                assert!(stopped, "{text:?} chunk size {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn role_word_lines_left_by_hidden_tokens_are_cut() {
+        let mk = || LeakGuard::new(&[], &["\nassistant\n".to_string(), "\nuser\n".to_string()]);
+        let split = |text: &str, size: usize| {
+            let cs: Vec<char> = text.chars().collect();
+            let owned: Vec<String> = cs.chunks(size).map(|c| c.iter().collect()).collect();
+            let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+            run(&mut mk(), &refs)
+        };
+        for text in ["Fine.\n\nassistant\n\nMore", "Fine.\nuser\nMore"] {
+            for size in 1..=6 {
+                let (s, st) = split(text, size);
+                assert_eq!((s.as_str(), st), ("Fine.", true), "{text:?} chunk size {size}");
+            }
+        }
+        for text in [
+            "She is his assistant\nand friend",
+            "Ask the user\nnicely",
+            "A\nassistants\nB",
+            "An\nassistant professor",
+            "x\nassistant",
+            "The user: Bob",
+        ] {
+            for size in 1..=6 {
+                let (s, st) = split(text, size);
+                assert_eq!((s.as_str(), st), (text, false), "{text:?} chunk size {size}");
+            }
         }
     }
 

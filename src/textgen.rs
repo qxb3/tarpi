@@ -483,6 +483,28 @@ fn instruct_stop_strings(ins: &Instruct, ctx_v: &Value, user: &str, ch: &str) ->
     result
 }
 
+/// What is left of a template line when its `<...>` and `[...]` tokens are
+/// taken out: `<|im_start|>assistant` gives `assistant`.
+fn control_residue(line: &str) -> String {
+    let mut out = String::new();
+    let mut close: Option<char> = None;
+    for c in line.chars() {
+        match close {
+            Some(end) => {
+                if c == end {
+                    close = None;
+                }
+            }
+            None => match c {
+                '<' => close = Some('>'),
+                '[' => close = Some(']'),
+                _ => out.push(c),
+            },
+        }
+    }
+    out.trim().to_string()
+}
+
 /// What a reply must never contain, beyond the stop strings: the user's name
 /// at the start of a line, and the instruct template's own turn markers. A
 /// model that starts writing these has lost the thread and is about to play
@@ -522,6 +544,19 @@ fn guard_markers(ins: &Instruct, user: &str, ch: &str) -> Vec<String> {
             }
             if control && t.chars().count() >= 3 {
                 add(&mut out, t.to_string());
+                // A server that hides special tokens leaves only the role
+                // word of a header behind (`assistant` of
+                // `<|start_header_id|>assistant<|end_header_id|>`), alone on
+                // a line. Not the user's or the character's own name.
+                let word = control_residue(t);
+                let w = word.to_lowercase();
+                if (3..=24).contains(&word.chars().count())
+                    && word.chars().all(char::is_alphabetic)
+                    && w != user.trim().to_lowercase()
+                    && w != ch.trim().to_lowercase()
+                {
+                    add(&mut out, format!("\n{}\n", word));
+                }
             } else if !control && t.chars().count() >= 4 {
                 add(&mut out, format!("\n{}", t));
             }
@@ -1505,6 +1540,48 @@ mod tests {
             "amount_gen": 100,
             "power_user": { "context": { "story_string": story } },
         })
+    }
+
+    #[test]
+    fn guard_has_the_role_words_of_a_template_whose_tokens_are_hidden() {
+        let ins = Instruct::from_value(&json!({
+            "enabled": true,
+            "input_sequence": "<|start_header_id|>user<|end_header_id|>\n\n",
+            "output_sequence": "<|start_header_id|>assistant<|end_header_id|>\n\n",
+            "system_sequence": "<|start_header_id|>system<|end_header_id|>\n\n",
+            "input_suffix": "<|eot_id|>",
+            "output_suffix": "<|eot_id|>",
+            "stop_sequence": "<|eot_id|>",
+        }));
+        let g = guard_markers(&ins, "Bob", "Sofia");
+        for want in ["\nassistant\n", "\nuser\n", "\nsystem\n", "\nBob:", "<|eot_id|>"] {
+            assert!(g.iter().any(|m| m == want), "missing {want:?} in {g:?}");
+        }
+        // Names the user or the card goes by are ordinary text.
+        let ins = Instruct::from_value(&json!({
+            "enabled": true,
+            "input_sequence": "<|im_start|>Bob",
+            "output_sequence": "<|im_start|>Sofia",
+        }));
+        let g = guard_markers(&ins, "Bob", "Sofia");
+        assert!(!g.iter().any(|m| m == "\nBob\n" || m == "\nSofia\n"), "{g:?}");
+        // Tokens with no word beside them leave nothing to catch.
+        let ins = Instruct::from_value(&json!({
+            "enabled": true,
+            "input_sequence": "[INST] ",
+            "output_sequence": "<|assistant|>",
+        }));
+        let g = guard_markers(&ins, "Bob", "Sofia");
+        assert!(!g.iter().any(|m| m.starts_with('\n') && m.ends_with('\n')), "{g:?}");
+    }
+
+    #[test]
+    fn control_residue_keeps_only_the_words() {
+        assert_eq!(control_residue("<|im_start|>assistant"), "assistant");
+        assert_eq!(control_residue("<|start_header_id|>user<|end_header_id|>"), "user");
+        assert_eq!(control_residue("[INST] "), "");
+        assert_eq!(control_residue("<start_of_turn>model"), "model");
+        assert_eq!(control_residue("<|broken"), "");
     }
 
     fn card() -> Character {
