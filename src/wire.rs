@@ -674,6 +674,17 @@ fn frame_ok(kind: u8, len: usize) -> bool {
     }
 }
 
+/// Reads the head of a frame. Only the first byte may wait the full `limit`
+/// (a quiet link); once it has come, the rest of the head has `patient`. A
+/// read that has not got a byte yet takes nothing off the stream, so a quiet
+/// spell never splits a frame in two.
+async fn read_first(rd: &mut OwnedReadHalf, limit: Duration, patient: Duration, buf: &mut [u8]) -> bool {
+    if !matches!(tokio::time::timeout(limit, rd.read_exact(&mut buf[..1])).await, Ok(Ok(_))) {
+        return false;
+    }
+    buf.len() == 1 || matches!(tokio::time::timeout(patient, rd.read_exact(&mut buf[1..])).await, Ok(Ok(_)))
+}
+
 impl Rx {
     /// The next frame's kind and payload. `limit` is how long the frame may
     /// take to begin, `patient` how long the rest of it may take. `None`: the
@@ -683,7 +694,7 @@ impl Rx {
         match &mut self.open {
             None => {
                 let mut h = [0u8; 5];
-                if !matches!(tokio::time::timeout(limit, self.rd.read_exact(&mut h)).await, Ok(Ok(_))) {
+                if !read_first(&mut self.rd, limit, patient, &mut h).await {
                     return None;
                 }
                 let kind = h[0];
@@ -701,7 +712,7 @@ impl Rx {
             }
             Some(open) => {
                 let mut h = [0u8; 4];
-                if !matches!(tokio::time::timeout(limit, self.rd.read_exact(&mut h)).await, Ok(Ok(_))) {
+                if !read_first(&mut self.rd, limit, patient, &mut h).await {
                     return None;
                 }
                 let len = u32::from_be_bytes(h) as usize;
@@ -959,4 +970,52 @@ mod tests {
         let n = c.read(&mut got).await.unwrap();
         assert!(String::from_utf8_lossy(&got[..n]).contains("tarpi sync protocol"));
     }
+
+    /// A plain frame as it goes over the wire: kind, length, payload.
+    fn plain_frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut v = vec![kind];
+        v.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    #[tokio::test]
+    async fn a_stall_on_a_quiet_link_does_not_end_it() {
+        let (c, mut s) = pair().await;
+        // The device's side, with the patience connect gives the server's beats.
+        let (_tx, mut rx) = start(c, Duration::from_secs(10), Link::Plain);
+        for _ in 0..4 {
+            s.write_all(&plain_frame(K_BEAT, &[])).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // A stall well past the old 300 ms limit (wifi hiccup, busy phone).
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let m = Message::new(9, json!({ "op": "ping" }), b"after the stall".to_vec());
+        s.write_all(&plain_frame(K_LAST, &encode(&m))).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the message after the stall arrives")
+            .expect("the link is still up");
+        assert_eq!(got.id, 9);
+        assert_eq!(got.body, b"after the stall".to_vec());
+    }
+
+    #[tokio::test]
+    async fn a_stall_inside_a_frame_header_does_not_split_it() {
+        let (c, mut s) = pair().await;
+        // A short quiet-link limit: only the first byte of a frame may wait it.
+        let (_tx, mut rx) = start(c, Duration::from_millis(200), Link::Plain);
+        let m = Message::new(4, json!({ "op": "event" }), Vec::new());
+        let frame = plain_frame(K_LAST, &encode(&m));
+        // The kind byte and half the length arrive, then the line stalls.
+        s.write_all(&frame[..3]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        s.write_all(&frame[3..]).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the frame arrives")
+            .expect("the link is still up");
+        assert_eq!(got.id, 4);
+    }
 }
+

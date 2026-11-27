@@ -185,10 +185,12 @@ pub fn report(text: impl Into<String>) {
 
 /// How long one request may wait for its answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long the server's beats may stay away before the link counts as dead:
-/// with the beat every 50 ms, a link that goes quiet (wifi dropped) is
-/// noticed within this time.
-const BEAT_TIMEOUT: Duration = Duration::from_millis(300);
+/// How long the server's beats may stay away before the link counts as dead.
+/// The server beats every 50 ms, so this only trips when the link is really
+/// gone. A short limit (it was 300 ms) ended the link on any brief stall
+/// (wifi hiccup, busy phone, a sync hashing big files), and the chat screen
+/// quit with it.
+const BEAT_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct RpcInner {
     tx: wire::Sender,
