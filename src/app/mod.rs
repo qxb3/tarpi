@@ -61,6 +61,7 @@ use crate::history::History;
 use crate::importask::{Action as ImportAskAction, ImportAsk};
 use crate::input::{Input, Mode};
 use crate::loreask::{Action as LoreAskAction, LoreAsk};
+use crate::greetask::{Action as GreetAskAction, GreetAsk};
 use crate::picker::{Action as PickAction, Item as PickItem, Picker};
 use crate::posedit::{Action as PosAction, PosEdit};
 use crate::jv::*;
@@ -167,6 +168,8 @@ pub struct App {
     /// The question asked after `/import` when the new card has a lorebook:
     /// copy it into `/lore` and link it to the character?
     pub lore_ask: Option<LoreAsk>,
+    /// The `/del-greeting` question: delete the greeting that is showing?
+    pub greet_ask: Option<GreetAsk>,
     /// Questions that came up while another window was open; asked one at a
     /// time, as soon as nothing else is in the way.
     lore_pending: Vec<LoreAsk>,
@@ -358,6 +361,7 @@ impl App {
             startup_pick: false,
             pos_edit: None,
             lore_ask: None,
+            greet_ask: None,
             lore_pending: Vec::new(),
             persona_edit: None,
             sys_edit: None,

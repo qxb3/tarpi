@@ -14,7 +14,11 @@ impl App {
 
     pub(super) async fn submit_inner(&mut self) {
         if self.editing.is_some() {
-            self.commit_edit().await;
+            if self.new_greeting_edit() {
+                self.commit_edit_to_card().await;
+            } else {
+                self.commit_edit().await;
+            }
             return;
         }
         if self.is_generating() {
@@ -184,6 +188,14 @@ impl App {
                 "deletebranch" | "deletebrach" | "db" => {
                     self.input.clear();
                     self.delete_branch().await;
+                }
+                "new-greeting" | "ng" => {
+                    self.input.clear();
+                    self.new_greeting().await;
+                }
+                "del-greeting" | "dg" => {
+                    self.input.clear();
+                    self.delete_greeting().await;
                 }
                 "summarize" | "summarise" | "summary" | "summ" => {
                     self.input.clear();

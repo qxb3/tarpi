@@ -166,12 +166,18 @@ impl App {
         match slot {
             GreetingSlot::First => "first message".to_string(),
             GreetingSlot::Alt(n) => format!("alternate greeting {}", n + 1),
+            GreetingSlot::New => "new greeting".to_string(),
         }
     }
 
     /// Whether the extra "Card save" button applies right now.
     pub fn card_edit_available(&self) -> bool {
         self.editing_slot().is_some()
+    }
+
+    /// Editing a new greeting (`/new-greeting`): Enter and the one button add it to the card.
+    pub fn new_greeting_edit(&self) -> bool {
+        self.editing_slot() == Some(GreetingSlot::New)
     }
 
     /// "Card save" / Ctrl+S: write the edited greeting into the character
@@ -186,7 +192,7 @@ impl App {
             return;
         };
         let new_text = chat::tidy(&self.input.text);
-        if new_text.trim().is_empty() && slot == GreetingSlot::First {
+        if new_text.trim().is_empty() && matches!(slot, GreetingSlot::First | GreetingSlot::New) {
             self.set_status("the first message would be empty \u{2014} not saving it to the card", true);
             return;
         }
@@ -265,6 +271,179 @@ impl App {
                     *slot = value;
                 }
             }
+            GreetingSlot::New => {
+                let mut arr: Vec<Value> = data
+                    .get("alternate_greetings")
+                    .or_else(|| full.get("alternate_greetings"))
+                    .and_then(|a| a.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                arr.push(Value::String(text.to_string()));
+                charstore::set_field(&avatar, "alternate_greetings", &Value::Array(arr))?;
+                self.character.alternate_greetings.push(text.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// `/new-greeting`: add an empty greeting to the chat's first message as a
+    /// new swipe and open it for editing. Card save (or Enter, or Ctrl+S) writes
+    /// it into the card as a new alternate greeting.
+    pub(super) async fn new_greeting(&mut self) {
+        if self.one_shot_blocks("adding greetings") {
+            return;
+        }
+        if self.is_generating() || self.editing.is_some() {
+            self.set_status("finish what you are doing first, then /new-greeting", false);
+            return;
+        }
+        let Some(first) = self.chat.messages.first() else {
+            self.set_status("this chat has no greeting to add to", false);
+            return;
+        };
+        if chat::is_user(first) || chat::is_system(first) || chat::branch_pos(first).is_some() {
+            self.set_status("/new-greeting works on the chat's greeting, not on a reply or a summary", false);
+            return;
+        }
+        let Some(m) = self.chat.messages.first_mut() else {
+            return;
+        };
+        chat::add_greeting_swipes(m, &[String::new()]);
+        let new_idx = m["swipes"].as_array().map(|a| a.len()).unwrap_or(1) - 1;
+        chat::set_swipe(m, new_idx);
+        self.save().await;
+        self.begin_edit(0);
+        if let Some(e) = self.editing.as_mut() {
+            e.slot = Some(GreetingSlot::New);
+        }
+        self.set_status("new greeting: write it, then Card save (or Enter) adds it to the card", false);
+    }
+
+    /// `/del-greeting`: open the confirmation window. Nothing is deleted until
+    /// the user answers Yes in it (see `greet_ask_action`).
+    pub(super) async fn delete_greeting(&mut self) {
+        if self.one_shot_blocks("greetings") {
+            return;
+        }
+        if self.is_generating() || self.editing.is_some() {
+            self.set_status("finish what you are doing first, then /del-greeting", false);
+            return;
+        }
+        let Some(first) = self.chat.messages.first() else {
+            self.set_status("this chat has no greeting", false);
+            return;
+        };
+        if chat::is_user(first) || chat::is_system(first) || chat::branch_pos(first).is_some() {
+            self.set_status("/del-greeting works on the chat's greeting, not on a reply or a summary", true);
+            return;
+        }
+        let total = chat::swipe_pos(first).map(|(_, t)| t).unwrap_or(1);
+        if total < 2 {
+            self.set_status("this is the only greeting, so there is nothing to switch to: it stays", true);
+            return;
+        }
+        let what = match self.greeting_slot_of(0) {
+            Some(slot) => self.slot_name(slot),
+            None => "this greeting".to_string(),
+        };
+        self.greet_ask = Some(GreetAsk::new(what));
+    }
+
+    /// The answer in the `/del-greeting` window. Yes deletes the greeting that
+    /// is showing; if the card cannot be written the window stays open.
+    pub(super) async fn greet_ask_action(&mut self, act: GreetAskAction) {
+        match act {
+            GreetAskAction::None => {}
+            GreetAskAction::No => {
+                self.greet_ask = None;
+                self.set_status("greeting kept", false);
+            }
+            GreetAskAction::Yes => {
+                let Some(mut a) = self.greet_ask.take() else {
+                    return;
+                };
+                match self.delete_shown_greeting().await {
+                    Ok(msg) => self.set_status(msg, false),
+                    Err(e) => {
+                        a.note = Some(format!("{:#}", e));
+                        self.greet_ask = Some(a);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Delete the greeting the first message shows: from the card (if it is
+    /// there) first, then from the chat's swipes.
+    async fn delete_shown_greeting(&mut self) -> anyhow::Result<String> {
+        let cur = self
+            .chat
+            .messages
+            .first()
+            .and_then(chat::swipe_pos)
+            .map(|(c, _)| c)
+            .unwrap_or(0);
+        let what = match self.greeting_slot_of(0) {
+            Some(slot) => {
+                self.remove_greeting_from_card(slot)?;
+                self.slot_name(slot)
+            }
+            None => "this greeting".to_string(),
+        };
+        let m = self
+            .chat
+            .messages
+            .first_mut()
+            .ok_or_else(|| anyhow::anyhow!("this chat has no greeting"))?;
+        if let Some(a) = m.get_mut("swipes").and_then(|s| s.as_array_mut()) {
+            if cur < a.len() {
+                a.remove(cur);
+            }
+        }
+        if let Some(a) = m.get_mut("swipe_info").and_then(|s| s.as_array_mut()) {
+            if cur < a.len() {
+                a.remove(cur);
+            }
+        }
+        let left = m["swipes"].as_array().map(|a| a.len()).unwrap_or(0);
+        chat::set_swipe(m, cur.min(left.saturating_sub(1)));
+        self.save().await;
+        Ok(format!("deleted {}", what))
+    }
+
+    /// Take a greeting out of the character card: `first_mes` is emptied, an
+    /// alternate greeting is removed from the list. A `New` greeting is not on
+    /// the card yet, so there is nothing to take out.
+    fn remove_greeting_from_card(&mut self, slot: GreetingSlot) -> anyhow::Result<()> {
+        let avatar = self.character.avatar.clone();
+        match slot {
+            GreetingSlot::First => {
+                charstore::set_field(&avatar, "first_mes", &Value::String(String::new()))?;
+                self.character.first_mes = String::new();
+            }
+            GreetingSlot::Alt(n) => {
+                let full = charstore::get(&avatar)?;
+                let data = full.get("data").cloned().unwrap_or(Value::Null);
+                let mut arr: Vec<Value> = data
+                    .get("alternate_greetings")
+                    .or_else(|| full.get("alternate_greetings"))
+                    .and_then(|a| a.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let pos = arr
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| g.as_str().map(|t| !t.trim().is_empty()).unwrap_or(false))
+                    .nth(n)
+                    .map(|(i, _)| i)
+                    .ok_or_else(|| anyhow::anyhow!("that alternate greeting is no longer on the card"))?;
+                arr.remove(pos);
+                charstore::set_field(&avatar, "alternate_greetings", &Value::Array(arr))?;
+                if n < self.character.alternate_greetings.len() {
+                    self.character.alternate_greetings.remove(n);
+                }
+            }
+            GreetingSlot::New => {}
         }
         Ok(())
     }

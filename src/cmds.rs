@@ -67,6 +67,8 @@ pub const COMMANDS: &[Cmd] = &[
     cmd_args("undo", "u", "delete the last message [n]"),
     cmd("summarize", "summ", "summary of the chat as a new branch"),
     cmd("deletebranch", "db", "delete the branch that is showing"),
+    cmd("new-greeting", "ng", "add an alternate greeting and edit it"),
+    cmd("del-greeting", "dg", "delete the greeting that is showing (asks first)"),
     cmd("one-shot", "", "lock this chat (permanent)"),
     cmd("quit", "q", "exit"),
 ];

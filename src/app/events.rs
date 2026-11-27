@@ -28,6 +28,7 @@ impl App {
                     || self.prompt_view.is_some()
                     || self.import_ask.is_some()
                     || self.lore_ask.is_some()
+                    || self.greet_ask.is_some()
                 {
                     return;
                 }
@@ -65,6 +66,11 @@ impl App {
         if let Some(a) = self.lore_ask.as_mut() {
             let act = a.handle_key(k);
             self.lore_ask_action(act);
+            return;
+        }
+        if let Some(a) = self.greet_ask.as_mut() {
+            let act = a.handle_key(k);
+            self.greet_ask_action(act).await;
             return;
         }
         if self.image_modal.is_some() {

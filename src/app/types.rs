@@ -33,6 +33,8 @@ pub(super) enum GreetingSlot {
     /// `alternate_greetings[n]`, counting only the non-empty ones (the chat
     /// is built from that list too, see `make_greeting`).
     Alt(usize),
+    /// A greeting being written for the card by `/new-greeting`; not on the card yet.
+    New,
 }
 
 /// A message being edited in the input box.

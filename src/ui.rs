@@ -737,6 +737,9 @@ const HELP: &[&str] = &[
     "/char-img        show the card's picture in a square window",
     "/one-shot        lock THIS chat: no editing, undo, regen, swipes or",
     "                 branches (type it twice to confirm; permanent)",
+    "/new-greeting    add an alternate greeting and edit it (/ng); Card save",
+    "                 or Enter adds it to the card (no Save button)",
+    "/del-greeting    delete the greeting that is showing (/dg); asks first",
     "/help            this screen",
     "",
     "Typing / opens a menu of commands above the box, the top one",
@@ -1653,6 +1656,63 @@ pub fn draw_lore_ask(f: &mut Frame, area: Rect, a: &mut crate::loreask::LoreAsk)
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// The question of `/del-greeting`: delete the greeting that is showing?
+/// Yes / No, with No lit at first.
+pub fn draw_greet_ask(f: &mut Frame, area: Rect, a: &mut crate::greetask::GreetAsk) {
+    let w = area.width.min(60);
+    let h = 7u16.min(area.height).max(3).min(area.height);
+    let rect = centered(area, w, h);
+    f.render_widget(Clear, rect);
+
+    let bottom: Line<'static> = if let Some(msg) = &a.note {
+        Line::from(Span::styled(format!(" {} ", msg), Style::default().fg(Color::Red)))
+    } else {
+        Line::from(" y yes \u{b7} n / Esc no \u{b7} \u{2190}/\u{2192} choose \u{b7} Enter ")
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" delete greeting ")
+        .title_bottom(bottom)
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    if inner.height < 1 || inner.width < 4 {
+        return;
+    }
+    a.window = rect;
+    let cols = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = vec![
+        Line::from(fit_cols(&format!(" Delete {}?", a.what), cols)),
+        Line::from(fit_cols(" It is removed from this chat and from the card, if it is there.", cols)),
+    ];
+    // The buttons go on the last row of the window.
+    let button_row = inner.height.saturating_sub(1);
+    while (lines.len() as u16) < button_row {
+        lines.push(Line::from(""));
+    }
+    lines.truncate(button_row as usize);
+    let yes = "  Yes  ";
+    let no = "  No  ";
+    let lit = Style::default().add_modifier(Modifier::REVERSED);
+    let (ys, ns) = if a.yes {
+        (lit, Style::default())
+    } else {
+        (Style::default(), lit)
+    };
+    let total = (yes.len() + 2 + no.len()) as u16;
+    let x0 = inner.x + inner.width.saturating_sub(total) / 2;
+    let y = inner.y + button_row;
+    a.yes_area = Rect::new(x0, y, yes.len() as u16, 1).intersection(inner);
+    a.no_area = Rect::new(x0 + yes.len() as u16 + 2, y, no.len() as u16, 1).intersection(inner);
+    lines.push(Line::from(vec![
+        Span::raw(" ".repeat((x0 - inner.x) as usize)),
+        Span::styled(yes, ys),
+        Span::raw("  "),
+        Span::styled(no, ns),
+    ]));
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 /// The `/character` window: every field of the card as a scrollable form,
 /// the focused field editable, with Cancel and Save buttons at the bottom.
 /// The `/char-img` window: a square (as seen on screen) with the card picture.
@@ -2299,7 +2359,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else {
         (if narrow { "Send" } else { " Send " }, Color::Cyan)
     };
-    if flat_card {
+    if app.new_greeting_edit() {
+        // A new greeting is added to the card by this one button; there is no Save.
+        draw_button(f, btn_area, if narrow { "Card" } else { " Card save " }, Color::Magenta);
+        app.card_btn = btn_area;
+        app.send_btn = Rect::default();
+    } else if flat_card {
         // Short screen: two one-row buttons instead of two bordered ones.
         let parts = Layout::vertical([
             Constraint::Length(1),
@@ -2488,6 +2553,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(popup, rect);
     } else if let Some(a) = app.import_ask.as_mut() {
         draw_import_ask(f, modal_area, a);
+    } else if let Some(a) = app.greet_ask.as_mut() {
+        draw_greet_ask(f, modal_area, a);
     } else if let Some(a) = app.lore_ask.as_mut() {
         draw_lore_ask(f, modal_area, a);
     } else if let Some(v) = app.prompt_view.as_mut() {
