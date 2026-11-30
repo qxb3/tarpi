@@ -52,6 +52,8 @@ pub struct Item {
     pub logic: u8,
     pub constant: bool,
     pub case_sensitive: bool,
+    /// Keys match only as whole words (SillyTavern's `matchWholeWords`).
+    pub whole_words: bool,
     pub order: i64,
     /// `BEFORE`, `AFTER` or `DEPTH`.
     pub place: u8,
@@ -81,7 +83,6 @@ fn place_of_number(n: i64) -> Option<u8> {
 /// instead of losing them.
 const ST_KEPT: &[&str] = &[
     "scanDepth",
-    "matchWholeWords",
     "characterFilter",
     "triggers",
     "ignoreBudget",
@@ -110,6 +111,7 @@ impl Item {
             logic: 0,
             constant: false,
             case_sensitive: false,
+            whole_words: false,
             order: 100,
             place: BEFORE,
             depth: 4,
@@ -144,6 +146,7 @@ impl Item {
             logic: ji64(ext, "selectiveLogic", 0).clamp(0, 3) as u8,
             constant: jbool(e, "constant", false),
             case_sensitive: jbool(e, "case_sensitive", false),
+            whole_words: jbool(ext, "matchWholeWords", false),
             order: ji64(e, "insertion_order", 100),
             place,
             depth: ji64(ext, "depth", 4).max(0),
@@ -178,6 +181,7 @@ impl Item {
         ext.insert("depth".into(), json!(self.depth));
         ext.insert("role".into(), json!(self.role));
         ext.insert("selectiveLogic".into(), json!(self.logic));
+        ext.insert("matchWholeWords".into(), json!(self.whole_words));
         o.insert("extensions".into(), Value::Object(ext));
         Value::Object(o)
     }
@@ -228,6 +232,7 @@ impl Item {
             logic: self.logic,
             constant: self.constant,
             case_sensitive: self.case_sensitive,
+            whole_words: self.whole_words,
             order: self.order,
             place: match self.place {
                 AFTER => Place::After,
@@ -535,6 +540,12 @@ fn path_of(id: &str) -> Result<PathBuf> {
     Ok(dir()?.join(format!("{}.json", id)))
 }
 
+/// The text of a book file. Invalid UTF-8 is read leniently, the same way in
+/// every reader (`list`, `load` and the prompt cache), so they all see one book.
+fn book_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_string()
+}
+
 fn parse_book(id: &str, text: &str) -> Result<Book> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .with_context(|| format!("{}.json is not valid JSON", id))?;
@@ -544,12 +555,9 @@ fn parse_book(id: &str, text: &str) -> Result<Book> {
     Ok(Book::from_value(id, &v))
 }
 
-/// The `*.json` files of the folder, by name.
-fn book_files() -> Vec<PathBuf> {
-    let Ok(d) = dir() else {
-        return Vec::new();
-    };
-    let Ok(rd) = std::fs::read_dir(&d) else {
+/// The `*.json` files of the folder `d`, by name.
+fn book_files_in(d: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(d) else {
         return Vec::new();
     };
     let mut files: Vec<PathBuf> = rd
@@ -572,9 +580,23 @@ fn usable_id(p: &Path) -> Option<String> {
 
 /// Every book, by name, and a line for each file that could not be read.
 pub fn list() -> (Vec<Book>, Vec<String>) {
+    dir().map(|d| list_in(&d)).unwrap_or_default()
+}
+
+/// Writes `book` as the file of the folder `d`.
+#[cfg(test)]
+pub(crate) fn save_in(d: &Path, book: &Book) -> Result<()> {
+    let p = d.join(format!("{}.json", book.id));
+    let bytes = serde_json::to_vec_pretty(&book.to_value())?;
+    crate::mirror::write_atomic(&p, &bytes, None)?;
+    Ok(())
+}
+
+/// `list`, reading the books of the folder `d`.
+pub(crate) fn list_in(d: &Path) -> (Vec<Book>, Vec<String>) {
     let mut books = Vec::new();
     let mut errors = Vec::new();
-    for p in book_files() {
+    for p in book_files_in(d) {
         let Some(id) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
             continue;
         };
@@ -585,9 +607,9 @@ pub fn list() -> (Vec<Book>, Vec<String>) {
             ));
             continue;
         }
-        match std::fs::read_to_string(&p)
+        match std::fs::read(&p)
             .map_err(anyhow::Error::from)
-            .and_then(|t| parse_book(&id, &t))
+            .and_then(|b| parse_book(&id, &book_text(&b)))
         {
             Ok(b) => books.push(b),
             Err(e) => errors.push(format!("{}: {:#}", id, e)),
@@ -600,10 +622,17 @@ pub fn list() -> (Vec<Book>, Vec<String>) {
 /// A book as its file holds it now, and a fingerprint of that file (what
 /// `save_checked` compares against).
 pub fn load(id: &str) -> Result<(Book, String)> {
-    let p = path_of(id)?;
+    load_in(&dir()?, id)
+}
+
+/// `load`, reading the book `id` from the folder `d`.
+fn load_in(d: &Path, id: &str) -> Result<(Book, String)> {
+    if !valid_id(id) {
+        bail!("bad lorebook file name '{}'", id);
+    }
+    let p = d.join(format!("{}.json", id));
     let bytes = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
-    let text = String::from_utf8_lossy(&bytes).to_string();
-    Ok((parse_book(id, &text)?, crate::mirror::hash_bytes(&bytes)))
+    Ok((parse_book(id, &book_text(&bytes))?, crate::mirror::hash_bytes(&bytes)))
 }
 
 /// The fingerprint of the book's file as it is now; `None` when it is gone.
@@ -666,39 +695,48 @@ pub fn delete(id: &str) -> Result<()> {
 
 // ----------------------------------------------------------- for a prompt
 
-/// (path, size, mtime in ms, book) of the files read before: a prompt is built
+/// (path, content hash, book) of the files read before: a prompt is built
 /// often (token counts), a book can be big, and the files rarely change.
-static CACHE: Mutex<Vec<(PathBuf, u64, u64, Arc<Book>)>> = Mutex::new(Vec::new());
+static CACHE: Mutex<Vec<(PathBuf, String, Arc<Book>)>> = Mutex::new(Vec::new());
 
 fn cached(path: &Path) -> Option<Arc<Book>> {
-    let meta = std::fs::metadata(path).ok()?;
-    let (size, mtime) = (meta.len(), crate::mirror::mtime_ms(&meta));
+    // The content decides, not the size or the time stamp: a same-size edit
+    // made within one time stamp tick must not serve the old book.
+    let bytes = std::fs::read(path).ok()?;
+    let hash = crate::mirror::hash_bytes(&bytes);
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(c) = g.iter().find(|c| c.0 == path && c.1 == size && c.2 == mtime) {
-        return Some(c.3.clone());
+    if let Some(c) = g.iter().find(|c| c.0 == path && c.1 == hash) {
+        return Some(c.2.clone());
     }
     let id = path.file_stem()?.to_str()?.to_string();
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = book_text(&bytes);
     let book = Arc::new(parse_book(&id, &text).ok()?);
     g.retain(|c| c.0 != path);
-    g.push((path.to_path_buf(), size, mtime, book.clone()));
+    g.push((path.to_path_buf(), hash, book.clone()));
     Some(book)
 }
 
 /// The standalone lorebooks that are on for this character (a card file
 /// name), ready for the prompt builder. A book that cannot be read is skipped.
 pub fn active_books(avatar: &str) -> Vec<Lorebook> {
-    // Tests build prompts too: they must not depend on the books of whoever
-    // runs them.
-    if cfg!(test) {
-        return Vec::new();
-    }
+    dir().map(|d| active_books_in(&d, avatar)).unwrap_or_default()
+}
+
+/// `active_books`, reading the lorebook folder `d`.
+pub(crate) fn active_books_in(d: &Path, avatar: &str) -> Vec<Lorebook> {
     // Only books `/lore` can show: one that is on but cannot be opened to
     // switch it off would be a trap.
-    book_files()
+    let books: Vec<Arc<Book>> = book_files_in(d)
         .iter()
         .filter(|p| usable_id(p).is_some())
         .filter_map(|p| cached(p))
+        .collect();
+    active_from(books.iter().map(|b| b.as_ref()), avatar)
+}
+
+/// The books of `books` that are on for `avatar`, as the prompt builder reads them.
+pub(crate) fn active_from<'a>(books: impl Iterator<Item = &'a Book>, avatar: &str) -> Vec<Lorebook> {
+    books
         .filter(|b| b.applies_to(avatar))
         .filter_map(|b| b.engine())
         .collect()
@@ -708,19 +746,30 @@ pub fn active_books(avatar: &str) -> Vec<Lorebook> {
 /// the character) on for it? Then the card's book is left out of the prompt,
 /// so its entries are not sent twice.
 pub fn replaces_card_book(avatar: &str) -> bool {
-    if cfg!(test) || avatar.trim().is_empty() {
-        return false;
-    }
-    book_files()
+    dir().map(|d| replaces_card_book_in(&d, avatar)).unwrap_or(false)
+}
+
+/// `replaces_card_book`, reading the lorebook folder `d`.
+pub(crate) fn replaces_card_book_in(d: &Path, avatar: &str) -> bool {
+    let books: Vec<Arc<Book>> = book_files_in(d)
         .iter()
         .filter(|p| usable_id(p).is_some())
         .filter_map(|p| cached(p))
-        .any(|b| {
-            !b.source.is_empty()
-                && char_key(&b.source) == char_key(avatar)
-                && b.applies_to(avatar)
-                && b.engine().is_some()
-        })
+        .collect();
+    replaces_from(books.iter().map(|b| b.as_ref()), avatar)
+}
+
+/// Is one of `books` a copy of this character's card book that is on for it?
+pub(crate) fn replaces_from<'a>(books: impl Iterator<Item = &'a Book>, avatar: &str) -> bool {
+    if avatar.trim().is_empty() {
+        return false;
+    }
+    books.into_iter().any(|b| {
+        !b.source.is_empty()
+            && char_key(&b.source) == char_key(avatar)
+            && b.applies_to(avatar)
+            && b.engine().is_some()
+    })
 }
 
 // ----------------------------------------------------------------- import
@@ -775,7 +824,7 @@ pub fn parse_import(bytes: &[u8], fallback: &str) -> Result<Imported> {
                 || raw.get("char_name").is_some()
                 || raw.get("data").is_some()));
     if is_card {
-        return from_card(&charstore::normalize(&raw), fallback);
+        return from_card(&charstore::normalize(&raw), "", fallback);
     }
     let mut imp = match raw.get("entries") {
         Some(Value::Object(m)) => from_st(&raw, m),
@@ -802,7 +851,7 @@ pub fn parse_import(bytes: &[u8], fallback: &str) -> Result<Imported> {
 }
 
 /// The lorebook of a card as `charstore::get` / `normalize` gives it.
-pub fn from_card(card: &Value, fallback: &str) -> Result<Imported> {
+pub fn from_card(card: &Value, avatar: &str, fallback: &str) -> Result<Imported> {
     let book = card
         .get("data")
         .and_then(|d| d.get("character_book"))
@@ -823,8 +872,10 @@ pub fn from_card(card: &Value, fallback: &str) -> Result<Imported> {
     b.enabled = true;
     b.active = false;
     b.characters.clear();
-    b.source = char_key_name(fallback);
-    b.source_hash = card_book_hash(book);
+    // Only a card that is in the folder (its real avatar) is the source of
+    // its book; a file named `card.png` is not the character `card`.
+    b.source = if avatar.trim().is_empty() { String::new() } else { char_key_name(avatar) };
+    b.source_hash = if b.source.is_empty() { String::new() } else { card_book_hash(book) };
     Ok(Imported { book: b, notes: Vec::new() })
 }
 
@@ -851,6 +902,69 @@ pub fn outdated_copies(avatar: &str) -> Vec<String> {
         .collect()
 }
 
+/// The fingerprint of a card's `character_book`, as `from_card` makes it.
+fn card_book_hash_of(card: &Value) -> Option<String> {
+    card.get("data")
+        .and_then(|d| d.get("character_book"))
+        .map(card_book_hash)
+}
+
+/// The character a copy should name as its `source`, when it names the wrong
+/// one. A copy made by an older version recorded the file name of an imported
+/// card (`card`) instead of the character. `None` when the copy is right, or
+/// when no card in `cards` carries its book.
+fn repaired_source(book: &Book, cards: &[Value]) -> Option<String> {
+    if book.source.is_empty() || book.source_hash.is_empty() {
+        return None;
+    }
+    let own_card_matches = cards.iter().any(|c| {
+        char_key(&jstr(c, "avatar")) == char_key(&book.source)
+            && card_book_hash_of(c).as_deref() == Some(book.source_hash.as_str())
+    });
+    if own_card_matches {
+        return None;
+    }
+    cards
+        .iter()
+        .find_map(|c| {
+            (card_book_hash_of(c).as_deref() == Some(book.source_hash.as_str()))
+                .then(|| char_key_name(&jstr(c, "avatar")))
+        })
+        .filter(|s| !s.is_empty() && *s != book.source)
+}
+
+/// The startup repair: `dir` is the lorebook folder, if the system has one.
+pub fn repair_at_startup(dir: Option<PathBuf>, cards: &[Value]) -> usize {
+    dir.map(|d| repair_sources_in(&d, cards)).unwrap_or(0)
+}
+
+/// Correct the `source` of every copy that names the wrong character, using
+/// the card whose book has the copy's fingerprint. Returns how many were fixed.
+pub(crate) fn repair_sources_in(d: &Path, cards: &[Value]) -> usize {
+    let mut fixed = 0;
+    for listed in list_in(d).0 {
+        let Some(new_source) = repaired_source(&listed, cards) else {
+            continue;
+        };
+        let p = d.join(format!("{}.json", listed.id));
+        let Ok(before) = std::fs::read(&p) else {
+            continue;
+        };
+        let mut b = listed;
+        b.source = new_source;
+        let Ok(out) = serde_json::to_vec_pretty(&b.to_value()) else {
+            continue;
+        };
+        // Written only when the file still holds the bytes that were read.
+        if std::fs::read(&p).ok().as_deref() == Some(before.as_slice())
+            && crate::mirror::write_atomic(&p, &out, None).is_ok()
+        {
+            fixed += 1;
+        }
+    }
+    fixed
+}
+
 /// A key written as `/regex/` (SillyTavern); tarpi reads keys as plain text.
 fn is_regex_key(k: &str) -> bool {
     k.len() > 2 && k.starts_with('/') && k[1..].contains('/')
@@ -864,7 +978,7 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
     // Not acted on: per-entry scan depth, whole-word matching, a character
     // filter (the entry is then on for every character), triggers, ignoring
     // the budget, and the recursion flags.
-    let (mut scan, mut whole, mut filtered, mut trig, mut nobudget, mut recur) = (0, 0, 0, 0, 0, 0);
+    let (mut scan, mut filtered, mut trig, mut nobudget, mut recur) = (0, 0, 0, 0, 0);
     let mut items = Vec::new();
     for e in list {
         let keys = strings(e.get("key"));
@@ -889,9 +1003,6 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
         }
         if e.get("scanDepth").is_some_and(|x| x.is_number()) {
             scan += 1;
-        }
-        if jbool(e, "matchWholeWords", false) {
-            whole += 1;
         }
         if e.get("characterFilter").is_some_and(|f| {
             ["names", "tags"]
@@ -929,6 +1040,7 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
                 "depth": ji64(e, "depth", 4),
                 "role": ji64(e, "role", 0),
                 "selectiveLogic": ji64(e, "selectiveLogic", 0),
+                "matchWholeWords": jbool(e, "matchWholeWords", false),
             },
         });
         // What tarpi does not act on stays in the entry, in SillyTavern's own
@@ -961,9 +1073,6 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
     }
     if scan > 0 {
         notes.push(format!("{} with a scan depth of their own (the book's is used)", scan));
-    }
-    if whole > 0 {
-        notes.push(format!("{} with match whole words (keys match inside words too)", whole));
     }
     if filtered > 0 {
         notes.push(format!(
@@ -1045,7 +1154,7 @@ pub fn to_st(book: &Book) -> Value {
             "groupWeight": 100,
             "scanDepth": null,
             "caseSensitive": e.case_sensitive,
-            "matchWholeWords": null,
+            "matchWholeWords": e.whole_words,
             "role": e.role,
             "displayIndex": i,
         });
@@ -1168,6 +1277,211 @@ mod tests {
     }
 
     #[test]
+    fn a_card_file_import_does_not_take_the_file_name_as_its_character() {
+        let card = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": "Sofia",
+            "data": { "name": "Sofia", "description": "d", "character_book": {
+                "entries": [{ "keys": ["a"], "content": "x" }] } } });
+        // Imported from a file called `card.png`: the copy must not claim that
+        // file name as its character, or it never matches Sofia's own book.
+        let imp = parse_import(&serde_json::to_vec(&card).unwrap(), "card").unwrap();
+        assert_eq!(imp.book.source, "");
+    }
+
+    #[test]
+    fn whole_word_matching_survives_import_save_and_export() {
+        let mut v = st_file();
+        v["entries"]["1"]["matchWholeWords"] = json!(true);
+        let imp = parse_import(&serde_json::to_vec(&v).unwrap(), "f").unwrap();
+        // Sorted by uid: King (0) first, Dragons (1) second.
+        assert!(imp.book.entries[1].whole_words);
+        assert!(!imp.book.entries[0].whole_words);
+        assert!(imp.notes.iter().all(|n| !n.contains("whole")));
+        let saved = Book::from_value("", &imp.book.to_value());
+        assert!(saved.entries[1].whole_words);
+        assert_eq!(to_st(&saved)["entries"]["1"]["matchWholeWords"], json!(true));
+    }
+
+    #[test]
+    fn a_copy_replaces_the_card_book_only_for_its_own_character() {
+        let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
+            { "keys": ["a"], "content": "x" }] } } });
+        let mut copy = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        // Switched on for Sofia, as `/lore` does.
+        copy.characters = vec!["Sofia".into()];
+        assert!(replaces_from(std::iter::once(&copy), "Sofia.png"));
+        assert!(!replaces_from(std::iter::once(&copy), "Ben.png"));
+        // Off: the card's own book is used again.
+        copy.enabled = false;
+        assert!(!replaces_from(std::iter::once(&copy), "Sofia.png"));
+        copy.enabled = true;
+        // A copy made by the old code recorded the file name as its character.
+        copy.source = "card".into();
+        assert!(!replaces_from(std::iter::once(&copy), "Sofia.png"));
+        // A plain book with no source never replaces a card's book.
+        let plain = Book::new("Plain");
+        assert!(!replaces_from(std::iter::once(&plain), "Sofia.png"));
+        assert!(!replaces_from(std::iter::once(&copy), ""));
+    }
+
+    #[test]
+    fn a_book_on_for_a_character_reaches_the_prompt_once() {
+        let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
+            { "keys": ["a"], "content": "x" }] } } });
+        let mut copy = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        copy.characters = vec!["Sofia".into()];
+        let on = active_from(std::iter::once(&copy), "Sofia.png");
+        assert_eq!(on.len(), 1);
+        assert!(active_from(std::iter::once(&copy), "Ben.png").is_empty());
+    }
+
+    #[test]
+    fn a_stray_byte_reads_the_same_in_every_reader() {
+        let mut bytes = br#"{"name":"Stray","entries":[{"keys":["a"],"content":"x"#.to_vec();
+        bytes.push(0xFF);
+        bytes.extend_from_slice(br#""}]}"#);
+        let b = parse_book("stray", &book_text(&bytes)).unwrap();
+        assert_eq!(b.name, "Stray");
+        assert!(b.entries[0].content.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn a_same_size_edit_is_seen_by_the_prompt_cache() {
+        let path = std::env::temp_dir().join(format!("tarpi-cache-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&path, br#"{"name":"Alpha","entries":[]}"#).unwrap();
+        assert_eq!(cached(&path).unwrap().name, "Alpha");
+        std::fs::write(&path, br#"{"name":"Bravo","entries":[]}"#).unwrap();
+        assert_eq!(cached(&path).unwrap().name, "Bravo");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_copy_with_the_wrong_source_is_repaired_from_its_card() {
+        let card = json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "character_book": {
+            "entries": [{ "keys": ["a"], "content": "x" }] } } });
+        let cards = vec![card.clone()];
+        // A copy made by the old code: source is the file name, the fingerprint is the card's.
+        let mut old = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        old.source = "card".into();
+        assert_eq!(repaired_source(&old, &cards), Some("Sofia".to_string()));
+        // A right copy is left alone.
+        let right = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        assert_eq!(repaired_source(&right, &cards), None);
+        // No card carries its book: nothing to repair from.
+        assert_eq!(repaired_source(&old, &[]), None);
+        // A copy without a fingerprint cannot be matched.
+        let mut unknown = old.clone();
+        unknown.source_hash.clear();
+        assert_eq!(repaired_source(&unknown, &cards), None);
+    }
+
+    #[test]
+    fn repair_sources_fixes_a_copy_that_names_the_file_not_the_character() {
+        let root = std::env::temp_dir().join(format!("tarpi-repair-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("characters")).unwrap();
+        std::fs::create_dir_all(root.join("lorebooks")).unwrap();
+        crate::config::set_data_dir(root.clone());
+        let card = |who: &str| json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": who,
+            "data": { "name": who, "description": "d", "character_book": { "entries": [
+                { "keys": [who], "content": format!("about {}", who) }] } } });
+        for who in ["Sofia", "Ben"] {
+            std::fs::write(
+                root.join("characters").join(format!("{}.json", who)),
+                serde_json::to_vec(&card(who)).unwrap(),
+            )
+            .unwrap();
+        }
+        // A copy of Sofia's book made by the old code: its source is the file name.
+        let mut old = from_card(&card("Sofia"), "Sofia.png", "Sofia.png").unwrap().book;
+        old.source = "card".into();
+        save(&mut old).unwrap();
+        // A correct copy of Ben's book is left alone.
+        let mut right = from_card(&card("Ben"), "Ben.png", "Ben.png").unwrap().book;
+        save(&mut right).unwrap();
+        assert_eq!(repair_sources_in(&root.join("lorebooks"), &charstore::list()), 1);
+        assert_eq!(load(&old.id).unwrap().0.source, "Sofia");
+        assert_eq!(load(&right.id).unwrap().0.source, "Ben");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_startup_repair_fixes_the_copies_in_the_lorebook_folder() {
+        let d = std::env::temp_dir().join(format!("tarpi-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let card = json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "character_book": {
+            "entries": [{ "keys": ["a"], "content": "x" }] } } });
+        let mut old = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        old.id = "sofia-old".into();
+        old.source = "card".into();
+        save_in(&d, &old).unwrap();
+        assert_eq!(repair_at_startup(Some(d.clone()), std::slice::from_ref(&card)), 1);
+        assert_eq!(load_in(&d, "sofia-old").unwrap().0.source, "Sofia");
+        // No folder on this system: nothing to do, nothing fails.
+        assert_eq!(repair_at_startup(None, std::slice::from_ref(&card)), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn list_and_load_read_the_same_book_from_the_same_bytes() {
+        let d = std::env::temp_dir().join(format!("tarpi-same-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut bytes = br#"{"name":"Stray","entries":[{"keys":["a"],"content":"x"#.to_vec();
+        bytes.push(0xFF);
+        bytes.extend_from_slice(br#""}]}"#);
+        std::fs::write(d.join("stray.json"), &bytes).unwrap();
+        let (books, errors) = list_in(&d);
+        assert!(errors.is_empty());
+        let (loaded, _) = load_in(&d, "stray").unwrap();
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0], loaded);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn list_and_load_agree_for_several_books_and_byte_patterns() {
+        let d = std::env::temp_dir().join(format!("tarpi-agree-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut stray = br#"{"name":"Stray","entries":[{"keys":["a"],"content":"x"#.to_vec();
+        stray.push(0xFF);
+        stray.extend_from_slice(br#""}]}"#);
+        let mut cut = br#"{"name":"Cut","entries":[{"keys":["a"],"content":"caf"#.to_vec();
+        cut.push(0xC3);
+        cut.extend_from_slice(br#""}]}"#);
+        let patterns: Vec<Vec<u8>> = vec![
+            br#"{"name":"Plain","entries":[{"keys":["a"],"content":"x"}]}"#.to_vec(),
+            stray,
+            cut,
+        ];
+        for (i, bytes) in patterns.iter().enumerate() {
+            std::fs::write(d.join(format!("book{}.json", i)), bytes).unwrap();
+        }
+        let (books, errors) = list_in(&d);
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert_eq!(books.len(), patterns.len());
+        for listed in &books {
+            let (loaded, _) = load_in(&d, &listed.id).unwrap();
+            assert_eq!(*listed, loaded, "{}", listed.id);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_folder_decides_which_books_the_prompt_gets() {
+        let d = std::env::temp_dir().join(format!("tarpi-active-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let card = json!({ "name": "Sofia", "data": { "name": "Sofia", "character_book": { "entries": [
+            { "keys": ["a"], "content": "x" }] } } });
+        let mut copy = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        copy.id = "sofia".into();
+        copy.characters = vec!["Sofia".into()];
+        save_in(&d, &copy).unwrap();
+        assert_eq!(active_books_in(&d, "Sofia.png").len(), 1);
+        assert!(active_books_in(&d, "Ben.png").is_empty());
+        assert!(replaces_card_book_in(&d, "Sofia.png"));
+        assert!(!replaces_card_book_in(&d, "Ben.png"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn other_json_is_refused() {
         assert!(parse_import(b"[1, 2]", "f").is_err());
         assert!(parse_import(b"{\"foo\": 1}", "f").is_err());
@@ -1222,7 +1536,7 @@ mod tests {
         let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x", "enabled": true }
         ] } } });
-        let imp = from_card(&card, "Sofia.png").unwrap();
+        let imp = from_card(&card, "Sofia.png", "Sofia.png").unwrap();
         assert_eq!(imp.book.source, "Sofia");
         assert_eq!(Book::from_value("", &imp.book.to_value()).source, "Sofia");
     }
@@ -1347,8 +1661,8 @@ mod tests {
             json!({ "name": who, "data": { "character_book": {
                 "name": "Lorebook", "entries": [{ "keys": ["a"], "content": "x" }] } } })
         };
-        let a = from_card(&card("Anna"), "Anna.png").unwrap().book;
-        let b = from_card(&card("Ben"), "Ben.png").unwrap().book;
+        let a = from_card(&card("Anna"), "Anna.png", "Anna.png").unwrap().book;
+        let b = from_card(&card("Ben"), "Ben.png", "Ben.png").unwrap().book;
         // Same name, different characters.
         assert_eq!(a.name, b.name);
         assert!(a.is_copy_of("Anna.png", "Lorebook"));
@@ -1370,7 +1684,7 @@ mod tests {
             json!({ "name": "Anna", "data": { "character_book": {
                 "entries": [{ "keys": ["a"], "content": content }] } } })
         };
-        let copy = from_card(&card("one"), "Anna.png").unwrap().book;
+        let copy = from_card(&card("one"), "Anna.png", "Anna.png").unwrap().book;
         assert!(!copy.source_hash.is_empty());
         assert!(!copy.card_book_changed(&card("one")));
         assert!(copy.card_book_changed(&card("two")));
@@ -1434,13 +1748,12 @@ mod tests {
         let imp = parse_import(&serde_json::to_vec(&st).unwrap(), "f").unwrap();
         let has = |w: &str| imp.notes.iter().any(|n| n.contains(w) && n.starts_with("1 "));
         assert!(has("scan depth"));
-        assert!(has("whole words"));
         assert!(has("certain characters"));
         assert!(has("triggers"));
         assert!(has("token budget"));
         assert!(has("recursion"));
         // The second entry has none of it: nothing to report for it.
-        assert_eq!(imp.notes.len(), 6);
+        assert_eq!(imp.notes.len(), 5);
         // Kept in the entry and handed back on export.
         let out = to_st(&Book::from_value("x", &imp.book.to_value()));
         let e0 = &out["entries"]["0"];

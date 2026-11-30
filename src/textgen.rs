@@ -818,6 +818,12 @@ pub struct TgArgs<'a> {
     /// very last system message, right before the character cue, and is never
     /// saved to the chat.
     pub nudge: Option<&'a str>,
+    /// The standalone lorebooks (`/lore`) that are on for this character, as
+    /// `lorestore::active_books` gives them.
+    pub standalone: Vec<crate::lorebook::Lorebook>,
+    /// Whether a standalone copy of the card's own lorebook is on for this
+    /// character (`lorestore::replaces_card_book`), so the card's book is left out.
+    pub card_copied: bool,
 }
 
 pub struct TgPrompt {
@@ -948,16 +954,15 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let mut wi_before: Vec<String> = Vec::new();
     let mut wi_after: Vec<String> = Vec::new();
     let mut lore_injects: Vec<Inject> = Vec::new();
-    let standalone = crate::lorestore::active_books(&a.ch.avatar);
     let mut books: Vec<&crate::lorebook::Lorebook> = Vec::new();
     // A copy of the card's own book that is on for this character (made with
     // `/lore` or after `/import`) takes its place, so nothing is sent twice.
     if let Some(book) = &a.ch.lorebook {
-        if !crate::lorestore::replaces_card_book(&a.ch.avatar) {
+        if !a.card_copied {
             books.push(book);
         }
     }
-    books.extend(standalone.iter());
+    books.extend(a.standalone.iter());
     if !books.is_empty() {
         let mut scanned: Vec<String> = a
             .history
@@ -1630,6 +1635,8 @@ mod tests {
             chars_per_token: 3.2,
             continue_text: None,
             nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
         })
         .prompt
     }
@@ -1660,6 +1667,8 @@ mod tests {
             chars_per_token: 3.2,
             continue_text: None,
             nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
         });
         (
             tp.prompt[..tp.split].to_string(),
@@ -1781,8 +1790,23 @@ mod tests {
             chars_per_token: 3.2,
             continue_text: None,
             nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
         })
         .prompt
+    }
+
+    #[test]
+    fn an_embedded_book_nobody_copied_is_not_inserted_silently() {
+        // The card's own book, no copy in /lore and nothing standalone: the user
+        // was never shown these entries, so they must not reach the prompt.
+        let entries = json!([
+            { "keys": ["dragon"], "content": "Embedded secret lore.", "position": "before_char" },
+        ]);
+        let story = "{{wiBefore}}|{{description}}";
+        let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
+        let p = lore_prompt(entries, story, &h);
+        assert!(!p.contains("Embedded secret lore."), "{}", p);
     }
 
     #[test]
@@ -1820,5 +1844,91 @@ mod tests {
         let entries = json!([{ "keys": [], "constant": true, "content": "{{char}} knows {{user}}." }]);
         let p = lore_prompt(entries, "{{wiBefore}}", &history());
         assert!(p.contains("Sofia knows Bob."), "{}", p);
+    }
+
+    #[test]
+    fn a_copy_of_the_card_book_is_sent_once_through_build_prompt() {
+        let card_book = crate::lorebook::Lorebook::from_card_data(&json!({ "character_book": { "entries": [
+            { "keys": ["dragon"], "content": "Card dragons hoard gold.", "position": "before_char" }] } }))
+        .unwrap();
+        let copy = crate::lorebook::Lorebook::from_card_data(&json!({ "character_book": { "entries": [
+            { "keys": ["dragon"], "content": "Copy dragons hoard gold.", "position": "before_char" }] } }))
+        .unwrap();
+        let mut ch = card();
+        ch.lorebook = Some(card_book);
+        let settings = settings("{{wiBefore}}|{{description}}");
+        let n = note("", note::IN_CHAT, 1);
+        let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
+        let prompt_with = |standalone: Vec<crate::lorebook::Lorebook>, card_copied: bool| {
+            build_prompt(&TgArgs {
+                settings: &settings,
+                ch: &ch,
+                user_name: "Bob",
+                persona: "",
+                persona_position: 0,
+                note: &n,
+                history: &h,
+                chars_per_token: 3.2,
+                continue_text: None,
+                nudge: None,
+                standalone,
+                card_copied,
+            })
+            .prompt
+        };
+        // The copy replaces the card's book: only the copy's text is sent.
+        let p = prompt_with(vec![copy.clone()], true);
+        assert!(p.contains("Copy dragons hoard gold."), "{}", p);
+        assert!(!p.contains("Card dragons hoard gold."), "{}", p);
+        // Not a copy: both books contribute, each text once.
+        let p = prompt_with(vec![copy], false);
+        assert_eq!(p.matches("Copy dragons hoard gold.").count(), 1, "{}", p);
+        assert_eq!(p.matches("Card dragons hoard gold.").count(), 1, "{}", p);
+    }
+
+    #[test]
+    fn a_repaired_copy_reaches_the_prompt_once() {
+        use crate::lorestore;
+        let root = std::env::temp_dir().join(format!("tarpi-e2e-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let card_json = json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "name": "Sofia",
+            "character_book": { "entries": [
+                { "keys": ["dragon"], "content": "Copy dragons hoard gold.", "position": "before_char" }] } } });
+        // A copy made by the old code: its source names the file, and it is on for Sofia.
+        let mut copy = lorestore::from_card(&card_json, "Sofia.png", "Sofia.png").unwrap().book;
+        copy.id = "sofia-copy".into();
+        copy.source = "card".into();
+        copy.characters = vec!["Sofia".into()];
+        lorestore::save_in(&root, &copy).unwrap();
+        let books = || lorestore::list_in(&root).0;
+        assert!(!lorestore::replaces_from(books().iter(), "Sofia.png"));
+        assert_eq!(lorestore::repair_sources_in(&root, std::slice::from_ref(&card_json)), 1);
+        let after = books();
+        assert!(lorestore::replaces_from(after.iter(), "Sofia.png"));
+        let mut ch = card();
+        ch.avatar = "Sofia.png".into();
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({ "character_book": { "entries": [
+            { "keys": ["dragon"], "content": "Card dragons hoard gold.", "position": "before_char" }] } }));
+        let settings = settings("{{wiBefore}}|{{description}}");
+        let n = note("", note::IN_CHAT, 1);
+        let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
+        let p = build_prompt(&TgArgs {
+            settings: &settings,
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &n,
+            history: &h,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: lorestore::active_from(after.iter(), "Sofia.png"),
+            card_copied: lorestore::replaces_from(after.iter(), "Sofia.png"),
+        })
+        .prompt;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(p.matches("Copy dragons hoard gold.").count(), 1, "{}", p);
+        assert!(!p.contains("Card dragons hoard gold."), "{}", p);
     }
 }

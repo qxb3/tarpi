@@ -30,6 +30,8 @@ impl App {
             chars_per_token: self.chars_per_token,
             continue_text,
             nudge,
+            standalone: crate::lorestore::active_books(&self.character.avatar),
+            card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
         });
         let mut req = conn::build_request(c, &tp.prompt, &tp.stop)?;
         req.guard = tp.guard;

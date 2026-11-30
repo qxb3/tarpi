@@ -872,7 +872,7 @@ impl Tui {
     /// are recognised by the name.
     fn already_imported(&self, card: &Value) -> bool {
         let avatar = jstr(card, "avatar");
-        let name = lorestore::from_card(card, &avatar)
+        let name = lorestore::from_card(card, &avatar, &avatar)
             .map(|imp| imp.book.name)
             .unwrap_or_default();
         self.books.iter().any(|b| b.is_copy_of(&avatar, &name))
@@ -939,7 +939,7 @@ impl Tui {
 
     fn import_character(&mut self, avatar: &str) {
         let result = crate::charstore::get(avatar)
-            .and_then(|card| lorestore::from_card(&card, avatar))
+            .and_then(|card| lorestore::from_card(&card, avatar, avatar))
             .and_then(lorestore::add);
         match result {
             Ok(b) => {

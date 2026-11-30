@@ -585,6 +585,8 @@ async fn main() -> Result<()> {
         None => {}
     }
     let cfg = config::load()?;
+    // Copies of card lorebooks saved by an older version may name the wrong character.
+    lorestore::repair_at_startup(config::lorebooks_dir(), &charstore::list());
 
     let chars_per_token = cfg.chars_per_token.unwrap_or(3.2);
     // Mouse reporting starts on, so messages can be clicked or tapped. On a

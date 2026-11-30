@@ -98,7 +98,7 @@ impl App {
             saved.name.clone()
         };
         let ask = charstore::get(&saved.avatar)
-            .and_then(|card| crate::lorestore::from_card(&card, &saved.avatar))
+            .and_then(|card| crate::lorestore::from_card(&card, &saved.avatar, &saved.avatar))
             .ok()
             // Not again when this card's book is already among the user's
             // lorebooks. A copy remembers its character, so a book of the same
@@ -207,7 +207,7 @@ impl App {
                 let mut err = false;
                 if a.lorebook.is_some() {
                     let result = charstore::get(&saved.avatar)
-                        .and_then(|card| crate::lorestore::from_card(&card, &saved.avatar))
+                        .and_then(|card| crate::lorestore::from_card(&card, &saved.avatar, &saved.avatar))
                         .map(|mut imp| {
                             imp.book
                                 .characters
@@ -260,7 +260,7 @@ impl App {
                 };
                 let (avatar, character) = (a.avatar.clone(), a.character.clone());
                 let result = charstore::get(&avatar)
-                    .and_then(|card| crate::lorestore::from_card(&card, &avatar))
+                    .and_then(|card| crate::lorestore::from_card(&card, &avatar, &avatar))
                     .map(|mut imp| {
                         imp.book.characters.push(avatar.trim_end_matches(".png").to_string());
                         imp
@@ -307,7 +307,7 @@ fn card_lorebook(ready: &crate::import::Ready, avatar: &str) -> Option<(String, 
     let card = charstore::raw_card(&ready.bytes)
         .ok()
         .map(|raw| charstore::normalize(&raw))?;
-    let imp = crate::lorestore::from_card(&card, avatar).ok()?;
+    let imp = crate::lorestore::from_card(&card, avatar, avatar).ok()?;
     Some((
         crate::lorestore::next_name(&imp.book.name),
         imp.book.entries.len(),

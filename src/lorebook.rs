@@ -45,6 +45,8 @@ pub struct Entry {
     /// On whatever the messages say.
     pub constant: bool,
     pub case_sensitive: bool,
+    /// Only match a key as a whole word (not inside a longer word).
+    pub whole_words: bool,
     /// Lower comes first in the prompt; higher wins when the budget is short.
     pub order: i64,
     pub place: Place,
@@ -136,6 +138,7 @@ impl Entry {
             logic: ji64(ext, "selectiveLogic", 0).clamp(0, 3) as u8,
             constant: jbool(e, "constant", false),
             case_sensitive: jbool(e, "case_sensitive", false),
+            whole_words: jbool(ext, "matchWholeWords", false),
             order: ji64(e, "insertion_order", 100),
             place,
             content,
@@ -147,11 +150,21 @@ impl Entry {
     /// curly one a model writes. (`lower` is `text` lowercased.)
     fn key_in(&self, key: &str, text: &str, lower: &str) -> bool {
         let k = fold(key);
-        if self.case_sensitive {
-            text.contains(k.as_str())
+        let (hay, needle) = if self.case_sensitive {
+            (text, k.clone())
         } else {
-            lower.contains(&k.to_lowercase())
+            (lower, k.to_lowercase())
+        };
+        // SillyTavern: a multi-word key only has to appear; the word boundaries
+        // are checked for a single word.
+        if !self.whole_words || needle.split_whitespace().count() > 1 {
+            return hay.contains(needle.as_str());
         }
+        hay.match_indices(needle.as_str()).any(|(i, _)| {
+            let before = hay[..i].chars().next_back();
+            let after = hay[i + needle.len()..].chars().next();
+            !before.is_some_and(|c| c.is_alphanumeric()) && !after.is_some_and(|c| c.is_alphanumeric())
+        })
     }
 
     /// Does any of `keys` appear in the text?
@@ -413,6 +426,29 @@ mod tests {
         let on = b.activate(&msgs(&["a"]), 3.2);
         assert_eq!(on.len(), 1);
         assert_eq!(on[0].order, 1);
+    }
+
+    #[test]
+    fn whole_words_only_when_asked() {
+        let b = book(json!([{ "keys": ["elf"], "content": "e", "extensions": { "matchWholeWords": true } }]));
+        assert!(texts(&b, &["itself"]).is_empty());
+        assert!(texts(&b, &["category"]).is_empty());
+        assert_eq!(texts(&b, &["the elf king"]).len(), 1);
+        assert_eq!(texts(&b, &["elf"]).len(), 1);
+        // Case does not matter unless asked: "ELF" is the key.
+        assert_eq!(texts(&b, &["an ELF,"]).len(), 1);
+        // Off by default: the key matches inside a longer word, as SillyTavern does.
+        let b = book(json!([{ "keys": ["elf"], "content": "e" }]));
+        assert_eq!(texts(&b, &["itself"]).len(), 1);
+    }
+
+    #[test]
+    fn a_phrase_key_only_needs_to_appear_with_whole_words() {
+        let b = book(json!([{ "keys": ["silver tower"], "content": "s", "extensions": { "matchWholeWords": true } }]));
+        assert_eq!(texts(&b, &["the silver tower gate"]).len(), 1);
+        // As in SillyTavern, a phrase is matched by plain inclusion.
+        assert_eq!(texts(&b, &["the silver towers"]).len(), 1);
+        assert!(texts(&b, &["the silver"]).is_empty());
     }
 
     #[test]

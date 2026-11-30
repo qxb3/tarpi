@@ -96,6 +96,8 @@ impl App {
                     chars_per_token: NO_TRIM,
                     continue_text: None,
                     nudge: None,
+                    standalone: crate::lorestore::active_books(&self.character.avatar),
+                    card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
                 })
                 .prompt
             }

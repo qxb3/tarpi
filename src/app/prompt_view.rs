@@ -23,6 +23,8 @@ impl App {
             chars_per_token: self.chars_per_token,
             continue_text: None,
             nudge: None,
+            standalone: crate::lorestore::active_books(&self.character.avatar),
+            card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
         });
         let chars = tp.prompt.chars().count();
         let tokens = prompt::est_tokens(&tp.prompt, self.chars_per_token);
