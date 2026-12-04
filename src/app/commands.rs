@@ -12,6 +12,22 @@ impl App {
         }
     }
 
+    /// A reply is being written: say so (and how to stop it) and return true.
+    fn still_generating(&mut self) -> bool {
+        if !self.is_generating() {
+            return false;
+        }
+        self.set_status(
+            if self.chat.is_one_shot() {
+                "still generating \u{2014} wait for the reply to finish"
+            } else {
+                "still generating \u{2014} press Esc to stop it first"
+            },
+            false,
+        );
+        true
+    }
+
     pub(super) async fn submit_inner(&mut self) {
         if self.editing.is_some() {
             if self.new_greeting_edit() {
@@ -21,15 +37,10 @@ impl App {
             }
             return;
         }
-        if self.is_generating() {
-            self.set_status(
-                if self.chat.is_one_shot() {
-                    "still generating \u{2014} wait for the reply to finish"
-                } else {
-                    "still generating \u{2014} press Esc to stop it first"
-                },
-                false,
-            );
+        // Only a message (or an empty send) has to wait for the reply. A
+        // `/command` gets through; the ones that can't run while a reply is
+        // being written check that themselves.
+        if !self.input.text.trim_start().starts_with('/') && self.still_generating() {
             return;
         }
         if self.apply_top_completion() {
@@ -140,6 +151,9 @@ impl App {
                         .trim_start_matches(|c: char| !c.is_whitespace())
                         .trim()
                         .to_string();
+                    if self.still_generating() {
+                        return;
+                    }
                     self.input.clear();
                     self.regenerate(if nudge.is_empty() { None } else { Some(nudge) })
                         .await;
@@ -150,11 +164,17 @@ impl App {
                         .trim_start_matches(|c: char| !c.is_whitespace())
                         .trim()
                         .to_string();
+                    if self.still_generating() {
+                        return;
+                    }
                     self.input.clear();
                     self.swipe_command(if nudge.is_empty() { None } else { Some(nudge) })
                         .await;
                 }
                 "continue" | "cont" | "c" => {
+                    if self.still_generating() {
+                        return;
+                    }
                     self.input.clear();
                     self.continue_message().await;
                 }

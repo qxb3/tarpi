@@ -100,8 +100,9 @@ impl App {
         }
         let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));
         let len = self.chat.messages.len();
-        if total > 1 || len >= 2 {
-            Some((cur, total, cur + 1 >= total && len >= 2))
+        let can_generate = len >= 2 || chat::is_generated(m);
+        if total > 1 || can_generate {
+            Some((cur, total, cur + 1 >= total && can_generate))
         } else {
             None
         }

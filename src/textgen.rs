@@ -1797,16 +1797,17 @@ mod tests {
     }
 
     #[test]
-    fn an_embedded_book_nobody_copied_is_not_inserted_silently() {
-        // The card's own book, no copy in /lore and nothing standalone: the user
-        // was never shown these entries, so they must not reach the prompt.
+    fn an_embedded_book_nobody_copied_is_used_as_it_is() {
+        // The card's own book, no copy in /lore and nothing standalone: it is
+        // used without any setup (only a copy that is on for the character
+        // takes its place, see `card_copied`).
         let entries = json!([
             { "keys": ["dragon"], "content": "Embedded secret lore.", "position": "before_char" },
         ]);
         let story = "{{wiBefore}}|{{description}}";
         let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
         let p = lore_prompt(entries, story, &h);
-        assert!(!p.contains("Embedded secret lore."), "{}", p);
+        assert!(p.contains("Embedded secret lore.|A baker."), "{}", p);
     }
 
     #[test]

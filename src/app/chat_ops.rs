@@ -150,7 +150,7 @@ impl App {
         if chat::is_user(last) {
             self.next_nudge = nudge;
             self.start_generation(false).await;
-        } else if self.chat.messages.len() < 2 {
+        } else if self.chat.messages.len() < 2 && !chat::is_generated(last) {
             self.set_status(
                 "nothing to regenerate yet \u{2014} send a message first (Ctrl+\u{2192} cycles greetings)",
                 false,
@@ -255,7 +255,7 @@ impl App {
         let Some(last) = self.chat.messages.last() else {
             return;
         };
-        if self.chat.messages.len() < 2 || chat::is_user(last) {
+        if chat::is_user(last) || (self.chat.messages.len() < 2 && !chat::is_generated(last)) {
             self.set_status(
                 "nothing to swipe yet \u{2014} send a message first (Ctrl+\u{2192} cycles greetings)",
                 false,
@@ -284,7 +284,7 @@ impl App {
             return;
         }
         let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));
-        if len == 1 && total > 1 {
+        if len == 1 && total > 1 && !chat::is_generated(m) {
             // Only the greeting so far: browse the alternate greetings,
             // wrapping around at both ends.
             let next = if dir < 0 {
@@ -305,7 +305,7 @@ impl App {
         } else if cur + 1 < total {
             chat::set_swipe(m, cur + 1);
             self.save().await;
-        } else if len >= 2 {
+        } else if len >= 2 || chat::is_generated(m) {
             self.start_generation(true).await;
         } else if self.chat.messages.first().is_some_and(chat::is_summary_branch) {
             self.set_status(

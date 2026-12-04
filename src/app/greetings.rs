@@ -129,7 +129,7 @@ impl App {
             return None;
         }
         let m = self.chat.messages.first()?;
-        if chat::is_user(m) || chat::is_system(m) {
+        if chat::is_user(m) || chat::is_system(m) || chat::is_generated(m) {
             return None;
         }
         let ch = &self.character;
@@ -301,7 +301,11 @@ impl App {
             self.set_status("this chat has no greeting to add to", false);
             return;
         };
-        if chat::is_user(first) || chat::is_system(first) || chat::branch_pos(first).is_some() {
+        if chat::is_user(first)
+            || chat::is_system(first)
+            || chat::is_generated(first)
+            || chat::branch_pos(first).is_some()
+        {
             self.set_status("/new-greeting works on the chat's greeting, not on a reply or a summary", false);
             return;
         }
@@ -333,7 +337,11 @@ impl App {
             self.set_status("this chat has no greeting", false);
             return;
         };
-        if chat::is_user(first) || chat::is_system(first) || chat::branch_pos(first).is_some() {
+        if chat::is_user(first)
+            || chat::is_system(first)
+            || chat::is_generated(first)
+            || chat::branch_pos(first).is_some()
+        {
             self.set_status("/del-greeting works on the chat's greeting, not on a reply or a summary", true);
             return;
         }

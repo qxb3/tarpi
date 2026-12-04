@@ -191,6 +191,12 @@ pub fn is_system(m: &Value) -> bool {
     jbool(m, "is_system", false)
 }
 
+/// Was this message written by the model (as opposed to a card greeting)?
+/// Only a generated reply has `extra.api`; a greeting's `extra` is empty.
+pub fn is_generated(m: &Value) -> bool {
+    m.get("extra").and_then(|e| e.get("api")).is_some()
+}
+
 pub fn name(m: &Value) -> String {
     jstr(m, "name")
 }
@@ -636,6 +642,13 @@ mod tests {
             assistant_message("Sofia", "two", "m", "t0", "t1"),
             user_message("Me", "three"),
         ]
+    }
+
+    #[test]
+    fn only_a_model_reply_counts_as_generated() {
+        assert!(!is_generated(&greeting_message("Sofia", &["Hello".to_string()])));
+        assert!(!is_generated(&user_message("Me", "one")));
+        assert!(is_generated(&assistant_message("Sofia", "two", "m", "t0", "t1")));
     }
 
     #[test]

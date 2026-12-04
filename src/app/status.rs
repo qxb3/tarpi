@@ -206,7 +206,9 @@ impl App {
         }
         // A fresh chat with alternate greetings: say how to browse them.
         let greetings = match self.chat.messages.as_slice() {
-            [m] if !chat::is_user(m) => chat::swipe_pos(m).filter(|&(_, t)| t > 1),
+            [m] if !chat::is_user(m) && !chat::is_generated(m) => {
+                chat::swipe_pos(m).filter(|&(_, t)| t > 1)
+            }
             _ => None,
         };
         if let Some((cur, total)) = greetings {
