@@ -981,7 +981,7 @@ The count is exact when the API connection's own tokenizer (llama.cpp's `/tokeni
 
 | Key | What it does |
 | --- | --- |
-| Shift+Enter (also Alt+Enter, Ctrl+J) | New line. Shift+Enter needs a terminal with the kitty keyboard protocol (kitty, WezTerm, foot, Ghostty, Alacritty, recent iTerm2). Elsewhere use Alt+Enter or Ctrl+J. |
+| Shift+Enter | New line. Needs a terminal with the kitty keyboard protocol (kitty, WezTerm, foot, Ghostty, Alacritty, recent iTerm2). Elsewhere Shift+Enter cannot be told from Enter. |
 | Enter, or click **Send** | Send. An empty box adds no message; it just asks the character to reply. |
 | Esc | Hide the menu above the input box when one is open (command, path or spelling menu). Otherwise: stop generating (the partial reply is kept) / cancel an edit. |
 | Ctrl+K, `/continue` or `/c` | Continue the last reply (appends to it). |
@@ -1022,7 +1022,7 @@ The box starts in INSERT mode (normal typing), also when you open a message to e
 
 `y` only fills vim's own register (for `p` / `P`). `<leader>y` also sends the text to the system clipboard through whatever the machine has (`wl-copy`, `xclip`, `xsel`, `pbcopy`, `termux-clipboard-set`, `clip.exe`) and falls back to the terminal's OSC 52 escape, which also works over SSH (in tmux: `set -g set-clipboard on`). The status line says what was copied and how. A linewise yank (`yy`, `V`) ends in a newline, like vim's `"+yy`.
 
-**Undo steps.** Everything typed in one INSERT session is one step (like in vim), and every NORMAL-mode change (`x`, `dd`, `p`, `:s`, ...) is one. These are steps of their own, so `u` takes back just that: picking a spelling suggestion (Tab menu), pasting text, emptying the box with Ctrl+U, and Backspace / Delete / Ctrl+W / Ctrl+J typed in NORMAL mode. Text typed after one of them is the next step. `u` skips steps that changed nothing and does nothing once the history is used up. The history is cleared when the box is emptied by sending a message or when a different message is opened for editing. In the `/char` and persona windows every field keeps its own history while you move between fields.
+**Undo steps.** Everything typed in one INSERT session is one step (like in vim), and every NORMAL-mode change (`x`, `dd`, `p`, `:s`, ...) is one. These are steps of their own, so `u` takes back just that: picking a spelling suggestion (Tab menu), pasting text, emptying the box with Ctrl+U, and Backspace / Delete / Ctrl+W typed in NORMAL mode. Text typed after one of them is the next step. `u` skips steps that changed nothing and does nothing once the history is used up. The history is cleared when the box is emptied by sending a message or when a different message is opened for editing. In the `/char` and persona windows every field keeps its own history while you move between fields.
 
 **VISUAL mode.** Every motion above extends the selection (shown in reverse video). Then:
 

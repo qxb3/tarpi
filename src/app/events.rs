@@ -220,10 +220,6 @@ impl App {
             KeyCode::Char('s') if ctrl => self.commit_edit_to_card().await,
             KeyCode::Char('r') if ctrl => self.regenerate(None).await,
             KeyCode::Char('k') if ctrl => self.continue_message().await,
-            KeyCode::Char('j') if ctrl => {
-                self.input.insert_char('\n');
-                self.scroll = 0;
-            }
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
             KeyCode::Char('u') if ctrl => self.input.clear_undoable(),
@@ -257,11 +253,10 @@ impl App {
             }
             KeyCode::F(1) => self.show_help = true,
             KeyCode::Enter => {
-                // Enter sends (or saves an edit). Shift+Enter writes a new
-                // line; Alt+Enter and Ctrl+J do too, for terminals that
-                // cannot tell Shift+Enter from Enter.
+                // Enter sends (or saves an edit). Shift+Enter writes a new line
+                // in INSERT mode; plain Enter never does.
                 let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-                if (shift || alt) && !ctrl && self.input.mode == Mode::Insert {
+                if shift && !ctrl && !alt && self.input.mode == Mode::Insert {
                     self.input.insert_char('\n');
                     self.scroll = 0;
                 } else {
@@ -296,5 +291,59 @@ impl App {
             _ => {}
         }
         self.input.clamp_normal();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::ChatState;
+    use crate::character::Character;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn app() -> App {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let chat = ChatState {
+            avatar: String::new(),
+            char_name: String::new(),
+            file: String::new(),
+            header: serde_json::json!({}),
+            messages: Vec::new(),
+        };
+        App::new(serde_json::json!({}), Character::default(), chat, tx, 4.0)
+    }
+
+    #[tokio::test]
+    async fn shift_enter_adds_a_new_line_in_insert_mode() {
+        let mut a = app();
+        a.input.insert_str("ab");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        assert_eq!(a.input.text, "ab\n");
+        assert_eq!(a.input.cursor, 3);
+    }
+
+    #[tokio::test]
+    async fn plain_enter_never_adds_a_new_line() {
+        let mut a = app();
+        a.input.insert_str("ab");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert!(!a.input.text.contains('\n'));
+    }
+
+    #[tokio::test]
+    async fn ctrl_j_no_longer_adds_a_new_line() {
+        let mut a = app();
+        a.input.insert_str("ab");
+        a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)).await;
+        assert_eq!(a.input.text, "ab");
+    }
+
+    #[tokio::test]
+    async fn shift_enter_adds_no_new_line_in_normal_mode() {
+        let mut a = app();
+        a.input.insert_str("ab");
+        a.input.enter_normal();
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        assert!(!a.input.text.contains('\n'));
     }
 }

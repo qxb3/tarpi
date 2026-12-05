@@ -1224,7 +1224,7 @@ impl Input {
     }
 
     /// A key that edits the text outside of INSERT mode (Backspace, Delete,
-    /// Ctrl+W, Ctrl+J in NORMAL / VISUAL mode) is an undo step of its own.
+    /// Ctrl+W in NORMAL / VISUAL mode) is an undo step of its own.
     /// Called by the editing methods just before they change something.
     fn guard_edit(&mut self) {
         if !self.vim_off && matches!(self.mode, Mode::Normal | Mode::Visual) {

@@ -338,7 +338,6 @@ impl App {
                     KeyCode::Char('a') if ctrl => c.input.home(),
                     KeyCode::Char('e') if ctrl => c.input.end(),
                     KeyCode::Char('w') if ctrl => c.input.delete_word_back(),
-                    KeyCode::Char('j') if ctrl => c.input.insert_char('\n'),
                     // INSERT mode; typing the NORMAL-mode keys (`qq`) quickly
                     // switches to NORMAL mode.
                     KeyCode::Char(ch) if (!ctrl && !alt) || (ctrl && alt) => {

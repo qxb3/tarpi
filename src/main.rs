@@ -404,7 +404,7 @@ fn setup_terminal(mouse: bool) -> Result<Term> {
     }
     // Terminals that speak the kitty keyboard protocol (kitty, WezTerm,
     // foot, Ghostty, Alacritty, recent iTerm2, ...) can then tell Shift+Enter
-    // from Enter. Others keep working; Alt+Enter / Ctrl+J are the fallback.
+    // from Enter. Others keep working, but Shift+Enter then cannot add a line.
     if matches!(supports_keyboard_enhancement(), Ok(true))
         && execute!(
             out,

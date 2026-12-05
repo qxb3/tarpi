@@ -136,7 +136,7 @@ Everything else is in the [full command list](#all-commands) below.
 
 ```
 Enter             send your message
-Shift+Enter       new line in your message (or Alt+Enter, or Ctrl+J)
+Shift+Enter       new line in your message
 Esc               stop the reply that is being written
 Ctrl+R            get a different reply
 Ctrl+K            keep writing the last reply (continue)
@@ -278,7 +278,7 @@ older one is kept as `<file>.conflict-<time>`.
 | `command not found: tarpi` | See [install](#install) above. |
 | `encryption settings do not match` (on `tarpi connect`; `tarpi serve` logs `refused: encryption mismatch`) | `sync: encrypted` is set differently on the two machines. Set it the same (`true` is the default and the safe one) and restart `tarpi serve`. |
 | can't select text with the mouse | Hold **Shift** while selecting. |
-| Shift+Enter does nothing | Your terminal is old. Use Alt+Enter or Ctrl+J. |
+| Shift+Enter does nothing | Your terminal cannot tell Shift+Enter from Enter. Use a terminal with the kitty keyboard protocol. |
 
 ## more help
 

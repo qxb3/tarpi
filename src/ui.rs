@@ -660,7 +660,7 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 const HELP: &[&str] = &[
     "Enter            send (saves, while editing a message)",
-    "Shift+Enter      new line (also Alt+Enter, Ctrl+J)",
+    "Shift+Enter      new line",
     "                 an empty box asks the character to reply",
     "Ctrl+K           continue the last reply (/continue, /c)",
     "Ctrl+R           regenerate last reply (replaces it and its swipes)",
