@@ -1168,7 +1168,9 @@ impl Input {
         self.clamp_normal();
     }
 
-    /// In NORMAL mode the cursor sits on a character, never past the end.
+    /// In NORMAL mode the cursor sits on a character, never past the end,
+    /// except on the empty line after a final newline: that line has no
+    /// character to sit on, so the cursor stays just past the newline there.
     pub fn clamp_normal(&mut self) {
         if self.mode != Mode::Normal && self.mode != Mode::Visual {
             return;
@@ -1176,6 +1178,12 @@ impl Input {
         let ch = self.chars();
         if ch.is_empty() {
             self.cursor = 0;
+            return;
+        }
+        if self.cursor > ch.len() {
+            self.cursor = ch.len();
+        }
+        if self.cursor == ch.len() && ch[ch.len() - 1] == '\n' {
             return;
         }
         if self.cursor >= ch.len() {
@@ -2485,6 +2493,26 @@ mod tests {
         i.normal_key('V', 10); // leave VISUAL
         i.normal_key('j', 10);
         assert!(i.cursor > 0 && i.cursor < 26, "still inside the first line: {}", i.cursor);
+    }
+
+    #[test]
+    fn j_reaches_the_empty_line_after_a_final_newline() {
+        let mut i = vim("aa\nbb\n");
+        i.cursor = 3; // second line
+        i.normal_key('j', 40);
+        assert_eq!(i.cursor, 6, "the empty last line is reachable");
+        let (lines, (row, col), _) = crate::ui::layout_input(&i.text, i.cursor, 40);
+        assert_eq!(row, lines.len() - 1, "the cursor is drawn on the last line");
+        assert_eq!(col, 0);
+        i.normal_key('j', 40);
+        assert_eq!(i.cursor, 6);
+        i.normal_key('k', 40);
+        assert_eq!(i.cursor, 3);
+        // Nothing to delete on the empty line, and no panic.
+        i.normal_key('j', 40);
+        i.normal_key('x', 40);
+        assert_eq!(i.text, "aa\nbb\n");
+        assert_eq!(i.cursor, 6);
     }
 
     #[test]

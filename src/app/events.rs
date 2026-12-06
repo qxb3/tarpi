@@ -377,6 +377,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn down_reaches_the_empty_last_line_in_vim_normal_mode() {
+        let mut a = app();
+        a.input.configure(true, vec!['q', 'q']);
+        a.input.insert_str("aa\nbb\n");
+        a.input.enter_normal();
+        a.input.cursor = 3;
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).await;
+        assert_eq!(a.input.cursor, 6, "the empty last line is reachable");
+    }
+
+    #[tokio::test]
     async fn j_reaches_the_last_line_in_vim_normal_mode() {
         let mut a = app();
         a.input.configure(true, vec!['q', 'q']);
