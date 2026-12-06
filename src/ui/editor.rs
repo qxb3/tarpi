@@ -1,0 +1,223 @@
+//! The text box as the UI sees it: hard-wrapping the input to the box width,
+//! finding the cursor and the spot a click landed on, and drawing one display
+//! row (selection, `:s` matches, misspelled words, card comments).
+//!
+//! The editing itself lives in `input`; the card form and the other text
+//! windows use the same wrapping and row drawing from here.
+
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use super::text::char_width;
+use crate::theme;
+
+/// Hard-wrap the input text to `width` columns and locate the cursor.
+/// Returns the display lines, the cursor as (row, column), and the char index
+/// at which each display row starts.
+pub fn layout_input(
+    text: &str,
+    cursor: usize,
+    width: usize,
+) -> (Vec<String>, (usize, usize), Vec<usize>) {
+    let width = width.max(1);
+    let mut starts: Vec<usize> = vec![0];
+    let mut lines: Vec<String> = vec![String::new()];
+    let mut col = 0usize;
+    let mut cur_pos = (0usize, 0usize);
+    let mut total = 0usize;
+
+    for (i, ch) in text.chars().enumerate() {
+        total = i + 1;
+        if ch == '\n' {
+            if i == cursor {
+                cur_pos = (lines.len() - 1, col);
+            }
+            lines.push(String::new());
+            starts.push(i + 1);
+            col = 0;
+            continue;
+        }
+        let w = char_width(ch);
+        if col + w > width && col > 0 {
+            lines.push(String::new());
+            starts.push(i);
+            col = 0;
+        }
+        if i == cursor {
+            cur_pos = (lines.len() - 1, col);
+        }
+        if let Some(last) = lines.last_mut() {
+            last.push(ch);
+        }
+        col += w;
+    }
+    if cursor >= total {
+        cur_pos = (lines.len() - 1, col);
+    }
+    // A cursor sitting exactly at the right edge would fall on the border.
+    cur_pos.1 = cur_pos.1.min(width.saturating_sub(1));
+    (lines, cur_pos, starts)
+}
+
+/// New cursor (char index) after pressing Up (`dir < 0`) or Down in the
+/// wrapped input box, keeping the on-screen column.
+pub fn vertical_target(text: &str, cursor: usize, width: usize, dir: i32) -> usize {
+    let (lines, (row, col), starts) = layout_input(text, cursor, width);
+    let total = text.chars().count();
+    let target = if dir < 0 {
+        if row == 0 {
+            return 0;
+        }
+        row - 1
+    } else {
+        if row + 1 >= lines.len() {
+            return total;
+        }
+        row + 1
+    };
+    let start = starts[target];
+    let row_len = lines[target].chars().count();
+    let mut w = 0usize;
+    let mut n = 0usize;
+    for c in lines[target].chars() {
+        if w >= col {
+            break;
+        }
+        w += char_width(c);
+        n += 1;
+    }
+    // A row that ended by wrapping has no spot of its own past its last char.
+    let wrapped = target + 1 < starts.len() && starts[target + 1] == start + row_len;
+    if wrapped && n >= row_len && row_len > 0 {
+        n = row_len - 1;
+    }
+    start + n
+}
+
+/// Char index of the spot a mouse click landed on in the wrapped input box.
+/// `row` is the display row (counted from the first row of the text, not of
+/// the visible part) and `col` the column inside the box.
+pub fn index_at(text: &str, width: usize, row: usize, col: usize) -> usize {
+    let (lines, _, starts) = layout_input(text, 0, width);
+    let row = row.min(lines.len() - 1);
+    let start = starts[row];
+    let row_len = lines[row].chars().count();
+    let mut w = 0usize;
+    let mut n = 0usize;
+    for c in lines[row].chars() {
+        let cw = char_width(c);
+        if w + cw > col {
+            break;
+        }
+        w += cw;
+        n += 1;
+    }
+    // A row that ended by wrapping has no spot of its own past its last char.
+    let wrapped = row + 1 < starts.len() && starts[row + 1] == start + row_len;
+    if wrapped && n >= row_len && row_len > 0 {
+        n = row_len - 1;
+    }
+    start + n
+}
+
+/// One display row of the input box, with the VISUAL selection (if any)
+/// drawn highlighted. `start` is the char index the row starts at.
+#[allow(clippy::too_many_arguments)]
+pub fn input_row(
+    row: &str,
+    start: usize,
+    text: &[char],
+    sel: Option<(usize, usize)>,
+    found: &[(usize, usize)],
+    replaced: bool,
+    misspelled: &[(usize, usize)],
+    comment: &[(usize, usize)],
+) -> Line<'static> {
+    if sel.is_none() && found.is_empty() && misspelled.is_empty() && comment.is_empty() {
+        return Line::from(row.to_string());
+    }
+    let theme = theme::current();
+    // VISUAL selection, and `:s` matches (yellow while the pattern is typed,
+    // green once the replacement is).
+    let sel_style = theme.highlight();
+    let find_style = theme.button_style(if replaced {
+        theme.success
+    } else {
+        theme.warning
+    });
+    // Misspelled words: underlined in the theme's red.
+    let spell_style = Style::default()
+        .add_modifier(Modifier::UNDERLINED)
+        .underline_color(theme.spell_color());
+    // `//` and `/* */` notes of a card (`/char`): muted, and no spell marks.
+    let note_style = theme.muted_style();
+    let style_at = |i: usize| -> Style {
+        if sel.map_or(false, |(s, e)| i >= s && i < e) {
+            sel_style
+        } else if found.iter().any(|&(s, e)| i >= s && i < e) {
+            find_style
+        } else if comment.iter().any(|&(s, e)| i >= s && i < e) {
+            note_style
+        } else if misspelled.iter().any(|&(s, e)| i >= s && i < e) {
+            spell_style
+        } else {
+            Style::default()
+        }
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut buf = String::new();
+    let mut buf_style = Style::default();
+    let mut idx = start;
+    for c in row.chars() {
+        let st = style_at(idx);
+        if !buf.is_empty() && st != buf_style {
+            spans.push(Span::styled(std::mem::take(&mut buf), buf_style));
+        }
+        buf_style = st;
+        buf.push(c);
+        idx += 1;
+    }
+    if !buf.is_empty() {
+        spans.push(Span::styled(buf, buf_style));
+    }
+    // A highlighted line break (or an empty highlighted line) shows as a coloured blank.
+    if text.get(idx) == Some(&'\n') {
+        let st = style_at(idx);
+        if st != Style::default() {
+            spans.push(Span::styled(" ".to_string(), st));
+        }
+    }
+    Line::from(spans)
+}
+
+/// One display row of a card field that is not being edited, with `//` and
+/// `/* */` notes drawn muted (`comment` holds their char ranges).
+pub fn comment_row(
+    row: &str,
+    start: usize,
+    base: Style,
+    comment: &[(usize, usize)],
+) -> Line<'static> {
+    if comment.is_empty() {
+        return Line::from(Span::styled(row.to_string(), base));
+    }
+    let note = theme::current().muted_style();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut buf = String::new();
+    let mut cur = base;
+    let mut idx = start;
+    for c in row.chars() {
+        let inside = comment.iter().any(|&(s, e)| idx >= s && idx < e);
+        let st = if inside { note } else { base };
+        if !buf.is_empty() && st != cur {
+            spans.push(Span::styled(std::mem::take(&mut buf), cur));
+        }
+        cur = st;
+        buf.push(c);
+        idx += 1;
+    }
+    if !buf.is_empty() {
+        spans.push(Span::styled(buf, cur));
+    }
+    Line::from(spans)
+}

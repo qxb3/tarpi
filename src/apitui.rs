@@ -6,6 +6,7 @@
 //! connection needs no changes here.
 
 use crate::conn::{self, Connection, Info, ModelEntry, ParamDef, ParamKind, Store};
+use crate::theme;
 use anyhow::Result;
 use crossterm::event::{
     Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -62,7 +63,10 @@ enum Modal {
     PickPreset(usize),
     /// Choosing the model from the backend's own list (`Provider::model_source`):
     /// the typed filter and the highlighted entry of the matches.
-    PickModel { filter: Vec<char>, sel: usize },
+    PickModel {
+        filter: Vec<char>,
+        sel: usize,
+    },
 }
 
 struct Tui {
@@ -335,7 +339,10 @@ impl Tui {
             self.say("this connection has no presets", true);
             return;
         }
-        let at = presets.iter().position(|p| self.preset_is_current(p)).unwrap_or(0);
+        let at = presets
+            .iter()
+            .position(|p| self.preset_is_current(p))
+            .unwrap_or(0);
         self.modal = Modal::PickPreset(at);
     }
 
@@ -689,7 +696,10 @@ impl Tui {
         };
         self.store.active = name.clone();
         self.dirty = true;
-        self.say(format!("'{}' will be used for chats (press s to save)", name), false);
+        self.say(
+            format!("'{}' will be used for chats (press s to save)", name),
+            false,
+        );
     }
 
     fn new_connection(&mut self) {
@@ -713,7 +723,10 @@ impl Tui {
         self.dirty = true;
         let last = self.store.connections.len() - 1;
         self.select_conn(last);
-        self.say("new connection: set its address, then press s to save", false);
+        self.say(
+            "new connection: set its address, then press s to save",
+            false,
+        );
     }
 
     fn delete_connection(&mut self) {
@@ -740,7 +753,12 @@ impl Tui {
     }
 
     fn save(&mut self) {
-        if !self.store.connections.iter().any(|c| c.name == self.store.active) {
+        if !self
+            .store
+            .connections
+            .iter()
+            .any(|c| c.name == self.store.active)
+        {
             self.store.active = self
                 .store
                 .connections
@@ -774,7 +792,11 @@ impl Tui {
             return;
         }
         match std::mem::replace(&mut self.modal, Modal::None) {
-            Modal::Edit { title, mut buf, mut cur } => {
+            Modal::Edit {
+                title,
+                mut buf,
+                mut cur,
+            } => {
                 let mut keep = true;
                 match k.code {
                     KeyCode::Esc => keep = false,
@@ -868,9 +890,7 @@ impl Tui {
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('p') => keep = false,
                     KeyCode::Up | KeyCode::Char('k') => i = i.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        i = (i + 1).min(count.saturating_sub(1))
-                    }
+                    KeyCode::Down | KeyCode::Char('j') => i = (i + 1).min(count.saturating_sub(1)),
                     KeyCode::Char(c @ '1'..='9') => {
                         let n = c as usize - '1' as usize;
                         if n < count {
@@ -887,7 +907,10 @@ impl Tui {
                     self.modal = Modal::PickPreset(i);
                 }
             }
-            Modal::PickModel { mut filter, mut sel } => {
+            Modal::PickModel {
+                mut filter,
+                mut sel,
+            } => {
                 let ids = self.match_ids(&filter);
                 let last = ids.len().saturating_sub(1);
                 let mut keep = true;
@@ -1136,7 +1159,10 @@ fn host_of(url: &str) -> String {
 
 /// The models whose id or name has every word of `filter` (any case).
 fn filter_models<'a>(list: &'a [ModelEntry], filter: &str) -> Vec<&'a ModelEntry> {
-    let words: Vec<String> = filter.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let words: Vec<String> = filter
+        .split_whitespace()
+        .map(|w| w.to_lowercase())
+        .collect();
     list.iter()
         .filter(|m| {
             let hay = format!("{} {}", m.id, m.name).to_lowercase();
@@ -1156,8 +1182,6 @@ fn short_ctx(n: i64) -> String {
     }
 }
 
-const DIM: Color = Color::Rgb(128, 128, 128);
-
 /// Column layout of the settings pane.
 struct Cols {
     label: usize,
@@ -1173,7 +1197,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
         return Line::from(Span::styled(
             format!(" {}", g),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme::warning())
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -1181,7 +1205,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
     let marker = if selected { "\u{25b8} " } else { "  " };
     let label_style = if selected {
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::accent())
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default()
@@ -1220,20 +1244,35 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
             let (shown, frac) = match d.kind {
                 ParamKind::Slider { min, max, .. } => {
                     let x = v.as_f64().unwrap_or(min);
-                    let f = if max > min { (x - min) / (max - min) } else { 0.0 };
+                    let f = if max > min {
+                        (x - min) / (max - min)
+                    } else {
+                        0.0
+                    };
                     (d.format(&v), Some(f.max(0.0).min(1.0)))
                 }
                 ParamKind::Toggle { .. } => {
                     let on = v.as_bool().unwrap_or(false);
                     (
-                        if on { "[x] on".to_string() } else { "[ ] off".to_string() },
+                        if on {
+                            "[x] on".to_string()
+                        } else {
+                            "[ ] off".to_string()
+                        },
                         None,
                     )
                 }
                 ParamKind::Number { .. } => (d.format(&v), None),
                 ParamKind::Text { .. } => {
                     let s = d.format(&v);
-                    (if s.is_empty() { "(empty)".to_string() } else { s }, None)
+                    (
+                        if s.is_empty() {
+                            "(empty)".to_string()
+                        } else {
+                            s
+                        },
+                        None,
+                    )
                 }
             };
             (d.label.to_string(), shown, changed, frac)
@@ -1243,7 +1282,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
     };
 
     let value_style = if changed {
-        Style::default().fg(Color::Yellow)
+        Style::default().fg(theme::warning())
     } else {
         Style::default()
     };
@@ -1261,7 +1300,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
             let knob = ((frac * (n - 1) as f64).round() as usize).min(n - 1);
             spans.push(Span::styled(
                 "\u{2501}".repeat(knob),
-                Style::default().fg(Color::Cyan),
+                Style::default().fg(theme::accent()),
             ));
             spans.push(Span::styled(
                 "\u{25cf}",
@@ -1271,7 +1310,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
             ));
             spans.push(Span::styled(
                 "\u{2500}".repeat(n - 1 - knob),
-                Style::default().fg(DIM),
+                Style::default().fg(theme::muted()),
             ));
             spans.push(Span::raw(" "));
             spans.push(Span::styled(
@@ -1281,7 +1320,11 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
         }
         _ => {
             let dim = value == "(empty)" || value == "(none)";
-            let style = if dim { Style::default().fg(DIM) } else { value_style };
+            let style = if dim {
+                Style::default().fg(theme::muted())
+            } else {
+                value_style
+            };
             spans.push(Span::styled(clip(&value, rest), style));
         }
     }
@@ -1329,12 +1372,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     // ---- title
     let mut title = vec![Span::styled(
         " API settings ",
-        Style::default().fg(Color::Black).bg(Color::White),
+        Style::default().fg(theme::badge_fg()).bg(theme::badge_bg()),
     )];
     if t.dirty {
         title.push(Span::styled(
             "  unsaved changes",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::warning()),
         ));
     }
     f.render_widget(Paragraph::new(Line::from(title)), chunks[0]);
@@ -1344,7 +1387,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     match t.conn() {
         None => info.push(Span::styled(
             " no connections yet: press n to add one",
-            Style::default().fg(DIM),
+            Style::default().fg(theme::muted()),
         )),
         Some(c) => {
             let label = c.provider().map(|p| p.label()).unwrap_or("?");
@@ -1352,11 +1395,14 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             if t.testing {
                 info.push(Span::styled(
                     "testing\u{2026}",
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(theme::warning()),
                 ));
             } else {
                 match &t.info {
-                    None => info.push(Span::styled("not tested (t)", Style::default().fg(DIM))),
+                    None => info.push(Span::styled(
+                        "not tested (t)",
+                        Style::default().fg(theme::muted()),
+                    )),
                     Some(Ok(i)) => {
                         let mut s = "\u{25cf} connected".to_string();
                         if !i.model.is_empty() {
@@ -1365,18 +1411,21 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                         if let Some(n) = i.n_ctx {
                             s.push_str(&format!(" \u{b7} ctx {}", n));
                         }
-                        info.push(Span::styled(s, Style::default().fg(Color::Green)));
+                        info.push(Span::styled(s, Style::default().fg(theme::success())));
                     }
                     Some(Err(e)) => info.push(Span::styled(
-                        format!("\u{25cf} {}", clip(e, area.width.saturating_sub(24) as usize)),
-                        Style::default().fg(Color::Red),
+                        format!(
+                            "\u{25cf} {}",
+                            clip(e, area.width.saturating_sub(24) as usize)
+                        ),
+                        Style::default().fg(theme::error()),
                     )),
                 }
             }
             if t.store.active == c.name {
                 info.push(Span::styled(
                     "  \u{2605} used for chats",
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(theme::warning()),
                 ));
             }
         }
@@ -1396,16 +1445,22 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Some(la) = list_area {
         let mut lines: Vec<Line> = Vec::new();
         for (i, c) in t.store.connections.iter().enumerate() {
-            let star = if c.name == t.store.active { "\u{2605} " } else { "  " };
-            let text = format!("{}{}", star, clip(&c.name, la.width.saturating_sub(6) as usize));
+            let star = if c.name == t.store.active {
+                "\u{2605} "
+            } else {
+                "  "
+            };
+            let text = format!(
+                "{}{}",
+                star,
+                clip(&c.name, la.width.saturating_sub(6) as usize)
+            );
             let style = if i == t.cur {
                 if t.focus_list {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
                 } else {
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme::accent())
                         .add_modifier(Modifier::BOLD)
                 }
             } else {
@@ -1415,9 +1470,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         }
         lines.push(Line::from(Span::styled(
             "  + new (n)",
-            Style::default().fg(DIM),
+            Style::default().fg(theme::muted()),
         )));
-        let border = if t.focus_list { Color::Cyan } else { DIM };
+        let border = if t.focus_list {
+            theme::accent()
+        } else {
+            theme::muted()
+        };
         f.render_widget(
             Paragraph::new(lines).block(
                 Block::default()
@@ -1438,7 +1497,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(if t.focus_list { DIM } else { Color::Cyan }))
+        .border_style(Style::default().fg(if t.focus_list {
+            theme::muted()
+        } else {
+            theme::accent()
+        }))
         .title(heading);
     let inner = block.inner(set_area);
     f.render_widget(block, set_area);
@@ -1461,7 +1524,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     }
     t.scroll = t.scroll.min(max_scroll);
 
-    let label_w = if w >= 56 { 22 } else { (w / 2).saturating_sub(2).max(8) };
+    let label_w = if w >= 56 {
+        22
+    } else {
+        (w / 2).saturating_sub(2).max(8)
+    };
     let value_w = 8;
     let track_w = w.saturating_sub(2 + label_w + 1 + 1 + value_w);
     let track_w = if track_w >= 6 { track_w } else { 0 };
@@ -1482,7 +1549,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     f.render_widget(
         Paragraph::new(Span::styled(
             format!(" {}", clip(&help, area.width.saturating_sub(2) as usize)),
-            Style::default().fg(DIM),
+            Style::default().fg(theme::muted()),
         )),
         chunks[3],
     );
@@ -1495,7 +1562,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             let head = format!(" {}: ", title);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled(head.clone(), Style::default().fg(Color::Cyan)),
+                    Span::styled(head.clone(), Style::default().fg(theme::accent())),
                     Span::raw(text),
                 ])),
                 footer,
@@ -1506,21 +1573,29 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         Modal::Confirm(what) => {
             let name = t.conn().map(|c| c.name.clone()).unwrap_or_default();
             let q = match what {
-                Confirm::Quit => " Save changes? [y] save and quit  [n] discard  [any] cancel".to_string(),
+                Confirm::Quit => {
+                    " Save changes? [y] save and quit  [n] discard  [any] cancel".to_string()
+                }
                 Confirm::Delete => format!(" Delete '{}'? [y/N]", name),
-                Confirm::ResetAll => format!(" Reset every setting of '{}' to its default? [y/N]", name),
+                Confirm::ResetAll => {
+                    format!(" Reset every setting of '{}' to its default? [y/N]", name)
+                }
             };
             f.render_widget(
                 Paragraph::new(Span::styled(
                     clip(&q, area.width as usize),
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(theme::warning()),
                 )),
                 footer,
             );
         }
         _ => {
             if let Some((msg, err)) = &t.status {
-                let color = if *err { Color::Red } else { Color::Green };
+                let color = if *err {
+                    theme::error()
+                } else {
+                    theme::success()
+                };
                 f.render_widget(
                     Paragraph::new(Span::styled(
                         format!(" {}", clip(msg, area.width.saturating_sub(2) as usize)),
@@ -1533,7 +1608,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 f.render_widget(
                     Paragraph::new(Span::styled(
                         clip(hints, area.width as usize),
-                        Style::default().fg(DIM),
+                        Style::default().fg(theme::muted()),
                     )),
                     footer,
                 );
@@ -1554,7 +1629,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 let mark = if t.preset_is_current(p) { "*" } else { " " };
                 let text = format!(" {}{:<9} {}", mark, p.name, p.help);
                 let style = if i == *sel {
-                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
                 } else {
                     Style::default()
                 };
@@ -1564,13 +1639,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let mut lines = lines;
         lines.push(Line::from(Span::styled(
             clip(" Enter apply  Esc cancel  * = in use", inner_w),
-            Style::default().fg(DIM),
+            Style::default().fg(theme::muted()),
         )));
         f.render_widget(
             Paragraph::new(lines).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
+                    .border_style(Style::default().fg(theme::accent()))
                     .title(" Presets (sampler settings) "),
             ),
             rect,
@@ -1588,7 +1663,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         f.render_widget(Clear, rect);
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan))
+            .border_style(Style::default().fg(theme::accent()))
             .title(" Pick a model ");
         let inner = block.inner(rect);
         f.render_widget(block, rect);
@@ -1603,7 +1678,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let head = " Filter: ";
         f.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(head, Style::default().fg(Color::Cyan)),
+                Span::styled(head, Style::default().fg(theme::accent())),
                 Span::raw(filter_s.clone()),
             ])),
             parts[0],
@@ -1651,11 +1726,15 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 let left = clip(&format!(" {}{}", mark, m.id), left_w);
                 let left = format!("{:<lw$}", left, lw = left_w);
                 let base = if i == sel {
-                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
                 } else {
                     Style::default()
                 };
-                let dim = if i == sel { base } else { Style::default().fg(DIM) };
+                let dim = if i == sel {
+                    base
+                } else {
+                    Style::default().fg(theme::muted())
+                };
                 let mut spans = vec![Span::styled(left, base)];
                 if show_right {
                     spans.push(Span::styled("  ", base));
@@ -1670,16 +1749,19 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         f.render_widget(Paragraph::new(lines), parts[2]);
 
         let (msg, color) = if t.models_loading && all == 0 {
-            (" loading the model list\u{2026}".to_string(), Color::Yellow)
+            (
+                " loading the model list\u{2026}".to_string(),
+                theme::warning(),
+            )
         } else if let (Some(e), 0) = (&t.models_err, all) {
             (
                 format!(" could not load the list: {} (Ctrl+R retries)", e),
-                Color::Red,
+                theme::error(),
             )
         } else if total == 0 && !filter_s.trim().is_empty() {
             (
                 format!(" no match: Enter uses '{}' as typed", filter_s.trim()),
-                Color::Yellow,
+                theme::warning(),
             )
         } else {
             (
@@ -1687,9 +1769,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     " {} of {} models{}",
                     total,
                     all,
-                    if t.models_loading { " (refreshing\u{2026})" } else { "" }
+                    if t.models_loading {
+                        " (refreshing\u{2026})"
+                    } else {
+                        ""
+                    }
                 ),
-                DIM,
+                theme::muted(),
             )
         };
         f.render_widget(
@@ -1705,7 +1791,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     " \u{2191}\u{2193} select  Enter pick  Esc cancel  Ctrl+U clear  Ctrl+R reload  * = in use",
                     parts[3].width as usize,
                 ),
-                Style::default().fg(DIM),
+                Style::default().fg(theme::muted()),
             )),
             parts[3],
         );
@@ -1721,7 +1807,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .enumerate()
             .map(|(i, p)| {
                 let style = if i == *sel {
-                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
                 } else {
                     Style::default()
                 };
@@ -1732,7 +1818,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             Paragraph::new(lines).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
+                    .border_style(Style::default().fg(theme::accent()))
                     .title(" New connection: kind "),
             ),
             rect,
@@ -1767,7 +1853,10 @@ pub async fn manage(term: &mut crate::Term, events: &mut EventStream) -> Result<
     let mut tui = Tui::new(store, tx, mtx);
     tui.dirty = fresh;
     if fresh {
-        tui.say("first connection created: set its address, then press s to save", false);
+        tui.say(
+            "first connection created: set its address, then press s to save",
+            false,
+        );
     }
     event_loop(term, &mut tui, &mut rx, &mut mrx, events).await
 }
@@ -1824,18 +1913,30 @@ mod tests {
     }
 
     fn ids<'a>(list: &'a [ModelEntry], f: &str) -> Vec<&'a str> {
-        filter_models(list, f).iter().map(|m| m.id.as_str()).collect()
+        filter_models(list, f)
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect()
     }
 
     #[test]
     fn filter_matches_every_word_in_id_or_name() {
         let list = vec![
-            entry("meta-llama/llama-3.3-70b-instruct", "Meta: Llama 3.3 70B Instruct"),
-            entry("anthropic/claude-3.5-sonnet", "Anthropic: Claude 3.5 Sonnet"),
+            entry(
+                "meta-llama/llama-3.3-70b-instruct",
+                "Meta: Llama 3.3 70B Instruct",
+            ),
+            entry(
+                "anthropic/claude-3.5-sonnet",
+                "Anthropic: Claude 3.5 Sonnet",
+            ),
             entry("mistralai/mistral-nemo:free", "Mistral: Nemo (free)"),
         ];
         assert_eq!(ids(&list, "").len(), 3);
-        assert_eq!(ids(&list, "LLAMA 70b"), ["meta-llama/llama-3.3-70b-instruct"]);
+        assert_eq!(
+            ids(&list, "LLAMA 70b"),
+            ["meta-llama/llama-3.3-70b-instruct"]
+        );
         assert_eq!(ids(&list, "sonnet claude"), ["anthropic/claude-3.5-sonnet"]);
         assert_eq!(ids(&list, "free"), ["mistralai/mistral-nemo:free"]);
         assert!(ids(&list, "gpt").is_empty());

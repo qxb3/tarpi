@@ -228,6 +228,8 @@ pub struct App {
     pub card_btn: Rect,
     /// The input box (with its border) and the first text row it shows.
     pub input_area: Rect,
+    /// Where the text itself starts inside the input box (clicks and cursor).
+    pub input_text_area: Rect,
     pub input_first_row: usize,
     comp: Comp,
     /// The `/commands` run so far (Up on an empty `/` walks through them).
@@ -388,6 +390,7 @@ impl App {
             send_btn: Rect::default(),
             card_btn: Rect::default(),
             input_area: Rect::default(),
+            input_text_area: Rect::default(),
             comp: Comp::default(),
             cmd_hist: History::load(),
             hist_pos: None,

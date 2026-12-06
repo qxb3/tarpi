@@ -24,6 +24,10 @@ pub struct FileConfig {
     /// (`/char`, `/persona`, `/lore`): misspelled words get a red underline.
     /// Default false (off).
     pub spellcheck: Option<bool>,
+    /// The look of the screens: `default` (cyan borders, name badges) or
+    /// `modern` (flat, after opencode's TUI). Default `default`.
+    /// `/theme` changes it for the current run.
+    pub theme: Option<String>,
     /// `sync:` section: sharing between devices (`tarpi serve` / `tarpi connect`).
     sync: Option<SyncSection>,
     mouse: Option<MouseConfig>,
@@ -177,7 +181,10 @@ pub fn vector_memory_path() -> Option<PathBuf> {
 
 /// Read the vector memory settings from `text`; a missing key keeps its default.
 fn parse_vector_memory(text: &str) -> VectorMemoryConfig {
-    if text.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')) {
+    if text
+        .lines()
+        .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+    {
         return VectorMemoryConfig::default();
     }
     serde_yaml::from_str(text).unwrap_or_default()
@@ -196,7 +203,8 @@ pub fn load_vector_memory() -> VectorMemoryConfig {
 pub fn save_vector_memory(cfg: &VectorMemoryConfig) -> Result<()> {
     let path = vector_memory_path().context("no config folder")?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
     // Written whole or not at all: `tarpi serve` may read the file while it is
     // saved, and a half-written one reads as "off, all defaults".
@@ -280,6 +288,15 @@ impl FileConfig {
     pub fn msg_separator(&self) -> MsgSeparatorConfig {
         self.msg_separator.clone().unwrap_or_default()
     }
+
+    /// The theme the screens are drawn with. Unknown names are refused by
+    /// `load`; an old config without the key gets the Default theme.
+    pub fn theme(&self) -> crate::theme::Kind {
+        self.theme
+            .as_deref()
+            .and_then(crate::theme::Kind::parse)
+            .unwrap_or(crate::theme::Kind::Default)
+    }
 }
 
 /// A commented starting point, written the first time tarpi runs without
@@ -310,6 +327,13 @@ const TEMPLATE: &str = "\
 # line), and the character's and your persona's names are always accepted.
 # Off by default.
 # spellcheck: false
+
+# The look of the screens: default (cyan borders and name badges, the one
+# tarpi has always had) or modern (flat and quiet, after opencode's TUI: a
+# shaded borderless composer with a filled SEND chip, rails instead of boxes,
+# and your terminal's own colours).
+# /theme switches it for the current run without touching this file.
+# theme: default
 
 # Sharing between devices (`tarpi serve` / `tarpi connect`).
 sync:
@@ -473,7 +497,11 @@ pub fn load() -> Result<FileConfig> {
         let text = std::fs::read_to_string(&yaml)
             .with_context(|| format!("reading {}", yaml.display()))?;
         // An empty (or all-comment) file parses as "nothing set".
-        if text.trim().is_empty() || text.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')) {
+        if text.trim().is_empty()
+            || text
+                .lines()
+                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+        {
             FileConfig::default()
         } else {
             serde_yaml::from_str(&text).with_context(|| format!("parsing {}", yaml.display()))?
@@ -515,6 +543,15 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
             cfg.msg_separator().ch
         );
     }
+    if let Some(name) = &cfg.theme {
+        if crate::theme::Kind::parse(name).is_none() {
+            bail!(
+                "{}: theme must be default or modern, got '{}'",
+                yaml.display(),
+                name
+            );
+        }
+    }
     if cfg.vim().enabled && cfg.vim().leader_char().is_none() {
         bail!(
             "{}: vim.leader must be a single character that is not a letter or digit \
@@ -539,7 +576,9 @@ pub fn read_text() -> String {
 pub fn parse_text(text: &str) -> Result<FileConfig> {
     let name = std::path::Path::new("config.yaml");
     let cfg = if text.trim().is_empty()
-        || text.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+        || text
+            .lines()
+            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
     {
         FileConfig::default()
     } else {
@@ -553,7 +592,8 @@ pub fn parse_text(text: &str) -> Result<FileConfig> {
 pub fn write_text(text: &str) -> Result<()> {
     let path = config_path().context("no config folder")?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
 }
@@ -606,10 +646,17 @@ mod tests {
         let d = parse_text("autopair: false\n").unwrap().sync();
         assert_eq!(
             d,
-            SyncConfig { serve_url: None, serve_trust_all: false, encrypted: true }
+            SyncConfig {
+                serve_url: None,
+                serve_trust_all: false,
+                encrypted: true
+            }
         );
         assert_eq!(parse_text(TEMPLATE).unwrap().sync(), d);
-        let cfg = parse_text("sync:\n  serve_url: 10.0.0.2:9000\n  serve_trust_all: true\n  encrypted: false\n").unwrap();
+        let cfg = parse_text(
+            "sync:\n  serve_url: 10.0.0.2:9000\n  serve_trust_all: true\n  encrypted: false\n",
+        )
+        .unwrap();
         let s = cfg.sync();
         assert_eq!(s.serve_url.as_deref(), Some("10.0.0.2:9000"));
         assert!(s.serve_trust_all);

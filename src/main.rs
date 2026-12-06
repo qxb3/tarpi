@@ -3,10 +3,10 @@ mod apitui;
 mod app;
 mod cardedit;
 mod character;
-mod charstore;
-mod chatstore;
 mod charimg;
+mod charstore;
 mod chat;
+mod chatstore;
 mod clipboard;
 mod cmds;
 mod config;
@@ -15,6 +15,7 @@ mod connect;
 mod fmttui;
 mod formatting;
 mod gen;
+mod greetask;
 mod health;
 mod history;
 mod import;
@@ -23,12 +24,11 @@ mod importask;
 mod input;
 mod jv;
 mod leakguard;
-mod lorebook;
-mod memory;
-mod lorestore;
-mod greetask;
 mod loreask;
+mod lorebook;
+mod lorestore;
 mod loretui;
+mod memory;
 mod mirror;
 mod note;
 mod pathcomp;
@@ -43,6 +43,7 @@ mod summary;
 mod sysprompt;
 mod termcolors;
 mod textgen;
+mod theme;
 mod tokens;
 mod ui;
 mod wire;
@@ -56,9 +57,7 @@ use crossterm::{
         PushKeyboardEnhancementFlags,
     },
     execute,
-    terminal::{
-        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
-    },
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use futures_util::StreamExt;
 use ratatui::{backend::CrosstermBackend, Terminal};
@@ -590,6 +589,8 @@ async fn main() -> Result<()> {
         None => {}
     }
     let cfg = config::load()?;
+    // The look of every screen (`theme:` in config.yaml).
+    theme::set(cfg.theme());
     // Copies of card lorebooks saved by an older version may name the wrong character.
     lorestore::repair_at_startup(config::lorebooks_dir(), &charstore::list());
 
@@ -693,7 +694,10 @@ async fn main() -> Result<()> {
         let mut settings = config::base_settings();
         persona::normalize(&mut settings);
         let user_name = persona::current().name;
-        let persona_text = jstr(settings.get("power_user").unwrap_or(&Value::Null), "persona_description");
+        let persona_text = jstr(
+            settings.get("power_user").unwrap_or(&Value::Null),
+            "persona_description",
+        );
 
         let explicit = matches!(want, Want::File(_));
         let (file, created_new) = match std::mem::replace(&mut want, Want::Latest) {
@@ -723,7 +727,8 @@ async fn main() -> Result<()> {
             }
             let mut st = ChatState::from_lines(&avatar, &character.name, &file, lines);
             // Older chats get the card's alternate greetings too.
-            let synced = app::sync_greetings(&mut st.messages, &character, &user_name, &persona_text);
+            let synced =
+                app::sync_greetings(&mut st.messages, &character, &user_name, &persona_text);
             (st, synced)
         };
 
@@ -739,13 +744,7 @@ async fn main() -> Result<()> {
             });
         }
         let (gen_tx, mut gen_rx) = unbounded_channel();
-        let mut app = App::new(
-            settings,
-            character,
-            chat_state,
-            gen_tx,
-            chars_per_token,
-        );
+        let mut app = App::new(settings, character, chat_state, gen_tx, chars_per_token);
         if (created_new && !startup) || synced {
             app.save().await;
         }

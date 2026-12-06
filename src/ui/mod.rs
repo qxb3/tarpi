@@ -1,0 +1,318 @@
+//! The drawing code, built from components.
+//!
+//! Each piece of a screen is a struct that implements [`widgets::Component`]
+//! and draws itself into a rectangle: the title bar, the messages, the input
+//! box, the status row, the menus, the windows. They share the primitives in
+//! [`widgets`] (panels, buttons, menu rows) and take every colour, border and
+//! small layout decision from [`crate::theme`], so the Default and Modern
+//! themes are the same components with a different theme behind them.
+//!
+//! | module | what it draws |
+//! | --- | --- |
+//! | `prose` | one message: the styled prose, the name header, the separator |
+//! | `editor` | the input box's rows and the wrapping behind them |
+//! | `chat` | the title bar, messages, input box and status row |
+//! | `overlays` | the menus, help, `/prompt`, the pickers and the questions |
+//! | `card` | the card form window (and the forms that use it) |
+//! | `text`, `widgets`, `help` | the shared pieces |
+//!
+//! `draw` puts them in order for one frame. The parts that other modules call
+//! (the plain-text menus use [`term_cols`], the card form uses
+//! [`layout_input`], the mouse uses [`message_lines`] and the counter zones)
+//! are re-exported below, so their paths did not change with the split.
+
+mod card;
+mod chat;
+mod editor;
+mod help;
+mod overlays;
+mod prose;
+mod text;
+mod widgets;
+
+pub use self::card::draw_card_modal;
+pub use self::chat::draw_chat;
+pub use self::editor::{index_at, layout_input, vertical_target};
+pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
+pub use self::prose::{branch_zone, message_lines, swipe_zone};
+pub use self::text::term_cols;
+
+use self::overlays::{
+    CommandMenu, GreetAskView, HelpOverlay, ImageModalView, ImportAskView, LoreAskView, PickerView,
+    PosEditView, PromptOverlay, SpellMenuView,
+};
+use self::widgets::Component;
+
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+
+use crate::app::App;
+
+/// Draw one frame of the chat screen: the chat and its status row, the menus
+/// that open above the input box, then whichever window is open on top of it.
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    // Title + one message row + a 3-row input box + status row.
+    if area.width < 10 || area.height < 6 {
+        f.render_widget(Paragraph::new("too small"), area);
+        return;
+    }
+    // Start-up (see `App::startup_pick`): the character window is the whole
+    // screen; no title bar, chat or input box around it.
+    if app.startup_pick {
+        if let Some((_, p)) = app.picker.as_mut() {
+            draw_picker(f, area, p, true);
+            return;
+        }
+    }
+
+    let areas = draw_chat(f, app);
+    // The `/command` menu and, after `/import `, the path menu.
+    CommandMenu {
+        app,
+        input_area: areas.input_area,
+        top: areas.menu_top,
+    }
+    .render(f, area);
+
+    // ---- windows (help, /char, /chars, /chats, /persona, /char-img)
+    let modal = areas.modal;
+    let mut overlay_open = true;
+    if app.show_help {
+        HelpOverlay { app, area: modal }.render(f, modal);
+    } else if let Some(a) = app.import_ask.as_mut() {
+        ImportAskView { ask: a }.render(f, modal);
+    } else if let Some(a) = app.greet_ask.as_mut() {
+        GreetAskView { ask: a }.render(f, modal);
+    } else if let Some(a) = app.lore_ask.as_mut() {
+        LoreAskView { ask: a }.render(f, modal);
+    } else if let Some(v) = app.prompt_view.as_mut() {
+        PromptOverlay { view: v }.render(f, modal);
+    } else if let Some(m) = app.image_modal.as_mut() {
+        ImageModalView { m }.render(f, modal);
+    } else if app.card_modal.is_some() {
+        app.spell_names();
+        app.spell_touch();
+        let rested = app.spell_rested();
+        // The `/config` window (YAML) is never spell checked.
+        let no_spell = app.config_edit;
+        if let Some(m) = app.card_modal.as_mut() {
+            let sp = if no_spell { None } else { app.spell.as_mut() };
+            draw_card_modal(f, modal, m, sp, rested);
+        }
+    } else if let Some(e) = app.pos_edit.as_mut() {
+        PosEditView { edit: e }.render(f, modal);
+    } else if let Some((_, p)) = app.picker.as_mut() {
+        PickerView {
+            picker: p,
+            full: false,
+        }
+        .render(f, modal);
+    } else {
+        overlay_open = false;
+    }
+
+    // The cursor: the `:` command line takes it, then the input box.
+    if !overlay_open {
+        if let Some(pos) = areas.cmd_cursor {
+            f.set_cursor_position(pos);
+        } else if let Some(pos) = areas.input_cursor {
+            f.set_cursor_position(pos);
+        }
+    }
+    // The spelling menu goes over everything else.
+    SpellMenuView {
+        app,
+        input_area: areas.input_area,
+        top: areas.menu_top,
+    }
+    .render(f, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::character::Character;
+    use crate::chat::{self, ChatState};
+    use crate::theme::{self, Kind};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    /// The live theme is a global; the drawing tests take turns setting it.
+    static THEME_LOCK: Mutex<()> = Mutex::new(());
+
+    fn sample_app() -> App {
+        let settings = json!({
+            "main_api": "textgenerationwebui",
+            "power_user": {"persona_description": ""}
+        });
+        let card = json!({
+            "name": "Tarpi",
+            "first_mes": "*waves.* \"Hello there.\"",
+            "avatar": "Tarpi.png"
+        });
+        let character = Character::from_value(&card);
+        let mut state = ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01");
+        state.messages.push(chat::greeting_message(
+            "Tarpi",
+            &["*waves.* \"Hello there.\"".to_string()],
+        ));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        App::new(settings, character, state, tx, 3.2)
+    }
+
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        let buf = term.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// The Modern theme's windows are solid: the composer and the dialogs sit
+    /// on `panel_bg`, not on the terminal's own background.
+    #[test]
+    fn modern_panels_are_filled() {
+        use ratatui::style::Color;
+        let _guard = THEME_LOCK.lock().unwrap();
+        theme::set(Kind::Modern);
+        let t = theme::current();
+        assert_ne!(t.panel_bg, Color::Reset);
+        let mut app = sample_app();
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row = |needle: &str| {
+            (0..buf.area.height).find(|&y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains(needle)
+            })
+        };
+        // The borderless composer is still a filled panel: its text row and
+        // its meta row both sit on `panel_bg`, behind a `┃` rail in the accent
+        // colour down the left edge.
+        let y = app.input_text_area.y;
+        for x in 0..80 {
+            assert_eq!(buf[(x, y)].bg, t.panel_bg, "composer cell {x}");
+        }
+        assert_eq!(buf[(0, y)].symbol(), "\u{2503}");
+        assert_eq!(buf[(0, y)].fg, t.accent);
+        // The mode is a padded badge in the Default theme's INSERT green; the
+        // send chip is filled in the accent colour at the other end.
+        let y = row("INSERT").expect("mode row");
+        assert_eq!(buf[(3, y)].bg, t.success);
+        assert_eq!(buf[(74, y)].bg, t.accent);
+        // The chip's label is upper case, and the panel has a blank row under
+        // the meta row.
+        assert!(row("SEND").is_some(), "send chip label");
+        for x in 0..80 {
+            assert_eq!(buf[(x, y + 1)].bg, t.panel_bg, "composer foot cell {x}");
+        }
+        // The hint row under the composer is still the terminal's background.
+        let y = row("enter send").expect("hint row");
+        assert_eq!(buf[(0, y)].bg, Color::Reset);
+        // A dialog fills its whole panel, title and hint rows included.
+        app.show_help = true;
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let y = (0..buf.area.height)
+            .find(|&y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("send (saves")
+            })
+            .expect("help row");
+        for x in 25..55 {
+            assert_eq!(buf[(x, y)].bg, t.panel_bg, "help cell {x}");
+        }
+        // Menus sit on `element_bg`, one shade lighter than a dialog, and the
+        // chosen row is filled with the primary colour right across.
+        app.show_help = false;
+        app.input.text = "/".to_string();
+        app.input.cursor = 1;
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let y = (0..buf.area.height)
+            .find(|&y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("/help (/h)")
+            })
+            .expect("menu row");
+        assert_eq!(buf[(1, y)].bg, t.element_bg);
+        assert_eq!(buf[(3, y)].bg, t.primary);
+        assert_eq!(buf[(79, y)].bg, Color::Reset);
+        theme::set(Kind::Default);
+    }
+
+    #[test]
+    fn both_themes_draw_the_whole_chat() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        for kind in Kind::ALL {
+            theme::set(kind);
+            let mut app = sample_app();
+            for (w, h) in [(80, 24), (44, 16), (30, 10), (11, 7)] {
+                let text = screen(&mut app, w, h);
+                // Every size shows the character, and none panics on the way.
+                assert!(text.contains("Tarpi"), "title missing in {}", kind.name());
+            }
+            let text = screen(&mut app, 80, 24);
+            assert!(
+                text.contains("Tarpi/Tarpi01"),
+                "{}: no chat name",
+                kind.name()
+            );
+            assert!(text.contains("Hello there"), "{}: no message", kind.name());
+            // The empty box has no placeholder; the Modern theme puts its key
+            // hints under it instead.
+            assert!(
+                !text.contains("Ask anything"),
+                "{}: placeholder",
+                kind.name()
+            );
+            assert_eq!(
+                text.contains("shift+enter"),
+                kind == Kind::Modern,
+                "{}: hint row",
+                kind.name()
+            );
+            // The windows over the chat draw with the same theme, and none
+            // of them panics at this size either.
+            app.show_help = true;
+            assert!(screen(&mut app, 80, 24).contains("help"));
+            app.show_help = false;
+            app.picker = Some((
+                crate::app::PickKind::Chats,
+                crate::picker::Picker::new(
+                    "chats",
+                    vec![crate::picker::Item {
+                        key: "Tarpi01".to_string(),
+                        label: "Tarpi01".to_string(),
+                        detail: "1 message".to_string(),
+                        current: true,
+                        deletable: true,
+                        editable: false,
+                    }],
+                ),
+            ));
+            assert!(screen(&mut app, 80, 24).contains("Tarpi01"));
+            app.picker = None;
+        }
+        theme::set(Kind::Default);
+    }
+}

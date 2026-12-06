@@ -2,8 +2,8 @@
 //!
 //! At start-up (in raw mode, before the event loop reads the keyboard) tarpi
 //! asks the terminal for its default foreground (`OSC 10`), background
-//! (`OSC 11`), its palette yellow (`OSC 4;3`) and red (`OSC 4;1`, for the
-//! spell checker's underline), then a `DA1` query as the
+//! (`OSC 11`), and the palette entries the screens use (`OSC 4;1` to `OSC
+//! 4;6`: red, green, yellow, blue, magenta, cyan), then a `DA1` query as the
 //! last one: every terminal answers that, so once its reply is in we know no
 //! more answers are coming and there is no fixed wait. A terminal that does
 //! not answer (or a non-Unix system) costs at most 300 ms once, and the
@@ -55,6 +55,16 @@ pub struct Palette {
     pub red: Rgb,
     /// `red` was reported by the terminal (otherwise the indexed red is used).
     pub red_real: bool,
+    /// The rest of the terminal's palette (`OSC 4;2` to `OSC 4;6`), used for
+    /// the screens' colours so they match the terminal's theme.
+    pub green: Rgb,
+    pub green_real: bool,
+    pub blue: Rgb,
+    pub blue_real: bool,
+    pub magenta: Rgb,
+    pub magenta_real: bool,
+    pub cyan: Rgb,
+    pub cyan_real: bool,
 }
 
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
@@ -129,6 +139,35 @@ impl Palette {
             Color::Red
         }
     }
+
+    /// An ANSI colour of the terminal's theme (1 red, 2 green, 3 yellow,
+    /// 4 blue, 5 magenta, 6 cyan): its reported RGB, or the indexed colour
+    /// when the terminal did not report it.
+    pub fn ansi(&self, idx: u8) -> Color {
+        let (c, real) = self.ansi_pair(idx);
+        if real {
+            rgb(c)
+        } else {
+            Color::Indexed(idx)
+        }
+    }
+
+    /// The RGB of [`ansi`](Palette::ansi): reported, or the guess used when it
+    /// was not (for working out readable text on top of it).
+    pub fn ansi_rgb(&self, idx: u8) -> Rgb {
+        self.ansi_pair(idx).0
+    }
+
+    fn ansi_pair(&self, idx: u8) -> (Rgb, bool) {
+        match idx {
+            1 => (self.red, self.red_real),
+            2 => (self.green, self.green_real),
+            3 => (self.yellow, self.yellow_real),
+            4 => (self.blue, self.blue_real),
+            5 => (self.magenta, self.magenta_real),
+            _ => (self.cyan, self.cyan_real),
+        }
+    }
 }
 
 /// Guesses when the terminal does not answer.
@@ -141,6 +180,14 @@ fn guess(light: bool) -> Palette {
             yellow_real: false,
             red: (205, 49, 49),
             red_real: false,
+            green: (0, 205, 0),
+            green_real: false,
+            blue: (0, 0, 238),
+            blue_real: false,
+            magenta: (205, 0, 205),
+            magenta_real: false,
+            cyan: (0, 205, 205),
+            cyan_real: false,
         }
     } else {
         Palette {
@@ -150,6 +197,14 @@ fn guess(light: bool) -> Palette {
             yellow_real: false,
             red: (205, 49, 49),
             red_real: false,
+            green: (0, 205, 0),
+            green_real: false,
+            blue: (0, 0, 238),
+            blue_real: false,
+            magenta: (205, 0, 205),
+            magenta_real: false,
+            cyan: (0, 205, 205),
+            cyan_real: false,
         }
     }
 }
@@ -193,6 +248,10 @@ fn from_reply(reply: &str) -> Palette {
     let bg = find_color(reply, "\x1b]11;");
     let yellow = find_color(reply, "\x1b]4;3;");
     let red = find_color(reply, "\x1b]4;1;");
+    let green = find_color(reply, "\x1b]4;2;");
+    let blue = find_color(reply, "\x1b]4;4;");
+    let magenta = find_color(reply, "\x1b]4;5;");
+    let cyan = find_color(reply, "\x1b]4;6;");
     let light = match bg {
         Some(b) => luminance(b) > 128.0,
         None => colorfgbg_is_light(),
@@ -205,6 +264,14 @@ fn from_reply(reply: &str) -> Palette {
         yellow_real: yellow.is_some(),
         red: red.unwrap_or(base.red),
         red_real: red.is_some(),
+        green: green.unwrap_or(base.green),
+        green_real: green.is_some(),
+        blue: blue.unwrap_or(base.blue),
+        blue_real: blue.is_some(),
+        magenta: magenta.unwrap_or(base.magenta),
+        magenta_real: magenta.is_some(),
+        cyan: cyan.unwrap_or(base.cyan),
+        cyan_real: cyan.is_some(),
     };
     // A theme that reports the same colour for both would make narration
     // vanish: fall back to the guess for the pair.
@@ -234,8 +301,12 @@ fn ask_terminal() -> Option<String> {
         return None;
     }
     let mut out = std::io::stdout();
-    out.write_all(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;1;?\x1b\\\x1b[c")
-        .ok()?;
+    out.write_all(
+        b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\
+          \x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\
+          \x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b[c",
+    )
+    .ok()?;
     out.flush().ok()?;
 
     let deadline = Instant::now() + Duration::from_millis(300);

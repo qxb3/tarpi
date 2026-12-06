@@ -25,8 +25,16 @@ impl App {
                 m.sync();
                 config::VectorMemoryConfig {
                     enabled: m.value("enabled") == "on",
-                    results: note::parse_number(&m.value("results"), crate::cardedit::VECTOR_MAX_RESULTS).unwrap_or(3),
-                    recent: note::parse_number(&m.value("recent"), crate::cardedit::VECTOR_MAX_RECENT).unwrap_or(12),
+                    results: note::parse_number(
+                        &m.value("results"),
+                        crate::cardedit::VECTOR_MAX_RESULTS,
+                    )
+                    .unwrap_or(3),
+                    recent: note::parse_number(
+                        &m.value("recent"),
+                        crate::cardedit::VECTOR_MAX_RECENT,
+                    )
+                    .unwrap_or(12),
                     min_score: note::parse_number(&m.value("min_score"), 100).unwrap_or(15),
                     depth: note::parse_number(&m.value("depth"), note::MAX_DEPTH).unwrap_or(4),
                     role: m.value("role"),
@@ -51,7 +59,15 @@ impl App {
             self.vector_edit = false;
         } else {
             if let Some(m) = self.card_modal.as_mut() {
-                for k in ["enabled", "results", "recent", "min_score", "depth", "role", "template"] {
+                for k in [
+                    "enabled",
+                    "results",
+                    "recent",
+                    "min_score",
+                    "depth",
+                    "role",
+                    "template",
+                ] {
                     m.mark_saved(k);
                 }
             }
@@ -112,6 +128,8 @@ impl App {
     /// come here). `serve_url` / `serve_trust_all` are only read when
     /// `tarpi serve` / `tarpi connect` start, so they need a restart.
     pub fn apply_config(&mut self, cfg: &config::FileConfig) {
+        // The look of every screen (`theme:`): a save in `/config` applies it live.
+        crate::theme::set(cfg.theme());
         self.vim = cfg.vim().enabled;
         self.input.configure(cfg.vim().enabled, cfg.vim().keys());
         self.input.set_autopair(cfg.autopair.unwrap_or(true));
@@ -136,6 +154,38 @@ impl App {
         self.chars_per_token = cfg.chars_per_token.unwrap_or(3.2);
         // The token estimate (and so the status row) depends on it.
         self.settings_ver += 1;
+    }
+
+    /// `/theme [name]`: switch the look of the screens for this run. Without
+    /// a name it goes to the next theme; `theme:` in config.yaml keeps it for
+    /// the next start (`/config` edits it, other keys and comments intact).
+    pub fn switch_theme(&mut self, name: &str) {
+        let kind = if name.is_empty() {
+            crate::theme::current_kind().next()
+        } else {
+            match crate::theme::Kind::parse(name) {
+                Some(k) => k,
+                None => {
+                    let names: Vec<&str> =
+                        crate::theme::Kind::ALL.iter().map(|k| k.name()).collect();
+                    self.set_status(
+                        format!("unknown theme '{}' (try {})", name, names.join(", ")),
+                        true,
+                    );
+                    return;
+                }
+            }
+        };
+        crate::theme::set(kind);
+        self.set_status(
+            format!(
+                "theme: {} \u{2014} {} (put `theme: {}` in /config to keep it)",
+                kind.name(),
+                kind.about(),
+                kind.name()
+            ),
+            false,
+        );
     }
 
     /// Ctrl+S in the Author's Note form: keep the note in the chat file and

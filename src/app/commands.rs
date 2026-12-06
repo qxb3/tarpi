@@ -94,7 +94,10 @@ impl App {
                 }
                 "import" => {
                     // Everything after the command is the card: a path, a link or JSON.
-                    let arg = cmd.trim_start_matches(|c: char| !c.is_whitespace()).trim().to_string();
+                    let arg = cmd
+                        .trim_start_matches(|c: char| !c.is_whitespace())
+                        .trim()
+                        .to_string();
                     if arg.is_empty() {
                         known = false;
                         // Ready for the path (Tab opens its menu).
@@ -128,6 +131,12 @@ impl App {
                 "config" | "settings" => {
                     self.input.clear();
                     self.open_config().await;
+                }
+                "theme" | "themes" | "look" => {
+                    // `/theme` on its own switches to the next one.
+                    let name = cmd.trim_start_matches(|c: char| !c.is_whitespace()).trim();
+                    self.input.clear();
+                    self.switch_theme(name);
                 }
                 "one-shot" | "oneshot" => {
                     self.input.clear();
@@ -193,7 +202,10 @@ impl App {
                         }
                         None => {
                             known = false;
-                            self.set_status("usage: /undo [number of messages], e.g. /undo 3", true);
+                            self.set_status(
+                                "usage: /undo [number of messages], e.g. /undo 3",
+                                true,
+                            );
                         }
                     }
                 }

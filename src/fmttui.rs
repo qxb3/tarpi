@@ -5,6 +5,7 @@
 
 use crate::formatting::{self, Field, Formatting, Kind, Sec, FIELDS};
 use crate::input::{Input, Mode};
+use crate::theme;
 use crate::ui;
 use anyhow::Result;
 use crossterm::event::{
@@ -14,15 +15,13 @@ use crossterm::event::{
 use futures_util::StreamExt;
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
     Frame,
 };
 use serde_json::{json, Value};
 use unicode_width::UnicodeWidthChar;
-
-const DIM: Color = Color::Rgb(128, 128, 128);
 
 // ------------------------------------------------------------------- state
 
@@ -287,7 +286,10 @@ impl Tui {
             formatting::esc(v.as_str().unwrap_or(""))
         } else {
             // Several lines: real line breaks.
-            v.as_str().unwrap_or("").replace("\r\n", "\n").replace('\r', "\n")
+            v.as_str()
+                .unwrap_or("")
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
         };
         self.modal = Modal::Multi(Box::new(MultiEdit::open(&self.cfg, text, single)));
     }
@@ -541,7 +543,13 @@ impl Tui {
                 let one: String = text
                     .chars()
                     .filter(|c| *c == '\n' || !c.is_control())
-                    .map(|c| if c == '\n' { "\\n".to_string() } else { c.to_string() })
+                    .map(|c| {
+                        if c == '\n' {
+                            "\\n".to_string()
+                        } else {
+                            c.to_string()
+                        }
+                    })
                     .collect();
                 m.input.paste_text(&one);
             } else {
@@ -785,14 +793,20 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
     match t.rows[idx] {
         Row::Header(h) => Line::from(Span::styled(
             format!(" {}", h),
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
         )),
         Row::Field(i) => {
             let fd = &FIELDS[i];
             let v = t.fmt.get(fd);
             let (text, empty) = match fd.kind {
                 Kind::Toggle => {
-                    let s = if v.as_bool().unwrap_or(false) { "[x] on" } else { "[ ] off" };
+                    let s = if v.as_bool().unwrap_or(false) {
+                        "[x] on"
+                    } else {
+                        "[ ] off"
+                    };
                     (s.to_string(), false)
                 }
                 _ => {
@@ -811,10 +825,14 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                 let pad = " ".repeat(width.saturating_sub(dwidth(&line)));
                 Line::from(Span::styled(
                     format!("{}{}", line, pad),
-                    Style::default().fg(Color::Black).bg(Color::Cyan),
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent()),
                 ))
             } else {
-                let vs = if empty { Style::default().fg(DIM) } else { Style::default() };
+                let vs = if empty {
+                    Style::default().fg(theme::muted())
+                } else {
+                    Style::default()
+                };
                 Line::from(vec![Span::raw(label), Span::styled(value, vs)])
             }
         }
@@ -824,21 +842,21 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
 /// The mode as the chat box shows it: black on a colour, on the bottom edge.
 pub(crate) fn mode_tag(input: &Input) -> Span<'static> {
     let (tag, color) = match input.mode {
-        Mode::Insert => (" INSERT ", Color::Green),
-        Mode::Normal => (" NORMAL ", Color::Magenta),
-        Mode::Command => (" COMMAND ", Color::LightBlue),
+        Mode::Insert => (" INSERT ", theme::success()),
+        Mode::Normal => (" NORMAL ", theme::special()),
+        Mode::Command => (" COMMAND ", theme::info()),
         Mode::Visual => {
             if input.visual_linewise() {
-                (" V-LINE ", Color::Yellow)
+                (" V-LINE ", theme::warning())
             } else {
-                (" VISUAL ", Color::Yellow)
+                (" VISUAL ", theme::warning())
             }
         }
     };
     Span::styled(
         tag,
         Style::default()
-            .fg(Color::Black)
+            .fg(theme::badge_fg())
             .bg(color)
             .add_modifier(Modifier::BOLD),
     )
@@ -886,7 +904,7 @@ pub(crate) fn draw_multi_marked(
     }
     m.scroll = m.scroll.min(lines.len().saturating_sub(1));
     let sel = m.input.selection();
-    let hi = Style::default().fg(Color::Black).bg(Color::Cyan);
+    let hi = Style::default().fg(theme::badge_fg()).bg(theme::accent());
     let red = crate::termcolors::palette().red_color();
     let wrong = Style::default()
         .add_modifier(Modifier::UNDERLINED)
@@ -928,20 +946,22 @@ pub(crate) fn draw_multi_marked(
     } else {
         match (vim, m.single) {
             (true, true) => " Enter accept \u{b7} Esc cancel \u{b7} \\n = line break".to_string(),
-            (true, false) => " Ctrl+S accept  :w accept  Esc leaves INSERT, then cancels".to_string(),
+            (true, false) => {
+                " Ctrl+S accept  :w accept  Esc leaves INSERT, then cancels".to_string()
+            }
             (false, true) => " Enter accept  Esc cancel  \\n = line break".to_string(),
             (false, false) => " Enter new line  Ctrl+S accept  Esc cancel".to_string(),
         }
     };
     let bstyle = match &m.note {
-        Some((_, true)) if !command => Style::default().fg(Color::Red),
-        Some((_, false)) if !command => Style::default().fg(Color::Green),
-        _ => Style::default().fg(DIM),
+        Some((_, true)) if !command => Style::default().fg(theme::error()),
+        Some((_, false)) if !command => Style::default().fg(theme::success()),
+        _ => Style::default().fg(theme::muted()),
     };
     shown.push(Line::from(Span::styled(clip(&bottom, iw), bstyle)));
     let mut block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan))
+        .border_style(Style::default().fg(theme::accent()))
         .title(format!(" {} ", title));
     // The mode tag only exists with the vim modes on (config `vim.enabled`).
     if vim {
@@ -990,17 +1010,20 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     // ---- title
     let mut title = vec![Span::styled(
         " Formatting ",
-        Style::default().fg(Color::Black).bg(Color::White),
+        Style::default().fg(theme::badge_fg()).bg(theme::badge_bg()),
     )];
     if t.dirty() {
-        title.push(Span::styled("  unsaved changes", Style::default().fg(Color::Yellow)));
+        title.push(Span::styled(
+            "  unsaved changes",
+            Style::default().fg(theme::warning()),
+        ));
     }
     f.render_widget(Paragraph::new(Line::from(title)), chunks[0]);
 
     // ---- settings
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan))
+        .border_style(Style::default().fg(theme::accent()))
         .title(" Settings ");
     let inner = block.inner(chunks[1]);
     f.render_widget(block, chunks[1]);
@@ -1021,16 +1044,27 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         }
     }
     t.scroll = t.scroll.min(t.rows.len().saturating_sub(h));
-    let label_w = if w >= 56 { 24 } else { (w / 2).saturating_sub(2).max(8) };
+    let label_w = if w >= 56 {
+        24
+    } else {
+        (w / 2).saturating_sub(2).max(8)
+    };
     let end = (t.scroll + h).min(t.rows.len());
-    let lines: Vec<Line> = (t.scroll..end).map(|i| row_line(t, i, w, label_w)).collect();
+    let lines: Vec<Line> = (t.scroll..end)
+        .map(|i| row_line(t, i, w, label_w))
+        .collect();
     f.render_widget(Paragraph::new(lines), inner);
 
     // ---- full value of the selected text
     if !detail.is_empty() {
         let lines: Vec<Line> = detail
             .into_iter()
-            .map(|l| Line::from(Span::styled(format!(" {}", l), Style::default().fg(Color::Gray))))
+            .map(|l| {
+                Line::from(Span::styled(
+                    format!(" {}", l),
+                    Style::default().fg(theme::soft()),
+                ))
+            })
             .collect();
         f.render_widget(Paragraph::new(lines), chunks[2]);
     }
@@ -1040,7 +1074,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     f.render_widget(
         Paragraph::new(Span::styled(
             format!(" {}", clip(help, area.width.saturating_sub(2) as usize)),
-            Style::default().fg(DIM),
+            Style::default().fg(theme::muted()),
         )),
         chunks[3],
     );
@@ -1055,12 +1089,16 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         f.render_widget(
             Paragraph::new(Span::styled(
                 clip(q, area.width as usize),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::warning()),
             )),
             footer,
         );
     } else if let Some((msg, err)) = &t.status {
-        let color = if *err { Color::Red } else { Color::Green };
+        let color = if *err {
+            theme::error()
+        } else {
+            theme::success()
+        };
         f.render_widget(
             Paragraph::new(Span::styled(
                 format!(" {}", clip(msg, area.width.saturating_sub(2) as usize)),
@@ -1073,7 +1111,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         f.render_widget(
             Paragraph::new(Span::styled(
                 clip(hints, area.width as usize),
-                Style::default().fg(DIM),
+                Style::default().fg(theme::muted()),
             )),
             footer,
         );
@@ -1103,7 +1141,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .take(vis)
             .map(|(i, p)| {
                 let style = if i == *sel {
-                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
                 } else {
                     Style::default()
                 };
@@ -1119,12 +1157,15 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             Sec::Context => " Enter apply  Esc cancel  * = in use  (only the story string, separator and chat start change)",
             _ => " Enter apply  Esc cancel  * = in use  (the story string is kept)",
         };
-        lines.push(Line::from(Span::styled(clip(note, inner_w), Style::default().fg(DIM))));
+        lines.push(Line::from(Span::styled(
+            clip(note, inner_w),
+            Style::default().fg(theme::muted()),
+        )));
         f.render_widget(
             Paragraph::new(lines).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
+                    .border_style(Style::default().fg(theme::accent()))
                     .title(format!(" {} presets ", sec.title())),
             ),
             rect,
@@ -1137,11 +1178,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 /// Open the editor in the chat's own terminal and run it until it is quit.
 /// With no `formatting.yaml` yet it starts from the built-in defaults.
 /// Whatever was saved is in `formatting.yaml` when this returns.
-pub async fn manage(
-    term: &mut crate::Term,
-    events: &mut EventStream,
-    cfg: &Input,
-) -> Result<()> {
+pub async fn manage(term: &mut crate::Term, events: &mut EventStream, cfg: &Input) -> Result<()> {
     // A file that cannot be read still opens the editor (on the defaults), so
     // it can be fixed from here; saving keeps a copy of the old file.
     let (fmt, fresh, broken) = match Formatting::load() {
@@ -1159,7 +1196,10 @@ pub async fn manage(
             true,
         );
     } else if fresh {
-        t.say("no formatting.yaml yet: these are the defaults, press s to save them", false);
+        t.say(
+            "no formatting.yaml yet: these are the defaults, press s to save them",
+            false,
+        );
     }
     loop {
         term.draw(|f| draw(f, &mut t))?;
@@ -1226,16 +1266,27 @@ mod tests {
     #[test]
     fn an_invalid_text_is_refused_and_a_warning_is_kept() {
         let mut t = Tui::new(Formatting::default());
-        let i = t.rows.iter().position(|r| matches!(r, Row::Field(i) if FIELDS[*i].key == "story_string_depth")).unwrap();
+        let i = t
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Field(i) if FIELDS[*i].key == "story_string_depth"))
+            .unwrap();
         t.row = i;
         assert!(t.commit_edit("abc").is_err());
         assert!(!t.dirty());
         assert!(t.commit_edit("4").is_ok());
         assert!(t.dirty());
-        let j = t.rows.iter().position(|r| matches!(r, Row::Field(i) if FIELDS[*i].key == "story_string")).unwrap();
+        let j = t
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Field(i) if FIELDS[*i].key == "story_string"))
+            .unwrap();
         t.row = j;
         assert!(t.commit_edit("{{#if description}}x").is_ok());
-        assert!(t.status.as_ref().is_some_and(|(m, err)| *err && m.contains("never closed")));
+        assert!(t
+            .status
+            .as_ref()
+            .is_some_and(|(m, err)| *err && m.contains("never closed")));
     }
 
     fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
@@ -1292,7 +1343,12 @@ mod tests {
 
     #[test]
     fn every_text_opens_in_normal_mode_with_vim_and_in_insert_without() {
-        for name in ["story_string", "input_sequence", "story_string_depth", "custom_stopping_strings"] {
+        for name in [
+            "story_string",
+            "input_sequence",
+            "story_string_depth",
+            "custom_stopping_strings",
+        ] {
             let mut t = Tui::new(Formatting::default());
             select(&mut t, name);
             t.begin_edit();
@@ -1391,17 +1447,17 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_tag_has_a_background_colour() {
+    fn every_mode_has_its_own_tag_colour() {
         let mut i = Input::default();
-        for (mode, bg) in [
-            (Mode::Insert, Color::Green),
-            (Mode::Normal, Color::Magenta),
-            (Mode::Command, Color::LightBlue),
-        ] {
+        let mut seen = Vec::new();
+        for mode in [Mode::Insert, Mode::Normal, Mode::Command] {
             i.mode = mode;
             let tag = mode_tag(&i);
-            assert_eq!(tag.style.bg, Some(bg));
-            assert_eq!(tag.style.fg, Some(Color::Black));
+            let bg = tag.style.bg.expect("the tag sits on a colour");
+            assert_ne!(bg, crate::theme::badge_fg());
+            assert_eq!(tag.style.fg, Some(crate::theme::badge_fg()));
+            assert!(!seen.contains(&bg), "two modes share a colour");
+            seen.push(bg);
         }
     }
 

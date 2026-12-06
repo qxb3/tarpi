@@ -85,9 +85,7 @@ impl App {
                     match self.wheel_gesture(m.column, m.row) {
                         WheelAction::Swipe(dir) => self.swipe(dir).await,
                         WheelAction::Ignore => {}
-                        WheelAction::Scroll if up => {
-                            self.scroll = self.scroll.saturating_add(3)
-                        }
+                        WheelAction::Scroll if up => self.scroll = self.scroll.saturating_add(3),
                         WheelAction::Scroll => self.scroll = self.scroll.saturating_sub(3),
                     }
                 }
@@ -126,9 +124,7 @@ impl App {
                         if self.accept_completion(name) {
                             self.submit().await;
                         }
-                    } else if let Some(&(_, i)) =
-                        self.path_rows.iter().find(|(y, _)| *y == m.row)
-                    {
+                    } else if let Some(&(_, i)) = self.path_rows.iter().find(|(y, _)| *y == m.row) {
                         // ... and a click on a path of the `/import` menu.
                         self.accept_path(i);
                     }
@@ -148,10 +144,12 @@ impl App {
                 } else if self.msg_area.contains(pos) {
                     // Not a click yet: it may become a swipe. Decided on release.
                     self.press = Some((m.column, m.row));
-                } else if self.input_area.width > 2 && self.input_area.height > 2 {
+                } else if self.input_text_area.width > 0
+                    && self.input_text_area.height > 0
+                    && self.input_text_area.contains(pos)
+                {
                     // Click inside the input box (normal or editing): move the cursor there.
-                    let a = self.input_area;
-                    let inner = Rect::new(a.x + 1, a.y + 1, a.width - 2, a.height - 2);
+                    let inner = self.input_text_area;
                     if inner.contains(pos) {
                         let row = self.input_first_row + (m.row - inner.y) as usize;
                         let col = (m.column - inner.x) as usize;

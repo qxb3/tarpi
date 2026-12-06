@@ -26,6 +26,7 @@ use crate::jv::*;
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
 use crate::pathcomp;
 use crate::spell::Checker;
+use crate::theme;
 use crate::ui::{place_spell_menu, SpellPlace};
 use anyhow::Result;
 use crossterm::event::{
@@ -33,19 +34,17 @@ use crossterm::event::{
     MouseEventKind,
 };
 use futures_util::StreamExt;
-use serde_json::Value;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
-
-const DIM: Color = Color::Rgb(128, 128, 128);
+use serde_json::Value;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------------- state
 
@@ -235,7 +234,8 @@ impl LoreSpell {
     /// highlighted entry in; Esc closes it. Returns false when the key is not
     /// for the menu (which then closes).
     fn key(&mut self, inp: &mut Input, k: &KeyEvent) -> bool {
-        if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        if k.modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             || !matches!(inp.mode, Mode::Insert | Mode::Normal)
         {
             self.menu = None;
@@ -328,7 +328,11 @@ fn join_list(items: &[String]) -> String {
 fn split_list(text: &str) -> Vec<String> {
     fn push_item(out: &mut Vec<String>, cur: &mut String, written_quoted: bool) {
         let item = std::mem::take(cur);
-        let item = if written_quoted { item } else { item.trim().to_string() };
+        let item = if written_quoted {
+            item
+        } else {
+            item.trim().to_string()
+        };
         if !item.is_empty() {
             out.push(item);
         }
@@ -371,7 +375,9 @@ fn split_list(text: &str) -> Vec<String> {
 /// The windows that take a number: (is it a number window, may it be negative).
 fn numeric_target(t: Target) -> Option<bool> {
     match t {
-        Target::Book(BF::ScanDepth) | Target::Book(BF::TokenBudget) | Target::Item(EF::Depth) => Some(false),
+        Target::Book(BF::ScanDepth) | Target::Book(BF::TokenBudget) | Target::Item(EF::Depth) => {
+            Some(false)
+        }
         Target::Item(EF::Order) => Some(true),
         _ => None,
     }
@@ -399,7 +405,8 @@ fn clean_number_window(m: &mut MultiEdit, negative: bool) {
 }
 
 /// Shown when "On for" is used while the book is on for every chat.
-const CHARS_OFF: &str = "'On for every chat' is on, so this list is not needed: switch it off to choose characters";
+const CHARS_OFF: &str =
+    "'On for every chat' is on, so this list is not needed: switch it off to choose characters";
 
 fn char_stem(s: &str) -> String {
     let l = s.trim().to_lowercase();
@@ -845,7 +852,10 @@ impl Tui {
                 self.reload();
                 self.select_book(&b.id);
                 self.say(
-                    format!("copied as '{}' (on for nobody yet: open it to choose)", b.name),
+                    format!(
+                        "copied as '{}' (on for nobody yet: open it to choose)",
+                        b.name
+                    ),
                     false,
                 );
             }
@@ -901,7 +911,10 @@ impl Tui {
             }
         }
         if found.is_empty() && copied > 0 {
-            self.say("every lorebook in your characters' cards is already copied here", false);
+            self.say(
+                "every lorebook in your characters' cards is already copied here",
+                false,
+            );
         } else if found.is_empty() {
             self.say("none of your characters has a lorebook in its card", true);
         } else {
@@ -932,7 +945,9 @@ impl Tui {
         }
         let at = list
             .iter()
-            .position(|(a, _)| !self.avatar.trim().is_empty() && char_stem(a) == char_stem(&self.avatar))
+            .position(|(a, _)| {
+                !self.avatar.trim().is_empty() && char_stem(a) == char_stem(&self.avatar)
+            })
             .unwrap_or(0);
         self.modal = Modal::Toggle(list, at);
     }
@@ -1041,7 +1056,11 @@ impl Tui {
             return;
         };
         let id = lorestore::slug(&b.name);
-        let name = if st { format!("{}-st.json", id) } else { format!("{}.json", id) };
+        let name = if st {
+            format!("{}-st.json", id)
+        } else {
+            format!("{}.json", id)
+        };
         let dir = std::env::current_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|_| ".".to_string());
@@ -1252,7 +1271,10 @@ impl Tui {
         } else {
             let list = imp.book.entries;
             self.change(|b| b.entries.extend(list));
-            self.say(format!("added {} entries from '{}' (s saves){}", n, name, msg), false);
+            self.say(
+                format!("added {} entries from '{}' (s saves){}", n, name, msg),
+                false,
+            );
         }
         Ok(())
     }
@@ -1281,7 +1303,11 @@ impl Tui {
             return;
         };
         let n = list.len();
-        let next = if forward { (i + 1) % n } else { (i + n - 1) % n };
+        let next = if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        };
         m.input.text = list[next].clone();
         m.input.cursor = m.input.len_chars();
         self.comp = Some((list, next));
@@ -1307,7 +1333,11 @@ impl Tui {
                 }
                 let avatar = self.avatar.clone();
                 let name = self.char_name.clone();
-                let had = self.cur.as_ref().map(|b| b.has_character(&avatar)).unwrap_or(false);
+                let had = self
+                    .cur
+                    .as_ref()
+                    .map(|b| b.has_character(&avatar))
+                    .unwrap_or(false);
                 self.change(|b| b.toggle_character(&avatar));
                 let msg = if had {
                     format!("{} taken out of the list", name)
@@ -1317,7 +1347,9 @@ impl Tui {
                 self.say(msg, false);
             }
             BF::ScanDepth => self.change(|b| b.scan_depth = (b.scan_depth + dir).max(0)),
-            BF::TokenBudget => self.change(|b| b.token_budget = (b.token_budget + dir * 100).max(0)),
+            BF::TokenBudget => {
+                self.change(|b| b.token_budget = (b.token_budget + dir * 100).max(0))
+            }
             BF::Name | BF::Description => {}
         }
     }
@@ -1363,7 +1395,12 @@ impl Tui {
     }
 
     fn open_entry(&mut self, i: usize) {
-        if self.cur.as_ref().map(|b| i < b.entries.len()).unwrap_or(false) {
+        if self
+            .cur
+            .as_ref()
+            .map(|b| i < b.entries.len())
+            .unwrap_or(false)
+        {
             self.eidx = i;
             self.screen = Screen::Entry;
             self.sels[2] = 0;
@@ -1882,14 +1919,23 @@ fn on_off(b: bool) -> &'static str {
 
 /// A single line of what a text holds (a line break shows as `↵`).
 fn one_line(s: &str) -> String {
-    s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', " \u{21b5} ")
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', " \u{21b5} ")
 }
 
 // ----------------------------------------------------------------- drawing
 
 /// A row: `label` and `value`, the label in a column; the selected row is
 /// drawn as a bar.
-fn pair_line(label: &str, label_w: usize, value: &str, empty: bool, selected: bool, width: usize) -> Line<'static> {
+fn pair_line(
+    label: &str,
+    label_w: usize,
+    value: &str,
+    empty: bool,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
     let l = format!("  {:<w$} ", clip(label, label_w), w = label_w);
     let v = clip(value, width.saturating_sub(label_w + 3));
     if selected {
@@ -1897,10 +1943,14 @@ fn pair_line(label: &str, label_w: usize, value: &str, empty: bool, selected: bo
         let pad = " ".repeat(width.saturating_sub(dwidth(&line)));
         Line::from(Span::styled(
             format!("{}{}", line, pad),
-            Style::default().fg(Color::Black).bg(Color::Cyan),
+            Style::default().fg(theme::badge_fg()).bg(theme::accent()),
         ))
     } else {
-        let vs = if empty { Style::default().fg(DIM) } else { Style::default() };
+        let vs = if empty {
+            Style::default().fg(theme::muted())
+        } else {
+            Style::default()
+        };
         Line::from(vec![Span::raw(l), Span::styled(v, vs)])
     }
 }
@@ -1911,10 +1961,10 @@ fn bar_line(text: &str, selected: bool, dim: bool, width: usize) -> Line<'static
         let pad = " ".repeat(width.saturating_sub(dwidth(&t)));
         Line::from(Span::styled(
             format!("{}{}", t, pad),
-            Style::default().fg(Color::Black).bg(Color::Cyan),
+            Style::default().fg(theme::badge_fg()).bg(theme::accent()),
         ))
     } else if dim {
-        Line::from(Span::styled(t, Style::default().fg(DIM)))
+        Line::from(Span::styled(t, Style::default().fg(theme::muted())))
     } else {
         Line::from(Span::raw(t))
     }
@@ -1981,7 +2031,9 @@ impl Tui {
         match r {
             BRow::Header(h) => Line::from(Span::styled(
                 format!(" {}", h),
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
             )),
             BRow::Setting(f) => {
                 let (v, empty) = self.book_setting_value(f, b);
@@ -1989,7 +2041,7 @@ impl Tui {
             }
             BRow::NoEntries => Line::from(Span::styled(
                 "  (no entries: n adds one, i imports some from a file)".to_string(),
-                Style::default().fg(DIM),
+                Style::default().fg(theme::muted()),
             )),
             BRow::Entry(i) => {
                 let Some(e) = b.entries.get(i) else {
@@ -2039,7 +2091,11 @@ impl Tui {
             EF::Order => (arrows(&e.order.to_string()), false),
             EF::Content => (one_line(&e.content), e.content.trim().is_empty()),
         };
-        let v = if empty && v.is_empty() { "(empty)".to_string() } else { v };
+        let v = if empty && v.is_empty() {
+            "(empty)".to_string()
+        } else {
+            v
+        };
         pair_line(ef_label(f), 22, &v, empty, idx == self.sels[2], width)
     }
 
@@ -2063,15 +2119,21 @@ impl Tui {
                              d deletes this copy, then c copies the card's book again.",
                             b.source
                         );
-                        t = if t.is_empty() { note } else { format!("{}\n\n{}", note, t) };
+                        t = if t.is_empty() {
+                            note
+                        } else {
+                            format!("{}\n\n{}", note, t)
+                        };
                     }
                     t
                 })
                 .unwrap_or_default(),
             Screen::Book => match (self.book_row(), &self.cur) {
-                (Some(BRow::Entry(i)), Some(b)) => {
-                    b.entries.get(i).map(|e| e.content.clone()).unwrap_or_default()
-                }
+                (Some(BRow::Entry(i)), Some(b)) => b
+                    .entries
+                    .get(i)
+                    .map(|e| e.content.clone())
+                    .unwrap_or_default(),
                 _ => String::new(),
             },
             Screen::Entry => self
@@ -2130,21 +2192,26 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         (Screen::Books, _) => " Lorebooks ".to_string(),
         (Screen::Book, Some(b)) => format!(" Lorebook: {} ", b.name),
         (Screen::Entry, Some(b)) => {
-            let label = b
-                .entries
-                .get(t.eidx)
-                .map(|e| e.label())
-                .unwrap_or_default();
-            format!(" {} \u{203a} {} ({}/{}) ", b.name, label, t.eidx + 1, b.entries.len())
+            let label = b.entries.get(t.eidx).map(|e| e.label()).unwrap_or_default();
+            format!(
+                " {} \u{203a} {} ({}/{}) ",
+                b.name,
+                label,
+                t.eidx + 1,
+                b.entries.len()
+            )
         }
         _ => " Lorebooks ".to_string(),
     };
     let mut title = vec![Span::styled(
         clip(&crumb, area.width.saturating_sub(20) as usize),
-        Style::default().fg(Color::Black).bg(Color::White),
+        Style::default().fg(theme::badge_fg()).bg(theme::badge_bg()),
     )];
     if t.dirty() {
-        title.push(Span::styled("  unsaved changes", Style::default().fg(Color::Yellow)));
+        title.push(Span::styled(
+            "  unsaved changes",
+            Style::default().fg(theme::warning()),
+        ));
     }
     f.render_widget(Paragraph::new(Line::from(title)), chunks[0]);
 
@@ -2156,7 +2223,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan))
+        .border_style(Style::default().fg(theme::accent()))
         .title(block_title);
     let inner = block.inner(chunks[1]);
     f.render_widget(block, chunks[1]);
@@ -2188,19 +2255,20 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     Line::from(""),
                     Line::from(Span::styled(
                         "  No lorebooks yet.".to_string(),
-                        Style::default().fg(DIM),
+                        Style::default().fg(theme::muted()),
                     )),
                     Line::from(Span::styled(
                         "  n  write a new one".to_string(),
-                        Style::default().fg(DIM),
+                        Style::default().fg(theme::muted()),
                     )),
                     Line::from(Span::styled(
-                        "  i  import a SillyTavern World Info file, a V2 lorebook or a card".to_string(),
-                        Style::default().fg(DIM),
+                        "  i  import a SillyTavern World Info file, a V2 lorebook or a card"
+                            .to_string(),
+                        Style::default().fg(theme::muted()),
                     )),
                     Line::from(Span::styled(
                         "  c  copy the lorebook that is inside a character's card".to_string(),
-                        Style::default().fg(DIM),
+                        Style::default().fg(theme::muted()),
                     )),
                 ]
             } else {
@@ -2229,7 +2297,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             f.render_widget(
                 Paragraph::new(text)
                     .wrap(Wrap { trim: false })
-                    .style(Style::default().fg(Color::Gray)),
+                    .style(Style::default().fg(theme::soft())),
                 Rect::new(
                     chunks[2].x + 1,
                     chunks[2].y,
@@ -2244,7 +2312,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     f.render_widget(
         Paragraph::new(format!(" {}", t.help()))
             .wrap(Wrap { trim: true })
-            .style(Style::default().fg(DIM)),
+            .style(Style::default().fg(theme::muted())),
         chunks[3],
     );
 
@@ -2265,12 +2333,16 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         f.render_widget(
             Paragraph::new(Span::styled(
                 clip(&q, area.width as usize),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::warning()),
             )),
             footer,
         );
     } else if let Some((msg, err)) = &t.status {
-        let color = if *err { Color::Red } else { Color::Green };
+        let color = if *err {
+            theme::error()
+        } else {
+            theme::success()
+        };
         f.render_widget(
             Paragraph::new(Span::styled(
                 format!(" {}", clip(msg, area.width.saturating_sub(2) as usize)),
@@ -2283,9 +2355,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             Paragraph::new(Span::styled(
                 format!(
                     " could not read: {}",
-                    clip(&t.problems.join("; "), area.width.saturating_sub(18) as usize)
+                    clip(
+                        &t.problems.join("; "),
+                        area.width.saturating_sub(18) as usize
+                    )
                 ),
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::error()),
             )),
             footer,
         );
@@ -2298,14 +2373,18 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         f.render_widget(
             Paragraph::new(Span::styled(
                 clip(hints, area.width as usize),
-                Style::default().fg(DIM),
+                Style::default().fg(theme::muted()),
             )),
             footer,
         );
     }
 
     // ---- text window
-    let target = if let Modal::Edit(_, tg) = &t.modal { Some(*tg) } else { None };
+    let target = if let Modal::Edit(_, tg) = &t.modal {
+        Some(*tg)
+    } else {
+        None
+    };
     if let Some(tg) = target {
         let title = t.target_title(tg);
         if let Modal::Edit(m, _) = &mut t.modal {
@@ -2317,7 +2396,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     let cursor = draw_multi_marked(f, area, title, m, &marks);
                     // The suggestions sit at the text cursor.
                     if let (Some(menu), Some((cx, cy))) = (sp.menu.as_ref(), cursor) {
-                        if let Some((rect, hits)) = place_spell_menu(f, menu, SpellPlace::At(cx, cy)) {
+                        if let Some((rect, hits)) =
+                            place_spell_menu(f, menu, SpellPlace::At(cx, cy))
+                        {
                             sp.area = rect;
                             sp.rows = hits;
                         }
@@ -2344,27 +2425,33 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .map(|(i, (avatar, name))| {
                 let on = book.map(|b| b.has_character(avatar)).unwrap_or(false);
                 let style = if i == *sel {
-                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
                 } else if on {
                     Style::default()
                 } else {
-                    Style::default().fg(DIM)
+                    Style::default().fg(theme::muted())
                 };
                 Line::from(Span::styled(
-                    clip(&format!(" {} {}", if on { "[x]" } else { "[ ]" }, name), inner_w),
+                    clip(
+                        &format!(" {} {}", if on { "[x]" } else { "[ ]" }, name),
+                        inner_w,
+                    ),
                     style,
                 ))
             })
             .collect();
         lines.push(Line::from(Span::styled(
-            clip(" Enter / Space switch  \u{2191}\u{2193} select  Esc done", inner_w),
-            Style::default().fg(DIM),
+            clip(
+                " Enter / Space switch  \u{2191}\u{2193} select  Esc done",
+                inner_w,
+            ),
+            Style::default().fg(theme::muted()),
         )));
         f.render_widget(
             Paragraph::new(lines).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
+                    .border_style(Style::default().fg(theme::accent()))
                     .title(" On for "),
             ),
             rect,
@@ -2385,7 +2472,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .take(vis)
             .map(|(i, (_, name, n))| {
                 let style = if i == *sel {
-                    Style::default().fg(Color::Black).bg(Color::Cyan)
+                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
                 } else {
                     Style::default()
                 };
@@ -2397,13 +2484,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .collect();
         lines.push(Line::from(Span::styled(
             clip(" Enter copy it as a lorebook  Esc cancel", inner_w),
-            Style::default().fg(DIM),
+            Style::default().fg(theme::muted()),
         )));
         f.render_widget(
             Paragraph::new(lines).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
+                    .border_style(Style::default().fg(theme::accent()))
                     .title(" Lorebook of a character "),
             ),
             rect,
@@ -2430,7 +2517,10 @@ pub async fn manage(
         let msg = format!("could not read: {}", t.problems.join("; "));
         t.say(msg, true);
     } else if t.books.is_empty() {
-        t.say("no lorebooks yet: n writes one, i imports one, c copies a card's", false);
+        t.say(
+            "no lorebooks yet: n writes one, i imports one, c copies a card's",
+            false,
+        );
     }
     loop {
         term.draw(|f| draw(f, &mut t))?;
@@ -2523,7 +2613,11 @@ mod tests {
         t.eidx = 0;
         t.screen = Screen::Entry;
         assert!(!t.entry_fields().contains(&EF::Depth));
-        t.sels[2] = t.entry_fields().iter().position(|f| *f == EF::Position).unwrap();
+        t.sels[2] = t
+            .entry_fields()
+            .iter()
+            .position(|f| *f == EF::Position)
+            .unwrap();
         t.adjust_item(1); // before -> after
         t.adjust_item(1); // after -> depth
         assert_eq!(t.cur.as_ref().unwrap().entries[0].place, DEPTH);
@@ -2569,7 +2663,13 @@ mod tests {
     #[test]
     fn the_characters_menu_switches_a_character() {
         let mut t = open();
-        t.modal = Modal::Toggle(vec![("Ann.png".into(), "Ann".into()), ("Bo.png".into(), "Bo".into())], 0);
+        t.modal = Modal::Toggle(
+            vec![
+                ("Ann.png".into(), "Ann".into()),
+                ("Bo.png".into(), "Bo".into()),
+            ],
+            0,
+        );
         let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
         t.on_key(key(KeyCode::Enter));
         t.on_key(key(KeyCode::Down));
@@ -2609,7 +2709,10 @@ mod tests {
             step_logic(&mut e, 1);
             seen.push((e.selective, e.logic));
         }
-        assert_eq!(seen, vec![(true, 0), (true, 3), (true, 2), (true, 1), (false, 0)]);
+        assert_eq!(
+            seen,
+            vec![(true, 0), (true, 3), (true, 2), (true, 1), (false, 0)]
+        );
         step_logic(&mut e, -1);
         assert_eq!((e.selective, e.logic), (true, 1));
         assert_eq!(logic_text(&e), "blocked if all of them appear");
@@ -2649,7 +2752,10 @@ mod tests {
         assert_eq!(split_list("a, b ,, c"), vec!["a", "b", "c"]);
         assert!(split_list(" , ").is_empty());
         // Spaces inside an item are the item's own.
-        assert_eq!(split_list("  red   dragon ,\tgold  "), vec!["red   dragon", "gold"]);
+        assert_eq!(
+            split_list("  red   dragon ,\tgold  "),
+            vec!["red   dragon", "gold"]
+        );
     }
 
     #[test]

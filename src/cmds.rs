@@ -34,11 +34,21 @@ impl Cmd {
 }
 
 const fn cmd(name: &'static str, alias: &'static str, desc: &'static str) -> Cmd {
-    Cmd { name, alias, desc, args: false }
+    Cmd {
+        name,
+        alias,
+        desc,
+        args: false,
+    }
 }
 
 const fn cmd_args(name: &'static str, alias: &'static str, desc: &'static str) -> Cmd {
-    Cmd { name, alias, desc, args: true }
+    Cmd {
+        name,
+        alias,
+        desc,
+        args: true,
+    }
 }
 
 /// In the order the menu shows them (for a given prefix, the ones whose
@@ -49,7 +59,11 @@ pub const COMMANDS: &[Cmd] = &[
     cmd("char", "", "view and edit this character's card"),
     cmd("chars", "", "switch to another character"),
     cmd("char-img", "", "show the card's picture"),
-    cmd_args("import", "", "add a character: card file or chub / pygmalion link"),
+    cmd_args(
+        "import",
+        "",
+        "add a character: card file or chub / pygmalion link",
+    ),
     cmd("persona", "", "choose who you are in the chat"),
     cmd("system", "", "choose, create or edit the system prompt"),
     cmd("prompt", "", "show the whole prompt of the next reply"),
@@ -59,6 +73,7 @@ pub const COMMANDS: &[Cmd] = &[
     cmd("formatting", "", "context and instruct templates"),
     cmd("lore", "", "lorebooks: write, import, switch on"),
     cmd("config", "", "edit config.yaml (applied when saved)"),
+    cmd("theme", "", "switch the look: default or modern"),
     cmd("new", "", "new chat with this character"),
     cmd("newchat", "nc", "delete this chat, start a new one"),
     cmd_args("regen", "", "regenerate the last reply [nudge]"),
@@ -67,8 +82,16 @@ pub const COMMANDS: &[Cmd] = &[
     cmd_args("undo", "u", "delete the last message [n]"),
     cmd("summarize", "summ", "summary of the chat as a new branch"),
     cmd("deletebranch", "db", "delete the branch that is showing"),
-    cmd("new-greeting", "ng", "add an alternate greeting and edit it"),
-    cmd("del-greeting", "dg", "delete the greeting that is showing (asks first)"),
+    cmd(
+        "new-greeting",
+        "ng",
+        "add an alternate greeting and edit it",
+    ),
+    cmd(
+        "del-greeting",
+        "dg",
+        "delete the greeting that is showing (asks first)",
+    ),
     cmd("one-shot", "", "lock this chat (permanent)"),
     cmd("quit", "q", "exit"),
 ];
