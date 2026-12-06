@@ -33,6 +33,8 @@ pub const HELP: &[&str] = &[
     "  counts and d/c/y + motion work; Enter sends in NORMAL",
     "  v / V: VISUAL (chars / lines), move, then d y c p; o swaps",
     "  ends, Esc leaves VISUAL",
+    "  gcc: toggle // comments (N lines with a count; /char only),",
+    "  VISUAL gc: wrap the selection in /* */ (again takes it off)",
     "  :%s/find/new/[gi]  replace in all lines (live highlight);",
     "  :s (this line), :3,5s, '<,'>s from VISUAL; & = match; Esc",
     "Ctrl+C or Ctrl+D quit",

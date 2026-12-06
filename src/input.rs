@@ -25,8 +25,9 @@ pub struct Input {
     /// Cursor position in chars (not bytes).
     pub cursor: usize,
     pub mode: Mode,
-    /// Operator / prefix waiting for its second key (`d`, `c`, `y`, `g`, `r`; `I` / `A`
-    /// after `i` / `a` of a text object; `i` / `a` in VISUAL mode).
+    /// Operator / prefix waiting for its second key (`d`, `c`, `y`, `g`, `r`;
+    /// `K` after `gc`, waiting for the line key of `gcc`; `I` / `A` after
+    /// `i` / `a` of a text object; `i` / `a` in VISUAL mode).
     pending: Option<char>,
     /// Count typed before `pending`.
     pend_n: usize,
@@ -59,6 +60,9 @@ pub struct Input {
     clip: Option<String>,
     /// `true`: no vim modes, the box is plain text editing (config `vim.enabled`).
     vim_off: bool,
+    /// `gc` may toggle `//` comments on whole lines (the card window's text
+    /// fields, which take notes; off in the chat box and the other windows).
+    comments: bool,
     /// Auto-close quotes, `*`, `` ` `` and brackets while typing (config `autopair`).
     autopair: bool,
     /// Keys typed quickly in INSERT mode to reach NORMAL mode (default `qq`).
@@ -964,6 +968,13 @@ impl Input {
         !self.vim_off
     }
 
+    /// Allow `gc` to toggle `//` comments on whole lines. The card window
+    /// turns this on for its text fields; everywhere else a `//` would just
+    /// be text, so it stays off.
+    pub fn set_comments(&mut self, on: bool) {
+        self.comments = on;
+    }
+
     /// Type a character in INSERT mode. Typing the NORMAL-mode key sequence
     /// quickly removes the keys again and switches to NORMAL mode.
     pub fn type_char(&mut self, c: char) {
@@ -1677,6 +1688,168 @@ impl Input {
         Some((s, e))
     }
 
+    /// `gcc`: toggle `//` line comments on the lines from `ls` to `le` (the
+    /// index of the newline that ends the last line). A line whose first
+    /// non-blank text is `//` loses that mark (and one space after it);
+    /// otherwise each line that is not commented already gets `// ` after its
+    /// indentation. Blank lines are left alone, and when every line is
+    /// commented the whole range is uncommented.
+    fn toggle_comments(&mut self, ls: usize, le: usize) {
+        if !self.comments {
+            return;
+        }
+        let ch = self.chars();
+        let len = ch.len();
+        let ls = ls.min(len);
+        let le = le.min(len).max(ls);
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut p = ls;
+        loop {
+            let e = line_end(&ch, p).min(le.max(p));
+            spans.push((p, e));
+            if e >= le || p >= len {
+                break;
+            }
+            p = e + 1;
+        }
+        let commented = |line: &[char]| {
+            let i = line
+                .iter()
+                .position(|c| !c.is_whitespace())
+                .unwrap_or(line.len());
+            i + 1 < line.len() && line[i] == '/' && line[i + 1] == '/'
+        };
+        let blank = |line: &[char]| line.iter().all(|c| c.is_whitespace());
+        let mut found = false;
+        let mut all = true;
+        for &(s, e) in &spans {
+            if blank(&ch[s..e]) {
+                continue;
+            }
+            found = true;
+            all &= commented(&ch[s..e]);
+        }
+        if !found {
+            return;
+        }
+
+        let mut lines: Vec<String> = Vec::with_capacity(spans.len());
+        for &(s, e) in &spans {
+            let line = &ch[s..e];
+            if blank(line) || (!all && commented(line)) {
+                lines.push(line.iter().collect());
+                continue;
+            }
+            let indent = line.iter().take_while(|c| c.is_whitespace()).count();
+            let rest = &line[indent..];
+            let text: String = if all {
+                // Drop the `//` and one space after it.
+                let cut = rest.get(2..).unwrap_or(&[]);
+                let cut = if cut.first() == Some(&' ') {
+                    &cut[1..]
+                } else {
+                    cut
+                };
+                line[..indent].iter().chain(cut).collect()
+            } else {
+                line[..indent]
+                    .iter()
+                    .copied()
+                    .chain("// ".chars())
+                    .chain(rest.iter().copied())
+                    .collect()
+            };
+            lines.push(text);
+        }
+        let block = lines.join("\n");
+        let mut new_text: String = ch[..ls].iter().collect();
+        new_text.push_str(&block);
+        new_text.extend(ch[le..].iter());
+        if new_text == self.text {
+            return;
+        }
+        self.snapshot();
+        self.text = new_text;
+        let ch2 = self.chars();
+        self.cursor = first_nonblank(&ch2, ls);
+    }
+
+    /// `gc` in VISUAL mode: wrap the selected chars `s..e` in a `/* */` block
+    /// comment (in `V`, the selected whole lines without their newline). A
+    /// selection that is already wrapped, or that sits right between the
+    /// marks, loses them instead, so `gc` toggles.
+    fn toggle_block_comment(&mut self, s: usize, e: usize) {
+        let ch = self.chars();
+        let len = ch.len();
+        let s = s.min(len);
+        let e = e.min(len).max(s);
+        if s == e {
+            return;
+        }
+        let sel = &ch[s..e];
+        let n = sel.len();
+        let mut new_text: String;
+        let mut cursor = s;
+        let wrapped = n >= 4
+            && sel[0] == '/'
+            && sel[1] == '*'
+            && sel[n - 2] == '*'
+            && sel[n - 1] == '/';
+        if wrapped {
+            // The selection itself is `/* ... */`: take the marks off.
+            let mut a = 2;
+            if sel.get(a) == Some(&' ') {
+                a += 1;
+            }
+            let mut b = n - 2;
+            if b > a && sel[b - 1] == ' ' {
+                b -= 1;
+            }
+            new_text = ch[..s].iter().collect();
+            new_text.extend(sel[a..b].iter());
+            new_text.extend(ch[e..].iter());
+        } else {
+            // Or the marks are right around the selection.
+            let before = &ch[..s];
+            let after = &ch[e..];
+            let left = if before.ends_with(&['/', '*', ' ']) {
+                Some(3)
+            } else if before.ends_with(&['/', '*']) {
+                Some(2)
+            } else {
+                None
+            };
+            let right = if after.starts_with(&[' ', '*', '/']) {
+                Some(3)
+            } else if after.starts_with(&['*', '/']) {
+                Some(2)
+            } else {
+                None
+            };
+            match (left, right) {
+                (Some(l), Some(r)) if s >= l => {
+                    new_text = ch[..s - l].iter().collect();
+                    new_text.extend(sel.iter());
+                    new_text.extend(ch[e + r..].iter());
+                    cursor = s - l;
+                }
+                _ => {
+                    new_text = ch[..s].iter().collect();
+                    new_text.push_str("/* ");
+                    new_text.extend(sel.iter());
+                    new_text.push_str(" */");
+                    new_text.extend(ch[e..].iter());
+                }
+            }
+        }
+        if new_text == self.text {
+            return;
+        }
+        self.snapshot();
+        self.text = new_text;
+        self.cursor = cursor;
+    }
+
     /// Remove whole lines `ls..le` (like `dd`) and put them in the register.
     fn delete_lines(&mut self, ch: &[char], ls: usize, le: usize) {
         let len = ch.len();
@@ -1699,6 +1872,13 @@ impl Input {
             if p == 'g' && c == 'g' {
                 let ch = self.chars();
                 self.cursor = first_nonblank(&ch, 0);
+            } else if p == 'g' && c == 'c' && self.comments {
+                // `gc` in VISUAL mode: wrap what is selected in `/* */`,
+                // characterwise (`v`) or linewise (`V`), or unwrap it.
+                let ch = self.chars();
+                let (s, e, _) = self.visual_bounds(&ch);
+                self.toggle_block_comment(s, e);
+                self.exit_visual();
             } else if p == 'i' || p == 'a' {
                 // `vi"`, `vaw`, `va(`: select the text object.
                 let ch = self.chars();
@@ -2035,6 +2215,25 @@ impl Input {
                 'g' => {
                     if c == 'g' {
                         self.cursor = first_nonblank(&ch, 0);
+                    } else if c == 'c' && self.comments {
+                        // `gc`: comment operator, waiting for the line key of
+                        // `gcc` (or a motion, as in vim).
+                        self.pending = Some('K');
+                        self.pend_n = n;
+                    }
+                }
+                'K' => {
+                    // `gcc`: the current line, or `N` lines with a count.
+                    if c == 'c' {
+                        let cur = self.cursor.min(len);
+                        let ls = line_start(&ch, cur);
+                        let mut le = line_end(&ch, cur);
+                        for _ in 1..n {
+                            if le < len {
+                                le = line_end(&ch, le + 1);
+                            }
+                        }
+                        self.toggle_comments(ls, le);
                     }
                 }
                 // `di"`, `caw`, `ya(`: the text object's key.
@@ -2529,6 +2728,75 @@ mod tests {
         assert_eq!(i.command_preview(), Some(vec![(2, 3), (4, 5)]));
         i.run_command().unwrap();
         assert_eq!(i.text, "a\nb\nb\na");
+    }
+
+    #[test]
+    fn gcc_toggles_line_comments() {
+        let mut i = vim("hello\n  indented\nworld");
+        i.set_comments(true);
+        i.cursor = 0;
+        keys(&mut i, "gcc");
+        assert_eq!(i.text, "// hello\n  indented\nworld");
+        // Again on the same line takes the mark away.
+        keys(&mut i, "gcc");
+        assert_eq!(i.text, "hello\n  indented\nworld");
+        // Indentation is kept.
+        i.cursor = 7;
+        keys(&mut i, "gcc");
+        assert_eq!(i.text, "hello\n  // indented\nworld");
+        // A count covers that many lines; mixed lines only get the mark.
+        keys(&mut i, "2gcc");
+        assert_eq!(i.text, "hello\n  // indented\n// world");
+        // Every line commented: the count takes them all away.
+        keys(&mut i, "2gcc");
+        assert_eq!(i.text, "hello\n  indented\nworld");
+    }
+
+    #[test]
+    fn gcc_leaves_blank_lines_alone_and_needs_comments_on() {
+        let mut i = vim("a\n\nb");
+        i.set_comments(true);
+        i.cursor = 0;
+        keys(&mut i, "3gcc");
+        assert_eq!(i.text, "// a\n\n// b");
+        // Without `set_comments`, `gc` does nothing at all.
+        let mut i = vim("a");
+        keys(&mut i, "gcc");
+        assert_eq!(i.text, "a");
+    }
+
+    #[test]
+    fn visual_gc_wraps_the_selection_in_a_block_comment() {
+        let mut i = vim("one two three");
+        i.set_comments(true);
+        i.cursor = 0;
+        // `ve` selects "one": gc wraps exactly that.
+        keys(&mut i, "vegc");
+        assert_eq!(i.text, "/* one */ two three");
+        assert_eq!(i.mode, Mode::Normal);
+        // Selecting that text again takes the marks around it away.
+        i.cursor = 3;
+        keys(&mut i, "vegc");
+        assert_eq!(i.text, "one two three");
+        // A selection that is the whole wrapped block loses its own marks.
+        let mut i = vim("/* one */");
+        i.set_comments(true);
+        i.cursor = 0;
+        keys(&mut i, "Vgc");
+        assert_eq!(i.text, "one");
+    }
+
+    #[test]
+    fn v_line_gc_wraps_the_selected_lines() {
+        let mut i = vim("one\ntwo\nthree");
+        i.set_comments(true);
+        i.cursor = 0;
+        keys(&mut i, "Vjgc");
+        assert_eq!(i.text, "/* one\ntwo */\nthree");
+        // The same lines selected again unwrap them.
+        i.cursor = 0;
+        keys(&mut i, "Vjgc");
+        assert_eq!(i.text, "one\ntwo\nthree");
     }
 
     #[test]

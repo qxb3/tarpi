@@ -200,6 +200,7 @@ impl CardModal {
         ];
         m.title = "character card".to_string();
         m.comments = true;
+        m.input.set_comments(m.can_comment(m.focus));
         // `/char` opens for reading and moving around: NORMAL mode (does
         // nothing when vim modes are off).
         m.input.enter_normal();
@@ -349,6 +350,15 @@ impl CardModal {
     /// How the field at `i` is changed, when it is a row of arrow-key choices.
     pub fn pick_of(&self, i: usize) -> Option<Pick> {
         self.picks.iter().find(|(f, _)| *f == i).map(|(_, p)| *p)
+    }
+
+    /// May `gc` toggle `//` comments in the field at `i`? Only where the card
+    /// takes notes: not the Name (a `//` is part of it), nor the rows of
+    /// arrow-key choices (their text is parsed, not written).
+    fn can_comment(&self, i: usize) -> bool {
+        self.comments
+            && self.fields.get(i).map_or(false, |f| f.key != "name")
+            && self.pick_of(i).is_none()
     }
 
     /// The value of a pick row as the window shows it.
@@ -578,6 +588,7 @@ impl CardModal {
         }
         self.focus = i;
         self.fresh = true;
+        self.input.set_comments(self.can_comment(i));
         self.input.text = self.fields[i].text.clone();
         self.input.cursor = cursor.min(self.input.len_chars());
         self.input.reset_vim();
@@ -938,6 +949,32 @@ mod tests {
 
     fn at(m: &CardModal, key: &str) -> usize {
         m.fields.iter().position(|f| f.key == key).unwrap()
+    }
+
+    fn gc(m: &mut CardModal) {
+        for c in "gcc".chars() {
+            m.input.normal_key(c, 40);
+        }
+    }
+
+    #[test]
+    fn gc_comments_the_card_fields_but_not_the_name_or_pick_rows() {
+        let mut m = card_form(None);
+        // The form opens on the Name, which takes no comments.
+        assert_eq!(m.fields[m.focus].key, "name");
+        gc(&mut m);
+        assert_eq!(m.input.text, "Al");
+        // A text field does.
+        let d = at(&m, "description");
+        m.fields[d].text = "waves.".into();
+        m.focus_field(d, 0, false);
+        gc(&mut m);
+        assert_eq!(m.input.text, "// waves.");
+        // A row of arrow-key choices keeps the text it parses.
+        let cn = at(&m, "cn_depth");
+        m.focus_field(cn, 0, false);
+        gc(&mut m);
+        assert_eq!(m.input.text, "4");
     }
 
     #[test]
