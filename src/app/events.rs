@@ -186,7 +186,7 @@ impl App {
         }
 
         // NORMAL / VISUAL mode (vim): letters are commands. Enter sends in
-        // NORMAL mode and does nothing in VISUAL mode.
+        // NORMAL mode; Shift+Enter writes a new line at the cursor in both.
         if matches!(self.input.mode, Mode::Normal | Mode::Visual) && !ctrl && !alt {
             match k.code {
                 KeyCode::Char(c) => {
@@ -195,6 +195,13 @@ impl App {
                         let (msg, err) = copy_to_clipboard(&text);
                         self.set_status(msg, err);
                     }
+                    return;
+                }
+                KeyCode::Enter if k.modifiers.contains(KeyModifiers::SHIFT) => {
+                    // Same as in INSERT mode: the new line never sends.
+                    self.input.insert_char('\n');
+                    self.scroll = 0;
+                    self.input.clamp_normal();
                     return;
                 }
                 KeyCode::Enter if self.input.mode == Mode::Normal => {
@@ -253,10 +260,10 @@ impl App {
             }
             KeyCode::F(1) => self.show_help = true,
             KeyCode::Enter => {
-                // Enter sends (or saves an edit). Shift+Enter writes a new line
-                // in INSERT mode; plain Enter never does.
+                // Enter sends (or saves an edit). Shift+Enter never does: it
+                // writes a new line in every mode (NORMAL / VISUAL above).
                 let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-                if shift && !ctrl && !alt && self.input.mode == Mode::Insert {
+                if shift && !ctrl && !alt {
                     self.input.insert_char('\n');
                     self.scroll = 0;
                 } else {
@@ -276,13 +283,23 @@ impl App {
             KeyCode::Right => self.input.right(),
             KeyCode::Home => self.input.home(),
             KeyCode::End => self.input.end(),
-            KeyCode::Up if self.editing.is_some() || self.text_nav() => {
+            KeyCode::Up
+                if self.editing.is_some()
+                    || self.text_nav()
+                    || matches!(self.input.mode, Mode::Normal | Mode::Visual) =>
+            {
                 self.input.cursor =
                     ui::vertical_target(&self.input.text, self.input.cursor, self.input_w, -1);
+                self.input.clamp_normal();
             }
-            KeyCode::Down if self.editing.is_some() || self.text_nav() => {
+            KeyCode::Down
+                if self.editing.is_some()
+                    || self.text_nav()
+                    || matches!(self.input.mode, Mode::Normal | Mode::Visual) =>
+            {
                 self.input.cursor =
                     ui::vertical_target(&self.input.text, self.input.cursor, self.input_w, 1);
+                self.input.clamp_normal();
             }
             KeyCode::Up => self.scroll = self.scroll.saturating_add(1),
             KeyCode::Down => self.scroll = self.scroll.saturating_sub(1),
@@ -339,11 +356,57 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shift_enter_adds_no_new_line_in_normal_mode() {
+    async fn shift_enter_adds_a_new_line_in_normal_mode() {
         let mut a = app();
         a.input.insert_str("ab");
         a.input.enter_normal();
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
-        assert!(!a.input.text.contains('\n'));
+        assert_eq!(a.input.text, "a\nb");
+        assert_eq!(a.input.mode, Mode::Normal);
+    }
+
+    #[tokio::test]
+    async fn down_moves_the_cursor_in_vim_normal_mode() {
+        let mut a = app();
+        a.input.configure(true, vec!['q', 'q']);
+        a.input.insert_str("aa\nbb\ncc");
+        a.input.enter_normal();
+        a.input.cursor = 0;
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).await;
+        assert_eq!(a.input.cursor, 3);
+    }
+
+    #[tokio::test]
+    async fn j_reaches_the_last_line_in_vim_normal_mode() {
+        let mut a = app();
+        a.input.configure(true, vec!['q', 'q']);
+        a.input.insert_str("aa\nbb\ncc");
+        a.input.enter_normal();
+        a.input.cursor = 3;
+        a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)).await;
+        assert_eq!(a.input.cursor, 6);
+    }
+
+    #[tokio::test]
+    async fn shift_enter_adds_a_new_line_while_editing_a_message() {
+        let mut a = app();
+        a.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}));
+        a.begin_edit(0);
+        assert!(a.editing.is_some());
+        assert_eq!(a.input.mode, Mode::Insert);
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        assert!(a.editing.is_some(), "Shift+Enter saved the edit");
+        assert_eq!(a.input.text, "hello\n");
+    }
+
+    #[tokio::test]
+    async fn shift_enter_keeps_an_edit_open_in_normal_mode() {
+        let mut a = app();
+        a.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}));
+        a.begin_edit(0);
+        a.input.enter_normal();
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        assert!(a.editing.is_some(), "Shift+Enter saved the edit in NORMAL mode");
+        assert_eq!(a.input.text, "hell\no");
     }
 }

@@ -57,8 +57,7 @@ use crossterm::{
     },
     execute,
     terminal::{
-        disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen,
-        LeaveAlternateScreen,
+        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
     },
 };
 use futures_util::StreamExt;
@@ -402,15 +401,21 @@ fn setup_terminal(mouse: bool) -> Result<Term> {
     if mouse {
         execute!(out, EnableMouseCapture)?;
     }
-    // Terminals that speak the kitty keyboard protocol (kitty, WezTerm,
-    // foot, Ghostty, Alacritty, recent iTerm2, ...) can then tell Shift+Enter
-    // from Enter. Others keep working, but Shift+Enter then cannot add a line.
-    if matches!(supports_keyboard_enhancement(), Ok(true))
-        && execute!(
-            out,
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    // Ask for the kitty keyboard protocol (kitty, WezTerm, foot, Ghostty,
+    // Alacritty, recent iTerm2, ...) so Shift+Enter can be told from Enter.
+    // The sequence is ignored by terminals that do not know it, so send it
+    // unconditionally: querying first is unreliable (a terminal can answer
+    // the device-attributes probe before the flags probe, which reads as
+    // "unsupported" even though it does support the protocol). Other
+    // terminals keep working, but Shift+Enter then cannot add a line.
+    if execute!(
+        out,
+        PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
         )
-        .is_ok()
+    )
+    .is_ok()
     {
         KEYS_ENHANCED.store(true, Ordering::SeqCst);
     }

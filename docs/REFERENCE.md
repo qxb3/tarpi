@@ -1003,7 +1003,7 @@ The count is exact when the API connection's own tokenizer (llama.cpp's `/tokeni
 
 *In plain words: the message box can work like vim. If you don't know vim, you can ignore all of this, or turn it off with `vim.enabled: false`.*
 
-The box starts in INSERT mode (normal typing), also when you open a message to edit. Type `qq` quickly (configurable) to go to NORMAL mode. The mode shows under the box. Enter sends in INSERT and NORMAL mode. Shift+Enter adds a new line in INSERT mode.
+The box starts in INSERT mode (normal typing), also when you open a message to edit. Type `qq` quickly (configurable) to go to NORMAL mode. The mode shows under the box. Enter sends in INSERT and NORMAL mode. Shift+Enter adds a new line at the cursor, in every mode.
 
 | Keys | What they do |
 | --- | --- |
