@@ -1,16 +1,18 @@
 //! The chat screen, as components: the title bar, the messages, the composer
-//! and the hint row (`draw_chat` stacks them). Each one asks the theme what it
-//! should look like, so the Default and Modern themes share the same code:
+//! and the status row (`draw_chat` stacks them). Each one asks the theme what
+//! it should look like, so the Default and Modern themes share the same code:
 //!
 //! * Default: a badge title bar, a boxed input with buttons and a status row.
-//! * Modern (after opencode's TUI): a `┃` rail title, a shaded, borderless
-//!   composer with a `┃` rail, a meta row with chips, and a row of key hints
-//!   under it. Nothing is boxed.
+//! * Modern (after opencode's TUI): a shaded, borderless composer with a `┃`
+//!   rail, the mode as plain coloured text and the send label on the same row,
+//!   and under it (after an empty row) the session line that the Default theme
+//!   keeps on top, with the chat totals at the right. Nothing is boxed, and the
+//!   header row on top is gone.
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use ratatui::Frame;
 
 use super::editor::{input_row, layout_input};
@@ -32,10 +34,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // ---------------------------------------------------------------- title bar
 
-/// The one row above the chat. The Default theme puts the version on a filled
-/// badge and the rest in grey. The Modern theme writes opencode's session
-/// line: a `┃` rail in the agent colour, the character/chat in bold, then the
-/// persona and the model quietly, with the version at the right edge.
+/// The one row above the chat in the Default theme: a filled version badge and
+/// the rest in grey. The Modern theme writes opencode's session line here too
+/// (a `┃` rail in the agent colour, the character/chat in bold, then the
+/// persona and the model quietly), but that theme has no row above the chat:
+/// [`StatusBar`](StatusBar) draws the line under the composer instead.
 pub struct TitleBar<'a> {
     pub app: &'a App,
 }
@@ -199,13 +202,19 @@ pub struct MessageView<'a> {
 impl Component for MessageView<'_> {
     fn render(&mut self, f: &mut Frame, area: Rect) {
         // One blank row above and below the messages, to space them off the top
-        // bar and the input box (skipped when the terminal is too short).
+        // bar and the input box (skipped when the terminal is too short). The
+        // Modern theme has no top bar, so there the messages use the first row.
         let pad: u16 = if area.height >= 5 { 1 } else { 0 };
+        let top = if theme::current().frame == ThemeFrame::Composer {
+            0
+        } else {
+            pad
+        };
         let msg_area = Rect::new(
             area.x + 1,
-            area.y + pad,
+            area.y + top,
             area.width.saturating_sub(2),
-            area.height.saturating_sub(2 * pad),
+            area.height.saturating_sub(top + pad),
         );
         // Start-up: the character window is all there is; no chat shows behind it.
         let lines = if self.app.startup_pick {
@@ -328,9 +337,9 @@ impl<'a> InputBox<'a> {
         };
         let max_rows = wanted_rows.min(room).max(1);
         // Two stacked bordered buttons need 6 rows (3 each), so the box is at
-        // least 4 text rows; flat buttons (short screens, Modern) need 2.
+        // least 4 text rows; the Modern box only needs the line being typed.
         let wanted_min = if modern {
-            2
+            1
         } else if flat_card {
             2
         } else if card_btn {
@@ -340,8 +349,9 @@ impl<'a> InputBox<'a> {
         };
         let min_rows = wanted_min.min(max_rows);
         let visible = lines.len().clamp(min_rows, max_rows);
-        // The composer's chrome: the meta row and the blank row under it, plus
-        // a blank row above the text when there is room for it.
+        // The composer's chrome: the meta row under the text, one row of
+        // padding under it, and a row of padding above the text when there is
+        // room for it.
         let chrome = if modern {
             if height >= 13 {
                 theme.composer_chrome() + 1
@@ -489,17 +499,34 @@ impl<'a> InputBox<'a> {
         block
     }
 
-    /// Draw the Modern composer: a borderless shaded panel with a `┃` rail
-    /// down its left edge, a blank row above the text, the mode badge and the
-    /// send button on the meta row, then a blank row under them. Returns the
-    /// card button's rectangle.
+    /// Draw the Modern composer: a `┃` rail in the leftmost column, then a
+    /// borderless shaded panel touching it, padding around the text, and a
+    /// footer band under it (a blank row, the mode tag beside Send, then the
+    /// panel's bottom padding). Returns the card button's rectangle.
     fn render_composer(&mut self, f: &mut Frame, area: Rect) -> Option<Rect> {
         let theme = self.theme;
-        let panel = Block::default().style(Style::default().bg(theme.panel_bg));
-        f.render_widget(panel, area);
+        // The rail stands outside the panel, in its own column, so its colour
+        // sits against the terminal's background instead of the panel's.
+        let panel_area = Rect::new(
+            area.x.saturating_add(1),
+            area.y,
+            area.width.saturating_sub(1),
+            area.height,
+        );
+        // Real padding rather than blank rows: a row above the text on tall
+        // screens, the blank row of the meta band, the badge's row and one row
+        // of padding under it (which keeps the panel off the status row),
+        // with two columns on each side.
+        let pad_top = u16::from(self.chrome > theme.composer_chrome());
+        let panel = Block::default()
+            .style(Style::default().bg(theme.panel_bg))
+            .padding(Padding::new(2, 2, pad_top, 1));
+        let inner = panel.inner(panel_area);
+        f.render_widget(panel, panel_area);
 
         // The rail says what the box is doing, the way the boxed frame does in
         // the Default theme: green while editing, orange while a reply streams.
+        // It runs the whole height of the panel.
         let rail_color = if self.app.is_editing() {
             theme.success
         } else if self.app.is_generating() {
@@ -514,14 +541,10 @@ impl<'a> InputBox<'a> {
             Paragraph::new(rail),
             Rect::new(area.x, area.y, 1, area.height),
         );
-
-        // A blank row above the text when the box is tall enough; short
-        // screens keep only the meta row under it.
-        let pad = if self.chrome > theme.composer_chrome() { 1 } else { 0 };
         let text_area = Rect::new(
-            area.x + 2,
-            area.y + pad,
-            area.width.saturating_sub(4).max(1),
+            inner.x,
+            inner.y,
+            inner.width.max(1),
             self.visible as u16,
         );
         self.app.input_text_area = text_area;
@@ -553,15 +576,18 @@ impl<'a> InputBox<'a> {
             .collect();
         f.render_widget(Paragraph::new(rows), text_area);
 
-        // The meta row above the panel's last row: the mode as a padded badge
-        // (green for INSERT, like the Default theme), the buttons at the
-        // right. The model and the `vim` note are gone; the send chip's colour
-        // says what the box is doing.
-        let meta_y = area.y + area.height.saturating_sub(2);
-        let inner_right = area.x + area.width.saturating_sub(1);
+        // The footer band is the badge's row: the last row inside the panel's
+        // padding, with the row above it left blank and one row of padding
+        // under it. The buttons share it, so they never sit over the text.
+        let meta_y = inner.y + inner.height.saturating_sub(1);
+        let inner_right = inner.x + inner.width.saturating_sub(1);
         let mut card = None;
+        let mut buttons_left;
         self.app.send_btn = Rect::default();
         self.app.card_btn = Rect::default();
+        // Plain foreground text, flush with the padding on the right: no chip,
+        // no bold, no background-padding spaces.
+        let label_style = Style::default().fg(theme.fg);
         if self.app.new_greeting_edit() {
             // A new greeting is added by this one button; there is no Send.
             let text = format!(" {} ", if self.narrow { "CARD" } else { "CARD SAVE" });
@@ -572,46 +598,54 @@ impl<'a> InputBox<'a> {
                 rect,
             );
             self.app.card_btn = rect;
-            return Some(rect);
-        }
-        let send_text = format!(" {} ", self.btn_label);
-        let send_w = cols_of(&send_text) as u16;
-        let send_rect = Rect::new(inner_right.saturating_sub(send_w), meta_y, send_w, 1);
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                send_text,
-                theme.button_style(self.btn_color),
-            )),
-            send_rect,
-        );
-        self.app.send_btn = send_rect;
-        let mut left = send_rect.x;
-        if self.card_btn {
-            let label = if self.narrow { "CARD" } else { "CARD SAVE" };
-            let text = format!(" {label} ");
-            let w = cols_of(&text) as u16;
-            let rect = Rect::new(left.saturating_sub(w + 1), meta_y, w, 1);
-            f.render_widget(
-                Paragraph::new(Span::styled(text, theme.button_style(theme.special))),
-                rect,
-            );
+            buttons_left = rect.x;
             card = Some(rect);
-            left = rect.x;
+        } else {
+            let send_text = self.btn_label;
+            let send_w = cols_of(send_text) as u16;
+            let send_rect = Rect::new(
+                inner_right.saturating_add(1).saturating_sub(send_w),
+                meta_y,
+                send_w,
+                1,
+            );
+            f.render_widget(
+                Paragraph::new(Span::styled(send_text, label_style)),
+                send_rect,
+            );
+            self.app.send_btn = send_rect;
+            buttons_left = send_rect.x;
+            if self.card_btn {
+                // "Card save" sits just left of Send, on the footer band.
+                let label = if self.narrow { "CARD" } else { "CARD SAVE" };
+                let text = format!(" {label} ");
+                let w = cols_of(&text) as u16;
+                let rect = Rect::new(send_rect.x.saturating_sub(w + 1), meta_y, w, 1);
+                f.render_widget(
+                    Paragraph::new(Span::styled(text, theme.button_style(theme.special))),
+                    rect,
+                );
+                buttons_left = rect.x;
+                card = Some(rect);
+            }
         }
+        // The mode badge, filled and on the bottom-left of the panel like the
+        // Default theme's bottom-border tag. One column in, so the tag's own
+        // leading space puts its label on the text column.
         let (tag, tag_color) = self.mode_tag();
         let badge_w = cols_of(tag) as u16;
-        // One column in from the edge: the badge's own spaces pad its label,
-        // so the label lines up with the text above it.
-        if self.app.vim && area.x + 1 + badge_w < left {
+        let badge_x = inner.x.saturating_sub(1);
+        // Keep the badge clear of the buttons on narrow boxes.
+        let room = badge_x + badge_w <= inner_right && badge_x + badge_w < buttons_left;
+        if self.app.vim && room {
             f.render_widget(
                 Paragraph::new(Span::styled(
                     tag,
                     Style::default()
-                        .fg(theme.badge_fg)
-                        .bg(tag_color)
+                        .fg(tag_color)
                         .add_modifier(Modifier::BOLD),
                 )),
-                Rect::new(area.x + 1, meta_y, badge_w, 1),
+                Rect::new(badge_x, meta_y, badge_w, 1),
             );
         }
         card
@@ -732,12 +766,13 @@ impl InputBox<'_> {
     }
 }
 
-// -------------------------------------------------------------- hint row
+// ------------------------------------------------------------ status row
 
 /// The quiet row under the composer. The Default theme shows the status and
-/// the chat totals; the Modern theme is opencode's hint row: key pairs
-/// (`enter send`, `esc stop`) on the left, the totals on the right, and any
-/// message (an error, a scroll position) in the middle.
+/// the chat totals; the Modern theme shows the session line that the Default
+/// theme keeps above the chat (there is no title bar there), with the totals
+/// on the right. A message (an error, a scroll position) takes the left end
+/// in its place.
 pub struct StatusBar<'a> {
     pub app: &'a App,
 }
@@ -805,40 +840,53 @@ impl StatusBar<'_> {
             return Some(cursor);
         }
 
+        // The chat totals on the right are worked out first, so the session
+        // line on the left can leave room for them.
+        let ChatStats {
+            messages: msgs,
+            tokens,
+            exact,
+        } = self.app.stats;
+        // Exact counts (from the server's tokenizer) show in full; estimates as ~1.2k.
+        let tok = if exact {
+            group_digits(tokens)
+        } else if tokens >= 1_000_000 {
+            format!("~{:.2}M", tokens as f32 / 1_000_000.0)
+        } else if tokens >= 1000 {
+            format!("~{:.1}k", tokens as f32 / 1000.0)
+        } else {
+            format!("~{tokens}")
+        };
+        let stats = format!(
+            "{} {} \u{b7} {} tokens",
+            msgs,
+            if msgs == 1 { "message" } else { "messages" },
+            tok
+        );
+        let stats_w = cols_of(&stats);
+
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut left_w = 0usize;
-        // opencode pads its hint row in to line up with the composer's text.
-        if theme.hint_row {
-            spans.push(Span::raw("  "));
-            left_w += 2;
-        }
         if theme.hint_row && status_line.is_empty() && !self.app.chat.is_one_shot() {
-            // opencode's hint pairs: the key bright, the label muted.
-            let hints: &[(&str, &str)] = if self.app.is_generating() {
-                &[("esc", "stop"), ("ctrl+r", "regen"), ("/", "commands")]
-            } else if self.app.is_editing() {
-                &[("enter", "save"), ("esc", "cancel")]
-            } else {
-                &[
-                    ("enter", "send"),
-                    ("shift+enter", "newline"),
-                    ("/", "commands"),
-                ]
-            };
-            for (i, (key, label)) in hints.iter().enumerate() {
-                if i > 0 {
-                    spans.push(Span::styled("  ", Style::default()));
-                    left_w += 2;
-                }
-                spans.push(Span::styled((*key).to_string(), theme.key_style()));
-                spans.push(Span::styled(" ", Style::default()));
-                spans.push(Span::styled(
-                    (*label).to_string(),
-                    Style::default().fg(theme.muted),
-                ));
-                left_w += cols_of(key) + 1 + cols_of(label);
-            }
+            // The Modern theme has no title bar above the chat: its session
+            // line sits here instead, rail and all, leaving the right end to
+            // the totals.
+            let room = (area.width as usize)
+                .saturating_sub(if 3 + stats_w <= area.width as usize {
+                    stats_w + 3
+                } else {
+                    0
+                });
+            let title = TitleBar { app: self.app };
+            let (line, _) = title.modern_spans(theme, room);
+            left_w += line.iter().map(|s| cols_of(&s.content)).sum::<usize>();
+            spans.extend(line);
         } else {
+            // Messages (and the one-shot tag) line up with the composer's text.
+            if theme.hint_row {
+                spans.push(Span::raw("  "));
+                left_w += 2;
+            }
             if self.app.chat.is_one_shot() {
                 let tag = if theme.hint_row {
                     "one-shot"
@@ -877,29 +925,8 @@ impl StatusBar<'_> {
         }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
 
-        // Chat totals on the right of the same row, when there is room.
-        let ChatStats {
-            messages: msgs,
-            tokens,
-            exact,
-        } = self.app.stats;
-        // Exact counts (from the server's tokenizer) show in full; estimates as ~1.2k.
-        let tok = if exact {
-            group_digits(tokens)
-        } else if tokens >= 1_000_000 {
-            format!("~{:.2}M", tokens as f32 / 1_000_000.0)
-        } else if tokens >= 1000 {
-            format!("~{:.1}k", tokens as f32 / 1000.0)
-        } else {
-            format!("~{tokens}")
-        };
-        let stats = format!(
-            "{} {} \u{b7} {} tokens",
-            msgs,
-            if msgs == 1 { "message" } else { "messages" },
-            tok
-        );
-        if left_w + 3 + cols_of(&stats) <= area.width as usize {
+        // The totals on the right of the same row, when there is room.
+        if left_w + 3 + stats_w <= area.width as usize {
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     stats,
@@ -921,7 +948,7 @@ pub struct ChatAreas {
     pub modal: Rect,
     /// The input box itself, without the buttons beside it (menus open above it).
     pub input_area: Rect,
-    /// The top row menus may use (below the title bar).
+    /// The top row menus may use (the top of the messages).
     pub menu_top: u16,
     /// The text cursor of the input box, when it is on screen.
     pub input_cursor: Option<(u16, u16)>,
@@ -930,7 +957,7 @@ pub struct ChatAreas {
 }
 
 /// Everything between "the terminal is big enough" and "the windows go over
-/// it": the four rows of the chat screen, in order.
+/// it": the rows of the chat screen, in order.
 pub fn draw_chat(f: &mut Frame, app: &mut App) -> ChatAreas {
     let area = f.area();
     // Small screens: narrow ones get shorter buttons and a shorter title bar,
@@ -940,6 +967,34 @@ pub fn draw_chat(f: &mut Frame, app: &mut App) -> ChatAreas {
 
     let mut input = InputBox::new(app, area.width, area.height, narrow, short);
     let input_h = input.height();
+    if theme::current().frame == ThemeFrame::Composer {
+        // No title bar: the session line is drawn by `StatusBar` under the
+        // composer, so the messages get the top of the screen. One empty row
+        // keeps the composer's panel off the session line.
+        let chunks = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(input_h),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(area);
+        let mut messages = MessageView {
+            app: &mut *input.app,
+        };
+        messages.render(f, chunks[0]);
+        input.render(f, chunks[1]);
+        let input_cursor = input.cursor();
+        let input_area = input.app.input_area;
+        let mut status = StatusBar { app: &*input.app };
+        let cmd_cursor = status.render(f, chunks[3]);
+        return ChatAreas {
+            modal: modal_area(chunks[0]),
+            input_area,
+            menu_top: chunks[0].y,
+            input_cursor,
+            cmd_cursor,
+        };
+    }
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),

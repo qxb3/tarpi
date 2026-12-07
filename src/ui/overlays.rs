@@ -46,12 +46,13 @@ impl Component for CommandMenu<'_> {
             return;
         };
         let theme = theme::current();
-        // A border row above and below plus at least one entry.
+        // Room for the frame (and the scroll counter) plus one entry.
         let avail = self.input_area.y.saturating_sub(self.top) as usize;
-        if avail < 3 || self.input_area.width < 8 {
+        let rows = avail.saturating_sub(theme.window_chrome(false, true) as usize);
+        if rows < 1 || self.input_area.width < 8 {
             return;
         }
-        let shown = list.len().min(8).min(avail - 2);
+        let shown = list.len().min(8).min(rows);
         // Keep the highlighted entry in view, at the bottom edge once it scrolls.
         let first = if sel >= shown { sel + 1 - shown } else { 0 };
         let label = |c: &crate::cmds::Cmd| -> String {
@@ -69,13 +70,16 @@ impl Component for CommandMenu<'_> {
         let w = (want as u16 + pad).min(self.input_area.width).max(4);
         let iw = (w - pad) as usize;
         let overflow = list.len() > shown;
-        let h = shown as u16
-            + if theme.filled_windows {
-                overflow as u16
-            } else {
-                2
-            };
-        let rect = Rect::new(self.input_area.x, self.input_area.y - h, w, h);
+        let h = shown as u16 + theme.window_chrome(false, overflow);
+        // The Modern theme keeps the menu off the screen's edge, lined up with
+        // the text inside the composer.
+        let indent = if theme.filled_windows { 2 } else { 0 };
+        let rect = Rect::new(
+            self.input_area.x + indent,
+            self.input_area.y - h,
+            w.min(self.input_area.width.saturating_sub(indent * 2)),
+            h,
+        );
 
         let mut panel = Panel::plain().fill(theme.element_bg);
         if overflow {
@@ -114,12 +118,13 @@ impl CommandMenu<'_> {
         let theme = theme::current();
         let input_area = self.input_area;
         let top = self.top;
-        // A border row above and below plus at least one entry.
+        // Room for the frame (and the scroll counter) plus one entry.
         let avail = input_area.y.saturating_sub(top) as usize;
-        if avail < 3 || input_area.width < 8 {
+        let rows = avail.saturating_sub(theme.window_chrome(false, true) as usize);
+        if rows < 1 || input_area.width < 8 {
             return;
         }
-        let shown = list.len().min(8).min(avail - 2);
+        let shown = list.len().min(8).min(rows);
         // Keep the highlighted entry in view, at the bottom edge once it scrolls.
         let first = if sel >= shown { sel + 1 - shown } else { 0 };
         let label = |e: &Entry| -> String {
@@ -145,13 +150,14 @@ impl CommandMenu<'_> {
             .max(4);
         let iw = (w - pad) as usize;
         let overflow = list.len() > shown;
-        let h = shown as u16
-            + if theme.filled_windows {
-                overflow as u16
-            } else {
-                2
-            };
-        let rect = Rect::new(input_area.x, input_area.y - h, w, h);
+        let h = shown as u16 + theme.window_chrome(false, overflow);
+        let indent = if theme.filled_windows { 2 } else { 0 };
+        let rect = Rect::new(
+            input_area.x + indent,
+            input_area.y - h,
+            w.min(input_area.width.saturating_sub(indent * 2)),
+            h,
+        );
 
         let mut panel = Panel::plain().fill(theme.element_bg);
         if overflow {
@@ -251,10 +257,11 @@ pub fn place_spell_menu(
         SpellPlace::At(_, cy) => (cy as usize).max(screen.height.saturating_sub(cy + 1) as usize),
         SpellPlace::Above { input_area, top } => input_area.y.saturating_sub(top) as usize,
     };
-    if avail < 3 || screen.width < 8 {
+    let chrome = theme.window_chrome(true, true);
+    if avail < chrome as usize + 1 || screen.width < 8 {
         return None;
     }
-    let shown = menu.sugg.len().min(8).min(avail - 2);
+    let shown = menu.sugg.len().min(8).min(avail - chrome as usize);
     let first = if menu.sel >= shown {
         menu.sel + 1 - shown
     } else {
@@ -263,10 +270,11 @@ pub fn place_spell_menu(
     let want = menu.sugg.iter().map(|s| cols_of(s)).max().unwrap_or(0) + 2;
     let hint = " Tab next \u{b7} Enter pick \u{b7} Esc ";
     let title = format!(" {} ", menu.word);
-    let w = (want.max(cols_of(hint)).max(cols_of(&title)) as u16 + 2)
+    let pad = if theme.filled_windows { 4 } else { 2 };
+    let w = (want.max(cols_of(hint)).max(cols_of(&title)) as u16 + pad)
         .min(screen.width)
         .max(4);
-    let h = shown as u16 + 2;
+    let h = shown as u16 + chrome;
     let rect = match place {
         SpellPlace::At(cx, cy) => {
             // Below the cursor's row when it is in the top half of the
@@ -284,10 +292,16 @@ pub fn place_spell_menu(
             Rect::new(x, y, w, h)
         }
         SpellPlace::Above { input_area, .. } => {
-            Rect::new(input_area.x, input_area.y - h, w.min(input_area.width), h)
+            let indent = if theme.filled_windows { 2 } else { 0 };
+            Rect::new(
+                input_area.x + indent,
+                input_area.y - h,
+                w.min(input_area.width.saturating_sub(indent)),
+                h,
+            )
         }
     };
-    let iw = (w - 2).min(rect.width.saturating_sub(2)) as usize;
+    let iw = (w - pad).min(rect.width.saturating_sub(pad)) as usize;
 
     let panel = Panel::plain()
         .fill(theme.element_bg)
@@ -329,11 +343,12 @@ impl Component for HelpOverlay<'_> {
         let pad = if theme.filled_windows { 4 } else { 2 };
         let iw = (w as usize).saturating_sub(pad);
         let wrapped: Vec<String> = HELP.iter().flat_map(|l| wrap_help(l, iw)).collect();
-        let hh = (wrapped.len() as u16 + 2).min(self.area.height);
+        let chrome = theme.window_chrome(true, true);
+        let hh = (wrapped.len() as u16 + chrome).min(self.area.height);
         let rect = centered(self.area, w, hh);
         f.render_widget(Clear, rect);
         // Taller than the screen: the window scrolls.
-        let rows = rect.height.saturating_sub(2) as usize;
+        let rows = rect.height.saturating_sub(chrome) as usize;
         let max_scroll = wrapped.len().saturating_sub(rows);
         self.app.help_page = rows.max(1);
         self.app.help_scroll = self.app.help_scroll.min(max_scroll);
@@ -368,7 +383,9 @@ impl Component for PromptOverlay<'_> {
         f.render_widget(Clear, area);
         let pad = if theme.filled_windows { 4 } else { 2 };
         let iw = (area.width as usize).saturating_sub(pad).max(1);
-        let rows = (area.height as usize).saturating_sub(2).max(1);
+        let rows = (area.height as usize)
+            .saturating_sub(theme.window_chrome(true, true) as usize)
+            .max(1);
         if self.view.wrapped_w != iw || self.view.wrapped.is_empty() {
             let mut lines: Vec<String> = Vec::new();
             for l in self.view.texts[self.view.tab.min(1)].split('\n') {
@@ -445,8 +462,8 @@ impl Component for PickerView<'_> {
             area
         } else {
             let w = area.width.min(76);
-            // Borders (2) + one row per entry, but never the whole screen.
-            let want = vis.len().max(1) as u16 + 2;
+            // The frame + one row per entry, but never the whole screen.
+            let want = vis.len().max(1) as u16 + theme.window_chrome(true, true);
             let h = want
                 .min(area.height.saturating_sub(2))
                 .max(3)
@@ -605,8 +622,8 @@ impl Component for PosEditView<'_> {
         let e = &mut *self.edit;
         let rows = e.rows();
         let w = area.width.min(64);
-        // Borders (2), the rows, an empty row and a line about the position.
-        let want = rows.len() as u16 + 4;
+        // The frame, the rows, an empty row and a line about the position.
+        let want = rows.len() as u16 + theme.window_chrome(true, true) + 2;
         let h = want.min(area.height).max(3).min(area.height);
         let rect = centered(area, w, h);
         f.render_widget(Clear, rect);
@@ -690,9 +707,9 @@ impl Component for ImportAskView<'_> {
         let theme = theme::current();
         let a = &mut *self.ask;
         let w = area.width.min(62);
-        // Borders (2), the text, an empty row and the buttons.
+        // The frame, the text, an empty row and the buttons.
         let text_rows = if a.lorebook.is_some() { 4 } else { 2 };
-        let h = (text_rows + 4) as u16;
+        let h = (text_rows as u16) + theme.window_chrome(true, true) + 2;
         let h = h.min(area.height).max(3).min(area.height);
         let rect = centered(area, w, h);
         f.render_widget(Clear, rect);
@@ -768,8 +785,10 @@ impl Component for LoreAskView<'_> {
         let theme = theme::current();
         let a = &mut *self.ask;
         let w = area.width.min(60);
-        // Borders (2), three lines of text, an empty row and the buttons.
-        let h = 7u16.min(area.height).max(3).min(area.height);
+        // The frame, three lines of text, an empty row and the buttons.
+        let h = (3 + theme.window_chrome(true, true) + 2)
+            .min(area.height)
+            .max(3);
         let rect = centered(area, w, h);
         f.render_widget(Clear, rect);
 
@@ -835,7 +854,9 @@ impl Component for GreetAskView<'_> {
         let theme = theme::current();
         let a = &mut *self.ask;
         let w = area.width.min(60);
-        let h = 7u16.min(area.height).max(3).min(area.height);
+        let h = (3 + theme.window_chrome(true, true) + 2)
+            .min(area.height)
+            .max(3);
         let rect = centered(area, w, h);
         f.render_widget(Clear, rect);
 
@@ -890,12 +911,14 @@ impl Component for ImageModalView<'_> {
     fn render(&mut self, f: &mut Frame, area: Rect) {
         let theme = theme::current();
         let m = &mut *self.m;
-        // Inside the border: `side` columns by `side / 2` rows = `side` x `side` pixels.
-        let side = (area.width.saturating_sub(2) as u32)
-            .min(area.height.saturating_sub(2) as u32 * 2)
+        // Inside the frame: `side` columns by `side / 2` rows = `side` x `side` rows.
+        let pad_x = if theme.filled_windows { 4 } else { 2 };
+        let chrome = theme.window_chrome(true, true);
+        let side = (area.width.saturating_sub(pad_x) as u32)
+            .min(area.height.saturating_sub(chrome) as u32 * 2)
             .max(2)
             & !1;
-        let rect = centered(area, side as u16 + 2, (side / 2) as u16 + 2);
+        let rect = centered(area, side as u16 + pad_x, (side / 2) as u16 + chrome);
         f.render_widget(Clear, rect);
         let panel = Panel::new(m.title.clone()).bottom_line(Line::from(Span::styled(
             " any key closes ",

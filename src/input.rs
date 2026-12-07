@@ -779,7 +779,11 @@ impl Input {
     }
 
     pub fn insert_str(&mut self, s: &str) {
+        // Terminals paste line breaks as CR or CRLF; the box keeps them as
+        // `\n` (the only control character it holds).
         let s: String = s
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
             .replace('\t', "    ")
             .chars()
             .filter(|c| *c == '\n' || !c.is_control())
@@ -3070,6 +3074,14 @@ mod tests {
         assert_eq!(i.text, "ne teh two");
         i.normal_key('u', 40);
         assert_eq!(i.text, "one teh two");
+    }
+
+    #[test]
+    fn a_pasted_line_break_is_a_new_line() {
+        // Terminals send CR (or CRLF) for the line breaks in a bracketed paste.
+        let mut i = Input::default();
+        i.paste_text("one\r\ntwo\rthree\tfour");
+        assert_eq!(i.text, "one\ntwo\nthree    four");
     }
 
     #[test]

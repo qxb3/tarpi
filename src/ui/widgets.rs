@@ -86,22 +86,21 @@ impl Panel {
             f.render_widget(block, rect);
             return inner;
         }
-        // opencode's panels: a solid fill, a title row, hints at the bottom.
+        // opencode's panels: a solid fill, a title row, a padding row under
+        // it, hints at the bottom and a padding row above those.
         let bg = self.fill.unwrap_or(theme.panel_bg);
         let bg_style = Style::default().bg(bg);
         f.render_widget(Clear, rect);
         f.render_widget(Paragraph::new("").style(bg_style), rect);
-        let mut top = rect.y;
         if let Some(t) = &self.title {
             f.render_widget(
                 Paragraph::new(t.clone()).style(bg_style),
                 Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(1), 1),
             );
-            top = top.saturating_add(1);
         }
-        let mut bottom = rect.y + rect.height;
+        let top = rect.y + if self.title.is_some() { 2 } else { 1 };
+        let bottom = rect.y + rect.height.saturating_sub(1);
         if let Some(b) = &self.bottom {
-            bottom = bottom.saturating_sub(1);
             f.render_widget(
                 Paragraph::new(b.clone()).style(bg_style),
                 Rect::new(rect.x + 1, bottom, rect.width.saturating_sub(1), 1),
@@ -114,6 +113,80 @@ impl Panel {
             bottom.saturating_sub(top),
         )
     }
+}
+
+/// The name of one of the separate screens (`/api`, `/formatting`, `/lore`)
+/// on its first row: a filled badge in the Default theme, plain bold accent
+/// text in the Modern one.
+pub fn screen_title(theme: Theme, name: &str) -> Span<'static> {
+    if theme.filled_windows {
+        Span::styled(
+            format!("  {name}"),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(ratatui::style::Modifier::BOLD),
+        )
+    } else {
+        Span::styled(
+            format!(" {name} "),
+            Style::default().fg(theme.badge_fg).bg(theme.badge_bg),
+        )
+    }
+}
+
+/// A window of one of the separate screens: the Default theme's box with its
+/// title on the border, or the Modern theme's solid panel with the heading on
+/// its own row and the content padded in. `fill` is the Modern panel's colour
+/// (`panel_bg` for the screen's own panels, `element_bg` for windows and menus
+/// that have to stand out from them). Returns the room for the content.
+pub fn screen_panel(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    focused: bool,
+    fill: ratatui::style::Color,
+) -> Rect {
+    let theme = theme::current();
+    if !theme.filled_windows {
+        let mut block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(theme.border)
+            .border_style(Style::default().fg(if focused {
+                theme.accent
+            } else {
+                theme.muted
+            }));
+        if !title.is_empty() {
+            block = block.title(format!(" {title} "));
+        }
+        let inner = block.inner(area);
+        f.render_widget(Clear, area);
+        f.render_widget(block, area);
+        return inner;
+    }
+    f.render_widget(Clear, area);
+    f.render_widget(Paragraph::new("").style(Style::default().bg(fill)), area);
+    if !title.is_empty() {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" {title}"),
+                Style::default()
+                    .fg(if focused { theme.accent } else { theme.muted })
+                    .add_modifier(ratatui::style::Modifier::BOLD),
+            ))
+            .style(Style::default().bg(fill)),
+            Rect::new(area.x + 1, area.y, area.width.saturating_sub(1), 1),
+        );
+    }
+    let top = area.y + if title.is_empty() { 1 } else { 2 };
+    Rect::new(
+        area.x + 2,
+        top,
+        area.width.saturating_sub(4),
+        (area.y + area.height)
+            .saturating_sub(1)
+            .saturating_sub(top),
+    )
 }
 
 /// A one-row button: the label centred on a coloured background.

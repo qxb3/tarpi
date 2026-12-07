@@ -9,9 +9,11 @@
 //!   the terminal's own theme (see `termcolors`).
 //! * [`Kind::Modern`] - opencode's TUI, adapted. Messages and the title use a
 //!   `┃` rail instead of boxes; the composer is a solid, borderless panel with
-//!   a `┃` rail down its left edge, a blank row above the text, a padded mode
-//!   badge and a filled `SEND` chip on its meta row, and a blank row under
-//!   them. Dialogs and menus are solid, borderless panels. Its greys
+//!   a `┃` rail beside the text, the mode as plain coloured text on its bottom
+//!   band and the `SEND` label beside it on that row; the session line
+//!   (`/chat`, persona, model) sits under it with the chat totals, there being
+//!   no title bar above.
+//!   Dialogs and menus are solid, borderless panels. Its greys
 //!   are shaded from the terminal's own background, and its colours are the
 //!   terminal's palette (see `termcolors`), so it matches the terminal's theme.
 //!
@@ -171,7 +173,8 @@ pub struct Theme {
     pub buttons: Buttons,
     /// Windows are filled panels with a title row and no border.
     pub filled_windows: bool,
-    /// The status row under the composer is opencode's hint row (keys + labels).
+    /// The status row under the composer is opencode's row: the session line
+    /// (which has no title bar above it) and the chat totals.
     pub hint_row: bool,
 }
 
@@ -208,9 +211,9 @@ fn modern_palette() -> (
         rgb(muted),
         rgb(soft),
         rgb(faint),
-        rgb(mix_toward(p.bg, p.fg, 0.5)),
-        rgb(mix_toward(p.bg, p.fg, 0.2)),
-        rgb(mix_toward(p.bg, p.fg, 0.09)),
+        rgb(mix_toward(p.bg, p.fg, 0.82)),
+        rgb(mix_toward(p.bg, p.fg, 0.70)),
+        rgb(mix_toward(p.bg, p.fg, 0.55)),
     )
 }
 
@@ -377,13 +380,26 @@ impl Theme {
         }
     }
 
-    /// Rows the composer adds around the text: the meta row and the blank row
-    /// under it. On a tall terminal the components also leave a blank row above
-    /// the text.
+    /// Rows a window's own frame takes around its content: a border all
+    /// around in the Default theme, or a padding row under the title and the
+    /// hint row in the Modern theme (a second padding row when the window has
+    /// no hints).
+    pub fn window_chrome(&self, title: bool, hint: bool) -> u16 {
+        match self.frame {
+            Frame::Boxed => 2,
+            Frame::Composer => {
+                u16::from(title) + u16::from(hint) + if hint { 1 } else { 2 }
+            }
+        }
+    }
+
+    /// Rows the composer adds around the text: the footer band under it (a
+    /// blank row, the badge's row and one row of padding under it). On a tall
+    /// terminal the components also leave a row of padding above the text.
     pub fn composer_chrome(&self) -> u16 {
         match self.frame {
             Frame::Boxed => 2,
-            Frame::Composer => 2,
+            Frame::Composer => 3,
         }
     }
 
@@ -429,11 +445,6 @@ impl Theme {
 
     pub fn muted_style(&self) -> Style {
         Style::default().fg(self.muted)
-    }
-
-    /// A key in a hint pair: bright text, the label next to it muted.
-    pub fn key_style(&self) -> Style {
-        Style::default().add_modifier(Modifier::BOLD)
     }
 
     /// A `{{macro}}` template placeholder in prose and the editors: a
@@ -604,10 +615,6 @@ pub fn badge_fg() -> Color {
     current().badge_fg
 }
 
-pub fn badge_bg() -> Color {
-    current().badge_bg
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,14 +698,26 @@ mod tests {
     }
 
     #[test]
+    fn windows_leave_room_for_their_frame() {
+        let modern = Theme::of(Kind::Modern);
+        // A title, a hint and a padding row under the title.
+        assert_eq!(modern.window_chrome(true, true), 3);
+        // No title, or no hint: the same three rows, with padding instead.
+        assert_eq!(modern.window_chrome(false, true), 2);
+        assert_eq!(modern.window_chrome(false, false), 2);
+        // The Default theme has a border all around.
+        assert_eq!(Theme::of(Kind::Default).window_chrome(true, true), 2);
+    }
+
+    #[test]
     fn composer_leaves_room_for_its_chrome() {
         let t = Theme::of(Kind::Modern);
-        assert_eq!(t.composer_chrome(), 2);
+        assert_eq!(t.composer_chrome(), 3);
         let area = Rect::new(0, 0, 20, 7);
         let inner = t.input_inner(area);
         assert_eq!(inner.x, 2);
         assert_eq!(inner.y, 0);
         assert_eq!(inner.width, 16);
-        assert_eq!(inner.height, 5);
+        assert_eq!(inner.height, 4);
     }
 }

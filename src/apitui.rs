@@ -17,7 +17,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 use serde_json::Value;
@@ -1370,10 +1370,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     .split(area);
 
     // ---- title
-    let mut title = vec![Span::styled(
-        " API settings ",
-        Style::default().fg(theme::badge_fg()).bg(theme::badge_bg()),
-    )];
+    let mut title = vec![crate::ui::screen_title(theme::current(), "API settings")];
     if t.dirty {
         title.push(Span::styled(
             "  unsaved changes",
@@ -1434,15 +1431,24 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 
     // ---- body: connection list (when wide enough) + settings
     let body = chunks[2];
-    let (list_area, set_area) = if body.width >= 64 {
-        let parts = Layout::horizontal([Constraint::Length(24), Constraint::Min(30)]).split(body);
-        (Some(parts[0]), parts[1])
+    let (list_area, set_area) = if body.width >= 65 {
+        // A one-column gutter between the two panels (the Modern theme fills
+        // them, so without it they would merge into one surface).
+        let parts = Layout::horizontal([
+            Constraint::Length(24),
+            Constraint::Length(1),
+            Constraint::Min(30),
+        ])
+        .split(body);
+        (Some(parts[0]), parts[2])
     } else {
         (None, body)
     };
 
     t.list_rect = list_area.unwrap_or_default();
     if let Some(la) = list_area {
+        let inner = crate::ui::screen_panel(f, la, "Connections", t.focus_list, theme::current().panel_bg);
+        let w = inner.width as usize;
         let mut lines: Vec<Line> = Vec::new();
         for (i, c) in t.store.connections.iter().enumerate() {
             let star = if c.name == t.store.active {
@@ -1450,11 +1456,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             } else {
                 "  "
             };
-            let text = format!(
-                "{}{}",
-                star,
-                clip(&c.name, la.width.saturating_sub(6) as usize)
-            );
+            let text = format!("{}{}", star, clip(&c.name, w.saturating_sub(4)));
             let style = if i == t.cur {
                 if t.focus_list {
                     Style::default().fg(theme::badge_fg()).bg(theme::accent())
@@ -1472,39 +1474,14 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             "  + new (n)",
             Style::default().fg(theme::muted()),
         )));
-        let border = if t.focus_list {
-            theme::accent()
-        } else {
-            theme::muted()
-        };
-        f.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(border))
-                    .title(" Connections "),
-            ),
-            la,
-        );
+        f.render_widget(Paragraph::new(lines), inner);
     }
 
     let heading = match t.conn() {
-        Some(c) => format!(
-            " {} ",
-            clip(&c.name, set_area.width.saturating_sub(6) as usize)
-        ),
-        None => " Settings ".to_string(),
+        Some(c) => clip(&c.name, set_area.width.saturating_sub(6) as usize),
+        None => "Settings".to_string(),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(if t.focus_list {
-            theme::muted()
-        } else {
-            theme::accent()
-        }))
-        .title(heading);
-    let inner = block.inner(set_area);
-    f.render_widget(block, set_area);
+    let inner = crate::ui::screen_panel(f, set_area, &heading, !t.focus_list, theme::current().panel_bg);
     t.rows_rect = inner;
 
     let h = inner.height as usize;
@@ -1620,8 +1597,8 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::PickPreset(sel) = &t.modal {
         let presets = t.presets();
         let rect = centered(area, 62, presets.len() as u16 + 4);
-        f.render_widget(Clear, rect);
-        let inner_w = rect.width.saturating_sub(2) as usize;
+        let inner = crate::ui::screen_panel(f, rect, "Presets (sampler settings)", true, theme::current().element_bg);
+        let inner_w = inner.width as usize;
         let lines: Vec<Line> = presets
             .iter()
             .enumerate()
@@ -1641,15 +1618,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             clip(" Enter apply  Esc cancel  * = in use", inner_w),
             Style::default().fg(theme::muted()),
         )));
-        f.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme::accent()))
-                    .title(" Presets (sampler settings) "),
-            ),
-            rect,
-        );
+        f.render_widget(Paragraph::new(lines), inner);
     }
 
     // ---- model picker
@@ -1660,13 +1629,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     };
     if let Some((filter_s, sel)) = picking {
         let rect = centered(area, 100, area.height.saturating_sub(2));
-        f.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme::accent()))
-            .title(" Pick a model ");
-        let inner = block.inner(rect);
-        f.render_widget(block, rect);
+        let inner = crate::ui::screen_panel(f, rect, "Pick a model", true, theme::current().element_bg);
         let parts = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -1801,7 +1764,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::PickKind(sel) = &t.modal {
         let kinds = conn::providers();
         let rect = centered(area, 34, kinds.len() as u16 + 4);
-        f.render_widget(Clear, rect);
+        let inner = crate::ui::screen_panel(f, rect, "New connection: kind", true, theme::current().element_bg);
         let lines: Vec<Line> = kinds
             .iter()
             .enumerate()
@@ -1814,15 +1777,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 Line::from(Span::styled(format!(" {} ", p.label()), style))
             })
             .collect();
-        f.render_widget(
-            Paragraph::new(lines).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme::accent()))
-                    .title(" New connection: kind "),
-            ),
-            rect,
-        );
+        f.render_widget(Paragraph::new(lines), inner);
     }
 }
 

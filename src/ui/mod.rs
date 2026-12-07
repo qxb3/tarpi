@@ -36,6 +36,7 @@ pub use self::editor::{index_at, layout_input, vertical_target};
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
 pub use self::prose::{branch_zone, message_lines, swipe_zone};
 pub use self::text::{macro_ranges, term_cols};
+pub use self::widgets::{screen_panel, screen_title};
 
 use self::overlays::{
     CommandMenu, GreetAskView, HelpOverlay, ImageModalView, ImportAskView, LoreAskView, PickerView,
@@ -201,29 +202,51 @@ mod tests {
                     .contains(needle)
             })
         };
-        // The borderless composer is still a filled panel: its text row and
-        // its meta row both sit on `panel_bg`, behind a `┃` rail in the accent
-        // colour down the left edge.
+        // The borderless composer is still a filled panel, one column in: the
+        // `┃` rail stands in that first column, on the terminal's own
+        // background, touching the panel.
         let y = app.input_text_area.y;
-        for x in 0..80 {
-            assert_eq!(buf[(x, y)].bg, t.panel_bg, "composer cell {x}");
-        }
+        assert_eq!(buf[(0, y)].bg, Color::Reset);
         assert_eq!(buf[(0, y)].symbol(), "\u{2503}");
         assert_eq!(buf[(0, y)].fg, t.accent);
-        // The mode is a padded badge in the Default theme's INSERT green; the
-        // send chip is filled in the accent colour at the other end.
+        for x in 1..80 {
+            assert_eq!(buf[(x, y)].bg, t.panel_bg, "composer cell {x}");
+        }
+        // The mode tag is plain coloured text (no fill), and the send label
+        // is plain text in the theme's foreground on the same footer row, at
+        // the panel's right edge.
         let y = row("INSERT").expect("mode row");
-        assert_eq!(buf[(3, y)].bg, t.success);
-        assert_eq!(buf[(74, y)].bg, t.accent);
-        // The chip's label is upper case, and the panel has a blank row under
-        // the meta row.
-        assert!(row("SEND").is_some(), "send chip label");
-        for x in 0..80 {
+        assert_eq!(buf[(3, y)].fg, t.success);
+        assert_eq!(buf[(3, y)].bg, t.panel_bg);
+        let sy = row("SEND").expect("send label");
+        assert_eq!(sy, y, "send label shares the badge row");
+        let sx = (0..80u16)
+            .find(|&x| {
+                (x..x + 4)
+                    .map(|x| buf[(x, sy)].symbol())
+                    .collect::<String>()
+                    == "SEND"
+            })
+            .expect("send label column");
+        assert_eq!(buf[(sx, sy)].fg, t.fg);
+        assert_eq!(buf[(sx, sy)].bg, t.panel_bg);
+        // The rail runs the whole height of the panel, the footer band and the
+        // padding under it included.
+        for yy in y..y + 2 {
+            assert_eq!(buf[(0, yy)].symbol(), "\u{2503}", "rail row {yy}");
+            assert_eq!(buf[(0, yy)].bg, Color::Reset, "rail bg row {yy}");
+        }
+        // One row of padding sits under the badge row (on the panel), then an
+        // empty row and the status row on the terminal's own background: it is
+        // the session line now (no title bar above the chat).
+        for x in 1..80 {
             assert_eq!(buf[(x, y + 1)].bg, t.panel_bg, "composer foot cell {x}");
         }
-        // The hint row under the composer is still the terminal's background.
-        let y = row("enter send").expect("hint row");
-        assert_eq!(buf[(0, y)].bg, Color::Reset);
+        let status = y + 3;
+        assert_eq!(buf[(0, status)].bg, Color::Reset);
+        assert_eq!(row("Tarpi/Tarpi01"), Some(status), "session line under the composer");
+        assert!(row("1 message").is_some(), "chat totals");
+        assert!(!row("shift+enter").is_some(), "no key hints");
         // A dialog fills its whole panel, title and hint rows included.
         app.show_help = true;
         term.draw(|f| draw(f, &mut app)).unwrap();
@@ -254,8 +277,10 @@ mod tests {
                     .contains("/help (/h)")
             })
             .expect("menu row");
-        assert_eq!(buf[(1, y)].bg, t.element_bg);
-        assert_eq!(buf[(3, y)].bg, t.primary);
+        // Two columns in, so the menu lines up with the composer's text.
+        assert_eq!(buf[(1, y)].bg, Color::Reset);
+        assert_eq!(buf[(2, y)].bg, t.element_bg);
+        assert_eq!(buf[(4, y)].bg, t.primary);
         assert_eq!(buf[(79, y)].bg, Color::Reset);
         theme::set(Kind::Default);
     }
@@ -372,17 +397,17 @@ mod tests {
                 kind.name()
             );
             assert!(text.contains("Hello there"), "{}: no message", kind.name());
-            // The empty box has no placeholder; the Modern theme puts its key
-            // hints under it instead.
+            // The empty box has no placeholder, and neither theme shows the
+            // old key hints any more: the Modern theme's bottom row is its
+            // session line.
             assert!(
                 !text.contains("Ask anything"),
                 "{}: placeholder",
                 kind.name()
             );
-            assert_eq!(
-                text.contains("shift+enter"),
-                kind == Kind::Modern,
-                "{}: hint row",
+            assert!(
+                !text.contains("shift+enter"),
+                "{}: key hints",
                 kind.name()
             );
             // The windows over the chat draw with the same theme, and none
