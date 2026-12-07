@@ -787,8 +787,9 @@ impl CardModal {
 /// them out (`prompt::strip_comments`).
 ///
 /// `//` only counts at the start of a line or after whitespace, so a URL such
-/// as `https://example.com` in a card is left alone. `/* */` may span lines,
-/// does not nest, and an unclosed `/*` runs to the end of the field.
+/// as `https://example.com` in a card is left alone. `/* */` may span lines and
+/// does not nest. An unclosed `/*` is not a comment (its `/*` mark is still
+/// cut from the prompt by `strip_comments`, but no text after it is lost).
 pub fn comment_ranges(text: &str) -> Vec<(usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<(usize, usize)> = Vec::new();
@@ -817,10 +818,12 @@ pub fn comment_ranges(text: &str) -> Vec<(usize, usize)> {
                     }
                     if i + 1 < chars.len() {
                         i += 2;
+                        out.push((start, i));
                     } else {
+                        // No closing `*/`: not a comment at all, so the text
+                        // after it stays. `strip_comments` cuts the lone `/*`.
                         i = chars.len();
                     }
-                    out.push((start, i));
                     continue;
                 }
                 _ => {}

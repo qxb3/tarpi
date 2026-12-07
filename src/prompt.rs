@@ -333,11 +333,17 @@ pub fn subst_card(text: &str, user: &str, persona: &str, ch: &Character) -> Stri
 /// `cardedit::comment_ranges`) cut out. A comment that fits on one line
 /// becomes a single space (so `foo/*x*/bar` does not turn into one word); one
 /// that spans lines keeps its line breaks, so the rest of the field stays
-/// where it was.
+/// where it was. Block marks that were not part of a complete comment (an
+/// unclosed `/*`, a stray `*/`) are cut too: no `/* */` syntax ever reaches
+/// the prompt.
 pub fn strip_comments(text: &str) -> String {
     let found = comment_ranges(text);
     if found.is_empty() {
-        return text.to_string();
+        return if text.contains("/*") || text.contains("*/") {
+            text.replace("/*", " ").replace("*/", " ")
+        } else {
+            text.to_string()
+        };
     }
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -355,6 +361,9 @@ pub fn strip_comments(text: &str) -> String {
         i = end;
     }
     out.extend(&chars[i..]);
+    if out.contains("/*") || out.contains("*/") {
+        out = out.replace("/*", " ").replace("*/", " ");
+    }
     out
 }
 
@@ -966,10 +975,18 @@ mod tests {
         assert_eq!(strip_comments("Alice /* note */ waves"), "Alice   waves");
         assert_eq!(strip_comments("foo/*x*/bar"), "foo bar");
         assert_eq!(strip_comments("/* all of it */"), "");
-        // A block may span lines, and an unclosed one runs to the end.
+        // A block may span lines.
         assert_eq!(strip_comments("A\n/* one\ntwo */\nB"), "A\n\n\nB");
-        assert_eq!(strip_comments("A /* never closed\nB"), "A \n");
-        assert_eq!(strip_comments("/* a /* b */ c */"), "  c */");
+        // An unclosed `/*` is no comment: only its mark is cut, so the text
+        // after it still reaches the prompt.
+        assert_eq!(
+            strip_comments("A /* never closed\nB"),
+            "A   never closed\nB"
+        );
+        assert_eq!(strip_comments("A /* never closed"), "A   never closed");
+        // A mark left over from an odd pair is cut as well.
+        assert_eq!(strip_comments("/* a /* b */ c */"), "  c  ");
+        assert_eq!(strip_comments("a */ b"), "a   b");
     }
 
     #[test]

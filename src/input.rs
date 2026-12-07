@@ -1774,10 +1774,10 @@ impl Input {
         self.cursor = first_nonblank(&ch2, ls);
     }
 
-    /// `gc` in VISUAL mode: wrap the selected chars `s..e` in a `/* */` block
-    /// comment (in `V`, the selected whole lines without their newline). A
-    /// selection that is already wrapped, or that sits right between the
-    /// marks, loses them instead, so `gc` toggles.
+    /// `gc` in VISUAL mode (`v`): wrap the selected chars `s..e` in a `/* */`
+    /// block comment. A selection that is already wrapped, or that sits right
+    /// between the marks, loses them instead, so `gc` toggles. Linewise `V`
+    /// does not come here; it uses `//` via `toggle_comments`.
     fn toggle_block_comment(&mut self, s: usize, e: usize) {
         let ch = self.chars();
         let len = ch.len();
@@ -1873,11 +1873,17 @@ impl Input {
                 let ch = self.chars();
                 self.cursor = first_nonblank(&ch, 0);
             } else if p == 'g' && c == 'c' && self.comments {
-                // `gc` in VISUAL mode: wrap what is selected in `/* */`,
-                // characterwise (`v`) or linewise (`V`), or unwrap it.
+                // `gc` in VISUAL mode: characterwise (`v`) wraps the
+                // selection in `/* */`, linewise (`V`) toggles `//` on the
+                // lines it covers.
                 let ch = self.chars();
-                let (s, e, _) = self.visual_bounds(&ch);
-                self.toggle_block_comment(s, e);
+                if self.vis_line {
+                    let (ls, le) = self.visual_lines(&ch);
+                    self.toggle_comments(ls, le);
+                } else {
+                    let (s, e, _) = self.visual_bounds(&ch);
+                    self.toggle_block_comment(s, e);
+                }
                 self.exit_visual();
             } else if p == 'i' || p == 'a' {
                 // `vi"`, `vaw`, `va(`: select the text object.
@@ -2782,21 +2788,27 @@ mod tests {
         let mut i = vim("/* one */");
         i.set_comments(true);
         i.cursor = 0;
-        keys(&mut i, "Vgc");
+        keys(&mut i, "v$gc");
         assert_eq!(i.text, "one");
     }
 
     #[test]
-    fn v_line_gc_wraps_the_selected_lines() {
+    fn v_line_gc_toggles_line_comments() {
         let mut i = vim("one\ntwo\nthree");
         i.set_comments(true);
         i.cursor = 0;
         keys(&mut i, "Vjgc");
-        assert_eq!(i.text, "/* one\ntwo */\nthree");
+        assert_eq!(i.text, "// one\n// two\nthree");
         // The same lines selected again unwrap them.
         i.cursor = 0;
         keys(&mut i, "Vjgc");
         assert_eq!(i.text, "one\ntwo\nthree");
+        // A line selection also keeps indentation, like `gcc`.
+        let mut i = vim("a\n  b");
+        i.set_comments(true);
+        i.cursor = 0;
+        keys(&mut i, "Vjgc");
+        assert_eq!(i.text, "// a\n  // b");
     }
 
     #[test]
