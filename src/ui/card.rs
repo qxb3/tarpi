@@ -216,6 +216,9 @@ impl Component for CardModalView<'_> {
             } else {
                 Vec::new()
             };
+            // `{{char}}`, `{{user}}` and the other template macros are drawn
+            // in the primary colour, in every field.
+            let macros = super::text::macro_ranges(&view.chars().collect::<Vec<_>>());
             let found: &[(usize, usize)] = if focused {
                 live.as_ref().map_or(&[], |l| l.marks.as_slice())
             } else {
@@ -297,7 +300,7 @@ impl Component for CardModalView<'_> {
                             &notes,
                         ));
                     } else {
-                        lines.push(comment_row(row, starts[r], style, &notes));
+                        lines.push(comment_row(row, starts[r], style, &notes, &macros));
                     }
                     if let Some(n) = num {
                         lines[before].spans.insert(0, n);

@@ -35,7 +35,7 @@ pub use self::chat::draw_chat;
 pub use self::editor::{index_at, layout_input, vertical_target};
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
 pub use self::prose::{branch_zone, message_lines, swipe_zone};
-pub use self::text::term_cols;
+pub use self::text::{macro_ranges, term_cols};
 
 use self::overlays::{
     CommandMenu, GreetAskView, HelpOverlay, ImageModalView, ImportAskView, LoreAskView, PickerView,
@@ -258,6 +258,100 @@ mod tests {
         assert_eq!(buf[(3, y)].bg, t.primary);
         assert_eq!(buf[(79, y)].bg, Color::Reset);
         theme::set(Kind::Default);
+    }
+
+    #[test]
+    fn templates_are_drawn_in_the_primary_colour() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        for kind in Kind::ALL {
+            theme::set(kind);
+            templates_are_drawn_in_the_primary_colour_for();
+        }
+        theme::set(Kind::Default);
+    }
+
+    fn templates_are_drawn_in_the_primary_colour_for() {
+        let t = theme::current();
+        // In the editors (the composer and the card fields).
+        let text: Vec<char> = "hi {{char}} ok".chars().collect();
+        let line = super::editor::input_row(
+            "hi {{char}} ok",
+            0,
+            &text,
+            None,
+            &[],
+            false,
+            &[],
+            &[],
+        );
+        let span = line
+            .spans
+            .iter()
+            .find(|s| s.content == "{{char}}")
+            .expect("macro span");
+        assert_eq!(span.style, t.macro_style());
+        // A foreground colour only, no background of its own.
+        assert!(span.style.bg.is_none());
+        // In the prose of a message: the macro is one token, so a quote in it
+        // does not start speech colouring.
+        let lines = super::prose::style_text("{{random::\"a\"}} \"speech\"");
+        let chars = &lines[0];
+        let end = "{{random::\"a\"}}".chars().count();
+        for (c, st) in &chars[..end] {
+            assert_eq!(*st, t.macro_style(), "macro char {c}");
+        }
+        assert_eq!(chars[end + 1].1.fg, t.prose_color(false, true, false));
+        // A `//` note still wins over a macro inside it.
+        let note: Vec<char> = "{{char}}".chars().collect();
+        let line = super::editor::input_row(
+            "{{char}}",
+            0,
+            &note,
+            None,
+            &[],
+            false,
+            &[],
+            &[(0, 8)],
+        );
+        assert_eq!(line.spans[0].style, t.muted_style());
+        // The card window colours the macros of every field, focused or not.
+        let mut app = sample_app();
+        let mut ch = app.character.clone();
+        ch.description = "about {{char}}".to_string();
+        app.card_modal = Some(crate::cardedit::CardModal::new(&ch, &app.input));
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let y = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("{{char}}"))
+            .expect("macro row");
+        let x = row_text(y).find("{{char}}").unwrap() as u16;
+        assert_eq!(buf[(x, y)].fg, t.macro_style().fg.unwrap());
+        assert_eq!(buf[(x, y)].bg, buf[(x - 1, y)].bg);
+        // And in a chat message, through the whole draw pass.
+        let mut app = sample_app();
+        app.chat.messages[0]["mes"] = serde_json::json!("roll {{roll:1d6}} now");
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let y = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("{{roll:1d6}}"))
+            .expect("message macro row");
+        let x = row_text(y).find("{{roll").unwrap() as u16;
+        assert_eq!(buf[(x, y)].fg, t.macro_style().fg.unwrap());
+        assert_eq!(buf[(x, y)].bg, buf[(x - 1, y)].bg);
     }
 
     #[test]

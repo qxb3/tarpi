@@ -124,6 +124,34 @@ pub fn wrap_help(line: &str, w: usize) -> Vec<String> {
     rows
 }
 
+/// Char ranges of `{{...}}` template macros (`{{char}}`, `{{user}}`,
+/// `{{roll:1d6}}`, ...), the braces included. A macro ends at its `}}` or at
+/// the end of its line; an unclosed `{{` is left as plain text.
+pub fn macro_ranges(text: &[char]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < text.len() {
+        if text[i] != '{' || text[i + 1] != '{' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        loop {
+            if j + 1 >= text.len() || text[j] == '\n' {
+                i += 2;
+                break;
+            }
+            if text[j] == '}' && text[j + 1] == '}' {
+                out.push((i, j + 2));
+                i = j + 2;
+                break;
+            }
+            j += 1;
+        }
+    }
+    out
+}
+
 /// 1234567 -> "1,234,567".
 pub fn group_digits(n: usize) -> String {
     let s = n.to_string();
@@ -173,6 +201,19 @@ mod tests {
         assert_eq!(fit_cols("hello", 5), "hello");
         assert_eq!(fit_cols("hello", 4), "hel\u{2026}");
         assert_eq!(fit_cols("hello", 0), "");
+    }
+
+    #[test]
+    fn macro_ranges_cover_the_braces() {
+        let chars = |s: &str| s.chars().collect::<Vec<char>>();
+        assert_eq!(
+            macro_ranges(&chars("a {{char}} b {{roll:1d6}}")),
+            vec![(2, 10), (13, 25)]
+        );
+        // An unclosed or multi-line opener is plain text.
+        assert!(macro_ranges(&chars("a {{char")).is_empty());
+        assert!(macro_ranges(&chars("a {{\nchar}}")).is_empty());
+        assert!(macro_ranges(&chars("no macros")).is_empty());
     }
 
     #[test]

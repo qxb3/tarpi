@@ -175,6 +175,20 @@ pub fn style_text(text: &str) -> Vec<Vec<StyledChar>> {
                 i += 1;
                 continue;
             }
+            // A `{{macro}}` is one token: the braces and what is between them
+            // are drawn in the primary colour, and a `*` or `"` inside one
+            // never changes the prose's styles.
+            if c == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
+                if let Some(rel) = chars[i + 2..].windows(2).position(|w| w == ['}', '}']) {
+                    let end = i + 2 + rel + 2;
+                    let st = theme.macro_style();
+                    for &mc in &chars[i..end] {
+                        line.push((mc, st));
+                    }
+                    i = end;
+                    continue;
+                }
+            }
             if c == '*' {
                 let double = i + 1 < chars.len() && chars[i + 1] == '*';
                 let w = if double { 2 } else { 1 };

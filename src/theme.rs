@@ -214,6 +214,35 @@ fn modern_palette() -> (
     )
 }
 
+/// How far a macro's colour must be from the background's brightness, so it
+/// does not wash out (the Default theme's cyan on a light terminal).
+const MACRO_CONTRAST: f32 = 140.0;
+
+/// `c` moved towards white (on a dark background) or black (on a light one)
+/// until it stands at least [`MACRO_CONTRAST`] away from `bg`.
+fn readable_on(c: termcolors::Rgb, bg: termcolors::Rgb) -> termcolors::Rgb {
+    let lc = lum(c);
+    let lb = lum(bg);
+    if (lc - lb).abs() >= MACRO_CONTRAST {
+        return c;
+    }
+    if lb > 128.0 {
+        let target = (lb - MACRO_CONTRAST).max(0.0);
+        if lc <= target {
+            return c;
+        }
+        let t = (1.0 - target / lc).clamp(0.0, 1.0);
+        termcolors::mix(c, (0, 0, 0), t)
+    } else {
+        let target = (lb + MACRO_CONTRAST).min(255.0);
+        if lc >= target {
+            return c;
+        }
+        let t = ((target - lc) / (255.0 - lc)).clamp(0.0, 1.0);
+        termcolors::mix(c, (255, 255, 255), t)
+    }
+}
+
 /// Black or white text, whichever reads on `c` (a filled chip, a chosen row).
 fn on_color(c: termcolors::Rgb) -> Color {
     if lum(c) > 150.0 {
@@ -405,6 +434,32 @@ impl Theme {
     /// A key in a hint pair: bright text, the label next to it muted.
     pub fn key_style(&self) -> Style {
         Style::default().add_modifier(Modifier::BOLD)
+    }
+
+    /// A `{{macro}}` template placeholder in prose and the editors: a
+    /// foreground colour of its own, away from the text around it. It is the
+    /// theme's primary, moved towards black or white when that would wash out
+    /// on the terminal's background (the Default theme's cyan on a light
+    /// terminal), so it reads in every theme.
+    pub fn macro_style(&self) -> Style {
+        Style::default().fg(self.macro_color())
+    }
+
+    /// The actual RGB of [`macro_style`](Theme::macro_style)'s colour.
+    fn macro_color(&self) -> Color {
+        let p = termcolors::palette();
+        let base = match self.primary {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::Cyan | Color::LightCyan => p.ansi_rgb(6),
+            Color::Blue | Color::LightBlue => p.ansi_rgb(4),
+            Color::Magenta | Color::LightMagenta => p.ansi_rgb(5),
+            Color::Green | Color::LightGreen => p.ansi_rgb(2),
+            Color::Yellow | Color::LightYellow => p.ansi_rgb(3),
+            Color::Red | Color::LightRed => p.ansi_rgb(1),
+            _ => p.ansi_rgb(6),
+        };
+        let c = readable_on(base, p.bg);
+        Color::Rgb(c.0, c.1, c.2)
     }
 
     /// A row highlighted by the keyboard in a menu (opencode fills it with
@@ -622,6 +677,17 @@ mod tests {
         assert_eq!(t.warning, p.ansi(3));
         assert_eq!(t.success, p.ansi(2));
         assert_eq!(t.info, p.ansi(6));
+    }
+
+    #[test]
+    fn macros_stay_readable_on_a_light_background() {
+        let cyan = termcolors::palette().ansi_rgb(6);
+        // On a dark terminal the colour is left alone.
+        assert_eq!(readable_on(cyan, (0, 0, 0)), cyan);
+        // On a light one it is darkened until it stands out.
+        let dark = readable_on(cyan, (255, 255, 255));
+        assert!(lum(dark) < lum(cyan));
+        assert!(255.0 - lum(dark) >= MACRO_CONTRAST);
     }
 
     #[test]

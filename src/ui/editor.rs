@@ -8,7 +8,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::text::char_width;
+use super::text::{char_width, macro_ranges};
 use crate::theme;
 
 /// Hard-wrap the input text to `width` columns and locate the cursor.
@@ -121,7 +121,8 @@ pub fn index_at(text: &str, width: usize, row: usize, col: usize) -> usize {
 }
 
 /// One display row of the input box, with the VISUAL selection (if any)
-/// drawn highlighted. `start` is the char index the row starts at.
+/// drawn highlighted and the `{{macros}}` in the primary colour. `start` is
+/// the char index the row starts at.
 #[allow(clippy::too_many_arguments)]
 pub fn input_row(
     row: &str,
@@ -133,7 +134,13 @@ pub fn input_row(
     misspelled: &[(usize, usize)],
     comment: &[(usize, usize)],
 ) -> Line<'static> {
-    if sel.is_none() && found.is_empty() && misspelled.is_empty() && comment.is_empty() {
+    let macros = macro_ranges(text);
+    if sel.is_none()
+        && found.is_empty()
+        && misspelled.is_empty()
+        && comment.is_empty()
+        && macros.is_empty()
+    {
         return Line::from(row.to_string());
     }
     let theme = theme::current();
@@ -151,6 +158,9 @@ pub fn input_row(
         .underline_color(theme.spell_color());
     // `//` and `/* */` notes of a card (`/char`): muted, and no spell marks.
     let note_style = theme.muted_style();
+    // `{{char}}`, `{{user}}` and the other template macros: in the theme's
+    // primary colour, so they stand out from the text they sit in.
+    let macro_style = theme.macro_style();
     let style_at = |i: usize| -> Style {
         if sel.map_or(false, |(s, e)| i >= s && i < e) {
             sel_style
@@ -160,6 +170,8 @@ pub fn input_row(
             note_style
         } else if misspelled.iter().any(|&(s, e)| i >= s && i < e) {
             spell_style
+        } else if macros.iter().any(|&(s, e)| i >= s && i < e) {
+            macro_style
         } else {
             Style::default()
         }
@@ -191,24 +203,35 @@ pub fn input_row(
 }
 
 /// One display row of a card field that is not being edited, with `//` and
-/// `/* */` notes drawn muted (`comment` holds their char ranges).
+/// `/* */` notes drawn muted (`comment` holds their char ranges) and
+/// `{{macros}}` in the primary colour (`macros` holds their char ranges).
 pub fn comment_row(
     row: &str,
     start: usize,
     base: Style,
     comment: &[(usize, usize)],
+    macros: &[(usize, usize)],
 ) -> Line<'static> {
-    if comment.is_empty() {
+    if comment.is_empty() && macros.is_empty() {
         return Line::from(Span::styled(row.to_string(), base));
     }
-    let note = theme::current().muted_style();
+    let theme = theme::current();
+    let note = theme.muted_style();
+    let macro_style = theme.macro_style();
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut buf = String::new();
     let mut cur = base;
     let mut idx = start;
     for c in row.chars() {
         let inside = comment.iter().any(|&(s, e)| idx >= s && idx < e);
-        let st = if inside { note } else { base };
+        let macro_inside = macros.iter().any(|&(s, e)| idx >= s && idx < e);
+        let st = if inside {
+            note
+        } else if macro_inside {
+            macro_style
+        } else {
+            base
+        };
         if !buf.is_empty() && st != cur {
             spans.push(Span::styled(std::mem::take(&mut buf), cur));
         }

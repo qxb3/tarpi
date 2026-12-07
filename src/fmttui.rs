@@ -909,24 +909,42 @@ pub(crate) fn draw_multi_marked(
     let wrong = Style::default()
         .add_modifier(Modifier::UNDERLINED)
         .underline_color(red);
+    // `{{char}}`, `{{user}}` and the other template macros stand out in the
+    // theme's primary colour (the story strings of `/formatting` are full of
+    // them).
+    let macros = ui::macro_ranges(&m.input.text.chars().collect::<Vec<_>>());
+    let macro_style = theme::current().macro_style();
     let mut shown: Vec<Line> = Vec::new();
     for r in m.scroll..(m.scroll + rows).min(lines.len()) {
-        if sel.is_some() || !marks.is_empty() {
-            let spans: Vec<Span> = lines[r]
-                .chars()
-                .enumerate()
-                .map(|(j, c)| {
-                    let i = starts[r] + j;
-                    let st = if sel.map_or(false, |(a, b)| i >= a && i < b) {
-                        hi
-                    } else if marks.iter().any(|&(a, b)| i >= a && i < b) {
-                        wrong
-                    } else {
-                        Style::default()
-                    };
-                    Span::styled(c.to_string(), st)
-                })
-                .collect();
+        // Only a row with a selection, a mark or a macro needs its own spans.
+        let row_end = starts[r] + lines[r].chars().count();
+        let has_macro = macros
+            .iter()
+            .any(|&(a, b)| a < row_end && b > starts[r]);
+        if sel.is_some() || !marks.is_empty() || has_macro {
+            let mut spans: Vec<Span> = Vec::new();
+            let mut buf = String::new();
+            let mut cur = Style::default();
+            for (j, c) in lines[r].chars().enumerate() {
+                let i = starts[r] + j;
+                let st = if sel.map_or(false, |(a, b)| i >= a && i < b) {
+                    hi
+                } else if marks.iter().any(|&(a, b)| i >= a && i < b) {
+                    wrong
+                } else if macros.iter().any(|&(a, b)| i >= a && i < b) {
+                    macro_style
+                } else {
+                    Style::default()
+                };
+                if !buf.is_empty() && st != cur {
+                    spans.push(Span::styled(std::mem::take(&mut buf), cur));
+                }
+                cur = st;
+                buf.push(c);
+            }
+            if !buf.is_empty() {
+                spans.push(Span::styled(buf, cur));
+            }
             shown.push(Line::from(spans));
         } else {
             shown.push(Line::from(lines[r].clone()));

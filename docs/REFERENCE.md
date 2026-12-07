@@ -650,7 +650,7 @@ The focused field is edited with the same editor as the chat box, so the vim mod
 
 *In plain words: tarpi uses your terminal's own colours, so it looks right on light and dark themes.*
 
-At start-up tarpi asks the terminal for its foreground, background and yellow (`OSC 10`, `OSC 11`, `OSC 4;3`).
+At start-up tarpi asks the terminal for its foreground, background and palette (`OSC 10`, `OSC 11`, `OSC 4;1` to `OSC 4;6`).
 
 - Plain text keeps the terminal's default colour.
 - `*narration*` is bold and a neutral grey between the theme's foreground and background brightness (readable on light and dark themes).
@@ -658,6 +658,7 @@ At start-up tarpi asks the terminal for its foreground, background and yellow (`
 - Speech inside narration (`*he said "hi"*`) is just the plain speech colour (no blending).
 - Narration inside speech (`"well *sigh* ok"`) is bold and a lighter shade of the speech colour (the yellow lifted 45% of the way towards your terminal's text colour), so it stands out from the quote around it. The rest of the quote is not bold.
 - `` `code` `` has its backticks hidden and sits on a background 5% lighter than your terminal's background (5% darker on a light theme, where it cannot get lighter). Inside it everything is literal: `*`, `**` and quotes are not styled. It keeps the colour of the narration or speech around it. Use more backticks (``` ``a ` b`` ```) to put a backtick inside. A `` ` `` with no closing one in the same paragraph is shown as a plain backtick; while a reply streams, an open `` `code `` is closed for you like the other markers.
+- `{{char}}`, `{{user}}` and the other `{{macros}}` (in messages and in the text windows) get a colour of their own, the theme's primary, moved towards black or white when it would otherwise wash out on the terminal's background (the Default theme's cyan on a light terminal). No background is drawn. A macro is one token, so a `*` or `"` inside it does not change the styles around it.
 
 Terminals that don't answer cost at most 300 ms once. Then `COLORFGBG` (light / dark) and xterm-like colours are used.
 
