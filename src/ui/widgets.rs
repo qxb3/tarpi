@@ -93,8 +93,11 @@ impl Panel {
         f.render_widget(Clear, rect);
         f.render_widget(Paragraph::new("").style(bg_style), rect);
         if let Some(t) = &self.title {
+            // Plain titles take the base style (bold foreground); spans that
+            // carry their own colours (the /prompt tabs) keep them.
             f.render_widget(
-                Paragraph::new(t.clone()).style(bg_style),
+                Paragraph::new(t.clone())
+                    .style(Style::default().fg(theme.fg).add_modifier(ratatui::style::Modifier::BOLD).patch(bg_style)),
                 Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(1), 1),
             );
         }
@@ -249,8 +252,17 @@ pub fn menu_line(
     theme: Theme,
 ) -> Line<'static> {
     let (name_style, hint_style) = if selected {
-        let s = theme.menu_selected();
-        (s, s)
+        // Modern: the accent label on the quiet selected step; the hint
+        // stays in the foreground colour, regular weight.
+        if theme.is_modern() {
+            (
+                theme.menu_selected(),
+                Style::default().fg(theme.fg).bg(theme.selected_bg),
+            )
+        } else {
+            let s = theme.menu_selected();
+            (s, s)
+        }
     } else {
         (Style::default().fg(color), Style::default().fg(theme.muted))
     };

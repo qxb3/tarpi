@@ -94,7 +94,7 @@ impl Component for CommandMenu<'_> {
             rows.push(menu_line(
                 &label(c),
                 c.desc,
-                theme.accent,
+                if theme.is_modern() { theme.fg } else { theme.accent },
                 label_w,
                 iw,
                 n == sel,
@@ -319,7 +319,15 @@ pub fn place_spell_menu(
     let mut rows: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<(u16, usize)> = Vec::new();
     for (n, s) in menu.sugg.iter().enumerate().skip(first).take(shown) {
-        rows.push(menu_line(s, "", theme.accent, 0, iw, n == menu.sel, theme));
+        rows.push(menu_line(
+            s,
+            "",
+            if theme.is_modern() { theme.fg } else { theme.accent },
+            0,
+            iw,
+            n == menu.sel,
+            theme,
+        ));
         hits.push((inner.y + (n - first) as u16, n));
     }
     f.render_widget(Paragraph::new(rows), inner);

@@ -344,8 +344,8 @@ fn branch_text(cur: usize, total: usize) -> String {
 }
 
 /// Columns the name takes before the counters: the badge pads the name with
-/// one space each side; the Modern theme puts a `▣ ` marker (or a `┃ ` rail)
-/// before it.
+/// one space each side; the Modern theme puts two columns before it (a `┃ `
+/// rail for your messages, two blank columns for the character's).
 fn name_span_width(name: &str, theme: &Theme) -> usize {
     let w: usize = name.chars().map(|c| c.width().unwrap_or(0)).sum();
     match theme.header {
@@ -386,8 +386,10 @@ pub fn swipe_zone(
 /// Render one chat message: a name header, the wrapped body, and the row that
 /// separates it from the next message: a faint line of `sep` (config
 /// `msg_seperator`), or an empty row when that is `None`. The Modern theme
-/// has no rules: a blank row separates messages, and your own messages get
-/// opencode's `┃` rail down their left edge.
+/// has no rules: a blank row separates messages, and both sides share one
+/// two-column gutter — your messages hang off opencode's `┃` rail, the
+/// character's are indented by the same two columns, so every name and every
+/// body line starts in the same column.
 #[allow(clippy::too_many_arguments)]
 pub fn message_lines(
     name: &str,
@@ -409,16 +411,17 @@ pub fn message_lines(
         Header::Badge => vec![Span::styled(format!(" {name} "), name_style)],
         Header::Plain => vec![
             Span::styled(
-                if is_user { "\u{2503} " } else { "\u{25a3} " }.to_string(),
+                if is_user { "\u{2503} ".to_string() } else { "  ".to_string() },
                 rail_style,
             ),
             Span::styled(name.to_string(), name_style),
         ],
     };
     if let Some((cur, total)) = branch {
+        // Quiet metadata, like the swipe counter beside it.
         header.push(Span::styled(
             format!("  {}", branch_text(cur, total)),
-            Style::default().fg(theme.accent),
+            Style::default().fg(theme.muted),
         ));
     }
     if let Some((cur, total)) = swipe {
@@ -434,9 +437,11 @@ pub fn message_lines(
     }
 
     let mut out: Vec<Line<'static>> = vec![Line::from(header)];
-    // Your own messages hang off the rail, so their text has that much less room.
+    // Both sides give up the same two columns: yours to the rail, the
+    // character's to blank indent, so the bodies line up.
     let rail = modern && is_user;
-    let body_w = if rail { width.saturating_sub(2) } else { width };
+    let indent = modern;
+    let body_w = if indent { width.saturating_sub(2) } else { width };
     let mut body: Vec<Line<'static>> = Vec::new();
     if text.is_empty() && !streaming {
         body.push(Line::from(Span::styled("(empty message)".to_string(), dim)));
@@ -447,9 +452,12 @@ pub fn message_lines(
             }
         }
     }
-    if rail {
+    if indent {
         for line in body {
-            let mut spans = vec![Span::styled("\u{2503} ".to_string(), rail_style)];
+            let mut spans = vec![Span::styled(
+                if rail { "\u{2503} ".to_string() } else { "  ".to_string() },
+                rail_style,
+            )];
             spans.extend(line.spans);
             out.push(Line::from(spans));
         }

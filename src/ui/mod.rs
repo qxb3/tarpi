@@ -213,7 +213,7 @@ mod tests {
             assert_eq!(buf[(x, y)].bg, t.panel_bg, "composer cell {x}");
         }
         // The mode tag is plain coloured text (no fill), and the send label
-        // is plain text in the theme's foreground on the same footer row, at
+        // is plain bold text in the accent colour on the same footer row, at
         // the panel's right edge.
         let y = row("INSERT").expect("mode row");
         assert_eq!(buf[(3, y)].fg, t.success);
@@ -228,7 +228,8 @@ mod tests {
                     == "SEND"
             })
             .expect("send label column");
-        assert_eq!(buf[(sx, sy)].fg, t.fg);
+        assert_eq!(buf[(sx, sy)].fg, t.accent);
+        assert!(buf[(sx, sy)].modifier.contains(ratatui::style::Modifier::BOLD));
         assert_eq!(buf[(sx, sy)].bg, t.panel_bg);
         // The rail runs the whole height of the panel, the footer band and the
         // padding under it included.
@@ -263,7 +264,8 @@ mod tests {
             assert_eq!(buf[(x, y)].bg, t.panel_bg, "help cell {x}");
         }
         // Menus sit on `element_bg`, one shade lighter than a dialog, and the
-        // chosen row is filled with the primary colour right across.
+        // chosen row is one quiet step lighter still, right across, with its
+        // label in the accent colour.
         app.show_help = false;
         app.input.text = "/".to_string();
         app.input.cursor = 1;
@@ -280,7 +282,7 @@ mod tests {
         // Two columns in, so the menu lines up with the composer's text.
         assert_eq!(buf[(1, y)].bg, Color::Reset);
         assert_eq!(buf[(2, y)].bg, t.element_bg);
-        assert_eq!(buf[(4, y)].bg, t.primary);
+        assert_eq!(buf[(4, y)].bg, t.selected_bg);
         assert_eq!(buf[(79, y)].bg, Color::Reset);
         theme::set(Kind::Default);
     }

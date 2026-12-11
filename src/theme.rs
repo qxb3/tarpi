@@ -7,12 +7,14 @@
 //! * [`Kind::Default`] - the screen tarpi has always had: cyan borders,
 //!   inverted name badges, a boxed input field, and prose colours taken from
 //!   the terminal's own theme (see `termcolors`).
-//! * [`Kind::Modern`] - opencode's TUI, adapted. Messages and the title use a
-//!   `┃` rail instead of boxes; the composer is a solid, borderless panel with
-//!   a `┃` rail beside the text, the mode as plain coloured text on its bottom
-//!   band and the `SEND` label beside it on that row; the session line
-//!   (`/chat`, persona, model) sits under it with the chat totals, there being
-//!   no title bar above.
+//! * [`Kind::Modern`] - opencode's TUI, adapted. Your messages hang off a
+//!   `┃` rail in a two-column gutter the character's messages share (their
+//!   text is indented to the same column, with no marker); the composer is a
+//!   solid, borderless panel with a `┃` rail beside the text, the mode as
+//!   plain coloured text on its bottom row and the `SEND` label beside it on
+//!   that row, in the accent colour; the session line (`/chat`, persona,
+//!   model, version) sits under it with the chat totals, there being no title
+//!   bar above.
 //!   Dialogs and menus are solid, borderless panels. Its greys
 //!   are shaded from the terminal's own background, and its colours are the
 //!   terminal's palette (see `termcolors`), so it matches the terminal's theme.
@@ -100,7 +102,8 @@ impl Frame {
 pub enum Header {
     /// Black on white, bold (the Default theme).
     Badge,
-    /// A rail or a `▣` marker and the plain name (the Modern theme).
+    /// A rail (your messages) or two blank columns, and the plain name (the
+    /// Modern theme).
     Plain,
 }
 
@@ -164,6 +167,10 @@ pub struct Theme {
     pub panel_bg: Color,
     /// One step lighter than `panel_bg`: menus and selected option strips.
     pub element_bg: Color,
+    /// One step lighter than `element_bg`: a selected row in the Modern
+    /// theme (a quiet grey step, not a filled accent block). Unused by the
+    /// Default theme, which reverses its selected rows.
+    pub selected_bg: Color,
     pub prose: Prose,
     pub frame: Frame,
     pub border: BorderType,
@@ -195,25 +202,38 @@ fn modern_palette() -> (
     Color,
     Color,
     Color,
+    Color,
 ) {
     let p = termcolors::palette();
     let light = lum(p.bg) > 128.0;
     let toward: termcolors::Rgb = if light { (0, 0, 0) } else { (255, 255, 255) };
-    let panel = termcolors::mix(p.bg, toward, if light { 0.035 } else { 0.09 });
-    let element = termcolors::mix(p.bg, toward, if light { 0.06 } else { 0.13 });
-    let muted = termcolors::mix(p.bg, p.fg, if light { 0.45 } else { 0.52 });
-    let soft = termcolors::mix(p.bg, p.fg, if light { 0.68 } else { 0.78 });
-    let faint = termcolors::mix(p.bg, p.fg, if light { 0.18 } else { 0.22 });
+    // One clear step from the panel to the raised element, so a menu on
+    // `element` still reads against a dialog's `panel` behind it.
+    let panel = termcolors::mix(p.bg, toward, if light { 0.04 } else { 0.08 });
+    let element = termcolors::mix(p.bg, toward, if light { 0.07 } else { 0.15 });
+    let selected = termcolors::mix(p.bg, toward, if light { 0.11 } else { 0.23 });
+    // The text greys step down from the foreground: `muted` is the secondary
+    // voice (hints, counters), `soft` is text that is there but not read
+    // (disabled values), `faint` is decoration only (dots, quiet borders).
+    // Each sits far enough from the background to be told from the next.
+    let muted = termcolors::mix(p.bg, p.fg, if light { 0.52 } else { 0.60 });
+    let soft = termcolors::mix(p.bg, p.fg, if light { 0.38 } else { 0.40 });
+    let faint = termcolors::mix(p.bg, p.fg, if light { 0.16 } else { 0.26 });
     let rgb = |c: termcolors::Rgb| Color::Rgb(c.0, c.1, c.2);
     (
         rgb(panel),
         rgb(element),
+        rgb(selected),
         rgb(muted),
         rgb(soft),
         rgb(faint),
-        rgb(mix_toward(p.bg, p.fg, 0.82)),
-        rgb(mix_toward(p.bg, p.fg, 0.70)),
-        rgb(mix_toward(p.bg, p.fg, 0.55)),
+        // Speech keeps the terminal's yellow, as in the Default theme: it is
+        // the cue that scans a roleplay reply. Narration is a neutral grey
+        // between muted and soft; inside speech it is the yellow lifted
+        // towards the foreground, so it stands out from the quote.
+        p.ansi(3),
+        rgb(mix_toward(p.ansi_rgb(3), p.fg, 0.35)),
+        rgb(mix_toward(p.bg, p.fg, 0.60)),
     )
 }
 
@@ -221,27 +241,38 @@ fn modern_palette() -> (
 /// does not wash out (the Default theme's cyan on a light terminal).
 const MACRO_CONTRAST: f32 = 140.0;
 
+/// How far an accent colour must stand from the background's brightness, so
+/// a one-column rail or a panel title in it does not vanish (a terminal's
+/// pure blue is very dark on a dark theme). Less than a macro needs, because
+/// the accent also fills the selected rows: it should stay saturated.
+const ACCENT_CONTRAST: f32 = 95.0;
+
 /// `c` moved towards white (on a dark background) or black (on a light one)
 /// until it stands at least [`MACRO_CONTRAST`] away from `bg`.
 fn readable_on(c: termcolors::Rgb, bg: termcolors::Rgb) -> termcolors::Rgb {
+    readable_on_with(c, bg, MACRO_CONTRAST)
+}
+
+/// [`readable_on`], with the distance from `bg` asked for.
+fn readable_on_with(c: termcolors::Rgb, bg: termcolors::Rgb, need: f32) -> termcolors::Rgb {
     let lc = lum(c);
     let lb = lum(bg);
-    if (lc - lb).abs() >= MACRO_CONTRAST {
+    if (lc - lb).abs() >= need {
         return c;
     }
     if lb > 128.0 {
-        let target = (lb - MACRO_CONTRAST).max(0.0);
+        let target = (lb - need).max(0.0);
         if lc <= target {
             return c;
         }
         let t = (1.0 - target / lc).clamp(0.0, 1.0);
         termcolors::mix(c, (0, 0, 0), t)
     } else {
-        let target = (lb + MACRO_CONTRAST).min(255.0);
+        let target = (lb + need).min(255.0);
         if lc >= target {
             return c;
         }
-        let t = ((target - lc) / (255.0 - lc)).clamp(0.0, 1.0);
+        let t = ((target - lc) / (255.0 - lc.min(254.0))).clamp(0.0, 1.0);
         termcolors::mix(c, (255, 255, 255), t)
     }
 }
@@ -281,6 +312,7 @@ impl Theme {
                 badge_bg: Color::Rgb(255, 255, 255),
                 panel_bg: Color::Reset,
                 element_bg: Color::Reset,
+                selected_bg: Color::Reset,
                 prose: Prose::Terminal,
                 frame: Frame::Boxed,
                 border: BorderType::Plain,
@@ -294,6 +326,7 @@ impl Theme {
                 let (
                     panel_bg,
                     element_bg,
+                    selected_bg,
                     muted,
                     soft,
                     faint,
@@ -304,9 +337,13 @@ impl Theme {
                 // The colours are the terminal's own palette, so the screens
                 // match the rest of the terminal's theme: blue accent and
                 // highlights, magenta NORMAL mode, and its red/green/yellow/
-                // cyan for errors, success, warnings and the `:` line.
+                // cyan for errors, success, warnings and the `:` line. The
+                // blue is lifted towards white or black when the terminal's
+                // own would vanish on its background (pure blue on black);
+                // it stays the terminal's blue everywhere it already reads.
                 let p = termcolors::palette();
-                let accent = p.ansi(4);
+                let accent_rgb = readable_on_with(p.ansi_rgb(4), p.bg, ACCENT_CONTRAST);
+                let accent = Color::Rgb(accent_rgb.0, accent_rgb.1, accent_rgb.2);
                 let primary = accent;
                 let special = p.ansi(5);
                 let error = p.ansi(1);
@@ -326,10 +363,11 @@ impl Theme {
                     warning,
                     info,
                     special,
-                    badge_fg: on_color(p.ansi_rgb(4)),
+                    badge_fg: on_color(accent_rgb),
                     badge_bg: primary,
                     panel_bg,
                     element_bg,
+                    selected_bg,
                     prose: Prose::Fixed {
                         narration,
                         speech,
@@ -473,13 +511,22 @@ impl Theme {
         Color::Rgb(c.0, c.1, c.2)
     }
 
-    /// A row highlighted by the keyboard in a menu (opencode fills it with
-    /// the primary colour and writes near-black on it).
+    /// A row highlighted by the keyboard in a menu. The Default theme fills
+    /// it with the primary colour and writes near-black on it. The Modern
+    /// theme keeps the fill quiet — one grey step above the panel — and lets
+    /// the accent text carry the selection, so a menu is a grey list with one
+    /// lit row, not a saturated block.
     pub fn menu_selected(&self) -> Style {
-        Style::default()
-            .fg(self.badge_fg)
-            .bg(self.primary)
-            .add_modifier(Modifier::BOLD)
+        match self.kind {
+            Kind::Default => Style::default()
+                .fg(self.badge_fg)
+                .bg(self.primary)
+                .add_modifier(Modifier::BOLD),
+            Kind::Modern => Style::default()
+                .fg(self.accent)
+                .bg(self.selected_bg)
+                .add_modifier(Modifier::BOLD),
+        }
     }
 
     /// A row highlighted in a list or a text selection.
@@ -487,8 +534,8 @@ impl Theme {
         match self.kind {
             Kind::Default => Style::default().add_modifier(Modifier::REVERSED),
             Kind::Modern => Style::default()
-                .fg(self.badge_fg)
-                .bg(self.primary)
+                .fg(self.fg)
+                .bg(self.selected_bg)
                 .add_modifier(Modifier::BOLD),
         }
     }
@@ -666,19 +713,39 @@ mod tests {
         assert_eq!(t.buttons, Buttons::Flat);
         assert!(t.filled_windows && t.hint_row);
         assert!(matches!(t.prose, Prose::Fixed { .. }));
-        // Narration is quieter than speech, and speech nested in narration is
-        // the plain speech colour.
+        let p = termcolors::palette();
+        // Narration is a neutral grey, speech is the terminal's yellow (the
+        // Default theme's cue, kept), and speech nested in narration is the
+        // plain speech colour.
         let narration = t.prose_color(true, false, false).unwrap();
         let speech = t.prose_color(false, true, false).unwrap();
         assert_ne!(narration, speech);
+        assert_eq!(speech, p.ansi(3));
         assert_eq!(t.prose_color(true, true, false), Some(speech));
+        // The grey text steps down faint < soft < muted, each nearer the
+        // background than the one above.
+        let dist = |c: Color| match c {
+            Color::Rgb(r, g, b) => (lum((r, g, b)) - lum(p.bg)).abs(),
+            _ => panic!("modern greys are RGB"),
+        };
+        assert!(dist(t.faint) < dist(t.soft));
+        assert!(dist(t.soft) < dist(t.muted));
+        assert!(t.panel_bg != Color::Reset && t.element_bg != Color::Reset);
+        // The shaded steps climb panel < element < selected.
+        assert!(dist(t.panel_bg) < dist(t.element_bg));
+        assert!(dist(t.element_bg) < dist(t.selected_bg));
         // The shaded panels sit between the terminal's background and its text.
         assert_ne!(t.panel_bg, t.element_bg);
         assert_ne!(t.panel_bg, Color::Reset);
-        // The colours are the terminal's own palette.
-        let p = termcolors::palette();
-        assert_eq!(t.accent, p.ansi(4));
-        assert_eq!(t.primary, p.ansi(4));
+        // The colours are the terminal's own palette: the blue is the
+        // terminal's, lifted only until it reads on the background.
+        let lifted = readable_on_with(p.ansi_rgb(4), p.bg, ACCENT_CONTRAST);
+        assert_eq!(t.accent, Color::Rgb(lifted.0, lifted.1, lifted.2));
+        assert_eq!(t.primary, t.accent);
+        assert!(
+            (lum(lifted) - lum(p.bg)).abs() >= ACCENT_CONTRAST,
+            "the accent stands off the background"
+        );
         assert_eq!(t.special, p.ansi(5));
         assert_eq!(t.error, p.ansi(1));
         assert_eq!(t.warning, p.ansi(3));
@@ -712,6 +779,7 @@ mod tests {
     #[test]
     fn composer_leaves_room_for_its_chrome() {
         let t = Theme::of(Kind::Modern);
+        // A blank row, the send row and one padding row under it.
         assert_eq!(t.composer_chrome(), 3);
         let area = Rect::new(0, 0, 20, 7);
         let inner = t.input_inner(area);
