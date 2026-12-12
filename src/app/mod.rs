@@ -234,10 +234,16 @@ pub struct App {
     comp: Comp,
     /// The `/commands` run so far (Up on an empty `/` walks through them).
     cmd_hist: History,
+    /// The ordinary messages sent so far (Up on a normal draft walks
+    /// through them).
+    msg_hist: History,
     /// Which history entry the box is showing (`None`: not browsing).
     hist_pos: Option<usize>,
-    /// What the box held when browsing started (`/`), put back by Down
-    /// past the newest entry.
+    /// Which history `hist_pos` walks: messages when true, commands when
+    /// false. Only meaningful while browsing.
+    hist_msg: bool,
+    /// What the box held when browsing started, put back by Down past the
+    /// newest entry.
     hist_draft: String,
     /// Config `command_menu`: the `/command` menu above the input box.
     pub command_menu: bool,
@@ -393,7 +399,9 @@ impl App {
             input_text_area: Rect::default(),
             comp: Comp::default(),
             cmd_hist: History::load(),
+            msg_hist: History::load_messages(),
             hist_pos: None,
+            hist_msg: false,
             hist_draft: String::new(),
             command_menu: true,
             spell: None,

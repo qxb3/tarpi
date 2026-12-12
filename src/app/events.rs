@@ -301,8 +301,10 @@ impl App {
                     ui::vertical_target(&self.input.text, self.input.cursor, self.input_w, 1);
                 self.input.clamp_normal();
             }
-            KeyCode::Up => self.scroll = self.scroll.saturating_add(1),
-            KeyCode::Down => self.scroll = self.scroll.saturating_sub(1),
+            // Up / Down no longer scroll the chat (PgUp / PgDn and the wheel
+            // still do): in INSERT they walk the history (see `history_key`,
+            // handled above), and otherwise they move the draft cursor, as
+            // in the arms above.
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(page),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(page),
             _ => {}
@@ -476,5 +478,74 @@ mod tests {
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
         assert!(a.editing.is_some(), "Shift+Enter saved the edit in NORMAL mode");
         assert_eq!(a.input.text, "hell\no");
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// An app whose message history is in memory only (populated directly,
+    /// no sending: that would reload the real API connection and generate).
+    fn app_with_msg_hist() -> App {
+        let mut a = app();
+        a.msg_hist = crate::history::History::at_messages(None);
+        a.msg_hist.add("first message");
+        a.msg_hist.add("second message");
+        a
+    }
+
+    #[tokio::test]
+    async fn up_down_walk_the_sent_messages() {
+        let mut a = app_with_msg_hist();
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "second message");
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "first message");
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.input.text, "second message");
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.input.text, "", "Down past the newest puts the draft back");
+        assert_eq!(a.scroll, 0, "Up/Down walk the history, they do not scroll");
+    }
+
+    #[tokio::test]
+    async fn a_message_walk_restores_the_draft_it_replaced() {
+        let mut a = app_with_msg_hist();
+        a.input.insert_str("partial thought");
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "second message");
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.input.text, "partial thought");
+    }
+
+    #[tokio::test]
+    async fn a_multiline_draft_is_not_stolen_by_the_history() {
+        let mut a = app_with_msg_hist();
+        a.input.insert_str("one\ntwo");
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "one\ntwo");
+        assert!(a.hist_pos.is_none());
+    }
+
+    #[tokio::test]
+    async fn up_down_do_not_scroll_without_a_history_walk() {
+        let mut a = app_with_msg_hist();
+        a.msg_hist = crate::history::History::at_messages(None);
+        a.scroll = 5;
+        a.on_key(key(KeyCode::Up)).await;
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.scroll, 5, "Up/Down no longer scroll the chat");
+    }
+
+    #[tokio::test]
+    async fn the_command_walk_from_a_bare_slash_still_works() {
+        let mut a = app();
+        a.cmd_hist = crate::history::History::at(None);
+        a.cmd_hist.add("/chats");
+        a.input.insert_str("/");
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "/chats");
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.input.text, "/");
     }
 }

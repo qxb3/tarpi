@@ -41,11 +41,16 @@ impl App {
         }
     }
 
-    /// Command history. With nothing but a `/` in the box, Up puts the
-    /// newest command that was run before in the box; then Up goes further
-    /// back and Down forward, and Down past the newest puts the `/` back.
-    /// Typing or editing anything ends the walk (the keys then do what they
-    /// always did). Tab / Shift+Tab stay the command menu's keys.
+    /// History walk. Up on a bare `/` puts the newest command that was run
+    /// before in the box; Up on a normal (single-line) draft does the same
+    /// with the messages sent before. Then Up goes further back and Down
+    /// forward, and Down past the newest puts back what was in the box when
+    /// the walk started. Typing or editing anything ends the walk (the keys
+    /// then do what they always did, this press included). A multi-line
+    /// draft is left to the cursor keys: a walk only starts from a
+    /// single-line draft, though a recalled entry may itself be several
+    /// lines and still be walked through. Tab / Shift+Tab stay the command
+    /// menu's keys.
     /// Returns false when the key is not for the history.
     pub(super) fn history_key(&mut self, k: &KeyEvent) -> bool {
         if self.input.mode != Mode::Insert
@@ -61,15 +66,39 @@ impl App {
         };
         // A walk only goes on while the box still shows the entry it put there.
         if let Some(p) = self.hist_pos {
-            if self.cmd_hist.get(p) != Some(&self.input.text) {
+            let shown = if self.hist_msg {
+                self.msg_hist.get(p)
+            } else {
+                self.cmd_hist.get(p)
+            };
+            if shown != Some(&self.input.text) {
+                // Edited since: the walk is over, and this press is not
+                // reused to start a new one.
                 self.hist_pos = None;
+                self.hist_msg = false;
+                return false;
             }
         }
-        // Only Up starts a walk, and only from a bare `/`.
-        if self.hist_pos.is_none() && self.input.text != "/" {
-            return false;
+        // Only Up starts a walk: from a bare `/` (commands) or from a
+        // single-line normal draft (messages).
+        if self.hist_pos.is_none() {
+            if !up {
+                return false;
+            }
+            if self.input.text == "/" {
+                self.hist_msg = false;
+            } else if !self.input.text.starts_with('/') && !self.input.text.contains('\n') {
+                self.hist_msg = true;
+            } else {
+                return false;
+            }
         }
-        let Some(step) = crate::history::walk(self.hist_pos, up, self.cmd_hist.len()) else {
+        let n = if self.hist_msg {
+            self.msg_hist.len()
+        } else {
+            self.cmd_hist.len()
+        };
+        let Some(step) = crate::history::walk(self.hist_pos, up, n) else {
             return false;
         };
         let to = match step {
@@ -78,6 +107,7 @@ impl App {
                 // Past the newest: back to what was there before.
                 let draft = std::mem::take(&mut self.hist_draft);
                 self.hist_pos = None;
+                self.hist_msg = false;
                 self.comp = Comp::default();
                 self.set_input_text(draft);
                 return true;
@@ -86,12 +116,17 @@ impl App {
         if self.hist_pos.is_none() {
             self.hist_draft = self.input.text.clone();
         }
-        let Some(cmd) = self.cmd_hist.get(to).cloned() else {
+        let entry = if self.hist_msg {
+            self.msg_hist.get(to).cloned()
+        } else {
+            self.cmd_hist.get(to).cloned()
+        };
+        let Some(entry) = entry else {
             return false;
         };
         self.hist_pos = Some(to);
         self.comp = Comp::default();
-        self.set_input_text(cmd);
+        self.set_input_text(entry);
         true
     }
 

@@ -1,21 +1,37 @@
-//! History of the `/commands` typed in a chat (Up on an empty `/` walks
-//! through it, see `App::history_key`).
+//! Histories of what was typed in a chat (Up walks through them, see
+//! `App::history_key`): the `/commands` run (from a bare `/`) and the
+//! ordinary messages sent (from a normal draft). The two are kept apart:
+//! a command history never holds a message, nor the other way round.
 //!
-//! It is kept in `~/.config/tarpi/command_history`, one command per line
-//! (a backslash is written `\\` and a line break `\n`, so a command with a
-//! line break in it still takes one line), oldest first. Every chat screen
-//! starts from that file, so the history survives quitting and carries over
-//! when you switch chat or character. Adding a command reads the file again
-//! first, so several terminals do not wipe each other's commands.
+//! They are kept in `~/.config/tarpi/command_history` and
+//! `~/.config/tarpi/message_history`, one entry per line (a backslash is
+//! written `\\` and a line break `\n`, so an entry with a line break in it
+//! still takes one line), oldest first. Every chat screen starts from
+//! those files, so the histories survive quitting and carry over when you
+//! switch chat or character. Adding an entry reads the file again first,
+//! so several terminals do not wipe each other's entries.
 
 use std::path::PathBuf;
 
-/// How many commands are kept.
+/// How many entries are kept.
 const MAX: usize = 200;
 
 pub struct History {
     entries: Vec<String>,
     path: Option<PathBuf>,
+    /// Commands only (`/` entries); otherwise ordinary messages only.
+    commands_only: bool,
+}
+
+/// Whether `text` belongs in a history of this kind: trimmed, non-empty,
+/// and a command exactly when `commands_only` says so.
+fn keeps(commands_only: bool, text: &str) -> bool {
+    let text = text.trim();
+    if commands_only {
+        text.starts_with('/') && text.len() > 1
+    } else {
+        !text.is_empty() && !text.starts_with('/')
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -52,14 +68,14 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// The commands in the file, `None` when it cannot be read (not there yet).
-fn read(path: &Option<PathBuf>) -> Option<Vec<String>> {
+/// The entries in the file, `None` when it cannot be read (not there yet).
+fn read(path: &Option<PathBuf>, commands_only: bool) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(path.as_ref()?).ok()?;
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
         let cmd = unescape(line);
-        if cmd.starts_with('/') && cmd.trim().len() > 1 {
-            // A command that is in the file twice counts once, at its newest place.
+        if keeps(commands_only, &cmd) {
+            // An entry that is in the file twice counts once, at its newest place.
             out.retain(|e| e != &cmd);
             out.push(cmd);
         }
@@ -91,15 +107,33 @@ pub fn walk(pos: Option<usize>, up: bool, n: usize) -> Option<Walk> {
 }
 
 impl History {
-    /// The history in the config directory.
+    /// The command history in the config directory.
     pub fn load() -> History {
         History::at(crate::config::history_path())
     }
 
-    /// The history kept in `path` (`None`: only in memory).
+    /// The message history in the config directory.
+    pub fn load_messages() -> History {
+        History::at_messages(crate::config::message_history_path())
+    }
+
+    /// The command history kept in `path` (`None`: only in memory).
     pub fn at(path: Option<PathBuf>) -> History {
-        let entries = read(&path).unwrap_or_default();
-        History { entries, path }
+        History::at_kind(path, true)
+    }
+
+    /// The message history kept in `path` (`None`: only in memory).
+    pub fn at_messages(path: Option<PathBuf>) -> History {
+        History::at_kind(path, false)
+    }
+
+    fn at_kind(path: Option<PathBuf>, commands_only: bool) -> History {
+        let entries = read(&path, commands_only).unwrap_or_default();
+        History {
+            entries,
+            path,
+            commands_only,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -111,15 +145,16 @@ impl History {
         self.entries.get(i)
     }
 
-    /// Remember a command that was run. Only `/commands` are kept; running
-    /// the same one again moves it to the newest place instead of adding a
-    /// copy. Failing to write the file is not an error.
+    /// Remember an entry that was used (a command run, or a message sent).
+    /// Only entries of this history's kind are kept; using the same one again
+    /// moves it to the newest place instead of adding a copy. Failing to
+    /// write the file is not an error.
     pub fn add(&mut self, cmd: &str) {
         let cmd = cmd.trim();
-        if !cmd.starts_with('/') || cmd.len() < 2 {
+        if !keeps(self.commands_only, cmd) {
             return;
         }
-        if let Some(disk) = read(&self.path) {
+        if let Some(disk) = read(&self.path, self.commands_only) {
             self.entries = disk;
         }
         self.entries.retain(|e| e != cmd);
@@ -200,6 +235,36 @@ mod tests {
         assert_eq!(h.len(), MAX);
         assert_eq!(h.get(0).unwrap(), "/undo 51");
         assert_eq!(h.get(MAX - 1).unwrap(), "/undo 250");
+    }
+
+    #[test]
+    fn messages_are_kept_apart_from_commands() {
+        let mut h = History::at_messages(None);
+        h.add("/regen softer");
+        h.add("  ");
+        assert_eq!(h.len(), 0);
+        h.add("  hello there  ");
+        h.add("second\nline");
+        h.add("hello there"); // again: moves to the newest place
+        assert_eq!(h.len(), 2);
+        assert_eq!(h.get(0).unwrap(), "second\nline");
+        assert_eq!(h.get(1).unwrap(), "hello there");
+        // And a command history still refuses messages.
+        let mut c = History::at(None);
+        c.add("hello there");
+        assert_eq!(c.len(), 0);
+    }
+
+    #[test]
+    fn messages_round_trip_through_a_file() {
+        let p = temp_file();
+        let mut h = History::at_messages(Some(p.clone()));
+        h.add("one\ntwo  \nthree");
+        h.add("/not a message");
+        let back = History::at_messages(Some(p.clone()));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.get(0).unwrap(), "one\ntwo  \nthree");
+        let _ = std::fs::remove_file(p);
     }
 
     #[test]

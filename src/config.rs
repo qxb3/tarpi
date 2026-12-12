@@ -543,6 +543,12 @@ pub fn history_path() -> Option<PathBuf> {
     dir().map(|d| d.join("command_history"))
 }
 
+/// `~/.config/tarpi/message_history`: the ordinary messages sent in chats
+/// (see `history`).
+pub fn message_history_path() -> Option<PathBuf> {
+    dir().map(|d| d.join("message_history"))
+}
+
 /// `~/.config/tarpi/api.yaml`: the standalone API connections (see `conn`).
 pub fn api_path() -> Option<PathBuf> {
     if API_LOCAL.load(Ordering::Relaxed) {

@@ -48,6 +48,7 @@ impl App {
         }
         let text = self.input.text.trim().to_string();
         self.hist_pos = None;
+        self.hist_msg = false;
 
         if text.is_empty() {
             // Like the web UI: an empty send adds nothing to the chat, it just
@@ -244,6 +245,9 @@ impl App {
             return;
         }
 
+        // The message as typed goes in the message history (before the
+        // macros below are filled in), for Up / Down in the box.
+        self.msg_hist.add(&text);
         let message = text;
         // Macros ({{user}}, {{char}}, {{roll:1d6}}, ...) are filled in when the
         // message is sent, like the web UI. No stray blank space around it.

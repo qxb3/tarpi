@@ -196,17 +196,19 @@ A folder is filled in as `folder/` and a space in a name as `\ `, so what ends u
 
 ### Command history
 
-*In plain words: press Up on an empty `/` to bring back commands you ran before.*
+*In plain words: press Up on an empty `/` to bring back commands you ran before, and Up on a normal draft to bring back messages you sent.*
 
-tarpi remembers every command it understood, with what you typed after it (`/regen she hesitates, then refuses`, `/undo 3`, `/chats`).
+tarpi remembers every command it understood, with what you typed after it (`/regen she hesitates, then refuses`, `/undo 3`, `/chats`), and every ordinary message you sent, as you typed it.
 
-- With only a `/` in the box, **Up** puts the newest one there. Up again goes further back. **Down** comes forward, and Down past the newest puts the `/` back.
-- Enter runs the command shown.
-- Typing or editing while a command is shown ends the walk, and the keys go back to what they did before.
-- It only starts in INSERT mode with a box holding just `/`.
+- With only a `/` in the box, **Up** puts the newest command there. Up again goes further back. **Down** comes forward, and Down past the newest puts the `/` back.
+- With a normal draft in the box (empty, or one line of text), **Up** does the same with your sent messages: the newest first, then further back, and Down past the newest puts your draft back.
+- Enter sends the message shown, or runs the command shown.
+- Typing or editing while an entry is shown ends the walk, and the keys go back to what they did before.
+- It only starts in INSERT mode, not while you are editing a message. A multi-line draft is left to the cursor keys: the walk starts only from a single-line draft (a recalled entry may itself be several lines).
+- Up / Down no longer scroll the chat in the input box — use PgUp/PgDn or the mouse wheel for that. (In NORMAL/VISUAL mode, and while editing a message, Up/Down still move the text cursor.)
 - It works with `command_menu: false` too.
 
-The last 200 different commands are kept in `~/.config/tarpi/command_history` (one per line, oldest first). It survives quitting and carries over when you switch chat or character. Several terminals share it. Unknown commands and ordinary messages are not kept. Delete the file to clear it.
+The last 200 different commands are kept in `~/.config/tarpi/command_history` and the last 200 different messages in `~/.config/tarpi/message_history` (one per line, oldest first). They survive quitting and carry over when you switch chat or character. Several terminals share them. Unknown commands are not kept. Delete the files to clear them.
 
 ---
 
@@ -274,13 +276,13 @@ sync:
 | `system` | `system-prompt.jsonl`, `vector-memory.yaml` | system prompts and the vector memory settings |
 | `config` | `config.yaml` | the connecting device reads the shared copy's settings once connected (its own `serve_url` is still read from its own file, to reach the server); editing with `/config` while connected edits the shared copy |
 
-Left out (no `items:`), a server shares `chat`, `api` and `system`, as it always has, and `formatting.yaml` / `config.yaml` stay on each machine. `command_history`, `dictionary.txt` and the token are never shared. If the list is later narrowed, files that are no longer offered are simply left untouched on both sides; listing them again resumes syncing them.
+Left out (no `items:`), a server shares `chat`, `api` and `system`, as it always has, and `formatting.yaml` / `config.yaml` stay on each machine. `command_history`, `message_history`, `dictionary.txt` and the token are never shared. If the list is later narrowed, files that are no longer offered are simply left untouched on both sides; listing them again resumes syncing them.
 
 ### What `tarpi serve` does
 
 - It does not open the chat screen. It prints the address, the port and the token, then answers requests until you press Ctrl+C.
 - By default it listens on every network interface. `--local` limits it to `127.0.0.1`.
-- It shares the kinds of files its `sync: items:` lists (see [What is shared](#what-is-shared-the-serving-machines-choice)): by default `characters/`, `chats/`, `persona/`, `lorebooks/`, `system-prompt.jsonl`, `vector-memory.yaml` and `api.yaml` from `~/.config/tarpi/`, and nothing else. `command_history`, `dictionary.txt` and the token stay on each machine.
+- It shares the kinds of files its `sync: items:` lists (see [What is shared](#what-is-shared-the-serving-machines-choice)): by default `characters/`, `chats/`, `persona/`, `lorebooks/`, `system-prompt.jsonl`, `vector-memory.yaml` and `api.yaml` from `~/.config/tarpi/`, and nothing else. `command_history`, `message_history`, `dictionary.txt` and the token stay on each machine.
 - The token is made the first time and kept in `~/.config/tarpi/serve-token`.
 - You can keep using tarpi on the serving machine as usual.
 
@@ -1004,12 +1006,12 @@ msg_seperator:
 
 - **`chars_per_token`**: how many characters tarpi assumes make one token when it has no exact count. It uses this to decide how much old history fits.
 - **`sync:`** holds the sharing settings. **`serve_url`** is the address `tarpi connect` uses (`host:port`). **`serve_trust_all: true`** (read by `tarpi serve` only) means no token is needed (default `false`: the token is required); `tarpi connect` asks the server and adapts. **`encrypted`** (default `true`) encrypts the link; set it the same on both devices. **`items:`** (read by `tarpi serve` only) lists what the server shares — `chat`, `api`, `formatting`, `system`, `config` — defaulting to `chat`, `api`, `system`; a connecting device cannot choose more than the server offers. See [Sharing between devices](#sharing-between-devices-serve-and-connect).
-- **`command_menu: true`** (default) opens the `/command` menu above the input box while you type a slash (see [Command menu](#command-menu)). `false` turns it off: nothing opens, Tab / Up / Down / Esc keep their old meaning (Up / Down scroll the chat), and Enter runs exactly what you typed. The command history (Up on a bare `/`) still works.
+- **`command_menu: true`** (default) opens the `/command` menu above the input box while you type a slash (see [Command menu](#command-menu)). `false` turns it off: nothing opens, Tab / Up / Down / Esc keep their old meaning, and Enter runs exactly what you typed. The command history (Up on a bare `/`) and the message history (Up on a normal draft) still work.
 - **`autopair: true`** (default) closes `"`, `'`, `*`, `` ` `` and `(` `[` `{` as you type them, in INSERT mode and in the `/char` window. `"` gives `"|"`, `'` gives `'|'`, `*` gives `*|*`, `` ` `` gives `` `|` ``, and a second `*` inside an empty pair gives `**|**`. Typing the closing character steps over the one already there, and Backspace between an empty pair removes both. It stays out of the way next to words (`2*3`, `5"`, a backtick after a word, apostrophes like `don't` or `Tarpi's`), when the paragraph already has an unclosed one (so the second `"` closes), and when the next character is a letter. An apostrophe at the start of a word (`'em`, `'til`) opens a pair like any quote; Backspace removes it while it is still empty. **Pasted text is never changed.** Set `autopair: false` to turn it off.
 - **`spellcheck: true`** turns on offline spell checking in the chat input box and in the `/char`, persona and `/lore` windows (default `false`). The Name fields are not checked, and in `/lore` only a book's Description and an entry's Text are. Misspelled words get a red underline (the red of the terminal's theme; the text keeps its colour). Words of one or two letters are checked too (`ho` and `x` are marked; `a`, `I`, `of`, `up` are not). The word you are still typing is not marked until the cursor leaves it. The word list is English and built into the program, so no internet or system dictionary is needed. It includes common roleplay and chat words (`yandere`, `waifu`, `tiefling`, `smirked`, `ooc`, `npc`, ...), kept in `tools/gen_dict.py`. **Extra words** go in `~/.config/tarpi/dictionary.txt` (one per line, `#` starts a comment). The character's name and your persona's name are always accepted. Details: `src/spell.rs`.
 - **Fixing a misspelling.** With spell checking on, press **Tab** with the cursor in a marked word to open a suggestion menu: above the input box in the chat (like the command menu), and at the text cursor in the `/char`, persona and `/lore` windows. The menu never opens by itself. It lists up to six spellings, best first (a swapped pair such as `teh` → `the`, then a missing letter such as `helo` → `hello`, then other close words), and keeps a capital first letter. It works in INSERT and NORMAL mode. Tab / Down go to the next entry, Shift+Tab / Up to the previous one, Enter puts the highlighted one in, Esc or Ctrl+C hides the menu (and does nothing else), and a click or tap on an entry puts it in. Any other key closes it.
 - **`theme`** is the look of every screen: `default` (cyan borders, black-on-white names, a boxed input field; the screen tarpi has always had) or `modern` (opencode's TUI: rails on the messages and title, a solid borderless composer with a left rail, a padded mode badge and a filled `SEND` chip, filled borderless menus and dialogs, and a row of key hints under the input). The prose colours follow the terminal's own theme in both; `modern` takes its greys from the terminal's background and its colours from the terminal's palette, with narration dimmer than speech. **`/theme [name]`** switches it for the current run, and with no name it goes to the next theme; to keep it for the next start, save `theme: modern` in `/config` (it is applied as soon as the file is saved). Unknown names are refused when the file is read.
-- **`vim.enabled: false`** removes the modes and the mode tag under the box; the box is plain text editing. Left/Right arrows move the cursor once the box has a draft (on an empty box they switch swipes). Home/End and Alt+Left/Right (word jump) move the cursor, and Up/Down move through a multi-line draft (with a one-line draft they scroll the chat as before).
+- **`vim.enabled: false`** removes the modes and the mode tag under the box; the box is plain text editing. Left/Right arrows move the cursor once the box has a draft (on an empty box they switch swipes). Home/End and Alt+Left/Right (word jump) move the cursor, Up/Down move through a multi-line draft, and with a one-line draft they walk the message history (see [Command history](#command-history)).
 - **`vim.normal_mode_keys`** can be any sequence of two or more characters, for example `jk`. It is typed quickly in INSERT mode (within about 0.6 s) and the keys are removed again.
 - **`vim.leader`** is the `<leader>` key (default `space`; one character that is not a letter or digit, such as `,` or `\`, or the word `space`). See `<leader>y` below.
 - **`msg_seperator`** (the spelling `msg_separator` works too) is the row between two messages. With `enabled: true` (default) it is a faint line made of `char` (default `╌`). With `enabled: false` it is an empty row, so messages keep the same spacing and only the line goes. `char` must be exactly one visible character (a full-width one such as `｜` is fine and takes two columns). **Put it in quotes**, since YAML reads a bare `-`, `#`, `*` or `'` as something else. It is not checked while `enabled` is `false`. There is no line under the very last message. `/config` applies a change to the open chat at once. An existing `config.yaml` is not rewritten: add the section by hand (the first-run file already has it).
@@ -1040,7 +1042,7 @@ The count is exact when the API connection's own tokenizer (llama.cpp's `/tokeni
 | Ctrl+P | Edit the character's very last reply (opens in the input box like a click on it; Enter saves, Esc cancels). |
 | Ctrl+O | Edit your own very last message the same way. |
 | ←/→ | Previous / next swipe (→ past the last generates a new one). Only while the input box is empty and no message is being edited; with a draft in the box they move the text cursor. In a new chat, while the greeting is the only message, they switch between the card's alternate greetings instead (wrapping around). Older chats get the card's alternate greetings too. |
-| PgUp/PgDn, mouse wheel, ↑/↓ | Scroll the chat (↑/↓ move the cursor while editing). The wheel over the text box scrolls only the box, anywhere else only the chat. Typing or moving the cursor snaps the box back to the cursor. |
+| PgUp/PgDn, mouse wheel | Scroll the chat. (↑/↓ walk the command/message history in INSERT, and move the cursor while editing or in a multi-line draft — see [Command history](#command-history).) The wheel over the text box scrolls only the box, anywhere else only the chat. Typing or moving the cursor snaps the box back to the cursor. |
 | `/undo [n]` or `/u [n]` | Delete the last message, or the last `n` (`/undo 3`). Stops at the first message of a branched chat. |
 | `/new` | New chat with this character (keeps the current one). |
 | `/newchat` or `/nc` | Delete this chat and start a new one. |
