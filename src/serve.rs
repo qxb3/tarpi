@@ -15,7 +15,7 @@
 //!
 //! | op | Does |
 //! | --- | --- |
-//! | `hello` | `{"proto"}`: answered even before `auth`: `{"tarpi": version, "proto": 2, "token": bool}` (does this server want a token) |
+//! | `hello` | `{"proto"}`: answered even before `auth`: `{"tarpi": version, "proto": 2, "token": bool, "sync": [items]}` (does this server want a token; which kinds of files it offers — its `sync: items:`)
 //! | `auth` | `{"token"}`, or `{"proof"}` on an encrypted link (see `wire::proof`): `ok` (with the server's own `proof` on an encrypted link), or `401` and the server closes the link |
 //! | `manifest` | every shared file: path, size, modification time, hash (the body is the JSON list) |
 //! | `get` | `{"path"}`: the file's bytes in the body, its time in `mtime` |
@@ -28,8 +28,9 @@
 //! authenticated device when a shared file changes here or through another
 //! device, so each syncs at once.
 //!
-//! Only the files listed in `mirror` can be reached; any other path is
-//! refused. The link is plain TCP: use it on a network you trust, or with
+//! Only the files the serving machine offers (its `sync: items:`, see
+//! `mirror::Scope`) can be reached; any other path is refused. The link is
+//! plain TCP: use it on a network you trust, or with
 //! `--local` through an SSH tunnel.
 
 use crate::config;
@@ -60,6 +61,7 @@ use tokio::net::{TcpListener, TcpStream};
     after_help = concat!(
         "EXAMPLES:\n",
         "  tarpi serve                 share on the network, port 7878\n",
+        "  (sync: items: [chat, api, formatting, system, config] in config.yaml chooses what is shared)\n",
         "  tarpi serve --local         this machine only (e.g. behind an SSH tunnel)\n",
         "  tarpi serve -p 9000         another port\n",
         "  tarpi serve --new-token     replace the token (connected devices must be given the new one)"
@@ -93,6 +95,9 @@ struct State {
     trust_all: bool,
     /// `sync.encrypted`: the link to every device is encrypted.
     encrypted: bool,
+    /// `sync.items`: the kinds of files this machine offers to connecting
+    /// devices (the connecting side cannot choose more than this).
+    offer: mirror::Scope,
     scanner: std::sync::Mutex<Scanner>,
     /// Held while a file is checked and changed, so two clients cannot both
     /// pass the "still the version you saw" check.
@@ -155,6 +160,7 @@ pub async fn run() -> Result<()> {
     let sync = cfg.sync();
     let trust_all = sync.serve_trust_all;
     let encrypted = sync.encrypted;
+    let offer = sync.offer();
     let root = config::data_root().ok_or_else(|| anyhow!("no config directory on this system"))?;
     std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
     // With `serve_trust_all` there is no token to make or to print.
@@ -198,15 +204,19 @@ pub async fn run() -> Result<()> {
     } else {
         println!("  warning  the link is NOT encrypted (sync: encrypted: false): use it on a network you trust");
     }
+    if offer != mirror::Scope::LEGACY {
+        println!("  shares   {}  (sync: items)", offer.names().join(", "));
+    }
     println!();
     println!("Ctrl+C to stop\n");
 
     let state = Arc::new(State {
-        scanner: std::sync::Mutex::new(Scanner::new(root.clone(), true)),
+        scanner: std::sync::Mutex::new(Scanner::new(root.clone(), offer)),
         root,
         token,
         trust_all,
         encrypted,
+        offer,
         write_lock: tokio::sync::Mutex::new(()),
         changes: tokio::sync::watch::channel(0u64).0,
     });
@@ -284,9 +294,12 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
                 match op.as_str() {
                     // Always answered, so the device learns whether a token is wanted.
                     "hello" => {
+                        // What this machine offers (its `sync: items:`): the
+                        // connecting device syncs exactly this and cannot
+                        // ask for more.
                         tx.send(Message::ok(
                             m.id,
-                            json!({ "tarpi": env!("CARGO_PKG_VERSION"), "proto": PROTO, "token": !st.trust_all }),
+                            json!({ "tarpi": env!("CARGO_PKG_VERSION"), "proto": PROTO, "token": !st.trust_all, "sync": st.offer.names() }),
                         ));
                     }
                     "auth" => {
@@ -444,8 +457,12 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
     match scanned {
         Ok((files, unreadable)) => {
             // What could not be read is told too: a file missing from the list
-            // for that reason is not a file that was deleted here.
-            let files: Vec<Entry> = files;
+            // for that reason is not a file that was deleted here. Only what
+            // this machine offers (`sync: items:`) is listed at all.
+            let files: Vec<Entry> =
+                files.into_iter().filter(|e| st.offer.includes(&e.path)).collect();
+            let unreadable: Vec<String> =
+                unreadable.into_iter().filter(|u| st.offer.includes(u)).collect();
             Message::ok(id, json!({}))
                 .with_body(serde_json::to_vec(&Manifest { files, unreadable }).unwrap_or_default())
         }
@@ -453,16 +470,18 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
     }
 }
 
-/// The `path` of a request, if it names a shared file.
-fn shared_path(m: &Message) -> std::result::Result<String, Message> {
+/// The `path` of a request, if it names a file this machine offers
+/// (`sync: items:`): the connecting side cannot reach anything else, even
+/// a path that could be shared in principle.
+fn shared_path(m: &Message, offer: mirror::Scope) -> std::result::Result<String, Message> {
     match m.str("path") {
-        Some(p) if mirror::valid_path(p) => Ok(p.to_string()),
+        Some(p) if mirror::valid_path(p) && offer.includes(p) => Ok(p.to_string()),
         _ => Err(Message::fail(m.id, 400, "not a shared file")),
     }
 }
 
 fn get_file(st: &Arc<State>, m: &Message) -> Message {
-    let rel = match shared_path(m) {
+    let rel = match shared_path(m, st.offer) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -497,7 +516,7 @@ fn changed(id: u32, now: Option<String>) -> Message {
 }
 
 async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
-    let rel = match shared_path(m) {
+    let rel = match shared_path(m, st.offer) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -524,7 +543,7 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
 }
 
 async fn delete_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
-    let rel = match shared_path(m) {
+    let rel = match shared_path(m, st.offer) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -559,6 +578,21 @@ mod tests {
     fn events_lose_control_characters_and_length() {
         assert_eq!(clean_event("opened\x1b[2J chat\n"), "opened[2J chat");
         assert_eq!(clean_event(&"a".repeat(500)).chars().count(), 300);
+    }
+
+    #[test]
+    fn only_offered_files_are_shared() {
+        // The serving machine offers chat and api only: formatting and
+        // config are shareable in principle, but not offered, so a device
+        // cannot fetch, push or delete them.
+        let offer = mirror::Scope::parse(&["chat".into(), "api".into()]).unwrap();
+        let at = |path: &str| Message::new(1, json!({ "path": path }), Vec::new());
+        assert!(shared_path(&at("chats/Sofia/Sofia01.jsonl"), offer).is_ok());
+        assert!(shared_path(&at("api.yaml"), offer).is_ok());
+        assert!(shared_path(&at("formatting.yaml"), offer).is_err());
+        assert!(shared_path(&at("config.yaml"), offer).is_err());
+        assert!(shared_path(&at("command_history"), offer).is_err());
+        assert!(shared_path(&at("../etc/passwd"), offer).is_err());
     }
 
     #[test]

@@ -250,15 +250,37 @@ tarpi serve --new-token      # replace the token
 tarpi connect <token>        # first time (the token is remembered)
 tarpi connect                # afterwards
 tarpi connect --local-api    # keep this device's own API connection (see below)
+tarpi connect --migrate      # one-way: download what the server offers into this device, then exit (see below)
 ```
 
 You can also give the token in the `TARPI_TOKEN` environment variable. `serve_url` (under `sync:`) is `host:port` (an old-style `http://` in front is ignored). Without it, `connect` tells you it is missing.
+
+### What is shared: the serving machine's choice
+
+**Only the serving machine chooses what is shared** — a connecting device syncs exactly what the server offers and cannot ask for more (the server refuses anything else). On the machine that runs `tarpi serve`, list the kinds of files under `sync:` in `config.yaml`:
+
+```yaml
+sync:
+  items: [chat, api, formatting, system, config]
+```
+
+(The whole section may also be written as just the list, `sync: [chat, api, system]`, which is all a serving machine needs.)
+
+| item | files | note |
+| --- | --- | --- |
+| `chat` | `chats/`, `characters/`, `lorebooks/`, `persona/` | the chats and everything they are made of, together |
+| `api` | `api.yaml` | a connecting device can still keep its own with `--local-api` |
+| `formatting` | `formatting.yaml` | the connecting device then reads and writes the shared copy's formatting (see `/formatting`) |
+| `system` | `system-prompt.jsonl`, `vector-memory.yaml` | system prompts and the vector memory settings |
+| `config` | `config.yaml` | the connecting device reads the shared copy's settings once connected (its own `serve_url` is still read from its own file, to reach the server); editing with `/config` while connected edits the shared copy |
+
+Left out (no `items:`), a server shares `chat`, `api` and `system`, as it always has, and `formatting.yaml` / `config.yaml` stay on each machine. `command_history`, `dictionary.txt` and the token are never shared. If the list is later narrowed, files that are no longer offered are simply left untouched on both sides; listing them again resumes syncing them.
 
 ### What `tarpi serve` does
 
 - It does not open the chat screen. It prints the address, the port and the token, then answers requests until you press Ctrl+C.
 - By default it listens on every network interface. `--local` limits it to `127.0.0.1`.
-- It shares `characters/`, `chats/`, `persona/`, `lorebooks/`, `system-prompt.jsonl`, `vector-memory.yaml` and `api.yaml` from `~/.config/tarpi/` **and nothing else**. `config.yaml`, `formatting.yaml`, `command_history`, `dictionary.txt` and the token stay on each machine.
+- It shares the kinds of files its `sync: items:` lists (see [What is shared](#what-is-shared-the-serving-machines-choice)): by default `characters/`, `chats/`, `persona/`, `lorebooks/`, `system-prompt.jsonl`, `vector-memory.yaml` and `api.yaml` from `~/.config/tarpi/`, and nothing else. `command_history`, `dictionary.txt` and the token stay on each machine.
 - The token is made the first time and kept in `~/.config/tarpi/serve-token`.
 - You can keep using tarpi on the serving machine as usual.
 
@@ -289,6 +311,7 @@ It keeps a **copy** of the server's data in `~/.config/tarpi/remote/<host>-<port
 - **Token counts** (in the status row) are asked from the server's own backend through `tarpi serve`, so the address in the shared connection does not have to be reachable from this device. For replies and the connection check, a shared address of `127.0.0.1`, `localhost` or `0.0.0.0` is read as the server's host (same port). So llama.cpp must listen on a network address there (`--host 0.0.0.0`).
 - **One persistent connection.** `tarpi connect` opens a single TCP connection to `tarpi serve` and keeps it for the whole session: the sync, the token counts, the notes for the server's log and the server's "a file changed" notes all travel over it (no HTTP, no new connection per request). While it is quiet, both sides send a tiny beat every 50 ms, and any data counts as a beat, so a long upload does not look like a dead link. If `tarpi serve` stops, the machine goes away, or this device loses its network, `tarpi connect` quits at once; a link that goes silent is noticed after 0.3 seconds when idle, and after 5 seconds while a request or a big file is in flight (a closed or reset connection is always noticed at once). The server lets go of a silent device after 5 seconds. A busy or slow link can close it by mistake; nothing is lost when that happens. Your changes stay in the local copy and are sent the next time you connect. Both machines must run the same version of tarpi: an older `tarpi serve` (HTTP) is refused with a message saying so.
 - **`--local-api`** keeps `api.yaml` on this device. A phone usually can't reach a model at the server's `127.0.0.1:8080`, so give it its own connection with `/api`. Without it, API connections are shared like everything else.
+- **`--migrate`** is a one-way move instead of a sync: it downloads every file the server offers (its `sync: items:`) straight into this device's own `~/.config/tarpi/` — no copy in `remote/`, no background sync, no chat screen — then exits. Nothing is uploaded and nothing here is deleted. A file already identical here is left alone; a local file that differs is kept beside it as `<file>.conflict-<time>` before the server's version replaces it, and `config.yaml` is migrated last (so the connection that fetched everything was made under the local config). Running it again only fetches what changed since. Afterwards plain `tarpi` on this device uses the migrated data as its own. If `config` is offered, the migrated `config.yaml` replaces this device's own (the command says so, and its `sync: serve_url` may need pointing back at the server before the next `connect`).
 - **Characters** are added with `/import` and deleted with `d` in `/chars` on the connected device just like on a single machine; the sync carries both (see [Importing and deleting while connected](#importing-and-deleting-while-connected)).
 - **Lorebooks** (`lorebooks/<name>-<id>.json`, one file each) are shared like everything else. A book written on the phone is on the server, and the other way round; its on / off switch and its *On for* list travel with it. `/lore` reads a book when you open it. If another device changed or deleted that book meanwhile, saving is refused (`not saved: this lorebook was changed ... somewhere else`) and nothing is lost: leave without saving (`q`, then `n`) and open it again. A new book's file name ends in six random characters, so two devices that create a book with the same name never write the same file.
 - **The same chat open on two devices** behaves like two terminals on one file. When another device has changed the open chat (its file here is no longer the one tarpi loaded or last wrote, even if the other device only added messages), saving is refused (`save refused ... Reopen tarpi`) and nothing is lost. Reopen the chat to load the other version.
@@ -979,7 +1002,7 @@ msg_seperator:
 **What each setting does:**
 
 - **`chars_per_token`**: how many characters tarpi assumes make one token when it has no exact count. It uses this to decide how much old history fits.
-- **`sync:`** holds the sharing settings. **`serve_url`** is the address `tarpi connect` uses (`host:port`). **`serve_trust_all: true`** (read by `tarpi serve` only) means no token is needed (default `false`: the token is required); `tarpi connect` asks the server and adapts. **`encrypted`** (default `true`) encrypts the link; set it the same on both devices. See [Sharing between devices](#sharing-between-devices-serve-and-connect).
+- **`sync:`** holds the sharing settings. **`serve_url`** is the address `tarpi connect` uses (`host:port`). **`serve_trust_all: true`** (read by `tarpi serve` only) means no token is needed (default `false`: the token is required); `tarpi connect` asks the server and adapts. **`encrypted`** (default `true`) encrypts the link; set it the same on both devices. **`items:`** (read by `tarpi serve` only) lists what the server shares — `chat`, `api`, `formatting`, `system`, `config` — defaulting to `chat`, `api`, `system`; a connecting device cannot choose more than the server offers. See [Sharing between devices](#sharing-between-devices-serve-and-connect).
 - **`command_menu: true`** (default) opens the `/command` menu above the input box while you type a slash (see [Command menu](#command-menu)). `false` turns it off: nothing opens, Tab / Up / Down / Esc keep their old meaning (Up / Down scroll the chat), and Enter runs exactly what you typed. The command history (Up on a bare `/`) still works.
 - **`autopair: true`** (default) closes `"`, `'`, `*`, `` ` `` and `(` `[` `{` as you type them, in INSERT mode and in the `/char` window. `"` gives `"|"`, `'` gives `'|'`, `*` gives `*|*`, `` ` `` gives `` `|` ``, and a second `*` inside an empty pair gives `**|**`. Typing the closing character steps over the one already there, and Backspace between an empty pair removes both. It stays out of the way next to words (`2*3`, `5"`, a backtick after a word, apostrophes like `don't` or `Tarpi's`), when the paragraph already has an unclosed one (so the second `"` closes), and when the next character is a letter. An apostrophe at the start of a word (`'em`, `'til`) opens a pair like any quote; Backspace removes it while it is still empty. **Pasted text is never changed.** Set `autopair: false` to turn it off.
 - **`spellcheck: true`** turns on offline spell checking in the chat input box and in the `/char`, persona and `/lore` windows (default `false`). The Name fields are not checked, and in `/lore` only a book's Description and an entry's Text are. Misspelled words get a red underline (the red of the terminal's theme; the text keeps its colour). Words of one or two letters are checked too (`ho` and `x` are marked; `a`, `I`, `of`, `up` are not). The word you are still typing is not marked until the cursor leaves it. The word list is English and built into the program, so no internet or system dictionary is needed. It includes common roleplay and chat words (`yandere`, `waifu`, `tiefling`, `smirked`, `ooc`, `npc`, ...), kept in `tools/gen_dict.py`. **Extra words** go in `~/.config/tarpi/dictionary.txt` (one per line, `#` starts a comment). The character's name and your persona's name are always accepted. Details: `src/spell.rs`.

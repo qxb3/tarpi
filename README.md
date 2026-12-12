@@ -273,6 +273,14 @@ set it the same on both devices); with `encrypted: false` it is plain TCP, so us
 a network you trust. Whichever copy of a file is newer wins, and the
 older one is kept as `<file>.conflict-<time>`.
 
+What gets shared is the serving machine's choice: list kinds under `sync:` in *its*
+`config.yaml` — `items: [chat, api, formatting, system, config]` (`chat` is chats,
+characters, lorebooks and personas together). Left out, it shares `chat`, `api` and
+`system`. A connecting device syncs what the server offers and cannot choose more.
+To move the data down for good instead of syncing, run `tarpi connect --migrate` on
+the other device: it downloads everything offered into its own `~/.config/tarpi/`
+(a differing local file is kept as `<file>.conflict-<time>`) and exits.
+
 ## something is wrong?
 
 | what you see | what to do |

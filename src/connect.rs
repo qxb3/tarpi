@@ -23,9 +23,14 @@
 //!   round that made the listing (see `copy_unchanged`).
 //!
 //! What was in step the last time is remembered in `.sync-state.json` inside
-//! the copy. `config.yaml`, the command history and the spell-check dictionary
-//! stay on each device; `--local-api` keeps `api.yaml` on this device too (a
-//! phone usually cannot reach a model at the server's `127.0.0.1`).
+//! the copy. What is synced at all is the serving machine's choice (its
+//! `sync: items:` — see `mirror::Scope`): this device syncs what the server
+//! offers and cannot ask for more; with no list the server offers `chat`,
+//! `api` and `system`, as it always has. The command history and the
+//! spell-check dictionary stay on each device; `--local-api` keeps
+//! `api.yaml` on this device too (a phone usually cannot reach a model at
+//! the server's `127.0.0.1`), and without the server offering `api`,
+//! `formatting` or `config` those files stay here as well.
 //!
 //! An open chat is not reloaded when another device changes it: saving it here
 //! is then refused, as when another terminal changed the file (reopen the chat).
@@ -34,11 +39,19 @@
 //! requests, the token counts, the log lines for the server, the server's
 //! "a file changed" notes and a beat in both directions. When that link goes
 //! (the server stops, the network drops) the chat screen quits at once.
+//!
+//! `--migrate` is the one-shot version: instead of keeping a copy in step,
+//! it downloads everything the server offers (`sync: items:` there) straight
+//! into this device's own `~/.config/tarpi/`, then exits — no remote copy, no
+//! background sync, no chat screen, and nothing is uploaded or deleted. A
+//! file already identical here is left alone; a differing local file is kept
+//! next to it as `<file>.conflict-<time>` before the server's replaces it,
+//! and `config.yaml` is migrated last.
 
 use crate::config;
 use crate::mirror::{
-    hash_bytes, in_scope, is_skipped, mtime_ms, now_ms, plan, to_fs, write_atomic, Action, Entry,
-    Manifest, Scanner, DEFAULT_PORT, PROTO,
+    hash_bytes, is_skipped, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action,
+    Entry, Manifest, Scanner, Scope, DEFAULT_PORT, PROTO,
 };
 use crate::wire::{self, Message};
 use anyhow::{anyhow, bail, Context, Result};
@@ -58,7 +71,10 @@ use tokio::sync::oneshot;
     about = "Chat with the characters and chats of the machine named by `serve_url` (under `sync:`) in config.yaml",
     long_about = "Connect to the machine that runs `tarpi serve` (its address is `serve_url` \
                   in ~/.config/tarpi/config.yaml) and use its characters, chats, personas, \
-                  lorebooks, system prompts, vector memory settings and API connection from this device (formatting stays on each device). A copy of \
+                  lorebooks, system prompts, vector memory settings and API connection from this device. \
+                  What is shared is the serving machine's choice (`sync: items:` in ITS config.yaml: \
+                  chat, api, formatting, system, config; left out, chat, api and system): this device \
+                  syncs what the server offers and cannot choose more. A copy of \
                   them is kept in ~/.config/tarpi/remote/ and brought up to date before the \
                   chat opens, every few seconds while it is open, and when you quit. Then \
                   you pick a character, as in plain `tarpi`. The token is the one `tarpi \
@@ -69,9 +85,11 @@ use tokio::sync::oneshot;
         "  tarpi connect                 serve_url is set; the token is remembered (or not needed)\n",
         "  tarpi connect 1a2b3c...       give the token (first time, or after --new-token)\n",
         "  tarpi connect --local-api     keep this device's own API connection\n",
+        "  tarpi connect --migrate       download everything the server offers into this device's own ~/.config/tarpi, then exit (no syncing, no chat screen)\n",
         "\n",
         "In ~/.config/tarpi/config.yaml:\n",
-        "  sync:\n    serve_url: 192.168.1.20:7878"
+        "  sync:\n    serve_url: 192.168.1.20:7878\n",
+        "What is shared is decided on the serving machine (its `sync: items:`)."
     )
 )]
 struct ConnectCli {
@@ -83,6 +101,13 @@ struct ConnectCli {
     /// Do not share api.yaml: this device keeps its own API connections
     #[arg(long)]
     local_api: bool,
+
+    /// Migrate instead of syncing: download every file the server offers
+    /// (its `sync: items:`) into this device's own ~/.config/tarpi, then
+    /// exit. One-way: nothing is uploaded or deleted, and no chat screen
+    /// opens. A local file that differs is kept as <file>.conflict-<time>.
+    #[arg(long)]
+    migrate: bool,
 }
 
 /// The server's address as `host:port` (the default port is added when there
@@ -167,6 +192,51 @@ impl Stats {
             Some(parts.join(", "))
         }
     }
+}
+
+/// What one `--migrate` run did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MigrateStats {
+    /// Files written here (new, plus replacements).
+    pub downloaded: usize,
+    /// Of those, files that replaced a differing local file (kept as a
+    /// `<file>.conflict-<time>` copy first).
+    pub replaced: usize,
+    /// Files already identical here, left alone (not downloaded again).
+    pub unchanged: usize,
+    /// Offered files the server could not read, skipped.
+    pub unreadable: usize,
+    /// The server's `config.yaml` was written here.
+    pub config: bool,
+}
+
+/// What `--migrate` does with one offered file, given the hash of the local
+/// copy (`None` when there is none) and the server's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MigrateAction {
+    /// Already identical: nothing to do.
+    Skip,
+    /// No local file: just write it.
+    WriteNew,
+    /// A differing local file: keep it as a conflict copy, then write.
+    Replace,
+}
+
+fn migrate_action(local_hash: Option<&str>, remote_hash: &str) -> MigrateAction {
+    match local_hash {
+        None => MigrateAction::WriteNew,
+        Some(h) if h == remote_hash => MigrateAction::Skip,
+        Some(_) => MigrateAction::Replace,
+    }
+}
+
+/// Order for migrated files: the manifest's order, except `config.yaml`
+/// last — it is replaced only once everything else is in place (it is the
+/// file that decides where the next connection goes, and this run is
+/// already connected under the local one's say-so).
+fn migrate_order(mut entries: Vec<Entry>) -> Vec<Entry> {
+    entries.sort_by_key(|e| e.path == "config.yaml");
+    entries
 }
 
 /// Where [`report`] sends its lines; set while `tarpi connect` is running.
@@ -348,13 +418,15 @@ pub struct Client {
     /// The server as `host:port`.
     addr: String,
     root: PathBuf,
-    api: bool,
+    /// What the server offers (`sync: items:` on the serving machine),
+    /// narrowed by `--local-api`; only these files are synced.
+    scope: Scope,
     state: HashMap<String, String>,
     scanner: Arc<std::sync::Mutex<Scanner>>,
 }
 
 impl Client {
-    fn new(addr: String, rpc: Rpc, root: PathBuf, api: bool) -> Client {
+    fn new(addr: String, rpc: Rpc, root: PathBuf, scope: Scope) -> Client {
         let state = std::fs::read_to_string(root.join(".sync-state.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<HashMap<String, String>>(&t).ok())
@@ -362,9 +434,9 @@ impl Client {
         Client {
             rpc,
             addr,
-            scanner: Arc::new(std::sync::Mutex::new(Scanner::new(root.clone(), api))),
+            scanner: Arc::new(std::sync::Mutex::new(Scanner::new(root.clone(), scope))),
             root,
-            api,
+            scope,
             state,
         }
     }
@@ -383,7 +455,7 @@ impl Client {
         let files = m
             .files
             .into_iter()
-            .filter(|e| in_scope(&e.path, self.api))
+            .filter(|e| valid_path(&e.path) && self.scope.includes(&e.path))
             .map(|e| (e.path.clone(), e))
             .collect();
         Ok((files, unreadable))
@@ -565,7 +637,7 @@ impl Client {
     /// that fails (and reports the first failure at the end).
     pub async fn cycle(&mut self) -> Result<Stats> {
         let (remote, remote_unreadable) = self.remote_manifest().await?;
-        if remote.is_empty() && !self.state.is_empty() {
+        if remote.is_empty() && self.state.keys().any(|p| self.scope.includes(p)) {
             bail!(
                 "the server lists no files, but this copy has been in step with it before; \
                  nothing is deleted (is tarpi serve using another config folder?)"
@@ -588,8 +660,14 @@ impl Client {
         // Passing that on would delete everything on the server, and from
         // there on every device. Forget what was agreed on, so that the
         // server's files are simply downloaded again.
-        if local.is_empty() && local_unreadable.is_empty() && !self.state.is_empty() {
-            self.state.clear();
+        if local.is_empty()
+            && local_unreadable.is_empty()
+            && self.state.keys().any(|p| self.scope.includes(p))
+        {
+            // Forget only what this scope covers: entries for kinds the
+            // server no longer offers stay remembered (and untouched), so
+            // offering them again later resumes where it left off.
+            self.state.retain(|p, _| !self.scope.includes(p));
         }
 
         // Files either side has but could not read are neither deleted nor
@@ -597,7 +675,10 @@ impl Client {
         let mut skip = local_unreadable;
         skip.extend(remote_unreadable);
         let mut actions = plan(&self.state, &local, &remote);
-        actions.retain(|a| !is_skipped(&skip, a.path()));
+        // Only the offered kinds are ever acted on. A path remembered from
+        // an earlier, wider offer is left exactly as it is (not settled,
+        // not deleted) while the server does not offer it.
+        actions.retain(|a| self.scope.includes(a.path()) && !is_skipped(&skip, a.path()));
         let mut stats = Stats {
             pulled: 0,
             pushed: 0,
@@ -613,6 +694,67 @@ impl Client {
             }
         }
         self.save_state();
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(stats),
+        }
+    }
+
+    /// `--migrate`: download every file the server offers (already filtered
+    /// to this scope by [`Client::remote_manifest`]) into this client's root
+    /// — the local data folder, not a sync copy. One-way: nothing is
+    /// uploaded, nothing here is deleted, and no sync state is kept. A file
+    /// that fails is reported at the end (the rest still migrate; running
+    /// again picks up where it left off).
+    pub async fn migrate(&mut self) -> Result<MigrateStats> {
+        let (remote, remote_unreadable) = self.remote_manifest().await?;
+        let unreadable = remote_unreadable
+            .iter()
+            .filter(|p| valid_path(p) && self.scope.includes(p))
+            .count();
+        let mut stats = MigrateStats {
+            unreadable,
+            ..Default::default()
+        };
+        let mut first_err: Option<anyhow::Error> = None;
+        for entry in migrate_order(remote.into_values().collect()) {
+            let rel = entry.path.clone();
+            let dest = to_fs(&self.root, &rel);
+            let local_hash = std::fs::read(&dest).ok().map(|b| hash_bytes(&b));
+            let act = migrate_action(local_hash.as_deref(), &entry.hash);
+            if act == MigrateAction::Skip {
+                stats.unchanged += 1;
+                continue;
+            }
+            let step = async {
+                if act == MigrateAction::Replace {
+                    self.backup_local(&rel)?;
+                }
+                let (bytes, mtime) = self.download(&rel).await?;
+                // The bytes must be the file the manifest described.
+                if hash_bytes(&bytes) != entry.hash {
+                    bail!("{} changed on the server while migrating (got different bytes than listed)", rel);
+                }
+                write_atomic(&dest, &bytes, Some(mtime))?;
+                Ok::<(), anyhow::Error>(())
+            };
+            match step.await {
+                Ok(()) => {
+                    stats.downloaded += 1;
+                    if act == MigrateAction::Replace {
+                        stats.replaced += 1;
+                    }
+                    if rel == "config.yaml" {
+                        stats.config = true;
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
         match first_err {
             Some(e) => Err(e),
             None => Ok(stats),
@@ -707,10 +849,37 @@ async fn local_digest(scanner: &Arc<std::sync::Mutex<Scanner>>) -> u64 {
     .unwrap_or(0)
 }
 
+/// What the server offers, from its `hello` answer's `sync` list (its
+/// `sync: items:`). `None` when it sends none (an older tarpi, which shares
+/// the legacy set) or something unusable.
+fn offered_scope(head: &Value) -> Option<Scope> {
+    let items: Vec<String> = head
+        .get("sync")?
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    Scope::parse(&items).ok()
+}
+
+/// The scope this device syncs: what the server offers (the legacy set when
+/// it does not say), narrowed only by `--local-api` keeping `api.yaml` here.
+/// The connecting side cannot widen it: its own `sync: items:`, if any, is
+/// ignored — what the server offers is what there is.
+fn effective_scope(offered: Option<Scope>, local_api: bool) -> Scope {
+    let mut s = offered.unwrap_or(Scope::LEGACY);
+    if local_api {
+        s.api = false;
+    }
+    s
+}
+
 /// Find the server named by `serve_url`, make sure of the token, set the copy
 /// in `~/.config/tarpi/remote/` as the data folder and check the server answers.
-/// The returned client holds the open connection.
-async fn open(token_arg: Option<String>, local_api: bool) -> Result<Client> {
+/// The returned client holds the open connection. With `migrate`, the data
+/// folder stays this device's own (files land there directly) and no
+/// shared-api/formatting/config switches are touched.
+async fn open(token_arg: Option<String>, local_api: bool, migrate: bool) -> Result<Client> {
     let cfg = config::load()?;
     let sync = cfg.sync();
     let address = sync
@@ -729,12 +898,18 @@ async fn open(token_arg: Option<String>, local_api: bool) -> Result<Client> {
     let addr = normalize(&address);
 
     let local = config::local_dir().ok_or_else(|| anyhow!("no config directory on this system"))?;
+    // The sync copy's folder (also where the remembered token lives, for
+    // both modes). A migration writes into `local` itself instead.
     let root = local.join("remote").join(mirror_name(&addr));
     std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+    let dest = if migrate { local } else { root.clone() };
 
-    // From here on every store reads and writes the copy.
-    config::set_data_dir(root.clone());
-    config::set_api_local(local_api);
+    // From here on every store reads and writes the copy. (Whether api,
+    // formatting or config come from the copy is decided below, once the
+    // server has said what it offers.)
+    if !migrate {
+        config::set_data_dir(root.clone());
+    }
 
     let rpc = Rpc::connect(&addr, sync.encrypted).await?;
 
@@ -751,6 +926,15 @@ async fn open(token_arg: Option<String>, local_api: bool) -> Result<Client> {
             proto,
             PROTO
         );
+    }
+    // What the serving machine offers (`sync: items:` there; an older server
+    // says nothing and shares the legacy set). Set before anything reads the
+    // data, so a kind that is not offered keeps this device's own file.
+    let scope = effective_scope(offered_scope(&hello.head), local_api);
+    if !migrate {
+        config::set_api_local(!scope.api);
+        config::set_formatting_shared(scope.formatting);
+        config::set_config_shared(scope.config);
     }
     let wants_token = hello.head.get("token").and_then(|t| t.as_bool()).unwrap_or(true);
 
@@ -788,13 +972,63 @@ async fn open(token_arg: Option<String>, local_api: bool) -> Result<Client> {
             private(&token_file);
         }
     }
-    Ok(Client::new(addr, rpc, root, !local_api))
+    Ok(Client::new(addr, rpc, dest, scope))
+}
+
+/// `--migrate`: connect, download everything the server offers into this
+/// device's own `~/.config/tarpi/`, tell the server's log, and hang up. No
+/// sync session, no chat screen.
+async fn migrate(token: Option<String>, local_api: bool) -> Result<()> {
+    let mut client = open(token, local_api, true).await?;
+    let addr = client.addr.clone();
+    let dest = client.root.clone();
+    if client.scope.names().is_empty() {
+        println!("Migrating from {} (the server offers nothing) into {} ...", addr, dest.display());
+    } else {
+        println!(
+            "Migrating from {} ({}) into {} ...",
+            addr,
+            client.scope.names().join(", "),
+            dest.display()
+        );
+    }
+    let stats = client.migrate().await?;
+    let what = format!(
+        "migrated {}: {} downloaded ({} replaced, {} already here)",
+        client.scope.names().join(", "),
+        stats.downloaded,
+        stats.replaced,
+        stats.unchanged
+    );
+    client
+        .rpc
+        .notify(json!({ "op": "event", "text": what }));
+    client.rpc.close().await;
+    if stats.config {
+        println!(
+            "note: config.yaml came from the server, replacing this device's own — \
+             check that its `sync: serve_url` still points at the server"
+        );
+    }
+    println!(
+        "migrated: {} downloaded, {} replaced (local copies kept as <file>.conflict-<time>), {} already up to date{}",
+        stats.downloaded,
+        stats.replaced,
+        stats.unchanged,
+        if stats.unreadable > 0 {
+            format!(", {} could not be read on the server and were skipped", stats.unreadable)
+        } else {
+            String::new()
+        }
+    );
+    Ok(())
 }
 
 /// Connect, bring the local copy up to date, and start keeping it in step.
 /// Returns the running sync; the caller then opens the chat as usual and calls
-/// `Session::finish` after it.
-pub async fn run() -> Result<Session> {
+/// `Session::finish` after it. With `--migrate` there is no session: the
+/// migration has already happened and `None` tells the caller to exit.
+pub async fn run() -> Result<Option<Session>> {
     // argv is `tarpi connect ...`; drop the program name so "connect" plays
     // the part of the binary name in clap's messages.
     // `tarpi c` is short for `tarpi connect`; usage texts should say the long name.
@@ -805,13 +1039,18 @@ pub async fn run() -> Result<Session> {
         }
     }
     let cli = ConnectCli::parse_from(argv);
-    let mut client = open(cli.token.clone(), cli.local_api).await?;
+    if cli.migrate {
+        return migrate(cli.token.clone(), cli.local_api).await.map(|()| None);
+    }
+    let mut client = open(cli.token.clone(), cli.local_api, false).await?;
     let root = client.root.clone();
     let addr = client.addr.clone();
     let rpc = client.rpc.clone();
     // The shared connection's address belongs to the server: it counts tokens,
-    // and a loopback / 0.0.0.0 address is read as the server's host.
-    if !cli.local_api {
+    // and a loopback / 0.0.0.0 address is read as the server's host. Only when
+    // the server actually offers `api` (and it was not kept local) is its
+    // backend this device's backend.
+    if client.scope.api {
         crate::conn::set_remote_tokenizer(rpc.clone());
         crate::conn::set_remote_host(&addr);
     }
@@ -828,7 +1067,11 @@ pub async fn run() -> Result<Session> {
         })
     };
 
-    println!("Syncing with {} ...", addr);
+    if client.scope.names().is_empty() {
+        println!("Syncing with {} (the server offers nothing) ...", addr);
+    } else {
+        println!("Syncing with {} ({}) ...", addr, client.scope.names().join(", "));
+    }
     let stats = client.cycle().await?;
     report(match stats.describe() {
         Some(t) => format!("first sync: {}", t),
@@ -893,7 +1136,7 @@ pub async fn run() -> Result<Session> {
         }
     });
 
-    Ok(Session { client, rpc, task, reporter })
+    Ok(Some(Session { client, rpc, task, reporter }))
 }
 
 #[cfg(test)]
@@ -932,6 +1175,53 @@ mod tests {
         assert!(!copy_unchanged(&p, Some(listed.as_str())));
         assert!(copy_unchanged(&p, None));
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn the_scope_is_what_the_server_offers() {
+        // An older server says nothing: the legacy set, as always.
+        assert_eq!(effective_scope(None, false), Scope::LEGACY);
+        // The server's list is taken as it is, formatting and config included.
+        let offered = Scope::parse(&["chat".into(), "config".into()]).unwrap();
+        assert_eq!(effective_scope(Some(offered), false), offered);
+        assert_eq!(offered_scope(&json!({ "sync": ["chat", "config"] })), Some(offered));
+        assert_eq!(offered_scope(&json!({ "proto": 2 })), None);
+        assert_eq!(offered_scope(&json!({ "sync": "chat" })), None);
+        assert_eq!(offered_scope(&json!({ "sync": ["bogus"] })), None);
+        // --local-api is the one narrowing this side may do.
+        let s = effective_scope(None, true);
+        assert!(!s.api && s.chat && s.system);
+        // And nothing offered means nothing synced.
+        assert_eq!(effective_scope(Some(Scope::default()), false), Scope::default());
+    }
+
+    #[test]
+    fn a_migration_skips_identical_files_and_backs_up_differing_ones() {
+        assert_eq!(migrate_action(None, "h1"), MigrateAction::WriteNew);
+        assert_eq!(migrate_action(Some("h1"), "h1"), MigrateAction::Skip);
+        assert_eq!(migrate_action(Some("h0"), "h1"), MigrateAction::Replace);
+    }
+
+    #[test]
+    fn config_yaml_migrates_last() {
+        let e = |p: &str| Entry { path: p.into(), size: 1, mtime: 1, hash: "h".into() };
+        let ordered = migrate_order(vec![
+            e("config.yaml"),
+            e("chats/Sofia/Sofia01.jsonl"),
+            e("api.yaml"),
+        ]);
+        let paths: Vec<&str> = ordered.iter().map(|x| x.path.as_str()).collect();
+        assert_eq!(paths, ["chats/Sofia/Sofia01.jsonl", "api.yaml", "config.yaml"]);
+    }
+
+    #[test]
+    fn migrate_is_a_connect_flag() {
+        let cli = ConnectCli::parse_from(["connect", "--migrate"]);
+        assert!(cli.migrate);
+        assert!(!cli.local_api);
+        let cli = ConnectCli::parse_from(["connect", "tok123"]);
+        assert!(!cli.migrate);
+        assert_eq!(cli.token.as_deref(), Some("tok123"));
     }
 
     #[test]

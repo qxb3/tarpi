@@ -585,7 +585,12 @@ async fn main() -> Result<()> {
     match cli.command.take() {
         Some(Commands::ImportSt(_)) => return import_st::run().await,
         Some(Commands::Serve(_)) => return serve::run().await,
-        Some(Commands::Connect(_)) => sync_session = Some(connect::run().await?),
+        Some(Commands::Connect(_)) => match connect::run().await? {
+            Some(s) => sync_session = Some(s),
+            // `connect --migrate`: the migration already happened; exit
+            // without opening the chat screen.
+            None => return Ok(()),
+        },
         None => {}
     }
     let cfg = config::load()?;

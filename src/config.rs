@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -38,12 +38,53 @@ pub struct FileConfig {
 }
 
 /// `sync:` section as written in the file (every key optional).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 struct SyncSection {
     serve_url: Option<String>,
     serve_trust_all: Option<bool>,
     encrypted: Option<bool>,
+    /// The `items:` list, when written (see [`SyncConfig::items`]).
+    items: Option<Vec<String>>,
+}
+
+/// The `sync:` map as written (every key optional).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct SyncMap {
+    serve_url: Option<String>,
+    serve_trust_all: Option<bool>,
+    encrypted: Option<bool>,
+    #[serde(alias = "only")]
+    items: Option<Vec<String>>,
+}
+
+/// `sync:` written either as the usual map or, on the serving machine, as a
+/// plain list of the items to share: `sync: [chat, api, system]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum SyncForm {
+    List(Vec<String>),
+    Map(SyncMap),
+}
+
+impl<'de> Deserialize<'de> for SyncSection {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match SyncForm::deserialize(deserializer)? {
+            SyncForm::List(items) => Ok(SyncSection {
+                items: Some(items),
+                ..Default::default()
+            }),
+            SyncForm::Map(m) => Ok(SyncSection {
+                serve_url: m.serve_url,
+                serve_trust_all: m.serve_trust_all,
+                encrypted: m.encrypted,
+                items: m.items,
+            }),
+        }
+    }
 }
 
 /// The sharing settings with their defaults filled in (see [`FileConfig::sync`]).
@@ -60,6 +101,24 @@ pub struct SyncConfig {
     /// `true` (default): the link between `serve` and `connect` is encrypted.
     /// Both sides must have the same setting; they tell each other when not.
     pub encrypted: bool,
+    /// `items:`: what `tarpi serve` shares with connecting devices —
+    /// `chat` (chats, characters, lorebooks and personas together), `api`,
+    /// `formatting`, `system` and `config`. Only the serving machine's list
+    /// counts: a connecting device syncs what the server offers and cannot
+    /// choose more. `None` (the key left out): the server shares `chat`,
+    /// `api` and `system`, as it always has. Validated by `load`.
+    pub items: Option<Vec<String>>,
+}
+
+impl SyncConfig {
+    /// What a `tarpi serve` with these settings offers to connecting
+    /// devices (see [`SyncConfig::items`]).
+    pub fn offer(&self) -> crate::mirror::Scope {
+        match &self.items {
+            Some(items) => crate::mirror::Scope::parse(items).unwrap_or(crate::mirror::Scope::LEGACY),
+            None => crate::mirror::Scope::LEGACY,
+        }
+    }
 }
 
 /// `mouse:` section.
@@ -274,6 +333,7 @@ impl FileConfig {
             serve_url: sec.serve_url,
             serve_trust_all: sec.serve_trust_all.unwrap_or(false),
             encrypted: sec.encrypted.unwrap_or(true),
+            items: sec.items,
         }
     }
 
@@ -356,6 +416,17 @@ sync:
   # is set differently says so and does not connect. false: plain TCP, only
   # for a network you trust (or through an SSH tunnel).
   encrypted: true
+  # items: what `tarpi serve` (on this machine) shares with connecting
+  # devices. Only the serving machine's list counts: a device running
+  # `tarpi connect` syncs what the server offers and cannot choose more.
+  # Each name is a kind of file: chat (chats, characters, lorebooks and
+  # personas together), api (api.yaml), formatting (formatting.yaml),
+  # system (system-prompt.jsonl and vector-memory.yaml), config
+  # (config.yaml). Left out, a server shares chat, api and system, as it
+  # always has; formatting.yaml and config.yaml then stay on each machine.
+  # (On the serving machine the section may also be written as a plain
+  # list: `sync: [chat, api, system]`.)
+  # items: [chat, api, system]
 
 mouse:
   # Phones (Termux): tapping the input box opens the on-screen keyboard.
@@ -416,6 +487,27 @@ pub fn set_api_local(local: bool) {
     API_LOCAL.store(local, Ordering::Relaxed);
 }
 
+/// Set by `tarpi connect` when the server offers `formatting` in its
+/// `sync: items:`: `formatting.yaml` comes from the shared copy.
+static FORMATTING_SHARED: AtomicBool = AtomicBool::new(false);
+
+/// `tarpi connect`, server offers `formatting`: use the shared copy's
+/// `formatting.yaml`.
+pub fn set_formatting_shared(shared: bool) {
+    FORMATTING_SHARED.store(shared, Ordering::Relaxed);
+}
+
+/// Set by `tarpi connect` when the server offers `config` in its
+/// `sync: items:`: `config.yaml` comes from the shared copy (this
+/// machine's own file was already read to reach the server).
+static CONFIG_SHARED: AtomicBool = AtomicBool::new(false);
+
+/// `tarpi connect`, server offers `config`: use the shared copy's
+/// `config.yaml`.
+pub fn set_config_shared(shared: bool) {
+    CONFIG_SHARED.store(shared, Ordering::Relaxed);
+}
+
 /// `~/.config/tarpi` itself, whatever `set_data_dir` says.
 pub fn local_dir() -> Option<PathBuf> {
     dir()
@@ -431,8 +523,14 @@ pub fn serve_token_path() -> Option<PathBuf> {
     dir().map(|d| d.join("serve-token"))
 }
 
+/// `~/.config/tarpi/config.yaml`, unless `tarpi connect` is sharing the
+/// server's (its copy, when the server offers `config`).
 pub fn config_path() -> Option<PathBuf> {
-    dir().map(|d| d.join("config.yaml"))
+    if CONFIG_SHARED.load(Ordering::Relaxed) {
+        data().map(|d| d.join("config.yaml"))
+    } else {
+        dir().map(|d| d.join("config.yaml"))
+    }
 }
 
 /// `~/.config/tarpi/dictionary.txt`: extra words the spell checker accepts.
@@ -454,10 +552,15 @@ pub fn api_path() -> Option<PathBuf> {
     }
 }
 
-/// `~/.config/tarpi/formatting.yaml`: the context and instruct templates (see `formatting`).
-/// Always this device's own: `tarpi serve` / `connect` do not share it.
+/// `~/.config/tarpi/formatting.yaml`: the context and instruct templates
+/// (see `formatting`). This device's own, unless `tarpi connect` is sharing
+/// the server's (its copy, when the server offers `formatting`).
 pub fn formatting_path() -> Option<PathBuf> {
-    dir().map(|d| d.join("formatting.yaml"))
+    if FORMATTING_SHARED.load(Ordering::Relaxed) {
+        data().map(|d| d.join("formatting.yaml"))
+    } else {
+        dir().map(|d| d.join("formatting.yaml"))
+    }
 }
 
 /// `~/.config/tarpi/persona/`: one `<id>.yaml` per persona, plus `active` (see `persona`).
@@ -550,6 +653,12 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
                 yaml.display(),
                 name
             );
+        }
+    }
+    if let Some(items) = &cfg.sync().items {
+        // The names the serving machine may list under `sync: items:`.
+        if let Err(e) = crate::mirror::Scope::parse(items) {
+            bail!("{}: sync: {}", yaml.display(), e);
         }
     }
     if cfg.vim().enabled && cfg.vim().leader_char().is_none() {
@@ -649,7 +758,8 @@ mod tests {
             SyncConfig {
                 serve_url: None,
                 serve_trust_all: false,
-                encrypted: true
+                encrypted: true,
+                items: None
             }
         );
         assert_eq!(parse_text(TEMPLATE).unwrap().sync(), d);
@@ -661,6 +771,37 @@ mod tests {
         assert_eq!(s.serve_url.as_deref(), Some("10.0.0.2:9000"));
         assert!(s.serve_trust_all);
         assert!(!s.encrypted);
+        // No list: the server offers what it always has.
+        assert_eq!(s.items, None);
+        assert_eq!(s.offer(), crate::mirror::Scope::LEGACY);
+    }
+
+    #[test]
+    fn sync_items_are_the_serving_machines_choice() {
+        // The map form, under `items:`.
+        let cfg = parse_text(
+            "sync:\n  serve_url: 10.0.0.2:9000\n  items: [chat, api, formatting, system, config]\n",
+        )
+        .unwrap();
+        let s = cfg.sync();
+        assert_eq!(s.offer(), crate::mirror::Scope::ALL);
+        // The list form: the whole section is the items (for `tarpi serve`,
+        // which needs no address of its own).
+        let cfg = parse_text("sync: [chat, formatting]\n").unwrap();
+        let s = cfg.sync();
+        assert_eq!(s.items, Some(vec!["chat".to_string(), "formatting".to_string()]));
+        assert_eq!(
+            s.offer(),
+            crate::mirror::Scope { chat: true, formatting: true, ..Default::default() }
+        );
+        assert_eq!(s.serve_url, None);
+        // An empty list offers nothing; `only:` is read too.
+        let cfg = parse_text("sync:\n  only: []\n").unwrap();
+        assert_eq!(cfg.sync().offer(), crate::mirror::Scope::default());
+        // A typo is refused at load, not silently ignored.
+        let err = parse_text("sync:\n  items: [chats]\n").unwrap_err().to_string();
+        assert!(err.contains("unknown sync item 'chats'"), "{}", err);
+        assert!(err.contains("valid: chat, api, formatting, system, config"), "{}", err);
     }
 
     #[test]

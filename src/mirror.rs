@@ -2,11 +2,16 @@
 //! shared, how they are listed and compared, and the rule that decides what to
 //! do with each one.
 //!
-//! The shared files are the ones in `~/.config/tarpi/` that hold your data:
-//! `characters/`, `chats/`, `persona/`, `lorebooks/`, `system-prompt.jsonl`,
-//! `vector-memory.yaml` and `api.yaml`. `config.yaml`, `formatting.yaml`, `command_history`,
-//! `dictionary.txt` and `serve-token` belong to the machine and are never
-//! shared.
+//! The shared files are the ones in `~/.config/tarpi/` that hold your data,
+//! grouped into the `sync: items:` categories a serving machine chooses
+//! between (see [`Scope`]): `chat` (`characters/`, `chats/`, `persona/`,
+//! `lorebooks/`), `api` (`api.yaml`), `formatting` (`formatting.yaml`),
+//! `system` (`system-prompt.jsonl`, `vector-memory.yaml`) and `config`
+//! (`config.yaml`). Only the serving machine's list counts: a connecting
+//! device syncs what the server offers and cannot ask for more. Left out
+//! (the default), a server shares `chat`, `api` and `system` as it always
+//! has. `command_history`, `dictionary.txt` and `serve-token` belong to the
+//! machine and are never shared.
 //!
 //! Files are identified by a path relative to that folder, always written with
 //! `/`, and compared by a content hash (FNV-1a, 64 bit: this finds changes, it
@@ -24,11 +29,128 @@ pub const PROTO: u32 = 2;
 /// Port `tarpi serve` listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 7878;
 
-/// Folders that are shared, whole.
+/// Folders that are shared, whole (all of them the `chat` category).
 const DIRS: &[&str] = &["characters", "chats", "persona", "lorebooks"];
-/// Single files that are shared.
-const FILES: &[&str] = &["system-prompt.jsonl", "vector-memory.yaml", "api.yaml"];
-const API_FILE: &str = "api.yaml";
+/// Single files that can be shared, each in its own category (see [`Scope`]).
+const FILES: &[&str] = &[
+    "system-prompt.jsonl",
+    "vector-memory.yaml",
+    "api.yaml",
+    "formatting.yaml",
+    "config.yaml",
+];
+/// What a shared path belongs to: one of the `sync: items:` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Category {
+    Chat,
+    Api,
+    Formatting,
+    System,
+    Config,
+}
+
+fn category_of(path: &str) -> Option<Category> {
+    let first = path.split('/').next().unwrap_or("");
+    match first {
+        "characters" | "chats" | "lorebooks" | "persona" => Some(Category::Chat),
+        "api.yaml" => Some(Category::Api),
+        "formatting.yaml" => Some(Category::Formatting),
+        "system-prompt.jsonl" | "vector-memory.yaml" => Some(Category::System),
+        "config.yaml" => Some(Category::Config),
+        _ => None,
+    }
+}
+
+/// Which of the five kinds of shared files are being shared: the serving
+/// machine's `sync: items:` list (`tarpi serve` offers these, `tarpi connect`
+/// syncs exactly these). The names, in the order they are written and
+/// announced: `chat` (chats, characters, lorebooks and personas together),
+/// `api`, `formatting`, `system` and `config`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub chat: bool,
+    pub api: bool,
+    pub formatting: bool,
+    pub system: bool,
+    pub config: bool,
+}
+
+impl Scope {
+    /// What a server shares when it lists nothing: the files it always has.
+    pub const LEGACY: Scope = Scope {
+        chat: true,
+        api: true,
+        formatting: false,
+        system: true,
+        config: false,
+    };
+    /// Every category.
+    #[allow(dead_code)] // the full set, for callers that offer everything
+    pub const ALL: Scope = Scope {
+        chat: true,
+        api: true,
+        formatting: true,
+        system: true,
+        config: true,
+    };
+
+    /// The scope named by `items` (case-insensitive; repeats are harmless).
+    /// An unknown name is refused, so a typo does not silently share less
+    /// (or more) than was meant.
+    pub fn parse(items: &[String]) -> std::result::Result<Scope, String> {
+        let mut s = Scope::default();
+        for raw in items {
+            match raw.trim().to_lowercase().as_str() {
+                "chat" => s.chat = true,
+                "api" => s.api = true,
+                "formatting" => s.formatting = true,
+                "system" => s.system = true,
+                "config" => s.config = true,
+                other => {
+                    return Err(format!(
+                        "unknown sync item '{}' (valid: chat, api, formatting, system, config)",
+                        other
+                    ))
+                }
+            }
+        }
+        Ok(s)
+    }
+
+    /// The names in this scope, in canonical order.
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.chat {
+            out.push("chat");
+        }
+        if self.api {
+            out.push("api");
+        }
+        if self.formatting {
+            out.push("formatting");
+        }
+        if self.system {
+            out.push("system");
+        }
+        if self.config {
+            out.push("config");
+        }
+        out
+    }
+
+    /// Whether `path` (a file, or a folder written `chats/Sofia/`) is one of
+    /// the shared files in this scope.
+    pub fn includes(&self, path: &str) -> bool {
+        match category_of(path) {
+            Some(Category::Chat) => self.chat,
+            Some(Category::Api) => self.api,
+            Some(Category::Formatting) => self.formatting,
+            Some(Category::System) => self.system,
+            Some(Category::Config) => self.config,
+            None => false,
+        }
+    }
+}
 
 /// One file in a listing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -112,13 +234,10 @@ pub fn describe(path: &str) -> String {
         ["system-prompt.jsonl"] => "the system prompts".to_string(),
         ["vector-memory.yaml"] => "the vector memory settings".to_string(),
         ["api.yaml"] => "the API connections".to_string(),
+        ["formatting.yaml"] => "the formatting".to_string(),
+        ["config.yaml"] => "the configuration".to_string(),
         _ => path.to_string(),
     }
-}
-
-/// `valid_path`, and not `api.yaml` when the API connection is kept local.
-pub fn in_scope(p: &str, api: bool) -> bool {
-    valid_path(p) && (api || p != API_FILE)
 }
 
 /// The file a validated relative path stands for under `root`.
@@ -179,17 +298,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mtime: Option<u64>) -> Result<()>
 /// delete on to the other side.
 pub struct Scanner {
     root: PathBuf,
-    api: bool,
+    scope: Scope,
     cache: HashMap<String, (u64, u64, String)>,
     /// What the last scan could not read (see [`Scanner::unreadable`]).
     skipped: Vec<String>,
 }
 
 impl Scanner {
-    pub fn new(root: PathBuf, api: bool) -> Self {
+    pub fn new(root: PathBuf, scope: Scope) -> Self {
         Scanner {
             root,
-            api,
+            scope,
             cache: HashMap::new(),
             skipped: Vec::new(),
         }
@@ -205,7 +324,7 @@ impl Scanner {
         let mut found: Vec<(String, PathBuf)> = Vec::new();
         let mut bad: Vec<String> = Vec::new();
         for f in FILES {
-            if !self.api && *f == API_FILE {
+            if !self.scope.includes(f) {
                 continue;
             }
             let p = self.root.join(f);
@@ -216,8 +335,11 @@ impl Scanner {
                 Err(_) => bad.push(f.to_string()),
             }
         }
-        for d in DIRS {
-            walk(&self.root.join(d), d, 1, &mut found, &mut bad);
+        // Every folder in DIRS is the `chat` category.
+        if self.scope.chat {
+            for d in DIRS {
+                walk(&self.root.join(d), d, 1, &mut found, &mut bad);
+            }
         }
 
         let mut out = Vec::new();
@@ -469,11 +591,14 @@ mod tests {
         assert!(!valid_path("lorebooks/dragons-3fa9c1.json.conflict-5"));
         assert!(valid_path("persona/active"));
         assert!(valid_path("system-prompt.jsonl"));
-        assert!(!valid_path("formatting.yaml"));
+        // formatting and config are shareable paths too, but only when the
+        // serving machine lists them (see `Scope`): valid is not offered.
+        assert!(valid_path("formatting.yaml"));
         assert!(valid_path("api.yaml"));
         assert!(valid_path("vector-memory.yaml"));
         assert_eq!(describe("vector-memory.yaml"), "the vector memory settings");
-        assert!(!valid_path("config.yaml"));
+        assert!(valid_path("config.yaml"));
+        assert_eq!(describe("config.yaml"), "the configuration");
         assert!(!valid_path("serve-token"));
         assert!(!valid_path("command_history"));
         assert!(!valid_path("chats"));
@@ -490,10 +615,38 @@ mod tests {
     }
 
     #[test]
-    fn the_api_file_can_be_left_out() {
-        assert!(in_scope("api.yaml", true));
-        assert!(!in_scope("api.yaml", false));
-        assert!(!in_scope("formatting.yaml", true));
+    fn a_scope_names_what_it_includes() {
+        // `chat` is chats, characters, lorebooks and personas together.
+        let chat = Scope::parse(&["chat".into()]).unwrap();
+        assert!(chat.includes("chats/Sofia/Sofia01.jsonl"));
+        assert!(chat.includes("characters/Sofia.png"));
+        assert!(chat.includes("lorebooks/dragons-1.json"));
+        assert!(chat.includes("persona/active"));
+        assert!(!chat.includes("api.yaml"));
+        assert!(!chat.includes("system-prompt.jsonl"));
+        assert!(!chat.includes("formatting.yaml"));
+        assert!(!chat.includes("config.yaml"));
+        assert!(!chat.includes("command_history"));
+
+        let all = Scope::parse(&["chat".into(), "api".into(), "formatting".into(), "system".into(), "config".into()]).unwrap();
+        assert_eq!(all, Scope::ALL);
+        assert_eq!(all.names(), ["chat", "api", "formatting", "system", "config"]);
+        assert!(all.includes("api.yaml"));
+        assert!(all.includes("formatting.yaml"));
+        assert!(all.includes("config.yaml"));
+        assert!(all.includes("vector-memory.yaml"));
+        // Unreadable folders are named by their prefix.
+        assert!(all.includes("chats/Sofia/"));
+
+        // The default offer is what servers have always shared.
+        assert_eq!(Scope::LEGACY.names(), ["chat", "api", "system"]);
+        assert!(!Scope::LEGACY.includes("formatting.yaml"));
+        assert!(!Scope::LEGACY.includes("config.yaml"));
+
+        // Case and repeats do not matter; an empty list offers nothing.
+        assert_eq!(Scope::parse(&[" Chat ".into(), "CHAT".into()]).unwrap(), chat);
+        assert_eq!(Scope::parse(&[]).unwrap(), Scope::default());
+        assert!(Scope::parse(&["chats".into()]).unwrap_err().contains("unknown sync item 'chats'"));
     }
 
     #[test]
@@ -608,9 +761,25 @@ mod tests {
     #[test]
     fn a_missing_folder_is_empty_not_unreadable() {
         let root = temp_root("missing");
-        let mut sc = Scanner::new(root.clone(), true);
+        let mut sc = Scanner::new(root.clone(), Scope::ALL);
         assert!(sc.scan().is_empty());
         assert!(sc.unreadable().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_scanner_only_lists_its_scope() {
+        let root = temp_root("scoped");
+        std::fs::create_dir_all(root.join("chats").join("Sofia")).unwrap();
+        std::fs::write(root.join("chats").join("Sofia").join("Sofia01.jsonl"), b"{}").unwrap();
+        std::fs::write(root.join("api.yaml"), b"api").unwrap();
+        std::fs::write(root.join("formatting.yaml"), b"fmt").unwrap();
+        let mut sc = Scanner::new(root.clone(), Scope::parse(&["api".into()]).unwrap());
+        let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
+        assert_eq!(found, ["api.yaml"]);
+        let mut sc = Scanner::new(root.clone(), Scope::LEGACY);
+        let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
+        assert_eq!(found, ["api.yaml", "chats/Sofia/Sofia01.jsonl"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -622,7 +791,7 @@ mod tests {
         let chats = root.join("chats").join("Sofia");
         std::fs::create_dir_all(&chats).unwrap();
         std::fs::write(chats.join("Sofia01.jsonl"), b"{}").unwrap();
-        let mut sc = Scanner::new(root.clone(), true);
+        let mut sc = Scanner::new(root.clone(), Scope::ALL);
         assert_eq!(sc.scan().len(), 1);
         assert!(sc.unreadable().is_empty());
 
