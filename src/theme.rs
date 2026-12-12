@@ -1,15 +1,15 @@
 //! The look of the screens: colours, chrome and the small layout choices that
 //! go with them.
 //!
-//! There are two themes, picked with `theme:` in `config.yaml` (or the
-//! `/theme` command, which changes it for the current run):
+//! There are two themes, picked with `theme:` in `config.yaml`:
 //!
-//! * [`Kind::Default`] - the screen tarpi has always had: cyan borders,
-//!   inverted name badges, a boxed input field, and prose colours taken from
-//!   the terminal's own theme (see `termcolors`).
-//! * [`Kind::Modern`] - opencode's TUI, adapted. Your messages hang off a
-//!   `┃` rail in a two-column gutter the character's messages share (their
-//!   text is indented to the same column, with no marker); the composer is a
+//! * [`Kind::Default`] - the screen tarpi has always had: cyan borders, a
+//!   boxed input field, and prose colours taken from the terminal's own
+//!   theme (see `termcolors`). No message shows a name, in either theme.
+//! * [`Kind::Modern`] - opencode's TUI, adapted. Your messages sit in a
+//!   shaded panel like the composer (a `┃` rail in its own column outside
+//!   the panel, blank rows above and below inside it, two columns at the
+//!   sides inside it); the composer is a
 //!   solid, borderless panel with a `┃` rail beside the text, the mode as
 //!   plain coloured text on its bottom row and the `SEND` label beside it on
 //!   that row, in the accent colour; the session line (`/chat`, persona,
@@ -39,39 +39,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Every theme, in the order `/theme` cycles through them.
-    pub const ALL: [Kind; 2] = [Kind::Default, Kind::Modern];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Kind::Default => "default",
-            Kind::Modern => "modern",
-        }
-    }
-
-    /// One line about the theme, for `/theme` and the help screen.
-    pub fn about(self) -> &'static str {
-        match self {
-            Kind::Default => "cyan and badges, the screen tarpi has always had",
-            Kind::Modern => "opencode's flat TUI: rails, panels, your terminal's colours",
-        }
-    }
-
-    /// Read a theme name from the config or `/theme`. `opencode` is accepted
-    /// as another name for the Modern theme.
+    /// Read a theme name from the config. `opencode` is accepted as another
+    /// name for the Modern theme.
     pub fn parse(name: &str) -> Option<Kind> {
         match name.trim().to_lowercase().as_str() {
             "default" => Some(Kind::Default),
             "modern" | "opencode" => Some(Kind::Modern),
             _ => None,
-        }
-    }
-
-    /// The theme `/theme` switches to, in the order of [`Kind::ALL`].
-    pub fn next(self) -> Kind {
-        match self {
-            Kind::Default => Kind::Modern,
-            Kind::Modern => Kind::Default,
         }
     }
 }
@@ -102,8 +76,8 @@ impl Frame {
 pub enum Header {
     /// Black on white, bold (the Default theme).
     Badge,
-    /// A rail (your messages) or two blank columns, and the plain name (the
-    /// Modern theme).
+    /// Two blank columns before the plain name (the Modern theme; your
+    /// messages add a rail column outside their panel).
     Plain,
 }
 
@@ -540,24 +514,6 @@ impl Theme {
         }
     }
 
-    /// The name in a message header (the marker and rail are drawn apart).
-    pub fn name_style(&self, _is_user: bool, editing: bool) -> Style {
-        let mut style = match self.header {
-            Header::Badge => Style::default()
-                .fg(self.badge_fg)
-                .bg(self.badge_bg)
-                .add_modifier(Modifier::BOLD),
-            Header::Plain => Style::default().fg(self.fg).add_modifier(Modifier::BOLD),
-        };
-        if editing {
-            style = match self.kind {
-                Kind::Default => style.add_modifier(Modifier::REVERSED),
-                Kind::Modern => style.add_modifier(Modifier::UNDERLINED),
-            };
-        }
-        style
-    }
-
     // ---- widgets -------------------------------------------------------
 
     /// The border of a boxed window: the accent when it has the focus, quiet otherwise.
@@ -668,25 +624,12 @@ mod tests {
 
     #[test]
     fn names_round_trip() {
-        for k in Kind::ALL {
-            assert_eq!(Kind::parse(k.name()), Some(k));
-        }
+        assert_eq!(Kind::parse("default"), Some(Kind::Default));
+        assert_eq!(Kind::parse("modern"), Some(Kind::Modern));
         assert_eq!(Kind::parse(" MODERN "), Some(Kind::Modern));
         assert_eq!(Kind::parse("opencode"), Some(Kind::Modern));
         assert_eq!(Kind::parse("noir"), None);
         assert_eq!(Kind::parse(""), None);
-    }
-
-    #[test]
-    fn theme_cycles_through_all_of_them() {
-        let mut k = Kind::Default;
-        let mut seen = vec![k];
-        for _ in 1..Kind::ALL.len() {
-            k = k.next();
-            seen.push(k);
-        }
-        assert_eq!(seen, Kind::ALL.to_vec());
-        assert_eq!(k.next(), Kind::Default);
     }
 
     #[test]

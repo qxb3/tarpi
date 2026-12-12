@@ -3,11 +3,11 @@
 //! messages. The colocations of the counters (for the mouse) are here too,
 //! since they have to match what is drawn.
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
-use super::text::char_width;
+use super::text::{char_width, cols_of};
 use crate::theme::{self, Header, Theme};
 
 /// A character with the style it is drawn in.
@@ -343,22 +343,12 @@ fn branch_text(cur: usize, total: usize) -> String {
     format!("summary branch {}/{total}", cur + 1)
 }
 
-/// Columns the name takes before the counters: the badge pads the name with
-/// one space each side; the Modern theme puts two columns before it (a `┃ `
-/// rail for your messages, two blank columns for the character's).
-fn name_span_width(name: &str, theme: &Theme) -> usize {
-    let w: usize = name.chars().map(|c| c.width().unwrap_or(0)).sum();
-    match theme.header {
-        Header::Badge => w + 2,
-        Header::Plain => w + 2,
-    }
-}
-
 /// Columns (relative to the message area) that count as a tap on the
-/// `summary branch n/m` counter in the first message's header, with two columns each
-/// side like `swipe_zone`.
-pub fn branch_zone(name: &str, cur: usize, total: usize) -> (usize, usize) {
-    let start = name_span_width(name, &theme::current()) + 2;
+/// branch counter in the first message's header row, with two columns each
+/// side like `swipe_zone`. Counters start at column 2 (their two-space
+/// prefix; no name is shown any more).
+pub fn branch_zone(cur: usize, total: usize) -> (usize, usize) {
+    let start: usize = 2;
     let counter = branch_text(cur, total).chars().count();
     (start.saturating_sub(2), start + counter + 2)
 }
@@ -367,32 +357,85 @@ pub fn branch_zone(name: &str, cur: usize, total: usize) -> (usize, usize) {
 /// `‹n/m›` swipe counter in a message header: the counter itself plus two
 /// columns each side, so a fingertip can hit it. `branch` is the branch
 /// counter that sits before it, if any.
-pub fn swipe_zone(
-    name: &str,
-    cur: usize,
-    total: usize,
-    branch: Option<(usize, usize)>,
-) -> (usize, usize) {
+pub fn swipe_zone(cur: usize, total: usize, branch: Option<(usize, usize)>) -> (usize, usize) {
     let counter = format!("\u{2039}{}/{}\u{203A}", cur + 1, total)
         .chars()
         .count();
-    let mut start = name_span_width(name, &theme::current()) + 2;
+    let mut start = 2;
     if let Some((bc, bt)) = branch {
         start += branch_text(bc, bt).chars().count() + 2;
     }
     (start.saturating_sub(2), start + counter + 2)
 }
 
-/// Render one chat message: a name header, the wrapped body, and the row that
-/// separates it from the next message: a faint line of `sep` (config
-/// `msg_seperator`), or an empty row when that is `None`. The Modern theme
-/// has no rules: a blank row separates messages, and both sides share one
-/// two-column gutter — your messages hang off opencode's `┃` rail, the
-/// character's are indented by the same two columns, so every name and every
-/// body line starts in the same column.
+/// Shade `lines` as a panel like the composer: `bg` across the full width
+/// (a span's own background, e.g. inline code, is kept), a blank row above
+/// and below inside it, and trailing padding out to `width` so the fill
+/// reaches both edges. The caller has already left the side padding in the
+/// lines themselves. With `rail`, the first span of each line is the rail
+/// in its own column (the composer's `┃`, on the terminal's background):
+/// it is left unshaded, and the blank rows carry it too, so the rail runs
+/// the panel's full height.
+fn panel_block(
+    lines: Vec<Line<'static>>,
+    width: usize,
+    bg: Color,
+    rail: Option<Style>,
+) -> Vec<Line<'static>> {
+    let blank = || match rail {
+        Some(style) => Line::from(vec![
+            Span::styled("\u{2503}", style),
+            Span::styled(
+                " ".repeat(width.saturating_sub(1)),
+                Style::default().bg(bg),
+            ),
+        ]),
+        None => Line::from(Span::styled(
+            " ".repeat(width),
+            Style::default().bg(bg),
+        )),
+    };
+    let mut out = vec![blank()];
+    for line in lines {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let mut cols = 0usize;
+        for (i, mut span) in line.spans.into_iter().enumerate() {
+            if !(rail.is_some() && i == 0) && span.style.bg.is_none() {
+                span.style.bg = Some(bg);
+            }
+            cols += cols_of(&span.content);
+            spans.push(span);
+        }
+        if cols < width {
+            spans.push(Span::styled(
+                " ".repeat(width - cols),
+                Style::default().bg(bg),
+            ));
+        }
+        let mut l = Line::from(spans);
+        if rail.is_none() {
+            l.style = Style::default().bg(bg);
+        }
+        out.push(l);
+    }
+    out.push(blank());
+    out
+}
+
+/// Render one chat message: the wrapped body, and the row that separates
+/// it from the next message: a faint line of `sep` (config
+/// `msg_seperator`), or an empty row when that is `None`. No message shows
+/// a name (neither yours nor the character's); the character's messages
+/// keep a header row only for their counters (swipe, branch), when there
+/// are any. The Modern theme has no rules: a
+/// blank row separates messages, and both sides share one two-column
+/// gutter — the character's lines are indented by two columns, and yours
+/// sit in a shaded panel like the composer (a `┃` rail in its own column
+/// outside the panel, the panel colour across the rest of the width, a
+/// blank row above and below the text inside it, and two columns of
+/// padding at both sides inside it).
 #[allow(clippy::too_many_arguments)]
 pub fn message_lines(
-    name: &str,
     is_user: bool,
     text: &str,
     width: usize,
@@ -404,44 +447,51 @@ pub fn message_lines(
 ) -> Vec<Line<'static>> {
     let theme = theme::current();
     let dim = theme.muted_style();
-    let name_style = theme.name_style(is_user, highlight);
     let modern = theme.header == Header::Plain;
-    let rail_style = Style::default().fg(theme.accent);
-    let mut header: Vec<Span<'static>> = match theme.header {
-        Header::Badge => vec![Span::styled(format!(" {name} "), name_style)],
-        Header::Plain => vec![
-            Span::styled(
-                if is_user { "\u{2503} ".to_string() } else { "  ".to_string() },
-                rail_style,
-            ),
-            Span::styled(name.to_string(), name_style),
-        ],
-    };
-    if let Some((cur, total)) = branch {
-        // Quiet metadata, like the swipe counter beside it.
-        header.push(Span::styled(
-            format!("  {}", branch_text(cur, total)),
-            Style::default().fg(theme.muted),
-        ));
-    }
-    if let Some((cur, total)) = swipe {
-        if total > 1 {
+    // Your messages in the Modern theme sit in a shaded panel (see below),
+    // with the rail in its own column outside it like the composer's; the
+    // character's lines are indented by two columns.
+    let panel_user = modern && is_user;
+    let rail_style = Style::default().fg(if highlight {
+        theme.success
+    } else {
+        theme.accent
+    });
+    // No name header on any message (neither yours nor the character's):
+    // the character's keep a header row only when a counter has something
+    // to say. Nothing marks a stream in progress: the reply just grows.
+    let mut out: Vec<Line<'static>> = Vec::new();
+    if !is_user {
+        let mut header: Vec<Span<'static>> = Vec::new();
+        if let Some((cur, total)) = branch {
+            // Quiet metadata, like the swipe counter beside it.
             header.push(Span::styled(
-                format!("  \u{2039}{}/{}\u{203A}", cur + 1, total),
-                dim,
+                format!("  {}", branch_text(cur, total)),
+                Style::default().fg(theme.muted),
             ));
         }
+        if let Some((cur, total)) = swipe {
+            if total > 1 {
+                header.push(Span::styled(
+                    format!("  \u{2039}{}/{}\u{203A}", cur + 1, total),
+                    dim,
+                ));
+            }
+        }
+        if !header.is_empty() {
+            out.push(Line::from(header));
+        }
     }
-    if streaming {
-        header.push(Span::styled("  \u{2026}".to_string(), dim));
-    }
-
-    let mut out: Vec<Line<'static>> = vec![Line::from(header)];
-    // Both sides give up the same two columns: yours to the rail, the
-    // character's to blank indent, so the bodies line up.
-    let rail = modern && is_user;
+    // The character's lines give up two columns on the left; yours give up
+    // the rail's column plus two inside the panel (and two on the right).
     let indent = modern;
-    let body_w = if indent { width.saturating_sub(2) } else { width };
+    let body_w = if panel_user {
+        width.saturating_sub(5)
+    } else if indent {
+        width.saturating_sub(2)
+    } else {
+        width
+    };
     let mut body: Vec<Line<'static>> = Vec::new();
     if text.is_empty() && !streaming {
         body.push(Line::from(Span::styled("(empty message)".to_string(), dim)));
@@ -454,15 +504,19 @@ pub fn message_lines(
     }
     if indent {
         for line in body {
-            let mut spans = vec![Span::styled(
-                if rail { "\u{2503} ".to_string() } else { "  ".to_string() },
-                rail_style,
-            )];
+            let mut spans = if panel_user {
+                vec![Span::styled("\u{2503}", rail_style), Span::raw("  ")]
+            } else {
+                vec![Span::raw("  ")]
+            };
             spans.extend(line.spans);
             out.push(Line::from(spans));
         }
     } else {
         out.extend(body);
+    }
+    if panel_user {
+        out = panel_block(out, width, theme.panel_bg, Some(rail_style));
     }
     // A rule between messages in the Default theme; a blank row in the Modern one.
     out.push(match sep {
@@ -484,7 +538,7 @@ mod separator_tests {
     use super::*;
 
     fn last(sep: Option<char>, width: usize) -> String {
-        let lines = message_lines("A", false, "hi", width, None, None, false, false, sep);
+        let lines = message_lines(false, "hi", width, None, None, false, false, sep);
         lines
             .last()
             .unwrap()
@@ -500,8 +554,8 @@ mod separator_tests {
         assert_eq!(last(Some('='), 3), "===");
         assert_eq!(last(None, 5), "");
         // A message is the same height either way.
-        let a = message_lines("A", false, "hi", 5, None, None, false, false, Some('-'));
-        let b = message_lines("A", false, "hi", 5, None, None, false, false, None);
+        let a = message_lines(false, "hi", 5, None, None, false, false, Some('-'));
+        let b = message_lines(false, "hi", 5, None, None, false, false, None);
         assert_eq!(a.len(), b.len());
     }
 
@@ -513,9 +567,47 @@ mod separator_tests {
     }
 
     #[test]
-    fn the_swipe_counter_sits_after_the_name() {
-        // Badge: " A " is three columns, then two spaces.
-        let (s, e) = swipe_zone("A", 0, 3, None);
-        assert_eq!((s, e), (3, 12));
+    fn the_swipe_counter_sits_at_the_indent() {
+        // No name any more: the counter's two-space prefix puts its glyphs
+        // at column 2, with two columns of tap room either side.
+        let (s, e) = swipe_zone(0, 3, None);
+        assert_eq!((s, e), (0, 9));
+        // With a branch counter before it, both shift right by its width
+        // ("summary branch 1/2" plus its two-space prefix).
+        let (s, e) = swipe_zone(0, 3, Some((0, 2)));
+        assert_eq!(s, 20);
+        assert_eq!(e, s + 2 + 5 + 2);
+    }
+
+    #[test]
+    fn a_streaming_message_has_no_ellipsis_row() {
+        // Nothing marks a stream in progress: the reply just grows.
+        let lines = message_lines(false, "hi there", 40, None, None, true, false, None);
+        let text: String = lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains('\u{2026}'), "ellipsis shown: {text:?}");
+        assert_eq!(lines.len(), 2, "body + separator only: {text:?}");
+    }
+
+    #[test]
+    fn no_message_shows_a_name() {
+        // Neither side: a plain message is just its body (and the separator
+        // row), no name header above it.
+        for is_user in [false, true] {
+            let lines = message_lines(is_user, "hello there", 40, None, None, false, false, None);
+            let text: String = lines
+                .iter()
+                .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!text.contains("Tarpi"), "name shown for is_user={is_user}: {text:?}");
+            assert!(text.contains("hello there"), "{text:?}");
+            if !is_user {
+                assert_eq!(lines.len(), 2, "body + separator, no header: {text:?}");
+            }
+        }
     }
 }

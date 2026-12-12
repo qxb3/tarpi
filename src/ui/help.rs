@@ -78,7 +78,6 @@ pub const HELP: &[&str] = &[
     "                 some characters; quitting (q) brings you back here",
     "/config          edit config.yaml in a window (vim modes as in the",
     "                 chat box); Ctrl+S saves and applies it right away",
-    "/theme [name]    switch the look for this run: default or modern",
     "/char            view and edit this character's card",
     "/char-img        show the card's picture in a square window",
     "/one-shot        lock THIS chat: no editing, undo, regen, swipes or",

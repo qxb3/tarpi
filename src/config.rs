@@ -24,9 +24,8 @@ pub struct FileConfig {
     /// (`/char`, `/persona`, `/lore`): misspelled words get a red underline.
     /// Default false (off).
     pub spellcheck: Option<bool>,
-    /// The look of the screens: `default` (cyan borders, name badges) or
+    /// The look of the screens: `default` (cyan borders) or
     /// `modern` (flat, after opencode's TUI). Default `default`.
-    /// `/theme` changes it for the current run.
     pub theme: Option<String>,
     /// `sync:` section: sharing between devices (`tarpi serve` / `tarpi connect`).
     sync: Option<SyncSection>,
@@ -388,11 +387,10 @@ const TEMPLATE: &str = "\
 # Off by default.
 # spellcheck: false
 
-# The look of the screens: default (cyan borders and name badges, the one
+# The look of the screens: default (cyan borders, the one
 # tarpi has always had) or modern (flat and quiet, after opencode's TUI: a
 # shaded borderless composer with a filled SEND chip, rails instead of boxes,
 # and your terminal's own colours).
-# /theme switches it for the current run without touching this file.
 # theme: default
 
 # Sharing between devices (`tarpi serve` / `tarpi connect`).

@@ -73,7 +73,6 @@ pub const COMMANDS: &[Cmd] = &[
     cmd("formatting", "", "context and instruct templates"),
     cmd("lore", "", "lorebooks: write, import, switch on"),
     cmd("config", "", "edit config.yaml (applied when saved)"),
-    cmd("theme", "", "switch the look: default or modern"),
     cmd("new", "", "new chat with this character"),
     cmd("newchat", "nc", "delete this chat, start a new one"),
     cmd_args("regen", "", "regenerate the last reply [nudge]"),

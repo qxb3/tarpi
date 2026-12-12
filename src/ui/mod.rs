@@ -254,6 +254,7 @@ mod tests {
         }
         let status = y + 2;
         assert_eq!(buf[(0, status)].bg, Color::Reset);
+        assert_eq!(buf[(0, status)].symbol(), "T", "session line has no rail");
         assert_eq!(row("Tarpi/Tarpi01"), Some(status), "session line under the composer");
         assert!(row("1 message").is_some(), "chat totals");
         assert!(!row("shift+enter").is_some(), "no key hints");
@@ -299,7 +300,7 @@ mod tests {
     #[test]
     fn templates_are_drawn_in_the_primary_colour() {
         let _guard = THEME_LOCK.lock().unwrap();
-        for kind in Kind::ALL {
+        for kind in [Kind::Default, Kind::Modern] {
             theme::set(kind);
             templates_are_drawn_in_the_primary_colour_for();
         }
@@ -393,33 +394,39 @@ mod tests {
     #[test]
     fn both_themes_draw_the_whole_chat() {
         let _guard = THEME_LOCK.lock().unwrap();
-        for kind in Kind::ALL {
+        for kind in [Kind::Default, Kind::Modern] {
             theme::set(kind);
+            let kind_name = match kind {
+                Kind::Default => "default",
+                Kind::Modern => "modern",
+            };
             let mut app = sample_app();
             for (w, h) in [(80, 24), (44, 16), (30, 10), (11, 7)] {
                 let text = screen(&mut app, w, h);
-                // Every size shows the character, and none panics on the way.
-                assert!(text.contains("Tarpi"), "title missing in {}", kind.name());
+                // Every size shows the greeting's body, and none panics on
+                // the way. (No name is shown on messages any more, so the
+                // character's name is not guaranteed at small sizes.)
+                assert!(text.contains("Hello"), "greeting missing in {}", kind_name);
             }
             let text = screen(&mut app, 80, 24);
             assert!(
                 text.contains("Tarpi/Tarpi01"),
                 "{}: no chat name",
-                kind.name()
+                kind_name
             );
-            assert!(text.contains("Hello there"), "{}: no message", kind.name());
+            assert!(text.contains("Hello there"), "{}: no message", kind_name);
             // The empty box has no placeholder, and neither theme shows the
             // old key hints any more: the Modern theme's bottom row is its
             // session line.
             assert!(
                 !text.contains("Ask anything"),
                 "{}: placeholder",
-                kind.name()
+                kind_name
             );
             assert!(
                 !text.contains("shift+enter"),
                 "{}: key hints",
-                kind.name()
+                kind_name
             );
             // The windows over the chat draw with the same theme, and none
             // of them panics at this size either.
@@ -443,6 +450,69 @@ mod tests {
             assert!(screen(&mut app, 80, 24).contains("Tarpi01"));
             app.picker = None;
         }
+        theme::set(Kind::Default);
+    }
+
+    /// In the Modern theme your own messages sit in a shaded panel like the
+    /// composer: a `┃` rail in its own column outside the panel (on the
+    /// terminal's background, running the panel's full height), the panel
+    /// colour across the rest of the width, a blank row above and below the
+    /// text inside it, and two columns of padding at the sides inside it.
+    /// The character's messages stay unshaded.
+    #[test]
+    fn modern_user_messages_are_panelled() {
+        use ratatui::style::Color;
+        let _guard = THEME_LOCK.lock().unwrap();
+        theme::set(Kind::Modern);
+        let t = theme::current();
+        let mut app = sample_app();
+        app.chat
+            .messages
+            .push(chat::user_message("User", "hello from me"));
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        // The messages area leaves the screen's last column alone; the
+        // panel fills the rest of the width from column 1 (column 0 is the
+        // rail's, on the terminal's own background like the composer's).
+        let filled = |y: u16| (1..79u16).all(|x| buf[(x, y)].bg == t.panel_bg);
+        let body = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("hello from me"))
+            .expect("user message row");
+        // The rail in its own column, two columns of padding inside the
+        // panel, the text right after them.
+        assert_eq!(buf[(0, body)].symbol(), "\u{2503}", "rail at the body row");
+        assert_eq!(buf[(0, body)].fg, t.accent, "rail colour");
+        assert_eq!(buf[(0, body)].bg, Color::Reset, "rail on terminal bg");
+        assert_eq!(buf[(1, body)].symbol(), " ");
+        assert_eq!(buf[(2, body)].symbol(), " ");
+        assert_eq!(buf[(3, body)].symbol(), "h");
+        // No name row: your messages carry no persona name. Directly above
+        // the body is the blank panel row (rail included: the rail runs the
+        // panel's full height, blank rows and all), and above that the
+        // unshaded separator row with no rail.
+        assert!(filled(body - 1), "blank row above, shaded");
+        assert_eq!(buf[(0, body - 1)].symbol(), "\u{2503}", "rail at the blank row above");
+        assert_eq!(row_text(body - 1).trim_matches('\u{2503}').trim(), "", "blank row above is blank");
+        assert!(!row_text(body - 1).contains("User"), "no persona name: {}", row_text(body - 1));
+        assert_eq!(buf[(0, body - 2)].symbol(), " ", "no rail on the separator above");
+        assert_eq!(buf[(5, body - 2)].bg, Color::Reset, "separator above unshaded");
+        // A blank panel row below the body (then the separator row, unshaded).
+        assert!(filled(body + 1), "blank row below, shaded");
+        assert_eq!(buf[(0, body + 1)].symbol(), "\u{2503}", "rail at the blank row below");
+        assert_eq!(row_text(body + 1).trim_matches('\u{2503}').trim(), "", "blank row below is blank");
+        assert_eq!(buf[(5, body + 2)].bg, Color::Reset, "separator row unshaded");
+        // The character's greeting above is not shaded.
+        let greet = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("Hello there"))
+            .expect("greeting row");
+        assert_eq!(buf[(5, greet)].bg, Color::Reset, "character message unshaded");
         theme::set(Kind::Default);
     }
 }

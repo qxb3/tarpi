@@ -36,9 +36,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The one row above the chat in the Default theme: a filled version badge and
 /// the rest in grey. The Modern theme writes opencode's session line here too
-/// (a `┃` rail in the agent colour, the character/chat in bold, then the
-/// persona and the model quietly), but that theme has no row above the chat:
-/// [`StatusBar`](StatusBar) draws the line under the composer instead.
+/// (the character/chat in bold, then the persona and the model quietly), but
+/// that theme has no row above the chat: [`StatusBar`](StatusBar) draws the
+/// line under the composer instead.
 pub struct TitleBar<'a> {
     pub app: &'a App,
 }
@@ -58,13 +58,10 @@ impl TitleBar<'_> {
             width.saturating_sub(version.iter().map(|s| cols_of(&s.content)).sum::<usize>());
         if self.app.startup_pick {
             return (
-                vec![
-                    Span::styled("\u{2503} ", Style::default().fg(theme.accent)),
-                    Span::styled(
-                        fit_cols("tarpi", budget.saturating_sub(2)),
-                        Style::default().add_modifier(Modifier::BOLD),
-                    ),
-                ],
+                vec![Span::styled(
+                    fit_cols("tarpi", budget),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )],
                 version,
             );
         }
@@ -74,13 +71,10 @@ impl TitleBar<'_> {
         let mut show_persona = !persona.trim().is_empty();
         let mut show_model = !model.trim().is_empty();
         loop {
-            let mut spans = vec![
-                Span::styled("\u{2503} ", Style::default().fg(theme.accent)),
-                Span::styled(
-                    fit_cols(&who, budget.saturating_sub(2)),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-            ];
+            let mut spans = vec![Span::styled(
+                fit_cols(&who, budget),
+                Style::default().add_modifier(Modifier::BOLD),
+            )];
             if show_persona {
                 spans.push(Span::styled("  \u{b7}  ", Style::default().fg(theme.faint)));
                 spans.push(Span::styled(
@@ -205,9 +199,9 @@ impl Component for MessageView<'_> {
         // bar and the input box (skipped when the terminal is too short): a
         // message starting flush with the top edge reads as clipped.
         let pad: u16 = if area.height >= 5 { 1 } else { 0 };
-        // The Modern theme's rail stands in the screen's leftmost column,
-        // aligned with the composer's and the session line's rails; the
-        // Default theme's badges sit one column in, with a margin either side.
+        // The Modern theme's messages start in the screen's leftmost column,
+        // aligned with the composer's rail; the Default theme's messages sit
+        // one column in, with a margin either side.
         let modern = theme::current().frame == ThemeFrame::Composer;
         let (mx, mw) = if modern {
             (area.x, area.width.saturating_sub(1))
@@ -914,8 +908,8 @@ impl StatusBar<'_> {
         let mut version = String::new();
         if theme.hint_row && status_line.is_empty() && !self.app.chat.is_one_shot() {
             // The Modern theme has no title bar above the chat: its session
-            // line sits here instead, rail and all, leaving the right end to
-            // the version and the totals.
+            // line sits here instead, leaving the right end to the version
+            // and the totals.
             // The session line is sized for the totals alone; the version
             // joins them on the right only when there is slack (below), so
             // it never crowds the model out.

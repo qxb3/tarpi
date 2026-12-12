@@ -156,38 +156,6 @@ impl App {
         self.settings_ver += 1;
     }
 
-    /// `/theme [name]`: switch the look of the screens for this run. Without
-    /// a name it goes to the next theme; `theme:` in config.yaml keeps it for
-    /// the next start (`/config` edits it, other keys and comments intact).
-    pub fn switch_theme(&mut self, name: &str) {
-        let kind = if name.is_empty() {
-            crate::theme::current_kind().next()
-        } else {
-            match crate::theme::Kind::parse(name) {
-                Some(k) => k,
-                None => {
-                    let names: Vec<&str> =
-                        crate::theme::Kind::ALL.iter().map(|k| k.name()).collect();
-                    self.set_status(
-                        format!("unknown theme '{}' (try {})", name, names.join(", ")),
-                        true,
-                    );
-                    return;
-                }
-            }
-        };
-        crate::theme::set(kind);
-        self.set_status(
-            format!(
-                "theme: {} \u{2014} {} (put `theme: {}` in /config to keep it)",
-                kind.name(),
-                kind.about(),
-                kind.name()
-            ),
-            false,
-        );
-    }
-
     /// Ctrl+S in the Author's Note form: keep the note in the chat file and
     /// use it from the next reply on.
     pub(super) async fn save_note_form(&mut self, close: bool) {

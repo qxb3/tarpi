@@ -133,12 +133,6 @@ impl App {
                     self.input.clear();
                     self.open_config().await;
                 }
-                "theme" | "themes" | "look" => {
-                    // `/theme` on its own switches to the next one.
-                    let name = cmd.trim_start_matches(|c: char| !c.is_whitespace()).trim();
-                    self.input.clear();
-                    self.switch_theme(name);
-                }
                 "one-shot" | "oneshot" => {
                     self.input.clear();
                     self.one_shot().await;

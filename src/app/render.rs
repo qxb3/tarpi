@@ -41,7 +41,6 @@ impl App {
             let start = out.len();
             let branch = if idx == 0 { chat::branch_pos(m) } else { None };
             out.extend(ui::message_lines(
-                &chat::name(m),
                 is_user,
                 &text,
                 width,
@@ -68,7 +67,6 @@ impl App {
                     shown.as_str()
                 };
                 out.extend(ui::message_lines(
-                    self.character.name.as_str(),
                     false,
                     text,
                     width,
