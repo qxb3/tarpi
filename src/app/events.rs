@@ -23,6 +23,11 @@ impl App {
                     c.follow = true;
                     return;
                 }
+                if let Some(g) = self.greet_edit.as_mut() {
+                    let text = s.replace("\r\n", "\n").replace('\r', "\n");
+                    g.edit.input.paste_text(&text);
+                    return;
+                }
                 if self.picker.is_some()
                     || self.pos_edit.is_some()
                     || self.prompt_view.is_some()
@@ -71,6 +76,11 @@ impl App {
         if let Some(a) = self.greet_ask.as_mut() {
             let act = a.handle_key(k);
             self.greet_ask_action(act).await;
+            return;
+        }
+        if let Some(g) = self.greet_edit.as_mut() {
+            let act = g.handle_key(k);
+            self.greet_edit_action(act).await;
             return;
         }
         if self.image_modal.is_some() {

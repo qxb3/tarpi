@@ -907,20 +907,25 @@ pub(crate) fn mode_tag(input: &Input) -> Span<'static> {
 /// selection, the mode on the bottom edge and, in a row below the text, the
 /// `:` command, a message or the keys. A one-line setting gets a small window;
 /// both grow with the text, up to the screen.
-pub(crate) fn draw_multi(f: &mut Frame, area: Rect, title: &str, m: &mut MultiEdit) {
-    draw_multi_marked(f, area, title, m, &[]);
+pub(crate) fn draw_multi(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    m: &mut MultiEdit,
+) -> (Option<(u16, u16)>, Rect) {
+    draw_multi_marked(f, area, title, m, &[])
 }
 
 /// `draw_multi` with the char ranges `marks` underlined in the terminal's red
-/// (misspelled words). Returns the screen cell of the text cursor, `None`
-/// while the `:` command line has it.
+/// (misspelled words). Returns the screen cell of the text cursor (`None`
+/// while the `:` command line has it) and the window's rectangle.
 pub(crate) fn draw_multi_marked(
     f: &mut Frame,
     area: Rect,
     title: &str,
     m: &mut MultiEdit,
     marks: &[(usize, usize)],
-) -> Option<(u16, u16)> {
+) -> (Option<(u16, u16)>, Rect) {
     let theme = theme::current();
     let modern = theme.filled_windows;
     let w = if m.single {
@@ -1089,14 +1094,14 @@ pub(crate) fn draw_multi_marked(
             rect.x + col.min(rect.width.saturating_sub(1) as usize) as u16,
             rect.y + oy + rows as u16,
         ));
-        None
+        (None, rect)
     } else {
         let at = (
             rect.x + ox + cc.min(iw) as u16,
             rect.y + oy + (cr - m.scroll.min(cr)) as u16,
         );
         f.set_cursor_position(at);
-        Some(at)
+        (Some(at), rect)
     }
 }
 

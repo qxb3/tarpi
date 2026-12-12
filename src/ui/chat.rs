@@ -593,11 +593,33 @@ impl<'a> InputBox<'a> {
         let label_style = Style::default()
             .fg(self.btn_color)
             .add_modifier(Modifier::BOLD);
-        if self.app.new_greeting_edit() {
-            // A new greeting is added by this one button; there is no Send.
+        let send_text = self.btn_label;
+        let send_w = cols_of(send_text) as u16;
+        let send_rect = Rect::new(
+            inner_right.saturating_add(1).saturating_sub(send_w),
+            meta_y,
+            send_w,
+            1,
+        );
+        f.render_widget(
+            Paragraph::new(Span::styled(send_text, label_style)),
+            send_rect,
+        );
+        self.app.send_btn = send_rect;
+        buttons_left = send_rect.x;
+        if self.card_btn {
+            // "Card save" sits just left of Send, on the footer row, with
+            // the status row's faint `·` separator between them.
             let text = if self.narrow { "CARD" } else { "CARD SAVE" }.to_string();
             let w = cols_of(&text) as u16;
-            let rect = Rect::new(inner_right.saturating_sub(w), meta_y, w, 1);
+            let sep = " \u{b7} ";
+            let sep_w = cols_of(sep) as u16;
+            let rect = Rect::new(
+                send_rect.x.saturating_sub(w + sep_w),
+                meta_y,
+                w,
+                1,
+            );
             f.render_widget(
                 Paragraph::new(Span::styled(
                     text,
@@ -605,39 +627,15 @@ impl<'a> InputBox<'a> {
                 )),
                 rect,
             );
-            self.app.card_btn = rect;
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    sep,
+                    Style::default().fg(theme.faint),
+                )),
+                Rect::new(rect.x + rect.width, meta_y, sep_w, 1),
+            );
             buttons_left = rect.x;
             card = Some(rect);
-        } else {
-            let send_text = self.btn_label;
-            let send_w = cols_of(send_text) as u16;
-            let send_rect = Rect::new(
-                inner_right.saturating_add(1).saturating_sub(send_w),
-                meta_y,
-                send_w,
-                1,
-            );
-            f.render_widget(
-                Paragraph::new(Span::styled(send_text, label_style)),
-                send_rect,
-            );
-            self.app.send_btn = send_rect;
-            buttons_left = send_rect.x;
-            if self.card_btn {
-                // "Card save" sits just left of Send, on the footer row.
-                let text = if self.narrow { "CARD" } else { "CARD SAVE" }.to_string();
-                let w = cols_of(&text) as u16;
-                let rect = Rect::new(send_rect.x.saturating_sub(w + 1), meta_y, w, 1);
-                f.render_widget(
-                    Paragraph::new(Span::styled(
-                        text,
-                        Style::default().fg(theme.special).add_modifier(Modifier::BOLD),
-                    )),
-                    rect,
-                );
-                buttons_left = rect.x;
-                card = Some(rect);
-            }
         }
         // The mode badge, filled and on the bottom-left of the panel like the
         // Default theme's bottom-border tag. One column in, so the tag's own
@@ -736,19 +734,8 @@ impl Component for InputBox<'_> {
         f.render_widget(block, input_area);
         f.render_widget(Paragraph::new(shown), text_area);
 
-        // Send / Stop / Save button, vertically centred beside the box. While a
-        // card greeting is edited, "Card save" sits above it.
-        if self.app.new_greeting_edit() {
-            // A new greeting is added to the card by this one button; there is no Save.
-            draw_button(
-                f,
-                btn_area,
-                if self.narrow { "Card" } else { " Card save " },
-                self.theme.special,
-            );
-            self.app.card_btn = btn_area;
-            self.app.send_btn = Rect::default();
-        } else if self.flat_card {
+        // Send / Stop / Save button, vertically centred beside the box.
+        if self.flat_card {
             // Short screen (or flat buttons): two one-row buttons.
             let parts = Layout::vertical([
                 Constraint::Length(1),

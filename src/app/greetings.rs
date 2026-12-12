@@ -175,11 +175,6 @@ impl App {
         self.editing_slot().is_some()
     }
 
-    /// Editing a new greeting (`/new-greeting`): Enter and the one button add it to the card.
-    pub fn new_greeting_edit(&self) -> bool {
-        self.editing_slot() == Some(GreetingSlot::New)
-    }
-
     /// "Card save" / Ctrl+S: write the edited greeting into the character
     /// card for good (first message or the matching alternate greeting), then
     /// save it into this chat too, like a normal edit.
@@ -286,14 +281,15 @@ impl App {
         Ok(())
     }
 
-    /// `/new-greeting`: add an empty greeting to the chat's first message as a
-    /// new swipe and open it for editing. Card save (or Enter, or Ctrl+S) writes
-    /// it into the card as a new alternate greeting.
+    /// `/new-greeting`: open the modal to write a new alternate greeting.
+    /// Nothing is added anywhere until *Save card* (Enter) writes it to the
+    /// card and makes it the first message's current swipe; *Cancel* (Esc)
+    /// throws the text away.
     pub(super) async fn new_greeting(&mut self) {
         if self.one_shot_blocks("adding greetings") {
             return;
         }
-        if self.is_generating() || self.editing.is_some() {
+        if self.is_generating() || self.editing.is_some() || self.greet_edit.is_some() {
             self.set_status("finish what you are doing first, then /new-greeting", false);
             return;
         }
@@ -309,18 +305,55 @@ impl App {
             self.set_status("/new-greeting works on the chat's greeting, not on a reply or a summary", false);
             return;
         }
-        let Some(m) = self.chat.messages.first_mut() else {
-            return;
-        };
-        chat::add_greeting_swipes(m, &[String::new()]);
-        let new_idx = m["swipes"].as_array().map(|a| a.len()).unwrap_or(1) - 1;
-        chat::set_swipe(m, new_idx);
-        self.save().await;
-        self.begin_edit(0);
-        if let Some(e) = self.editing.as_mut() {
-            e.slot = Some(GreetingSlot::New);
+        self.greet_edit = Some(crate::greetedit::GreetEdit::new(&self.input));
+    }
+
+    /// The answer in the `/new-greeting` window. Save writes the greeting to
+    /// the card and adds it to this chat as the first message's new current
+    /// swipe; if the card cannot be written (or the text is empty) the
+    /// window stays open with the reason on its bottom edge.
+    pub(super) async fn greet_edit_action(&mut self, act: GreetEditAction) {
+        match act {
+            GreetEditAction::None => {}
+            GreetEditAction::Cancel => {
+                self.greet_edit = None;
+                self.set_status("new greeting discarded", false);
+            }
+            GreetEditAction::Save => {
+                let Some(mut e) = self.greet_edit.take() else {
+                    return;
+                };
+                let text = chat::tidy(e.text());
+                if text.trim().is_empty() {
+                    e.edit.note =
+                        Some(("the greeting would be empty \u{2014} write something first".into(), true));
+                    self.greet_edit = Some(e);
+                    return;
+                }
+                match self.write_greeting_to_card(GreetingSlot::New, &text).await {
+                    Ok(()) => {
+                        if let Some(m) = self.chat.messages.first_mut() {
+                            chat::add_greeting_swipes(m, &[text.clone()]);
+                            let new_idx =
+                                m["swipes"].as_array().map(|a| a.len()).unwrap_or(1) - 1;
+                            chat::set_swipe(m, new_idx);
+                        }
+                        self.save().await;
+                        self.set_status(
+                            format!(
+                                "saved to the character card ({})",
+                                self.slot_name(GreetingSlot::New)
+                            ),
+                            false,
+                        );
+                    }
+                    Err(err) => {
+                        e.edit.note = Some((format!("{:#}", err), true));
+                        self.greet_edit = Some(e);
+                    }
+                }
+            }
         }
-        self.set_status("new greeting: write it, then Card save (or Enter) adds it to the card", false);
     }
 
     /// `/del-greeting`: open the confirmation window. Nothing is deleted until

@@ -154,6 +154,7 @@ impl App {
             || self.import_ask.is_some()
             || self.lore_ask.is_some()
             || self.greet_ask.is_some()
+            || self.greet_edit.is_some()
     }
 
     /// Show the next waiting duplicate question when nothing else is open.

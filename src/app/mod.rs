@@ -62,6 +62,7 @@ use crate::importask::{Action as ImportAskAction, ImportAsk};
 use crate::input::{Input, Mode};
 use crate::loreask::{Action as LoreAskAction, LoreAsk};
 use crate::greetask::{Action as GreetAskAction, GreetAsk};
+use crate::greetedit::{Action as GreetEditAction, GreetEdit};
 use crate::picker::{Action as PickAction, Item as PickItem, Picker};
 use crate::posedit::{Action as PosAction, PosEdit};
 use crate::jv::*;
@@ -115,7 +116,7 @@ pub struct App {
     pub last_total: usize,
     pub viewport_h: usize,
     status: Option<(String, bool, Instant)>,
-    pending: Option<Pending>,
+    pub(crate) pending: Option<Pending>,
     gen_id: u64,
     /// `/regen <nudge>`: direction for the next generation only (taken by
     /// `start_generation_mode`).
@@ -170,6 +171,9 @@ pub struct App {
     pub lore_ask: Option<LoreAsk>,
     /// The `/del-greeting` question: delete the greeting that is showing?
     pub greet_ask: Option<GreetAsk>,
+    /// Writing a new greeting (`/new-greeting`): the modal with *Cancel* and
+    /// *Save card*.
+    pub greet_edit: Option<GreetEdit>,
     /// Questions that came up while another window was open; asked one at a
     /// time, as soon as nothing else is in the way.
     lore_pending: Vec<LoreAsk>,
@@ -370,6 +374,7 @@ impl App {
             pos_edit: None,
             lore_ask: None,
             greet_ask: None,
+            greet_edit: None,
             lore_pending: Vec::new(),
             persona_edit: None,
             sys_edit: None,

@@ -626,6 +626,8 @@ While you edit the chat's first message, **Ctrl+S** (or the **Card save** button
 
 (**Save** / Enter only changes this one chat. **Card save** changes the card for every future chat.)
 
+**`/new-greeting`** opens a window to write a new alternate greeting instead of editing in the input box: **Enter** (or the **Save card** button at the right) adds it to the card and makes it the first message's current swipe in this chat; **Esc** (or **Cancel**, at the left) throws the text away and nothing is added anywhere. Shift+Enter is a new line in the window.
+
 ---
 
 ## Character window
@@ -1013,7 +1015,7 @@ msg_seperator:
 - **`vim.enabled: false`** removes the modes and the mode tag under the box; the box is plain text editing. Left/Right arrows move the cursor once the box has a draft (on an empty box they switch swipes). Home/End and Alt+Left/Right (word jump) move the cursor, Up/Down move through a multi-line draft, and with a one-line draft they walk the message history (see [Command history](#command-history)).
 - **`vim.normal_mode_keys`** can be any sequence of two or more characters, for example `jk`. It is typed quickly in INSERT mode (within about 0.6 s) and the keys are removed again.
 - **`vim.leader`** is the `<leader>` key (default `space`; one character that is not a letter or digit, such as `,` or `\`, or the word `space`). See `<leader>y` below.
-- **`msg_seperator`** (the spelling `msg_separator` works too) is the row between two messages. With `enabled: true` (default) it is a faint line made of `char` (default `╌`). With `enabled: false` it is an empty row, so messages keep the same spacing and only the line goes. `char` must be exactly one visible character (a full-width one such as `｜` is fine and takes two columns). **Put it in quotes**, since YAML reads a bare `-`, `#`, `*` or `'` as something else. It is not checked while `enabled` is `false`. There is no line under the very last message. `/config` applies a change to the open chat at once. An existing `config.yaml` is not rewritten: add the section by hand (the first-run file already has it).
+- **`msg_seperator`** (the spelling `msg_separator` works too) is the row between two messages. With `enabled: true` (default) it is a faint line made of `char` (default `╌`). With `enabled: false` it is an empty row, so messages keep the same spacing and only the line goes. In the Modern theme it is an empty row everywhere except between two of the character's messages in a row (a reply that is still streaming counts as the following one), where the line appears as here. No line ever shows under the very last message, streaming or saved. `char` must be exactly one visible character (a full-width one such as `｜` is fine and takes two columns). **Put it in quotes**, since YAML reads a bare `-`, `#`, `*` or `'` as something else. It is not checked while `enabled` is `false`. There is no line under the very last message. `/config` applies a change to the open chat at once. An existing `config.yaml` is not rewritten: add the section by hand (the first-run file already has it).
 - **`mouse.open_keyboard_on_tap: false`** stops tarpi from switching mouse reporting off when you tap the box, so the keyboard does not open by itself on a phone. **`mouse.tap_to_move_cursor: false`** keeps taps from moving the cursor. The two are independent.
 
 `tarpi import-st` talks to a SillyTavern server that needs no login (the default single-user setup). Accounts and basic auth are not supported. It is the only command that contacts one.

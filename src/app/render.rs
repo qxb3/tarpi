@@ -17,6 +17,7 @@ impl App {
             .as_ref()
             .and_then(|p| p.continue_from.clone().map(|o| (o, p.shown_text().to_string())));
         let editing_idx = self.editing.as_ref().map(|e| e.idx);
+        let modern = crate::theme::current().header == crate::theme::Header::Plain;
         let count = self.chat.messages.len();
         for (idx, m) in self.chat.messages.iter().enumerate() {
             if hide_last && idx + 1 == count {
@@ -40,6 +41,36 @@ impl App {
             };
             let start = out.len();
             let branch = if idx == 0 { chat::branch_pos(m) } else { None };
+            // The separator under this message. The Default theme puts the
+            // configured line under every message; the Modern theme keeps a
+            // blank row, except between two LLM messages in a row, where
+            // the configured line applies.
+            let sep = if !modern {
+                self.msg_sep
+            } else if is_user {
+                None
+            } else {
+                // A reply still streaming in (not in the chat yet) counts
+                // as the LLM message after this one, too.
+                let next_llm = self.chat.messages[idx + 1..]
+                    .iter()
+                    .find(|n| !chat::is_system(n))
+                    .is_some_and(|n| !chat::is_user(n))
+                    || (self
+                        .chat
+                        .messages
+                        .iter()
+                        .skip(idx + 1)
+                        .all(|n| chat::is_system(n))
+                        && self.pending.as_ref().is_some_and(|p| {
+                            !p.summary && p.continue_from.is_none()
+                        }));
+                if next_llm {
+                    self.msg_sep
+                } else {
+                    None
+                }
+            };
             out.extend(ui::message_lines(
                 is_user,
                 &text,
@@ -48,7 +79,7 @@ impl App {
                 branch,
                 continuing,
                 editing_idx == Some(idx),
-                self.msg_sep,
+                sep,
             ));
             map.push((idx, start, out.len()));
         }
@@ -74,11 +105,17 @@ impl App {
                     None,
                     true,
                     false,
+                    // Its trailing separator row is popped below, like
+                    // every last message's: no end separator under a
+                    // streaming reply (it would vanish when the reply
+                    // lands as the last message).
                     self.msg_sep,
                 ));
             }
         }
-        // No separator line under the very last message.
+        // No separator line under the very last message: pop the trailing
+        // row unconditionally (a streaming reply's included), and only
+        // adjust the map when that row belonged to a saved message.
         if out.pop().is_some() && last_in_map {
             if let Some(l) = map.last_mut() {
                 l.2 = l.2.saturating_sub(1);

@@ -30,11 +30,7 @@ impl App {
 
     pub(super) async fn submit_inner(&mut self) {
         if self.editing.is_some() {
-            if self.new_greeting_edit() {
-                self.commit_edit_to_card().await;
-            } else {
-                self.commit_edit().await;
-            }
+            self.commit_edit().await;
             return;
         }
         // Only a message (or an empty send) has to wait for the reply. A

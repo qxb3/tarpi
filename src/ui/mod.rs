@@ -39,8 +39,8 @@ pub use self::text::{macro_ranges, term_cols};
 pub use self::widgets::{screen_panel, screen_title};
 
 use self::overlays::{
-    CommandMenu, GreetAskView, HelpOverlay, ImageModalView, ImportAskView, LoreAskView, PickerView,
-    PosEditView, PromptOverlay, SpellMenuView,
+    CommandMenu, GreetAskView, GreetEditView, HelpOverlay, ImageModalView, ImportAskView,
+    LoreAskView, PickerView, PosEditView, PromptOverlay, SpellMenuView,
 };
 use self::widgets::Component;
 
@@ -85,6 +85,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         ImportAskView { ask: a }.render(f, modal);
     } else if let Some(a) = app.greet_ask.as_mut() {
         GreetAskView { ask: a }.render(f, modal);
+    } else if let Some(g) = app.greet_edit.as_mut() {
+        GreetEditView { edit: g }.render(f, modal);
     } else if let Some(a) = app.lore_ask.as_mut() {
         LoreAskView { ask: a }.render(f, modal);
     } else if let Some(v) = app.prompt_view.as_mut() {
@@ -513,6 +515,163 @@ mod tests {
             .find(|&y| row_text(y).contains("Hello there"))
             .expect("greeting row");
         assert_eq!(buf[(5, greet)].bg, Color::Reset, "character message unshaded");
+        theme::set(Kind::Default);
+    }
+
+    /// In the Modern theme the configured separator line appears only
+    /// between two of the character's messages in a row; everywhere else
+    /// (to and from your own messages) it stays a blank row.
+    #[test]
+    fn modern_separator_only_between_llm_messages() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        theme::set(Kind::Modern);
+        let mut app = sample_app();
+        app.msg_sep = Some('\u{254c}');
+        app.chat.messages.push(json!({"mes": "alpha reply", "is_user": false}));
+        app.chat.messages.push(json!({"mes": "beta reply", "is_user": false}));
+        app.chat.messages.push(chat::user_message("User", "my turn"));
+        app.chat.messages.push(json!({"mes": "gamma reply", "is_user": false}));
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let find = |needle: &str| {
+            (0..buf.area.height)
+                .find(|&y| row_text(y).contains(needle))
+                .unwrap_or_else(|| panic!("row with {needle:?}"))
+        };
+        let seps: Vec<u16> = (0..buf.area.height)
+            .filter(|&y| row_text(y).contains('\u{254c}'))
+            .collect();
+        // Greeting -> alpha and alpha -> beta are LLM-to-LLM; beta -> mine
+        // and mine -> gamma are not.
+        assert_eq!(seps.len(), 2, "separator rows: {seps:?}");
+        assert!(find("Hello there") < seps[0] && seps[0] < find("alpha reply"));
+        assert!(find("alpha reply") < seps[1] && seps[1] < find("beta reply"));
+        theme::set(Kind::Default);
+    }
+
+    /// The separator also applies around a reply that is still streaming,
+    /// in both themes — but only *before* it (between the previous message
+    /// and the streaming one, where it stays after the reply lands), never
+    /// under it: no end separator shows while streaming, exactly as none
+    /// shows under the last saved message.
+    #[test]
+    fn separator_applies_to_a_streaming_reply_in_both_themes() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        for (kind, expected) in [(Kind::Modern, 1), (Kind::Default, 3)] {
+            theme::set(kind);
+            let mut app = sample_app();
+            app.msg_sep = Some('\u{254c}');
+            app.chat.messages.push(chat::user_message("User", "my question"));
+            app.chat
+                .messages
+                .push(json!({"mes": "first reply", "is_user": false}));
+            app.pending = Some(crate::app::Pending::streamed("streaming words"));
+            let lines = app.build_lines(40);
+            let seps = lines
+                .iter()
+                .filter(|l| l.spans.iter().any(|s| s.content.contains('\u{254c}')))
+                .count();
+            let dump: Vec<String> = lines
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+                .collect();
+            assert_eq!(seps, expected, "separator rows in {:?}:\n{}", kind, dump.join("\n"));
+            let streaming_at = dump
+                .iter()
+                .position(|l| l.contains("streaming words"))
+                .expect("streaming row");
+            assert!(
+                !dump[streaming_at + 1..].iter().any(|l| l.contains('\u{254c}')),
+                "no separator under the streaming reply in {:?}:\n{}",
+                kind,
+                dump.join("\n")
+            );
+        }
+        theme::set(Kind::Default);
+    }
+
+    /// In the Modern composer footer, Card save and Save are separated by
+    /// the status row's faint `·`, like the totals' separator.
+    #[tokio::test]
+    async fn modern_card_save_has_a_separator_before_save() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let _guard = THEME_LOCK.lock().unwrap();
+        theme::set(Kind::Modern);
+        let t = theme::current();
+        let mut app = sample_app();
+        // Edit the greeting (the only message): Card save appears.
+        app.on_event(crossterm::event::Event::Key(KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        )))
+        .await;
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let y = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("CARD SAVE"))
+            .expect("card save row");
+        assert!(
+            row_text(y).contains("CARD SAVE \u{b7} SAVE"),
+            "separator missing: {}",
+            row_text(y)
+        );
+        let dot = (0..80u16)
+            .find(|&x| buf[(x, y)].symbol() == "\u{b7}")
+            .expect("separator cell");
+        assert_eq!(buf[(dot, y)].fg, t.faint, "separator in the faint colour");
+        theme::set(Kind::Default);
+    }
+
+    /// The `/new-greeting` modal keeps its buttons inside the window:
+    /// Cancel at the left edge, Save card at the right, on the panel's
+    /// last inner row.
+    #[test]
+    fn new_greeting_buttons_sit_inside_the_window() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        theme::set(Kind::Modern);
+        let mut app = sample_app();
+        let ge = crate::greetedit::GreetEdit::new(&app.input);
+        app.greet_edit = Some(ge);
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let cancel_row = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("Cancel"))
+            .expect("cancel button row");
+        let save_row = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("Save card"))
+            .expect("save button row");
+        assert_eq!(cancel_row, save_row, "both buttons share a row");
+        let g = app.greet_edit.as_ref().unwrap();
+        assert!(g.window.y <= cancel_row && cancel_row < g.window.y + g.window.height);
+        assert_eq!(g.cancel_area.y, cancel_row);
+        assert_eq!(g.cancel_area.x, g.window.x + 2, "cancel at the panel's left edge");
+        assert_eq!(g.save_area.y, save_row);
+        assert_eq!(
+            g.save_area.x + g.save_area.width,
+            g.window.x + g.window.width - 2,
+            "save card at the panel's right edge"
+        );
         theme::set(Kind::Default);
     }
 }

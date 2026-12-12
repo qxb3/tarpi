@@ -428,7 +428,9 @@ fn panel_block(
 /// a name (neither yours nor the character's); the character's messages
 /// keep a header row only for their counters (swipe, branch), when there
 /// are any. The Modern theme has no rules: a
-/// blank row separates messages, and both sides share one two-column
+/// blank row separates messages (except between two of the character's
+/// messages in a row, where the caller passes the configured separator),
+/// and both sides share one two-column
 /// gutter — the character's lines are indented by two columns, and yours
 /// sit in a shaded panel like the composer (a `┃` rail in its own column
 /// outside the panel, the panel colour across the rest of the width, a
@@ -518,9 +520,11 @@ pub fn message_lines(
     if panel_user {
         out = panel_block(out, width, theme.panel_bg, Some(rail_style));
     }
-    // A rule between messages in the Default theme; a blank row in the Modern one.
+    // The row under this message: the configured separator line when the
+    // caller passed one (every message in the Default theme; in the Modern
+    // one only between two LLM messages in a row), else a blank row.
     out.push(match sep {
-        Some(c) if !modern => {
+        Some(c) => {
             // A wide character takes two columns: fewer of them fill the row.
             let cols = c.width().unwrap_or(1).max(1);
             Line::from(Span::styled(

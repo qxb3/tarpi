@@ -2388,7 +2388,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     sp.area = Rect::default();
                     sp.rows.clear();
                     let marks = sp.marks(&m.input);
-                    let cursor = draw_multi_marked(f, area, title, m, &marks);
+                    let (cursor, _) = draw_multi_marked(f, area, title, m, &marks);
                     // The suggestions sit at the text cursor.
                     if let (Some(menu), Some((cx, cy))) = (sp.menu.as_ref(), cursor) {
                         if let Some((rect, hits)) =
@@ -2399,7 +2399,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                         }
                     }
                 }
-                _ => draw_multi(f, area, title, m),
+                _ => {
+                    draw_multi(f, area, title, m);
+                }
             }
         }
     }

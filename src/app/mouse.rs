@@ -20,6 +20,11 @@ impl App {
             self.greet_ask_action(act).await;
             return;
         }
+        if let Some(g) = self.greet_edit.as_mut() {
+            let act = g.on_mouse(m);
+            self.greet_edit_action(act).await;
+            return;
+        }
         if self.image_modal.is_some() {
             if matches!(m.kind, MouseEventKind::Down(_)) {
                 self.image_modal = None;

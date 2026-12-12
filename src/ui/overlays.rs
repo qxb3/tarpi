@@ -15,6 +15,7 @@ use super::widgets::{cursor, dialog_buttons, menu_line, Component, Panel};
 use crate::app::{App, PromptView};
 use crate::charimg::ImageModal;
 use crate::greetask::GreetAsk;
+use crate::greetedit::GreetEdit;
 use crate::importask::ImportAsk;
 use crate::loreask::LoreAsk;
 use crate::picker::Picker;
@@ -906,6 +907,150 @@ impl Component for GreetAskView<'_> {
         let rects = dialog_buttons(f, inner, &[("  Yes  ", a.yes), ("  No  ", !a.yes)]);
         a.yes_area = rects[0];
         a.no_area = rects[1];
+    }
+}
+
+/// The `/new-greeting` window: a panel like the other questions, with the
+/// greeting being written inside it (the `MultiEdit` editor: selection and
+/// macros styled as in the other text windows) and *Cancel* at the left,
+/// *Save card* at the right on its last inner row — inside the frame, not
+/// floating under it.
+pub struct GreetEditView<'a> {
+    pub edit: &'a mut GreetEdit,
+}
+
+impl Component for GreetEditView<'_> {
+    fn render(&mut self, f: &mut Frame, area: Rect) {
+        let theme = theme::current();
+        let e = &mut *self.edit;
+        let w = area.width.min(90);
+        let chrome = theme.window_chrome(true, true);
+        let h = (10 + chrome + 1).min(area.height).max(3);
+        let rect = centered(area, w, h);
+        e.window = rect;
+        e.cancel_area = Rect::default();
+        e.save_area = Rect::default();
+
+        let command = e.edit.input.mode == crate::input::Mode::Command;
+        let bottom_spans: Vec<Span<'static>> = if command {
+            vec![Span::styled(
+                format!(" :{}", e.edit.input.command_text()),
+                Style::default().fg(theme.muted),
+            )]
+        } else if let Some((msg, err)) = &e.edit.note {
+            vec![Span::styled(
+                format!(" {msg} "),
+                Style::default().fg(if *err { theme.error } else { theme.success }),
+            )]
+        } else {
+            let mut spans = Vec::new();
+            if e.edit.input.vim_enabled() {
+                spans.push(crate::fmttui::mode_tag(&e.edit.input));
+                spans.push(Span::raw(" "));
+            }
+            if let Some(hint) = e.edit.hint {
+                spans.push(Span::styled(format!(" {hint} "), theme.hint_style()));
+            }
+            spans
+        };
+        let bottom_cols: usize = bottom_spans.iter().map(|s| cols_of(&s.content)).sum();
+        let panel = Panel::new("new greeting").bottom_line(Line::from(bottom_spans));
+        let inner = panel.frame(f, rect, theme);
+        if inner.height < 2 || inner.width < 4 {
+            return;
+        }
+        // The buttons go on the last row inside the panel: Cancel at the
+        // left edge, Save card at the right.
+        let btn_y = inner.y + inner.height - 1;
+        let cancel_label = "  Cancel  ";
+        let save_label = "  Save card  ";
+        let cw = cols_of(cancel_label) as u16;
+        let sw = cols_of(save_label) as u16;
+        let btn_style = |on: bool| {
+            if on {
+                theme.highlight()
+            } else {
+                Style::default()
+            }
+        };
+        if inner.width > cw + sw {
+            let cancel_rect = Rect::new(inner.x, btn_y, cw, 1);
+            let save_rect = Rect::new(inner.x + inner.width - sw, btn_y, sw, 1);
+            f.render_widget(
+                Paragraph::new(Span::styled(cancel_label, btn_style(!e.save_lit))),
+                cancel_rect,
+            );
+            f.render_widget(
+                Paragraph::new(Span::styled(save_label, btn_style(e.save_lit))),
+                save_rect,
+            );
+            e.cancel_area = cancel_rect;
+            e.save_area = save_rect;
+        }
+
+        // The text above the buttons, styled as in the other text windows:
+        // the selection inverted, macros in the primary colour.
+        let text_area = Rect::new(inner.x, inner.y, inner.width, inner.height - 1);
+        let iw = text_area.width as usize;
+        let (lines, (cr, cc), starts) =
+            crate::ui::layout_input(&e.edit.input.text, e.edit.input.cursor, iw.max(1));
+        let rows = text_area.height as usize;
+        if cr < e.scroll {
+            e.scroll = cr;
+        } else if cr >= e.scroll + rows {
+            e.scroll = cr + 1 - rows;
+        }
+        e.scroll = e.scroll.min(lines.len().saturating_sub(1));
+        let sel = e.edit.input.selection();
+        let hi = Style::default().fg(theme.badge_fg).bg(theme.accent);
+        let macros = crate::ui::macro_ranges(&e.edit.input.text.chars().collect::<Vec<_>>());
+        let macro_style = theme.macro_style();
+        let mut shown: Vec<Line<'static>> = Vec::new();
+        for r in e.scroll..(e.scroll + rows).min(lines.len()) {
+            let row_end = starts[r] + lines[r].chars().count();
+            let has_macro = macros.iter().any(|&(a, b)| a < row_end && b > starts[r]);
+            if sel.is_some() || has_macro {
+                let mut spans: Vec<Span<'static>> = Vec::new();
+                let mut buf = String::new();
+                let mut cur = Style::default();
+                for (j, c) in lines[r].chars().enumerate() {
+                    let i = starts[r] + j;
+                    let st = if sel.map_or(false, |(a, b)| i >= a && i < b) {
+                        hi
+                    } else if macros.iter().any(|&(a, b)| i >= a && i < b) {
+                        macro_style
+                    } else {
+                        Style::default()
+                    };
+                    if !buf.is_empty() && st != cur {
+                        spans.push(Span::styled(std::mem::take(&mut buf), cur));
+                    }
+                    cur = st;
+                    buf.push(c);
+                }
+                if !buf.is_empty() {
+                    spans.push(Span::styled(buf, cur));
+                }
+                shown.push(Line::from(spans));
+            } else {
+                shown.push(Line::from(lines[r].clone()));
+            }
+        }
+        while shown.len() < rows {
+            shown.push(Line::from(""));
+        }
+        f.render_widget(Paragraph::new(shown), text_area);
+
+        // The cursor: on the `:` line while that is open, else in the text.
+        if command {
+            let col = rect.x + 1 + bottom_cols.min(rect.width.saturating_sub(2) as usize) as u16;
+            f.set_cursor_position((col.min(rect.x + rect.width.saturating_sub(1)), rect.y + rect.height - 1));
+        } else {
+            f.set_cursor_position((
+                text_area.x + cc.min(iw) as u16,
+                text_area.y + (cr - e.scroll.min(cr)) as u16,
+            ));
+        }
     }
 }
 

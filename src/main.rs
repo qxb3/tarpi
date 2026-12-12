@@ -16,6 +16,7 @@ mod fmttui;
 mod formatting;
 mod gen;
 mod greetask;
+mod greetedit;
 mod health;
 mod history;
 mod import;
@@ -114,7 +115,7 @@ enum Arrival {
         "  /newchat        delete this chat and start a new one (/nc)\n",
         "  /summarize      add an in-depth summary of the chat as a new summary branch (/summ)\n",
         "  /deletebranch   delete the branch that is showing (/db)\n",
-        "  /new-greeting   add an alternate greeting and edit it (/ng)\n",
+        "  /new-greeting   add an alternate greeting in a window (/ng)\n",
         "  /del-greeting   delete the greeting that is showing, asks first (/dg)\n",
         "  /regen [nudge]  regenerate the last reply, optionally steered\n",
         "  /swipe [nudge]  new swipe of the last reply, optionally steered\n",

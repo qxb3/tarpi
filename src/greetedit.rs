@@ -1,0 +1,167 @@
+//! The window `/new-greeting` opens: write a new alternate greeting there
+//! and save it to the card, or cancel. State lives in `App::greet_edit`,
+//! drawing in `ui::draw_greet_edit` (the `MultiEdit` text window with a
+//! *Cancel* button at its left and *Save card* at its right under it).
+//!
+//! Enter saves (or cancels, when *Cancel* is the lit button; Tab moves the
+//! light), Shift+Enter is a new line, Esc cancels. Ctrl+S also saves, like
+//! everywhere else a text window accepts.
+
+use crate::fmttui::{multi_edit_key, EditEnd, MultiEdit};
+use crate::input::Input;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    None,
+    Save,
+    Cancel,
+}
+
+pub struct GreetEdit {
+    /// The greeting being written, in the chat box's editor (vim modes and
+    /// all, when they are on).
+    pub edit: MultiEdit,
+    /// The button that is lit: `true` is *Save card* (the default, so Enter
+    /// saves), `false` is *Cancel*.
+    pub save_lit: bool,
+    /// First visible text row (`draw_greet_edit` keeps the cursor in view).
+    pub scroll: usize,
+    /// The text window and its two buttons at the last draw, for the mouse.
+    pub window: Rect,
+    pub save_area: Rect,
+    pub cancel_area: Rect,
+}
+
+impl GreetEdit {
+    pub fn new(cfg: &Input) -> GreetEdit {
+        let mut edit = MultiEdit::open(cfg, String::new(), false);
+        edit.hint = Some("Enter save \u{b7} Shift+Enter new line \u{b7} Esc cancel \u{b7} Tab choose button");
+        GreetEdit {
+            edit,
+            save_lit: true,
+            scroll: 0,
+            window: Rect::default(),
+            save_area: Rect::default(),
+            cancel_area: Rect::default(),
+        }
+    }
+
+    /// The greeting as typed.
+    pub fn text(&self) -> &str {
+        &self.edit.input.text
+    }
+
+    pub fn handle_key(&mut self, k: KeyEvent) -> Action {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        match k.code {
+            KeyCode::Esc => Action::Cancel,
+            KeyCode::Char('c') if ctrl => Action::Cancel,
+            // Enter acts on the lit button (Save card by default). Shift+Enter
+            // falls through to the editor, where it is a new line.
+            KeyCode::Enter if !shift => {
+                if self.save_lit {
+                    Action::Save
+                } else {
+                    Action::Cancel
+                }
+            }
+            KeyCode::Tab | KeyCode::BackTab if !ctrl && !alt => {
+                self.save_lit = !self.save_lit;
+                self.edit.note = None;
+                Action::None
+            }
+            _ => match multi_edit_key(&mut self.edit, k) {
+                EditEnd::Keep => Action::None,
+                // Ctrl+S / `:w` in the editor also save.
+                EditEnd::Accept(_) => Action::Save,
+                EditEnd::Cancel => Action::Cancel,
+            },
+        }
+    }
+
+    pub fn on_mouse(&mut self, m: MouseEvent) -> Action {
+        if let MouseEventKind::Down(MouseButton::Left) = m.kind {
+            let pos = Position::new(m.column, m.row);
+            if self.save_area.contains(pos) {
+                return Action::Save;
+            }
+            if self.cancel_area.contains(pos) {
+                return Action::Cancel;
+            }
+        }
+        Action::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::Input;
+
+    fn edit() -> GreetEdit {
+        // Vim modes off, so typing goes straight into the text.
+        let mut cfg = Input::default();
+        cfg.configure(false, vec![]);
+        GreetEdit::new(&cfg)
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn enter_saves_until_cancel_is_lit() {
+        let mut e = edit();
+        assert_eq!(e.handle_key(key(KeyCode::Enter)), Action::Save);
+        assert_eq!(e.handle_key(key(KeyCode::Tab)), Action::None);
+        assert_eq!(e.handle_key(key(KeyCode::Enter)), Action::Cancel);
+        assert_eq!(e.handle_key(key(KeyCode::BackTab)), Action::None);
+        assert_eq!(e.handle_key(key(KeyCode::Enter)), Action::Save);
+    }
+
+    #[test]
+    fn esc_cancels_and_typing_reaches_the_text() {
+        let mut e = edit();
+        assert_eq!(e.handle_key(key(KeyCode::Esc)), Action::Cancel);
+        for c in "hi".chars() {
+            assert_eq!(e.handle_key(key(KeyCode::Char(c))), Action::None);
+        }
+        assert_eq!(e.text(), "hi");
+        // Shift+Enter is a new line, not a save.
+        assert_eq!(
+            e.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+            Action::None
+        );
+        assert_eq!(e.text(), "hi\n");
+    }
+
+    #[test]
+    fn ctrl_s_also_saves() {
+        let mut e = edit();
+        assert_eq!(
+            e.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+            Action::Save
+        );
+    }
+
+    #[test]
+    fn a_click_answers_only_on_a_button() {
+        let mut e = edit();
+        e.window = Rect::new(0, 0, 40, 8);
+        e.cancel_area = Rect::new(2, 9, 9, 1);
+        e.save_area = Rect::new(30, 9, 11, 1);
+        let click = |x, y| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(e.on_mouse(click(3, 9)), Action::Cancel);
+        assert_eq!(e.on_mouse(click(31, 9)), Action::Save);
+        assert_eq!(e.on_mouse(click(20, 4)), Action::None);
+    }
+}

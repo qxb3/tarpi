@@ -49,6 +49,25 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// A streaming reply with `text` already received and shown (tests in
+    /// other modules cannot fill in every field themselves).
+    #[cfg(test)]
+    pub(crate) fn streamed(text: &str) -> Pending {
+        Pending {
+            text: text.to_string(),
+            shown: text.len(),
+            queue: VecDeque::new(),
+            credit: 0.0,
+            shown_at: Instant::now(),
+            replace_last: false,
+            reset: false,
+            started: String::new(),
+            continue_from: None,
+            summary: false,
+            end: None,
+        }
+    }
+
     /// The part of the reply the screen may show right now.
     pub fn shown_text(&self) -> &str {
         &self.text[..self.shown.min(self.text.len())]
