@@ -12,7 +12,7 @@ use crate::chat;
 use crate::jv::*;
 use crate::lorebook::Place;
 use crate::note::{self, Note};
-use crate::prompt::{strip_card_comments, subst, Ctx};
+use crate::prompt::{strip_card_comments, subst, ChatMsg, Ctx};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -21,6 +21,17 @@ static NULL: Value = Value::Null;
 /// A `chars_per_token` that keeps the history from being trimmed (the status
 /// row counts the whole prompt with it).
 pub const NO_TRIM: f32 = 1.0e6;
+
+/// The `textgenerationwebui_settings.type` of a connection that takes chat
+/// `messages` instead of one text prompt (`conn::chatcompletion`). The story
+/// string becomes the system message and every message keeps its role, so
+/// tarpi's instruct template is not used for it.
+pub const CHAT_TYPE: &str = "chat";
+
+/// Whether `textgenerationwebui_settings.type` is a chat-completion kind.
+pub fn is_chat_type(ty: &str) -> bool {
+    ty == CHAT_TYPE
+}
 
 fn sub<'a>(v: &'a Value, key: &str) -> &'a Value {
     v.get(key).unwrap_or(&NULL)
@@ -578,6 +589,17 @@ fn guard_markers(ins: &Instruct, user: &str, ch: &str) -> Vec<String> {
 
 /// Port of `parseExampleIntoIndividual` (used by instruct example formatting).
 fn split_example_block(text: &str, name1: &str, name2: &str) -> Vec<(bool, String)> {
+    // The first line is always the "{Example Dialogue:}" heading.
+    split_example_lines(text.lines().skip(1), name1, name2)
+}
+
+/// The turns of a `Name: text` example block whose heading line (if any) has
+/// already been taken off.
+fn split_example_lines<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    name1: &str,
+    name2: &str,
+) -> Vec<(bool, String)> {
     let mut result: Vec<(bool, String)> = Vec::new();
     let mut cur: Vec<&str> = Vec::new();
     let mut in_user = false;
@@ -592,8 +614,7 @@ fn split_example_block(text: &str, name1: &str, name2: &str) -> Vec<(bool, Strin
         cur.clear();
     };
 
-    // The first line is always the "{Example Dialogue:}" heading.
-    for line in text.split('\n').skip(1) {
+    for line in lines {
         if line.starts_with(&user_prefix) {
             in_user = true;
             if in_bot {
@@ -737,6 +758,10 @@ struct HMsg {
     name: Option<String>,
     is_user: bool,
     narrator: bool,
+    /// The role a chat-completion request gives this message: `system`,
+    /// `user` or `assistant`. (The text prompt tells them apart by `is_user`
+    /// and `narrator`; a chat request has to say it out loud.)
+    role: &'static str,
     mes: String,
 }
 
@@ -775,6 +800,11 @@ fn inject_into_chat(msgs: &mut Vec<HMsg>, injects: &[Inject], user: &str, ch: &s
                 },
                 is_user: role == 1,
                 narrator: role == 0,
+                role: match role {
+                    1 => "user",
+                    2 => "assistant",
+                    _ => "system",
+                },
                 mes: text,
             });
         }
@@ -827,7 +857,14 @@ pub struct TgArgs<'a> {
 }
 
 pub struct TgPrompt {
+    /// The prompt as text (the reply is generated from this on a Text
+    /// Completion connection). For a chat-completion kind it is the same
+    /// prompt written out as `[role]` blocks, so `/prompt` and the token
+    /// count still show everything that is sent.
     pub prompt: String,
+    /// The prompt as chat messages, for a chat-completion connection (empty
+    /// for Text Completion). See [`CHAT_TYPE`].
+    pub messages: Vec<ChatMsg>,
     pub stop: Vec<String>,
     /// Text a reply must never contain (the user's own `\nName:` line, the
     /// instruct template's turn markers). Unlike `stop` it is not sent to the
@@ -861,7 +898,11 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     // `/char` but never reach the model (see `prompt::strip_comments`).
     let ch = strip_card_comments(a.ch);
     let chn = ch.name.as_str();
-    let is_instruct = ins.enabled;
+    // A chat-completion connection is sent `messages`: the server writes the
+    // model's own chat template around them, so tarpi's instruct template is
+    // not used (the roles say who speaks).
+    let chat = is_chat_type(&api_type(a.settings));
+    let is_instruct = ins.enabled && !chat;
 
     // ---- macro context
     let mut ctx = names_ctx(user, chn);
@@ -1059,7 +1100,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     if !story.is_empty()
         && !story.ends_with('\n')
         && story_pos != 1
-        && (!ins.enabled || (ins.wrap && ins.story_string_suffix.is_empty()))
+        && (!is_instruct || (ins.wrap && ins.story_string_suffix.is_empty()))
     {
         story.push('\n');
     }
@@ -1073,6 +1114,13 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             combined_story.push_str(&subst(&ins.story_string_suffix, &ctx));
         }
     }
+    // The system message of a chat-completion request: the story string as it
+    // is. With position `chat` it is injected into the history below instead.
+    let chat_story = if story_pos == 1 {
+        String::new()
+    } else {
+        combined_story.clone()
+    };
 
     // ---- depth injections
     let mut injects: Vec<Inject> = Vec::new();
@@ -1158,6 +1206,22 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         }
     }
 
+    // ---- budget (context size, reply length, characters per token)
+    let max_ctx = ji64(a.settings, "max_context", 8192).max(256) as usize;
+    let amount = ji64(a.settings, "amount_gen", 350).max(1) as usize;
+    let budget_chars_per_tok = if a.chars_per_token < 1.0 {
+        3.2
+    } else {
+        a.chars_per_token
+    };
+    let max_prompt = max_ctx.saturating_sub(amount);
+    let pin_examples = jbool(pu, "pin_examples", false);
+    let strip_examples = jbool(pu, "strip_examples", false);
+    let cont_text: String = a
+        .continue_text
+        .map(|t| subst(t, &ctx).trim_end().to_string())
+        .unwrap_or_default();
+
     // ---- history
     let mut msgs: Vec<HMsg> = Vec::new();
     for m in a.history.iter() {
@@ -1179,15 +1243,19 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             name,
             is_user,
             narrator: false,
+            role: if is_user { "user" } else { "assistant" },
             mes: subst(chat::mes(m), &ctx),
         });
     }
     inject_into_chat(&mut msgs, &injects, user, chn);
     if !post_history.trim().is_empty() {
+        // Tarpi's jailbreak: an instruction from nobody in particular, so it
+        // is a system message in a chat request (not one of your messages).
         msgs.push(HMsg {
             name: None,
             is_user: true,
             narrator: false,
+            role: "system",
             mes: post_history,
         });
     }
@@ -1198,10 +1266,31 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
                 name: None,
                 is_user: false,
                 narrator: true,
+                role: "system",
                 mes: format!("[Direction for {}'s next reply: {}]", chn, n),
             });
         }
     }
+
+    // ---- the same prompt as chat messages, for a chat-completion connection
+    let (chat_messages, chat_history_start) = if chat {
+        build_chat_messages(
+            &chat_story,
+            &examples_raw,
+            &example_sep,
+            template_uses_examples(&template),
+            &msgs,
+            user,
+            chn,
+            strip_examples,
+            pin_examples,
+            &cont_text,
+            max_prompt,
+            budget_chars_per_tok,
+        )
+    } else {
+        (Vec::new(), 0)
+    };
 
     let last_user_idx = msgs.iter().rposition(|m| m.is_user);
     let mut formatted: Vec<String> = Vec::with_capacity(msgs.len());
@@ -1246,16 +1335,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         tail.push_str(&format!("{}:", chn));
     }
 
-    // ---- budget + assembly
-    let max_ctx = ji64(a.settings, "max_context", 8192).max(256) as usize;
-    let amount = ji64(a.settings, "amount_gen", 350).max(1) as usize;
-    let budget_chars_per_tok = if a.chars_per_token < 1.0 {
-        3.2
-    } else {
-        a.chars_per_token
-    };
-    let max_prompt = max_ctx.saturating_sub(amount);
-
+    // ---- assembly
     let chat_start = {
         let s = jstr(ctx_v, "chat_start");
         if s.is_empty() {
@@ -1264,17 +1344,11 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             subst(&format!("{}\n", s), &ctx)
         }
     };
-    let pin_examples = jbool(pu, "pin_examples", false);
-    let strip_examples = jbool(pu, "strip_examples", false);
     if strip_examples {
         examples.clear();
     }
 
     let clen = |s: &str| s.chars().count();
-    let cont_text: String = a
-        .continue_text
-        .map(|t| subst(t, &ctx).trim_end().to_string())
-        .unwrap_or_default();
     let fixed_chars =
         clen(&combined_story) + clen(&chat_start) + clen(&tail) + clen(&cont_text) + 1;
     let ex_chars: Vec<usize> = examples.iter().map(|e| clen(e)).collect();
@@ -1364,7 +1438,11 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         stop.push(format!("\n{}:", user));
         stop.push(format!("\n{}:", user));
     }
-    stop.extend(instruct_stop_strings(&ins, ctx_v, user, chn));
+    // A chat request holds no instruct sequences: the server writes the
+    // model's own template around the messages, so its markers are not stops.
+    if !chat {
+        stop.extend(instruct_stop_strings(&ins, ctx_v, user, chn));
+    }
     stop.extend(custom_stop_strings(pu, &ctx));
     if jbool(pu, "single_line", false) {
         stop.insert(0, "\n".to_string());
@@ -1376,28 +1454,249 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         }
     }
 
+    // `/prompt` and the token count show the messages of a chat request.
+    let (prompt, split, view, hidden) = if chat {
+        render_chat_messages(&chat_messages, chat_history_start)
+    } else {
+        (prompt, split, view, hidden)
+    };
+
     TgPrompt {
         prompt,
+        messages: chat_messages,
         stop: uniq,
-        guard: guard_markers(&ins, user, chn),
+        // For a chat request the server writes its own template, so tarpi's
+        // instruct markers are not the server's turns to leak: only the
+        // user's own name line is guarded (the leak guard's built-in tokens
+        // still cover the usual control tokens).
+        guard: if chat {
+            guard_markers(&Instruct::default(), user, chn)
+        } else {
+            guard_markers(&ins, user, chn)
+        },
         split,
         view,
         hidden,
     }
 }
 
+/// Whether the story-string template itself places the example dialogue
+/// (`{{mesExamples}}` / `{{mesExamplesRaw}}` as a tag, not the word in prose:
+/// a substring test would also fire on `{{mesExamplesRaw}}` and on a passing
+/// mention, in the second case dropping the examples altogether).
+fn template_uses_examples(template: &str) -> bool {
+    tokenize(template)
+        .iter()
+        .any(|(tag, c)| *tag && (c == "mesExamples" || c == "mesExamplesRaw"))
+}
+
+/// One message of a chat-completion request.
+fn chat_msg(role: &str, content: &str) -> ChatMsg {
+    ChatMsg {
+        role: role.to_string(),
+        content: content.to_string(),
+        name: None,
+    }
+}
+
+/// The messages of a chat-completion request, built from the same parts as the
+/// text prompt: the story string (system prompt, card, persona, lorebooks,
+/// Note anchors) as the system message, the example dialogue as turns, then
+/// the history with its depth injections (Author's Note, character note, lore
+/// at depth, vector memory). Returns the messages and where the history starts
+/// (the system message and the examples come before it).
+#[allow(clippy::too_many_arguments)]
+fn build_chat_messages(
+    story: &str,
+    examples: &[String],
+    example_sep: &str,
+    examples_in_story: bool,
+    msgs: &[HMsg],
+    user: &str,
+    ch: &str,
+    strip_examples: bool,
+    pin_examples: bool,
+    continue_text: &str,
+    max_prompt: usize,
+    chars_per_token: f32,
+) -> (Vec<ChatMsg>, usize) {
+    let mut head: Vec<ChatMsg> = Vec::new();
+    let system = story.trim();
+    if !system.is_empty() {
+        head.push(chat_msg("system", system));
+    }
+
+    // Example dialogue: a `Name: text` block becomes one turn per speaker. A
+    // template that already puts {{mesExamples}} in the story string keeps
+    // them there (sending them twice would be wrong, and confusing). Blocks
+    // stay together: trimming drops whole blocks, never half an exchange
+    // (which would leave a dangling question as the last example turn).
+    let mut ex_blocks: Vec<Vec<ChatMsg>> = Vec::new();
+    if !strip_examples && !examples_in_story {
+        let sep = example_sep.trim();
+        let user_prefix = format!("{}:", user);
+        let bot_prefix = format!("{}:", ch);
+        for block in examples {
+            let block = block.trim_start_matches('\n');
+            // The separator line of the example block is a heading, not part
+            // of a message (`split_example_block` skips one by design).
+            let first = block.lines().next().unwrap_or("").trim();
+            let heading = first == "<START>"
+                || first == "{Example Dialogue:}"
+                || (!sep.is_empty() && first == sep);
+            let lines: Vec<&str> = if heading {
+                block.lines().skip(1).collect()
+            } else {
+                block.lines().collect()
+            };
+            // Lines before the first named turn are narration, not the first
+            // speaker's words (which is where `split_example_lines` would
+            // put them): they become this block's system message.
+            let first_named = lines
+                .iter()
+                .position(|l| l.starts_with(&user_prefix) || l.starts_with(&bot_prefix))
+                .unwrap_or(lines.len());
+            let mut msgs: Vec<ChatMsg> = Vec::new();
+            let prelude = lines[..first_named].join("\n");
+            if !prelude.trim().is_empty() {
+                msgs.push(chat_msg("system", prelude.trim()));
+            }
+            for (is_user, content) in
+                split_example_lines(lines[first_named..].iter().copied(), user, ch)
+            {
+                if content.trim().is_empty() {
+                    continue;
+                }
+                msgs.push(chat_msg(if is_user { "user" } else { "assistant" }, &content));
+            }
+            if msgs.is_empty() {
+                // A block that names nobody (plain narration): keep its text
+                // as a system message rather than losing it.
+                let text = lines.join("\n");
+                let text = text.trim();
+                if !text.is_empty() {
+                    msgs.push(chat_msg("system", text));
+                }
+            }
+            if !msgs.is_empty() {
+                ex_blocks.push(msgs);
+            }
+        }
+    }
+
+    let mut hist: Vec<ChatMsg> = Vec::new();
+    for m in msgs {
+        let content = m.mes.trim_end();
+        if content.trim().is_empty() {
+            continue;
+        }
+        // A speaker who is neither the user nor the character (a narrator in
+        // an imported chat, a renamed card) would be misattributed to one of
+        // them by the role alone: keep their name in front of their words.
+        // (The `name` field is not used instead: the OpenAI API only allows
+        // [A-Za-z0-9_-] there, and names with spaces would be refused.)
+        let content = match &m.name {
+            Some(n) if m.role != "system" && !n.is_empty() && n != user && n != ch => {
+                format!("{}: {}", n, content)
+            }
+            _ => content.to_string(),
+        };
+        hist.push(chat_msg(m.role, &content));
+    }
+    let cont = continue_text.trim_end();
+    if !cont.is_empty() {
+        // The reply being continued is the last assistant turn, so the model
+        // carries on from it instead of starting it over.
+        hist.push(chat_msg("assistant", cont));
+    }
+
+    // ---- budget: examples go first (unless pinned), then the oldest messages
+    let cpt = if chars_per_token < 1.0 {
+        3.2
+    } else {
+        chars_per_token
+    };
+    let budget = max_prompt as f32 * cpt;
+    let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
+    let mut ex_blocks_n = ex_blocks.len();
+    let mut start = 0usize;
+    loop {
+        let total: usize = head
+            .iter()
+            .chain(ex_blocks[..ex_blocks_n].iter().flatten())
+            .chain(hist[start..].iter())
+            .map(chars)
+            .sum();
+        if total as f32 <= budget {
+            break;
+        }
+        if !pin_examples && ex_blocks_n > 0 {
+            ex_blocks_n -= 1;
+            continue;
+        }
+        // Never drop the last message: a request needs something to answer.
+        if start + 1 < hist.len() {
+            start += 1;
+            continue;
+        }
+        break;
+    }
+
+    let mut out = head;
+    for block in ex_blocks.into_iter().take(ex_blocks_n) {
+        out.extend(block);
+    }
+    let history_start = out.len();
+    out.extend(hist.into_iter().skip(start));
+    (out, history_start)
+}
+
+/// What `/prompt` shows for a chat-completion request: every message with its
+/// role above it, and where the history (and its last page) begin.
+fn render_chat_messages(
+    messages: &[ChatMsg],
+    history_start: usize,
+) -> (String, usize, usize, usize) {
+    let from = history_start.max(messages.len().saturating_sub(POST_MESSAGES));
+    let mut text = String::new();
+    let mut split = None;
+    let mut view = None;
+    for (i, m) in messages.iter().enumerate() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        if i == history_start {
+            split = Some(text.len());
+        }
+        if i == from {
+            view = Some(text.len());
+        }
+        text.push_str(&format!("[{}]\n{}\n", m.role, m.content));
+    }
+    let split = split.unwrap_or(text.len());
+    let view = view.unwrap_or(text.len()).max(split);
+    (text, split, view, from.saturating_sub(history_start))
+}
+
 /// The prompt of `/summarize`: `body` (the instructions and the text to
 /// digest) as one turn from the user, answered from the character's side of
 /// the instruct template. The character card, the system prompt and the
 /// persona are left out on purpose: they would only pull the reply towards
-/// role-play and take room from the chat that is being summarized.
+/// role-play and take room from the chat that is being summarized. A
+/// chat-completion connection is sent the same text as a single user message
+/// (the server writes the chat template itself).
 pub fn build_summary_prompt(settings: &Value, user: &str, ch: &str, body: &str) -> TgPrompt {
     let pu = sub(settings, "power_user");
     let ctx_v = sub(pu, "context");
     let ins = Instruct::from_value(sub(pu, "instruct"));
+    let chat = is_chat_type(&api_type(settings));
     let mut prompt = String::new();
     let mut stop: Vec<String> = Vec::new();
-    if ins.enabled {
+    let mut messages: Vec<ChatMsg> = Vec::new();
+    if chat {
+        prompt.push_str(body);
+        messages.push(chat_msg("user", body));
+    } else if ins.enabled {
         let mut turn = format_instruct_chat(&ins, user, ch, "", body, true, false, Force::Last);
         // The cue below starts with a line break of its own.
         if ins.wrap {
@@ -1420,6 +1719,7 @@ pub fn build_summary_prompt(settings: &Value, user: &str, ch: &str, body: &str) 
     }
     TgPrompt {
         prompt: prompt.replace('\r', ""),
+        messages,
         stop: uniq,
         guard: Vec::new(),
         split: 0,
@@ -1931,5 +2231,363 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(p.matches("Copy dragons hoard gold.").count(), 1, "{}", p);
         assert!(!p.contains("Card dragons hoard gold."), "{}", p);
+    }
+
+    // ---- chat completions
+
+    fn chat_settings(story: &str) -> Value {
+        let mut s = settings(story);
+        s["textgenerationwebui_settings"] = json!({ "type": "chat" });
+        s
+    }
+
+    fn chat_prompt(settings: &Value, ch: &Character, h: &[Value], note: &Note) -> TgPrompt {
+        build_prompt(&TgArgs {
+            settings,
+            ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note,
+            history: h,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
+        })
+    }
+
+    fn roles(p: &TgPrompt) -> Vec<(&str, &str)> {
+        p.messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_chat_request_is_messages_with_roles() {
+        let s = chat_settings("{{description}}");
+        let p = chat_prompt(&s, &card(), &history(), &Note::default());
+        assert_eq!(
+            roles(&p),
+            vec![
+                ("system", "A baker."),
+                ("user", "Hi"),
+                ("assistant", "Hello"),
+                ("user", "Go on"),
+            ]
+        );
+        // `/prompt` shows the same messages with their roles.
+        assert!(p.prompt.starts_with("[system]\nA baker."), "{}", p.prompt);
+        assert!(!p.prompt.contains("Sofia:"), "{}", p.prompt);
+    }
+
+    #[test]
+    fn the_instruct_template_is_not_used_in_a_chat_request() {
+        let mut s = chat_settings("{{description}}");
+        s["power_user"]["instruct"] = json!({
+            "enabled": true,
+            "input_sequence": "<|im_start|>user\n",
+            "output_sequence": "<|im_start|>assistant\n",
+            "stop_sequence": "<|im_end|>",
+        });
+        let p = chat_prompt(&s, &card(), &history(), &Note::default());
+        assert!(!p.messages.iter().any(|m| m.content.contains("<|im_start|")));
+        assert!(p.stop.iter().all(|x| x != "<|im_end|>"), "{:?}", p.stop);
+    }
+
+    #[test]
+    fn the_system_prompt_is_the_first_system_message() {
+        let mut s = chat_settings("{{#if system}}{{system}}\n{{/if}}{{description}}");
+        s["power_user"]["sysprompt"] = json!({ "enabled": true, "content": "Stay in character." });
+        let p = chat_prompt(&s, &card(), &history(), &Note::default());
+        assert_eq!(p.messages[0].role, "system");
+        assert_eq!(p.messages[0].content, "Stay in character.\nA baker.");
+    }
+
+    #[test]
+    fn lore_entries_keep_their_place_in_a_chat_request() {
+        let entries = json!([
+            { "keys": ["dragon"], "content": "Dragons hoard gold.", "position": "before_char" },
+            { "keys": ["hello"], "content": "The oven is magic.",
+              "extensions": { "position": 4, "depth": 1, "role": 0 } },
+        ]);
+        let mut ch = card();
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(
+            &json!({ "character_book": { "entries": entries } }),
+        );
+        let s = chat_settings("{{wiBefore}}|{{description}}");
+        let h = vec![
+            chat::user_message("Bob", "Tell me about the dragon"),
+            chat::assistant_message("Sofia", "Hello", "m", "t", "t"),
+            chat::user_message("Bob", "Go on"),
+        ];
+        let p = chat_prompt(&s, &ch, &h, &Note::default());
+        assert_eq!(p.messages[0].content, "Dragons hoard gold.|A baker.");
+        // A lore entry at depth 1 is a system message before the last one.
+        assert_eq!(
+            roles(&p),
+            vec![
+                ("system", "Dragons hoard gold.|A baker."),
+                ("user", "Tell me about the dragon"),
+                ("assistant", "Hello"),
+                ("system", "The oven is magic."),
+                ("user", "Go on"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_authors_note_is_a_system_message_at_its_depth() {
+        let n = note("Keep it slow.", note::IN_CHAT, 1);
+        let p = chat_prompt(&chat_settings("{{description}}"), &card(), &history(), &n);
+        assert_eq!(
+            roles(&p),
+            vec![
+                ("system", "A baker."),
+                ("user", "Hi"),
+                ("assistant", "Hello"),
+                ("system", "Keep it slow."),
+                ("user", "Go on"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_note_before_or_after_the_prompt_joins_the_system_message() {
+        let n = note("Keep it slow.", note::BEFORE_PROMPT, 4);
+        let p = chat_prompt(&chat_settings("{{description}}"), &card(), &history(), &n);
+        assert_eq!(p.messages[0].content, "Keep it slow.\nA baker.");
+        let n = note("Keep it slow.", note::IN_PROMPT, 4);
+        let p = chat_prompt(&chat_settings("{{description}}"), &card(), &history(), &n);
+        assert_eq!(p.messages[0].content, "A baker.\nKeep it slow.");
+    }
+
+    #[test]
+    fn example_dialogue_becomes_turns() {
+        let mut ch = card();
+        ch.mes_example = "<START>\n{{user}}: Hi\n{{char}}: Hello there".into();
+        let p = chat_prompt(&chat_settings("{{description}}"), &ch, &history(), &Note::default());
+        assert_eq!(
+            roles(&p)[..4],
+            [("system", "A baker."), ("user", "Hi"), ("assistant", "Hello there"), ("user", "Hi")]
+        );
+    }
+
+    #[test]
+    fn a_continued_reply_is_the_last_assistant_turn() {
+        let h = vec![chat::user_message("Bob", "Hi")];
+        let ch = card();
+        let settings = chat_settings("{{description}}");
+        let p = build_prompt(&TgArgs {
+            settings: &settings,
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &h,
+            chars_per_token: 3.2,
+            continue_text: Some("Hello there."),
+            nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
+        });
+        assert_eq!(p.messages.last().unwrap().role, "assistant");
+        assert_eq!(p.messages.last().unwrap().content, "Hello there.");
+    }
+
+    #[test]
+    fn a_nudge_is_the_last_system_message() {
+        let h = vec![chat::user_message("Bob", "Hi")];
+        let ch = card();
+        let settings = chat_settings("{{description}}");
+        let p = build_prompt(&TgArgs {
+            settings: &settings,
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &h,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: Some("make it funny"),
+            standalone: Vec::new(),
+            card_copied: false,
+        });
+        assert_eq!(p.messages.last().unwrap().role, "system");
+        assert!(p.messages.last().unwrap().content.contains("make it funny"));
+    }
+
+    #[test]
+    fn a_long_chat_drops_its_oldest_messages_first() {
+        let mut s = chat_settings("{{description}}");
+        s["max_context"] = json!(300);
+        s["amount_gen"] = json!(250);
+        let h = alternating(40);
+        let p = chat_prompt(&s, &card(), &h, &Note::default());
+        assert!(p.messages.len() < h.len() + 1, "{}", p.messages.len());
+        assert_eq!(p.messages[0].role, "system");
+        assert_eq!(p.messages.last().unwrap().content, "m39");
+    }
+
+    #[test]
+    fn a_chat_request_is_not_guarded_by_the_instruct_templates_markers() {
+        // The server writes its own template; tarpi's configured one (for a
+        // text backend) must not cut a chat reply for containing its words.
+        let mut s = chat_settings("{{description}}");
+        s["power_user"]["instruct"] = json!({
+            "enabled": true,
+            "input_sequence": "<|start_header_id|>user<|end_header_id|>\n\n",
+            "output_sequence": "<|start_header_id|>assistant<|end_header_id|>\n\n",
+        });
+        let p = chat_prompt(&s, &card(), &history(), &Note::default());
+        assert!(!p.guard.iter().any(|g| g == "\nassistant\n"), "{:?}", p.guard);
+        assert!(!p.guard.iter().any(|g| g.contains("start_header_id")), "{:?}", p.guard);
+        // The user's own name line still is guarded.
+        assert!(p.guard.iter().any(|g| g == "\nBob:"), "{:?}", p.guard);
+    }
+
+    #[test]
+    fn a_speaker_who_is_neither_side_keeps_their_name() {
+        let h = vec![
+            chat::assistant_message("The Narrator", "Once upon a time.", "m", "t", "t"),
+            chat::user_message("Bob", "Go on"),
+        ];
+        let p = chat_prompt(&chat_settings("{{description}}"), &card(), &h, &Note::default());
+        assert_eq!(
+            roles(&p),
+            vec![
+                ("system", "A baker."),
+                ("assistant", "The Narrator: Once upon a time."),
+                ("user", "Go on"),
+            ]
+        );
+    }
+
+    #[test]
+    fn lines_before_the_first_example_turn_are_not_a_speakers_words() {
+        let mut ch = card();
+        ch.mes_example =
+            "<START>\n*The bakery opens at dawn.*\n{{user}}: Hi\n{{char}}: Hello there".into();
+        let p = chat_prompt(&chat_settings("{{description}}"), &ch, &history(), &Note::default());
+        assert_eq!(
+            roles(&p)[..4],
+            [
+                ("system", "A baker."),
+                ("system", "*The bakery opens at dawn.*"),
+                ("user", "Hi"),
+                ("assistant", "Hello there"),
+            ]
+        );
+    }
+
+    #[test]
+    fn mes_examples_raw_also_counts_as_examples_in_the_story() {
+        let mut ch = card();
+        ch.mes_example = "<START>\n{{user}}: Hi\n{{char}}: Hello there".into();
+        // Only the raw form is placed: the examples travel inside the system
+        // message and must not be sent again as turns.
+        let p = chat_prompt(&chat_settings("{{mesExamplesRaw}}"), &ch, &history(), &Note::default());
+        assert!(p.messages[0].content.contains("Bob: Hi"), "{}", p.messages[0].content);
+        assert_eq!(roles(&p).iter().filter(|(r, _)| *r == "user").count(), 2);
+    }
+
+    #[test]
+    fn the_word_mes_examples_in_prose_does_not_swallow_the_examples() {
+        let mut ch = card();
+        ch.mes_example = "<START>\n{{user}}: Hi\n{{char}}: Hello there".into();
+        let p = chat_prompt(
+            &chat_settings("About the mesExamples field.\n{{description}}"),
+            &ch,
+            &history(),
+            &Note::default(),
+        );
+        // The example dialogue is sent as turns...
+        assert!(roles(&p).contains(&("assistant", "Hello there")), "{:?}", roles(&p));
+        // ...and only the prose mention is in the system message.
+        assert!(p.messages[0].content.starts_with("About the mesExamples field."));
+        assert!(!p.messages[0].content.contains("Hello there"), "{}", p.messages[0].content);
+    }
+
+    #[test]
+    fn trimming_drops_whole_example_blocks_not_half_an_exchange() {
+        let hmsg = |role: &'static str, mes: &str| HMsg {
+            name: None,
+            is_user: role == "user",
+            narrator: false,
+            role,
+            mes: mes.to_string(),
+        };
+        let examples = vec![
+            "Bob: one\nSofia: reply-one".to_string(),
+            "Bob: two\nSofia: reply-two".to_string(),
+        ];
+        // Sizes (content + role + 4): each example block is 33 chars, the
+        // history message 13. A budget of 18 * 3.2 = 57.6 fits the first
+        // block plus the history (46) and not both blocks (79); dropping
+        // single turns instead would leave the second block's user turn
+        // dangling (57).
+        let (msgs, _) = build_chat_messages(
+            "",
+            &examples,
+            "",
+            false,
+            &[hmsg("user", "Go on")],
+            "Bob",
+            "Sofia",
+            false,
+            false,
+            "",
+            18,
+            3.2,
+        );
+        let got: Vec<(&str, &str)> =
+            msgs.iter().map(|m| (m.role.as_str(), m.content.as_str())).collect();
+        assert_eq!(got, vec![("user", "one"), ("assistant", "reply-one"), ("user", "Go on")]);
+    }
+
+    #[test]
+    fn a_story_string_positioned_in_the_chat_is_one_message_there() {
+        let mut s = chat_settings("{{description}}");
+        s["power_user"]["context"]["story_string_position"] = json!(1);
+        s["power_user"]["context"]["story_string_depth"] = json!(1);
+        s["power_user"]["context"]["story_string_role"] = json!(0);
+        let p = chat_prompt(&s, &card(), &history(), &Note::default());
+        // Not a leading system message, not duplicated: one system message
+        // at its depth, before the last message.
+        assert_eq!(
+            roles(&p),
+            vec![
+                ("user", "Hi"),
+                ("assistant", "Hello"),
+                ("system", "A baker."),
+                ("user", "Go on"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_summary_for_a_chat_connection_is_one_user_message() {
+        let s = chat_settings("{{description}}");
+        let p = build_summary_prompt(&s, "Bob", "Sofia", "Digest this chat.");
+        assert_eq!(roles(&p), vec![("user", "Digest this chat.")]);
+        assert_eq!(p.prompt, "Digest this chat.");
+        assert!(p.stop.is_empty(), "{:?}", p.stop);
+    }
+
+    #[test]
+    fn the_prompt_window_shows_the_system_prompt_separately() {
+        let p = chat_prompt(
+            &chat_settings("{{description}}"),
+            &card(),
+            &history(),
+            &Note::default(),
+        );
+        assert_eq!(p.prompt[..p.split].trim_end(), "[system]\nA baker.");
+        assert_eq!(p.hidden, 0);
+        assert!(p.prompt[p.view..].starts_with("[user]\nHi"), "{}", p.prompt);
     }
 }

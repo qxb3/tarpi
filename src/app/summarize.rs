@@ -80,7 +80,7 @@ impl App {
             &body,
         );
         let c = conn::for_summary(&c, summary::reply_cap(pt));
-        let direct = match conn::build_request(&c, &tp.prompt, &tp.stop) {
+        let direct = match conn::build_request(&c, &tp.prompt, &tp.messages, &tp.stop) {
             Ok(r) => r,
             Err(e) => {
                 self.summary_job = None;

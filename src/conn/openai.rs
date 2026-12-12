@@ -5,7 +5,8 @@
 //!
 //! tarpi builds the whole prompt itself (context template, instruct template,
 //! examples, history), so it is sent as one text `prompt`, not as chat
-//! `messages`: the chat completions endpoint is not used.
+//! `messages`: the chat completions endpoint is not used here (see
+//! `chatcompletion.rs` for a model that is only offered there).
 //!
 //! The standard settings (temperature, top P, penalties, ...) are always
 //! sent. The ones only some servers know (top K, min P, typical P, the
@@ -19,6 +20,111 @@ use super::{
 use serde_json::{json, Map, Value};
 
 pub struct OpenAi;
+
+impl OpenAi {
+    /// The request body both OpenAI-shaped kinds send: `field` (`prompt` for
+    /// text completion, `messages` for chat completions) holds `payload`, the
+    /// sampler settings go around it, and the *Extra request fields* are
+    /// merged last. An extra field wins over the samplers, but never over
+    /// `field` itself or over `stream` (whether the reply is streamed is
+    /// decided by `conn::run` from the settings, so a body that disagreed
+    /// with it could not be read back). `{"stream_options": null}` removes
+    /// the usage request, for a server that refuses it.
+    pub(crate) fn body_with(
+        &self,
+        params: &Map<String, Value>,
+        field: &str,
+        payload: Value,
+        stop: &[String],
+    ) -> Value {
+        let defs = self.params();
+        let val = |key: &str| -> Value {
+            defs.iter()
+                .find(|d| d.key == key)
+                .map(|d| value_of(params, d))
+                .unwrap_or(Value::Null)
+        };
+        let num = |key: &str| -> f64 { val(key).as_f64().unwrap_or(0.0) };
+
+        let mut m: Map<String, Value> = Map::new();
+        m.insert(field.to_string(), payload);
+        let model = text_of(&val("model"));
+        if !model.trim().is_empty() {
+            m.insert("model".to_string(), json!(model.trim()));
+        }
+        // Standard fields: always sent.
+        m.insert("max_tokens".to_string(), val("max_tokens"));
+        m.insert("stream".to_string(), val("stream"));
+        // Ask for the token counts of a streamed reply too (OpenAI, OpenRouter,
+        // vLLM...): the last chunk then carries `usage`, which keeps the token
+        // count in the status row exact. Servers that do not know the field
+        // ignore it; `extra_body` can switch it off with {"stream_options": null}.
+        if val("stream").as_bool().unwrap_or(true) {
+            m.insert("stream_options".to_string(), json!({ "include_usage": true }));
+        }
+        m.insert("temperature".to_string(), val("temperature"));
+        m.insert("top_p".to_string(), val("top_p"));
+        // Fields only some servers know: sent once they are switched on.
+        if num("top_k") > 0.0 {
+            m.insert("top_k".to_string(), val("top_k"));
+        }
+        if num("min_p") > 0.0 {
+            m.insert("min_p".to_string(), val("min_p"));
+        }
+        if num("typical_p") < 1.0 {
+            m.insert("typical_p".to_string(), val("typical_p"));
+        }
+        let rep = num("repetition_penalty");
+        if (rep - 1.0).abs() > 1e-9 {
+            m.insert("repetition_penalty".to_string(), val("repetition_penalty"));
+            // llama.cpp's own name for it.
+            m.insert("repeat_penalty".to_string(), val("repetition_penalty"));
+        }
+        if num("frequency_penalty") != 0.0 {
+            m.insert("frequency_penalty".to_string(), val("frequency_penalty"));
+        }
+        if num("presence_penalty") != 0.0 {
+            m.insert("presence_penalty".to_string(), val("presence_penalty"));
+        }
+        if num("seed") >= 0.0 {
+            m.insert("seed".to_string(), val("seed"));
+        }
+        if val("ignore_eos").as_bool().unwrap_or(false) {
+            m.insert("ignore_eos".to_string(), json!(true));
+        }
+
+        let mut stops: Vec<String> = stop.to_vec();
+        for s in json_strings(&text_of(&val("stop_strings"))) {
+            if !s.is_empty() && !stops.contains(&s) {
+                stops.push(s);
+            }
+        }
+        if !stops.is_empty() {
+            m.insert("stop".to_string(), json!(stops));
+        }
+
+        // Whatever else the person wants sent; it wins over the fields above,
+        // except the payload field and `stream` (see above).
+        if let Ok(Value::Object(extra)) =
+            serde_json::from_str::<Value>(text_of(&val("extra_body")).trim())
+        {
+            for (k, v) in extra {
+                if k == "stream_options" && v.is_null() {
+                    m.remove("stream_options");
+                } else if k == "max_completion_tokens" {
+                    // The name newer OpenAI models insist on instead of
+                    // `max_tokens` (they refuse the older field outright):
+                    // sending both would be refused too.
+                    m.remove("max_tokens");
+                    m.insert(k, v);
+                } else if k != field && k != "stream" {
+                    m.insert(k, v);
+                }
+            }
+        }
+        Value::Object(m)
+    }
+}
 
 const fn slider(min: f64, max: f64, step: f64, default: f64) -> ParamKind {
     ParamKind::Slider {
@@ -240,85 +346,7 @@ impl Provider for OpenAi {
     }
 
     fn build_body(&self, params: &Map<String, Value>, prompt: &str, stop: &[String]) -> Value {
-        let defs = self.params();
-        let val = |key: &str| -> Value {
-            defs.iter()
-                .find(|d| d.key == key)
-                .map(|d| value_of(params, d))
-                .unwrap_or(Value::Null)
-        };
-        let num = |key: &str| -> f64 { val(key).as_f64().unwrap_or(0.0) };
-
-        let mut m: Map<String, Value> = Map::new();
-        m.insert("prompt".to_string(), json!(prompt));
-        let model = text_of(&val("model"));
-        if !model.trim().is_empty() {
-            m.insert("model".to_string(), json!(model.trim()));
-        }
-        // Standard fields: always sent.
-        m.insert("max_tokens".to_string(), val("max_tokens"));
-        m.insert("stream".to_string(), val("stream"));
-        // Ask for the token counts of a streamed reply too (OpenAI, OpenRouter,
-        // vLLM...): the last chunk then carries `usage`, which keeps the token
-        // count in the status row exact. Servers that do not know the field
-        // ignore it; `extra_body` can switch it off with {"stream_options": null}.
-        if val("stream").as_bool().unwrap_or(true) {
-            m.insert("stream_options".to_string(), json!({ "include_usage": true }));
-        }
-        m.insert("temperature".to_string(), val("temperature"));
-        m.insert("top_p".to_string(), val("top_p"));
-        // Fields only some servers know: sent once they are switched on.
-        if num("top_k") > 0.0 {
-            m.insert("top_k".to_string(), val("top_k"));
-        }
-        if num("min_p") > 0.0 {
-            m.insert("min_p".to_string(), val("min_p"));
-        }
-        if num("typical_p") < 1.0 {
-            m.insert("typical_p".to_string(), val("typical_p"));
-        }
-        let rep = num("repetition_penalty");
-        if (rep - 1.0).abs() > 1e-9 {
-            m.insert("repetition_penalty".to_string(), val("repetition_penalty"));
-            // llama.cpp's own name for it.
-            m.insert("repeat_penalty".to_string(), val("repetition_penalty"));
-        }
-        if num("frequency_penalty") != 0.0 {
-            m.insert("frequency_penalty".to_string(), val("frequency_penalty"));
-        }
-        if num("presence_penalty") != 0.0 {
-            m.insert("presence_penalty".to_string(), val("presence_penalty"));
-        }
-        if num("seed") >= 0.0 {
-            m.insert("seed".to_string(), val("seed"));
-        }
-        if val("ignore_eos").as_bool().unwrap_or(false) {
-            m.insert("ignore_eos".to_string(), json!(true));
-        }
-
-        let mut stops: Vec<String> = stop.to_vec();
-        for s in json_strings(&text_of(&val("stop_strings"))) {
-            if !s.is_empty() && !stops.contains(&s) {
-                stops.push(s);
-            }
-        }
-        if !stops.is_empty() {
-            m.insert("stop".to_string(), json!(stops));
-        }
-
-        // Whatever else the person wants sent; it wins over the fields above.
-        if let Ok(Value::Object(extra)) =
-            serde_json::from_str::<Value>(text_of(&val("extra_body")).trim())
-        {
-            for (k, v) in extra {
-                if k == "stream_options" && v.is_null() {
-                    m.remove("stream_options");
-                } else if k != "prompt" {
-                    m.insert(k, v);
-                }
-            }
-        }
-        Value::Object(m)
+        self.body_with(params, "prompt", json!(prompt), stop)
     }
 
     fn parse_stream_line(&self, line: &str) -> Piece {
@@ -511,6 +539,26 @@ mod tests {
         p.insert("extra_body".into(), json!("[1, 2]"));
         let b = OpenAi.build_body(&p, "real", &[]);
         assert!(b.get("xtc_probability").is_none());
+    }
+
+    #[test]
+    fn extra_fields_cannot_flip_the_stream_or_duplicate_the_length_cap() {
+        let mut p = Map::new();
+        // conn::run reads the reply as streamed (the setting says so): an
+        // extra "stream": false would leave a body the reader cannot parse.
+        p.insert("extra_body".into(), json!("{\"stream\": false}"));
+        let b = OpenAi.build_body(&p, "real", &[]);
+        assert_eq!(b["stream"], true);
+        p.insert("stream".into(), json!(false));
+        p.insert("extra_body".into(), json!("{\"stream\": true}"));
+        let b = OpenAi.build_body(&p, "real", &[]);
+        assert_eq!(b["stream"], false);
+        // Models that only accept max_completion_tokens refuse max_tokens
+        // outright, so the extra field replaces it instead of joining it.
+        p.insert("extra_body".into(), json!("{\"max_completion_tokens\": 123}"));
+        let b = OpenAi.build_body(&p, "real", &[]);
+        assert_eq!(b["max_completion_tokens"], 123);
+        assert!(b.get("max_tokens").is_none());
     }
 
     #[test]

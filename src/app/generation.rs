@@ -4,8 +4,9 @@
 use super::*;
 
 impl App {
-    /// The same prompt the Text Completion path builds, sent straight to the
-    /// standalone connection with its own sampler settings.
+    /// The prompt the prompt builder makes (one text prompt, or chat messages
+    /// for a chat-completion connection), sent straight to the standalone
+    /// connection with its own sampler settings.
     pub(super) fn build_direct_request(
         &self,
         c: &conn::Connection,
@@ -33,7 +34,7 @@ impl App {
             standalone: crate::lorestore::active_books(&self.character.avatar),
             card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
         });
-        let mut req = conn::build_request(c, &tp.prompt, &tp.stop)?;
+        let mut req = conn::build_request(c, &tp.prompt, &tp.messages, &tp.stop)?;
         req.guard = tp.guard;
         Ok(req)
     }

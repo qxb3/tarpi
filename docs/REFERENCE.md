@@ -16,6 +16,7 @@ line. Read that first. The details below it are there when you need them.
 - [Sharing between devices (`serve` and `connect`)](#sharing-between-devices-serve-and-connect)
 - [API connection (`/api`)](#api-connection-api)
   - [OpenAI-compatible connections](#openai-compatible-connections)
+  - [Chat completions connections](#chat-completions-connections)
   - [OpenRouter connections](#openrouter-connections)
   - [Ollama connections](#ollama-connections)
 - [Formatting](#formatting)
@@ -311,9 +312,9 @@ It keeps a **copy** of the server's data in `~/.config/tarpi/remote/<host>-<port
 
 Type `/api` in any chat. A full-screen manager opens. The chat is not closed, so when you quit it (`q` / Esc) you are back exactly where you were: same chat, same scroll position, unsent draft and swipes untouched. What you saved applies at once (the title bar and token count update) and to the next reply. On a phone, mouse reporting is switched on while the manager is open (so sliders can be tapped) and goes back afterwards.
 
-Connections are stored in `~/.config/tarpi/api.yaml`. Replies go **straight to the backend**: llama.cpp's `/completion`, `/v1/completions` for an OpenAI-compatible server, or `/api/generate` for Ollama. The token count in the status row comes from the backend's own `/tokenize` (an OpenAI-compatible connection only asks for it when *Count tokens on the server* is on). There is no fallback to any other API. If `api.yaml` has no active connection, sending a message shows `no API connection` and nothing is generated.
+Connections are stored in `~/.config/tarpi/api.yaml`. Replies go **straight to the backend**: llama.cpp's `/completion`, `/v1/completions` for an OpenAI-compatible server, `/v1/chat/completions` for a chat completion server, or `/api/generate` for Ollama. The token count in the status row comes from the backend's own `/tokenize` (an OpenAI-compatible or chat completion connection only asks for it when *Count tokens on the server* is on). There is no fallback to any other API. If `api.yaml` has no active connection, sending a message shows `no API connection` and nothing is generated.
 
-The first time you open it, a connection named `local` (llama.cpp at `http://127.0.0.1:8080`) is created for you to fill in. Press `n` to make another one; it asks for its kind first: **llama.cpp**, **OpenAI-compatible**, **OpenRouter** or **Ollama** (see below).
+The first time you open it, a connection named `local` (llama.cpp at `http://127.0.0.1:8080`) is created for you to fill in. Press `n` to make another one; it asks for its kind first: **llama.cpp**, **OpenAI-compatible**, **Chat completions**, **OpenRouter** or **Ollama** (see below).
 
 **The screen:**
 
@@ -363,13 +364,28 @@ This kind talks to `POST /v1/completions`: vLLM, LM Studio, KoboldCpp, TabbyAPI,
 - **Model name:** sent as `model` with every request. OpenAI, vLLM, OpenRouter and LM Studio need it; many local servers ignore it.
 - **`t` (test)** uses `GET /v1/models` and shows the first model it lists (and vLLM's context length, which `c` can copy).
 
-tarpi builds the whole prompt itself (your context and instruct templates), so it sends it as one text `prompt`. The **chat completions** endpoint (`/v1/chat/completions`) is not used, so a model that is only offered as a chat model there will not work.
+tarpi builds the whole prompt itself (your context and instruct templates), so it sends it as one text `prompt`. The **chat completions** endpoint (`/v1/chat/completions`) is not used, so a model that is only offered as a chat model there needs the [Chat completions](#chat-completions-connections) kind instead.
 
 **Which settings are sent.** Temperature, Top P, *Max reply tokens*, the stops and *Stream reply* are always sent. Settings only some servers know (Top K, Min P, Typical P, the repetition penalty (sent as both `repetition_penalty` and `repeat_penalty`), the frequency and presence penalties, a seed, *Ban EOS token*) are left out while they hold their "off" value (0, 1 or -1), so a strict server never gets a field it would refuse.
 
-For anything else a server accepts (XTC, DRY, `top_a`, ...), type a JSON object into *Extra request fields*, for example `{"xtc_probability": 0.5, "xtc_threshold": 0.1}`. It is merged into every request and wins over the settings above. The Normal / Creative / Crazy presets set Sampling and Repetition only; they switch Top K, Min P and the repetition penalty on, so use them with servers that know those fields.
+For anything else a server accepts (XTC, DRY, `top_a`, ...), type a JSON object into *Extra request fields*, for example `{"xtc_probability": 0.5, "xtc_threshold": 0.1}`. It is merged into every request and wins over the settings above, except the `prompt` itself and `stream` (whether the reply is streamed is decided by *Stream reply*). `{"max_completion_tokens": N}` there replaces `max_tokens` instead of joining it, for the newer hosted models that refuse the older field. The Normal / Creative / Crazy presets set Sampling and Repetition only; they switch Top K, Min P and the repetition penalty on, so use them with servers that know those fields.
 
 **Token count.** OpenAI itself has no tokenizer route. Where the server has `POST /tokenize` (vLLM and llama.cpp do) and *Count tokens on the server* is on, the count in the status row is exact. Otherwise tarpi uses what the server reports with every reply: a streamed request carries `stream_options: {"include_usage": true}`, and the `usage` that comes back (prompt plus reply tokens) is shown as the chat's token count, exact, until you change the chat (a new message, an edit, an undo). Then it is the `chars_per_token` estimate (`~`) again until the next reply. A server that rejects `stream_options` can be told to leave it out with `{"stream_options": null}` in *Extra body*.
+
+### Chat completions connections
+
+*In plain words: use this for a model that is only offered as a chat model (`/v1/chat/completions`).*
+
+This kind talks to `POST /v1/chat/completions`, the OpenAI chat API that most local servers (llama.cpp's `/v1` routes, LM Studio, vLLM, KoboldCpp, ...) and hosted APIs offer. It exists next to the OpenAI-compatible kind because some models are only served there.
+
+- **Address, API key, model name, `t` (test)** and the sampler settings work exactly as for [OpenAI-compatible connections](#openai-compatible-connections); the same settings and presets are listed.
+- **No instruct template.** tarpi sends the chat as `messages` and the server writes the model's own chat template around them, so *Instruct mode* in `/formatting` is ignored for this kind (the roles say who is speaking). Your **context template (story string)** is still used in full.
+
+**What each part becomes.** The story string (system prompt, character description and personality, scenario, persona, `wiBefore` / `wiAfter` lore, the Author's Note anchors) is the first **system** message. Example dialogue becomes **user** / **assistant** turns. The chat history keeps its roles, with the Author's Note in chat, character depth prompts, lore entries at a depth and vector memory inserted as **system** (or user / assistant) messages at their depth. `/regen <nudge>` is a system message just before the reply, and `/continue` ends with the character's half-written reply as an **assistant** message so the model carries on from it. Keep, undo, swipes, summaries and the context budget work the same; `/prompt` shows every message with its role above it.
+
+**Extra request fields** win over the sampler settings as usual, but never over the `messages` or the `stream` setting (whether the reply is streamed is decided by *Stream reply*, and a body that disagreed could not be read back). `{"max_completion_tokens": N}` in the extra fields *replaces* `max_tokens` instead of sitting beside it, for the newer hosted models that refuse the older field, and `{"stream_options": null}` removes the usage request as described below.
+
+**Token count.** Same as the OpenAI-compatible kind: exact from `POST /tokenize` when *Count tokens on the server* is on, otherwise from the `usage` the server reports with each reply (`stream_options: {"include_usage": true}`; remove it with `{"stream_options": null}` in *Extra request fields* if a server refuses it).
 
 ### OpenRouter connections
 
@@ -1079,14 +1095,14 @@ Everything tarpi needs is its own: cards in `~/.config/tarpi/characters/`, perso
 
 1. Settings are built in memory from the files above. No server is asked.
 2. The character card and chat are read from, and saved to, tarpi's own folders.
-3. `src/textgen.rs` renders your context template (story string), instruct template, example dialogue and stop strings. `src/conn/` sends that prompt with the connection's own sampler values to the backend (llama.cpp's `/completion`, an OpenAI-compatible `/v1/completions`, or Ollama's `/api/generate`).
+3. `src/textgen.rs` renders your context template (story string), instruct template, example dialogue and stop strings — and, for a Chat completions connection, the same content as chat messages. `src/conn/` sends that prompt (or those messages) with the connection's own sampler values to the backend (llama.cpp's `/completion`, an OpenAI-compatible `/v1/completions`, a `/v1/chat/completions` server, or Ollama's `/api/generate`).
 4. The stream is shown live, and the chat is saved back to the same `.jsonl` file.
 
 ---
 
 ## Limitations
 
-- **Backends:** only text completion is supported, through a standalone connection (`/api`): llama.cpp, any OpenAI-compatible `/v1/completions` server (OpenRouter included) and Ollama's `/api/generate`. The chat completions endpoint is not used. No other server is contacted (apart from `tarpi serve` when you use `tarpi connect`, a SillyTavern server for `import-st`, and the link you give to `/import`).
+- **Backends:** through a standalone connection (`/api`): llama.cpp, any OpenAI-compatible `/v1/completions` server (OpenRouter included), a `/v1/chat/completions` server and Ollama's `/api/generate`. On a chat completion connection *Instruct mode* does not apply (the server applies the model's chat template; the context template still does). No other server is contacted (apart from `tarpi serve` when you use `tarpi connect`, a SillyTavern server for `import-st`, and the link you give to `/import`).
 - **Sync:** `tarpi connect` syncs whole files. There is no merging inside a chat, the link is encrypted by default (`sync: encrypted`, but without a token a server can't be told from an impostor), and an open chat is not reloaded when another device changes it.
 - **Lorebooks** (a card's own, or your own in `/lore`) use plain-text keys and are deliberately minimal (see [Lorebooks](#lorebooks)). Vector memory is only a simple word match (see [Vector memory](#vector-memory)); no group chats or tool calling.
 - **Token counts** used to trim history to the context window are an estimate (`chars_per_token`), not a real tokenizer. The totals in the status row are exact once the connection's tokenizer has answered (see [Keys](#keys)). Without a tokenizer route (OpenRouter, OpenAI) they are the `usage` the backend reports with each reply (prompt plus reply), exact until the chat changes.

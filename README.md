@@ -48,8 +48,10 @@ computer (llama.cpp, Ollama, LM Studio, ...) or one you reach over the internet
 3. **An AI model that tarpi can talk to.** The easiest way to start is
    [llama.cpp](https://github.com/ggml-org/llama.cpp) or [Ollama](https://ollama.com) on your own computer.
 
-> **Important:** tarpi only works with backends that offer *text completion*.
-> A model that is only offered through "chat completions" will not work.
+> **Important:** tarpi builds the prompt itself, so it needs a backend it can
+> talk to directly. It speaks *text completion* (`/completion`,
+> `/v1/completions`, `/api/generate`) and, for a model that is only offered as
+> a chat model, the *chat completions* API (`/v1/chat/completions`).
 
 ## install
 
@@ -168,7 +170,8 @@ tarpi connect [token]  # use the data of another machine       (short: c)
 ```
  characters   card PNG / JSON (V1, V2, V3, Pygmalion); import from a file,
               chub.ai, pygmalion.chat or any link; the card's lorebook is used
- backends     llama.cpp · OpenAI-compatible text completion · OpenRouter · Ollama
+ backends     llama.cpp · OpenAI-compatible text completion · Chat completions ·
+              OpenRouter · Ollama
  prompt       built on your side: context + instruct templates (ChatML, Llama 3,
               Mistral, Gemma, ...), persona, system prompt, Author's Note
  chat         streaming, swipes, /regen with a nudge, /continue, /undo,
@@ -224,6 +227,7 @@ A "backend" is the program that runs the AI model. Pick the row that matches you
 | --- | --- | --- |
 | llama.cpp | `/completion` | llama-server on your computer. Gives exact token counts. |
 | OpenAI-compatible | `/v1/completions` | vLLM, LM Studio, KoboldCpp, TabbyAPI, text-generation-webui, ... |
+| Chat completions | `/v1/chat/completions` | LM Studio, vLLM, llama.cpp's `/v1`, hosted chat APIs. Sent as messages, so the server applies the model's chat template. |
 | OpenRouter | `/v1/completions` | models on the internet. You pick from a searchable list. |
 | Ollama | `/api/generate` | Ollama on your computer. Sent raw, so your instruct template is used as is. |
 
@@ -275,7 +279,7 @@ older one is kept as `<file>.conflict-<time>`.
 | --- | --- |
 | `no API connection` | Type `/api`, set the address, press `s` to save. |
 | the top bar shows the connection in **red** | tarpi can't reach the model. Is the backend running? Press `t` in `/api` to test. |
-| an error mentioning chat completions | Your model is only offered as a chat model. tarpi needs text completion. |
+| an error mentioning chat completions | Your model is only offered as a chat model: make a **Chat completions** connection in `/api`. |
 | replies are cut short or forget things | Raise *Context size* in `/api` (press `c` to copy the server's size). |
 | `command not found: tarpi` | See [install](#install) above. |
 | `encryption settings do not match` (on `tarpi connect`; `tarpi serve` logs `refused: encryption mismatch`) | `sync: encrypted` is set differently on the two machines. Set it the same (`true` is the default and the safe one) and restart `tarpi serve`. |
@@ -295,7 +299,7 @@ The full manual is [`docs/REFERENCE.md`](docs/REFERENCE.md). Good places to star
 
 ## limits (things tarpi does not do)
 
-- Text completion backends only (see above). No tool calling.
+- No tool calling. On a Chat completions connection the server applies the model's chat template, so tarpi's instruct template is not used (the context template still is).
 - Lorebooks are simple on purpose: plain-text keys, no recursion. Vector memory (`/memory`) is a simple word match, not real embeddings. No group chats.
 - Token counts used to trim old messages are an estimate until the backend reports an exact number.
 - Mouse capture is on. Hold Shift to select text with the terminal's own selection.

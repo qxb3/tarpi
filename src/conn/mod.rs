@@ -17,6 +17,7 @@
 //! Nothing else needs to change: the store, the TUI, token counting and the
 //! generation loop only talk to the trait.
 
+pub mod chatcompletion;
 pub mod llamacpp;
 pub mod ollama;
 pub mod openai;
@@ -24,6 +25,7 @@ pub mod openrouter;
 
 use crate::api::short;
 use crate::gen::{GenEvent, GenMsg};
+use crate::prompt::ChatMsg;
 use crate::leakguard::LeakGuard;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -231,8 +233,24 @@ pub trait Provider: Send + Sync {
 
     /// Path the prompt is POSTed to.
     fn generate_path(&self) -> &'static str;
+    /// Whether a generation is sent as chat `messages` (the chat completions
+    /// API) instead of one text `prompt`.
+    fn uses_chat_messages(&self) -> bool {
+        false
+    }
     /// The request body: settings plus the prompt and the stop strings.
     fn build_body(&self, params: &Map<String, Value>, prompt: &str, stop: &[String]) -> Value;
+    /// The request body of a kind that `uses_chat_messages`: settings plus the
+    /// messages and the stop strings. Never called for the default (text)
+    /// kinds.
+    fn build_chat_body(
+        &self,
+        _params: &Map<String, Value>,
+        _messages: &[ChatMsg],
+        _stop: &[String],
+    ) -> Value {
+        Value::Null
+    }
     /// One line of a streamed reply.
     fn parse_stream_line(&self, line: &str) -> Piece;
     /// A reply that was not streamed.
@@ -313,6 +331,7 @@ pub struct ModelEntry {
 
 static LLAMACPP: llamacpp::LlamaCpp = llamacpp::LlamaCpp;
 static OPENAI: openai::OpenAi = openai::OpenAi;
+static CHAT: chatcompletion::Chat = chatcompletion::Chat;
 static OPENROUTER: openrouter::OpenRouter = openrouter::OpenRouter;
 static OLLAMA: ollama::Ollama = ollama::Ollama;
 
@@ -322,6 +341,7 @@ pub fn providers() -> Vec<&'static dyn Provider> {
     vec![
         &LLAMACPP as &'static dyn Provider,
         &OPENAI as &'static dyn Provider,
+        &CHAT as &'static dyn Provider,
         &OPENROUTER as &'static dyn Provider,
         &OLLAMA as &'static dyn Provider,
     ]
@@ -571,8 +591,15 @@ pub struct DirectRequest {
     pub guard: Vec<String>,
 }
 
-/// Build the request for `prompt` (already formatted) with the connection's settings.
-pub fn build_request(c: &Connection, prompt: &str, stop: &[String]) -> Result<DirectRequest> {
+/// Build the request with the connection's settings: from `prompt` (already
+/// formatted) for a text-completion kind, or from `messages` for a kind that
+/// `uses_chat_messages`.
+pub fn build_request(
+    c: &Connection,
+    prompt: &str,
+    messages: &[ChatMsg],
+    stop: &[String],
+) -> Result<DirectRequest> {
     let p = c
         .provider()
         .ok_or_else(|| anyhow!("connection '{}' has an unknown kind '{}'", c.name, c.kind))?;
@@ -580,9 +607,14 @@ pub fn build_request(c: &Connection, prompt: &str, stop: &[String]) -> Result<Di
         bail!("connection '{}' has no address; set it with `/api`", c.name);
     }
     let params = c.resolved();
+    let body = if p.uses_chat_messages() && !messages.is_empty() {
+        p.build_chat_body(&params, messages, stop)
+    } else {
+        p.build_body(&params, prompt, stop)
+    };
     Ok(DirectRequest {
         conn: c.clone(),
-        body: p.build_body(&params, prompt, stop),
+        body,
         stream: p.streaming(&params),
         stop: stop.to_vec(),
         guard: Vec::new(),
@@ -976,7 +1008,7 @@ mod usage_line_tests {
 
     #[test]
     fn every_kind_is_found_by_its_id() {
-        for k in ["llamacpp", "openai", "openrouter", "ollama"] {
+        for k in ["llamacpp", "openai", "chat", "openrouter", "ollama"] {
             assert_eq!(provider(k).map(|p| p.kind()), Some(k));
         }
         // the first one is what the very first `/api` creates
