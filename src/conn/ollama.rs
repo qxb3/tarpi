@@ -32,8 +32,8 @@
 //! what `t` shows and what `c` copies into *Context size*.
 
 use super::{
-    json_strings, text_of, value_of, Info, ModelEntry, ModelSource, ParamDef, ParamKind, Piece,
-    Preset, Provider, Usage,
+    configured_model, json_strings, text_of, value_of, Info, ModelEntry, ModelSource, ParamDef,
+    ParamKind, Piece, Preset, Provider, Usage,
 };
 use serde_json::{json, Map, Value};
 
@@ -465,26 +465,39 @@ impl Provider for Ollama {
         &["/api/ps", "/api/tags"]
     }
 
-    fn parse_info(&self, body: &Value) -> Info {
-        let first = body.pointer("/models/0");
+    fn parse_info(&self, body: &Value, params: &Map<String, Value>) -> Info {
         // Only a model that is loaded (it has an expiry time) is "the model":
         // the first of the installed ones is not.
-        let loaded = first.filter(|m| m.get("expires_at").is_some());
-        let Some(m) = loaded else {
-            return Info::default();
+        let loaded: Vec<&Value> = body
+            .get("models")
+            .and_then(|m| m.as_array())
+            .map(|l| l.iter().filter(|m| m.get("expires_at").is_some()).collect())
+            .unwrap_or_default();
+        fn name_of<'a>(m: &'a Value) -> &'a str {
+            m.get("name")
+                .or_else(|| m.get("model"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+        }
+        let wanted = configured_model(&self.params(), params);
+        // The configured model lends its loaded context length only when it
+        // is the loaded one; another loaded model is not reported as it.
+        let entry = if wanted.is_empty() {
+            loaded.first().copied()
+        } else {
+            loaded.iter().find(|m| name_of(m) == wanted).copied()
         };
-        let model = m
-            .get("name")
-            .or_else(|| m.get("model"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_string();
         // The context length it was loaded with: what `c` copies, so that the
         // next reply does not make Ollama load it again.
-        let n_ctx = m
-            .get("context_length")
+        let n_ctx = entry
+            .and_then(|m| m.get("context_length"))
             .and_then(|n| n.as_i64())
             .filter(|n| *n > 0);
+        let model = if !wanted.is_empty() {
+            wanted
+        } else {
+            entry.map(|m| name_of(m).to_string()).unwrap_or_default()
+        };
         Info { model, n_ctx }
     }
 
@@ -769,20 +782,33 @@ mod tests {
             {"name": "llama3.1:8b", "model": "llama3.1:8b", "expires_at": "2026-11-11T10:00:00Z",
              "size_vram": 5, "context_length": 8192}
         ]});
-        let i = Ollama.parse_info(&ps);
+        let i = Ollama.parse_info(&ps, &defaults());
         assert_eq!(i.model, "llama3.1:8b");
         assert_eq!(i.n_ctx, Some(8192));
         // an older server: no context length
-        let i = Ollama.parse_info(&json!({"models": [{"name": "m", "expires_at": "x"}]}));
+        let i = Ollama.parse_info(
+            &json!({"models": [{"name": "m", "expires_at": "x"}]}),
+            &defaults(),
+        );
         assert_eq!((i.model.as_str(), i.n_ctx), ("m", None));
         // nothing loaded, or the list of installed models: up, but no model
-        let i = Ollama.parse_info(&json!({"models": []}));
+        let i = Ollama.parse_info(&json!({"models": []}), &defaults());
         assert_eq!((i.model.as_str(), i.n_ctx), ("", None));
         let tags = json!({"models": [{"name": "a:latest", "modified_at": "x", "size": 1}]});
-        let i = Ollama.parse_info(&tags);
+        let i = Ollama.parse_info(&tags, &defaults());
         assert_eq!((i.model.as_str(), i.n_ctx), ("", None));
-        let i = Ollama.parse_info(&Value::Null);
+        let i = Ollama.parse_info(&Value::Null, &defaults());
         assert_eq!((i.model.as_str(), i.n_ctx), ("", None));
+        // A different model configured than the loaded one: the configured
+        // name is reported, without borrowing the loaded one's context.
+        let mut p = defaults();
+        p.insert("model".into(), json!("qwen3:32b"));
+        let i = Ollama.parse_info(&ps, &p);
+        assert_eq!((i.model.as_str(), i.n_ctx), ("qwen3:32b", None));
+        // The configured model is the loaded one: its context length counts.
+        p.insert("model".into(), json!("llama3.1:8b"));
+        let i = Ollama.parse_info(&ps, &p);
+        assert_eq!((i.model.as_str(), i.n_ctx), ("llama3.1:8b", Some(8192)));
     }
 
     #[test]

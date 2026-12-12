@@ -400,7 +400,7 @@ impl Provider for LlamaCpp {
         &["/props", "/health"]
     }
 
-    fn parse_info(&self, body: &Value) -> Info {
+    fn parse_info(&self, body: &Value, _params: &Map<String, Value>) -> Info {
         let model = body
             .get("model_alias")
             .and_then(|m| m.as_str())
@@ -532,10 +532,15 @@ mod tests {
     fn info_from_props() {
         let v = json!({"model_path": "/models/Foo-7B.Q4.gguf",
                        "default_generation_settings": {"n_ctx": 4096}});
-        let i = LlamaCpp.parse_info(&v);
+        let i = LlamaCpp.parse_info(&v, &defaults());
         assert_eq!(i.model, "Foo-7B.Q4.gguf");
         assert_eq!(i.n_ctx, Some(4096));
-        assert_eq!(LlamaCpp.parse_info(&json!({"status": "ok"})).model, "");
+        assert_eq!(
+            LlamaCpp
+                .parse_info(&json!({"status": "ok"}), &defaults())
+                .model,
+            ""
+        );
     }
 
     #[test]

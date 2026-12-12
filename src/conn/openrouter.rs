@@ -14,7 +14,9 @@
 //! chat-only on OpenRouter answers with an error that tarpi shows as it is.
 
 use super::openai::OpenAi;
-use super::{Info, ModelEntry, ModelSource, ParamDef, ParamKind, Piece, Preset, Provider};
+use super::{
+    configured_model, Info, ModelEntry, ModelSource, ParamDef, ParamKind, Piece, Preset, Provider,
+};
 use serde_json::{json, Map, Value};
 
 pub struct OpenRouter;
@@ -108,8 +110,13 @@ impl Provider for OpenRouter {
         &["/v1/key"]
     }
 
-    fn parse_info(&self, _body: &Value) -> Info {
-        Info::default()
+    fn parse_info(&self, _body: &Value, params: &Map<String, Value>) -> Info {
+        // `/v1/key` says nothing about models: report the configured one, so
+        // the test line names the model chats will use.
+        Info {
+            model: configured_model(&self.params(), params),
+            n_ctx: None,
+        }
     }
 
     fn tokenize_request(&self, text: &str) -> (&'static str, Value) {

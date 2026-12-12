@@ -245,6 +245,12 @@ impl Tui {
             }
             self.dirty = true;
         }
+        // The test result names a model (and its context length): it no
+        // longer describes this connection once the model changes, like a
+        // new address or key (those clear it in `commit_edit`).
+        if d.key == "model" {
+            self.info = None;
+        }
     }
 
     /// Left / Right on the selected setting (`steps` of its step size).
@@ -307,6 +313,7 @@ impl Tui {
             c.params.clear();
             self.dirty = true;
         }
+        self.info = None;
         self.say("every setting is back to its default", false);
     }
 

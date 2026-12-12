@@ -165,6 +165,16 @@ pub fn text_of(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
+/// The model a connection is set to: its `model` setting, trimmed. Empty
+/// when the kind has no such setting (llama.cpp serves the one model it was
+/// started with) or when it was left empty.
+pub(crate) fn configured_model(defs: &[ParamDef], params: &Map<String, Value>) -> String {
+    defs.iter()
+        .find(|d| d.key == "model")
+        .map(|d| text_of(&value_of(params, d)).trim().to_string())
+        .unwrap_or_default()
+}
+
 /// `["a", "b"]` typed as JSON -> the strings. Anything else -> nothing.
 pub fn json_strings(s: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(s.trim()).unwrap_or_default()
@@ -266,7 +276,11 @@ pub trait Provider: Send + Sync {
 
     /// Paths tried (in order) to find out whether the backend is up.
     fn info_paths(&self) -> &'static [&'static str];
-    fn parse_info(&self, body: &Value) -> Info;
+    /// What `body` (an `info_paths` answer) says about the model. `params`
+    /// are the connection's resolved settings, so a kind whose server lists
+    /// many models can report the configured one instead of the first entry
+    /// of the list (which says nothing about which model chats will use).
+    fn parse_info(&self, body: &Value, params: &Map<String, Value>) -> Info;
     /// Path and body of a tokenize request, and how to read the count back.
     fn tokenize_request(&self, text: &str) -> (&'static str, Value);
     fn parse_token_count(&self, body: &Value) -> Option<usize>;
@@ -830,7 +844,7 @@ pub async fn probe(c: &Connection) -> Result<Info> {
             continue;
         }
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        return Ok(p.parse_info(&v));
+        return Ok(p.parse_info(&v, &c.resolved()));
     }
     Err(last.unwrap_or_else(|| anyhow!("no answer from {}", c.base())))
 }

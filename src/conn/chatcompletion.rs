@@ -209,8 +209,8 @@ impl Provider for Chat {
         &["/v1/models", "/health"]
     }
 
-    fn parse_info(&self, body: &Value) -> Info {
-        OpenAi.parse_info(body)
+    fn parse_info(&self, body: &Value, params: &Map<String, Value>) -> Info {
+        OpenAi.parse_info(body, params)
     }
 
     fn tokenize_request(&self, text: &str) -> (&'static str, Value) {

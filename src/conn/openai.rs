@@ -15,7 +15,8 @@
 //! else a server takes can be added with *Extra request fields*.
 
 use super::{
-    json_strings, text_of, value_of, Info, ParamDef, ParamKind, Piece, Preset, Provider,
+    configured_model, json_strings, text_of, value_of, Info, ParamDef, ParamKind, Piece, Preset,
+    Provider,
 };
 use serde_json::{json, Map, Value};
 
@@ -428,15 +429,33 @@ impl Provider for OpenAi {
         &["/v1/models", "/health"]
     }
 
-    fn parse_info(&self, body: &Value) -> Info {
-        let first = body.pointer("/data/0");
-        let model = first
-            .and_then(|m| m.get("id"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_string();
+    fn parse_info(&self, body: &Value, params: &Map<String, Value>) -> Info {
+        let wanted = configured_model(&self.params(), params);
+        let list = body.get("data").and_then(|d| d.as_array());
+        // A hosted server lists every model it offers: its first entry is
+        // not the one chats use, so only that entry may lend its context
+        // length when it is the configured model. With nothing configured,
+        // the first entry is all the server can say (a single-model server
+        // lists just that one).
+        let entry = list.and_then(|l| {
+            if wanted.is_empty() {
+                l.first()
+            } else {
+                l.iter()
+                    .find(|m| m.get("id").and_then(|s| s.as_str()) == Some(wanted.as_str()))
+            }
+        });
+        let model = if !wanted.is_empty() {
+            wanted
+        } else {
+            entry
+                .and_then(|m| m.get("id"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
         // vLLM reports the context length it serves.
-        let n_ctx = first
+        let n_ctx = entry
             .and_then(|m| m.get("max_model_len"))
             .and_then(|n| n.as_i64());
         Info { model, n_ctx }
@@ -670,15 +689,32 @@ mod tests {
     #[test]
     fn info_from_models() {
         let v = json!({"object": "list", "data": [{"id": "foo-7b", "max_model_len": 4096}]});
-        let i = OpenAi.parse_info(&v);
+        let i = OpenAi.parse_info(&v, &defaults());
         assert_eq!(i.model, "foo-7b");
         assert_eq!(i.n_ctx, Some(4096));
-        let i = OpenAi.parse_info(&json!({"data": [{"id": "bar"}]}));
+        let i = OpenAi.parse_info(&json!({"data": [{"id": "bar"}]}), &defaults());
         assert_eq!(i.model, "bar");
         assert_eq!(i.n_ctx, None);
         // /health answers with nothing useful
-        let i = OpenAi.parse_info(&Value::Null);
+        let i = OpenAi.parse_info(&Value::Null, &defaults());
         assert_eq!(i.model, "");
+        assert_eq!(i.n_ctx, None);
+        // A server listing many models: the configured one is reported, with
+        // its own context length — never the first entry's.
+        let v = json!({"data": [
+            {"id": "glm-5.3-abliterated", "max_model_len": 131072},
+            {"id": "qwen4-35b-abliterated", "max_model_len": 262144},
+        ]});
+        let mut p = defaults();
+        p.insert("model".into(), json!("qwen4-35b-abliterated"));
+        let i = OpenAi.parse_info(&v, &p);
+        assert_eq!(i.model, "qwen4-35b-abliterated");
+        assert_eq!(i.n_ctx, Some(262144));
+        // Configured but not in the list: still the configured name, and no
+        // borrowed context length from some other model.
+        p.insert("model".into(), json!("  no-such-model "));
+        let i = OpenAi.parse_info(&v, &p);
+        assert_eq!(i.model, "no-such-model");
         assert_eq!(i.n_ctx, None);
     }
 
