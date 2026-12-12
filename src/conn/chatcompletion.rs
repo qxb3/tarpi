@@ -450,7 +450,7 @@ mod tests {
         {
             assert_eq!(id, 7);
             match ev {
-                crate::gen::GenEvent::Chunk(t) => text.push_str(&t),
+                crate::gen::GenEvent::Chunk(t, _) => text.push_str(&t),
                 crate::gen::GenEvent::Usage(u) => {
                     usage = Some((u.prompt_tokens, u.completion_tokens))
                 }

@@ -30,6 +30,8 @@ enum Row {
     Header(&'static str),
     /// Index into `FIELDS`.
     Field(usize),
+    /// A blank line between sections.
+    Blank,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -149,6 +151,9 @@ impl Tui {
         let mut sec = None;
         for (i, fd) in FIELDS.iter().enumerate() {
             if sec != Some(fd.sec) {
+                if sec.is_some() {
+                    rows.push(Row::Blank);
+                }
                 sec = Some(fd.sec);
                 rows.push(Row::Header(fd.sec.title()));
             }
@@ -232,7 +237,7 @@ impl Tui {
             if r < 0 || r >= n {
                 return;
             }
-            if !matches!(self.rows[r as usize], Row::Header(_)) {
+            if matches!(self.rows[r as usize], Row::Field(_)) {
                 self.row = r as usize;
                 self.follow = true;
                 return;
@@ -791,6 +796,7 @@ pub(crate) fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> {
     match t.rows[idx] {
+        Row::Blank => Line::from(""),
         Row::Header(h) => Line::from(Span::styled(
             format!(" {}", h),
             Style::default()
@@ -1524,6 +1530,28 @@ mod tests {
             assert!(!seen.contains(&bg), "two modes share a colour");
             seen.push(bg);
         }
+    }
+
+    #[test]
+    fn sections_are_separated_by_a_blank_row() {
+        let mut t = Tui::new(Formatting::default());
+        // A blank row before every section but the first, none before it.
+        assert!(matches!(t.rows[0], Row::Header(_)));
+        for (i, r) in t.rows.iter().enumerate() {
+            if matches!(r, Row::Header(_)) && i > 0 {
+                assert!(matches!(t.rows[i - 1], Row::Blank), "header at {i}");
+            }
+        }
+        // Moving down skips the blank and the heading onto the next
+        // section's first setting.
+        select(&mut t, "names_as_stop_strings"); // the last Context setting
+        let at = t.row;
+        t.move_row(1);
+        assert!(t.row > at + 1);
+        assert!(matches!(t.rows[t.row], Row::Field(i) if FIELDS[i].key == "enabled"));
+        // And back up again.
+        t.move_row(-1);
+        assert!(matches!(t.rows[t.row], Row::Field(i) if FIELDS[i].key == "names_as_stop_strings"));
     }
 
     #[test]

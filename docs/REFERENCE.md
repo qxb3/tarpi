@@ -456,17 +456,18 @@ This kind uses Ollama's own API, `POST /api/generate` (default address `http://1
 
 `/formatting` opens a full-screen editor. The settings are tarpi's own, kept in `~/.config/tarpi/formatting.yaml` (every setting is written out; hand edits are fine). It is **local to each device**: `tarpi serve` and `tarpi connect` do not share it. Until you save, the built-in defaults apply, and the editor starts from them. The next reply uses what you saved; nothing is sent to the server by the editor.
 
-**The three parts:**
+**The four parts:**
 
 - **Context template.** The "story string": `{{#if description}}...{{/if}}`, `{{description}}`, `{{personality}}`, `{{scenario}}`, `{{persona}}`, `{{system}}`, `{{char}}`, `{{user}}`. Also: where the story string goes (`prompt`: top of the prompt, or `chat`: into the history at a depth and as a system / user / assistant message), *Always add the name* (end a non-instruct prompt with `Name:`), *Example messages* (`gradual push-out`, `always include` or `never include`), the example separator and chat start, and the stop-on-separators / stop-on-names switches.
 - **Instruct template.** Instruct mode on/off, names (`none` / `force` / `always`), wrap and macros, the prefix and suffix of user, assistant and system messages, first / last assistant prefix, first / last user prefix, last system prefix, system-same-as-user, skip examples, the stop sequence, sequences as stop strings, and the story string prefix / suffix.
 - **Reply cleanup.** Trim unfinished sentences, collapse blank lines, single line, and custom stop strings (one per line, with or without macros).
+- **Display.** *Streaming speed*: how many streamed tokens per second of a reply are shown while it streams in (`0` = as fast as it arrives, the default; one streamed piece is one token, as the server sends it). This is display only — the reply is generated and saved at whatever speed the backend answers; a slower setting just draws it out on screen (the finished reply always appears whole, and a reply that was not streamed has no tokens to count, so it appears whole too).
 
 **Presets (press `p`).** They are starting points for the part the cursor is in.
 
 - **Instruct template:** Off, ChatML, Llama 3, Llama 2, Mistral, Mistral V7, Phi-3, Phi-4, Gemma, Zephyr, Command R, DeepSeek V3, OpenChat, Granite, Vicuna, Alpaca and Metharme (roughly the chat templates llama.cpp knows), and more after SillyTavern's own: ChatML Names, Llama 3 Names, Llama 4, Llama 2 Chat, Gemma 2, GLM-4, Kimi K2, Alpaca Roleplay, Vicuna 1.0, Koala, Synthia, Tulu and OpenOrca OpenChat. They replace the instruct template and keep the story string.
 - **Context template:** Default, Short, Labeled, Pygmalion, Story, Old Default, Simple Proxy, Alpaca, Metharme, Roleplay and No separators. They replace the story string, example separator and chat start and keep the stop switches. Every other setting stays as it is.
-- Reply cleanup has no presets.
+- Reply cleanup and Display have no presets.
 
 | Key | What it does |
 | --- | --- |
@@ -488,7 +489,7 @@ This kind uses Ollama's own API, `POST /api/generate` (default address `http://1
 - Ctrl+S or `:w` / `:wq` accepts the text. Esc leaves INSERT mode and then cancels (when something changed, the first Esc only warns and a second one drops the change).
 - Below the list, a text setting is shown in full, wrapped, with its line breaks as `\\n`.
 
-**The editor checks your work.** *Story string depth* has to be a whole number from 0 to 9999 (the window stays open until it is). A story string with an `{{#if}}` that is never closed, a stray `{{/if}}` or `{{else}}`, or an `{{#if name}}` that tests a name that is never filled in (a typo such as `{{#if descripton}}`) is kept as typed, with a warning in the status line. *Unsaved changes* is shown only while the settings really differ from what is saved.
+**The editor checks your work.** *Story string depth* and *Streaming speed* have to be whole numbers from 0 to 9999 (the window stays open until it is). A story string with an `{{#if}}` that is never closed, a stray `{{/if}}` or `{{else}}`, or an `{{#if name}}` that tests a name that is never filled in (a typo such as `{{#if descripton}}`) is kept as typed, with a warning in the status line. *Unsaved changes* is shown only while the settings really differ from what is saved.
 
 **Editing `formatting.yaml` by hand.** A number where a text goes (`story_string_depth: 3`), an empty value (`chat_start:` means no text), `wrap: no` / `on` / `off` for switches, and a choice in any case (`names_behavior: Force`) all mean what they say. If the file cannot be read at all (a YAML mistake), `/formatting` still opens on the defaults and says why. Saving first keeps the old file as `formatting.yaml.bad`.
 

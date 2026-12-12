@@ -94,6 +94,10 @@ impl App {
         self.gen_handle = Some(tokio::spawn(conn::run(direct, id, tx)));
         self.pending = Some(Pending {
             text: String::new(),
+            shown: 0,
+            queue: std::collections::VecDeque::new(),
+            credit: 0.0,
+            shown_at: Instant::now(),
             replace_last: false,
             reset: false,
             started: chat::now_iso(),

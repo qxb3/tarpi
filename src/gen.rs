@@ -1,7 +1,11 @@
 //! Messages a running generation sends back to the UI.
 
 pub enum GenEvent {
-    Chunk(String),
+    /// A piece of the reply, and how many streamed tokens it carries: one
+    /// streamed line is one token as the server sent it (counted in
+    /// `conn::run`, through the leak guard). 0 = not counted (a reply that
+    /// was not streamed arrives whole, with no tokens to detect).
+    Chunk(String, usize),
     /// Token counts the backend reported for this request.
     Usage(crate::conn::Usage),
     Done,

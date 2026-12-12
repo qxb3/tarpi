@@ -688,7 +688,8 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
             text.push_str(&guard.finish());
         }
         if !text.is_empty() {
-            let _ = tx.send((id, GenEvent::Chunk(text)));
+            // Not streamed: the whole reply at once, no tokens to count.
+            let _ = tx.send((id, GenEvent::Chunk(text, 0)));
         }
         return Ok(());
     }
@@ -702,6 +703,10 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
         .unwrap_or(false);
     let mut buf: Vec<u8> = Vec::new();
     let mut guard = LeakGuard::new(&req.stop, &req.guard);
+    // Streamed pieces fed to the guard whose text has not been let through
+    // yet: one piece is one token as the server sent it, counted here and
+    // attributed to the chunk that eventually carries its text.
+    let mut held_tokens = 0usize;
     let mut done = false;
     let mut got_usage = false;
     // `[DONE]` is the last thing a server says: nothing more to wait for.
@@ -734,7 +739,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                 }
                 match p.parse_stream_line(&line) {
                     Piece::Text(t) => {
-                        if send_guarded(&mut guard, &t, id, tx) {
+                        if send_guarded(&mut guard, &t, id, tx, &mut held_tokens) {
                             // The model began writing a turn marker: the reply
                             // ends here. Returning drops the connection, which
                             // tells the server to stop generating.
@@ -747,7 +752,8 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                         // the usage report.
                         let rest = guard.finish();
                         if !rest.is_empty() {
-                            let _ = tx.send((id, GenEvent::Chunk(rest)));
+                            let _ = tx.send((id, GenEvent::Chunk(rest, held_tokens)));
+                            held_tokens = 0;
                         }
                     }
                     Piece::Error(e) => bail!("{}", e),
@@ -766,7 +772,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
             if !done {
                 match p.parse_stream_line(&line) {
                     Piece::Text(t) => {
-                        if send_guarded(&mut guard, &t, id, tx) {
+                        if send_guarded(&mut guard, &t, id, tx, &mut held_tokens) {
                             return Ok(());
                         }
                     }
@@ -782,17 +788,28 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
     // (nothing, if it stopped on a marker).
     let rest = guard.finish();
     if !rest.is_empty() {
-        let _ = tx.send((id, GenEvent::Chunk(rest)));
+        let _ = tx.send((id, GenEvent::Chunk(rest, held_tokens)));
     }
     read
 }
 
 /// Pass a piece of the reply through the guard and on to the UI. `true` when
-/// the guard found a marker and the reply must end now.
-fn send_guarded(guard: &mut LeakGuard, piece: &str, id: u64, tx: &UnboundedSender<GenMsg>) -> bool {
+/// the guard found a marker and the reply must end now. `held_tokens` counts
+/// the pieces fed in since the text last went through (one piece is one
+/// streamed token): the guard may hold text back, so a piece's token is
+/// reported with the chunk that eventually carries its text.
+fn send_guarded(
+    guard: &mut LeakGuard,
+    piece: &str,
+    id: u64,
+    tx: &UnboundedSender<GenMsg>,
+    held_tokens: &mut usize,
+) -> bool {
+    *held_tokens += 1;
     let out = guard.push(piece);
     if !out.text.is_empty() {
-        let _ = tx.send((id, GenEvent::Chunk(out.text)));
+        let _ = tx.send((id, GenEvent::Chunk(out.text, *held_tokens)));
+        *held_tokens = 0;
     }
     out.stop
 }

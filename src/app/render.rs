@@ -15,7 +15,7 @@ impl App {
         let cont: Option<(String, String)> = self
             .pending
             .as_ref()
-            .and_then(|p| p.continue_from.clone().map(|o| (o, p.text.clone())));
+            .and_then(|p| p.continue_from.clone().map(|o| (o, p.shown_text().to_string())));
         let editing_idx = self.editing.as_ref().map(|e| e.idx);
         let count = self.chat.messages.len();
         for (idx, m) in self.chat.messages.iter().enumerate() {
@@ -59,8 +59,10 @@ impl App {
         if let Some(p) = self.pending.as_ref().filter(|p| !p.summary) {
             if p.continue_from.is_none() {
                 last_in_map = false;
-                let shown = prose::close_for_display(&p.text);
-                let text = if p.text.is_empty() {
+                // Only the revealed part is drawn; `p.text` holds the rest
+                // (and is what gets saved when the reply finishes).
+                let shown = prose::close_for_display(p.shown_text());
+                let text = if p.shown_text().is_empty() {
                     "\u{2026}"
                 } else {
                     shown.as_str()

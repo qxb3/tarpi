@@ -27,6 +27,9 @@ pub enum Sec {
     Instruct,
     /// Keys directly in `power_user`.
     Reply,
+    /// Keys directly in `power_user`, read by the chat screen itself (how a
+    /// reply is shown), not by the prompt builders.
+    Display,
 }
 
 impl Sec {
@@ -35,6 +38,7 @@ impl Sec {
             Sec::Context => "Context template",
             Sec::Instruct => "Instruct template",
             Sec::Reply => "Reply cleanup",
+            Sec::Display => "Display",
         }
     }
 }
@@ -150,6 +154,8 @@ pub static FIELDS: &[Field] = &[
         "Extra strings that end the reply, one per line (type \\n between them)."),
     fld(Sec::Reply, "custom_stopping_strings_macro", "Macros in stop strings", Kind::Toggle, "true",
         "Replace {{char}} and {{user}} inside the custom stop strings."),
+    fld(Sec::Display, "streaming_speed", "Streaming speed", Kind::Text, "0",
+        "Streamed tokens per second shown while a reply streams in (one streamed piece is one token, as the server sends it). 0 = as fast as it arrives. Display only: the reply itself is not slowed down, and the finished reply is always shown whole."),
 ];
 
 impl Field {
@@ -201,6 +207,17 @@ pub fn validate(fd: &Field, text: &str) -> Result<(), String> {
         match text.trim().parse::<i64>() {
             Ok(n) if (0..=9999).contains(&n) => {}
             _ => return Err("a whole number from 0 to 9999 (messages from the end)".to_string()),
+        }
+    }
+    if fd.key == "streaming_speed" {
+        match text.trim().parse::<i64>() {
+            Ok(n) if (0..=9999).contains(&n) => {}
+            _ => {
+                return Err(
+                    "a whole number from 0 to 9999 (tokens per second shown, 0 = instant)"
+                        .to_string(),
+                )
+            }
         }
     }
     Ok(())
@@ -679,6 +696,7 @@ pub struct Formatting {
     pub context: Map<String, Value>,
     pub instruct: Map<String, Value>,
     pub reply: Map<String, Value>,
+    pub display: Map<String, Value>,
 }
 
 impl Formatting {
@@ -687,6 +705,7 @@ impl Formatting {
             Sec::Context => &self.context,
             Sec::Instruct => &self.instruct,
             Sec::Reply => &self.reply,
+            Sec::Display => &self.display,
         }
     }
 
@@ -695,6 +714,7 @@ impl Formatting {
             Sec::Context => &mut self.context,
             Sec::Instruct => &mut self.instruct,
             Sec::Reply => &mut self.reply,
+            Sec::Display => &mut self.display,
         }
     }
 
@@ -742,6 +762,7 @@ impl Formatting {
             context: self.section(Sec::Context),
             instruct: self.section(Sec::Instruct),
             reply: self.section(Sec::Reply),
+            display: self.section(Sec::Display),
         }
     }
 
@@ -798,6 +819,17 @@ impl Formatting {
             json!(if stops.is_empty() { String::new() } else { json!(stops).to_string() }),
         );
         for (k, v) in reply {
+            pu[k] = v;
+        }
+        let mut display = self.section(Sec::Display);
+        // The chat screen reads the streaming speed as a number.
+        let speed = text_of(&display, "streaming_speed")
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0)
+            .clamp(0, 9999);
+        display.insert("streaming_speed".into(), json!(speed));
+        for (k, v) in display {
             pu[k] = v;
         }
         pu["always_force_name2"] = self.get(field_of("always_force_name2"));
@@ -1011,6 +1043,7 @@ mod tests {
             context: f.section(Sec::Context),
             instruct: f.section(Sec::Instruct),
             reply: f.section(Sec::Reply),
+            display: f.section(Sec::Display),
         };
         let text = serde_yaml::to_string(&full).unwrap();
         let back: Formatting = serde_yaml::from_str(&text).unwrap();
@@ -1106,6 +1139,34 @@ mod tests {
         assert_eq!(warnings(st, "{{#if description}}x").len(), 1);
         assert!(warnings(field("chat_start"), "{{#if x}}").is_empty());
         assert!(validate(st, "{{#if description}}x").is_ok());
+    }
+
+    #[test]
+    fn the_streaming_speed_reaches_the_chat_screen_as_a_number() {
+        // The default is the old behaviour: shown as fast as it arrives.
+        let mut s = json!({});
+        Formatting::default().apply(&mut s);
+        assert_eq!(s["power_user"]["streaming_speed"], 0);
+        let mut f = Formatting::default();
+        f.set(field("streaming_speed"), json!("120"));
+        f.apply(&mut s);
+        assert_eq!(s["power_user"]["streaming_speed"], 120);
+        // A hand-edited file: a bare number, or rubbish, read generously.
+        let mut f: Formatting = serde_yaml::from_str("display:\n  streaming_speed: 45\n").unwrap();
+        f.apply(&mut s);
+        assert_eq!(s["power_user"]["streaming_speed"], 45);
+        f.set(field("streaming_speed"), json!("abc"));
+        f.apply(&mut s);
+        assert_eq!(s["power_user"]["streaming_speed"], 0);
+        // And only a whole number can be typed in.
+        let fd = field("streaming_speed");
+        assert!(validate(fd, "0").is_ok());
+        assert!(validate(fd, " 250 ").is_ok());
+        assert!(validate(fd, "9999").is_ok());
+        assert!(validate(fd, "10000").is_err());
+        assert!(validate(fd, "-1").is_err());
+        assert!(validate(fd, "fast").is_err());
+        assert!(validate(fd, "").is_err());
     }
 
     #[test]

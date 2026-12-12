@@ -1,6 +1,7 @@
 //! The plain data types of the chat screen: what a pending reply, an edit, a
 //! window or the completion menu is. `App` itself is in `mod.rs`.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Shown when a reply is asked for without an API connection.
@@ -9,7 +10,24 @@ pub(super) const NO_CONNECTION: &str =
 
 /// A reply that is currently streaming in.
 pub struct Pending {
+    /// Everything received so far. This is what finishing saves, whole,
+    /// whatever `shown` has reached.
     pub text: String,
+    /// Bytes of `text` revealed on screen so far (always on a char
+    /// boundary): the display throttle (`streaming_speed` in
+    /// `/formatting`) lets this lag behind `text.len()`. The generation
+    /// itself is never slowed down.
+    pub shown: usize,
+    /// Chunks received but not yet shown, oldest first: `(streamed tokens
+    /// in the chunk, its length in bytes)`. `shown` plus these lengths is
+    /// always `text.len()`.
+    pub queue: VecDeque<(usize, usize)>,
+    /// Tokens earned towards showing the queued chunks but not yet spent,
+    /// with the fraction kept, so a slow speed still advances a token (one
+    /// streamed piece) at a time.
+    pub credit: f64,
+    /// When `credit` was last topped up.
+    pub shown_at: Instant,
     /// True when this generation takes the place of the last assistant message
     /// (as a new swipe, or, with `reset`, instead of all its swipes).
     pub replace_last: bool,
@@ -23,6 +41,54 @@ pub struct Pending {
     /// A pass of `/summarize`: the text is a summary, not a reply, and is
     /// handled by `finish_summary_pass`.
     pub summary: bool,
+}
+
+impl Pending {
+    /// The part of the reply the screen may show right now.
+    pub fn shown_text(&self) -> &str {
+        &self.text[..self.shown.min(self.text.len())]
+    }
+
+    /// Add a received chunk and the streamed tokens it carries (0 = not
+    /// counted, shown as soon as its turn comes).
+    pub fn push_chunk(&mut self, text: &str, tokens: usize) {
+        self.text.push_str(text);
+        self.queue.push_back((tokens, text.len()));
+    }
+
+    /// Reveal more of the received text, at `tokens_per_sec` streamed
+    /// tokens per second (0 = everything, as it arrives): a chunk is shown
+    /// whole once the tokens it carries have been earned. Time spent with
+    /// nothing waiting to be shown earns no credit, so a long pause before
+    /// the first token does not flood the screen when it lands.
+    pub fn reveal(&mut self, tokens_per_sec: usize, now: Instant) {
+        if tokens_per_sec == 0 {
+            self.shown = self.text.len();
+            self.queue.clear();
+            self.credit = 0.0;
+            self.shown_at = now;
+            return;
+        }
+        if self.queue.is_empty() {
+            self.credit = 0.0;
+            self.shown_at = now;
+            return;
+        }
+        let dt = now.duration_since(self.shown_at).as_secs_f64();
+        self.shown_at = now;
+        self.credit += dt * tokens_per_sec as f64;
+        while let Some(&(tokens, len)) = self.queue.front() {
+            if tokens as f64 > self.credit {
+                break;
+            }
+            self.queue.pop_front();
+            self.shown += len;
+            self.credit -= tokens as f64;
+        }
+        if self.queue.is_empty() {
+            self.credit = 0.0;
+        }
+    }
 }
 
 /// Which greeting of the character card a chat's first message shows.
@@ -177,4 +243,88 @@ pub(super) enum WheelAction {
     Scroll,
     Ignore,
     Swipe(i32),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(at: Instant) -> Pending {
+        Pending {
+            text: String::new(),
+            shown: 0,
+            queue: VecDeque::new(),
+            credit: 0.0,
+            shown_at: at,
+            replace_last: false,
+            reset: false,
+            started: String::new(),
+            continue_from: None,
+            summary: false,
+        }
+    }
+
+    #[test]
+    fn reveal_is_instant_at_zero_and_paced_by_tokens_otherwise() {
+        let t0 = Instant::now();
+        // 0 tokens per second: everything, as it arrives (the default).
+        let mut p = pending(t0);
+        p.push_chunk("hello ", 1);
+        p.push_chunk("world", 1);
+        p.reveal(0, t0);
+        assert_eq!(p.shown_text(), "hello world");
+        // 10 tokens per second: 100ms earns one token's chunk, whole.
+        let mut p = pending(t0);
+        p.push_chunk("hello ", 1);
+        p.push_chunk("world", 1);
+        p.reveal(10, t0 + Duration::from_millis(50));
+        assert_eq!(p.shown_text(), ""); // half a token earns nothing yet
+        p.reveal(10, t0 + Duration::from_millis(100));
+        assert_eq!(p.shown_text(), "hello ");
+        // Enough time shows the rest, and the received text is untouched.
+        p.reveal(10, t0 + Duration::from_secs(5));
+        assert_eq!(p.shown_text(), "hello world");
+        assert_eq!(p.text, "hello world");
+        // A chunk the guard merged (several tokens) waits until they are earned.
+        let mut p = pending(t0);
+        p.push_chunk("hello world", 3);
+        p.reveal(10, t0 + Duration::from_millis(200));
+        assert_eq!(p.shown_text(), "");
+        p.reveal(10, t0 + Duration::from_millis(300));
+        assert_eq!(p.shown_text(), "hello world");
+    }
+
+    #[test]
+    fn reveal_does_not_bank_time_spent_with_nothing_to_show() {
+        let t0 = Instant::now();
+        let mut p = pending(t0);
+        // A long wait for the first token earns nothing.
+        p.reveal(10, t0 + Duration::from_secs(60));
+        p.push_chunk("hello ", 1);
+        p.push_chunk("world", 1);
+        p.reveal(
+            10,
+            t0 + Duration::from_secs(60) + Duration::from_millis(100),
+        );
+        assert_eq!(p.shown_text(), "hello ");
+    }
+
+    #[test]
+    fn reveal_shows_uncounted_chunks_and_stops_on_boundaries() {
+        let t0 = Instant::now();
+        // A multibyte token is shown whole: `shown` only ever lands on the
+        // boundaries the chunks themselves ended at.
+        let mut p = pending(t0);
+        p.push_chunk("h\u{e9}", 1);
+        p.push_chunk("llo", 1);
+        p.reveal(10, t0 + Duration::from_millis(100));
+        assert_eq!(p.shown_text(), "h\u{e9}");
+        assert_eq!(p.shown, "h\u{e9}".len());
+        // 0 tokens = not counted (a reply that was not streamed): shown at
+        // once, in queue order, whatever the speed.
+        let mut p = pending(t0);
+        p.push_chunk("whole reply", 0);
+        p.reveal(1, t0);
+        assert_eq!(p.shown_text(), "whole reply");
+    }
 }

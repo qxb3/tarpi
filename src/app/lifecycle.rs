@@ -6,6 +6,11 @@ use super::*;
 
 impl App {
     pub fn on_tick(&mut self) {
+        // A throttled stream keeps being drawn between chunks.
+        let tps = self.streaming_speed();
+        if let Some(p) = self.pending.as_mut().filter(|p| !p.summary) {
+            p.reveal(tps, Instant::now());
+        }
         self.health.tick(self.conn.as_ref());
         if self.stats_at.map_or(true, |t| t.elapsed() >= Duration::from_millis(400)) {
             self.update_stats();

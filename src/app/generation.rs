@@ -56,6 +56,15 @@ impl App {
         out
     }
 
+    /// How fast a streaming reply is drawn, in streamed tokens per second
+    /// (`streaming_speed` in `/formatting`; 0 = as fast as it arrives).
+    /// Display only: the received text is never held back from saving.
+    pub(super) fn streaming_speed(&self) -> usize {
+        let null = Value::Null;
+        let pu = self.settings.get("power_user").unwrap_or(&null);
+        ji64(pu, "streaming_speed", 0).clamp(0, 9999) as usize
+    }
+
     pub(super) fn trims_sentences(&self) -> bool {
         let null = Value::Null;
         let pu = self.settings.get("power_user").unwrap_or(&null);
@@ -126,6 +135,10 @@ impl App {
         self.gen_handle = Some(tokio::spawn(conn::run(direct, id, tx)));
         self.pending = Some(Pending {
             text: String::new(),
+            shown: 0,
+            queue: std::collections::VecDeque::new(),
+            credit: 0.0,
+            shown_at: Instant::now(),
             replace_last,
             reset,
             started: chat::now_iso(),
@@ -180,9 +193,14 @@ impl App {
             return; // stale event from a stopped generation
         }
         match ev {
-            GenEvent::Chunk(t) => {
+            GenEvent::Chunk(t, tokens) => {
+                let tps = self.streaming_speed();
+                let now = Instant::now();
                 if let Some(p) = self.pending.as_mut() {
-                    p.text.push_str(&t);
+                    p.push_chunk(&t, tokens);
+                    if !p.summary {
+                        p.reveal(tps, now);
+                    }
                 }
             }
             GenEvent::Usage(u) => {
