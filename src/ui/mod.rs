@@ -231,19 +231,28 @@ mod tests {
         assert_eq!(buf[(sx, sy)].fg, t.accent);
         assert!(buf[(sx, sy)].modifier.contains(ratatui::style::Modifier::BOLD));
         assert_eq!(buf[(sx, sy)].bg, t.panel_bg);
-        // The rail runs the whole height of the panel, the footer band and the
-        // padding under it included.
-        for yy in y..y + 2 {
-            assert_eq!(buf[(0, yy)].symbol(), "\u{2503}", "rail row {yy}");
-            assert_eq!(buf[(0, yy)].bg, Color::Reset, "rail bg row {yy}");
-        }
-        // One row of padding sits under the badge row (on the panel), then an
-        // empty row and the status row on the terminal's own background: it is
-        // the session line now (no title bar above the chat).
+        // The rail runs the panel's height: a full `┃` down to the footer
+        // row, then a heavy-up stub (`╹`, the top half of `┃`) on the
+        // padding row under it, connecting to the rail above and ending
+        // half a cell down with the panel instead of dangling past it.
+        assert_eq!(buf[(0, y)].symbol(), "\u{2503}", "rail at the footer row");
+        assert_eq!(buf[(0, y)].bg, Color::Reset, "rail bg at the footer row");
+        assert_eq!(buf[(0, y + 1)].symbol(), "\u{2579}", "rail foot stub");
+        assert_eq!(buf[(0, y + 1)].fg, t.accent, "rail foot fg");
+        assert_eq!(buf[(0, y + 1)].bg, Color::Reset, "rail foot bg");
+        // One row of padding sits under the badge row, but only half-height:
+        // upper-half blocks in the panel colour on the terminal's own
+        // background, running on unbroken from the badge row for half a
+        // cell (no black gap), so the panel ends there.
+        // Then the status row directly under the padding row, on the
+        // terminal's own background (no empty row between them): it is the
+        // session line now (no title bar above the chat).
         for x in 1..80 {
-            assert_eq!(buf[(x, y + 1)].bg, t.panel_bg, "composer foot cell {x}");
+            assert_eq!(buf[(x, y + 1)].symbol(), "\u{2580}", "composer foot cell {x}");
+            assert_eq!(buf[(x, y + 1)].fg, t.panel_bg, "composer foot fg {x}");
+            assert_eq!(buf[(x, y + 1)].bg, Color::Reset, "composer foot bg {x}");
         }
-        let status = y + 3;
+        let status = y + 2;
         assert_eq!(buf[(0, status)].bg, Color::Reset);
         assert_eq!(row("Tarpi/Tarpi01"), Some(status), "session line under the composer");
         assert!(row("1 message").is_some(), "chat totals");

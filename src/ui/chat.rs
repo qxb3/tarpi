@@ -10,7 +10,7 @@
 //!   header row on top is gone.
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use ratatui::Frame;
@@ -507,7 +507,10 @@ impl<'a> InputBox<'a> {
     /// Draw the Modern composer: a `┃` rail in the leftmost column, then a
     /// borderless shaded panel touching it, padding around the text, and a
     /// footer band under it (a blank row, the mode tag beside Send, then the
-    /// panel's bottom padding). Returns the card button's rectangle.
+    /// panel's bottom padding, drawn half-height: upper-half blocks in the
+    /// panel colour, so the panel (and the rail, ending in a heavy-up stub)
+    /// run on unbroken for half a cell under the footer row and stop there,
+    /// like opencode's). Returns the card button's rectangle.
     fn render_composer(&mut self, f: &mut Frame, area: Rect) -> Option<Rect> {
         let theme = self.theme;
         // The rail stands outside the panel, in its own column, so its colour
@@ -531,7 +534,8 @@ impl<'a> InputBox<'a> {
 
         // The rail says what the box is doing, the way the boxed frame does in
         // the Default theme: green while editing, orange while a reply streams.
-        // It runs the whole height of the panel.
+        // It runs the panel's height (its last cell is trimmed to a half
+        // block below, with the panel's half-height bottom padding).
         let rail_color = if self.app.is_editing() {
             theme.success
         } else if self.app.is_generating() {
@@ -658,6 +662,32 @@ impl<'a> InputBox<'a> {
                         .add_modifier(Modifier::BOLD),
                 )),
                 Rect::new(badge_x, meta_y, badge_w, 1),
+            );
+        }
+        // The panel's bottom padding row, half-height (see above): upper-half
+        // blocks in the panel colour on the terminal's own background, so
+        // the shaded panel runs on unbroken from the footer row for half a
+        // cell and ends there, instead of a full blank row or a black gap
+        // cutting across under the footer. Only when that padding row is
+        // really there (below the footer row), and only inside the panel.
+        // The rail ends with a heavy-up stub (`╹`, the top half of `┃` at
+        // the same thickness), so it connects to the rail above and stops
+        // at the same half-cell edge instead of dangling past it.
+        let pad_y = panel_area.y + panel_area.height.saturating_sub(1);
+        if pad_y > meta_y && panel_area.width > 0 {
+            let halves = "\u{2580}".repeat(panel_area.width as usize);
+            f.render_widget(
+                Paragraph::new(Span::styled(halves, Style::default().fg(theme.panel_bg)))
+                    .style(Style::default().bg(Color::Reset)),
+                Rect::new(panel_area.x, pad_y, panel_area.width, 1),
+            );
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    "\u{2579}",
+                    Style::default().fg(rail_color),
+                ))
+                .style(Style::default().bg(Color::Reset)),
+                Rect::new(area.x, pad_y, 1, 1),
             );
         }
         card
@@ -999,13 +1029,12 @@ pub fn draw_chat(f: &mut Frame, app: &mut App) -> ChatAreas {
     let mut input = InputBox::new(app, area.width, area.height, narrow, short);
     let input_h = input.height();
     if theme::current().frame == ThemeFrame::Composer {
-        // No title bar: the session line is drawn by `StatusBar` under the
-        // composer, so the messages get the top of the screen. One empty row
-        // keeps the composer's panel off the session line.
+        // No title bar: the session line is drawn by `StatusBar` right under
+        // the composer (the panel's half-height bottom padding is the only
+        // spacing between them), so the messages get the top of the screen.
         let chunks = Layout::vertical([
             Constraint::Min(1),
             Constraint::Length(input_h),
-            Constraint::Length(1),
             Constraint::Length(1),
         ])
         .split(area);
@@ -1017,7 +1046,7 @@ pub fn draw_chat(f: &mut Frame, app: &mut App) -> ChatAreas {
         let input_cursor = input.cursor();
         let input_area = input.app.input_area;
         let mut status = StatusBar { app: &*input.app };
-        let cmd_cursor = status.render(f, chunks[3]);
+        let cmd_cursor = status.render(f, chunks[2]);
         return ChatAreas {
             modal: modal_area(chunks[0]),
             input_area,
