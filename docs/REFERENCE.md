@@ -461,7 +461,7 @@ This kind uses Ollama's own API, `POST /api/generate` (default address `http://1
 - **Context template.** The "story string": `{{#if description}}...{{/if}}`, `{{description}}`, `{{personality}}`, `{{scenario}}`, `{{persona}}`, `{{system}}`, `{{char}}`, `{{user}}`. Also: where the story string goes (`prompt`: top of the prompt, or `chat`: into the history at a depth and as a system / user / assistant message), *Always add the name* (end a non-instruct prompt with `Name:`), *Example messages* (`gradual push-out`, `always include` or `never include`), the example separator and chat start, and the stop-on-separators / stop-on-names switches.
 - **Instruct template.** Instruct mode on/off, names (`none` / `force` / `always`), wrap and macros, the prefix and suffix of user, assistant and system messages, first / last assistant prefix, first / last user prefix, last system prefix, system-same-as-user, skip examples, the stop sequence, sequences as stop strings, and the story string prefix / suffix.
 - **Reply cleanup.** Trim unfinished sentences, collapse blank lines, single line, and custom stop strings (one per line, with or without macros).
-- **Display.** *Streaming speed*: how many streamed tokens per second of a reply are shown while it streams in (`0` = as fast as it arrives, the default; one streamed piece is one token, as the server sends it). This is display only — the reply is generated and saved at whatever speed the backend answers; a slower setting just draws it out on screen (the finished reply always appears whole, and a reply that was not streamed has no tokens to count, so it appears whole too).
+- **Display.** *Streaming speed*: how many streamed tokens per second of a reply are shown while it streams in (`0` = as fast as it arrives, the default; one streamed piece is one token, as the server sends it). This is display only — the reply is generated at whatever speed the backend answers; a slower setting just draws it out on screen. When the stream ends, whatever is left still types out at the set speed before the reply is completed and saved (Esc stops the wait and keeps everything received); a reply that was not streamed has no tokens to count, so it appears whole at once.
 
 **Presets (press `p`).** They are starting points for the part the cursor is in.
 
@@ -473,7 +473,7 @@ This kind uses Ollama's own API, `POST /api/generate` (default address `http://1
 | --- | --- |
 | ↑ / ↓ (`k` / `j`), PgUp / PgDn, Home / End | Select a setting (click works too; a second click acts on it). |
 | Enter | Edit a text (in NORMAL mode when `vim.enabled`; Enter accepts a one-line text), or flip / step the setting. |
-| ← / → (`h` / `l`) | Flip a switch or step through the choices. |
+| ← / → (`h` / `l`) | Flip a switch, step through the choices, or step the streaming speed (`‹ … ›`; Shift+←/→ steps it by 10). |
 | Tab / Shift+Tab | Jump to the next / previous section. |
 | `r` / `R` | Reset the setting / every setting to its default. |
 | `u` | Undo the last change (as many times as you like). |

@@ -103,6 +103,7 @@ impl App {
             started: chat::now_iso(),
             continue_from: None,
             summary: true,
+            end: None,
         });
         self.scroll = 0;
         self.status = None;

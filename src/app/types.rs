@@ -41,6 +41,11 @@ pub struct Pending {
     /// A pass of `/summarize`: the text is a summary, not a reply, and is
     /// handled by `finish_summary_pass`.
     pub summary: bool,
+    /// The stream has ended but the display throttle still has chunks to
+    /// show: the finish is parked here and the reply is only completed
+    /// once `queue` has drained at the streaming speed (Esc completes it
+    /// at once, keeping everything received).
+    pub(super) end: Option<Outcome>,
 }
 
 impl Pending {
@@ -261,6 +266,7 @@ mod tests {
             started: String::new(),
             continue_from: None,
             summary: false,
+            end: None,
         }
     }
 

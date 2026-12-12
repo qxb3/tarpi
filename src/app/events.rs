@@ -410,6 +410,63 @@ mod tests {
         assert_eq!(a.input.text, "hello\n");
     }
 
+    fn pending_with(chunks: &[(&str, usize)]) -> Pending {
+        let mut p = Pending {
+            text: String::new(),
+            shown: 0,
+            queue: std::collections::VecDeque::new(),
+            credit: 0.0,
+            shown_at: Instant::now(),
+            replace_last: false,
+            reset: false,
+            started: String::new(),
+            continue_from: None,
+            summary: false,
+            end: None,
+        };
+        for (text, tokens) in chunks {
+            p.push_chunk(text, *tokens);
+        }
+        p
+    }
+
+    #[tokio::test]
+    async fn a_finished_stream_drains_at_streaming_speed_before_the_reply_lands() {
+        let mut a = app();
+        a.settings = serde_json::json!({"power_user": {"streaming_speed": 9999}});
+        a.pending = Some(pending_with(&[("hello ", 1), ("world", 1)]));
+        let before = a.chat.messages.len();
+        // The stream is over, but two tokens are still undrawn: the reply
+        // must not land whole yet.
+        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+        assert!(a.pending.is_some(), "reply finished while tokens were still undrawn");
+        assert_eq!(a.chat.messages.len(), before);
+        // Ticks draw the rest out; only then does the reply complete.
+        for _ in 0..100 {
+            if a.pending.is_none() {
+                break;
+            }
+            a.on_tick().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(a.pending.is_none(), "drained reply never finished");
+        let last = a.chat.messages.last().expect("reply landed");
+        assert_eq!(crate::chat::mes(last), "hello world");
+    }
+
+    #[tokio::test]
+    async fn a_finished_stream_with_nothing_queued_finishes_at_once() {
+        let mut a = app();
+        a.settings = serde_json::json!({"power_user": {"streaming_speed": 5}});
+        let mut p = pending_with(&[("hi", 1)]);
+        p.reveal(0, Instant::now()); // shown, queue empty
+        a.pending = Some(p);
+        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+        assert!(a.pending.is_none(), "nothing queued: no reason to wait");
+        let last = a.chat.messages.last().expect("reply landed");
+        assert_eq!(crate::chat::mes(last), "hi");
+    }
+
     #[tokio::test]
     async fn shift_enter_keeps_an_edit_open_in_normal_mode() {
         let mut a = app();

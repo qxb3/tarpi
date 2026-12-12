@@ -144,6 +144,7 @@ impl App {
             started: chat::now_iso(),
             continue_from,
             summary: false,
+            end: None,
         });
         self.scroll = 0;
         self.status = None;
@@ -211,9 +212,31 @@ impl App {
                     self.reported_pending = Some(u.prompt_tokens + u.completion_tokens);
                 }
             }
-            GenEvent::Done => self.finish_generation(Outcome::Done).await,
-            GenEvent::Error(e) => self.finish_generation(Outcome::Failed(e)).await,
+            GenEvent::Done => self.end_generation(Outcome::Done).await,
+            GenEvent::Error(e) => self.end_generation(Outcome::Failed(e)).await,
         }
+    }
+
+    /// The stream ended. If the display throttle (`streaming_speed`) still
+    /// has chunks to show, the finish waits: the outcome is parked on the
+    /// pending reply and the ticks draw the rest out at the set speed
+    /// before the reply is completed (and saved) — the end of the stream
+    /// does not dump the whole message on screen at once. Esc
+    /// (`cancel_generation`) still finishes at once, keeping everything
+    /// received. A summary is not drawn while it streams, so it never waits.
+    pub(super) async fn end_generation(&mut self, outcome: Outcome) {
+        let lagging = self.streaming_speed() > 0
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| !p.summary && !p.queue.is_empty());
+        if lagging {
+            if let Some(p) = self.pending.as_mut() {
+                p.end = Some(outcome);
+            }
+            return;
+        }
+        self.finish_generation(outcome).await;
     }
 
     pub(super) async fn cancel_generation(&mut self) {

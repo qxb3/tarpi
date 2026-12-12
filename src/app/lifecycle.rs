@@ -5,7 +5,7 @@
 use super::*;
 
 impl App {
-    pub fn on_tick(&mut self) {
+    pub async fn on_tick(&mut self) {
         // A throttled stream keeps being drawn between chunks.
         let tps = self.streaming_speed();
         if let Some(p) = self.pending.as_mut().filter(|p| !p.summary) {
@@ -29,6 +29,19 @@ impl App {
         if let Some((_, _, when)) = &self.status {
             if when.elapsed() >= Duration::from_secs(10) {
                 self.status = None;
+            }
+        }
+        // The stream ended while the display throttle still had chunks to
+        // show (see `end_generation`): now that the queue has drained at
+        // the set speed, complete the reply with the parked outcome.
+        let drained = self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.end.is_some() && p.queue.is_empty());
+        if drained {
+            let outcome = self.pending.as_mut().and_then(|p| p.end.take());
+            if let Some(outcome) = outcome {
+                self.finish_generation(outcome).await;
             }
         }
     }

@@ -252,7 +252,9 @@ impl Tui {
         }
     }
 
-    /// Left / Right: flip a switch or step through a list of choices.
+    /// Left / Right: flip a switch, step through a list of choices, or step
+    /// the streaming speed (`dir` is ±1, or ±10 with Shift). Enter on the
+    /// speed still opens the text editor, for an exact number.
     fn adjust(&mut self, dir: i32) {
         let Some(fd) = self.field() else {
             return;
@@ -268,10 +270,17 @@ impl Tui {
                     .iter()
                     .position(|o| Some(*o) == cur.as_str())
                     .unwrap_or(0) as i32;
-                let j = (i + dir).rem_euclid(opts.len() as i32) as usize;
+                let j = (i + dir.signum()).rem_euclid(opts.len() as i32) as usize;
                 self.set(fd, json!(opts[j]));
             }
-            Kind::Text => {}
+            Kind::Text => {
+                if fd.key == "streaming_speed" {
+                    let cur = self.fmt.get(fd);
+                    let n: i64 = cur.as_str().unwrap_or("").trim().parse().unwrap_or(0);
+                    let n = (n + dir as i64).clamp(0, 9999);
+                    self.set(fd, json!(n.to_string()));
+                }
+            }
         }
     }
 
@@ -484,6 +493,7 @@ impl Tui {
 
     fn on_key_plain(&mut self, k: KeyEvent) {
         self.status = None;
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.try_quit(),
             KeyCode::Char('s') => self.save(),
@@ -497,6 +507,8 @@ impl Tui {
             KeyCode::Down | KeyCode::Char('j') => self.move_row(1),
             KeyCode::PageUp => (0..8).for_each(|_| self.move_row(-1)),
             KeyCode::PageDown => (0..8).for_each(|_| self.move_row(1)),
+            KeyCode::Left if shift => self.adjust(-10),
+            KeyCode::Right if shift => self.adjust(10),
             KeyCode::Left | KeyCode::Char('h') => self.adjust(-1),
             KeyCode::Right | KeyCode::Char('l') => self.adjust(1),
             KeyCode::Home => {
@@ -794,6 +806,11 @@ pub(crate) fn centered(area: Rect, w: u16, h: u16) -> Rect {
     )
 }
 
+/// A value Left / Right change, as `‹ value ›` (like the lorebook editor).
+fn arrows(v: &str) -> String {
+    format!("\u{2039} {} \u{203a}", v)
+}
+
 fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> {
     match t.rows[idx] {
         Row::Blank => Line::from(""),
@@ -814,6 +831,20 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                         "[ ] off"
                     };
                     (s.to_string(), false)
+                }
+                _ if fd.key == "streaming_speed" => {
+                    let raw = v.as_str().unwrap_or("");
+                    match raw.trim().parse::<i64>() {
+                        Ok(n) => (arrows(&format!("{} tok/s", n)), false),
+                        Err(_) => {
+                            let s = formatting::esc(raw);
+                            let empty = s.is_empty();
+                            (
+                                if empty { "(empty)".to_string() } else { s },
+                                empty,
+                            )
+                        }
+                    }
                 }
                 _ => {
                     let s = formatting::esc(v.as_str().unwrap_or(""));
@@ -1530,6 +1561,39 @@ mod tests {
             assert!(!seen.contains(&bg), "two modes share a colour");
             seen.push(bg);
         }
+    }
+
+    #[test]
+    fn the_streaming_speed_steps_like_a_lorebook_value() {
+        let mut t = Tui::new(Formatting::default());
+        select(&mut t, "streaming_speed");
+        let fd = FIELDS.iter().find(|f| f.key == "streaming_speed").unwrap();
+        assert_eq!(t.fmt.get(fd), json!("0"));
+        // Shown as `‹ value ›`, like the lorebook editor's stepped values.
+        let shown = |t: &Tui| -> String {
+            row_line(t, t.row, 80, 24)
+                .spans
+                .iter()
+                .map(|s| s.content.clone().into_owned())
+                .collect()
+        };
+        assert!(shown(&t).contains("\u{2039} 0 tok/s \u{203a}"), "{}", shown(&t));
+        t.adjust(1);
+        assert_eq!(t.fmt.get(fd), json!("1"));
+        t.adjust(10); // Shift+Right
+        assert_eq!(t.fmt.get(fd), json!("11"));
+        assert!(shown(&t).contains("\u{2039} 11 tok/s \u{203a}"), "{}", shown(&t));
+        t.adjust(-10);
+        assert_eq!(t.fmt.get(fd), json!("1"));
+        t.adjust(-10); // clamped at 0
+        assert_eq!(t.fmt.get(fd), json!("0"));
+        // An exact value typed (or hand-edited) in still steps from there,
+        // and Enter still opens the text editor for it.
+        t.set(fd, json!("45"));
+        t.adjust(1);
+        assert_eq!(t.fmt.get(fd), json!("46"));
+        t.begin_edit();
+        assert!(matches!(t.modal, Modal::Multi(_)));
     }
 
     #[test]

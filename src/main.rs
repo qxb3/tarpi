@@ -548,7 +548,7 @@ async fn run_tui(
                 if connect::server_lost() {
                     app.should_quit = true;
                 }
-                app.on_tick()
+                app.on_tick().await
             }
         }
         if app.open_api {

@@ -155,7 +155,7 @@ pub static FIELDS: &[Field] = &[
     fld(Sec::Reply, "custom_stopping_strings_macro", "Macros in stop strings", Kind::Toggle, "true",
         "Replace {{char}} and {{user}} inside the custom stop strings."),
     fld(Sec::Display, "streaming_speed", "Streaming speed", Kind::Text, "0",
-        "Streamed tokens per second shown while a reply streams in (one streamed piece is one token, as the server sends it). 0 = as fast as it arrives. Display only: the reply itself is not slowed down, and the finished reply is always shown whole."),
+        "Streamed tokens per second shown while a reply streams in (one streamed piece is one token, as the server sends it). Left/Right step by 1 (Shift: 10), Enter types an exact number. 0 = as fast as it arrives. Display only: the reply itself is not slowed down; when the stream ends the rest still types out at this speed (Esc skips the wait)."),
 ];
 
 impl Field {
