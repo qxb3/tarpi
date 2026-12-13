@@ -114,7 +114,26 @@ impl App {
                 }
                 "system" | "sys" | "sysprompt" | "system-prompt" => {
                     self.input.clear();
-                    self.open_sysprompt_picker().await;
+                    // An active RP preset owns the system prompt (its
+                    // `main` block, with `/system` only filling an empty
+                    // one): while one is on, `/system` is off. The built-in
+                    // `none` preset does not count: its empty `main` is
+                    // exactly what `/system` fills.
+                    if let Some(p) = self
+                        .preset
+                        .as_ref()
+                        .filter(|p| p.id != crate::preset::NONE_ID)
+                    {
+                        self.set_status(
+                            format!(
+                                "/system is off while preset {} is on \u{2014} switch preset in /preset (none) to use it",
+                                p.name
+                            ),
+                            true,
+                        );
+                    } else {
+                        self.open_sysprompt_picker().await;
+                    }
                 }
                 "preset" | "presets" => {
                     self.input.clear();
