@@ -38,6 +38,7 @@ impl App {
                     return;
                 }
                 self.input_scroll = None;
+                self.hist_pos = None;
                 if self.input.mode == Mode::Command {
                     self.input.command_paste(&s);
                 } else {
@@ -239,8 +240,14 @@ impl App {
             KeyCode::Char('k') if ctrl => self.continue_message().await,
             KeyCode::Char('a') if ctrl => self.input.home(),
             KeyCode::Char('e') if ctrl => self.input.end(),
-            KeyCode::Char('u') if ctrl => self.input.clear_undoable(),
-            KeyCode::Char('w') if ctrl => self.input.delete_word_back(),
+            KeyCode::Char('u') if ctrl => {
+                self.hist_pos = None;
+                self.input.clear_undoable()
+            }
+            KeyCode::Char('w') if ctrl => {
+                self.hist_pos = None;
+                self.input.delete_word_back()
+            }
             // Plain Left / Right browse swipes while the box has no draft and no
             // message is being edited; otherwise they move the text cursor.
             KeyCode::Left if ctrl && !alt && self.input.is_empty() && self.editing.is_none() => {
@@ -274,6 +281,7 @@ impl App {
                 // writes a new line in every mode (NORMAL / VISUAL above).
                 let shift = k.modifiers.contains(KeyModifiers::SHIFT);
                 if shift && !ctrl && !alt {
+                    self.hist_pos = None;
                     self.input.insert_char('\n');
                     self.scroll = 0;
                 } else {
@@ -282,11 +290,20 @@ impl App {
             }
             KeyCode::Char(c) if (!ctrl && !alt) || (ctrl && alt) => {
                 // The NORMAL-mode keys (default `qq`, typed quickly) leave INSERT mode.
+                // Typing ends any history walk at once (not lazily on the
+                // next Up/Down), so no stale walk state lingers.
+                self.hist_pos = None;
                 self.input.type_char(c);
                 self.scroll = 0;
             }
-            KeyCode::Backspace => self.input.backspace(),
-            KeyCode::Delete => self.input.delete(),
+            KeyCode::Backspace => {
+                self.hist_pos = None;
+                self.input.backspace()
+            }
+            KeyCode::Delete => {
+                self.hist_pos = None;
+                self.input.delete()
+            }
             KeyCode::Left if alt && !ctrl => self.input.word_left(self.input_w),
             KeyCode::Right if alt && !ctrl => self.input.word_right(self.input_w),
             KeyCode::Left => self.input.left(),
@@ -494,13 +511,13 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    /// An app whose message history is in memory only (populated directly,
-    /// no sending: that would reload the real API connection and generate).
+    /// An app whose history is in memory only (populated directly, no
+    /// sending: that would reload the real API connection and generate).
     fn app_with_msg_hist() -> App {
         let mut a = app();
-        a.msg_hist = crate::history::History::at_messages(None);
-        a.msg_hist.add("first message");
-        a.msg_hist.add("second message");
+        a.hist = crate::history::History::at(None);
+        a.hist.add("first message");
+        a.hist.add("second message");
         a
     }
 
@@ -540,7 +557,7 @@ mod tests {
     #[tokio::test]
     async fn up_down_do_not_scroll_without_a_history_walk() {
         let mut a = app_with_msg_hist();
-        a.msg_hist = crate::history::History::at_messages(None);
+        a.hist = crate::history::History::at(None);
         a.scroll = 5;
         a.on_key(key(KeyCode::Up)).await;
         a.on_key(key(KeyCode::Down)).await;
@@ -548,10 +565,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_command_is_recorded_and_walked_back() {
+        let mut a = app();
+        a.hist = crate::history::History::at(None);
+        a.input.insert_str("/help");
+        a.on_key(key(KeyCode::Enter)).await;
+        assert_eq!(a.hist.len(), 1, "the run command was not recorded");
+        assert_eq!(a.hist.get(0).map(|s| s.as_str()), Some("/help"));
+        a.show_help = false;
+        // Up on the empty box brings the command back...
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "/help");
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.input.text, "");
+        // ...and so does Up on a bare `/`.
+        a.input.insert_str("/");
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "/help");
+    }
+
+    #[tokio::test]
+    async fn commands_recallable_after_a_message_walk() {
+        let mut a = app_with_msg_hist();
+        a.hist.add("/chats");
+        // Walk the history first (leaves hist_pos set): the command is the
+        // newest entry overall, the messages before it.
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "/chats");
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "second message");
+        // Back to an empty box, type a slash like a user would, press Up.
+        a.input.clear();
+        a.on_key(key(KeyCode::Char('/'))).await;
+        assert_eq!(a.input.text, "/");
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.input.text, "/chats", "bare / + Up should recall the command");
+    }
+
+    #[tokio::test]
     async fn the_command_walk_from_a_bare_slash_still_works() {
         let mut a = app();
-        a.cmd_hist = crate::history::History::at(None);
-        a.cmd_hist.add("/chats");
+        a.hist = crate::history::History::at(None);
+        a.hist.add("/chats");
         a.input.insert_str("/");
         a.on_key(key(KeyCode::Up)).await;
         assert_eq!(a.input.text, "/chats");

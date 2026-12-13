@@ -41,16 +41,16 @@ impl App {
         }
     }
 
-    /// History walk. Up on a bare `/` puts the newest command that was run
-    /// before in the box; Up on a normal (single-line) draft does the same
-    /// with the messages sent before. Then Up goes further back and Down
-    /// forward, and Down past the newest puts back what was in the box when
-    /// the walk started. Typing or editing anything ends the walk (the keys
-    /// then do what they always did, this press included). A multi-line
-    /// draft is left to the cursor keys: a walk only starts from a
-    /// single-line draft, though a recalled entry may itself be several
-    /// lines and still be walked through. Tab / Shift+Tab stay the command
-    /// menu's keys.
+    /// History walk. Up puts the newest thing sent or run before in the box
+    /// (a message or a `/command`, in the order they happened); then Up goes
+    /// further back and Down forward, and Down past the newest puts back
+    /// what was in the box when the walk started. Typing or editing anything
+    /// ends the walk (the keys then do what they always did, this press
+    /// included — except on a bare `/`, see below). A multi-line draft is
+    /// left to the cursor keys: a walk only starts from a single-line draft
+    /// (an empty box, a normal one, or a bare `/`), though a recalled entry
+    /// may itself be several lines and still be walked through. Tab /
+    /// Shift+Tab stay the command menu's keys.
     /// Returns false when the key is not for the history.
     pub(super) fn history_key(&mut self, k: &KeyEvent) -> bool {
         if self.input.mode != Mode::Insert
@@ -66,39 +66,32 @@ impl App {
         };
         // A walk only goes on while the box still shows the entry it put there.
         if let Some(p) = self.hist_pos {
-            let shown = if self.hist_msg {
-                self.msg_hist.get(p)
-            } else {
-                self.cmd_hist.get(p)
-            };
-            if shown != Some(&self.input.text) {
+            if self.hist.get(p) != Some(&self.input.text) {
                 // Edited since: the walk is over, and this press is not
-                // reused to start a new one.
+                // reused to start a new one — unless the box is now a bare
+                // `/` or empty, which starts a walk right away. Wasting the
+                // press there would let the completion menu fill a command
+                // name over the `/`, after which no walk could ever start
+                // again (the history would seem lost).
                 self.hist_pos = None;
-                self.hist_msg = false;
-                return false;
+                if self.input.text != "/" && !self.input.text.is_empty() {
+                    return false;
+                }
             }
         }
-        // Only Up starts a walk: from a bare `/` (commands) or from a
-        // single-line normal draft (messages).
+        // Only Up starts a walk: from a bare `/`, an empty box, or a
+        // single-line normal draft. (A half-typed `/word` belongs to the
+        // completion menu below.)
         if self.hist_pos.is_none() {
             if !up {
                 return false;
             }
-            if self.input.text == "/" {
-                self.hist_msg = false;
-            } else if !self.input.text.starts_with('/') && !self.input.text.contains('\n') {
-                self.hist_msg = true;
-            } else {
+            let text = &self.input.text;
+            if !(text == "/" || (!text.starts_with('/') && !text.contains('\n'))) {
                 return false;
             }
         }
-        let n = if self.hist_msg {
-            self.msg_hist.len()
-        } else {
-            self.cmd_hist.len()
-        };
-        let Some(step) = crate::history::walk(self.hist_pos, up, n) else {
+        let Some(step) = crate::history::walk(self.hist_pos, up, self.hist.len()) else {
             return false;
         };
         let to = match step {
@@ -107,7 +100,6 @@ impl App {
                 // Past the newest: back to what was there before.
                 let draft = std::mem::take(&mut self.hist_draft);
                 self.hist_pos = None;
-                self.hist_msg = false;
                 self.comp = Comp::default();
                 self.set_input_text(draft);
                 return true;
@@ -116,11 +108,7 @@ impl App {
         if self.hist_pos.is_none() {
             self.hist_draft = self.input.text.clone();
         }
-        let entry = if self.hist_msg {
-            self.msg_hist.get(to).cloned()
-        } else {
-            self.cmd_hist.get(to).cloned()
-        };
+        let entry = self.hist.get(to).cloned();
         let Some(entry) = entry else {
             return false;
         };

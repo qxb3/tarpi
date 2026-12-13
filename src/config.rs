@@ -541,8 +541,9 @@ pub fn history_path() -> Option<PathBuf> {
     dir().map(|d| d.join("command_history"))
 }
 
-/// `~/.config/tarpi/message_history`: the ordinary messages sent in chats
-/// (see `history`).
+/// `~/.config/tarpi/message_history`: the separate message history of older
+/// versions, merged into `command_history` on load and then removed (see
+/// `history`).
 pub fn message_history_path() -> Option<PathBuf> {
     dir().map(|d| d.join("message_history"))
 }
