@@ -379,6 +379,50 @@ pub fn add_swipe(m: &mut Value, text: &str, model: &str, started: &str, finished
     set_swipe(m, n - 1);
 }
 
+/// The reasoning stored on a message (its current swipe's `extra`), shown
+/// dimmed above the reply and never sent back as part of the text.
+pub fn reasoning_of(m: &Value) -> Option<&str> {
+    m.get("extra")
+        .and_then(|e| e.get("reasoning"))
+        .and_then(|r| r.as_str())
+        .filter(|r| !r.trim().is_empty())
+}
+
+/// Set (or, with `None`/blank, clear) a reply's reasoning on the message
+/// and on its current swipe's info, so flipping swipes keeps each reply's
+/// own thoughts with it and a regenerated reply never inherits stale ones.
+pub fn set_reasoning(m: &mut Value, reasoning: Option<&str>) {
+    fn apply(extra: &mut Value, reasoning: Option<&str>) {
+        match reasoning.filter(|r| !r.trim().is_empty()) {
+            Some(r) => extra["reasoning"] = json!(r),
+            None => {
+                if let Some(obj) = extra.as_object_mut() {
+                    obj.remove("reasoning");
+                }
+            }
+        }
+    }
+    if m.get("extra").is_none() {
+        m["extra"] = json!({});
+    }
+    if let Some(extra) = m.get_mut("extra") {
+        apply(extra, reasoning);
+    }
+    let idx = crate::jv::ji64(m, "swipe_id", 0).max(0) as usize;
+    if let Some(info) = m
+        .get_mut("swipe_info")
+        .and_then(|s| s.as_array_mut())
+        .and_then(|a| a.get_mut(idx))
+    {
+        if info.get("extra").is_none() {
+            info["extra"] = json!({});
+        }
+        if let Some(extra) = info.get_mut("extra") {
+            apply(extra, reasoning);
+        }
+    }
+}
+
 /// Replace a message with a freshly generated reply and drop every swipe it
 /// had: afterwards it has exactly one swipe (what /regen and Ctrl+R do).
 pub fn reset_swipes(m: &mut Value, text: &str, model: &str, started: &str, finished: &str) {

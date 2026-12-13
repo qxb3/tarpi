@@ -66,6 +66,10 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     cmd("persona", "", "choose who you are in the chat"),
     cmd("system", "", "choose, create or edit the system prompt"),
+    cmd("preset", "", "choose or edit the RP preset (SillyTavern preset)"),
+    cmd_args("preset-import", "", "import an RP preset JSON file"),
+    cmd("impersonate", "imp", "write your next message for you"),
+    cmd("edit", "e", "edit mode: click a message to edit it (Ctrl+E)"),
     cmd("prompt", "", "show the whole prompt of the next reply"),
     cmd("note", "an", "edit the Author's Note of this chat"),
     cmd("memory", "", "vector memory: recall older messages"),
@@ -155,8 +159,8 @@ mod tests {
 
     #[test]
     fn import_is_offered() {
-        assert_eq!(names("imp"), vec!["import"]);
-        assert_eq!(names("i"), vec!["import"]);
+        assert_eq!(names("imp"), vec!["import", "impersonate"]);
+        assert_eq!(names("i"), vec!["import", "impersonate"]);
     }
 
     #[test]

@@ -13,6 +13,7 @@ impl App {
         history_end: usize,
         continue_last: bool,
         nudge: Option<&str>,
+        impersonate: bool,
     ) -> anyhow::Result<conn::DirectRequest> {
         let history = &self.chat.messages[..history_end];
         let (history, continue_text) = match history.split_last() {
@@ -33,9 +34,16 @@ impl App {
             nudge,
             standalone: crate::lorestore::active_books(&self.character.avatar),
             card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
+            preset: self.preset.as_ref(),
+            impersonate,
+            regex_engine: Some(&self.regex_engine),
         });
         let mut req = conn::build_request(c, &tp.prompt, &tp.messages, &tp.stop)?;
         req.guard = tp.guard;
+        // Reasoning is only pulled apart under an RP preset (which also
+        // decides whether thoughts are shown); without one, `<think>`
+        // text stays ordinary reply text exactly as before.
+        req.extract_think = self.preset.is_some();
         Ok(req)
     }
 
@@ -87,6 +95,32 @@ impl App {
         Some(out)
     }
 
+    /// Whether reasoning is kept and shown: only under an RP preset that
+    /// shows thoughts (`show_thoughts`).
+    pub(super) fn show_reasoning(&self) -> bool {
+        self.preset.as_ref().map(|p| p.show_thoughts).unwrap_or(false)
+    }
+
+    /// `/impersonate`: write the user's next message for them (into the
+    /// input box, never into the chat). The prompt comes from the active
+    /// preset when it carries one, else the built-in default — no preset
+    /// is required.
+    pub(super) async fn start_impersonate(&mut self) {
+        if self.is_generating() {
+            self.set_status("still generating \u{2014} press Esc to stop it first", false);
+            return;
+        }
+        if self.editing.is_some() {
+            self.set_status(
+                "finish editing first (Enter save \u{b7} Esc cancel)",
+                false,
+            );
+            return;
+        }
+        self.next_impersonate = true;
+        self.start_generation_mode(false, false, false).await;
+    }
+
     pub(super) async fn start_generation(&mut self, replace_last: bool) {
         self.start_generation_mode(replace_last, false, false).await;
     }
@@ -94,6 +128,7 @@ impl App {
     pub(super) async fn start_generation_mode(&mut self, replace_last: bool, continue_last: bool, reset: bool) {
         // A nudge belongs to this one call, whether or not it gets to run.
         let nudge = self.next_nudge.take();
+        let impersonate = std::mem::take(&mut self.next_impersonate);
         if self.is_generating() {
             return;
         }
@@ -121,7 +156,7 @@ impl App {
             self.set_status(NO_CONNECTION, true);
             return;
         };
-        let direct = match self.build_direct_request(&c, history_end, continue_last, nudge.as_deref()) {
+        let direct = match self.build_direct_request(&c, history_end, continue_last, nudge.as_deref(), impersonate) {
             Ok(r) => r,
             Err(e) => {
                 self.set_status(format!("{:#}", e), true);
@@ -144,6 +179,8 @@ impl App {
             started: chat::now_iso(),
             continue_from,
             summary: false,
+            impersonate,
+            reasoning: String::new(),
             end: None,
         });
         self.scroll = 0;
@@ -256,6 +293,41 @@ impl App {
 
         if p.summary {
             self.finish_summary_pass(p, outcome).await;
+            return;
+        }
+
+        if p.impersonate {
+            // The user's would-be message: into the input box for editing,
+            // never into the chat (and never saved).
+            let mut text = self.clean_reply(&p.text);
+            let user_prefix = format!("{}:", self.user_name);
+            if let Some(rest) = text.strip_prefix(&user_prefix) {
+                text = rest.trim_start().to_string();
+            }
+            match outcome {
+                Outcome::Done if !text.is_empty() => {
+                    self.input.clear();
+                    self.input.insert_str(&text);
+                    self.input.enter_insert();
+                    self.set_status(
+                        "impersonation in the box \u{2014} edit and Enter to send",
+                        false,
+                    );
+                }
+                Outcome::Done => {
+                    self.set_status("the model returned an empty impersonation", true)
+                }
+                Outcome::Stopped if !text.is_empty() => {
+                    self.input.clear();
+                    self.input.insert_str(&text);
+                    self.input.enter_insert();
+                    self.set_status("stopped (partial impersonation in the box)", false);
+                }
+                Outcome::Stopped => self.set_status("stopped", false),
+                Outcome::Failed(e) => {
+                    self.set_status(format!("generation failed: {}", e), true)
+                }
+            }
             return;
         }
 

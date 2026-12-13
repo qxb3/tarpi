@@ -40,6 +40,21 @@ impl App {
     pub(super) async fn cancel_card_modal(&mut self) {
         let dirty = self.card_modal.as_ref().map(|m| m.dirty()).unwrap_or(false);
         self.card_modal = None;
+        if self.preset_block_edit.take().is_some() {
+            // Back to the block manager (still open underneath).
+            if dirty {
+                self.set_status("preset block: changes discarded", false);
+            }
+            return;
+        }
+        if self.preset_form_edit.take().is_some() {
+            // Back to the preset window.
+            self.open_preset_picker().await;
+            if dirty {
+                self.set_status("preset: changes discarded", false);
+            }
+            return;
+        }
         if self.persona_edit.take().is_some() {
             // Back to the persona window.
             self.open_persona_picker().await;
@@ -86,6 +101,14 @@ impl App {
     /// (Ctrl+S, `:w`, Save) unless `close` is set (`:wq`). On a failure it
     /// stays open either way (what was already written counts as saved).
     pub(super) async fn save_card_modal(&mut self, close: bool) {
+        if self.preset_block_edit.is_some() {
+            self.save_preset_block_form(close).await;
+            return;
+        }
+        if self.preset_form_edit.is_some() {
+            self.save_preset_form(close).await;
+            return;
+        }
         if self.persona_edit.is_some() {
             self.save_persona_form(close).await;
             return;

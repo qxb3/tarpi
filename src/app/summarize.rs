@@ -103,6 +103,8 @@ impl App {
             started: chat::now_iso(),
             continue_from: None,
             summary: true,
+            impersonate: false,
+            reasoning: String::new(),
             end: None,
         });
         self.scroll = 0;

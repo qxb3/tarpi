@@ -471,8 +471,15 @@ impl Component for PickerView<'_> {
             area
         } else {
             let w = area.width.min(76);
-            // The frame + one row per entry, but never the whole screen.
-            let want = vis.len().max(1) as u16 + theme.window_chrome(true, true);
+            // The frame + one row per entry (+ the footer's guide lines
+            // when the window carries any, e.g. `/preset`'s extra keys),
+            // but never the whole screen.
+            let foot_extra = if p.footer.is_empty() {
+                0
+            } else {
+                p.footer.len() as u16 + 1
+            };
+            let want = vis.len().max(1) as u16 + theme.window_chrome(true, true) + foot_extra;
             let h = want
                 .min(area.height.saturating_sub(2))
                 .max(3)
@@ -539,7 +546,7 @@ impl Component for PickerView<'_> {
         // Guide lines at the bottom, only when the list still has room above them.
         let foot_n = p.footer.len() as u16;
         let (list, foot) =
-            if self.full && foot_n > 0 && inner.height >= foot_n + 1 + vis.len().max(1) as u16 {
+            if foot_n > 0 && inner.height >= foot_n + 1 + vis.len().max(1) as u16 {
                 let lh = inner.height - foot_n - 1;
                 (
                     Rect::new(inner.x, inner.y, inner.width, lh),

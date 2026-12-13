@@ -25,6 +25,9 @@ impl App {
             nudge: None,
             standalone: crate::lorestore::active_books(&self.character.avatar),
             card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
+            preset: self.preset.as_ref(),
+            impersonate: false,
+            regex_engine: Some(&self.regex_engine),
         });
         let chars = tp.prompt.chars().count();
         let tokens = prompt::est_tokens(&tp.prompt, self.chars_per_token);
@@ -64,14 +67,21 @@ impl App {
                 post_text
             );
         }
+        let mut title = format!(
+            " \u{b7} {} characters \u{b7} ~{} tokens ",
+            chars,
+            summary::fmt_tokens(tokens)
+        );
+        if let Some(p) = &self.preset {
+            title.push_str(&format!("\u{b7} preset {} ", p.name));
+        }
+        if let Some(w) = &tp.warn {
+            title.push_str(&format!("\u{b7} {w} "));
+        }
         self.prompt_view = Some(PromptView {
             texts: [tidy(pre), post_text],
             tab: 0,
-            title: format!(
-                " \u{b7} {} characters \u{b7} ~{} tokens ",
-                chars,
-                summary::fmt_tokens(tokens)
-            ),
+            title,
             scroll: 0,
             page: 10,
             wrapped: Vec::new(),

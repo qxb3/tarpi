@@ -4,6 +4,48 @@
 use super::*;
 
 impl App {
+    /// `Ctrl+E` / `/edit`: turn edit mode on or off. While it is on,
+    /// clicking a message opens it for editing; saving or cancelling that
+    /// edit turns it off again. While a message is being edited, `Ctrl+E`
+    /// keeps its line-end meaning.
+    pub(super) fn toggle_edit_mode(&mut self) {
+        if self.editing.is_some() {
+            self.set_status(
+                "finish editing the message first (Enter save \u{b7} Esc cancel)",
+                false,
+            );
+            return;
+        }
+        self.edit_mode = !self.edit_mode;
+        self.set_status(
+            if self.edit_mode {
+                "edit mode \u{2014} click a message to edit (Ctrl+E turns it off)"
+            } else {
+                "edit mode off"
+            },
+            false,
+        );
+    }
+
+    /// `/edit`: turn edit mode on (the latch turns off by itself when the
+    /// edit is saved or cancelled).
+    pub(super) fn enter_edit_mode(&mut self) {
+        if self.editing.is_some() {
+            self.set_status(
+                "finish editing the message first (Enter save \u{b7} Esc cancel)",
+                false,
+            );
+            return;
+        }
+        if !self.edit_mode {
+            self.edit_mode = true;
+            self.set_status(
+                "edit mode \u{2014} click a message to edit (Ctrl+E turns it off)",
+                false,
+            );
+        }
+    }
+
     /// Ctrl+P (`user` false) / Ctrl+O (`user` true): edit the very last
     /// reply of the character / the very last message of your own.
     pub(super) fn edit_last(&mut self, user: bool) {
@@ -68,6 +110,7 @@ impl App {
 
     pub(super) fn cancel_edit(&mut self) {
         if let Some(e) = self.editing.take() {
+            self.edit_mode = false;
             self.restore_draft(e.draft);
             self.set_status("edit cancelled", false);
         }
@@ -77,6 +120,7 @@ impl App {
         let Some(e) = self.editing.take() else {
             return;
         };
+        self.edit_mode = false;
         let new_text = chat::tidy(&self.input.text);
         self.auto_closed = None;
         self.restore_draft(e.draft);

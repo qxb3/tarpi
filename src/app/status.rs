@@ -83,6 +83,9 @@ impl App {
         const NO_TRIM: f32 = textgen::NO_TRIM;
         let history = &self.chat.messages[..];
         let note = Note::from_chat(&self.chat);
+        // Replies are always built by `textgen` now (the standalone
+        // connection decides text vs chat messages); anything else shows
+        // the bare history.
         match jstr(&self.settings, "main_api").as_str() {
             "textgenerationwebui" => {
                 textgen::build_prompt(&textgen::TgArgs {
@@ -98,28 +101,11 @@ impl App {
                     nudge: None,
                     standalone: crate::lorestore::active_books(&self.character.avatar),
                     card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
+                    preset: self.preset.as_ref(),
+                    impersonate: false,
+                    regex_engine: Some(&self.regex_engine),
                 })
                 .prompt
-            }
-            "openai" => {
-                let null = Value::Null;
-                let oai = self.settings.get("oai_settings").unwrap_or(&null);
-                let pu = self.settings.get("power_user").unwrap_or(&null);
-                prompt::build_chat_completion(&prompt::BuildArgs {
-                    oai,
-                    power_user: pu,
-                    ch: &self.character,
-                    user_name: &self.user_name,
-                    persona: &self.persona,
-                    persona_position: self.persona_position,
-                    history,
-                    chars_per_token: NO_TRIM,
-                    continue_last: false,
-                })
-                .iter()
-                .map(|m| m.content.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
             }
             _ => history
                 .iter()

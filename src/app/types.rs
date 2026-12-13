@@ -41,6 +41,13 @@ pub struct Pending {
     /// A pass of `/summarize`: the text is a summary, not a reply, and is
     /// handled by `finish_summary_pass`.
     pub summary: bool,
+    /// `/impersonate`: the text is the user's next message, written for
+    /// them; it lands in the input box and never in the chat.
+    pub impersonate: bool,
+    /// Reasoning received so far, kept apart from `text` (see
+    /// `gen::GenEvent::Reason`); stored on the finished message when the
+    /// preset shows thoughts.
+    pub reasoning: String,
     /// The stream has ended but the display throttle still has chunks to
     /// show: the finish is parked here and the reply is only completed
     /// once `queue` has drained at the streaming speed (Esc completes it
@@ -64,6 +71,8 @@ impl Pending {
             started: String::new(),
             continue_from: None,
             summary: false,
+            impersonate: false,
+            reasoning: String::new(),
             end: None,
         }
     }
@@ -159,6 +168,48 @@ pub enum PickKind {
     Chats,
     Personas,
     SysPrompts,
+    Presets,
+}
+
+/// Which page of the `/preset` screens is open (blocks, variables, lint).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PresetScreenKind {
+    Blocks,
+    Vars,
+    Lint,
+}
+
+/// The `/preset` block-manager / variables / lint screen state.
+pub struct PresetScreen {
+    pub(crate) kind: PresetScreenKind,
+    /// Selected row within the kind's visible rows.
+    pub(crate) sel: usize,
+    pub(crate) scroll: usize,
+    /// Text rows the screen shows (set by the draw).
+    pub(crate) page: usize,
+    /// Block-name filter text (empty = no filter).
+    pub(crate) filter: String,
+    /// Typing into the filter right now (`/` toggles).
+    pub(crate) filtering: bool,
+    /// Block identifier waiting for a delete confirmation (`d` then `y`).
+    pub(crate) confirm_delete: Option<String>,
+    /// Message shown at the bottom of the screen.
+    pub(crate) note: Option<(String, bool)>,
+}
+
+impl PresetScreen {
+    pub(crate) fn new(kind: PresetScreenKind) -> PresetScreen {
+        PresetScreen {
+            kind,
+            sel: 0,
+            scroll: 0,
+            page: 10,
+            filter: String::new(),
+            filtering: false,
+            confirm_delete: None,
+            note: None,
+        }
+    }
 }
 
 /// Key of the "new chat" row of the `/chats` window.
@@ -166,6 +217,11 @@ pub(super) const NEW_CHAT: &str = "\u{0}new";
 
 /// Key of the "new persona" row of the `/persona` window.
 pub(super) const NEW_PERSONA: &str = "\u{0}new";
+
+/// Key of the "+ new preset" row of the `/preset` window.
+pub(super) const NEW_PRESET: &str = "\u{0}new_preset";
+/// Key of the "none (classic prompt)" row of the `/preset` window.
+pub(super) const NONE_PRESET: &str = "\u{0}none_preset";
 
 /// Key of the "new system prompt" row of the `/system` window.
 pub(super) const NEW_SYSPROMPT: &str = "\u{0}new";
@@ -285,6 +341,8 @@ mod tests {
             started: String::new(),
             continue_from: None,
             summary: false,
+            impersonate: false,
+            reasoning: String::new(),
             end: None,
         }
     }

@@ -610,6 +610,10 @@ pub struct DirectRequest {
     /// More text that must never reach the screen: the user's own `\nName:`
     /// line and the instruct template's turn markers (see [`LeakGuard`]).
     pub guard: Vec<String>,
+    /// Pull `<think>…</think>` spans (and provider-reported reasoning)
+    /// out of the reply as `Piece::Reason` instead of reply text. Set by
+    /// the caller when an RP preset is active; off keeps today's bytes.
+    pub extract_think: bool,
 }
 
 /// Build the request with the connection's settings: from `prompt` (already
@@ -639,6 +643,7 @@ pub fn build_request(
         stream: p.streaming(&params),
         stop: stop.to_vec(),
         guard: Vec::new(),
+        extract_think: false,
     })
 }
 

@@ -30,6 +30,7 @@ impl App {
                 }
                 if self.picker.is_some()
                     || self.pos_edit.is_some()
+                    || self.preset_screen.is_some()
                     || self.prompt_view.is_some()
                     || self.import_ask.is_some()
                     || self.lore_ask.is_some()
@@ -96,6 +97,30 @@ impl App {
         if let Some(e) = self.pos_edit.as_mut() {
             let act = e.handle_key(k);
             self.pos_action(act).await;
+            return;
+        }
+        if self.preset_screen.is_some() {
+            self.preset_screen_key(k).await;
+            return;
+        }
+        // `/preset` extra keys (blocks / variables / lint / import), taken
+        // before the picker's own handling of those letters.
+        let preset_extra: Option<char> = match self.picker.as_ref() {
+            Some((kind, p))
+                if *kind == PickKind::Presets
+                    && p.confirm.is_none()
+                    && !k.modifiers.contains(KeyModifiers::CONTROL)
+                    && !k.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                match k.code {
+                    KeyCode::Char(ch) if matches!(ch, 'b' | 'v' | 'l' | 'i') => Some(ch),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(ch) = preset_extra {
+            self.preset_picker_extra(ch).await;
             return;
         }
         if let Some((_, p)) = self.picker.as_mut() {
@@ -451,6 +476,8 @@ mod tests {
             started: String::new(),
             continue_from: None,
             summary: false,
+            impersonate: false,
+            reasoning: String::new(),
             end: None,
         };
         for (text, tokens) in chunks {

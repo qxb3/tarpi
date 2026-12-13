@@ -26,6 +26,7 @@ mod chat;
 mod editor;
 mod help;
 mod overlays;
+mod preset;
 mod prose;
 mod text;
 mod widgets;
@@ -103,6 +104,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let sp = if no_spell { None } else { app.spell.as_mut() };
             draw_card_modal(f, modal, m, sp, rested);
         }
+    } else if app.preset_screen.is_some() && app.preset.is_some() {
+        let provider = app.conn.as_ref().and_then(|c| c.provider());
+        let screen = app.preset_screen.as_mut().unwrap();
+        let preset = app.preset.as_ref().unwrap();
+        preset::draw_preset_screen(f, modal, screen, preset, provider);
     } else if let Some(e) = app.pos_edit.as_mut() {
         PosEditView { edit: e }.render(f, modal);
     } else if let Some((_, p)) = app.picker.as_mut() {
@@ -433,7 +439,7 @@ mod tests {
             // The windows over the chat draw with the same theme, and none
             // of them panics at this size either.
             app.show_help = true;
-            assert!(screen(&mut app, 80, 24).contains("help"));
+            assert!(screen(&mut app, 80, 24).contains("HELP"));
             app.show_help = false;
             app.picker = Some((
                 crate::app::PickKind::Chats,

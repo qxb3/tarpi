@@ -138,6 +138,21 @@ impl App {
         persona::normalize(&mut settings);
         sysprompt::normalize(&mut settings);
         formatting::normalize(&mut settings);
+        // The active RP preset, re-read like the files above (hand edits
+        // and another terminal's activation apply from the next reply);
+        // the regex engine is rebuilt only when it actually changed.
+        {
+            let fresh = crate::preset::current();
+            let changed = match (&self.preset, &fresh) {
+                (None, None) => false,
+                (Some(a), Some(b)) => a.id != b.id || a.canonical() != b.canonical(),
+                _ => true,
+            };
+            if changed {
+                self.preset = fresh;
+                self.refresh_regex_engine();
+            }
+        }
         if let Some(c) = &self.conn {
             conn::overlay(&mut settings, c);
         }

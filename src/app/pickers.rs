@@ -131,6 +131,15 @@ impl App {
                             self.switch_sysprompt(&key).await;
                         }
                     }
+                    PickKind::Presets => {
+                        if key == NEW_PRESET {
+                            self.open_preset_form(None).await;
+                        } else if key == NONE_PRESET {
+                            self.deactivate_preset().await;
+                        } else {
+                            self.activate_preset(&key).await;
+                        }
+                    }
                     PickKind::Chats => {
                         if key == NEW_CHAT {
                             self.leave(Exit::NewChat).await;
@@ -143,6 +152,7 @@ impl App {
             PickAction::Delete(key) => match kind {
                 PickKind::Personas => self.persona_delete(&key).await,
                 PickKind::SysPrompts => self.sysprompt_delete(&key).await,
+                PickKind::Presets => self.preset_delete(&key).await,
                 PickKind::Characters => self.character_delete(&key).await,
                 _ => self.picker_delete(&key).await,
             },
@@ -159,6 +169,9 @@ impl App {
                 } else if kind == PickKind::SysPrompts {
                     self.picker = None;
                     self.open_sysprompt_form(Some(key)).await;
+                } else if kind == PickKind::Presets {
+                    self.picker = None;
+                    self.open_preset_form(Some(key)).await;
                 }
             }
         }

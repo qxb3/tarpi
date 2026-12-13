@@ -39,6 +39,7 @@ mod mouse;
 mod note_config;
 mod persona_ui;
 mod pickers;
+mod preset_ui;
 mod prompt_view;
 mod render;
 mod spellcheck;
@@ -92,7 +93,9 @@ use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
 // What the rest of the program uses from `app`.
 pub use self::events::copy_to_clipboard;
 pub use self::greetings::{make_greeting, sync_greetings};
-pub use self::types::{ChatStats, Exit, PickKind, Pending, PromptView, SpellMenu};
+pub use self::types::{
+    ChatStats, Exit, PickKind, Pending, PresetScreen, PresetScreenKind, PromptView, SpellMenu,
+};
 pub(crate) use self::types::SPELL_DELAY;
 // For the child modules, which pick these up with `use super::*`.
 use self::connection::backend_info;
@@ -121,6 +124,18 @@ pub struct App {
     /// `/regen <nudge>`: direction for the next generation only (taken by
     /// `start_generation_mode`).
     next_nudge: Option<String>,
+    /// `/impersonate`: the next generation writes the user's message
+    /// (taken by `start_generation_mode`).
+    next_impersonate: bool,
+    /// Edit mode (`Ctrl+E`, `/edit`): clicking a message edits it. Off by
+    /// default, and turned off again when an edit is saved or cancelled.
+    pub(crate) edit_mode: bool,
+    /// Messages whose thinking block the user flipped from the formatting
+    /// default (expanded/collapsed) by clicking it.
+    pub(crate) thinking_toggled: std::collections::HashSet<usize>,
+    /// `(message index, first line, end line)` of each drawn thinking
+    /// block, for click-to-collapse.
+    pub(crate) reasoning_ranges: Vec<(usize, usize, usize)>,
     gen_handle: Option<JoinHandle<()>>,
     /// Tokens the backend reported for the reply that just finished (prompt
     /// plus reply), until `update_stats` pins them to the chat as it is then.
@@ -181,6 +196,22 @@ pub struct App {
     persona_edit: Option<PersonaEdit>,
     /// Set while `card_modal` is the system prompt form.
     sys_edit: Option<SysEdit>,
+    /// The active RP preset (`/preset`), loaded at startup and on every
+    /// activation; `None` keeps the classic story-string prompt.
+    pub preset: Option<crate::preset::Preset>,
+    /// The `/preset` blocks/variables/lint screen, if open.
+    pub preset_screen: Option<PresetScreen>,
+    /// Set while `card_modal` is the preset form: `Some(None)` = a new
+    /// preset, `Some(Some(id))` = editing that preset.
+    preset_form_edit: Option<Option<String>>,
+    /// Set while `card_modal` edits one preset block (by identifier).
+    preset_block_edit: Option<String>,
+    /// The active preset's compiled regex scripts (display + prompt),
+    /// rebuilt whenever the preset changes.
+    pub(crate) regex_engine: crate::regexscript::RegexEngine,
+    /// Display-transform cache: `(message index, text hash)` to the
+    /// rendered plain text and colour ranges.
+    regex_cache: std::collections::HashMap<(usize, u64), (String, Vec<crate::regexscript::TextRange>)>,
     /// Set while `card_modal` is the Author's Note form (`/note`).
     note_edit: bool,
     /// Set while `card_modal` is the vector memory form (`/memory`).
@@ -299,7 +330,7 @@ pub struct App {
     pub server: String,
     /// The standalone API connection (`/api`) replies are generated
     /// with. `None`: nothing is generated until one is set up.
-    conn: Option<conn::Connection>,
+    pub(crate) conn: Option<conn::Connection>,
     /// Whether that connection answers (the title bar shows it red when not).
     health: Health,
 }
@@ -343,6 +374,10 @@ impl App {
             pending: None,
             gen_id: 0,
             next_nudge: None,
+            next_impersonate: false,
+            edit_mode: false,
+            thinking_toggled: std::collections::HashSet::new(),
+            reasoning_ranges: Vec::new(),
             gen_handle: None,
             summary_job: None,
             import_job: None,
@@ -373,6 +408,12 @@ impl App {
             lore_pending: Vec::new(),
             persona_edit: None,
             sys_edit: None,
+            preset: crate::preset::current(),
+            regex_engine: crate::regexscript::RegexEngine::default(),
+            regex_cache: std::collections::HashMap::new(),
+            preset_screen: None,
+            preset_form_edit: None,
+            preset_block_edit: None,
             note_edit: false,
             vector_edit: false,
             config_edit: false,
@@ -430,6 +471,10 @@ impl App {
             label,
             server: String::new(),
             health: Health::new(),
+        };
+        app.regex_engine = match &app.preset {
+            Some(p) => crate::regexscript::RegexEngine::from_preset(p),
+            None => crate::regexscript::RegexEngine::default(),
         };
         app.update_stats();
         app
