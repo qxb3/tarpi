@@ -41,18 +41,6 @@ tarpi does **not** include an AI model. You bring your own: one running on your
 computer (llama.cpp, Ollama, LM Studio, ...) or one you reach over the internet
 (OpenRouter, ...). tarpi just talks to it.
 
-## what you need
-
-1. **A terminal.** Any one works. On a phone, use [Termux](https://termux.dev).
-2. **Rust** — only if you build tarpi yourself (see [install](#install) below; the one-command installer doesn't need it). Get it from [rustup.rs](https://rustup.rs) (one command, takes a minute).
-3. **An AI model that tarpi can talk to.** The easiest way to start is
-   [llama.cpp](https://github.com/ggml-org/llama.cpp) or [Ollama](https://ollama.com) on your own computer.
-
-> **Important:** tarpi builds the prompt itself, so it needs a backend it can
-> talk to directly. It speaks *text completion* (`/completion`,
-> `/v1/completions`, `/api/generate`) and, for a model that is only offered as
-> a chat model, the *chat completions* API (`/v1/chat/completions`).
-
 ## install
 
 ### The one-command installer (recommended)
