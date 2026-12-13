@@ -681,7 +681,7 @@ fn compact_whitespace(text: &str, ranges: &[TextRange]) -> (String, Vec<TextRang
     (out, ranges2)
 }
 
-fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
+pub(crate) fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
     if needle.is_empty() || chars.len() < needle.len() {
         return None;
     }
@@ -715,7 +715,7 @@ fn parse_font_color(tag: &str) -> Option<Color> {
     }
 }
 
-fn decode_entity(chars: &[char]) -> Option<(String, usize)> {
+pub(crate) fn decode_entity(chars: &[char]) -> Option<(String, usize)> {
     // `&name;` / `&#123;` / `&#x1F;`
     let semi = chars.iter().position(|&c| c == ';')?;
     if semi == 0 || semi > 10 {

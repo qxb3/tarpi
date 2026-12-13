@@ -472,6 +472,325 @@ fn apply_colors(
     }
 }
 
+/// Strip HTML tags and Markdown markup from `text`, keeping the words:
+/// display-only (`hide_markup` in `/formatting`). The stored message is
+/// untouched — editing it still shows the raw markup. Markup blocks
+/// (HTML comments, `<style>`/`<script>`, `<details>`/tracker panels) are
+/// hidden whole, contents included; fences keep their code lines;
+/// unmatched delimiters stay literal.
+pub fn strip_markup(text: &str) -> String {
+    strip_markdown(&strip_html_tags(text))
+}
+
+/// Index just past the matching `</name>` for an element whose contents
+/// start at `from` (nested same-name elements counted), else `None`.
+fn skip_element(chars: &[char], from: usize, name: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut i = from;
+    while i < chars.len() {
+        if chars[i] == '<' && i + 1 < chars.len() {
+            let next = chars[i + 1];
+            if next.is_ascii_alphabetic() || next == '/' {
+                let closing = next == '/';
+                let name_start = i + if closing { 2 } else { 1 };
+                let mut j = name_start;
+                while j < chars.len() && chars[j].is_ascii_alphanumeric() {
+                    j += 1;
+                }
+                let tag_name: String =
+                    chars[name_start..j].iter().collect::<String>().to_lowercase();
+                if let Some(rel) = chars[i..].iter().position(|&x| x == '>') {
+                    let after = i + rel + 1;
+                    if tag_name == name {
+                        let self_closing = after >= i + 2 && chars[after - 2] == '/';
+                        if closing {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(after);
+                            }
+                        } else if !self_closing {
+                            depth += 1;
+                        }
+                    }
+                    i = after;
+                    continue;
+                }
+                return None;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Drop HTML tags (keeping their text), drop whole markup blocks —
+/// comments, `<style>`/`<script>`, `<details>` panels and elements
+/// classed/id'd as a tracker, contents included — and decode the common
+/// entities. A `<` that does not start a tag name stays literal.
+fn strip_html_tags(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '<' && i + 1 < chars.len() {
+            if chars[i..].starts_with(&['<', '!', '-', '-']) {
+                match crate::regexscript::find_seq(&chars, i + 4, &['-', '-', '>']) {
+                    Some(end) => {
+                        i = end + 3;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            let next = chars[i + 1];
+            if next.is_ascii_alphabetic() || next == '/' || next == '?' {
+                let closing = next == '/';
+                let name_start = i + if closing { 2 } else { 1 };
+                let mut j = name_start;
+                while j < chars.len() && (chars[j].is_ascii_alphanumeric()) {
+                    j += 1;
+                }
+                let name: String = chars[name_start..j].iter().collect::<String>().to_lowercase();
+                match chars[i..].iter().position(|&x| x == '>') {
+                    Some(rel) => {
+                        let after = i + rel + 1;
+                        let tag_text: String =
+                            chars[i..after].iter().collect::<String>().to_lowercase();
+                        let self_closing = after >= i + 2 && chars[after - 2] == '/';
+                        // Markup blocks are hidden whole, contents and
+                        // all; inline tags only lose the tag itself.
+                        let drop_contents = !closing
+                            && !self_closing
+                            && (name == "style"
+                                || name == "script"
+                                || name == "details"
+                                || (tag_text.contains("tracker")
+                                    && (tag_text.contains("class=")
+                                        || tag_text.contains("id="))));
+                        if drop_contents {
+                            match skip_element(&chars, after, &name) {
+                                Some(end) => i = end,
+                                None => break,
+                            }
+                        } else {
+                            i = after;
+                        }
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+        }
+        if c == '&' {
+            if let Some((decoded, used)) = crate::regexscript::decode_entity(&chars[i..]) {
+                out.push_str(&decoded);
+                i += used;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Strip Markdown line markers (headings, quotes, lists, rules, fences)
+/// and then inline markup (emphasis, code, links) from each line. Blank
+/// lines left behind by removed markup blocks (a tracker comment at the
+/// top of a reply, say) are tidied away: no leading/trailing blank lines,
+/// and a run of blanks collapses to one — genuine paragraph breaks and
+/// blank lines inside a code fence are kept.
+fn strip_markdown(text: &str) -> String {
+    // (line, inside a code fence)
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            out.push((line.to_string(), true));
+            continue;
+        }
+        let mut l: &str = line;
+        // Blockquote(s).
+        loop {
+            let t = l.trim_start();
+            if let Some(rest) = t.strip_prefix('>') {
+                l = rest.strip_prefix(' ').unwrap_or(rest);
+            } else {
+                break;
+            }
+        }
+        // Heading.
+        let hashes = l.chars().take_while(|&c| c == '#').count();
+        if (1..=6).contains(&hashes) && l.chars().nth(hashes) == Some(' ') {
+            l = &l[hashes + 1..];
+        }
+        // Horizontal rule: a line of only -, * or _ (3+).
+        let compact: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.len() >= 3
+            && (compact.chars().all(|c| c == '-')
+                || compact.chars().all(|c| c == '*')
+                || compact.chars().all(|c| c == '_'))
+        {
+            out.push((String::new(), false));
+            continue;
+        }
+        // List marker (bullet or numbered), keeping any indent's text.
+        let lead_end = l.len() - l.trim_start().len();
+        let rest = &l[lead_end..];
+        let after_marker: Option<&str> = if rest.starts_with("- ")
+            || rest.starts_with("* ")
+            || rest.starts_with("+ ")
+        {
+            Some(&rest[2..])
+        } else {
+            let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+            if digits > 0 && (rest[digits..].starts_with(". ") || rest[digits..].starts_with(") ")) {
+                Some(&rest[digits + 2..])
+            } else {
+                None
+            }
+        };
+        let l = after_marker.unwrap_or(l);
+        out.push((strip_inline(l), false));
+    }
+    // Tidy the blank lines removed markup left behind.
+    let mut tidied: Vec<String> = Vec::new();
+    for (line, in_code) in out {
+        if !in_code && line.trim().is_empty() {
+            // Leading blanks, and a second blank in a run, leave nothing.
+            if tidied.is_empty() || tidied.last().is_some_and(|l| l.trim().is_empty()) {
+                continue;
+            }
+            tidied.push(String::new());
+        } else {
+            tidied.push(line);
+        }
+    }
+    while tidied.last().is_some_and(|l| l.trim().is_empty()) {
+        tidied.pop();
+    }
+    tidied.join("\n")
+}
+
+/// Remove inline Markdown from one line: emphasis/strikethrough/code
+/// delimiters and link destinations go, their text stays. Unmatched
+/// delimiters and intraword `_` stay literal.
+fn strip_inline(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    // Find the next occurrence of `delim` at or after `from`.
+    let find_delim = |chars: &[char], from: usize, delim: &[char]| -> Option<usize> {
+        if delim.is_empty() || chars.len() < delim.len() {
+            return None;
+        }
+        (from..=chars.len() - delim.len()).find(|&k| &chars[k..k + delim.len()] == delim)
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        // Escaped punctuation: `\*` shows as `*`.
+        if c == '\\'
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_punctuation()
+        {
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        // Image / link: [text](url) -> text, ![alt](url) -> alt.
+        let bracket = if c == '[' {
+            Some(i)
+        } else if c == '!' && chars.get(i + 1) == Some(&'[') {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(open) = bracket {
+            let close = find_delim(&chars, open + 1, &[']']);
+            let linked = close.and_then(|cl| {
+                if chars.get(cl + 1) == Some(&'(') {
+                    find_delim(&chars, cl + 2, &[')']).map(|end| (cl, end))
+                } else {
+                    None
+                }
+            });
+            if let Some((cl, end)) = linked {
+                let inner: String = chars[open + 1..cl].iter().collect();
+                out.push_str(&strip_inline(&inner));
+                i = end + 1;
+                continue;
+            }
+        }
+        // Code span: a run of backticks closes only on the same-length run.
+        if c == '`' {
+            let mut run = 1usize;
+            while i + run < chars.len() && chars[i + run] == '`' {
+                run += 1;
+            }
+            let delim: Vec<char> = vec!['`'; run];
+            match find_delim(&chars, i + run, &delim) {
+                Some(end) => {
+                    out.extend(&chars[i + run..end]);
+                    i = end + run;
+                }
+                None => {
+                    out.extend(&chars[i + run..]);
+                    i = chars.len();
+                }
+            }
+            continue;
+        }
+        // Emphasis / strikethrough delimiters.
+        let (delim, dlen): (Vec<char>, usize) = if chars[i..].starts_with(&['*', '*']) {
+            (vec!['*', '*'], 2)
+        } else if chars[i..].starts_with(&['_', '_']) {
+            (vec!['_', '_'], 2)
+        } else if chars[i..].starts_with(&['~', '~']) {
+            (vec!['~', '~'], 2)
+        } else if c == '*' {
+            (vec!['*'], 1)
+        } else if c == '_' {
+            // Intraword underscores (snake_case) are literal, not markup.
+            let prev_ok = i == 0 || !chars[i - 1].is_alphanumeric();
+            if !prev_ok {
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            (vec!['_'], 1)
+        } else {
+            out.push(c);
+            i += 1;
+            continue;
+        };
+        match find_delim(&chars, i + dlen, &delim) {
+            Some(end) => {
+                // For single `_`, the closer must not be intraword either.
+                let after = chars.get(end + dlen);
+                if dlen == 1 && delim[0] == '_' && after.is_some_and(|c| c.is_alphanumeric()) {
+                    out.push(c);
+                    i += 1;
+                    continue;
+                }
+                let inner: String = chars[i + dlen..end].iter().collect();
+                out.push_str(&strip_inline(&inner));
+                i = end + dlen;
+            }
+            None => {
+                out.extend(&delim);
+                i += dlen;
+            }
+        }
+    }
+    out
+}
+
 /// The body of [`message_lines`], with optional colour ranges (see
 /// [`message_lines_colored`]).
 #[allow(clippy::too_many_arguments)]
@@ -524,11 +843,18 @@ fn message_lines_inner(
         }
         if !header.is_empty() {
             out.push(Line::from(header));
+            // A blank line under the name/counters, so the block below it
+            // (thinking or body) does not crowd the header.
+            out.push(Line::from(""));
         }
     }
     let header_len = out.len();
     let body_w = width;
     let mut body: Vec<Line<'static>> = mid.to_vec();
+    if !mid.is_empty() {
+        // A blank line under the thinking block, before the body.
+        body.push(Line::from(""));
+    }
     if text.is_empty() && !streaming {
         body.push(Line::from(Span::styled("(empty message)".to_string(), dim)));
     } else {
@@ -656,5 +982,131 @@ mod separator_tests {
                 assert_eq!(lines.len(), 2, "body + separator, no header: {text:?}");
             }
         }
+    }
+
+    fn row_text(l: &Line<'static>) -> String {
+        l.spans.iter().map(|s| s.content.to_string()).collect()
+    }
+
+    #[test]
+    fn a_blank_line_sits_below_the_name_header_and_below_thinking() {
+        // Name badge + counter, a blank line, the thinking block, a blank
+        // line, then the body — so neither crowds the rows above it.
+        let mid = vec![Line::from("thinking\u{2026}"), Line::from("  a thought")];
+        let (lines, header_len) = message_lines_colored(
+            false,
+            "Mirei",
+            "hello there",
+            40,
+            Some((0, 2)),
+            None,
+            false,
+            false,
+            None,
+            &[],
+            &mid,
+        );
+        let rows: Vec<String> = lines.iter().map(row_text).collect();
+        assert!(rows[0].contains(" Mirei "), "header row first: {rows:?}");
+        assert_eq!(rows[1], "", "blank line below the header: {rows:?}");
+        assert_eq!(rows[2], "thinking\u{2026}", "thinking after the blank: {rows:?}");
+        assert_eq!(rows[3], "  a thought");
+        assert_eq!(rows[4], "", "blank line below the thinking: {rows:?}");
+        assert_eq!(rows[5], "hello there", "body last: {rows:?}");
+        // header_len still points at the first thinking row, which is
+        // where clicks on the thinking block are matched.
+        assert_eq!(header_len, 2);
+        // No header (no counter): no blank line either — thinking still
+        // gets its blank line below it.
+        let (lines, header_len) = message_lines_colored(
+            false,
+            "Mirei",
+            "hello there",
+            40,
+            None,
+            None,
+            false,
+            false,
+            None,
+            &[],
+            &mid,
+        );
+        let rows: Vec<String> = lines.iter().map(row_text).collect();
+        assert_eq!(header_len, 0);
+        assert_eq!(rows[0], "thinking\u{2026}", "thinking first: {rows:?}");
+        assert_eq!(rows[2], "", "blank line below the thinking: {rows:?}");
+        assert_eq!(rows[3], "hello there");
+    }
+
+    #[test]
+    fn strip_markup_keeps_the_words_and_drops_the_markup() {
+        // HTML: tags go (text stays), comments and style/script contents
+        // go whole, entities decode.
+        assert_eq!(strip_markup("<b>Hello</b> <i>world</i>"), "Hello world");
+        assert_eq!(strip_markup("a<!-- hidden -->b"), "ab");
+        assert_eq!(strip_markup("a<style>.x{color:red}</style>b"), "ab");
+        assert_eq!(strip_markup("a<script>var x=1;</script>b"), "ab");
+        assert_eq!(strip_markup("fish &amp; chips &lt;3"), "fish & chips <3");
+        assert_eq!(strip_markup("1 < 2 and 3 > 2"), "1 < 2 and 3 > 2");
+        assert_eq!(strip_markup("<div>line<br>next</div>"), "linenext");
+        // Markdown: block markers and inline delimiters go, words stay.
+        assert_eq!(strip_markup("# Title\n\nSome **bold** and *italic* text."), "Title\n\nSome bold and italic text.");
+        assert_eq!(strip_markup("- one\n- two"), "one\ntwo");
+        assert_eq!(strip_markup("1. one\n2. two"), "one\ntwo");
+        assert_eq!(strip_markup("> quoted words"), "quoted words");
+        assert_eq!(strip_markup("---"), "");
+        assert_eq!(strip_markup("see [the docs](https://example.com) now"), "see the docs now");
+        assert_eq!(strip_markup("run `make test` now"), "run make test now");
+        assert_eq!(strip_markup("```rust\nlet x = 1;\n```"), "let x = 1;");
+        assert_eq!(strip_markup("**unclosed"), "**unclosed");
+        assert_eq!(strip_markup("snake_case stays"), "snake_case stays");
+        assert_eq!(strip_markup("plain words only"), "plain words only");
+        assert_eq!(strip_markup(""), "");
+        // Markup blocks hide whole, contents included — a tracker panel
+        // is gone, not stripped to its text.
+        assert_eq!(
+            strip_markup("before<details><summary>Scene</summary><div>Region: Vale</div></details>after"),
+            "beforeafter"
+        );
+        assert_eq!(
+            strip_markup("a<details>outer<details>inner</details>still</details>b"),
+            "ab",
+            "nested details hide with the outer panel"
+        );
+        assert_eq!(strip_markup("a<details>unclosed"), "a");
+        assert_eq!(
+            strip_markup("a<div class=\"tracker-panel\">hidden</div>b"),
+            "ab"
+        );
+        assert_eq!(
+            strip_markup("a<div class=\"prose\">kept</div>b"),
+            "akeptb",
+            "only tracker-classed blocks hide whole"
+        );
+        assert_eq!(
+            strip_markup("<!--\n**scene**:\n* region: Vale\n-->\nReal prose."),
+            "Real prose."
+        );
+        // Blank lines left by removed blocks leave no empty space: a run
+        // of them at the top/middle/end is gone or collapses to the one
+        // blank line of a genuine paragraph break.
+        assert_eq!(
+            strip_markup("<!-- one -->\n\n<!-- two -->\n\nActual words."),
+            "Actual words."
+        );
+        assert_eq!(
+            strip_markup("First para.\n\n<!-- tracker -->\n\nSecond para."),
+            "First para.\n\nSecond para."
+        );
+        assert_eq!(strip_markup("Words.\n\n<!-- footer -->\n\n"), "Words.");
+        assert_eq!(
+            strip_markup("First para.\n\n\n\nSecond para."),
+            "First para.\n\nSecond para."
+        );
+        assert_eq!(
+            strip_markup("```\ncode\n\n\nmore code\n```"),
+            "code\n\n\nmore code",
+            "blank lines inside a fence are code, kept as-is"
+        );
     }
 }

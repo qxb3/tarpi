@@ -736,6 +736,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hide_markup_strips_for_reading_but_editing_stays_raw() {
+        let mut a = app();
+        // Hermetic: `App::new` loads the real active preset/settings,
+        // whose display scripts and formatting would leak in here.
+        a.preset = None;
+        a.regex_engine = crate::regexscript::RegexEngine::default();
+        let raw = "**bold** <font color=\"#ff0000\">hi</font> there";
+        a.chat
+            .messages
+            .push(chat::assistant_message("Al", raw, "m", "t", "t"));
+        a.chat
+            .messages
+            .push(chat::user_message("User", "## heading\n- an item"));
+
+        // Off: markup is shown as written. (The prose's own `**bold**`
+        // styling already consumes those markers either way; the HTML tag
+        // and the heading markers are the tells here. Set explicitly:
+        // `App::new` loads the real formatting.yaml, which may say true.)
+        a.settings["power_user"]["hide_markup"] = serde_json::json!(false);
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("<font"), "raw by default: {text}");
+        assert!(text.contains("##"), "raw by default: {text}");
+
+        // On: the chat shows plain words only, on both sides...
+        a.settings["power_user"]["hide_markup"] = serde_json::json!(true);
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("bold"), "words kept: {text}");
+        assert!(text.contains("hi"), "words kept: {text}");
+        assert!(!text.contains("<font"), "no HTML tags: {text}");
+        assert!(text.contains("heading"), "heading text kept: {text}");
+        assert!(text.contains("an item"), "list text kept: {text}");
+        assert!(!text.contains("##"), "no heading markers: {text}");
+        // ...and the stored messages are untouched.
+        assert_eq!(crate::chat::mes(&a.chat.messages[0]), raw);
+
+        // Editing a message shows the raw markup again: in the input box
+        // it was loaded into, and in the chat line behind it.
+        a.begin_edit(0);
+        assert_eq!(a.input.text, raw, "the editor holds the raw text");
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("<font"), "raw while editing: {text}");
+        // The other message is still stripped while this one is edited.
+        assert!(!text.contains("##"), "others still stripped: {text}");
+
+        // Markup blocks are hidden whole, not stripped to text — and
+        // `hide_markup` wins over preset display rendering, which would
+        // otherwise turn a tracker comment into a visible panel.
+        a.cancel_edit();
+        let tracked = "<!--\n**scene**:\n* region: Vale\n-->\nReal prose words.";
+        let idx = a.chat.messages.len();
+        a.chat
+            .messages
+            .push(chat::assistant_message("Al", tracked, "m", "t", "t"));
+        let preset = crate::preset::Preset {
+            regex_scripts: vec![crate::preset::RegexScript {
+                id: "t".into(),
+                script_name: "tracker".into(),
+                find_regex: "/<!--[\\s\\S]*?-->/g".into(),
+                replace_string:
+                    "<details><summary>Scene</summary><div>SCENE SECRET</div></details>"
+                        .into(),
+                trim_strings: Vec::new(),
+                placement: vec![2],
+                disabled: false,
+                markdown_only: true,
+                prompt_only: false,
+                min_depth: None,
+                max_depth: None,
+                extra: serde_json::Map::new(),
+            }],
+            ..Default::default()
+        };
+        a.regex_engine = crate::regexscript::RegexEngine::from_preset(&preset);
+        a.settings["power_user"]["preset_display"] = serde_json::json!("native");
+        a.settings["power_user"]["hide_markup"] = serde_json::json!(false);
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("SCENE SECRET"), "preset panel renders when on: {text}");
+        a.settings["power_user"]["hide_markup"] = serde_json::json!(true);
+        let text = lines_text(&a.build_lines(80));
+        assert!(!text.contains("SCENE SECRET"), "no rendered panel: {text}");
+        assert!(!text.contains("Vale"), "tracker comment hidden whole: {text}");
+        assert!(!text.contains("scene"), "tracker comment hidden whole: {text}");
+        assert!(text.contains("Real prose words"), "prose kept: {text}");
+        assert_eq!(crate::chat::mes(&a.chat.messages[idx]), tracked);
+    }
+
+    #[tokio::test]
     async fn thinking_flips_while_streaming_and_sticks_after() {
         let mut a = app();
         a.preset = Some(crate::preset::Preset {

@@ -158,6 +158,8 @@ pub static FIELDS: &[Field] = &[
         "How an RP preset's regex display scripts (tracker cards, dialogue colour) are shown: native renders them, raw shows the model's text as-is."),
     fld(Sec::Display, "thinking_display", "Thinking blocks", Kind::Choice(&["hidden", "collapsed", "expanded"]), "collapsed",
         "How reasoning (thinking) blocks are shown: hidden shows none, collapsed shows just the header (click it to expand), expanded shows all. Pick with \u{2190} / \u{2192}."),
+    fld(Sec::Display, "hide_markup", "Hide HTML/Markdown", Kind::Toggle, "false",
+        "Hide all HTML/Markdown markup in the chat: tags and Markdown markers go, markup blocks (HTML comments, <details>/tracker panels, style/script) are hidden whole, and preset display rendering is skipped. Display only — the stored message is unchanged, and editing a message still shows the raw markup."),
     fld(Sec::Display, "streaming_speed", "Streaming speed", Kind::Text, "0",
         "Streamed tokens per second shown while a reply streams in (one streamed piece is one token, as the server sends it). Left/Right step by 1 (Shift: 10), Enter types an exact number. 0 = as fast as it arrives. Display only: the reply itself is not slowed down; when the stream ends the rest still types out at this speed (Esc skips the wait)."),
 ];

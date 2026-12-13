@@ -17,6 +17,19 @@ impl App {
         }
     }
 
+    /// Whether HTML/Markdown markup is hidden in the chat display
+    /// (`hide_markup` in `/formatting` Display). Display only: the stored
+    /// text is untouched and editing a message still shows the raw markup.
+    fn hide_markup(&self) -> bool {
+        let null = Value::Null;
+        let pu = self.settings.get("power_user").unwrap_or(&null);
+        crate::jv::jbool(pu, "hide_markup", false)
+            || matches!(
+                pu.get("hide_markup").and_then(|v| v.as_str()),
+                Some(s) if matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "on" | "yes")
+            )
+    }
+
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
     /// a one-line `▸ thinking…` header when collapsed (the formatting
     /// default, or flipped by clicking the block), the header plus the
@@ -56,6 +69,13 @@ impl App {
         if !expanded {
             return out;
         }
+        let stripped;
+        let reasoning: &str = if self.hide_markup() {
+            stripped = ui::strip_markup(reasoning);
+            &stripped
+        } else {
+            reasoning
+        };
         let w = width.saturating_sub(2).max(8);
         for para in reasoning.lines() {
             for row in ui::wrap_rows(if para.is_empty() { " " } else { para }, w) {
@@ -85,9 +105,12 @@ impl App {
         // RP-preset display transforms, precomputed (they need `&mut self`
         // for the cache while the loop below borrows the messages). Empty
         // unless a preset with display scripts is active: the loop then
-        // takes the classic path unchanged.
+        // takes the classic path unchanged. `hide_markup` wins over them:
+        // the transforms would turn markup blocks (tracker comments)
+        // back into rendered panels, and hiding means gone, not rendered.
+        let hide_markup = self.hide_markup();
         let display_texts: Vec<(String, Vec<crate::regexscript::TextRange>)> =
-            if self.regex_engine.is_empty() || !self.preset_display_native() {
+            if hide_markup || self.regex_engine.is_empty() || !self.preset_display_native() {
                 Vec::new()
             } else {
                 let total_ns = self
@@ -136,7 +159,7 @@ impl App {
             ns_counter += 1;
             // {{user}} / {{char}} / <USER> are shown as the names (the stored
             // text is left alone, so editing still shows what was written).
-            let (text, colors): (String, Vec<crate::regexscript::TextRange>) =
+            let (mut text, mut colors): (String, Vec<crate::regexscript::TextRange>) =
                 if let Some(hit) = display_texts.get(my_display) {
                     hit.clone()
                 } else {
@@ -154,6 +177,14 @@ impl App {
                     };
                     (t, Vec::new())
                 };
+            // Hide HTML/Markdown for reading only. The message being
+            // edited keeps its raw markup here (and, of course, in the
+            // input box it was loaded into); colour ranges from a preset
+            // display transform no longer line up after stripping.
+            if hide_markup && editing_idx != Some(idx) {
+                text = ui::strip_markup(&text);
+                colors.clear();
+            }
             let start = out.len();
             let branch = if idx == 0 { chat::branch_pos(m) } else { None };
             // The separator under this message: the configured line
@@ -212,11 +243,19 @@ impl App {
                 // Only the revealed part is drawn; `p.text` holds the rest
                 // (and is what gets saved when the reply finishes).
                 let shown = prose::close_for_display(p.shown_text());
-                let text = if p.shown_text().is_empty() {
-                    "\u{2026}"
+                let raw_text: String = if p.shown_text().is_empty() {
+                    "\u{2026}".to_string()
                 } else {
-                    shown.as_str()
+                    shown
                 };
+                // Same display-only stripping as saved messages; what
+                // will be saved is still `p.text`, markup and all.
+                let text: String = if self.hide_markup() {
+                    ui::strip_markup(&raw_text)
+                } else {
+                    raw_text
+                };
+                let text = text.as_str();
                 let pending_reasoning = p.reasoning.clone();
                 let mid = self.reasoning_lines(None, &pending_reasoning, width);
                 let base = out.len();
