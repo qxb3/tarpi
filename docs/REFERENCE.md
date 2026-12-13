@@ -25,6 +25,7 @@ line. Read that first. The details below it are there when you need them.
 - [Author's Note](#authors-note)
 - [System prompts](#system-prompts)
   - [Importing from SillyTavern](#importing-from-sillytavern)
+- [RP presets](#rp-presets)
 - [Card save](#card-save)
 - [Character window](#character-window)
 - [Small screens](#small-screens)
@@ -107,6 +108,10 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/memory` | Opens the vector memory settings (see [Vector memory](#vector-memory)). |
 | `/persona` | Choose who you are in the chat. `+ new persona` makes one, `e` edits, `p` sets where its description goes in the prompt, `d` deletes (see [Personas](#personas)). |
 | `/system` | Choose the system prompt. `+ new system prompt` makes one, `e` edits, `d` deletes (see [System prompts](#system-prompts)). |
+| `/preset` | Choose an RP preset (a SillyTavern Chat-Completion preset file): Enter activates it, `e` edits its formats, `b` manages its prompt blocks, `v` flips its variables, `l` shows its lint, `i` imports a file, `d` deletes (see [RP presets](#rp-presets)). |
+| `/preset-import <file>` | Import an RP preset JSON file (same as `i` in `/preset`, and `tarpi import-preset <file>`). |
+| `/impersonate` | Ask the model to write your next message for you, into the input box (uses the active preset's impersonation prompt when it has one, else tarpi's built-in default). |
+| `/edit` or `/e` | Turn edit mode on (**Ctrl+E** does the same): then click a message to edit it. Saving or cancelling the edit turns edit mode off. A click with edit mode off never edits. |
 | `/prompt` | Shows the exact prompt the next reply will be sent with (see [Prompt window](#prompt-window)). |
 | `/note` or `/an` | This chat's Author's Note (see [Author's Note](#authors-note)). |
 | `/chars` | Every character (★ = favourite). Pick one to switch to it, or press `d` to delete one with all its chats (it asks `y`; see [Deleting characters](#deleting-characters)). |
@@ -167,13 +172,13 @@ Esc or Ctrl+C while the command menu, the path menu or the spelling menu is show
 
 The menu lists the short names `/char` and `/chars` and the short forms `/summ`, `/nc`, `/db`, `/c`, `/u`, `/q` and `/h` (shown in brackets). The longer spellings `/character`, `/characters` and `/summarise` still work when typed in full (`/switch` also opens the character window). While the menu is open, Up / Down move through it instead of scrolling the chat.
 
-### Path menu (`/import`)
+### Path menu (`/import` and `/preset-import`)
 
-*In plain words: after `/import ` press Tab and tarpi lets you browse your folders.*
+*In plain words: after `/import ` (or `/preset-import `) press Tab and tarpi lets you browse your folders.*
 
 The menu lists the folders and the card files (`.png` / `.json`) of the folder you are typing in. Each file shows its size. Folders come first, and everything is sorted by name, ignoring case.
 
-- It **never opens by itself**. Press Tab after `/import `.
+- It **never opens by itself**. Press Tab after `/import ` or `/preset-import ` (the command you typed is kept when an entry is filled in).
 - What you type after the last `/` narrows the list (any case).
 - With just `/import `, it lists the folder tarpi was started in.
 - `~` is your home folder.
@@ -262,7 +267,7 @@ You can also give the token in the `TARPI_TOKEN` environment variable. `serve_ur
 
 ```yaml
 sync:
-  items: [chat, api, formatting, system, config]
+  items: [chat, api, formatting, system, config, preset]
 ```
 
 (The whole section may also be written as just the list, `sync: [chat, api, system]`, which is all a serving machine needs.)
@@ -274,6 +279,7 @@ sync:
 | `formatting` | `formatting.yaml` | the connecting device then reads and writes the shared copy's formatting (see `/formatting`) |
 | `system` | `system-prompt.jsonl`, `vector-memory.yaml` | system prompts and the vector memory settings |
 | `config` | `config.yaml` | the connecting device reads the shared copy's settings once connected (its own `serve_url` is still read from its own file, to reach the server); editing with `/config` while connected edits the shared copy |
+| `preset` | `presets/*.json` | RP preset files (see [RP presets](#rp-presets)); which preset is active is per machine and is never shared |
 
 Left out (no `items:`), a server shares `chat`, `api` and `system`, as it always has, and `formatting.yaml` / `config.yaml` stay on each machine. `command_history`, `dictionary.txt` and the token are never shared. If the list is later narrowed, files that are no longer offered are simply left untouched on both sides; listing them again resumes syncing them.
 
@@ -618,6 +624,32 @@ The **Modern theme** (`theme: modern` in `config.yaml`, edited with `/config`) i
 
 ---
 
+## RP presets
+
+*In plain words: an RP preset is a SillyTavern "Chat Completion" preset file (like Voyage) — a set of ordered prompt blocks plus sampler settings. Import it once, activate it, and every reply is built from its blocks instead of the story string.*
+
+Presets are plain JSON files in `~/.config/tarpi/presets/` (one `<name>.json` each, in SillyTavern's own shape — hand edits are fine), plus a one-line `presets/active` naming the one in use. Importing never sends anything anywhere; the file is read on your machine only.
+
+**Importing.** `tarpi import-preset <file> [--name N] [--overwrite]`, `/preset-import <file>`, or `i` in the `/preset` window. The name comes from `--name`, else the file name. Importing the same file twice is safe (identical presets are skipped; `--overwrite` replaces by name). `tarpi import-st` also copies a server's RP presets (its active one, plus named ones it lists) the same way. Files over 4 MiB or with over 512 prompt blocks are refused with a message; anything merely odd (unknown fields, mistyped values) is kept with defaults and listed by the lint (`l` in `/preset`).
+
+**Activating.** `/preset` → pick one → Enter. `none (classic prompt)` turns it off and the story string is used again, byte for byte as before. The choice applies from the next reply and is re-read before every reply, so hand edits (in tarpi or another terminal) take effect on the next message. Deleting the active preset is refused (switch first).
+
+**In the `/preset` window:** `e` edits the preset's name, whether its samplers are applied on activation, and its format strings (world-info, scenario, personality, new-chat/example prompts, continue prompt, impersonation prompt). `b` opens the block manager: turn blocks on/off (Space), edit a block's text/role/position (Enter), move blocks (Ctrl+↑/↓), add (`a`) and delete (`d`, asks `y`; markers can't be deleted), filter with `/`. `v` lists the preset's variables with their current values — Space flips one. `l` shows the lint. `q`/Esc goes back.
+
+**How a preset builds the prompt.** Blocks run in the preset's `prompt_order` (the global order; per-character orders are not supported). The stock markers are filled from your data: `main` and `jailbreak` from the preset's own text, falling back to your `/system` prompt and then the card's own system prompt / post-history instructions only when the preset's block is empty; `charDescription`, `charPersonality`, `scenario`, `personaDescription` from the card and persona; `worldInfoBefore/After` from lorebooks, wrapped in `wi_format` (with `{0}` around the entries); `dialogueExamples` from the card's example dialogue; `chatHistory` is the chat itself. Blocks marked for depth injection land in the history at their depth and role, alongside the Author's Note and friends. Blocks after the history (like Voyage's "Rules recall") stay after it, before the cue. `{{macro}}` substitution works as everywhere, plus preset variables: `{{ .setting_x = 1 }}` sets one and `{{if .setting_x}}…{{else}}…{{/if}}` (also `{{if !.x}}`, `{{setvar::x::v}}`, `{{getvar::x}}`, `{{incvar::x}}`) tests it, in block order — a Variables block sets defaults, option blocks override, rules test. History messages can read variables but their assignments are discarded. The story string and `/formatting`'s context template are not used while a preset is active (the instruct template still is, on text backends); `/system` still fills an empty `main`. `/prompt` shows the exact evaluated prompt (its title names the preset, and warns when the preset's own blocks alone fill the context).
+
+**Samplers.** Activating a preset also writes its sampler fields (`temperature`, `top_p`, `top_k`, `top_a`, `min_p`, `typical_p`, repetition/frequency/presence penalties, `seed`, `openai_max_context`, `openai_max_tokens`, `stream_openai`) into the *active* connection (`/api`), snapped to that kind's own ranges — the status line says how many were set, clamped or dropped (full notes under `l`). Turn this off per preset with the **Apply samplers on activation** toggle in its form. Fields with no home on a kind (`n`, a named logit-bias preset, `reasoning_effort`/`verbosity` where there is no extras bucket) are reported as dropped, never silently sent. `reasoning_effort`/`verbosity` (when not `auto`) and an embedded `logit_bias` are merged into the connection's *Extra request fields*. The `/api` heading shows `· samplers by preset <name>` until you change a sampler by hand. Switching the preset off does not undo sampler values; `/api`'s own presets remain the manual reset.
+
+**Continue, empty sends, impersonate.** With a preset, `/continue` follows its `continue_prefill`/`continue_nudge_prompt`/`continue_postfix`; an empty send when the last message is the character's uses `send_if_empty` when set; a chat with no history yet gets `new_chat_prompt`. `/impersonate` writes your next message for you into the input box — edit it, then Enter sends it as yours; nothing is saved to the chat. No preset is needed: the active preset's impersonation prompt is used when it has one, otherwise tarpi's built-in default.
+
+**Reasoning/thoughts.** Under a preset, reasoning is pulled apart from the reply: chat backends' reasoning deltas and `<think>…</think>` spans on text backends are stored on the message. How it is shown is the **Thinking blocks** setting in `/formatting` (Display): `hidden` shows none of it, `collapsed` (the default) shows just a `▸ thinking…` header, `expanded` shows it all dimmed above the reply. Click a thinking header to fold it open or shut either way. With `show_thoughts` off in the preset the reasoning is dropped instead of stored. Reasoning never becomes part of the history sent to the model. Without a preset, `<think>` text stays ordinary reply text, exactly as before.
+
+**Regex scripts.** A preset's `regex_scripts` run on your machine. Display scripts (the usual kind — Voyage's tracker cards and dialogue colour) transform what you *see*, never the stored chat: tracker `<details>` cards render as dimmed blocks, `<font color>` dialogue is coloured, `<style>` is dropped. `promptOnly` scripts transform history/lore text before it is sent. Everything is capped (pattern/input/replacement sizes, a time budget for lookaround patterns) and a script that cannot compile is turned off with a lint note. **RP preset display** in `/formatting` (Display) switches between `native` (rendered) and `raw` (the model's text as-is).
+
+**Limits.** Group chats, image/media inlining and per-character prompt orders are not supported (preset fields for them are kept in the file and lint-noted as ignored); tool calling and web search stay off, as everywhere in tarpi. Injection *triggers* on blocks are not supported yet (such blocks are skipped and lint-noted).
+
+---
+
 ## Card save
 
 *In plain words: while you edit the first message of a chat, you can also write your edit back into the character card.*
@@ -934,7 +966,7 @@ When the character you delete is the one you are chatting with, tarpi stops the 
 
 tarpi notices it runs on Android.
 
-- **Tap a message** to edit it, like a click on desktop.
+- **Tap a message** to edit it, like a click on desktop — first turn edit mode on with Ctrl+E or `/edit` (see [Keys](#keys)); a tap with edit mode off does not edit.
 - **Tap the `‹2/3›` counter** in the last reply's header to change swipes: the left half goes to the previous one, the right half to the next (past the last generates a new one, like →). ←/→ still work.
 - **Tap the text box** to open the keyboard. For that moment tarpi stops asking the terminal for mouse events, and turns them back on by itself as soon as the keyboard is up. If the keyboard doesn't show on the first tap, tap the box once more.
 
@@ -1052,6 +1084,7 @@ The count is exact when the API connection's own tokenizer (llama.cpp's `/tokeni
 | Click a message | Edit that message in the input box, in INSERT mode (Enter / **Save** saves, Shift+Enter adds a line, Esc cancels; the cursor starts at the end of the text; your unsent draft comes back). |
 | Ctrl+S, `:w` (vim modes on), or the **Card save** button | Only while editing the character's greeting (the very first message, at a swipe that came from the card): also writes the edit into the character card itself, as `first_mes` or the matching alternate greeting. It is permanent and new chats get it. **Save** / Enter only changes this chat. |
 | Ctrl+R or `/regen [nudge]` | Regenerate the last reply (`/regen make her more guarded` steers just this reply). The new reply replaces it and wipes all its swipes (it ends up with a single one). Swipes are only added by actually swiping — ←/→ past the last swipe, a tap on the `‹n/m›` counter, or a sideways drag — or with `/swipe [nudge]`. |
+| Ctrl+E | Edit mode on/off: while it is on, click a message to edit it (saving or cancelling turns it off). While a message is being edited, Ctrl+E is line-end instead. `/edit` (or `/e`) turns it on. |
 | Ctrl+P | Edit the character's very last reply (opens in the input box like a click on it; Enter saves, Esc cancels). |
 | Ctrl+O | Edit your own very last message the same way. |
 | ←/→ | Previous / next swipe (→ past the last generates a new one). Only while the input box is empty and no message is being edited; with a draft in the box they move the text cursor. In a new chat, while the greeting is the only message, they switch between the card's alternate greetings instead (wrapping around). Older chats get the card's alternate greetings too. |
@@ -1130,7 +1163,7 @@ The pattern is matched as plain text (no regular expressions yet), so `.` and `*
 
 *In plain words: tarpi builds the prompt itself and sends it straight to your model. Nothing goes through any other server.*
 
-Everything tarpi needs is its own: cards in `~/.config/tarpi/characters/`, personas in `persona/`, system prompts in `system-prompt.jsonl`, formatting in `formatting.yaml`, connections in `api.yaml` and chats in `chats/`. **Before every reply tarpi re-reads those files**, so a change to a template, persona, system prompt or sampler value applies to the next message.
+Everything tarpi needs is its own: cards in `~/.config/tarpi/characters/`, personas in `persona/`, system prompts in `system-prompt.jsonl`, RP presets in `presets/`, formatting in `formatting.yaml`, connections in `api.yaml` and chats in `chats/`. **Before every reply tarpi re-reads those files**, so a change to a template, persona, system prompt or sampler value applies to the next message.
 
 1. Settings are built in memory from the files above. No server is asked.
 2. The character card and chat are read from, and saved to, tarpi's own folders.
@@ -1144,8 +1177,9 @@ Everything tarpi needs is its own: cards in `~/.config/tarpi/characters/`, perso
 - **Backends:** through a standalone connection (`/api`): llama.cpp, any OpenAI-compatible `/v1/completions` server (OpenRouter included), a `/v1/chat/completions` server and Ollama's `/api/generate`. On a chat completion connection *Instruct mode* does not apply (the server applies the model's chat template; the context template still does). No other server is contacted (apart from `tarpi serve` when you use `tarpi connect`, a SillyTavern server for `import-st`, and the link you give to `/import`).
 - **Sync:** `tarpi connect` syncs whole files. There is no merging inside a chat, the link is encrypted by default (`sync: encrypted`, but without a token a server can't be told from an impostor), and an open chat is not reloaded when another device changes it.
 - **Lorebooks** (a card's own, or your own in `/lore`) use plain-text keys and are deliberately minimal (see [Lorebooks](#lorebooks)). Vector memory is only a simple word match (see [Vector memory](#vector-memory)); no group chats or tool calling.
+- **RP presets** (see [RP presets](#rp-presets)) use the global prompt order only: no group chats, no per-character orders, no media inlining; block injection triggers are skipped. Applying a preset's samplers touches only the active connection.
 - **Token counts** used to trim history to the context window are an estimate (`chars_per_token`), not a real tokenizer. The totals in the status row are exact once the connection's tokenizer has answered (see [Keys](#keys)). Without a tokenizer route (OpenRouter, OpenAI) they are the `usage` the backend reports with each reply (prompt plus reply), exact until the chat changes.
 - **Unfinished prose** is closed for you while a reply streams: an open `*narration`, `**bold` or `"speech` is shown with its closing marker added, and the model's own closer simply takes its place. Nothing is added for a lone trailing `*`, `2 * 3`, bullets, a `*` inside a word, or past a blank line. When a reply ends with markers still open, they are closed in the saved text too (Ctrl+K takes them off again before continuing).
 - **Markdown** is minimal: `*narration*` is bold and a neutral grey, `**bold**` is bold, "quoted speech" is yellow and `` `code` `` has a slightly lighter background. Styles end at a blank line, and a `*` that has no partner (`2 * 3`, a `* ` bullet, an unclosed one) is shown as a plain asterisk.
 - **Colours** come from your terminal's theme (see [Prose colours](#prose-colours)).
-- **Mouse capture** is on (for the Send button and click-to-edit). Hold Shift to select text with the terminal's own selection.
+- **Mouse capture** is on (for the Send button, click-to-edit in edit mode, and folding thinking blocks). Hold Shift to select text with the terminal's own selection.

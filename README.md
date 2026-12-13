@@ -161,7 +161,7 @@ Esc               stop the reply that is being written
 Ctrl+R            get a different reply
 Ctrl+K            keep writing the last reply (continue)
 Left / Right      flip between different replies (when the box is empty)
-click a message   edit it
+Ctrl+E / /edit  edit mode: click a message to edit it
 F1                help
 Ctrl+C or Ctrl+D  quit
 ```
@@ -192,8 +192,10 @@ tarpi connect [token]  # use the data of another machine       (short: c)
               OpenRouter · Ollama
  prompt       built on your side: context + instruct templates (ChatML, Llama 3,
               Mistral, Gemma, ...), persona, system prompt, Author's Note
+ rp presets   SillyTavern Chat-Completion presets (e.g. Voyage): ordered prompt
+              blocks, variables, formats, samplers and regex trackers
  chat         streaming, swipes, /regen with a nudge, /continue, /undo,
-              click any message to edit it
+              click a message to edit it (edit mode: Ctrl+E or /edit)
  long chats   /summarize writes a summary branch; the original is kept
  editing      vim modes, :s find/replace, optional offline spell checker
  themes       default, or modern after opencode's TUI (theme: modern)
@@ -216,6 +218,7 @@ Type these in the chat box. Type `/` to see the menu.
 /import <card>  add a character: file, chub.ai / pygmalion.chat link
 /persona        choose who you are in the chat
 /system         choose, create or edit the system prompt
+/preset         choose, create or edit an RP preset (SillyTavern preset file)
 /lore           lorebooks: write, import, choose which characters use them
 /memory         vector memory: recall older messages
 /prompt         the exact prompt of the next reply
@@ -228,6 +231,7 @@ Type these in the chat box. Type `/` to see the menu.
 /regen [nudge]  regenerate the last reply, optionally steered
 /swipe [nudge]  new swipe of the last reply, optionally steered
 /continue       continue the last reply  (/c)
+/edit           edit mode: click a message to edit  (/e, Ctrl+E)
 /undo [n]       delete the last message, or the last n  (/u)
 /summarize      summary of the chat as a new branch  (/summ)
 /deletebranch   delete the branch that is showing  (/db)
@@ -291,7 +295,7 @@ a network you trust. Whichever copy of a file is newer wins, and the
 older one is kept as `<file>.conflict-<time>`.
 
 What gets shared is the serving machine's choice: list kinds under `sync:` in *its*
-`config.yaml` — `items: [chat, api, formatting, system, config]` (`chat` is chats,
+`config.yaml` — `items: [chat, api, formatting, system, config, preset]` (`chat` is chats,
 characters, lorebooks and personas together). Left out, it shares `chat`, `api` and
 `system`. A connecting device syncs what the server offers and cannot choose more.
 To move the data down for good instead of syncing, run `tarpi connect --migrate` on
@@ -325,7 +329,7 @@ The full manual is [`docs/REFERENCE.md`](docs/REFERENCE.md). Good places to star
 ## limits (things tarpi does not do)
 
 - No tool calling. On a Chat completions connection the server applies the model's chat template, so tarpi's instruct template is not used (the context template still is).
-- Lorebooks are simple on purpose: plain-text keys, no recursion. Vector memory (`/memory`) is a simple word match, not real embeddings. No group chats.
+- Lorebooks are simple on purpose: plain-text keys, no recursion. Vector memory (`/memory`) is a simple word match, not real embeddings. No group chats. RP presets use the global prompt order (no per-character orders, no group chats, no media inlining).
 - Token counts used to trim old messages are an estimate until the backend reports an exact number.
 - Mouse capture is on. Hold Shift to select text with the terminal's own selection.
 
