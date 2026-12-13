@@ -248,6 +248,13 @@ def write_api_yaml(cfg: Path, kind: str, port: int) -> None:
     (cfg / "api.yaml").write_text(body)
 
 
+def seed_voyage(cfg: Path) -> None:
+    # The CLI import is gone: seed the imported file directly (its slug
+    # id, as /preset-import would save it).
+    (cfg / "presets").mkdir(parents=True, exist_ok=True)
+    shutil.copy(VOYAGE_FILE, cfg / "presets" / "voyage-universal-v6-0-2.json")
+
+
 def write_mini_preset(cfg: Path, active: bool) -> None:
     (cfg / "presets").mkdir(parents=True, exist_ok=True)
     (cfg / "presets" / "mini.json").write_text(json.dumps(MINI_PRESET, indent=1))
@@ -278,27 +285,32 @@ def chat_lines(cfg: Path) -> list[dict]:
 
 
 def sc_import() -> None:
-    print("== import (real Voyage file, CLI)")
+    print("== import (real Voyage file, /preset-import)")
     if not VOYAGE_FILE.exists():
         check(False, "voyage file exists", str(VOYAGE_FILE))
         return
-    xdg = ROOT / "target" / "harness" / "preset-import"
-    shutil.rmtree(xdg, ignore_errors=True)
-    xdg.mkdir(parents=True)
-    r1 = run_tarpi(["import-preset", str(VOYAGE_FILE)], xdg)
-    check(r1.returncode == 0, "first import exits 0", r1.stderr[-300:])
-    check("added Voyage-Universal-v6.0.2" in r1.stdout, "added with stem name", r1.stdout[:400])
-    check("not in the order" in r1.stdout, "lint notes printed (orphans)", r1.stdout[:400])
-    saved = xdg / "tarpi" / "presets" / "voyage-universal-v6-0-2.json"
-    check(saved.exists(), "preset file saved")
-    if saved.exists():
-        data = json.loads(saved.read_text())
-        check(len(data["prompts"]) == 87, "87 blocks preserved", str(len(data.get("prompts", []))))
-        check(data["temperature"] == 1 and data["openai_max_tokens"] == 16384, "samplers preserved")
-        check(len(data["extensions"]["regex_scripts"]) == 7, "7 regex scripts preserved")
-    r2 = run_tarpi(["import-preset", str(VOYAGE_FILE)], xdg)
-    check("skipped" in r2.stdout, "second import skipped (dedup)", r2.stdout[:300])
-    check(not (xdg / "tarpi" / "presets" / "active").exists(), "import does not activate")
+    mock = start_mock(LlamaMock)
+
+    def setup(cfg: Path) -> None:
+        pass
+
+    cfg = launch("import", "llamacpp", mock.server_address[1], setup)
+    try:
+        type_line(f"/preset-import {VOYAGE_FILE}")
+        check(wait_for("preset added:", label="import added"), "added with stem name")
+        saved = cfg / "presets" / "voyage-universal-v6-0-2.json"
+        check(saved.exists(), "preset file saved")
+        if saved.exists():
+            data = json.loads(saved.read_text())
+            check(len(data["prompts"]) == 87, "87 blocks preserved", str(len(data.get("prompts", []))))
+            check(data["temperature"] == 1 and data["openai_max_tokens"] == 16384, "samplers preserved")
+            check(len(data["extensions"]["regex_scripts"]) == 7, "7 regex scripts preserved")
+        type_line(f"/preset-import {VOYAGE_FILE}")
+        check(wait_for("skipped", label="import skipped"), "second import skipped (dedup)")
+        check(not (cfg / "presets" / "active").exists(), "import does not activate")
+    finally:
+        stop()
+        mock.shutdown()
 
 
 TRACKER_REPLY = (
@@ -313,8 +325,7 @@ def sc_picker() -> None:
     mock = start_mock(LlamaMock)
 
     def setup(cfg: Path) -> None:
-        r = run_tarpi(["import-preset", str(VOYAGE_FILE)], cfg.parent)
-        assert r.returncode == 0, r.stderr
+        seed_voyage(cfg)
         # Shorten the seeded chat so the tracker card fits the screen.
         chat = cfg / "chats" / "Mirei" / "Mirei01.jsonl"
         lines = chat.read_text().splitlines()
@@ -379,8 +390,7 @@ def sc_vars() -> None:
     mock = start_mock(LlamaMock)
 
     def setup(cfg: Path) -> None:
-        r = run_tarpi(["import-preset", str(VOYAGE_FILE)], cfg.parent)
-        assert r.returncode == 0
+        seed_voyage(cfg)
         (cfg / "presets" / "active").write_text("voyage-universal-v6-0-2\n")
 
     launch("vars", "llamacpp", mock.server_address[1], setup)
@@ -421,8 +431,7 @@ def sc_blocks() -> None:
     mock = start_mock(LlamaMock)
 
     def setup(cfg: Path) -> None:
-        r = run_tarpi(["import-preset", str(VOYAGE_FILE)], cfg.parent)
-        assert r.returncode == 0
+        seed_voyage(cfg)
         (cfg / "presets" / "active").write_text("voyage-universal-v6-0-2\n")
 
     launch("blocks", "llamacpp", mock.server_address[1], setup)
@@ -664,8 +673,7 @@ def sc_lint() -> None:
     mock = start_mock(LlamaMock)
 
     def setup(cfg: Path) -> None:
-        r = run_tarpi(["import-preset", str(VOYAGE_FILE)], cfg.parent)
-        assert r.returncode == 0
+        seed_voyage(cfg)
         (cfg / "presets" / "active").write_text("voyage-universal-v6-0-2\n")
 
     launch("lint", "llamacpp", mock.server_address[1], setup)

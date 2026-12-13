@@ -1343,42 +1343,6 @@ pub fn import_file(path: &Path, name: Option<&str>, overwrite: bool) -> Result<I
     import_file_in(&default_dir()?, path, name, overwrite)
 }
 
-/// `tarpi import-preset <file> [--name N] [--overwrite]`.
-pub fn run_import_cli() -> Result<()> {
-    use clap::Parser;
-    #[derive(Parser, Debug)]
-    #[command(
-        name = "tarpi import-preset",
-        about = "Import a SillyTavern RP preset (Chat Completion JSON) into tarpi",
-        after_help = "EXAMPLES:\n  tarpi import-preset ~/Downloads/Voyage-Universal-v6.0.2.json\n  tarpi import-preset preset.json --overwrite"
-    )]
-    struct Args {
-        /// The preset JSON file to import.
-        file: PathBuf,
-        /// Name to save it under instead of the file name.
-        #[arg(long)]
-        name: Option<String>,
-        /// Replace a saved preset of the same name.
-        #[arg(short, long)]
-        overwrite: bool,
-    }
-    let cli = Args::parse_from(std::env::args().skip(1));
-    let outcome = import_file(&cli.file, cli.name.as_deref(), cli.overwrite)?;
-    let (p, verb) = match &outcome {
-        Imported::Added(_) => (load(outcome.id()).map(|x| x.name), "added"),
-        Imported::Updated(id) => (load(id).map(|x| x.name), "updated"),
-        Imported::Skipped(id) => (load(id).map(|x| x.name), "skipped (identical one already here)"),
-    };
-    let p = p.unwrap_or_else(|| outcome.id().to_string());
-    println!("RP preset: {verb} {p}");
-    if let Some(preset) = load(outcome.id()) {
-        for l in lint(&preset) {
-            println!("  {}: {}", l.level.word(), l.msg);
-        }
-    }
-    Ok(())
-}
-
 // ------------------------------------------------------------------- samplers
 
 /// What applying a preset's sampler fields to one connection kind came to:

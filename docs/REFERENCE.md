@@ -109,7 +109,7 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/persona` | Choose who you are in the chat. `+ new persona` makes one, `e` edits, `p` sets where its description goes in the prompt, `d` deletes (see [Personas](#personas)). |
 | `/system` | Choose the system prompt. `+ new system prompt` makes one, `e` edits, `d` deletes. **Off while a file preset is active** (see [System prompts](#system-prompts)). |
 | `/preset` | Choose an RP preset (a SillyTavern Chat-Completion preset file): Enter activates it, `e` edits it (form / blocks / variables / lint tabs), `d` deletes (see [RP presets](#rp-presets)). |
-| `/preset-import <file>` | Import an RP preset JSON file (also `tarpi import-preset <file>`). |
+| `/preset-import <file>` | Import an RP preset JSON file. |
 | `/impersonate` | Ask the model to write your next message for you, into the input box (uses the active preset's impersonation prompt when it has one, else tarpi's built-in default). |
 | `/edit` or `/e` | Turn edit mode on (**Ctrl+E** does the same): then click a message to edit it. Saving or cancelling the edit turns edit mode off. A click with edit mode off never edits. |
 | `/prompt` | Shows the exact prompt the next reply will be sent with (see [Prompt window](#prompt-window)). |
@@ -628,7 +628,7 @@ The server's system prompts (its presets, plus the one it has switched on) go in
 
 Presets are plain JSON files in `~/.config/tarpi/presets/` (one `<name>.json` each, in SillyTavern's own shape — hand edits are fine), plus a one-line `presets/active` naming the one in use. Importing never sends anything anywhere; the file is read on your machine only.
 
-**Importing.** `tarpi import-preset <file> [--name N] [--overwrite]` or `/preset-import <file>`. The name comes from `--name`, else the file name. Importing the same file twice is safe (identical presets are skipped; `--overwrite` replaces by name). `tarpi import-st` also copies a server's RP presets (its active one, plus named ones it lists) the same way. Files over 4 MiB or with over 512 prompt blocks are refused with a message; anything merely odd (unknown fields, mistyped values) is kept with defaults and listed by the lint (the lint tab of the preset's edit window).
+**Importing.** `/preset-import <file>`. The name comes from the file name. Importing the same file twice is safe (identical presets are skipped; `--overwrite` replaces by name). `tarpi import-st` also copies a server's RP presets (its active one, plus named ones it lists) the same way. Files over 4 MiB or with over 512 prompt blocks are refused with a message; anything merely odd (unknown fields, mistyped values) is kept with defaults and listed by the lint (the lint tab of the preset's edit window).
 
 **Activating.** `/preset` → pick one → Enter. With no preset chosen the classic prompt is used, byte for byte as before. `none` heads the list: it is tarpi's built-in default preset — the classic prompt's pieces as its marker blocks (`main`, the card markers, `dialogueExamples`, `chatHistory`, `jailbreak`) — synthesized in code rather than read from a preset file, editable like any preset (your edits are kept in `presets/none.json`, its backing store) and never deletable. Choosing it turns that built-in preset on. The choice applies from the next reply and is re-read before every reply, so hand edits (in tarpi or another terminal) take effect on the next message. Deleting the active preset is refused (switch first).
 
