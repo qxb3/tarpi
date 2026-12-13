@@ -6,8 +6,9 @@
 //! grouped into the `sync: items:` categories a serving machine chooses
 //! between (see [`Scope`]): `chat` (`characters/`, `chats/`, `persona/`,
 //! `lorebooks/`), `api` (`api.yaml`), `formatting` (`formatting.yaml`),
-//! `system` (`system-prompt.jsonl`, `vector-memory.yaml`) and `config`
-//! (`config.yaml`). Only the serving machine's list counts: a connecting
+//! `system` (`system-prompt.jsonl`, `vector-memory.yaml`), `config`
+//! (`config.yaml`) and `preset` (`presets/*.json`; the `presets/active`
+//! pointer stays on each machine). Only the serving machine's list counts:
 //! device syncs what the server offers and cannot ask for more. Left out
 //! (the default), a server shares `chat`, `api` and `system` as it always
 //! has. `command_history`, `dictionary.txt` and `serve-token` belong to the
@@ -47,6 +48,7 @@ enum Category {
     Formatting,
     System,
     Config,
+    Preset,
 }
 
 fn category_of(path: &str) -> Option<Category> {
@@ -57,15 +59,16 @@ fn category_of(path: &str) -> Option<Category> {
         "formatting.yaml" => Some(Category::Formatting),
         "system-prompt.jsonl" | "vector-memory.yaml" => Some(Category::System),
         "config.yaml" => Some(Category::Config),
+        "presets" => Some(Category::Preset),
         _ => None,
     }
 }
 
-/// Which of the five kinds of shared files are being shared: the serving
+/// Which of the six kinds of shared files are being shared: the serving
 /// machine's `sync: items:` list (`tarpi serve` offers these, `tarpi connect`
 /// syncs exactly these). The names, in the order they are written and
 /// announced: `chat` (chats, characters, lorebooks and personas together),
-/// `api`, `formatting`, `system` and `config`.
+/// `api`, `formatting`, `system`, `config` and `preset`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     pub chat: bool,
@@ -73,6 +76,7 @@ pub struct Scope {
     pub formatting: bool,
     pub system: bool,
     pub config: bool,
+    pub preset: bool,
 }
 
 impl Scope {
@@ -83,6 +87,7 @@ impl Scope {
         formatting: false,
         system: true,
         config: false,
+        preset: false,
     };
     /// Every category.
     #[allow(dead_code)] // the full set, for callers that offer everything
@@ -92,6 +97,7 @@ impl Scope {
         formatting: true,
         system: true,
         config: true,
+        preset: true,
     };
 
     /// The scope named by `items` (case-insensitive; repeats are harmless).
@@ -106,9 +112,10 @@ impl Scope {
                 "formatting" => s.formatting = true,
                 "system" => s.system = true,
                 "config" => s.config = true,
+                "preset" => s.preset = true,
                 other => {
                     return Err(format!(
-                        "unknown sync item '{}' (valid: chat, api, formatting, system, config)",
+                        "unknown sync item '{}' (valid: chat, api, formatting, system, config, preset)",
                         other
                     ))
                 }
@@ -135,6 +142,9 @@ impl Scope {
         if self.config {
             out.push("config");
         }
+        if self.preset {
+            out.push("preset");
+        }
         out
     }
 
@@ -147,6 +157,7 @@ impl Scope {
             Some(Category::Formatting) => self.formatting,
             Some(Category::System) => self.system,
             Some(Category::Config) => self.config,
+            Some(Category::Preset) => self.preset,
             None => false,
         }
     }
@@ -213,6 +224,10 @@ pub fn valid_path(p: &str) -> bool {
     if is_temp_name(parts[parts.len() - 1]) {
         return false;
     }
+    if parts[0] == "presets" {
+        // Preset files only: the `active` pointer is per-machine.
+        return parts.len() == 2 && parts[1] != "active" && parts[1].ends_with(".json");
+    }
     if parts.len() == 1 {
         FILES.contains(&parts[0])
     } else {
@@ -236,6 +251,7 @@ pub fn describe(path: &str) -> String {
         ["api.yaml"] => "the API connections".to_string(),
         ["formatting.yaml"] => "the formatting".to_string(),
         ["config.yaml"] => "the configuration".to_string(),
+        ["presets", file] => format!("rp preset {}", stem(file)),
         _ => path.to_string(),
     }
 }
@@ -340,6 +356,10 @@ impl Scanner {
             for d in DIRS {
                 walk(&self.root.join(d), d, 1, &mut found, &mut bad);
             }
+        }
+        // Preset files (`presets/active` is filtered out by `valid_path`).
+        if self.scope.preset {
+            walk(&self.root.join("presets"), "presets", 1, &mut found, &mut bad);
         }
 
         let mut out = Vec::new();
@@ -628,9 +648,11 @@ mod tests {
         assert!(!chat.includes("config.yaml"));
         assert!(!chat.includes("command_history"));
 
-        let all = Scope::parse(&["chat".into(), "api".into(), "formatting".into(), "system".into(), "config".into()]).unwrap();
+        let all = Scope::parse(&["chat".into(), "api".into(), "formatting".into(), "system".into(), "config".into(), "preset".into()]).unwrap();
         assert_eq!(all, Scope::ALL);
-        assert_eq!(all.names(), ["chat", "api", "formatting", "system", "config"]);
+        assert_eq!(all.names(), ["chat", "api", "formatting", "system", "config", "preset"]);
+        assert!(all.includes("presets/voyage.json"));
+        assert!(!Scope::LEGACY.includes("presets/voyage.json"));
         assert!(all.includes("api.yaml"));
         assert!(all.includes("formatting.yaml"));
         assert!(all.includes("config.yaml"));
@@ -756,6 +778,26 @@ mod tests {
         let d = std::env::temp_dir().join(format!("tarpi-test-{}-{}", tag, uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn preset_files_sync_but_the_active_pointer_does_not() {
+        let root = temp_root("presets");
+        std::fs::create_dir_all(root.join("presets")).unwrap();
+        std::fs::write(root.join("presets").join("voyage.json"), b"{}").unwrap();
+        std::fs::write(root.join("presets").join("active"), b"voyage\n").unwrap();
+        std::fs::write(root.join("presets").join("notes.txt"), b"x").unwrap();
+        let mut sc = Scanner::new(root.clone(), Scope::ALL);
+        let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
+        assert_eq!(found, vec!["presets/voyage.json".to_string()], "{found:?}");
+        assert!(valid_path("presets/voyage.json"));
+        assert!(!valid_path("presets/active"));
+        assert!(!valid_path("presets/notes.txt"));
+        assert_eq!(describe("presets/voyage.json"), "rp preset voyage");
+        // The legacy offer stays silent about presets.
+        let mut sc = Scanner::new(root.clone(), Scope::LEGACY);
+        assert!(sc.scan().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

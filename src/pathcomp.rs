@@ -1,6 +1,7 @@
-//! Path completion for `/import`: what the menu above the input box lists
-//! once Tab has opened it after `/import ` (see `App::path_completion`
-//! and `ui::draw_path_menu`).
+//! Path completion for `/import` and `/preset-import`: what the menu above
+//! the input box lists once Tab has opened it after the command (see
+//! `App::path_completion` and `ui::draw_path_menu`). The command that was
+//! typed is preserved when an entry is filled in.
 //!
 //! The folder the typed text names is read and the entries that start with
 //! what has been typed after the last `/` are offered: folders (always) and
@@ -36,31 +37,41 @@ pub struct Entry {
     pub insert: String,
 }
 
-/// The path being typed, if `text` is `/import` followed by one: a single
-/// line that is not JSON text (`{`) and not a link. It may be empty (just
+/// The command whose path is being typed (`"import"` or
+/// `"preset-import"`, always lowercase) with the path after it, if `text`
+/// is one of those commands followed by a path: a single line that is not
+/// JSON text (`{`) and not a link. The path may be empty (just
 /// `/import ` lists the current folder).
-pub fn typed_arg(text: &str) -> Option<&str> {
+pub fn typed_command(text: &str) -> Option<(&'static str, &str)> {
     if text.contains(['\n', '\r']) {
         return None;
     }
-    let head = text.get(..7)?;
-    if !head.eq_ignore_ascii_case("/import") {
-        return None;
+    // Longest first: `/preset-import` must not be read as `/import` in a
+    // longer word, and `/importer` must not match `/import`.
+    for (cmd, name) in [("/preset-import", "preset-import"), ("/import", "import")] {
+        if text.len() >= cmd.len()
+            && text[..cmd.len()].eq_ignore_ascii_case(cmd)
+            && text[cmd.len()..].chars().next().is_some_and(char::is_whitespace)
+        {
+            let arg = text[cmd.len()..].trim_start();
+            let lower = arg.to_ascii_lowercase();
+            if lower.starts_with('{')
+                || lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("file://")
+            {
+                return None;
+            }
+            return Some((name, arg));
+        }
     }
-    let rest = &text[7..];
-    if !rest.chars().next()?.is_whitespace() {
-        return None;
-    }
-    let arg = rest.trim_start();
-    let lower = arg.to_ascii_lowercase();
-    if lower.starts_with('{')
-        || lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("file://")
-    {
-        return None;
-    }
-    Some(arg)
+    None
+}
+
+/// The path being typed after `/import` or `/preset-import` (see
+/// [`typed_command`]).
+pub fn typed_arg(text: &str) -> Option<&str> {
+    typed_command(text).map(|(_, arg)| arg)
 }
 
 /// The typed path, split.
@@ -278,6 +289,44 @@ mod tests {
         assert_eq!(typed_arg("/import HTTP://x"), None);
         assert_eq!(typed_arg("/import file:///tmp/a.png"), None);
         assert_eq!(typed_arg("/import a\nb"), None);
+    }
+
+    #[test]
+    fn preset_import_completes_like_import() {
+        assert_eq!(typed_command("/preset-import "), Some(("preset-import", "")));
+        assert_eq!(
+            typed_command("/preset-import ~/Dow"),
+            Some(("preset-import", "~/Dow"))
+        );
+        assert_eq!(typed_command("/PRESET-IMPORT   x.json"), Some(("preset-import", "x.json")));
+        assert_eq!(typed_arg("/preset-import ~/Dow"), Some("~/Dow"));
+        assert_eq!(typed_command("/preset-import"), None);
+        assert_eq!(typed_command("/preset-importer x"), None);
+        assert_eq!(typed_command("/preset https://example.com/p.json"), None);
+        assert_eq!(typed_command("/importer x"), None);
+    }
+
+    #[test]
+    fn tilde_paths_list_the_home_folder() {
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        let tag = format!("tarpi-pathcomp-tilde-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let dir = home.join(&tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MyPreset.json"), b"{}").unwrap();
+        let cleanup = Cleanup(dir.clone());
+        let list = entries(&format!("~/{tag}/My"));
+        assert_eq!(names(&list), vec!["MyPreset.json"], "{list:?}");
+        assert_eq!(list[0].insert, format!("~/{tag}/MyPreset.json"));
+        drop(cleanup);
+    }
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]

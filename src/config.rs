@@ -420,7 +420,8 @@ sync:
   # Each name is a kind of file: chat (chats, characters, lorebooks and
   # personas together), api (api.yaml), formatting (formatting.yaml),
   # system (system-prompt.jsonl and vector-memory.yaml), config
-  # (config.yaml). Left out, a server shares chat, api and system, as it
+  # (config.yaml), preset (presets/*.json; which preset is active stays
+  # per machine). Left out, a server shares chat, api and system, as it
   # always has; formatting.yaml and config.yaml then stay on each machine.
   # (On the serving machine the section may also be written as a plain
   # list: `sync: [chat, api, system]`.)
@@ -792,7 +793,7 @@ mod tests {
     fn sync_items_are_the_serving_machines_choice() {
         // The map form, under `items:`.
         let cfg = parse_text(
-            "sync:\n  serve_url: 10.0.0.2:9000\n  items: [chat, api, formatting, system, config]\n",
+            "sync:\n  serve_url: 10.0.0.2:9000\n  items: [chat, api, formatting, system, config, preset]\n",
         )
         .unwrap();
         let s = cfg.sync();
@@ -813,7 +814,7 @@ mod tests {
         // A typo is refused at load, not silently ignored.
         let err = parse_text("sync:\n  items: [chats]\n").unwrap_err().to_string();
         assert!(err.contains("unknown sync item 'chats'"), "{}", err);
-        assert!(err.contains("valid: chat, api, formatting, system, config"), "{}", err);
+        assert!(err.contains("valid: chat, api, formatting, system, config, preset"), "{}", err);
     }
 
     #[test]

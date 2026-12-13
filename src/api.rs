@@ -159,6 +159,158 @@ impl Api {
             _ => Ok(Vec::new()), // `{}` when the file does not exist
         }
     }
+
+    /// A GET against the server (the session cookie from the CSRF dance
+    /// rides along), parsed as JSON. Used best-effort for RP preset lists:
+    /// callers treat any error as "this server shape has none".
+    pub async fn get_json(&self, path: &str) -> Result<Value> {
+        let resp = self
+            .http
+            .get(format!("{}{}", self.base, path))
+            .header("x-csrf-token", self.csrf.as_str())
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .with_context(|| format!("GET {}", path))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!("GET {} returned {}: {}", path, status, short(&text, 300));
+        }
+        serde_json::from_str(&text).with_context(|| format!("invalid JSON from {}", path))
+    }
+
+    /// The server's RP presets (SillyTavern Chat-Completion presets), as
+    /// `(name, preset JSON)` pairs: the active one from the settings
+    /// payload first, then whatever named presets the server lists
+    /// (best effort — endpoint shapes vary by ST version, and a server
+    /// that offers none simply yields the active one or nothing).
+    pub async fn oai_presets(&self, settings: &Value) -> Vec<(String, Value)> {
+        let mut out: Vec<(String, Value)> = Vec::new();
+        if let Some(oai) = settings.get("oai_settings").filter(|v| v.is_object()) {
+            let named = settings
+                .get("preset_settings_openai")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("SillyTavern (active)");
+            out.push((named.to_string(), oai.clone()));
+        }
+        if let Ok(list) = self.get_json("/api/presets/openai").await {
+            for (name, full) in preset_list_items(&list) {
+                if out.iter().any(|(n, _)| n == &name) {
+                    continue;
+                }
+                match full {
+                    Some(obj) => out.push((name, obj)),
+                    None => {
+                        let path = format!("/api/presets/openai/{}", url_encode(&name));
+                        if let Ok(obj) = self.get_json(&path).await {
+                            if obj.is_object() {
+                                out.push((name, obj));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Read a preset-list response generously: an array of names, an array of
+/// `{name, …}` objects (ones carrying `prompts` are full presets), or an
+/// object with a `presets` array. Yields `(name, full preset if inline)`.
+pub fn preset_list_items(v: &Value) -> Vec<(String, Option<Value>)> {
+    let arr: Vec<Value> = match v {
+        Value::Array(a) => a.clone(),
+        Value::Object(o) => match o.get("presets") {
+            Some(Value::Array(a)) => a.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for item in &arr {
+        match item {
+            Value::String(s) if !s.trim().is_empty() => {
+                out.push((s.trim().to_string(), None))
+            }
+            Value::Object(_) => {
+                let name = crate::jv::jstr(item, "name");
+                let name = if name.trim().is_empty() {
+                    crate::jv::jstr(item, "presetName")
+                } else {
+                    name
+                };
+                if name.trim().is_empty() {
+                    continue;
+                }
+                let full = if item.get("prompts").is_some() {
+                    Some(item.clone())
+                } else {
+                    None
+                };
+                out.push((name, full));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preset_list_parses_names_and_inline_presets() {
+        // Names only.
+        let v = json!(["Default", "Voyage"]);
+        assert_eq!(
+            preset_list_items(&v),
+            vec![
+                ("Default".to_string(), None),
+                ("Voyage".to_string(), None)
+            ]
+        );
+        // Objects with names; one carries the full preset inline.
+        let v = json!([{"name":"Meta"},{"name":"Voyage","prompts":[],"temperature":1}]);
+        let items = preset_list_items(&v);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0], ("Meta".to_string(), None));
+        assert_eq!(items[1].0, "Voyage");
+        assert!(items[1].1.is_some());
+        // Wrapped in an object; junk entries skipped.
+        let v = json!({"presets": ["  ", 7, {"presetName":"Old"}]});
+        assert_eq!(
+            preset_list_items(&v),
+            vec![("Old".to_string(), None)]
+        );
+        assert!(preset_list_items(&json!({"nope": true})).is_empty());
+        assert!(preset_list_items(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn url_encode_keeps_names_intact() {
+        assert_eq!(url_encode("Voyage Universal"), "Voyage%20Universal");
+        assert_eq!(url_encode("a/b?c"), "a%2Fb%3Fc");
+        assert_eq!(url_encode("plain-1.2"), "plain-1.2");
+    }
 }
 
 pub fn short(s: &str, max: usize) -> String {

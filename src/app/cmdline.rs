@@ -229,12 +229,21 @@ impl App {
         self.editing.is_none() && self.hist_pos.is_none() && self.input.mode == Mode::Insert
     }
 
-    /// The path menu of `/import`, when it should show: Tab opened it (see
-    /// `path_key`), the box is in INSERT mode and holds `/import ` and a path
-    /// (see `pathcomp::typed_arg`) that has entries. Gives the entries, the
-    /// highlighted one (the top one until Tab / the arrows move it) and
-    /// whether it has been filled into the box. It does not depend on
-    /// `command_menu`: it never opens by itself.
+    /// The command whose path the menu is completing (`import` or
+    /// `preset-import`), as typed in the box; `import` when neither
+    /// matches (the menu then cannot be open anyway).
+    fn path_cmd(&self) -> &'static str {
+        crate::pathcomp::typed_command(&self.input.text)
+            .map(|(cmd, _)| cmd)
+            .unwrap_or("import")
+    }
+
+    /// The path menu of `/import` (and `/preset-import`), when it should
+    /// show: Tab opened it (see `path_key`), the box is in INSERT mode and
+    /// holds the command and a path (see `pathcomp::typed_arg`) that has
+    /// entries. Gives the entries, the highlighted one (the top one until
+    /// Tab / the arrows move it) and whether it has been filled into the
+    /// box. It does not depend on `command_menu`: it never opens by itself.
     pub fn path_completion(&self) -> Option<(Vec<crate::pathcomp::Entry>, usize, bool)> {
         if !self.path_open || !self.path_usable() {
             return None;
@@ -277,7 +286,9 @@ impl App {
             // is cycling, Tab belongs to it, except on `/import ` itself
             // (filled in by Tab): that goes on to the paths.
             let cmd_menu_has_tab = match self.completion() {
-                Some((list, sel, picked)) => !(picked && list[sel].name == "import"),
+                Some((list, sel, picked)) => {
+                    !(picked && matches!(list[sel].name, "import" | "preset-import"))
+                }
                 None => false,
             };
             if k.code == KeyCode::Tab && self.path_usable() && !cmd_menu_has_tab {
@@ -288,7 +299,8 @@ impl App {
                         // Opens the menu and fills in the very first entry
                         // right away; the next Tab goes on to the second.
                         self.path_open = true;
-                        self.set_input_text(format!("/import {}", first.insert));
+                        let cmd = self.path_cmd();
+                        self.set_input_text(format!("/{cmd} {}", first.insert));
                         self.comp = Comp {
                             base: Some(arg),
                             sel: 0,
@@ -320,7 +332,8 @@ impl App {
                 }
                 // Nothing filled in yet: choose the highlighted entry.
                 let (insert, is_dir) = (e.insert.clone(), e.is_dir);
-                self.set_input_text(format!("/import {}", insert));
+                let cmd = self.path_cmd();
+                self.set_input_text(format!("/{cmd} {}", insert));
                 self.comp = Comp::default();
                 // A folder: the menu goes on with what is inside. A file: the
                 // key goes on to send the command, which imports it.
@@ -343,7 +356,8 @@ impl App {
                 .to_string();
             (typed, if step > 0 { 0 } else { (n - 1) as usize })
         };
-        self.set_input_text(format!("/import {}", list[idx].insert));
+        let cmd = self.path_cmd();
+        self.set_input_text(format!("/{cmd} {}", list[idx].insert));
         self.comp = Comp {
             base: Some(base),
             sel: idx,
@@ -362,7 +376,8 @@ impl App {
             return;
         };
         let (insert, is_dir) = (e.insert.clone(), e.is_dir);
-        self.set_input_text(format!("/import {}", insert));
+        let cmd = self.path_cmd();
+        self.set_input_text(format!("/{cmd} {}", insert));
         self.comp = Comp::default();
         // A folder keeps the menu open on its contents; a file closes it.
         self.path_open = is_dir;

@@ -192,6 +192,37 @@ pub async fn run() -> Result<()> {
         );
     }
 
+    // ---- RP presets (best effort: shapes vary by server version)
+    let oai_presets = api.oai_presets(&settings).await;
+    if oai_presets.is_empty() {
+        println!("No RP presets found on {}.", server);
+    }
+    let (mut p_added, mut p_updated, mut p_skipped, mut p_failed) = (0, 0, 0, 0);
+    for (name, obj) in &oai_presets {
+        let p = crate::preset::Preset::from_value(obj, name);
+        match crate::preset::import(p, cli.overwrite) {
+            Ok(persona::Imported::Added(_)) => p_added += 1,
+            Ok(persona::Imported::Updated(_)) => p_updated += 1,
+            Ok(persona::Imported::Skipped(_)) => p_skipped += 1,
+            Err(e) => {
+                p_failed += 1;
+                println!("  preset failed  {}: {:#}", name, e);
+            }
+        }
+    }
+    if !oai_presets.is_empty() {
+        println!(
+            "RP presets: {} added, {} updated, {} skipped, {} failed ({}).",
+            p_added,
+            p_updated,
+            p_skipped,
+            p_failed,
+            crate::config::presets_dir()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| "the presets folder".to_string())
+        );
+    }
+
     // ---- characters
     let list = api.characters().await?;
     if list.is_empty() {
