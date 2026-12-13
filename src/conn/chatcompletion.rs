@@ -11,7 +11,7 @@
 //! token counts come from the `usage` object of the reply.
 
 use super::openai::OpenAi;
-use super::{Info, ParamDef, Piece, Preset, Provider};
+use super::{Info, ModelEntry, ModelSource, ParamDef, Piece, Preset, Provider};
 use crate::prompt::ChatMsg;
 use serde_json::{json, Map, Value};
 
@@ -121,9 +121,24 @@ impl Provider for Chat {
         crate::textgen::CHAT_TYPE
     }
 
-    // The samplers and their defaults are the OpenAI-compatible ones.
+    // The samplers and their defaults are the OpenAI-compatible ones,
+    // except `model`: here it is just **Model**, picked from the server's
+    // own list (see `model_source`).
     fn params(&self) -> Vec<ParamDef> {
         OpenAi.params()
+            .into_iter()
+            .map(|d| {
+                if d.key == "model" {
+                    ParamDef {
+                        label: "Model",
+                        help: "Press Enter to pick from the server's model list (type to filter). Sent as `model` with every request; empty = not sent. A server with no list still takes a typed name.",
+                        ..d
+                    }
+                } else {
+                    d
+                }
+            })
+            .collect()
     }
 
     fn presets(&self) -> Vec<Preset> {
@@ -292,6 +307,51 @@ impl Provider for Chat {
         OpenAi.error_in(body)
     }
 
+    fn model_source(&self) -> Option<ModelSource> {
+        // Most chat-completions servers list their models at `GET
+        // /v1/models` (the same route the test uses). Hosted ones want
+        // the key sent along; `authed` adds it only when one is set, so
+        // a keyless local server is unaffected.
+        Some(ModelSource {
+            param: "model",
+            path: "/v1/models",
+            needs_key: true,
+        })
+    }
+
+    fn parse_models(&self, body: &Value) -> Vec<ModelEntry> {
+        let Some(list) = body.get("data").and_then(|d| d.as_array()) else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|m| {
+                let id = m.get("id")?.as_str()?.trim();
+                if id.is_empty() {
+                    return None;
+                }
+                // OpenAI-style lists carry `context_length`; vLLM spells
+                // it `max_model_len`.
+                let context = m
+                    .get("context_length")
+                    .and_then(|n| n.as_f64())
+                    .or_else(|| m.get("max_model_len").and_then(|n| n.as_f64()))
+                    .map(|n| n as i64)
+                    .filter(|n| *n > 0);
+                Some(ModelEntry {
+                    id: id.to_string(),
+                    name: m
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    context,
+                    price: String::new(),
+                })
+            })
+            .collect()
+    }
+
     fn info_paths(&self) -> &'static [&'static str] {
         &["/v1/models", "/health"]
     }
@@ -405,6 +465,36 @@ mod tests {
         // The settings are the OpenAI-compatible ones.
         assert_eq!(Chat.params().len(), OpenAi.params().len());
         assert_eq!(Chat.presets().len(), OpenAi.presets().len());
+    }
+
+    #[test]
+    fn model_is_just_model_with_a_server_list() {
+        // The /api row is `Model` (not `Model name`), and Enter on it
+        // opens the filterable picker over `GET /v1/models`.
+        let d = Chat
+            .params()
+            .into_iter()
+            .find(|d| d.key == "model")
+            .expect("a model setting");
+        assert_eq!(d.label, "Model");
+        let src = Chat.model_source().expect("a model list source");
+        assert_eq!(src.param, "model");
+        assert_eq!(src.path, "/v1/models");
+        // OpenAI spelling, vLLM spelling, and entries without an id.
+        let body = json!({"data": [
+            {"id": "llama-3.1", "context_length": 131072},
+            {"id": "qwen2", "max_model_len": 32768},
+            {"name": "no id"},
+            {"id": "  "},
+            {"id": "named", "name": "Named Model"}
+        ]});
+        let l = Chat.parse_models(&body);
+        let ids: Vec<&str> = l.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["llama-3.1", "qwen2", "named"]);
+        assert_eq!(l[0].context, Some(131072));
+        assert_eq!(l[1].context, Some(32768));
+        assert_eq!(l[2].name, "Named Model");
+        assert!(Chat.parse_models(&json!({"nope": []})).is_empty());
     }
 
     #[test]

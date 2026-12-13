@@ -158,7 +158,12 @@ class ChatMock(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        self._send_json(200, {"data": [{"id": "mock-model", "max_model_len": 131072}]})
+        self._send_json(200, {"data": [
+            {"id": "mock-model", "max_model_len": 131072},
+            {"id": "alpha-7b", "context_length": 8192},
+            {"id": "beta-chat", "max_model_len": 32768},
+            {"id": "gamma"},
+        ]})
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -969,7 +974,47 @@ def sc_thinkstream() -> None:
         mock.shutdown()
 
 
+def sc_apimodel() -> None:
+    print("== apimodel (/api Chat Model picker + typed fallback)")
+    mock = start_mock(ChatMock)
+    mock.scripted = []
+
+    def goto_model_row() -> None:
+        # The Model row sits near the end: PageDown to the last rows,
+        # then up two (use_tokenizer, extra_body, Model).
+        send("\x1b[6~\x1b[6~\x1b[6~", 0.5)
+        send("\x1b[A\x1b[A", 0.4)
+
+    cfg = launch("apimodel", "chat", mock.server_address[1], None)
+    try:
+        type_line("/api")
+        check(wait_for("Model", label="api screen"), "api screen opens, Model row listed")
+        goto_model_row()
+        send("\r", 0.8)  # Enter on Model: the server's list picker
+        check(wait_for("alpha-7b", label="model list"), "server model list loads")
+        send("beta", 0.4)  # type to filter
+        check(wait_for("beta-chat", label="beta match"), "filter narrows to beta-chat")
+        send("\r", 0.8)  # pick it
+        check(wait_for("model set to beta-chat", label="beta picked"), "beta-chat picked")
+        send("s", 0.8)  # save the connection
+        check("beta-chat" in (cfg / "api.yaml").read_text(), "picked model saved to api.yaml")
+        # Typed fallback: a name matching nothing in the list still works.
+        goto_model_row()
+        send("\r", 0.8)
+        check(wait_for("alpha-7b", label="model list again"), "list loads again")
+        send("typed-9", 0.4)
+        send("\r", 0.8)
+        check(wait_for("model set to typed-9", label="typed picked"), "typed model picked")
+        send("s", 0.8)
+        check("typed-9" in (cfg / "api.yaml").read_text(), "typed model saved to api.yaml")
+        send("q", 0.5)
+    finally:
+        stop()
+        mock.shutdown()
+
+
 SCENARIOS = {
+    "apimodel": sc_apimodel,
     "import": sc_import,
     "picker": sc_picker,
     "vars": sc_vars,
