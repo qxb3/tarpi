@@ -840,6 +840,12 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                     };
                     (s.to_string(), false)
                 }
+                _ if fd.key == "preset_display" || fd.key == "thinking_display" => {
+                    // Stepped selectors, shown like the lorebook editor's
+                    // pick rows: `‹ value ›` (arrows step, Enter steps —
+                    // never a text editor).
+                    (arrows(v.as_str().unwrap_or("")), false)
+                }
                 _ if fd.key == "streaming_speed" => {
                     let raw = v.as_str().unwrap_or("");
                     match raw.trim().parse::<i64>() {
@@ -1592,6 +1598,28 @@ mod tests {
         assert_eq!(t.fmt.get(fd), json!("46"));
         t.begin_edit();
         assert!(matches!(t.modal, Modal::Multi(_)));
+    }
+
+    #[test]
+    fn preset_display_and_thinking_blocks_show_as_selectors() {
+        // Like the lorebook editor's pick rows: `‹ value ›`, stepped by
+        // the arrows, Enter stepping too (never a text editor).
+        let mut t = Tui::new(Formatting::default());
+        let shown = |t: &Tui| -> String {
+            row_line(t, t.row, 80, 24)
+                .spans
+                .iter()
+                .map(|s| s.content.clone().into_owned())
+                .collect()
+        };
+        select(&mut t, "preset_display");
+        assert!(shown(&t).contains("\u{2039} native \u{203a}"), "{}", shown(&t));
+        select(&mut t, "thinking_display");
+        assert!(
+            shown(&t).contains("\u{2039} collapsed \u{203a}"),
+            "{}",
+            shown(&t)
+        );
     }
 
     #[test]
