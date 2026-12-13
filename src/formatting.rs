@@ -154,6 +154,10 @@ pub static FIELDS: &[Field] = &[
         "Extra strings that end the reply, one per line (type \\n between them)."),
     fld(Sec::Reply, "custom_stopping_strings_macro", "Macros in stop strings", Kind::Toggle, "true",
         "Replace {{char}} and {{user}} inside the custom stop strings."),
+    fld(Sec::Display, "preset_display", "RP preset display", Kind::Choice(&["native", "raw"]), "native",
+        "How an RP preset's regex display scripts (tracker cards, dialogue colour) are shown: native renders them, raw shows the model's text as-is."),
+    fld(Sec::Display, "thinking_display", "Thinking blocks", Kind::Choice(&["hidden", "collapsed", "expanded"]), "collapsed",
+        "How reasoning (thinking) blocks are shown: hidden shows none, collapsed shows just the header (click it to expand), expanded shows all. Pick with \u{2190} / \u{2192}."),
     fld(Sec::Display, "streaming_speed", "Streaming speed", Kind::Text, "0",
         "Streamed tokens per second shown while a reply streams in (one streamed piece is one token, as the server sends it). Left/Right step by 1 (Shift: 10), Enter types an exact number. 0 = as fast as it arrives. Display only: the reply itself is not slowed down; when the stream ends the rest still types out at this speed (Esc skips the wait)."),
 ];

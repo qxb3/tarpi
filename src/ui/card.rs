@@ -56,9 +56,9 @@ impl Component for CardModalView<'_> {
         f.render_widget(Clear, rect);
 
         let title = if m.dirty() {
-            format!(" {} (modified) ", m.title)
+            format!(" {} (modified) ", m.title.to_uppercase())
         } else {
-            format!(" {} ", m.title)
+            format!(" {} ", m.title.to_uppercase())
         };
         // Bottom edge: the vim mode (when vim modes are on) and the main keys.
         let mut bottom: Vec<Span<'static>> = Vec::new();

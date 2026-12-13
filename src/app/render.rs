@@ -1,9 +1,72 @@
 //! Turning the chat into the lines the UI draws.
 
 use super::*;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
 
 impl App {
+    /// How thinking blocks are shown (`thinking_display` in
+    /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
+    fn thinking_mode(&self) -> &'static str {
+        let null = Value::Null;
+        let pu = self.settings.get("power_user").unwrap_or(&null);
+        match crate::jv::jstr(pu, "thinking_display").as_str() {
+            "hidden" => "hidden",
+            "expanded" => "expanded",
+            _ => "collapsed",
+        }
+    }
+
+    /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
+    /// a one-line `▸ thinking…` header when collapsed (the formatting
+    /// default, or flipped by clicking the block), the header plus the
+    /// wrapped thoughts when expanded, nothing when hidden. Only under a
+    /// preset that shows thoughts (the storage gate, see `show_reasoning`).
+    fn reasoning_lines(
+        &self,
+        idx: Option<usize>,
+        reasoning: &str,
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        let mode = self.thinking_mode();
+        let preset_shows = self
+            .preset
+            .as_ref()
+            .map(|p| p.show_thoughts)
+            .unwrap_or(false);
+        if mode == "hidden" || !preset_shows || reasoning.trim().is_empty() {
+            return Vec::new();
+        }
+        let default_expanded = mode == "expanded";
+        let expanded = match idx {
+            Some(i) => default_expanded ^ self.thinking_toggled.contains(&i),
+            None => default_expanded,
+        };
+        let theme = crate::theme::current();
+        let style = Style::default()
+            .fg(theme.muted)
+            .add_modifier(Modifier::DIM);
+        let header = if expanded {
+            "thinking\u{2026} \u{25be}"
+        } else {
+            "thinking\u{2026} \u{25b8}"
+        };
+        let mut out: Vec<Line<'static>> =
+            vec![Line::from(Span::styled(header.to_string(), style))];
+        if !expanded {
+            return out;
+        }
+        let w = width.saturating_sub(2).max(8);
+        for para in reasoning.lines() {
+            for row in ui::wrap_rows(if para.is_empty() { " " } else { para }, w) {
+                out.push(Line::from(Span::styled(format!("  {row}"), style)));
+            }
+        }
+        out
+    }
+
     pub fn build_lines(&mut self, width: usize) -> Vec<Line<'static>> {
+        self.reasoning_ranges.clear();
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
@@ -19,6 +82,46 @@ impl App {
         let editing_idx = self.editing.as_ref().map(|e| e.idx);
         let modern = crate::theme::current().header == crate::theme::Header::Plain;
         let count = self.chat.messages.len();
+        // RP-preset display transforms, precomputed (they need `&mut self`
+        // for the cache while the loop below borrows the messages). Empty
+        // unless a preset with display scripts is active: the loop then
+        // takes the classic path unchanged.
+        let display_texts: Vec<(String, Vec<crate::regexscript::TextRange>)> =
+            if self.regex_engine.is_empty() || !self.preset_display_native() {
+                Vec::new()
+            } else {
+                let total_ns = self
+                    .chat
+                    .messages
+                    .iter()
+                    .filter(|m| !chat::is_system(m))
+                    .count();
+                // Collect first, transform second: the transform needs
+                // `&mut self` (the cache) while the messages are borrowed.
+                let mut jobs: Vec<(usize, String, bool, usize)> = Vec::new();
+                let mut counter = 0usize;
+                for (idx, m) in self.chat.messages.iter().enumerate() {
+                    if chat::is_system(m) {
+                        continue;
+                    }
+                    let depth = total_ns.saturating_sub(1 + counter);
+                    counter += 1;
+                    let continuing = idx + 1 == count && cont.is_some();
+                    let raw = match &cont {
+                        Some((orig, chunk)) if continuing => {
+                            prose::close_for_display(&chat::join_continuation(orig, chunk))
+                        }
+                        _ => chat::mes(m).to_string(),
+                    };
+                    jobs.push((idx, raw, chat::is_user(m), depth));
+                }
+                jobs.iter()
+                    .map(|(idx, raw, is_user, depth)| {
+                        self.preset_display_text(*idx, raw, *is_user, *depth)
+                    })
+                    .collect()
+            };
+        let mut ns_counter = 0usize;
         for (idx, m) in self.chat.messages.iter().enumerate() {
             if hide_last && idx + 1 == count {
                 break;
@@ -29,16 +132,28 @@ impl App {
             let is_user = chat::is_user(m);
             let swipe = if is_user { None } else { chat::swipe_pos(m) };
             let continuing = idx + 1 == count && cont.is_some();
+            let my_display = ns_counter;
+            ns_counter += 1;
             // {{user}} / {{char}} / <USER> are shown as the names (the stored
             // text is left alone, so editing still shows what was written).
-            let text = match &cont {
-                Some((orig, chunk)) if continuing => prompt::subst_display(
-                    &prose::close_for_display(&chat::join_continuation(orig, chunk)),
-                    &self.user_name,
-                    &self.character.name,
-                ),
-                _ => prompt::subst_display(chat::mes(m), &self.user_name, &self.character.name),
-            };
+            let (text, colors): (String, Vec<crate::regexscript::TextRange>) =
+                if let Some(hit) = display_texts.get(my_display) {
+                    hit.clone()
+                } else {
+                    let t = match &cont {
+                        Some((orig, chunk)) if continuing => prompt::subst_display(
+                            &prose::close_for_display(&chat::join_continuation(orig, chunk)),
+                            &self.user_name,
+                            &self.character.name,
+                        ),
+                        _ => prompt::subst_display(
+                            chat::mes(m),
+                            &self.user_name,
+                            &self.character.name,
+                        ),
+                    };
+                    (t, Vec::new())
+                };
             let start = out.len();
             let branch = if idx == 0 { chat::branch_pos(m) } else { None };
             // The separator under this message. The Default theme puts the
@@ -71,7 +186,18 @@ impl App {
                     None
                 }
             };
-            out.extend(ui::message_lines(
+            if !is_user {
+                if let Some(r) = chat::reasoning_of(m) {
+                    let r = r.to_string();
+                    let lines = self.reasoning_lines(Some(idx), &r, width);
+                    if !lines.is_empty() {
+                        let s = out.len();
+                        out.extend(lines);
+                        self.reasoning_ranges.push((idx, s, out.len()));
+                    }
+                }
+            }
+            out.extend(ui::message_lines_colored(
                 is_user,
                 &text,
                 width,
@@ -80,6 +206,7 @@ impl App {
                 continuing,
                 editing_idx == Some(idx),
                 sep,
+                &colors,
             ));
             map.push((idx, start, out.len()));
         }
@@ -97,6 +224,8 @@ impl App {
                 } else {
                     shown.as_str()
                 };
+                let pending_reasoning = p.reasoning.clone();
+                out.extend(self.reasoning_lines(None, &pending_reasoning, width));
                 out.extend(ui::message_lines(
                     false,
                     text,

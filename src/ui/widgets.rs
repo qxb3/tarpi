@@ -31,7 +31,7 @@ impl Panel {
     /// A panel with a title on its top edge.
     pub fn new(title: impl Into<String>) -> Panel {
         Panel {
-            title: Some(Line::from(format!(" {} ", title.into()))),
+            title: Some(Line::from(format!(" {} ", title.into().to_uppercase()))),
             bottom: None,
             fill: None,
         }
@@ -122,6 +122,8 @@ impl Panel {
 /// on its first row: a filled badge in the Default theme, plain bold accent
 /// text in the Modern one.
 pub fn screen_title(theme: Theme, name: &str) -> Span<'static> {
+    let name = name.to_uppercase();
+    let name = name.as_str();
     if theme.filled_windows {
         Span::styled(
             format!("  {name}"),
@@ -150,6 +152,8 @@ pub fn screen_panel(
     fill: ratatui::style::Color,
 ) -> Rect {
     let theme = theme::current();
+    let title = title.to_uppercase();
+    let title = title.as_str();
     if !theme.filled_windows {
         let mut block = Block::default()
             .borders(Borders::ALL)

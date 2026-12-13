@@ -1409,6 +1409,26 @@ mod tests {
     }
 
     #[test]
+    fn thinking_display_is_a_pure_arrow_selector() {
+        // The thinking-blocks setting is a ‹ › choice (hidden / collapsed /
+        // expanded): arrows step it and Enter steps it too — Enter never
+        // opens a text editor for it.
+        let mut t = Tui::new(Formatting::default());
+        select(&mut t, "thinking_display");
+        let fd = FIELDS.iter().find(|f| f.key == "thinking_display").unwrap();
+        assert_eq!(t.fmt.get(fd), json!("collapsed"), "default is collapsed");
+        t.begin_edit();
+        assert!(matches!(t.modal, Modal::None), "Enter must not open a text editor");
+        assert_eq!(t.fmt.get(fd), json!("expanded"), "Enter steps the choice");
+        t.adjust(-1);
+        assert_eq!(t.fmt.get(fd), json!("collapsed"));
+        t.adjust(-1);
+        assert_eq!(t.fmt.get(fd), json!("hidden"));
+        t.adjust(-1);
+        assert_eq!(t.fmt.get(fd), json!("expanded"), "wraps around");
+    }
+
+    #[test]
     fn the_story_string_is_edited_as_lines_and_ctrl_s_keeps_it() {
         let mut t = Tui::new(Formatting::default());
         select(&mut t, "story_string");

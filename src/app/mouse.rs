@@ -5,6 +5,9 @@ use super::*;
 
 impl App {
     pub(super) async fn on_mouse(&mut self, m: MouseEvent) {
+        if self.preset_screen.is_some() {
+            return;
+        }
         if let Some(a) = self.import_ask.as_mut() {
             let act = a.on_mouse(m);
             self.import_ask_action(act);
@@ -230,7 +233,9 @@ impl App {
 
     /// A click or tap at (`col`, `row`) in the message area: the ‹n/m› counter
     /// on the last reply flips swipes (left half: previous, right half: next);
-    /// anywhere else on a message opens it for editing.
+    /// a thinking block collapses/expands; anywhere else on a message opens
+    /// it for editing — but only in edit mode (`Ctrl+E` / `/edit`), so a
+    /// stray click never hijacks the chat into an edit.
     pub(super) async fn tap_message(&mut self, col: u16, row: u16) {
         let line = self.view_start + row.saturating_sub(self.msg_area.y) as usize;
         let Some(&(idx, start, _)) = self
@@ -240,6 +245,17 @@ impl App {
         else {
             return;
         };
+        // A click on a thinking block folds/unfolds it (in any mode).
+        if self
+            .reasoning_ranges
+            .iter()
+            .any(|(i, s, e)| *i == idx && line >= *s && line < *e)
+        {
+            if !self.thinking_toggled.insert(idx) {
+                self.thinking_toggled.remove(&idx);
+            }
+            return;
+        }
         if line == start && idx == 0 {
             // The `branch n/m` counter of a summarized chat flips the branch.
             let m = &self.chat.messages[0];
@@ -270,6 +286,8 @@ impl App {
                 }
             }
         }
-        self.begin_edit(idx);
+        if self.edit_mode {
+            self.begin_edit(idx);
+        }
     }
 }

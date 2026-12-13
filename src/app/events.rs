@@ -264,7 +264,17 @@ impl App {
             KeyCode::Char('r') if ctrl => self.regenerate(None).await,
             KeyCode::Char('k') if ctrl => self.continue_message().await,
             KeyCode::Char('a') if ctrl => self.input.home(),
-            KeyCode::Char('e') if ctrl => self.input.end(),
+            // Ctrl+E: edit mode (click-to-edit latch) — except while a
+            // message is being edited, where it keeps meaning line-end.
+            // In NORMAL mode control keys reach this arm too, so the same
+            // toggle works with vim modes on or off.
+            KeyCode::Char('e') if ctrl => {
+                if self.editing.is_some() {
+                    self.input.end()
+                } else {
+                    self.toggle_edit_mode()
+                }
+            }
             KeyCode::Char('u') if ctrl => {
                 self.hist_pos = None;
                 self.input.clear_undoable()
@@ -508,6 +518,199 @@ mod tests {
         assert!(a.pending.is_none(), "drained reply never finished");
         let last = a.chat.messages.last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hello world");
+    }
+
+    #[tokio::test]
+    async fn an_impersonation_lands_in_the_box_not_the_chat() {
+        let mut a = app();
+        let before = a.chat.messages.len();
+        let mut p = pending_with(&[("I was just thinking that too.", 1)]);
+        p.impersonate = true;
+        p.reveal(0, Instant::now());
+        a.pending = Some(p);
+        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+        assert!(a.pending.is_none());
+        assert_eq!(a.chat.messages.len(), before, "chat file content unchanged");
+        assert_eq!(a.input.text, "I was just thinking that too.");
+    }
+
+    #[tokio::test]
+    async fn reasoning_is_stored_only_when_the_preset_shows_thoughts() {
+        for show in [true, false] {
+            let mut a = app();
+            let mut preset = crate::preset::Preset::default();
+            preset.name = "T".into();
+            preset.show_thoughts = show;
+            a.preset = Some(preset);
+            let mut p = pending_with(&[("the reply", 1)]);
+            p.reveal(0, Instant::now());
+            a.pending = Some(p);
+            a.on_gen_event((a.gen_id, GenEvent::Reason("because reasons".into())))
+                .await;
+            a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+            let last = a.chat.messages.last().expect("reply landed");
+            let stored = crate::chat::reasoning_of(last).map(str::to_string);
+            if show {
+                assert_eq!(stored.as_deref(), Some("because reasons"));
+            } else {
+                assert_eq!(stored, None, "thoughts hidden by the preset must not be stored");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tab_opens_the_path_menu_for_preset_import_too() {
+        // A scratch folder with one preset file; Tab after
+        // `/preset-import <path>` opens the menu and fills the entry in,
+        // keeping the `/preset-import` command (not rewriting it to
+        // `/import`).
+        let dir = std::env::temp_dir().join(format!("tarpi-presetpath-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MyPreset.json"), b"{}").unwrap();
+        let cleanup = CleanupRm(dir.clone());
+
+        let mut a = app();
+        let typed = format!("/preset-import {}/My", dir.display());
+        a.input.text = typed.clone();
+        a.input.cursor = typed.chars().count();
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        assert!(a.path_key(&tab), "Tab should open the path menu");
+        assert!(a.path_open);
+        assert_eq!(
+            a.input.text,
+            format!("/preset-import {}/MyPreset.json", dir.display())
+        );
+        let (list, _sel, picked) = a.path_completion().expect("menu is showing");
+        assert!(picked);
+        assert_eq!(list[0].name, "MyPreset.json");
+
+        // And the plain /import path still fills in as /import.
+        let mut b = app();
+        let typed = format!("/import {}/My", dir.display());
+        b.input.text = typed.clone();
+        b.input.cursor = typed.chars().count();
+        assert!(b.path_key(&tab));
+        assert_eq!(
+            b.input.text,
+            format!("/import {}/MyPreset.json", dir.display())
+        );
+        drop(cleanup);
+    }
+
+    #[tokio::test]
+    async fn tab_through_on_key_opens_the_preset_import_path_menu() {
+        // The full key pipeline (not just `path_key`): typing the command
+        // and a `~/` path, then Tab, opens the menu and fills the folder.
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        let tag = format!("tarpi-preset-tilde-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let dir = home.join(&tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MyPreset.json"), b"{}").unwrap();
+        let cleanup = CleanupRm(dir.clone());
+
+        let mut a = app();
+        let typed = format!("/preset-import ~/{tag}");
+        a.input.text = typed.clone();
+        a.input.cursor = typed.chars().count();
+        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)).await;
+        assert!(a.path_open, "Tab should open the path menu: {:?}", a.input.text);
+        assert_eq!(a.input.text, format!("/preset-import ~/{tag}/"));
+        drop(cleanup);
+    }
+
+    struct CleanupRm(std::path::PathBuf);
+    impl Drop for CleanupRm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_mode_latches_clicks_until_the_edit_ends() {
+        let mut a = app();
+        a.chat.messages.push(chat::user_message("Boo", "first words"));
+        a.chat.messages.push(chat::assistant_message("Al", "second words", "m", "t", "t"));
+        a.build_lines(80);
+        a.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let row_of = |a: &App| a.line_map.iter().find(|(i, _, _)| *i == 1).unwrap().1 as u16;
+
+        // A click without edit mode does not open an edit.
+        a.tap_message(5, row_of(&a)).await;
+        assert!(a.editing.is_none(), "click alone must not edit");
+        assert!(!a.edit_mode);
+
+        // Ctrl+E turns edit mode on; now the click edits.
+        a.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL))
+            .await;
+        assert!(a.edit_mode);
+        a.tap_message(5, row_of(&a)).await;
+        assert!(a.editing.is_some(), "click in edit mode opens the edit");
+        assert_eq!(a.input.text, "second words");
+
+        // Cancelling the edit turns edit mode off again.
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
+        assert!(a.editing.is_none());
+        assert!(!a.edit_mode, "cancel turns edit mode off");
+
+        // /edit turns it on again; saving turns it off.
+        a.input.text = "/edit".to_string();
+        a.input.cursor = 5;
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert!(a.edit_mode, "/edit enters edit mode");
+        a.tap_message(5, row_of(&a)).await;
+        assert!(a.editing.is_some());
+        a.input.insert_str("!");
+        a.commit_edit().await;
+        assert!(!a.edit_mode, "saving turns edit mode off");
+        assert_eq!(chat::mes(&a.chat.messages[1]), "second words!");
+    }
+
+    fn lines_text(lines: &[ratatui::text::Line]) -> String {
+        lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn thinking_block_collapses_expands_and_hides_by_formatting() {
+        let mut a = app();
+        a.preset = Some(crate::preset::Preset {
+            name: "T".into(),
+            show_thoughts: true,
+            ..Default::default()
+        });
+        let mut m = chat::assistant_message("Al", "the reply", "m", "t", "t");
+        chat::set_reasoning(&mut m, Some("because reasons are deep"));
+        a.chat.messages.push(m);
+
+        // Default (collapsed): header only, no thought text.
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("thinking"), "{text}");
+        assert!(!text.contains("because reasons"), "collapsed hides the thoughts: {text}");
+        assert_eq!(a.reasoning_ranges.len(), 1);
+
+        // Clicking the header (tap_message) expands it.
+        a.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let header_row = a.reasoning_ranges[0].1 as u16;
+        a.tap_message(3, header_row).await;
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("because reasons are deep"), "click expands: {text}");
+
+        // Formatting expanded: shown without any click.
+        a.thinking_toggled.clear();
+        a.settings["power_user"]["thinking_display"] = serde_json::json!("expanded");
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("because reasons are deep"), "expanded mode: {text}");
+
+        // Formatting hidden: nothing at all.
+        a.settings["power_user"]["thinking_display"] = serde_json::json!("hidden");
+        let text = lines_text(&a.build_lines(80));
+        assert!(!text.contains("thinking"), "hidden mode: {text}");
+        assert!(!text.contains("because reasons"), "hidden mode: {text}");
     }
 
     #[tokio::test]
