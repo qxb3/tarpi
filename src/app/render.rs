@@ -170,8 +170,22 @@ impl App {
                     None => Vec::new(),
                 }
             };
+            let stored_name = chat::name(m);
+            let msg_name: String = {
+                let n = stored_name.clone();
+                if n.trim().is_empty() {
+                    if is_user {
+                        self.user_name.clone()
+                    } else {
+                        self.character.name.clone()
+                    }
+                } else {
+                    n
+                }
+            };
             let (mlines, header_len) = ui::message_lines_colored(
                 is_user,
+                &msg_name,
                 &text,
                 width,
                 swipe,
@@ -208,6 +222,7 @@ impl App {
                 let base = out.len();
                 let (mlines, header_len) = ui::message_lines_colored(
                     false,
+                    &self.character.name.clone(),
                     text,
                     width,
                     None,

@@ -270,7 +270,15 @@ impl App {
             let m = &self.chat.messages[0];
             if let Some((cur, total)) = chat::branch_pos(m) {
                 let rel = col.saturating_sub(self.msg_area.x) as usize;
-                let (from, to) = ui::branch_zone(cur, total);
+                let name: String = {
+                    let n = chat::name(m);
+                    if n.trim().is_empty() {
+                        self.character.name.clone()
+                    } else {
+                        n
+                    }
+                };
+                let (from, to) = ui::branch_zone(&name, cur, total);
                 if rel >= from && rel < to {
                     let mid = (from + to) / 2;
                     self.switch_branch(if rel < mid { -1 } else { 1 }).await;
@@ -285,7 +293,15 @@ impl App {
                     if total > 1 {
                         let rel = col.saturating_sub(self.msg_area.x) as usize;
                         let branch = if idx == 0 { chat::branch_pos(m) } else { None };
-                        let (from, to) = ui::swipe_zone(cur, total, branch);
+                        let name: String = {
+                            let n = chat::name(m);
+                            if n.trim().is_empty() {
+                                self.character.name.clone()
+                            } else {
+                                n
+                            }
+                        };
+                        let (from, to) = ui::swipe_zone(&name, cur, total, branch);
                         if rel >= from && rel < to {
                             let mid = (from + to) / 2;
                             self.swipe(if rel < mid { -1 } else { 1 }).await;

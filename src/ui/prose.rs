@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
-use super::text::char_width;
+use super::text::{char_width, cols_of};
 use crate::theme::{self, Theme};
 
 /// A character with the style it is drawn in.
@@ -342,12 +342,16 @@ fn branch_text(cur: usize, total: usize) -> String {
     format!("summary branch {}/{total}", cur + 1)
 }
 
+/// Columns the name badge (` {name} `) takes in a header row.
+fn name_span_width(name: &str) -> usize {
+    cols_of(name) + 2
+}
+
 /// Columns (relative to the message area) that count as a tap on the
 /// branch counter in the first message's header row, with two columns each
-/// side like `swipe_zone`. Counters start at column 2 (their two-space
-/// prefix; no name is shown any more).
-pub fn branch_zone(cur: usize, total: usize) -> (usize, usize) {
-    let start: usize = 2;
+/// side like `swipe_zone`. The counter sits right after the name badge.
+pub fn branch_zone(name: &str, cur: usize, total: usize) -> (usize, usize) {
+    let start: usize = name_span_width(name);
     let counter = branch_text(cur, total).chars().count();
     (start.saturating_sub(2), start + counter + 2)
 }
@@ -356,11 +360,16 @@ pub fn branch_zone(cur: usize, total: usize) -> (usize, usize) {
 /// `‹n/m›` swipe counter in a message header: the counter itself plus two
 /// columns each side, so a fingertip can hit it. `branch` is the branch
 /// counter that sits before it, if any.
-pub fn swipe_zone(cur: usize, total: usize, branch: Option<(usize, usize)>) -> (usize, usize) {
+pub fn swipe_zone(
+    name: &str,
+    cur: usize,
+    total: usize,
+    branch: Option<(usize, usize)>,
+) -> (usize, usize) {
     let counter = format!("\u{2039}{}/{}\u{203A}", cur + 1, total)
         .chars()
         .count();
-    let mut start = 2;
+    let mut start = name_span_width(name);
     if let Some((bc, bt)) = branch {
         start += branch_text(bc, bt).chars().count() + 2;
     }
@@ -376,6 +385,7 @@ pub fn swipe_zone(cur: usize, total: usize, branch: Option<(usize, usize)>) -> (
 #[cfg(test)]
 pub fn message_lines(
     is_user: bool,
+    name: &str,
     text: &str,
     width: usize,
     swipe: Option<(usize, usize)>,
@@ -384,7 +394,7 @@ pub fn message_lines(
     _highlight: bool,
     sep: Option<char>,
 ) -> Vec<Line<'static>> {
-    message_lines_inner(is_user, text, width, swipe, branch, streaming, _highlight, sep, &[], &[]).0
+    message_lines_inner(is_user, name, text, width, swipe, branch, streaming, _highlight, sep, &[], &[]).0
 }
 
 /// [`message_lines`] with extra colour/dim ranges over the text's
@@ -397,6 +407,7 @@ pub fn message_lines(
 #[allow(clippy::too_many_arguments)]
 pub fn message_lines_colored(
     is_user: bool,
+    name: &str,
     text: &str,
     width: usize,
     swipe: Option<(usize, usize)>,
@@ -407,7 +418,7 @@ pub fn message_lines_colored(
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize) {
-    message_lines_inner(is_user, text, width, swipe, branch, streaming, _highlight, sep, colors, mid)
+    message_lines_inner(is_user, name, text, width, swipe, branch, streaming, _highlight, sep, colors, mid)
 }
 
 /// Recolour styled chars whose plain-text position falls in a range.
@@ -466,6 +477,7 @@ fn apply_colors(
 #[allow(clippy::too_many_arguments)]
 fn message_lines_inner(
     is_user: bool,
+    name: &str,
     text: &str,
     width: usize,
     swipe: Option<(usize, usize)>,
@@ -484,6 +496,17 @@ fn message_lines_inner(
     let mut out: Vec<Line<'static>> = Vec::new();
     if !is_user {
         let mut header: Vec<Span<'static>> = Vec::new();
+        let has_counter = branch.is_some()
+            || swipe.is_some_and(|(_, total)| total > 1);
+        if has_counter {
+            header.push(Span::styled(
+                format!(" {name} "),
+                Style::default()
+                    .fg(theme.badge_fg)
+                    .bg(theme.badge_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
         if let Some((cur, total)) = branch {
             // Quiet metadata, like the swipe counter beside it.
             header.push(Span::styled(
@@ -541,7 +564,7 @@ mod separator_tests {
     use super::*;
 
     fn last(sep: Option<char>, width: usize) -> String {
-        let lines = message_lines(false, "hi", width, None, None, false, false, sep);
+        let lines = message_lines(false, "Tarpi", "hi", width, None, None, false, false, sep);
         lines
             .last()
             .unwrap()
@@ -557,8 +580,8 @@ mod separator_tests {
         assert_eq!(last(Some('='), 3), "===");
         assert_eq!(last(None, 5), "");
         // A message is the same height either way.
-        let a = message_lines(false, "hi", 5, None, None, false, false, Some('-'));
-        let b = message_lines(false, "hi", 5, None, None, false, false, None);
+        let a = message_lines(false, "Tarpi", "hi", 5, None, None, false, false, Some('-'));
+        let b = message_lines(false, "Tarpi", "hi", 5, None, None, false, false, None);
         assert_eq!(a.len(), b.len());
     }
 
@@ -570,22 +593,43 @@ mod separator_tests {
     }
 
     #[test]
-    fn the_swipe_counter_sits_at_the_indent() {
-        // No name any more: the counter's two-space prefix puts its glyphs
-        // at column 2, with two columns of tap room either side.
-        let (s, e) = swipe_zone(0, 3, None);
-        assert_eq!((s, e), (0, 9));
-        // With a branch counter before it, both shift right by its width
-        // ("summary branch 1/2" plus its two-space prefix).
-        let (s, e) = swipe_zone(0, 3, Some((0, 2)));
-        assert_eq!(s, 20);
+    fn the_swipe_counter_sits_after_the_name_badge() {
+        // The name badge (" Tarpi ", 7 columns) comes first, then the
+        // counter's two-space prefix, then the glyphs — with two columns
+        // of tap room either side.
+        let (s, e) = swipe_zone("Tarpi", 0, 3, None);
+        assert_eq!((s, e), (5, 14));
+        // With a branch counter between the name and the swipe counter,
+        // both shift right by its width ("summary branch 1/2" plus its
+        // two-space prefix).
+        let (s, e) = swipe_zone("Tarpi", 0, 3, Some((0, 2)));
+        assert_eq!(s, 25);
         assert_eq!(e, s + 2 + 5 + 2);
+        // The branch counter itself sits right after the badge.
+        let (s, e) = branch_zone("Tarpi", 0, 2);
+        assert_eq!((s, e), (5, 7 + 18 + 2));
+    }
+
+    #[test]
+    fn the_name_badge_shows_beside_the_swipe_counter_only() {
+        let lines = message_lines(false, "Mirei", "hello there", 40, Some((0, 2)), None, false, false, None);
+        let text: String = lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains(" Mirei "), "name badge beside the counter: {text:?}");
+        assert!(text.contains("\u{2039}1/2\u{203a}"), "counter present: {text:?}");
+        assert!(text.find("Mirei").unwrap() < text.find("\u{2039}").unwrap(), "name before counter: {text:?}");
+        // No counter: no header row at all (body + separator only).
+        let lines = message_lines(false, "Mirei", "hello there", 40, None, None, false, false, None);
+        assert_eq!(lines.len(), 2, "no header without a counter");
     }
 
     #[test]
     fn a_streaming_message_has_no_ellipsis_row() {
         // Nothing marks a stream in progress: the reply just grows.
-        let lines = message_lines(false, "hi there", 40, None, None, true, false, None);
+        let lines = message_lines(false, "Tarpi", "hi there", 40, None, None, true, false, None);
         let text: String = lines
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
@@ -600,7 +644,7 @@ mod separator_tests {
         // Neither side: a plain message is just its body (and the separator
         // row), no name header above it.
         for is_user in [false, true] {
-            let lines = message_lines(is_user, "hello there", 40, None, None, false, false, None);
+            let lines = message_lines(is_user, "Tarpi", "hello there", 40, None, None, false, false, None);
             let text: String = lines
                 .iter()
                 .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
