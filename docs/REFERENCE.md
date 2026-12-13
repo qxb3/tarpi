@@ -618,7 +618,7 @@ This copies every persona of that SillyTavern server (name, title, description, 
 
 The server's system prompts (its presets, plus the one it has switched on) go into `system-prompt.jsonl` the same way: identical ones are skipped, `--overwrite` replaces one with the same name instead of adding `name-2`, and if you have not chosen one yet, the server's active one becomes yours.
 
-**The top bar.** In a chat, the bar at the top reads ` tarpi <version> ` (white badge) `<character>/<chat file> • <persona> (<title>) • <api>@host:port`, for example `Tarpi/Tarpi01`. The API type and `host:port` are those of the active connection. **The connection turns red when the backend does not answer** (checked in the background every 5 seconds) or when no connection is set. Message names are black on white, with a grey rule between messages (none under the last one; see `msg_seperator` in [Configuration](#configuration)), and a blank line under a message's name/counter header and under its thinking block.
+**The top bar.** In a chat, the bar at the top reads ` tarpi <version> ` (white badge) `<character>/<chat file> • <persona> (<title>) • <api>@host:port`, for example `Tarpi/Tarpi01`. The API type and `host:port` are those of the active connection. **The connection turns red when the backend does not answer** (checked in the background every 5 seconds) or when no connection is set. Message names are black on white and head every message — yours on your messages, the character's on its replies, with its swipe/branch counter beside it when it has one. A grey rule sits between messages (none under the last one; see `msg_seperator` in [Configuration](#configuration)), and a blank line sits under a message's name header and under its thinking block.
 
 ---
 

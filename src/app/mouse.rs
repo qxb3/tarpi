@@ -265,7 +265,7 @@ impl App {
             }
             return;
         }
-        if line == start && idx == 0 {
+        if line == start && idx == 0 && !chat::is_user(&self.chat.messages[0]) {
             // The `branch n/m` counter of a summarized chat flips the branch.
             let m = &self.chat.messages[0];
             if let Some((cur, total)) = chat::branch_pos(m) {
