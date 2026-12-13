@@ -36,8 +36,10 @@ mod pathcomp;
 mod persona;
 mod picker;
 mod posedit;
+mod preset;
 mod prompt;
 mod prose;
+mod regexscript;
 mod serve;
 mod spell;
 mod summary;
@@ -163,6 +165,9 @@ enum Commands {
     /// Chat using the data of a machine that runs `tarpi serve`, keeping a copy in step
     #[command(disable_help_flag = true, visible_alias = "c")]
     Connect(Rest),
+    /// Import a SillyTavern RP preset (Chat Completion JSON) into tarpi's presets
+    #[command(disable_help_flag = true)]
+    ImportPreset(Rest),
 }
 
 /// Everything after a command's name, passed on unchanged (`--help` included).
@@ -585,6 +590,7 @@ async fn main() -> Result<()> {
     let mut sync_session: Option<connect::Session> = None;
     match cli.command.take() {
         Some(Commands::ImportSt(_)) => return import_st::run().await,
+        Some(Commands::ImportPreset(_)) => return preset::run_import_cli(),
         Some(Commands::Serve(_)) => return serve::run().await,
         Some(Commands::Connect(_)) => match connect::run().await? {
             Some(s) => sync_session = Some(s),

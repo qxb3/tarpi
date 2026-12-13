@@ -148,7 +148,7 @@ impl Provider for Ollama {
               ParamKind::Text { default: "" }),
             p("num_predict", "Max reply tokens", G_GEN,
               "Longest reply the model may write.",
-              slider(1.0, 8192.0, 1.0, 350.0)),
+              slider(1.0, 32768.0, 1.0, 350.0)),
             p("max_context", "Context size", G_GEN,
               "Tokens of chat history sent, and the context window asked of Ollama (num_ctx). A longer prompt is cut at the start by Ollama, so keep it within what the model and your memory can hold.",
               slider(512.0, 262144.0, 256.0, 8192.0)),
@@ -177,6 +177,9 @@ impl Provider for Ollama {
             p("typical_p", "Typical P", G_SAMPLING,
               "Locally typical sampling. 1 = off (not sent).",
               slider(0.0, 1.0, 0.01, 1.0)),
+            p("top_a", "Top A", G_SAMPLING,
+              "Keep tokens whose probability is at least A times the likeliest one's. 0 = off (not sent).",
+              slider(0.0, 1.0, 0.01, 0.0)),
             // ---- Repetition
             p("repeat_penalty", "Repeat penalty", G_REPEAT,
               "Above 1 discourages repeating recent tokens (Ollama's default: 1.1).",
@@ -339,6 +342,9 @@ impl Provider for Ollama {
         o.insert("presence_penalty".to_string(), val("presence_penalty"));
         if num("typical_p") < 1.0 {
             o.insert("typical_p".to_string(), val("typical_p"));
+        }
+        if num("top_a") > 0.0 {
+            o.insert("top_a".to_string(), val("top_a"));
         }
         if num("seed") >= 0.0 {
             o.insert("seed".to_string(), val("seed"));
@@ -840,7 +846,7 @@ mod tests {
         let names: Vec<&str> = presets.iter().map(|p| p.name).collect();
         assert_eq!(names, ["Normal", "Creative", "Crazy"]);
         let n = presets[0].values.len();
-        assert_eq!(n, 9);
+        assert_eq!(n, 10);
         for p in &presets {
             assert_eq!(p.values.len(), n);
             for (k, v) in &p.values {

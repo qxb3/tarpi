@@ -67,7 +67,7 @@ impl Provider for LlamaCpp {
             // ---- Generation
             p("n_predict", "Max reply tokens", G_GEN,
               "Longest reply the model may write.",
-              slider(1.0, 8192.0, 1.0, 350.0)),
+              slider(1.0, 32768.0, 1.0, 350.0)),
             p("max_context", "Context size", G_GEN,
               "Tokens of chat history sent. Keep at or below the server's -c (press c to copy it).",
               slider(512.0, 262144.0, 256.0, 8192.0)),
@@ -102,6 +102,9 @@ impl Provider for LlamaCpp {
             p("typical_p", "Typical P", G_SAMPLING,
               "Locally typical sampling. 1 = off.",
               slider(0.0, 1.0, 0.01, 1.0)),
+            p("top_a", "Top A", G_SAMPLING,
+              "Keep tokens whose probability is at least A times the likeliest one's. 0 = off.",
+              slider(0.0, 1.0, 0.01, 0.0)),
             p("top_n_sigma", "Top-nσ", G_SAMPLING,
               "Keep tokens within N standard deviations of the top logit. -1 = off.",
               slider(-1.0, 5.0, 0.1, -1.0)),

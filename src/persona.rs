@@ -264,6 +264,7 @@ pub fn remove(id: &str) -> Result<()> {
 }
 
 /// What [`import`] did with one persona.
+#[derive(Debug)]
 pub enum Imported {
     Added(String),
     Updated(String),

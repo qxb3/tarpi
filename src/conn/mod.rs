@@ -378,6 +378,12 @@ pub struct Connection {
     /// Only the settings that differ from the defaults need to be here.
     #[serde(default)]
     pub params: Map<String, Value>,
+    /// Name of the RP preset whose samplers were last applied to this
+    /// connection (see `preset::apply_to_connection`); empty when the
+    /// samplers were set by hand. Cleared when a setting is changed by
+    /// hand in `/api`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset_stamp: String,
 }
 
 impl Connection {
@@ -390,6 +396,7 @@ impl Connection {
             url: p.default_url().to_string(),
             api_key: String::new(),
             params: Map::new(),
+            preset_stamp: String::new(),
         })
     }
 

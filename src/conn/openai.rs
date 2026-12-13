@@ -75,6 +75,9 @@ impl OpenAi {
         if num("typical_p") < 1.0 {
             m.insert("typical_p".to_string(), val("typical_p"));
         }
+        if num("top_a") > 0.0 {
+            m.insert("top_a".to_string(), val("top_a"));
+        }
         let rep = num("repetition_penalty");
         if (rep - 1.0).abs() > 1e-9 {
             m.insert("repetition_penalty".to_string(), val("repetition_penalty"));
@@ -180,7 +183,7 @@ impl Provider for OpenAi {
             // ---- Generation
             p("max_tokens", "Max reply tokens", G_GEN,
               "Longest reply the model may write.",
-              slider(1.0, 8192.0, 1.0, 350.0)),
+              slider(1.0, 32768.0, 1.0, 350.0)),
             p("max_context", "Context size", G_GEN,
               "Tokens of chat history sent. Keep at or below the model's context length.",
               slider(512.0, 262144.0, 256.0, 8192.0)),
@@ -212,6 +215,9 @@ impl Provider for OpenAi {
             p("typical_p", "Typical P", G_SAMPLING,
               "Locally typical sampling. 1 = off (not sent).",
               slider(0.0, 1.0, 0.01, 1.0)),
+            p("top_a", "Top A", G_SAMPLING,
+              "Keep tokens whose probability is at least A times the likeliest one's. 0 = off (not sent).",
+              slider(0.0, 1.0, 0.01, 0.0)),
             // ---- Repetition
             p("repetition_penalty", "Repetition penalty", G_REPEAT,
               "Above 1 discourages repeating recent tokens. 1 = off (not sent). Sent as repetition_penalty and repeat_penalty.",
@@ -496,7 +502,7 @@ mod tests {
         assert_eq!(b["stream"], true);
         assert_eq!(b["stop"], json!(["\nYou:"]));
         for k in [
-            "model", "top_k", "min_p", "typical_p", "repetition_penalty", "repeat_penalty",
+            "model", "top_k", "min_p", "typical_p", "top_a", "repetition_penalty", "repeat_penalty",
             "frequency_penalty", "presence_penalty", "seed", "ignore_eos", "max_context",
             "extra_body", "use_tokenizer",
         ] {
@@ -517,6 +523,7 @@ mod tests {
         p.insert("top_k".into(), json!(40));
         p.insert("min_p".into(), json!(0.05));
         p.insert("typical_p".into(), json!(0.9));
+        p.insert("top_a".into(), json!(0.2));
         p.insert("repetition_penalty".into(), json!(1.1));
         p.insert("frequency_penalty".into(), json!(0.3));
         p.insert("presence_penalty".into(), json!(-0.2));
@@ -731,7 +738,7 @@ mod tests {
         let names: Vec<&str> = presets.iter().map(|p| p.name).collect();
         assert_eq!(names, ["Normal", "Creative", "Crazy"]);
         let n = presets[0].values.len();
-        assert_eq!(n, 8);
+        assert_eq!(n, 9);
         for p in &presets {
             assert_eq!(p.values.len(), n);
             for (k, v) in &p.values {
@@ -775,5 +782,19 @@ mod tests {
                 assert!(default >= min && default <= max, "{}", d.key);
             }
         }
+    }
+
+    #[test]
+    fn max_tokens_accepts_the_rp_preset_range() {
+        // Voyage ships openai_max_tokens 16384: the slider must hold it
+        // without snapping, and still clamp absurd values to its ceiling.
+        let d = OpenAi
+            .params()
+            .into_iter()
+            .find(|d| d.key == "max_tokens")
+            .unwrap();
+        assert_eq!(d.snap(16384.0), json!(16384));
+        assert_eq!(d.snap(1_000_000.0), json!(32768));
+        assert_eq!(d.default_value(), json!(350));
     }
 }

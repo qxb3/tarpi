@@ -578,6 +578,13 @@ pub fn lorebooks_dir() -> Option<PathBuf> {
     data().map(|d| d.join("lorebooks"))
 }
 
+/// `~/.config/tarpi/presets/`: one `<id>.json` per RP preset, plus `active`
+/// (see `preset`). The data folder, so `tarpi serve`/`connect` can share the
+/// preset files themselves (the `active` pointer is never shared).
+pub fn presets_dir() -> Option<PathBuf> {
+    data().map(|d| d.join("presets"))
+}
+
 /// `~/.config/tarpi/system-prompt.jsonl`: the system prompts, one JSON object per line (see `sysprompt`).
 pub fn sysprompt_path() -> Option<PathBuf> {
     data().map(|d| d.join("system-prompt.jsonl"))

@@ -26,6 +26,7 @@ use crate::textgen::replace_ci;
 use chrono::Local;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,6 +252,369 @@ pub fn subst(text: &str, c: &Ctx) -> String {
     }
     out.push_str(rest);
     apply_trim(legacy_tags(out, &c.user, &c.char_name))
+}
+
+/// Is a preset variable's value "on" for `{{if .name}}`? Undefined, empty,
+/// `0` and `false` are off; anything else is on.
+pub fn truthy_value(v: &str) -> bool {
+    let t = v.trim();
+    !(t.is_empty() || t == "0" || t.eq_ignore_ascii_case("false"))
+}
+
+/// Variables a preset sets and tests (`{{ .setting_x = 1 }}`,
+/// `{{if .setting_x}}`, …), carried across the blocks of one prompt build
+/// in order. [`subst`] does not use this; [`subst_s`] does, which is how the
+/// preset builder (and only it) evaluates those macros, so every existing
+/// caller keeps today's behaviour byte for byte.
+#[derive(Debug, Clone, Default)]
+pub struct MacroState {
+    vars: HashMap<String, String>,
+    /// Variable names in first-assignment order.
+    order: Vec<String>,
+    /// Problems worth showing (unclosed `{{if}}`, depth caps), deduped.
+    pub warnings: Vec<String>,
+    /// Variables read before anything assigned them (lint material).
+    pub unassigned_reads: Vec<String>,
+}
+
+impl MacroState {
+    pub fn new() -> MacroState {
+        MacroState::default()
+    }
+
+    fn warn(&mut self, msg: &str) {
+        if !self.warnings.iter().any(|w| w == msg) {
+            self.warnings.push(msg.to_string());
+        }
+    }
+
+    pub fn set(&mut self, name: &str, value: &str) {
+        if !self.vars.contains_key(name) {
+            self.order.push(name.to_string());
+        }
+        self.vars.insert(name.to_string(), value.to_string());
+    }
+
+    #[cfg(test)]
+    fn get(&self, name: &str) -> Option<&str> {
+        self.vars.get(name).map(|s| s.as_str())
+    }
+
+    fn read(&mut self, name: &str) -> String {
+        match self.vars.get(name) {
+            Some(v) => v.clone(),
+            None => {
+                if !self.unassigned_reads.iter().any(|n| n == name) {
+                    self.unassigned_reads.push(name.to_string());
+                }
+                String::new()
+            }
+        }
+    }
+
+    pub fn truthy(&mut self, name: &str) -> bool {
+        let v = self.read(name);
+        truthy_value(&v)
+    }
+
+    /// `(name, value)` pairs in first-assignment order.
+    pub fn values(&self) -> Vec<(String, String)> {
+        self.order
+            .iter()
+            .filter_map(|n| self.vars.get(n).map(|v| (n.clone(), v.clone())))
+            .collect()
+    }
+
+    /// A copy for evaluating history/examples: they may read the variables
+    /// the instructions set, but assignments inside them are discarded.
+    pub fn snapshot(&self) -> MacroState {
+        MacroState {
+            vars: self.vars.clone(),
+            order: self.order.clone(),
+            warnings: Vec::new(),
+            unassigned_reads: Vec::new(),
+        }
+    }
+}
+
+fn var_name_chars(s: &str) -> usize {
+    s.chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+        .map(|c| c.len_utf8())
+        .sum()
+}
+
+/// `{{ .name = value }}` (and the value-less read `{{ .name }}`): the part
+/// after the dot. `None` when `inner` is not of that shape.
+fn parse_dot_macro(inner: &str) -> Option<(String, Option<String>)> {
+    let t = inner.trim();
+    let rest = t.strip_prefix('.')?;
+    let n = var_name_chars(rest);
+    if n == 0 {
+        return None;
+    }
+    let name = rest[..n].trim_end_matches('.');
+    if name.is_empty() {
+        return None;
+    }
+    let after = rest[n..].trim();
+    if after.is_empty() {
+        return Some((name.to_string(), None));
+    }
+    let value = after.strip_prefix('=')?.trim();
+    Some((name.to_string(), Some(value.to_string())))
+}
+
+/// The `{{…}}` conditional a tag is, if any: `if .name`, `if !.name`,
+/// `else`, `/if` (ST spellings, case-insensitive keyword).
+enum Cond {
+    If { name: String, negate: bool },
+    Else,
+    EndIf,
+}
+
+fn parse_cond(inner: &str) -> Option<Cond> {
+    let t = inner.trim();
+    let lower = t.to_lowercase();
+    if lower == "else" {
+        return Some(Cond::Else);
+    }
+    if lower == "/if" {
+        return Some(Cond::EndIf);
+    }
+    for kw in ["if ", "if\t"] {
+        if lower.starts_with(kw) {
+            let mut rest = t[kw.len()..].trim();
+            let negate = rest.starts_with('!');
+            if negate {
+                rest = rest[1..].trim();
+            }
+            let rest = rest.strip_prefix('.').unwrap_or(rest);
+            let n = var_name_chars(rest);
+            if n == 0 {
+                return None;
+            }
+            return Some(Cond::If {
+                name: rest[..n].trim_end_matches('.').to_string(),
+                negate,
+            });
+        }
+    }
+    None
+}
+
+/// Expand one macro with variable support (assignments mutate `state`).
+fn expand_macro_s(inner: &str, c: &Ctx, state: &mut MacroState) -> Option<String> {
+    let t = inner.trim();
+    // `{{ .name = value }}` / `{{ .name }}`
+    if t.starts_with('.') {
+        if let Some((name, value)) = parse_dot_macro(t) {
+            return Some(match value {
+                Some(v) => {
+                    state.set(&name, &v);
+                    String::new()
+                }
+                None => state.read(&name),
+            });
+        }
+    }
+    // `{{setvar::name::value}}`, `{{getvar::name}}`, `{{incvar::name}}`, …
+    for (kw, kind) in [
+        ("setvar::", 0),
+        ("getvar::", 1),
+        ("incvar::", 2),
+        ("decvar::", 3),
+    ] {
+        if let Some(rest) = strip_prefix_ci(t, kw) {
+            return Some(match kind {
+                0 => {
+                    match rest.splitn(2, "::").collect::<Vec<_>>().as_slice() {
+                        [name, value] => {
+                            state.set(name.trim(), value);
+                            String::new()
+                        }
+                        _ => String::new(),
+                    }
+                }
+                1 => state.read(rest.trim()),
+                2 | 3 => {
+                    let name = rest.trim();
+                    let cur: i64 = state.read(name).trim().parse().unwrap_or(0);
+                    let next = if kind == 2 { cur + 1 } else { cur - 1 };
+                    state.set(name, &next.to_string());
+                    String::new()
+                }
+                _ => unreachable!(),
+            });
+        }
+    }
+    expand_macro(inner, c)
+}
+
+/// [`subst`] with a [`MacroState`]: `{{if .name}}…{{else}}…{{/if}}` branches
+/// are filtered structurally first (so assignments in a dropped branch
+/// never run), then every remaining macro is expanded in order, with
+/// assignments updating `state` for the blocks that follow.
+pub fn subst_s(text: &str, c: &Ctx, state: &mut MacroState) -> String {
+    // ---- structural pass: keep only the text of taken branches.
+    struct Frame {
+        parent_on: bool,
+        cond: bool,
+        in_else: bool,
+    }
+    let mut kept: Vec<(bool, String)> = Vec::new(); // (is_tag, payload)
+    let mut stack: Vec<Frame> = Vec::new();
+    let is_on = |stack: &[Frame]| {
+        stack
+            .iter()
+            .all(|f| f.parent_on && (if f.in_else { !f.cond } else { f.cond }))
+    };
+    let mut rest = text;
+    let mut warned_depth = false;
+    while let Some(start) = rest.find("{{") {
+        if start > 0 && is_on(&stack) {
+            kept.push((false, rest[..start].to_string()));
+        }
+        let after = &rest[start + 2..];
+        match after.find("}}") {
+            Some(end) => {
+                let inner = after[..end].to_string();
+                match parse_cond(&inner) {
+                    Some(Cond::If { name, negate }) => {
+                        let parent_on = is_on(&stack);
+                        let cond = if parent_on {
+                            state.truthy(&name) != negate
+                        } else {
+                            false
+                        };
+                        if stack.len() >= 32 && !warned_depth {
+                            state.warn("{{if}} nesting over 32 deep");
+                            warned_depth = true;
+                        }
+                        stack.push(Frame {
+                            parent_on,
+                            cond,
+                            in_else: false,
+                        });
+                    }
+                    Some(Cond::Else) => match stack.last_mut() {
+                        Some(f) => {
+                            if f.in_else {
+                                state.warn("second {{else}} in one {{if}}");
+                            }
+                            f.in_else = true;
+                        }
+                        None => state.warn("stray {{else}}"),
+                    },
+                    Some(Cond::EndIf) => {
+                        if stack.pop().is_none() {
+                            state.warn("stray {{/if}}");
+                        }
+                    }
+                    None => {
+                        if is_on(&stack) {
+                            kept.push((true, inner));
+                        }
+                    }
+                }
+                rest = &after[end + 2..];
+            }
+            None => {
+                if is_on(&stack) {
+                    kept.push((false, rest[start..].to_string()));
+                }
+                rest = "";
+                break;
+            }
+        }
+    }
+    if !rest.is_empty() && is_on(&stack) {
+        kept.push((false, rest.to_string()));
+    }
+    if !stack.is_empty() {
+        state.warn("unclosed {{if}} (runs to the end of the block)");
+    }
+
+    // ---- expansion pass over the kept stream, in order.
+    let mut out = String::new();
+    for (is_tag, payload) in kept {
+        if is_tag {
+            match expand_macro_s(&payload, c, state) {
+                Some(rep) => out.push_str(&rep),
+                None => {
+                    out.push_str("{{");
+                    out.push_str(&payload);
+                    out.push_str("}}");
+                }
+            }
+        } else {
+            out.push_str(&payload);
+        }
+    }
+    apply_trim(legacy_tags(out, &c.user, &c.char_name))
+}
+
+/// Where an assignment to `var` sits in `content`: byte range of the whole
+/// `{{…}}` token and its current value. Used by the preset variables panel
+/// to flip a toggle by rewriting the token. The *last* such token wins
+/// (that is the value a dry run ends with).
+pub fn find_assignment(content: &str, var: &str) -> Option<(usize, usize, String)> {
+    let mut found = None;
+    let mut rest = content;
+    let mut base = 0usize;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        match after.find("}}") {
+            Some(end) => {
+                let inner = &after[..end];
+                if let Some((name, Some(value))) = parse_dot_macro(inner) {
+                    if name == var {
+                        found = Some((base + start, base + start + 2 + end + 2, value));
+                    }
+                }
+                base += start + 2 + end + 2;
+                rest = &after[end + 2..];
+            }
+            None => break,
+        }
+    }
+    found
+}
+
+/// Does `content` consist only of variable assignments, comments and
+/// whitespace (Voyage's `⛔️ Variables` block)? Such a block is where a new
+/// assignment goes when a variable has no assignment site yet.
+pub fn only_assignments(content: &str) -> bool {
+    let mut rest = content;
+    let mut saw = false;
+    loop {
+        let t = rest.trim_start();
+        if t.is_empty() {
+            return saw;
+        }
+        let Some(inner_start) = t.find("{{") else {
+            return false;
+        };
+        if inner_start > 0 {
+            return false;
+        }
+        let Some(end) = t[2..].find("}}") else {
+            return false;
+        };
+        let inner = &t[2..2 + end];
+        let it = inner.trim();
+        if it.starts_with("//") {
+            saw = true;
+        } else if matches!(parse_dot_macro(it), Some((_, Some(_)))) {
+            saw = true;
+        } else if it.eq_ignore_ascii_case("trim") || it.eq_ignore_ascii_case("noop") {
+            // `{{trim}}` and friends: harmless filler.
+            saw = true;
+        } else {
+            return false;
+        }
+        rest = &t[2 + end + 2..];
+    }
 }
 
 /// The old `<USER>`, `<BOT>`, `<CHAR>` and `<GROUP>` placeholders that many
@@ -1018,5 +1382,150 @@ mod tests {
         assert_eq!(c.post_history_instructions, "No anachronisms. ");
         assert_eq!(c.alternate_greetings, vec!["Alt   greeting"]);
         assert_eq!(c.depth_prompt.unwrap().prompt, "Tense. ");
+    }
+
+    fn ctx() -> Ctx {
+        Ctx {
+            user: "Bo".into(),
+            char_name: "Al".into(),
+            ..Ctx::default()
+        }
+    }
+
+    #[test]
+    fn variables_assign_then_test_across_blocks() {
+        // Voyage's shape: a Variables block sets defaults, an Option block
+        // overrides, a rule block tests.
+        let mut s = MacroState::new();
+        let c = ctx();
+        // Assignments vanish; the trailing {{trim}} eats the newline before it.
+        assert_eq!(
+            subst_s("{{ .setting_tracker_scene = 0 }}\n{{ .setting_feature_adult = 0 }}{{trim}}", &c, &mut s),
+            ""
+        );
+        assert_eq!(subst_s("{{ .setting_tracker_scene = 1 }}", &c, &mut s), "");
+        assert_eq!(
+            subst_s("{{ trim }}{{ if .setting_tracker_scene }}{{ trim }}\nSCENE RULE\n{{ /if }}", &c, &mut s),
+            "SCENE RULE\n"
+        );
+        assert_eq!(
+            subst_s("{{ if .setting_feature_adult }}ADULT{{ else }}CLEAN{{ /if }}", &c, &mut s),
+            "CLEAN"
+        );
+        assert_eq!(
+            subst_s("{{ if !.setting_feature_adult }}SAFE{{ /if }}", &c, &mut s),
+            "SAFE"
+        );
+        assert_eq!(s.get("setting_tracker_scene"), Some("1"));
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    }
+
+    #[test]
+    fn assignment_in_a_dropped_branch_never_runs() {
+        let mut s = MacroState::new();
+        let c = ctx();
+        subst_s("{{if .never}}x{{ .setting_x = 1 }}{{ /if}}", &c, &mut s);
+        assert_eq!(s.get("setting_x"), None);
+        // And a nested branch inside a taken branch still evaluates.
+        subst_s("{{ .a = 1 }}{{ .b = 0 }}", &c, &mut s);
+        let out = subst_s(
+            "{{if .a}}A{{if .b}}B{{else}}b{{/if}}{{else}}Z{{/if}}",
+            &c,
+            &mut s,
+        );
+        assert_eq!(out, "Ab");
+    }
+
+    #[test]
+    fn truthiness_and_unassigned_reads() {
+        assert!(!truthy_value(""));
+        assert!(!truthy_value("0"));
+        assert!(!truthy_value("false"));
+        assert!(!truthy_value(" FALSE "));
+        assert!(truthy_value("1"));
+        assert!(truthy_value("yes"));
+        let mut s = MacroState::new();
+        let c = ctx();
+        assert_eq!(subst_s("[{{if .missing}}X{{else}}Y{{/if}}]", &c, &mut s), "[Y]");
+        assert_eq!(s.unassigned_reads, vec!["missing".to_string()]);
+        assert_eq!(subst_s("{{getvar::missing}}!", &c, &mut s), "!");
+    }
+
+    #[test]
+    fn setvar_getvar_incvar_decvar() {
+        let mut s = MacroState::new();
+        let c = ctx();
+        assert_eq!(subst_s("{{setvar::n::41}}", &c, &mut s), "");
+        assert_eq!(subst_s("{{incvar::n}}", &c, &mut s), "");
+        assert_eq!(subst_s("{{getvar::n}}", &c, &mut s), "42");
+        assert_eq!(subst_s("{{decvar::n}}{{decvar::n}}{{getvar::n}}", &c, &mut s), "40");
+        // A fresh incvar starts at 1; a dot-read returns the value.
+        assert_eq!(subst_s("{{incvar::fresh}}{{ .fresh }}", &c, &mut s), "1");
+    }
+
+    #[test]
+    fn unclosed_and_stray_conditionals_warn_not_panic() {
+        let mut s = MacroState::new();
+        let c = ctx();
+        subst_s("{{ .on = 1 }}", &c, &mut s);
+        assert_eq!(subst_s("{{if .on}}KEPT", &c, &mut s), "KEPT");
+        assert!(s.warnings.iter().any(|w| w.contains("unclosed")), "{:?}", s.warnings);
+        assert_eq!(subst_s("A{{/if}}B{{else}}C", &c, &mut s), "ABC");
+        assert!(s.warnings.iter().any(|w| w.contains("stray")), "{:?}", s.warnings);
+    }
+
+    #[test]
+    fn snapshot_lets_history_read_but_not_assign() {
+        let mut s = MacroState::new();
+        let c = ctx();
+        subst_s("{{ .setting_x = 1 }}", &c, &mut s);
+        let mut snap = s.snapshot();
+        assert_eq!(subst_s("{{if .setting_x}}seen{{/if}}", &c, &mut snap), "seen");
+        subst_s("{{ .setting_x = 0 }}{{ .other = 1 }}", &c, &mut snap);
+        assert_eq!(s.get("setting_x"), Some("1"));
+        assert_eq!(s.get("other"), None);
+    }
+
+    #[test]
+    fn subst_without_state_is_untouched() {
+        // The legacy path must not suddenly learn variables.
+        let c = ctx();
+        assert_eq!(
+            subst("{{ .setting_x = 1 }}{{if .setting_x}}Y{{/if}}", &c),
+            "{{ .setting_x = 1 }}{{if .setting_x}}Y{{/if}}"
+        );
+        assert_eq!(subst("{{user}} & {{char}}", &c), "Bo & Al");
+    }
+
+    #[test]
+    fn find_assignment_locates_the_last_site() {
+        let text = "a {{ .x = 0 }} b {{.x = 1}} c {{ .y = 1 }}";
+        let (lo, hi, v) = find_assignment(text, "x").unwrap();
+        assert_eq!(&text[lo..hi], "{{.x = 1}}");
+        assert_eq!(v, "1");
+        assert!(find_assignment(text, "zzz").is_none());
+        assert!(only_assignments("{{ .a = 0 }}\n{{ .b = 1 }}{{trim}}"));
+        assert!(only_assignments("{{// note}}\n{{ .a = 0 }}"));
+        assert!(!only_assignments("hello {{ .a = 0 }}"));
+        assert!(!only_assignments(""));
+    }
+
+    #[test]
+    fn voyage_reply_structure_idiom() {
+        // The exact conditional idiom of Voyage's reply-structure rule.
+        let mut s = MacroState::new();
+        let c = ctx();
+        subst_s("{{ .setting_tracker_scene = 1 }}{{ .setting_tracker_npc = 0 }}", &c, &mut s);
+        // Voyage's real reply-structure block (scene on, the rest off):
+        // taken branches appear, dropped ones leave no macro residue.
+        let block = "## Rule: reply structure\nGM replies using the following structure (in order):\n{{ if .setting_tracker_scene }}{{ trim }}\n* one scene sheet\n{{ /if }}\n{{ if .setting_tracker_location }}{{ trim }}\n* zero to one location sheet\n{{ /if }}\n{{ if .setting_tracker_npc }}{{ trim }}\n* zero to many character sheets\n{{ /if }}\n{{ if .setting_tracker_news }}{{ trim }}\n* zero to one news sheet\n{{ /if }}\n{{ if .setting_tracker_scene  }}{{ trim }}\n* <!-- tracker_end -->\n{{ /if }}\n* narration\n";
+        let out = subst_s(block, &c, &mut s);
+        // ({{trim}} glues the lines it sits between, as it does in ST.)
+        assert!(out.starts_with("## Rule: reply structure\nGM replies using the following structure (in order):* one scene sheet"), "{out:?}");
+        assert!(out.contains("* <!-- tracker_end -->"), "{out:?}");
+        assert!(out.trim_end().ends_with("* narration"), "{out:?}");
+        assert!(!out.contains("character sheets"), "{out:?}");
+        assert!(!out.contains("location sheet"), "{out:?}");
+        assert!(!out.contains("{{"), "{out:?}");
     }
 }

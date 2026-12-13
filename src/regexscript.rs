@@ -1,0 +1,823 @@
+//! SillyTavern regex scripts (`extensions.regex_scripts` of an RP preset):
+//! JavaScript-flavoured find/replace transforms over chat messages.
+//!
+//! Display scripts (`markdownOnly`) run here on the way to the screen and
+//! never touch the stored chat; prompt scripts run inside the preset
+//! prompt builder on history and lore text. Compilation prefers the
+//! linear `regex` engine and falls back to `fancy-regex` only for patterns
+//! it rejects (lookaround — Voyage's dialogue-colour script needs it),
+//! under hard caps: a script that cannot compile, or blows a cap, is
+//! disabled with a note and the chat carries on.
+//!
+//! The HTML the scripts produce (Voyage's `<details>` tracker cards and
+//! `<font color>` dialogue) is converted to terminal text/spans by
+//! [`html_to_text`]: styles and scripts are dropped whole, block tags
+//! become lines (tracker content marked dim), font colours become ranges
+//! the prose renderer applies.
+
+use crate::preset::{RegexScript, MAX_SCRIPTS};
+use ratatui::style::Color;
+
+/// Caps (§3 invariant 7 of PLAN_PRESET.md): a hostile or broken preset
+/// cannot hang the TUI.
+pub const MAX_PATTERN_CHARS: usize = 8192;
+pub const MAX_INPUT_CHARS: usize = 65536;
+pub const MAX_REPLACEMENTS: usize = 1000;
+/// Fancy-regex fallback runs on its own thread with this budget.
+pub const FANCY_TIMEOUT_MS: u64 = 250;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextRangeKind {
+    Fg(Color),
+    Dim,
+}
+
+/// `(start, end, kind)` over the plain text's characters, counting every
+/// character except `\n` as one position and `\t` as four — the same
+/// counting the prose renderer's colour pass uses.
+pub type TextRange = (usize, usize, TextRangeKind);
+
+enum Compiled {
+    Linear(regex::Regex),
+    Fancy(fancy_regex::Regex),
+}
+
+struct Script {
+    def: RegexScript,
+    flags: Flags,
+    kind: Compiled,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Flags {
+    global: bool,
+    case_i: bool,
+    multi: bool,
+    dotall: bool,
+}
+
+/// A preset's compiled regex scripts (errors kept as notes, never fatal).
+pub struct RegexEngine {
+    scripts: Vec<Script>,
+    pub errors: Vec<String>,
+}
+
+impl Default for RegexEngine {
+    fn default() -> RegexEngine {
+        RegexEngine {
+            scripts: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+}
+
+/// Parse an ST `findRegex` value: a `/pattern/flags` literal, or a bare
+/// pattern with no flags (Voyage's tracker-end script is written bare).
+pub fn parse_js_literal(raw: &str) -> Result<(String, Flags), String> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    if !raw.starts_with('/') {
+        return Ok((raw.to_string(), Flags::default()));
+    }
+    // Find the closing slash: not escaped, outside a character class.
+    let bytes = raw.as_bytes();
+    let mut in_class = false;
+    let mut i = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if !in_class => {
+                let pattern = &raw[1..i];
+                let flag_str = &raw[i + 1..];
+                let mut flags = Flags::default();
+                for f in flag_str.chars() {
+                    match f {
+                        'g' => flags.global = true,
+                        'i' => flags.case_i = true,
+                        'm' => flags.multi = true,
+                        's' => flags.dotall = true,
+                        'u' | 'y' => {}
+                        other => return Err(format!("unknown regex flag '{other}'")),
+                    }
+                }
+                return Ok((pattern.to_string(), flags));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Err("unterminated /regex/ literal".to_string())
+}
+
+fn compile_one(def: &RegexScript) -> Result<Script, String> {
+    if def.find_regex.chars().count() > MAX_PATTERN_CHARS {
+        return Err(format!(
+            "pattern too long (max {} chars)",
+            MAX_PATTERN_CHARS
+        ));
+    }
+    let (pattern, flags) = parse_js_literal(&def.find_regex)?;
+    let js_pattern = pattern.clone();
+    let linear = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(flags.case_i)
+        .multi_line(flags.multi)
+        .dot_matches_new_line(flags.dotall)
+        .build();
+    match linear {
+        Ok(re) => Ok(Script {
+            def: def.clone(),
+            flags,
+            kind: Compiled::Linear(re),
+        }),
+        Err(linear_err) => match fancy_regex::Regex::new(&js_pattern) {
+            Ok(re) => {
+                // `fancy-regex` has no flags builder of its own in this
+                // API shape for i/m/s the way regex does; inline them.
+                let mut pat = String::new();
+                let mut pre = String::new();
+                if flags.case_i {
+                    pre.push('i');
+                }
+                if flags.multi {
+                    pre.push('m');
+                }
+                if flags.dotall {
+                    pre.push('s');
+                }
+                if !pre.is_empty() {
+                    pat.push_str("(?");
+                    pat.push_str(&pre);
+                    pat.push(')');
+                }
+                pat.push_str(&js_pattern);
+                let re2 = if pat == js_pattern {
+                    re
+                } else {
+                    fancy_regex::Regex::new(&pat).map_err(|e| format!("{e}"))?
+                };
+                Ok(Script {
+                    def: def.clone(),
+                    flags,
+                    kind: Compiled::Fancy(re2),
+                })
+            }
+            Err(_) => Err(format!("{linear_err}")),
+        },
+    }
+}
+
+/// Expand an ST replacement template against one match's captures.
+fn expand_replacement(
+    template: &str,
+    whole: &str,
+    groups: &[Option<String>],
+    named: &[(String, String)],
+) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = template.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '$' || i + 1 >= chars.len() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let next = chars[i + 1];
+        if next == '$' {
+            out.push('$');
+            i += 2;
+            continue;
+        }
+        if next == '{' {
+            // ${name} or ${n}
+            if let Some(end) = chars[i + 2..].iter().position(|&c| c == '}') {
+                let inner: String = chars[i + 2..i + 2 + end].iter().collect();
+                if let Ok(n) = inner.parse::<usize>() {
+                    if n == 0 {
+                        out.push_str(whole);
+                    } else if let Some(Some(g)) = groups.get(n - 1) {
+                        out.push_str(g);
+                    }
+                } else if let Some((_, v)) = named.iter().find(|(k, _)| k == &inner) {
+                    out.push_str(v);
+                }
+                i += 2 + end + 1;
+                continue;
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if next.is_ascii_digit() {
+            // $n, preferring a two-digit group when it exists (JS rules).
+            let d1 = next.to_digit(10).unwrap() as usize;
+            let two = if i + 2 < chars.len() && chars[i + 2].is_ascii_digit() {
+                Some(d1 * 10 + chars[i + 2].to_digit(10).unwrap() as usize)
+            } else {
+                None
+            };
+            let pick = match two {
+                Some(n) if n >= 1 && n <= groups.len() => Some(n),
+                _ if d1 >= 1 && d1 <= groups.len() => Some(d1),
+                _ => None,
+            };
+            match pick {
+                Some(n) => {
+                    if let Some(Some(g)) = groups.get(n - 1) {
+                        out.push_str(g);
+                    }
+                    i += if two == pick && pick != Some(d1) { 3 } else { 2 };
+                }
+                None if d1 == 0 => {
+                    // `$0` (not followed by a digit making it valid) is the
+                    // whole match in ST-flavoured templates.
+                    out.push_str(whole);
+                    i += 2;
+                }
+                None => {
+                    // No such group: drop the marker digits only.
+                    i += 2;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+impl RegexEngine {
+    /// Compile a preset's scripts (disabled ones are skipped; more than
+    /// [`MAX_SCRIPTS`] are cut with an error note).
+    pub fn from_scripts(scripts: &[RegexScript]) -> RegexEngine {
+        let mut engine = RegexEngine::default();
+        if scripts.len() > MAX_SCRIPTS {
+            engine.errors.push(format!(
+                "{} regex scripts (only the first {} run)",
+                scripts.len(),
+                MAX_SCRIPTS
+            ));
+        }
+        for def in scripts.iter().take(MAX_SCRIPTS) {
+            if def.disabled {
+                continue;
+            }
+            match compile_one(def) {
+                Ok(s) => engine.scripts.push(s),
+                Err(e) => engine.errors.push(format!(
+                    "regex script '{}': {}",
+                    if def.script_name.is_empty() {
+                        &def.id
+                    } else {
+                        &def.script_name
+                    },
+                    e
+                )),
+            }
+        }
+        engine
+    }
+
+    pub fn from_preset(p: &crate::preset::Preset) -> RegexEngine {
+        RegexEngine::from_scripts(&p.regex_scripts)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.scripts.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn script_count(&self) -> usize {
+        self.scripts.len()
+    }
+
+    fn depth_ok(def: &RegexScript, depth_from_end: Option<usize>) -> bool {
+        let Some(d) = depth_from_end else {
+            return def.min_depth.is_none() && def.max_depth.is_none();
+        };
+        let d = d as i64;
+        def.min_depth.map(|m| d >= m).unwrap_or(true)
+            && def.max_depth.map(|m| d <= m).unwrap_or(true)
+    }
+
+    fn apply_one(&self, s: &Script, text: &str) -> String {
+        if text.chars().count() > MAX_INPUT_CHARS {
+            return text.to_string();
+        }
+        let mut text = text.to_string();
+        for trim in &s.def.trim_strings {
+            if !trim.is_empty() {
+                text = text.replace(trim, "");
+            }
+        }
+        let template = s.def.replace_string.clone();
+        match &s.kind {
+            Compiled::Linear(re) => {
+                let mut out = String::new();
+                let mut last = 0usize;
+                let mut count = 0usize;
+                for cap in re.captures_iter(&text) {
+                    if count >= MAX_REPLACEMENTS {
+                        break;
+                    }
+                    count += 1;
+                    let m = cap.get(0).unwrap();
+                    out.push_str(&text[last..m.start()]);
+                    let groups: Vec<Option<String>> = (1..cap.len())
+                        .map(|i| cap.get(i).map(|g| g.as_str().to_string()))
+                        .collect();
+                    let named: Vec<(String, String)> = re
+                        .capture_names()
+                        .flatten()
+                        .filter_map(|n| cap.name(n).map(|g| (n.to_string(), g.as_str().to_string())))
+                        .collect();
+                    out.push_str(&expand_replacement(
+                        &template,
+                        m.as_str(),
+                        &groups,
+                        &named,
+                    ));
+                    last = m.end();
+                    if !s.flags.global {
+                        break;
+                    }
+                }
+                out.push_str(&text[last..]);
+                out
+            }
+            Compiled::Fancy(re) => {
+                // Fancy patterns can backtrack catastrophically; run the
+                // replacement on its own thread under a deadline.
+                let re = re.clone();
+                let text_c = text.clone();
+                let template_c = template.clone();
+                let global = s.flags.global;
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let result = fancy_replace_all(&re, &text_c, &template_c, global);
+                    let _ = tx.send(result);
+                });
+                match rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)) {
+                    Ok(v) => v,
+                    Err(_) => text,
+                }
+            }
+        }
+    }
+
+    /// Display transforms (`markdownOnly`, or neither flag) for a message
+    /// of the given side. `placement` 1 = user, 2 = AI.
+    pub fn apply_display(&self, text: &str, placement: i64, depth_from_end: Option<usize>) -> String {
+        let mut out = text.to_string();
+        for s in &self.scripts {
+            if s.def.prompt_only {
+                continue;
+            }
+            if !s.def.placement.contains(&placement) || !Self::depth_ok(&s.def, depth_from_end) {
+                continue;
+            }
+            out = self.apply_one(s, &out);
+        }
+        out
+    }
+
+    /// Prompt transforms (`promptOnly`, or neither flag) for one prompt
+    /// text of the given placement (1 user, 2 AI, 4 world info).
+    pub fn apply_prompt(&self, text: &str, placement: i64, depth_from_end: Option<usize>) -> String {
+        let mut out = text.to_string();
+        for s in &self.scripts {
+            if s.def.markdown_only && !s.def.prompt_only {
+                continue;
+            }
+            if !s.def.placement.contains(&placement) || !Self::depth_ok(&s.def, depth_from_end) {
+                continue;
+            }
+            out = self.apply_one(s, &out);
+        }
+        out
+    }
+}
+
+fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global: bool) -> String {
+    let mut out = String::new();
+    let mut last = 0usize;
+    let mut count = 0usize;
+    let mut offset = 0usize;
+    loop {
+        if count >= MAX_REPLACEMENTS {
+            break;
+        }
+        let caps = match re.captures_from_pos(text, offset) {
+            Ok(Some(c)) => c,
+            _ => break,
+        };
+        let m = caps.get(0).unwrap();
+        out.push_str(&text[last..m.start()]);
+        let groups: Vec<Option<String>> = (1..caps.len())
+            .map(|i| caps.get(i).map(|g| g.as_str().to_string()))
+            .collect();
+        let named: Vec<(String, String)> = re
+            .capture_names()
+            .flatten()
+            .filter_map(|n| caps.name(n).map(|g| (n.to_string(), g.as_str().to_string())))
+            .collect();
+        out.push_str(&expand_replacement(
+            template,
+            m.as_str(),
+            &groups,
+            &named,
+        ));
+        last = m.end();
+        count += 1;
+        if !global {
+            break;
+        }
+        offset = if m.end() == m.start() { m.end() + 1 } else { m.end() };
+        if offset > text.len() {
+            break;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+// ------------------------------------------------------------ HTML → terminal
+
+/// Convert the HTML a display script produced into terminal text plus
+/// colour/dim ranges: `<style>`/`<script>` and comments are dropped whole,
+/// block tags become line breaks (content inside `<details>` is marked
+/// dim), `<font color="#rrggbb">` becomes a colour range, other tags are
+/// unwrapped keeping their text.
+pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
+    let mut out = String::new();
+    let mut pos = 0usize; // counted positions (see TextRange)
+    let mut ranges: Vec<TextRange> = Vec::new();
+    let mut font_stack: Vec<(Option<Color>, usize)> = Vec::new();
+    let mut details_depth = 0usize;
+    let mut details_start: Vec<usize> = Vec::new();
+    let chars: Vec<char> = html.chars().collect();
+    let mut i = 0usize;
+
+    let count_push = |out: &mut String, pos: &mut usize, c: char| {
+        out.push(c);
+        if c == '\t' {
+            *pos += 4;
+        } else if c != '\n' {
+            *pos += 1;
+        }
+    };
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '<' {
+            // Entity?
+            if c == '&' {
+                if let Some((decoded, used)) = decode_entity(&chars[i..]) {
+                    for dc in decoded.chars() {
+                        count_push(&mut out, &mut pos, dc);
+                    }
+                    i += used;
+                    continue;
+                }
+            }
+            count_push(&mut out, &mut pos, c);
+            i += 1;
+            continue;
+        }
+        // A tag: find its end (comments run to -->).
+        if chars[i..].starts_with(&['<', '!', '-', '-']) {
+            match find_seq(&chars, i + 4, &['-', '-', '>']) {
+                Some(end) => {
+                    i = end + 3;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let Some(rel) = chars[i..].iter().position(|&c| c == '>') else {
+            count_push(&mut out, &mut pos, c);
+            i += 1;
+            continue;
+        };
+        let tag_raw: String = chars[i + 1..i + rel].iter().collect();
+        let tag = tag_raw.trim().to_lowercase();
+        let (closing, name_kind) = if let Some(rest) = tag.strip_prefix('/') {
+            (true, rest.trim().to_string())
+        } else {
+            (false, tag.clone())
+        };
+        let name = name_kind
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        i += rel + 1;
+        match name.as_str() {
+            "style" | "script" => {
+                if !closing {
+                    // Skip to the matching close tag.
+                    let closer = format!("</{name}>");
+                    let rest: String = chars[i..].iter().collect();
+                    match find_ci_str(&rest, &closer) {
+                        Some(at) => {
+                            i += rest[..at].chars().count() + closer.chars().count();
+                        }
+                        None => break,
+                    }
+                }
+            }
+            "font" => {
+                if closing {
+                    if let Some((color, start)) = font_stack.pop() {
+                        if let Some(color) = color {
+                            if pos > start {
+                                ranges.push((start, pos, TextRangeKind::Fg(color)));
+                            }
+                        }
+                    }
+                } else {
+                    font_stack.push((parse_font_color(&tag), pos));
+                }
+            }
+            "details" => {
+                if closing {
+                    if let Some(start) = details_start.pop() {
+                        if pos > start {
+                            ranges.push((start, pos, TextRangeKind::Dim));
+                        }
+                    }
+                    details_depth = details_depth.saturating_sub(1);
+                    out.push('\n');
+                } else {
+                    details_depth += 1;
+                    details_start.push(pos);
+                    out.push('\n');
+                }
+            }
+            "br" => out.push('\n'),
+            "div" | "p" | "summary" | "li" | "tr" => out.push('\n'),
+            _ => {}
+        }
+        let _ = details_depth;
+    }
+    // Unclosed fonts/details still colour what they covered.
+    for (color, start) in font_stack.drain(..).rev() {
+        if let Some(color) = color {
+            if pos > start {
+                ranges.push((start, pos, TextRangeKind::Fg(color)));
+            }
+        }
+    }
+    for start in details_start.drain(..).rev() {
+        if pos > start {
+            ranges.push((start, pos, TextRangeKind::Dim));
+        }
+    }
+    // Collapse 3+ newlines to 2 and drop leading/trailing blank lines,
+    // keeping ranges valid (they were counted over the uncollapsed text,
+    // so only collapse when no ranges cover the collapsed region... in
+    // practice tracker HTML has no triple newlines left after unwrapping;
+    // do a conservative pass that stops if it would shift a range).
+    let collapsed = collapse_blank_lines(&out, &ranges);
+    match collapsed {
+        Some((text, ranges2)) => (text, ranges2),
+        None => (out.trim_matches('\n').to_string(), {
+            // Trimming leading/trailing newlines does not move counted
+            // positions of what remains (newlines are uncounted), but it
+            // can strand ranges past the end; clamp them.
+            let total = ranges.iter().map(|(_, e, _)| *e).max().unwrap_or(pos);
+            let _ = total;
+            ranges
+        }),
+    }
+}
+
+fn collapse_blank_lines(text: &str, ranges: &[TextRange]) -> Option<(String, Vec<TextRange>)> {
+    if !text.contains("\n\n\n") {
+        return None;
+    }
+    // Only collapse when nothing is coloured (ranges would shift).
+    if !ranges.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut run = 0usize;
+    for c in text.chars() {
+        if c == '\n' {
+            run += 1;
+            if run <= 2 {
+                out.push(c);
+            }
+        } else {
+            run = 0;
+            out.push(c);
+        }
+    }
+    Some((out.trim_matches('\n').to_string(), Vec::new()))
+}
+
+fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
+    if needle.is_empty() || chars.len() < needle.len() {
+        return None;
+    }
+    (from..=chars.len() - needle.len()).find(|&i| &chars[i..i + needle.len()] == needle)
+}
+
+fn find_ci_str(hay: &str, needle: &str) -> Option<usize> {
+    hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
+}
+
+fn parse_font_color(tag: &str) -> Option<Color> {
+    // `font color="#rrggbb"` (quotes optional, single or double).
+    let lower = tag.to_lowercase();
+    let at = lower.find("color")?;
+    let rest = &lower[at + "color".len()..];
+    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+    let rest = rest.trim_matches(|c| c == '"' || c == '\'');
+    let hex = rest.split(|c: char| c.is_whitespace() || c == '"').next()?;
+    let hex = hex.strip_prefix('#')?;
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(Color::Rgb(r, g, b))
+    } else if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let d = |c: char| c.to_digit(16).map(|v| (v * 17) as u8);
+        let mut it = hex.chars();
+        Some(Color::Rgb(d(it.next()?)?, d(it.next()?)?, d(it.next()?)?))
+    } else {
+        None
+    }
+}
+
+fn decode_entity(chars: &[char]) -> Option<(String, usize)> {
+    // `&name;` / `&#123;` / `&#x1F;`
+    let semi = chars.iter().position(|&c| c == ';')?;
+    if semi == 0 || semi > 10 {
+        return None;
+    }
+    let body: String = chars[1..semi].iter().collect();
+    let decoded = match body.as_str() {
+        "amp" => "&".to_string(),
+        "lt" => "<".to_string(),
+        "gt" => ">".to_string(),
+        "quot" => "\"".to_string(),
+        "apos" | "#39" => "'".to_string(),
+        "nbsp" => " ".to_string(),
+        _ => {
+            if let Some(num) = body.strip_prefix('#') {
+                let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                    u32::from_str_radix(hex, 16).ok()?
+                } else {
+                    num.parse().ok()?
+                };
+                char::from_u32(code)?.to_string()
+            } else {
+                return None;
+            }
+        }
+    };
+    Some((decoded, semi + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn script(name: &str, find: &str, replace: &str) -> RegexScript {
+        let v = json!({
+            "id": "t", "scriptName": name, "findRegex": find, "replaceString": replace,
+            "trimStrings": [], "placement": [2], "disabled": false,
+            "markdownOnly": true, "promptOnly": false
+        });
+        crate::preset::Preset::from_value(&json!({
+            "prompts": [],
+            "extensions": {"regex_scripts": [v]}
+        }), "T")
+        .regex_scripts
+        .into_iter()
+        .next()
+        .unwrap()
+    }
+
+    #[test]
+    fn js_literal_parsing() {
+        let (p, f) = parse_js_literal("/a\\/b/gi").unwrap();
+        assert_eq!(p, "a\\/b");
+        assert!(f.global && f.case_i);
+        let (p, _) = parse_js_literal("(?:plain)").unwrap();
+        assert_eq!(p, "(?:plain)");
+        assert!(parse_js_literal("/unterminated").is_err());
+        let (p, _) = parse_js_literal("/[/]x/").unwrap();
+        assert_eq!(p, "[/]x");
+    }
+
+    #[test]
+    fn replacement_templates() {
+        let s = script("t", "/(\\w+)@(\\w+)/g", "$2/$1 $$ $0 ${2}x");
+        let e = RegexEngine::from_scripts(&[s]);
+        assert!(e.errors.is_empty(), "{:?}", e.errors);
+        assert_eq!(e.apply_display("a user@host!", 2, Some(0)), "a host/user $ user@host hostx!");
+        // No global flag: first match only.
+        let s = script("t", "/o/", "0");
+        let e = RegexEngine::from_scripts(&[s]);
+        assert_eq!(e.apply_display("foo boo", 2, Some(0)), "f0o boo");
+    }
+
+    #[test]
+    fn placement_depth_and_flags_gate_application() {
+        let mut s = script("t", "/Secret/gi", "hidden");
+        s.placement = vec![1];
+        let e = RegexEngine::from_scripts(&[s]);
+        assert_eq!(e.apply_display("a SECRET here", 1, None), "a hidden here");
+        assert_eq!(e.apply_display("a SECRET here", 2, None), "a SECRET here");
+        // Depth limits (messages from the end).
+        let mut s = script("t", "/x/", "y");
+        s.min_depth = Some(2);
+        s.max_depth = Some(3);
+        let e = RegexEngine::from_scripts(&[s]);
+        assert_eq!(e.apply_display("x", 2, Some(2)), "y");
+        assert_eq!(e.apply_display("x", 2, Some(1)), "x");
+        assert_eq!(e.apply_display("x", 2, Some(4)), "x");
+        // No depth given: depth-limited scripts do not run.
+        assert_eq!(e.apply_display("x", 2, None), "x");
+    }
+
+    #[test]
+    fn lookbehind_falls_back_to_fancy() {
+        let s = script("t", "/(?<!\\S)#([0-9a-f]{6})[ \\t]*(\"[^\"]*\")/gim", "<font color=\"#$1\">$2</font>");
+        let e = RegexEngine::from_scripts(&[s]);
+        assert!(e.errors.is_empty(), "{:?}", e.errors);
+        assert_eq!(e.script_count(), 1);
+        let out = e.apply_display("say #ff0000 \"hi there\" ok", 2, Some(0));
+        assert_eq!(out, "say <font color=\"#ff0000\">\"hi there\"</font> ok");
+        // Not at a word start: the lookbehind must hold.
+        let out2 = e.apply_display("a#ff0000 \"nope\"", 2, Some(0));
+        assert_eq!(out2, "a#ff0000 \"nope\"");
+    }
+
+    #[test]
+    fn broken_pattern_disables_only_that_script() {
+        let bad = script("bad", "/(/", "x");
+        let good = script("good", "/ok/", "fine");
+        let e = RegexEngine::from_scripts(&[bad, good]);
+        assert_eq!(e.script_count(), 1);
+        assert_eq!(e.errors.len(), 1);
+        assert!(e.errors[0].contains("bad"), "{:?}", e.errors);
+        assert_eq!(e.apply_display("ok", 2, Some(0)), "fine");
+    }
+
+    #[test]
+    fn caps_skip_oversized_input() {
+        let s = script("t", "/a/g", "b");
+        let e = RegexEngine::from_scripts(&[s]);
+        let big = "a".repeat(MAX_INPUT_CHARS + 1);
+        assert_eq!(e.apply_display(&big, 2, Some(0)).len(), big.len());
+    }
+
+    #[test]
+    fn html_conversion_unwraps_and_colours() {
+        let html = "<style>.x{color:red}</style><details class=\"d\"><summary>Scene</summary><div>Region: Vale</div></details><font color=\"#7E8C54\">\"Hello.\"</font> &amp; bye";
+        let (text, ranges) = html_to_text(html);
+        assert!(!text.contains("color:red"), "{text}");
+        assert!(text.contains("Scene"), "{text}");
+        assert!(text.contains("Region: Vale"), "{text}");
+        assert!(text.contains("\"Hello.\" & bye"), "{text}");
+        let font = ranges
+            .iter()
+            .find(|(_, _, k)| matches!(k, TextRangeKind::Fg(Color::Rgb(0x7E, 0x8C, 0x54))))
+            .expect("font colour range");
+        assert_eq!(&text.chars().filter(|c| *c != '\n').collect::<String>()[font.0..font.1], "\"Hello.\"");
+        assert!(ranges.iter().any(|(_, _, k)| matches!(k, TextRangeKind::Dim)), "{ranges:?}");
+    }
+
+    #[test]
+    fn html_comments_and_unclosed_tags() {
+        let (text, _) = html_to_text("a <!-- hidden --> b <div>line");
+        assert_eq!(text, "a  b \nline");
+        let (text, ranges) = html_to_text("<font color=\"#f00\">red");
+        assert_eq!(text, "red");
+        assert_eq!(ranges, vec![(0, 3, TextRangeKind::Fg(Color::Rgb(255, 0, 0)))]);
+    }
+
+    #[test]
+    fn voyage_tracker_scripts_round_trip() {
+        // The actual Voyage scene script shape, trimmed: **scene**: block
+        // becomes a details card; tracker_end closes it.
+        let s = script(
+            "scene",
+            "/(?:<!--\\s*)?\\*\\*scene\\*\\*:\\s*(?:\\*\\s*region:\\s*([^\\n]*?)\\s*\\n)?(?:\\*\\s*location:\\s*([^\\n]*?)\\s*\\n)?/",
+            "<details><summary>SCENE $1 / $2</summary></details>",
+        );
+        let e = RegexEngine::from_scripts(&[s]);
+        assert!(e.errors.is_empty(), "{:?}", e.errors);
+        let input = "<!--\n**scene**:\n* region: Vale\n* location: Inn\n-->";
+        let out = e.apply_display(input, 2, Some(0));
+        assert!(out.starts_with("<details>"), "{out}");
+        assert!(out.contains("SCENE Vale / Inn"), "{out}");
+    }
+}

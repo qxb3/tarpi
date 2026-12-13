@@ -243,6 +243,9 @@ impl Tui {
             } else {
                 c.set(d.key, v);
             }
+            // A hand change means the samplers are no longer the RP
+            // preset's as applied (its stamp would lie).
+            c.preset_stamp.clear();
             self.dirty = true;
         }
         // The test result names a model (and its context length): it no
@@ -1485,7 +1488,14 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     }
 
     let heading = match t.conn() {
-        Some(c) => clip(&c.name, set_area.width.saturating_sub(6) as usize),
+        Some(c) => {
+            let base = if c.preset_stamp.is_empty() {
+                c.name.clone()
+            } else {
+                format!("{} \u{b7} samplers by preset {}", c.name, c.preset_stamp)
+            };
+            clip(&base, set_area.width.saturating_sub(6) as usize)
+        }
         None => "Settings".to_string(),
     };
     let inner = crate::ui::screen_panel(f, set_area, &heading, !t.focus_list, theme::current().panel_bg);
@@ -1910,5 +1920,24 @@ mod tests {
         assert_eq!(short_ctx(131072), "131k");
         assert_eq!(short_ctx(1048576), "1M");
         assert_eq!(short_ctx(512), "512");
+    }
+
+    #[test]
+    fn hand_editing_a_sampler_clears_the_preset_stamp() {
+        let mut c = conn::Connection::new("openai", "x").unwrap();
+        c.preset_stamp = "Voyage".to_string();
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mtx, _mrx) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = Tui::new(store, tx, mtx);
+        assert_eq!(t.conn().unwrap().preset_stamp, "Voyage");
+        let temp_idx = t.defs.iter().position(|d| d.key == "temperature").unwrap();
+        t.set_param(temp_idx, serde_json::json!(1.5));
+        assert_eq!(t.conn().unwrap().preset_stamp, "");
+        assert_eq!(t.conn().unwrap().params["temperature"], serde_json::json!(1.5));
+        assert!(t.dirty);
     }
 }

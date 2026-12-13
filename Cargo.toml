@@ -23,6 +23,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 toml = "0.8"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
+regex = "1.13.2"
+fancy-regex = "0.21.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
