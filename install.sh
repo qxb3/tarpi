@@ -102,7 +102,9 @@ detect_asset() {
     case "$arch" in
         x86_64|amd64) a=x86_64 ;;
         aarch64|arm64) a=aarch64 ;;
-        armv7*|armhf) a=armv7 ;;
+        # armv8l is a 32-bit userspace on 64-bit ARM hardware (what some
+        # Android phones report): the armv7 build is the one that runs there.
+        armv7*|armhf|armv8l) a=armv7 ;;
         *) a="" ;;
     esac
     [ -z "$a" ] && return 0
@@ -110,6 +112,7 @@ detect_asset() {
     android=0
     [ -n "${TERMUX_VERSION:-}" ] && android=1
     [ "$(uname -o 2>/dev/null || true)" = "Android" ] && android=1
+    command -v getprop >/dev/null 2>&1 && android=1
 
     if [ "$android" -eq 1 ]; then
         case "$a" in
@@ -174,8 +177,16 @@ install_binary() {
 
 install_source() {
     if ! command -v cargo >/dev/null 2>&1; then
+        # On Termux, Rust is one pkg away; fetch it instead of giving up.
+        if command -v pkg >/dev/null 2>&1 && [ -n "${TERMUX_VERSION:-}" ]; then
+            echo "cargo not found; installing Rust with pkg (one-time)..."
+            pkg install -y rust
+        fi
+    fi
+    if ! command -v cargo >/dev/null 2>&1; then
         echo "install.sh: cargo not found. Install Rust from https://rustup.rs" >&2
-        echo "             then re-run with --method source, or use --method binary." >&2
+        echo "             (on Termux: pkg install rust), then re-run with --method source," >&2
+        echo "             or use --method binary." >&2
         exit 1
     fi
     resolve_version
