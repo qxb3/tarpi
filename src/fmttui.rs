@@ -493,6 +493,7 @@ impl Tui {
 
     fn on_key_plain(&mut self, k: KeyEvent) {
         self.status = None;
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.try_quit(),
@@ -511,6 +512,13 @@ impl Tui {
             KeyCode::Right if shift => self.adjust(10),
             KeyCode::Left | KeyCode::Char('h') => self.adjust(-1),
             KeyCode::Right | KeyCode::Char('l') => self.adjust(1),
+            // Space flips a switch (e.g. Hide HTML/Markdown), like Enter
+            // and the arrows; on a text or choice row it does nothing.
+            KeyCode::Char(' ') if !ctrl => {
+                if self.field().is_some_and(|fd| fd.kind == Kind::Toggle) {
+                    self.adjust(1);
+                }
+            }
             KeyCode::Home => {
                 self.row = 1;
                 self.follow = true;
@@ -1166,7 +1174,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             footer,
         );
     } else {
-        let hints = " \u{2191}\u{2193} select  \u{2190}\u{2192} toggle  Enter edit  Tab section  r reset  u undo  p presets  s save  q quit";
+        let hints = " \u{2191}\u{2193} select  \u{2190}\u{2192}/Space toggle  Enter edit  Tab section  r reset  u undo  p presets  s save  q quit";
         f.render_widget(
             Paragraph::new(Span::styled(
                 clip(hints, area.width as usize),
@@ -1370,6 +1378,27 @@ mod tests {
         assert_eq!(t.fmt.get(fd), json!("hidden"));
         t.adjust(-1);
         assert_eq!(t.fmt.get(fd), json!("expanded"), "wraps around");
+    }
+
+    #[test]
+    fn space_flips_a_switch() {
+        // Space toggles a switch on its row (Hide HTML/Markdown here),
+        // both ways, and leaves text/choice rows alone.
+        let mut t = Tui::new(Formatting::default());
+        select(&mut t, "hide_markup");
+        let fd = FIELDS.iter().find(|f| f.key == "hide_markup").unwrap();
+        assert_eq!(t.fmt.get(fd), json!(false), "default is off");
+        t.on_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(t.fmt.get(fd), json!(true), "space turns it on");
+        assert!(matches!(t.modal, Modal::None), "space opens no editor");
+        t.on_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(t.fmt.get(fd), json!(false), "space turns it back off");
+        // On a choice row, space does not step or open anything.
+        select(&mut t, "thinking_display");
+        let cd = FIELDS.iter().find(|f| f.key == "thinking_display").unwrap();
+        t.on_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(t.fmt.get(cd), json!("collapsed"), "choice unchanged");
+        assert!(matches!(t.modal, Modal::None));
     }
 
     #[test]

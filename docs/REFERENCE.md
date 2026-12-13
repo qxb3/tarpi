@@ -480,7 +480,7 @@ This kind uses Ollama's own API, `POST /api/generate` (default address `http://1
 | --- | --- |
 | ↑ / ↓ (`k` / `j`), PgUp / PgDn, Home / End | Select a setting (click works too; a second click acts on it). |
 | Enter | Edit a text (in NORMAL mode when `vim.enabled`; Enter accepts a one-line text), or flip / step the setting. |
-| ← / → (`h` / `l`) | Flip a switch, step through the choices, or step the streaming speed (`‹ … ›`; Shift+←/→ steps it by 10). |
+| ← / → (`h` / `l`), Space | Flip a switch (Space flips one too, e.g. *Hide HTML/Markdown*), step through the choices, or step the streaming speed (`‹ … ›`; Shift+←/→ steps it by 10). |
 | Tab / Shift+Tab | Jump to the next / previous section. |
 | `r` / `R` | Reset the setting / every setting to its default. |
 | `u` | Undo the last change (as many times as you like). |
