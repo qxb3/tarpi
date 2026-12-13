@@ -1,10 +1,11 @@
 name: Release
 
 # Every version tag bump (`v0.10.2`, …) builds prebuilt tarpi binaries for
-# the major Linux architectures and attaches them to a GitHub Release for
-# that tag. The workflow can also be run by hand (Actions → Release →
-# Run workflow) with an existing tag name to (re)build the assets and
-# create/update that tag's release — e.g. for tags from before this
+# the major Linux architectures (x86_64, aarch64, armv7) and the Android
+# (Termux) ones via `arm_build.sh`, and attaches them all to a GitHub
+# Release for that tag. The workflow can also be run by hand (Actions →
+# Release → Run workflow) with an existing tag name to (re)build the assets
+# and create/update that tag's release — e.g. for tags from before this
 # workflow existed.
 on:
   push:
@@ -71,9 +72,39 @@ jobs:
           name: tarpi-${{ matrix.target }}
           path: dist/*
 
+  # Android (Termux) builds, through the repo's own `arm_build.sh` and the
+  # NDK r30 it defaults to. One job downloads the NDK once and builds every
+  # architecture with it.
+  android:
+    name: build android (aarch64, armv7, x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Android NDK r30 (what arm_build.sh defaults to)
+        run: |
+          curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r30-linux.zip
+          unzip -q ndk.zip
+          rm ndk.zip
+      - name: Build with arm_build.sh
+        run: ./arm_build.sh aarch64 armv7 x86_64
+      - name: Stage the binaries
+        run: |
+          mkdir -p dist
+          for t in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
+            cp "target/$t/release/tarpi" "dist/tarpi-$t"
+          done
+          (cd dist && sha256sum tarpi-*-linux-android > SHA256SUMS-android)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarpi-android
+          path: dist/*
+
   release:
     name: release ${{ inputs.tag || github.ref_name }}
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
