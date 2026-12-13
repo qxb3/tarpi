@@ -1,0 +1,89 @@
+name: Release
+
+# Every version tag bump (`v0.10.2`, …) builds prebuilt tarpi binaries for
+# the major Linux architectures and attaches them to a GitHub Release for
+# that tag. The workflow can also be run by hand (Actions → Release →
+# Run workflow) with an existing tag name to (re)build the assets and
+# create/update that tag's release — e.g. for tags from before this
+# workflow existed.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release, e.g. v0.10.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            apt: ""
+            linker: ""
+          - target: aarch64-unknown-linux-gnu
+            apt: gcc-aarch64-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+          - target: armv7-unknown-linux-gnueabihf
+            apt: gcc-arm-linux-gnueabihf
+            linker: arm-linux-gnueabihf-gcc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Cross linker (where needed)
+        if: matrix.apt != ''
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ${{ matrix.apt }}
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          LINKER: ${{ matrix.linker }}
+        run: |
+          if [ -n "$LINKER" ]; then
+            U=$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')
+            eval "export CARGO_TARGET_${U}_LINKER=$LINKER"
+          fi
+          cargo build --release --locked --target "$TARGET"
+      - name: Stage the binary
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p dist
+          cp "target/$TARGET/release/tarpi" "dist/tarpi-$TARGET"
+          (cd dist && sha256sum "tarpi-$TARGET" > "tarpi-$TARGET.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarpi-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    name: release ${{ inputs.tag || github.ref_name }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*
