@@ -35,8 +35,8 @@ pub use self::card::draw_card_modal;
 pub use self::chat::draw_chat;
 pub use self::editor::{index_at, layout_input, vertical_target};
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
-pub use self::prose::{branch_zone, message_lines, swipe_zone};
-pub use self::text::{macro_ranges, term_cols};
+pub use self::prose::{branch_zone, message_lines, message_lines_colored, swipe_zone};
+pub use self::text::{macro_ranges, term_cols, wrap_rows};
 pub use self::widgets::{screen_panel, screen_title};
 
 use self::overlays::{

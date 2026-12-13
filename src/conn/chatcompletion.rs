@@ -74,6 +74,33 @@ fn content_text(v: &Value) -> String {
     }
 }
 
+/// The reasoning in one streamed delta: a `reasoning_content`/`reasoning`
+/// string field, or `thinking`/`reasoning` content parts.
+fn reasoning_of(container: &Value) -> String {
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(s) = container.get(key).and_then(|v| v.as_str()) {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(parts) = container.get("content").and_then(|c| c.as_array()) {
+        for part in parts {
+            let ty = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if ty == "thinking" || ty == "reasoning" {
+                for key in ["thinking", "text", "content", "reasoning"] {
+                    if let Some(s) = part.get(key).and_then(|v| v.as_str()) {
+                        out.push_str(s);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub struct Chat;
 
 impl Provider for Chat {
@@ -195,6 +222,66 @@ impl Provider for Chat {
             return Piece::Done;
         }
         Piece::Skip
+    }
+
+    fn parse_stream_line_pieces(&self, line: &str) -> Vec<Piece> {
+        let payload = match line.strip_prefix("data:") {
+            Some(p) => p.trim(),
+            None => {
+                if line.starts_with('{') {
+                    if let Ok(v) = serde_json::from_str::<Value>(line) {
+                        if let Some(e) = self.error_in(&v) {
+                            return vec![Piece::Error(e)];
+                        }
+                    }
+                }
+                return vec![Piece::Skip];
+            }
+        };
+        if payload.is_empty() {
+            return vec![Piece::Skip];
+        }
+        if payload == "[DONE]" {
+            return vec![Piece::Done];
+        }
+        let v: Value = match serde_json::from_str(payload) {
+            Ok(v) => v,
+            Err(_) => return vec![Piece::Skip],
+        };
+        if let Some(e) = self.error_in(&v) {
+            return vec![Piece::Error(e)];
+        }
+        let mut pieces: Vec<Piece> = Vec::new();
+        if let Some(delta) = v.pointer("/choices/0/delta") {
+            let reason = reasoning_of(delta);
+            if !reason.is_empty() {
+                pieces.push(Piece::Reason(reason));
+            }
+            let text = delta
+                .pointer("/content")
+                .map(content_text)
+                .unwrap_or_default();
+            if !text.is_empty() {
+                pieces.push(Piece::Text(text));
+            }
+        }
+        let finished = v
+            .pointer("/choices/0/finish_reason")
+            .map(|r| !r.is_null())
+            .unwrap_or(false);
+        if finished && pieces.is_empty() {
+            pieces.push(Piece::Done);
+        }
+        if pieces.is_empty() {
+            pieces.push(Piece::Skip);
+        }
+        pieces
+    }
+
+    fn parse_reason_full(&self, body: &Value) -> String {
+        body.pointer("/choices/0/message")
+            .map(reasoning_of)
+            .unwrap_or_default()
     }
 
     fn parse_full(&self, body: &Value) -> Option<String> {
@@ -451,6 +538,7 @@ mod tests {
             assert_eq!(id, 7);
             match ev {
                 crate::gen::GenEvent::Chunk(t, _) => text.push_str(&t),
+                crate::gen::GenEvent::Reason(_) => {}
                 crate::gen::GenEvent::Usage(u) => {
                     usage = Some((u.prompt_tokens, u.completion_tokens))
                 }
@@ -474,6 +562,31 @@ mod tests {
         assert!(request.contains("\"messages\""), "{}", request);
         assert!(request.contains("You are Sofia."), "{}", request);
         assert!(request.contains("\"stream_options\""), "{}", request);
+    }
+
+    #[test]
+    fn reasoning_deltas_and_thinking_parts_become_reason_pieces() {
+        let pieces = Chat.parse_stream_line_pieces(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm \",\"content\":\"\"},\"finish_reason\":null}]}",
+        );
+        assert!(matches!(pieces.first(), Some(Piece::Reason(r)) if r == "hmm "));
+        // Reasoning and content in one delta both survive.
+        let pieces = Chat.parse_stream_line_pieces(
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"think\",\"content\":\"say\"},\"finish_reason\":null}]}",
+        );
+        assert_eq!(pieces.len(), 2);
+        assert!(matches!(&pieces[0], Piece::Reason(r) if r == "think"));
+        assert!(matches!(&pieces[1], Piece::Text(t) if t == "say"));
+        // Thinking content parts.
+        let pieces = Chat.parse_stream_line_pieces(
+            "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"deep\"},{\"type\":\"text\",\"text\":\"hi\"}]},\"finish_reason\":null}]}",
+        );
+        assert!(pieces.iter().any(|p| matches!(p, Piece::Reason(r) if r == "deep")));
+        assert!(pieces.iter().any(|p| matches!(p, Piece::Text(t) if t == "hi")));
+        // A whole reply's reasoning.
+        let v = json!({"choices":[{"message":{"content":"hi","reasoning_content":"because"}}]});
+        assert_eq!(Chat.parse_reason_full(&v), "because");
+        assert_eq!(Chat.parse_full(&v), Some("hi".to_string()));
     }
 
     #[test]

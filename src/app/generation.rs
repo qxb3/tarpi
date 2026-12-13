@@ -241,6 +241,13 @@ impl App {
                     }
                 }
             }
+            GenEvent::Reason(t) => {
+                if let Some(p) = self.pending.as_mut() {
+                    if !p.summary {
+                        p.reasoning.push_str(&t);
+                    }
+                }
+            }
             GenEvent::Usage(u) => {
                 // The backend says how long the prompt was and how long the
                 // reply is: that is the chat's size, as the backend counts it.
@@ -283,6 +290,23 @@ impl App {
         // Any events still in flight belong to the old id and will be ignored.
         self.gen_id += 1;
         self.finish_generation(Outcome::Stopped).await;
+    }
+
+    /// Attach this reply's reasoning to the last message (the current
+    /// swipe), per the preset's `show_thoughts`. Without a preset,
+    /// reasoning is never extracted, so nothing is touched.
+    fn attach_reasoning(&mut self, reasoning: &str) {
+        if self.preset.is_none() {
+            return;
+        }
+        let value = if self.show_reasoning() && !reasoning.trim().is_empty() {
+            Some(reasoning)
+        } else {
+            None
+        };
+        if let Some(m) = self.chat.messages.last_mut() {
+            chat::set_reasoning(m, value);
+        }
     }
 
     pub(super) async fn finish_generation(&mut self, outcome: Outcome) {
@@ -350,6 +374,20 @@ impl App {
                         chat::set_text(m, &new_text);
                         chat::touch_finished(m, &finished);
                     }
+                    // A continuation's thoughts join the reply's earlier ones.
+                    let old_reasoning = self
+                        .chat
+                        .messages
+                        .last()
+                        .and_then(chat::reasoning_of)
+                        .map(str::to_string);
+                    let merged = match old_reasoning {
+                        Some(old) if !old.is_empty() && !p.reasoning.trim().is_empty() => {
+                            format!("{old}\n\n{}", p.reasoning)
+                        }
+                        _ => p.reasoning.clone(),
+                    };
+                    self.attach_reasoning(&merged);
                     match outcome {
                         Outcome::Done => {}
                         Outcome::Stopped => {
@@ -409,6 +447,7 @@ impl App {
         } else {
             Some((self.chat.messages.len().saturating_sub(1), closer))
         };
+        self.attach_reasoning(&p.reasoning);
 
         match outcome {
             Outcome::Done => {}

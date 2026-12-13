@@ -447,6 +447,93 @@ pub fn message_lines(
     highlight: bool,
     sep: Option<char>,
 ) -> Vec<Line<'static>> {
+    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, &[])
+}
+
+/// [`message_lines`] with extra colour/dim ranges over the text's
+/// characters (counting every char except `\n` as one position and `\t`
+/// as four), as produced by `regexscript::html_to_text` for RP-preset
+/// display transforms (dialogue colour, dimmed tracker cards).
+#[allow(clippy::too_many_arguments)]
+pub fn message_lines_colored(
+    is_user: bool,
+    text: &str,
+    width: usize,
+    swipe: Option<(usize, usize)>,
+    branch: Option<(usize, usize)>,
+    streaming: bool,
+    highlight: bool,
+    sep: Option<char>,
+    colors: &[crate::regexscript::TextRange],
+) -> Vec<Line<'static>> {
+    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, colors)
+}
+
+/// Recolour styled chars whose plain-text position falls in a range.
+/// The walk is parallel: styled chars are the plain chars minus consumed
+/// markdown markers, so a plain char with no styled counterpart prints
+/// nothing (its position simply passes).
+fn apply_colors(
+    text: &str,
+    paras: &mut [Vec<StyledChar>],
+    colors: &[crate::regexscript::TextRange],
+) {
+    use crate::regexscript::TextRangeKind;
+    let theme = theme::current();
+    let mut styled: Vec<&mut StyledChar> = paras.iter_mut().flat_map(|l| l.iter_mut()).collect();
+    let mut si = 0usize;
+    let mut pos = 0usize;
+    let paint = |sc: &mut StyledChar, pos: usize| {
+        for (s, e, kind) in colors {
+            if pos >= *s && pos < *e {
+                match kind {
+                    TextRangeKind::Fg(c) => sc.1 = sc.1.fg(*c),
+                    TextRangeKind::Dim => {
+                        sc.1 = sc.1.fg(theme.muted).add_modifier(Modifier::DIM)
+                    }
+                }
+            }
+        }
+    };
+    for c in text.chars() {
+        if c == '\n' {
+            continue;
+        }
+        if c == '\t' {
+            for _ in 0..4 {
+                if si < styled.len() && styled[si].0 == ' ' {
+                    paint(styled[si], pos);
+                    si += 1;
+                }
+                pos += 1;
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        if si < styled.len() && styled[si].0 == c {
+            paint(styled[si], pos);
+            si += 1;
+        }
+        pos += 1;
+    }
+}
+
+/// The body of [`message_lines`], with optional colour ranges (see
+/// [`message_lines_colored`]).
+#[allow(clippy::too_many_arguments)]
+fn message_lines_inner(
+    is_user: bool,
+    text: &str,
+    width: usize,
+    swipe: Option<(usize, usize)>,
+    branch: Option<(usize, usize)>,
+    streaming: bool,
+    highlight: bool,
+    sep: Option<char>,
+    colors: &[crate::regexscript::TextRange],
+) -> Vec<Line<'static>> {
     let theme = theme::current();
     let dim = theme.muted_style();
     let modern = theme.header == Header::Plain;
@@ -498,8 +585,12 @@ pub fn message_lines(
     if text.is_empty() && !streaming {
         body.push(Line::from(Span::styled("(empty message)".to_string(), dim)));
     } else {
-        for para in style_text(text) {
-            for wrapped in wrap_styled(&para, body_w) {
+        let mut paras = style_text(text);
+        if !colors.is_empty() {
+            apply_colors(text, &mut paras, colors);
+        }
+        for para in &paras {
+            for wrapped in wrap_styled(para, body_w) {
                 body.push(chars_to_line(&wrapped));
             }
         }

@@ -204,6 +204,8 @@ pub struct Info {
 /// One reading of a line of the reply stream.
 pub enum Piece {
     Text(String),
+    /// Reasoning/thinking, apart from the reply text.
+    Reason(String),
     Done,
     Skip,
     Error(String),
@@ -263,8 +265,18 @@ pub trait Provider: Send + Sync {
     }
     /// One line of a streamed reply.
     fn parse_stream_line(&self, line: &str) -> Piece;
+    /// Every piece of one streamed line (a chat delta may carry reasoning
+    /// and content together). Defaults to the single-piece reading.
+    fn parse_stream_line_pieces(&self, line: &str) -> Vec<Piece> {
+        vec![self.parse_stream_line(line)]
+    }
     /// A reply that was not streamed.
     fn parse_full(&self, body: &Value) -> Option<String>;
+    /// The reasoning in a whole (non-streamed) response body, if the kind
+    /// reports it separately. Empty by default.
+    fn parse_reason_full(&self, _body: &Value) -> String {
+        String::new()
+    }
     /// An error message inside a JSON body, if there is one.
     fn error_in(&self, body: &Value) -> Option<String>;
 
@@ -656,6 +668,106 @@ pub async fn run(req: DirectRequest, id: u64, tx: UnboundedSender<GenMsg>) {
     let _ = tx.send((id, ev));
 }
 
+/// Splits `<think>…</think>` spans out of a text stream into
+/// `Piece::Reason`, holding back a partial tag at a chunk boundary so a
+/// tag split across pieces (or across the byte chunks behind them) is
+/// still recognised. An unclosed `<think>` runs to the end of the reply.
+pub struct ThinkSplitter {
+    in_think: bool,
+    hold: String,
+}
+
+fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
+}
+
+/// The longest suffix of `buf` that is a proper prefix of `tag`
+/// (case-insensitive) — the part that might yet grow into the tag.
+fn partial_tag_suffix(buf: &str, tag: &str) -> usize {
+    let max = buf.len().min(tag.len().saturating_sub(1));
+    for k in (1..=max).rev() {
+        if buf.is_char_boundary(buf.len() - k) && tag.is_char_boundary(k) {
+            let tail = &buf[buf.len() - k..];
+            if tail.eq_ignore_ascii_case(&tag[..k]) {
+                return k;
+            }
+        }
+    }
+    0
+}
+
+impl ThinkSplitter {
+    pub fn new() -> ThinkSplitter {
+        ThinkSplitter {
+            in_think: false,
+            hold: String::new(),
+        }
+    }
+
+    pub fn feed(&mut self, text: &str, out: &mut Vec<Piece>) {
+        let mut buf = std::mem::take(&mut self.hold);
+        buf.push_str(text);
+        loop {
+            if self.in_think {
+                match find_ci(&buf, "</think>") {
+                    Some(end) => {
+                        if end > 0 {
+                            out.push(Piece::Reason(buf[..end].to_string()));
+                        }
+                        buf = buf[end + "</think>".len()..].to_string();
+                        self.in_think = false;
+                    }
+                    None => {
+                        let hold = partial_tag_suffix(&buf, "</think>");
+                        let emit = buf.len() - hold;
+                        if emit > 0 {
+                            out.push(Piece::Reason(buf[..emit].to_string()));
+                            buf = buf[emit..].to_string();
+                        }
+                        self.hold = buf;
+                        return;
+                    }
+                }
+            } else {
+                match find_ci(&buf, "<think>") {
+                    Some(start) => {
+                        if start > 0 {
+                            out.push(Piece::Text(buf[..start].to_string()));
+                        }
+                        buf = buf[start + "<think>".len()..].to_string();
+                        self.in_think = true;
+                    }
+                    None => {
+                        let hold = partial_tag_suffix(&buf, "<think>");
+                        let emit = buf.len() - hold;
+                        if emit > 0 {
+                            out.push(Piece::Text(buf[..emit].to_string()));
+                            buf = buf[emit..].to_string();
+                        }
+                        self.hold = buf;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flush whatever is held back (a partial tag that never completed is
+    /// ordinary text of whichever mode we are in).
+    pub fn finish(&mut self, out: &mut Vec<Piece>) {
+        if self.hold.is_empty() {
+            return;
+        }
+        let held = std::mem::take(&mut self.hold);
+        out.push(if self.in_think {
+            Piece::Reason(held)
+        } else {
+            Piece::Text(held)
+        });
+        self.in_think = false;
+    }
+}
+
 async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -> Result<()> {
     let p = req
         .conn
@@ -693,11 +805,45 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
         if out.is_empty() {
             bail!("the model returned an empty response");
         }
+        if req.extract_think {
+            let reason = p.parse_reason_full(&v);
+            if !reason.is_empty() {
+                let _ = tx.send((id, GenEvent::Reason(reason)));
+            }
+        }
         let mut guard = LeakGuard::new(&req.stop, &req.guard);
-        let first = guard.push(&out);
-        let mut text = first.text;
-        if !first.stop {
-            text.push_str(&guard.finish());
+        let mut text = String::new();
+        if req.extract_think {
+            let mut splitter = ThinkSplitter::new();
+            let mut pieces: Vec<Piece> = Vec::new();
+            splitter.feed(&out, &mut pieces);
+            splitter.finish(&mut pieces);
+            let mut stopped = false;
+            for piece in pieces {
+                match piece {
+                    Piece::Text(t) => {
+                        let r = guard.push(&t);
+                        text.push_str(&r.text);
+                        if r.stop {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                    Piece::Reason(r) => {
+                        let _ = tx.send((id, GenEvent::Reason(r)));
+                    }
+                    _ => {}
+                }
+            }
+            if !stopped {
+                text.push_str(&guard.finish());
+            }
+        } else {
+            let first = guard.push(&out);
+            text.push_str(&first.text);
+            if !first.stop {
+                text.push_str(&guard.finish());
+            }
         }
         if !text.is_empty() {
             // Not streamed: the whole reply at once, no tokens to count.
@@ -715,6 +861,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
         .unwrap_or(false);
     let mut buf: Vec<u8> = Vec::new();
     let mut guard = LeakGuard::new(&req.stop, &req.guard);
+    let mut splitter = ThinkSplitter::new();
     // Streamed pieces fed to the guard whose text has not been let through
     // yet: one piece is one token as the server sent it, counted here and
     // attributed to the chunk that eventually carries its text.
@@ -749,27 +896,54 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                 if done {
                     continue;
                 }
-                match p.parse_stream_line(&line) {
-                    Piece::Text(t) => {
-                        if send_guarded(&mut guard, &t, id, tx, &mut held_tokens) {
-                            // The model began writing a turn marker: the reply
-                            // ends here. Returning drops the connection, which
-                            // tells the server to stop generating.
-                            return Ok(());
+                for piece in p.parse_stream_line_pieces(&line) {
+                    match piece {
+                        Piece::Text(t) => {
+                            let mut outs: Vec<Piece> = Vec::new();
+                            if req.extract_think {
+                                splitter.feed(&t, &mut outs);
+                            } else {
+                                outs.push(Piece::Text(t));
+                            }
+                            for o in outs {
+                                match o {
+                                    Piece::Text(t) => {
+                                        if !t.is_empty()
+                                            && send_guarded(&mut guard, &t, id, tx, &mut held_tokens)
+                                        {
+                                            // The model began writing a turn marker: the reply
+                                            // ends here. Returning drops the connection, which
+                                            // tells the server to stop generating.
+                                            return Ok(());
+                                        }
+                                    }
+                                    Piece::Reason(r) => {
+                                        if req.extract_think && !r.is_empty() {
+                                            let _ = tx.send((id, GenEvent::Reason(r)));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
-                    }
-                    Piece::Done => {
-                        done = true;
-                        // Show the held-back tail now, not after the wait for
-                        // the usage report.
-                        let rest = guard.finish();
-                        if !rest.is_empty() {
-                            let _ = tx.send((id, GenEvent::Chunk(rest, held_tokens)));
-                            held_tokens = 0;
+                        Piece::Reason(r) => {
+                            if req.extract_think && !r.is_empty() {
+                                let _ = tx.send((id, GenEvent::Reason(r)));
+                            }
                         }
+                        Piece::Done => {
+                            done = true;
+                            // Show the held-back tail now, not after the wait for
+                            // the usage report.
+                            let rest = guard.finish();
+                            if !rest.is_empty() {
+                                let _ = tx.send((id, GenEvent::Chunk(rest, held_tokens)));
+                                held_tokens = 0;
+                            }
+                        }
+                        Piece::Error(e) => bail!("{}", e),
+                        Piece::Skip => {}
                     }
-                    Piece::Error(e) => bail!("{}", e),
-                    Piece::Skip => {}
                 }
             }
             if end || (done && (got_usage || !wants_usage)) {
@@ -782,22 +956,71 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                 let _ = tx.send((id, GenEvent::Usage(u)));
             }
             if !done {
-                match p.parse_stream_line(&line) {
-                    Piece::Text(t) => {
-                        if send_guarded(&mut guard, &t, id, tx, &mut held_tokens) {
-                            return Ok(());
+                for piece in p.parse_stream_line_pieces(&line) {
+                    match piece {
+                        Piece::Text(t) => {
+                            let mut outs: Vec<Piece> = Vec::new();
+                            if req.extract_think {
+                                splitter.feed(&t, &mut outs);
+                            } else {
+                                outs.push(Piece::Text(t));
+                            }
+                            for o in outs {
+                                match o {
+                                    Piece::Text(t) => {
+                                        if !t.is_empty()
+                                            && send_guarded(&mut guard, &t, id, tx, &mut held_tokens)
+                                        {
+                                            return Ok(());
+                                        }
+                                    }
+                                    Piece::Reason(r) => {
+                                        if req.extract_think && !r.is_empty() {
+                                            let _ = tx.send((id, GenEvent::Reason(r)));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
+                        Piece::Reason(r) => {
+                            if req.extract_think && !r.is_empty() {
+                                let _ = tx.send((id, GenEvent::Reason(r)));
+                            }
+                        }
+                        Piece::Error(e) => bail!("{}", e),
+                        _ => {}
                     }
-                    Piece::Error(e) => bail!("{}", e),
-                    _ => {}
                 }
             }
         }
         Ok::<(), anyhow::Error>(())
     }
     .await;
-    // The text is over, or the stream broke: show what the guard held back
-    // (nothing, if it stopped on a marker).
+    // Flush a `<think>` tag the splitter was holding back, then the guard's
+    // own tail (nothing, if it stopped on a marker).
+    if req.extract_think {
+        let mut outs: Vec<Piece> = Vec::new();
+        splitter.finish(&mut outs);
+        for o in outs {
+            match o {
+                Piece::Text(t) => {
+                    held_tokens += 1;
+                    let r = guard.push(&t);
+                    if !r.text.is_empty() {
+                        let _ = tx.send((id, GenEvent::Chunk(r.text, held_tokens)));
+                        held_tokens = 0;
+                    }
+                }
+                Piece::Reason(r) => {
+                    if !r.is_empty() {
+                        let _ = tx.send((id, GenEvent::Reason(r)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let rest = guard.finish();
     if !rest.is_empty() {
         let _ = tx.send((id, GenEvent::Chunk(rest, held_tokens)));
@@ -1056,5 +1279,52 @@ mod usage_line_tests {
         }
         // the first one is what the very first `/api` creates
         assert_eq!(providers()[0].kind(), "llamacpp");
+    }
+
+    #[test]
+    fn think_splitter_handles_tags_split_across_chunks() {
+        let run = |chunks: &[&str]| -> (String, String) {
+            let mut sp = ThinkSplitter::new();
+            let (mut text, mut reason) = (String::new(), String::new());
+            let mut out: Vec<Piece> = Vec::new();
+            for c in chunks {
+                sp.feed(c, &mut out);
+            }
+            sp.finish(&mut out);
+            for p in out {
+                match p {
+                    Piece::Text(t) => text.push_str(&t),
+                    Piece::Reason(r) => reason.push_str(&r),
+                    _ => {}
+                }
+            }
+            (text, reason)
+        };
+        // Whole, split at every byte boundary of both tags.
+        let full = "Hi <think>secret plan</think> there.";
+        let (t, r) = run(&[full]);
+        assert_eq!((t.as_str(), r.as_str()), ("Hi  there.", "secret plan"));
+        for at in 0..=full.len() {
+            if !full.is_char_boundary(at) {
+                continue;
+            }
+            let (t, r) = run(&[&full[..at], &full[at..]]);
+            assert_eq!((t.as_str(), r.as_str()), ("Hi  there.", "secret plan"), "split at {at}");
+        }
+        // One char at a time.
+        let chars: Vec<&str> = full.chars().map(|c| {
+            // SAFETY of lifetimes: leak is fine in a test
+            Box::leak(c.to_string().into_boxed_str()) as &str
+        }).collect();
+        let (t, r) = run(&chars);
+        assert_eq!((t.as_str(), r.as_str()), ("Hi  there.", "secret plan"));
+        // Unclosed think runs to the end; a never-completed partial tag is text.
+        let (t, r) = run(&["a <think>open forever"]);
+        assert_eq!((t.as_str(), r.as_str()), ("a ", "open forever"));
+        let (t, r) = run(&["a <thi"]);
+        assert_eq!((t.as_str(), r.as_str()), ("a <thi", ""));
+        // Case-insensitive tags, multiple spans.
+        let (t, r) = run(&["<THINK>one</Think>mid<Think>two</THINK>end"]);
+        assert_eq!((t.as_str(), r.as_str()), ("midend", "onetwo"));
     }
 }

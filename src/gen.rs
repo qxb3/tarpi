@@ -8,6 +8,10 @@ pub enum GenEvent {
     Chunk(String, usize),
     /// Token counts the backend reported for this request.
     Usage(crate::conn::Usage),
+    /// A piece of the model's reasoning (thinking), kept apart from the
+    /// reply text: shown dimmed and stored on the message, never sent back
+    /// as part of the reply (see `conn::Piece::Reason`).
+    Reason(String),
     Done,
     Error(String),
 }
