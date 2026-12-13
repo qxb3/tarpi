@@ -96,7 +96,7 @@ jobs:
           for t in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
             cp "target/$t/release/tarpi" "dist/tarpi-$t"
           done
-          (cd dist && sha256sum tarpi-*-linux-android > SHA256SUMS-android)
+          (cd dist && sha256sum tarpi-*-linux-android tarpi-*-linux-androideabi > SHA256SUMS-android)
       - uses: actions/upload-artifact@v4
         with:
           name: tarpi-android
