@@ -714,6 +714,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thinking_sits_below_the_swipe_counter() {
+        let mut a = app();
+        a.preset = Some(crate::preset::Preset {
+            name: "T".into(),
+            show_thoughts: true,
+            ..Default::default()
+        });
+        let mut m = chat::assistant_message("Al", "the reply body", "m", "t", "t");
+        chat::add_swipe(&mut m, "another swipe", "m", "t", "t");
+        chat::set_swipe(&mut m, 0);
+        chat::set_reasoning(&mut m, Some("because reasons"));
+        a.chat.messages.push(m);
+        a.settings["power_user"]["thinking_display"] = serde_json::json!("expanded");
+        let text = lines_text(&a.build_lines(80));
+        let counter_at = text.find("\u{2039}1/2\u{203a}").expect("swipe counter");
+        let thinking_at = text.find("thinking").expect("thinking header");
+        let body_at = text.find("the reply body").expect("body");
+        assert!(counter_at < thinking_at, "counter above thinking: {text}");
+        assert!(thinking_at < body_at, "thinking above body: {text}");
+    }
+
+    #[tokio::test]
+    async fn thinking_flips_while_streaming_and_sticks_after() {
+        let mut a = app();
+        a.preset = Some(crate::preset::Preset {
+            name: "T".into(),
+            show_thoughts: true,
+            ..Default::default()
+        });
+        let mut p = pending_with(&[("the streamed reply", 1)]);
+        p.reasoning = "streamed thoughts".to_string();
+        a.pending = Some(p);
+        a.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+
+        // Collapsed by default while streaming: header only.
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("thinking"), "{text}");
+        assert!(!text.contains("streamed thoughts"), "collapsed: {text}");
+        let (s, _e) = a.pending_reasoning_range.expect("pending range recorded");
+
+        // Click the header mid-stream: expands.
+        a.tap_message(3, s as u16).await;
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("streamed thoughts"), "expanded by click: {text}");
+
+        // Finishing transfers the flip to the saved message.
+        let mut p = a.pending.take().unwrap();
+        p.reveal(0, Instant::now());
+        a.pending = Some(p);
+        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+        let last_idx = a.chat.messages.len() - 1;
+        assert!(a.thinking_toggled.contains(&last_idx), "flip transferred");
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("streamed thoughts"), "still expanded after landing: {text}");
+    }
+
+    #[tokio::test]
     async fn a_finished_stream_with_nothing_queued_finishes_at_once() {
         let mut a = app();
         a.settings = serde_json::json!({"power_user": {"streaming_speed": 5}});

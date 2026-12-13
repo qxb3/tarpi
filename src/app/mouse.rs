@@ -238,6 +238,15 @@ impl App {
     /// stray click never hijacks the chat into an edit.
     pub(super) async fn tap_message(&mut self, col: u16, row: u16) {
         let line = self.view_start + row.saturating_sub(self.msg_area.y) as usize;
+        // A click on the streaming reply's thinking block folds/unfolds
+        // it too (it is not in `line_map`: it lands as a message when the
+        // reply finishes, carrying the flip with it).
+        if let Some((s, e)) = self.pending_reasoning_range {
+            if line >= s && line < e {
+                self.pending_thinking_flipped = !self.pending_thinking_flipped;
+                return;
+            }
+        }
         let Some(&(idx, start, _)) = self
             .line_map
             .iter()

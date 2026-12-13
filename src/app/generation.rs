@@ -167,6 +167,7 @@ impl App {
         self.gen_id += 1;
         let id = self.gen_id;
         let tx = self.gen_tx.clone();
+        self.pending_thinking_flipped = false;
         self.gen_handle = Some(tokio::spawn(conn::run(direct, id, tx)));
         self.pending = Some(Pending {
             text: String::new(),
@@ -309,10 +310,22 @@ impl App {
         }
     }
 
+    /// Carry a during-stream thinking flip onto the finished message.
+    fn transfer_thinking_flip(&mut self, flipped: bool) {
+        if flipped && !self.chat.messages.is_empty() {
+            let idx = self.chat.messages.len() - 1;
+            self.thinking_toggled.insert(idx);
+        }
+    }
+
     pub(super) async fn finish_generation(&mut self, outcome: Outcome) {
         let Some(p) = self.pending.take() else {
             return;
         };
+        // A thinking flip made while the reply streamed applies to the
+        // finished message (its index is the last message in both the
+        // new-reply and continuation paths below).
+        let thinking_flipped = std::mem::take(&mut self.pending_thinking_flipped);
         self.gen_handle = None;
 
         if p.summary {
@@ -388,6 +401,7 @@ impl App {
                         _ => p.reasoning.clone(),
                     };
                     self.attach_reasoning(&merged);
+                    self.transfer_thinking_flip(thinking_flipped);
                     match outcome {
                         Outcome::Done => {}
                         Outcome::Stopped => {
@@ -448,6 +462,7 @@ impl App {
             Some((self.chat.messages.len().saturating_sub(1), closer))
         };
         self.attach_reasoning(&p.reasoning);
+        self.transfer_thinking_flip(thinking_flipped);
 
         match outcome {
             Outcome::Done => {}

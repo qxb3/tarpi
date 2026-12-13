@@ -460,9 +460,12 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
     let mut details_start: Vec<usize> = Vec::new();
     let chars: Vec<char> = html.chars().collect();
     let mut i = 0usize;
+    let mut last_out: Option<char> = None;
+    let mut after_tag = false;
 
-    let count_push = |out: &mut String, pos: &mut usize, c: char| {
+    let count_push = |out: &mut String, pos: &mut usize, last: &mut Option<char>, c: char| {
         out.push(c);
+        *last = Some(c);
         if c == '\t' {
             *pos += 4;
         } else if c != '\n' {
@@ -477,13 +480,27 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
             if c == '&' {
                 if let Some((decoded, used)) = decode_entity(&chars[i..]) {
                     for dc in decoded.chars() {
-                        count_push(&mut out, &mut pos, dc);
+                        if after_tag
+                            && dc.is_alphanumeric()
+                            && last_out.is_some_and(|l| l.is_alphanumeric())
+                        {
+                            count_push(&mut out, &mut pos, &mut last_out, ' ');
+                        }
+                        count_push(&mut out, &mut pos, &mut last_out, dc);
+                        after_tag = false;
                     }
                     i += used;
                     continue;
                 }
             }
-            count_push(&mut out, &mut pos, c);
+            if after_tag
+                && c.is_alphanumeric()
+                && last_out.is_some_and(|l| l.is_alphanumeric())
+            {
+                count_push(&mut out, &mut pos, &mut last_out, ' ');
+            }
+            count_push(&mut out, &mut pos, &mut last_out, c);
+            after_tag = false;
             i += 1;
             continue;
         }
@@ -492,13 +509,14 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
             match find_seq(&chars, i + 4, &['-', '-', '>']) {
                 Some(end) => {
                     i = end + 3;
+                    after_tag = true;
                     continue;
                 }
                 None => break,
             }
         }
         let Some(rel) = chars[i..].iter().position(|&c| c == '>') else {
-            count_push(&mut out, &mut pos, c);
+            count_push(&mut out, &mut pos, &mut last_out, c);
             i += 1;
             continue;
         };
@@ -515,6 +533,7 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
             .unwrap_or("")
             .to_string();
         i += rel + 1;
+        after_tag = true;
         match name.as_str() {
             "style" | "script" => {
                 if !closing {
@@ -551,14 +570,22 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
                     }
                     details_depth = details_depth.saturating_sub(1);
                     out.push('\n');
+                    last_out = Some('\n');
                 } else {
                     details_depth += 1;
                     details_start.push(pos);
                     out.push('\n');
+                    last_out = Some('\n');
                 }
             }
-            "br" => out.push('\n'),
-            "div" | "p" | "summary" | "li" | "tr" => out.push('\n'),
+            "br" => {
+                out.push('\n');
+                last_out = Some('\n');
+            }
+            "div" | "p" | "summary" | "li" | "tr" => {
+                out.push('\n');
+                last_out = Some('\n');
+            }
             _ => {}
         }
         let _ = details_depth;
@@ -576,47 +603,82 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
             ranges.push((start, pos, TextRangeKind::Dim));
         }
     }
-    // Collapse 3+ newlines to 2 and drop leading/trailing blank lines,
-    // keeping ranges valid (they were counted over the uncollapsed text,
-    // so only collapse when no ranges cover the collapsed region... in
-    // practice tracker HTML has no triple newlines left after unwrapping;
-    // do a conservative pass that stops if it would shift a range).
-    let collapsed = collapse_blank_lines(&out, &ranges);
-    match collapsed {
-        Some((text, ranges2)) => (text, ranges2),
-        None => (out.trim_matches('\n').to_string(), {
-            // Trimming leading/trailing newlines does not move counted
-            // positions of what remains (newlines are uncounted), but it
-            // can strand ranges past the end; clamp them.
-            let total = ranges.iter().map(|(_, e, _)| *e).max().unwrap_or(pos);
-            let _ = total;
-            ranges
-        }),
-    }
+    let _ = pos;
+    compact_whitespace(&out, &ranges)
 }
 
-fn collapse_blank_lines(text: &str, ranges: &[TextRange]) -> Option<(String, Vec<TextRange>)> {
-    if !text.contains("\n\n\n") {
-        return None;
-    }
-    // Only collapse when nothing is coloured (ranges would shift).
-    if !ranges.is_empty() {
-        return None;
-    }
+/// Compact the whitespace the unwrapped HTML leaves behind: runs of
+/// newlines/spaces collapse to one newline inside dimmed (tracker)
+/// regions and to at most two elsewhere (one blank line), leading and
+/// trailing runs are dropped, and ranges are remapped over the spaces
+/// removed (newlines are uncounted, so collapsing them never shifts a
+/// position). Tracker cards come out as tight lines instead of the
+/// airy stack of block boundaries plus source indentation.
+fn compact_whitespace(text: &str, ranges: &[TextRange]) -> (String, Vec<TextRange>) {
+    let dims: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter_map(|(s, e, k)| matches!(k, TextRangeKind::Dim).then_some((*s, *e)))
+        .collect();
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
-    let mut run = 0usize;
-    for c in text.chars() {
-        if c == '\n' {
-            run += 1;
-            if run <= 2 {
-                out.push(c);
+    let mut removals: Vec<(usize, usize)> = Vec::new(); // (counted pos at run start, spaces removed)
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\n' || c == ' ' {
+            let run_start = pos;
+            let mut newlines = 0usize;
+            let mut spaces = 0usize;
+            while i < chars.len() && (chars[i] == '\n' || chars[i] == ' ') {
+                if chars[i] == '\n' {
+                    newlines += 1;
+                } else {
+                    spaces += 1;
+                    pos += 1;
+                }
+                i += 1;
             }
-        } else {
-            run = 0;
-            out.push(c);
+            if newlines == 0 {
+                // Plain spaces between words: untouched.
+                for _ in 0..spaces {
+                    out.push(' ');
+                }
+                continue;
+            }
+            if out.is_empty() || i >= chars.len() {
+                removals.push((run_start, spaces));
+                continue;
+            }
+            let cap = if dims.iter().any(|(s, e)| run_start >= *s && run_start <= *e) {
+                1
+            } else {
+                2
+            };
+            for _ in 0..newlines.min(cap) {
+                out.push('\n');
+            }
+            if spaces > 0 {
+                removals.push((run_start, spaces));
+            }
+            continue;
         }
+        out.push(c);
+        pos += if c == '\t' { 4 } else { 1 };
+        i += 1;
     }
-    Some((out.trim_matches('\n').to_string(), Vec::new()))
+    let map_pos = |p: usize| -> usize {
+        p - removals
+            .iter()
+            .filter(|(rp, _)| *rp < p)
+            .map(|(_, n)| *n)
+            .sum::<usize>()
+    };
+    let ranges2 = ranges
+        .iter()
+        .map(|(s, e, k)| (map_pos(*s), map_pos(*e), k.clone()))
+        .collect();
+    (out, ranges2)
 }
 
 fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
@@ -798,10 +860,51 @@ mod tests {
     #[test]
     fn html_comments_and_unclosed_tags() {
         let (text, _) = html_to_text("a <!-- hidden --> b <div>line");
-        assert_eq!(text, "a  b \nline");
+        assert_eq!(text, "a  b\nline");
         let (text, ranges) = html_to_text("<font color=\"#f00\">red");
         assert_eq!(text, "red");
         assert_eq!(ranges, vec![(0, 3, TextRangeKind::Fg(Color::Rgb(255, 0, 0)))]);
+    }
+
+    #[test]
+    fn tracker_html_compacts_to_tight_lines() {
+        // Voyage-shaped HTML: nested details/divs with source newlines and
+        // indentation between every tag. The conversion must come out as
+        // tight lines (no blank lines inside the dimmed card), the glued
+        // inline boundaries gain a space, and the font range still covers
+        // exactly its quote afterwards.
+        let html = "<details class=\"voyage-main-header\">\n\
+            <summary><div><strong>The Inn, Vale</strong><span>Day 1 | Morning</span></div></summary>\n\
+            <div>\n\
+            <details><summary>Scene Details</summary><div>\n\
+            <details><summary>NPCs:</summary><div>Mirei</div></details>\n\
+            <details><summary>Tasks:</summary><div>Do the thing</div></details>\n\
+            </div></details>\n\
+            </div></details>\n\
+            <div><font color=\"#ff0000\">\"Evening.\"</font> she said.\n\n\n\
+            Second paragraph stays.</div>";
+        let (text, ranges) = html_to_text(html);
+        let card_end = text.find("\"Evening.\"").unwrap();
+        assert!(!text[..card_end].contains("\n\n"), "no blank lines inside the card: {text:?}");
+        assert!(text.contains("Vale Day 1"), "glued inline boundary spaced: {text:?}");
+        assert!(text.contains("NPCs:"), "{text:?}");
+        assert!(text.contains("Mirei"), "{text:?}");
+        assert!(text.contains("Tasks:"), "{text:?}");
+        // The dim range still spans the card and nothing after it.
+        let dim = ranges
+            .iter()
+            .filter(|(_, _, k)| matches!(k, TextRangeKind::Dim))
+            .max_by_key(|(s, e, _)| e - s)
+            .expect("outer dim range");
+        let plain: String = text.chars().filter(|c| *c != '\n').collect();
+        assert_eq!(&plain[dim.0..dim.1], "The Inn, Vale Day 1 | MorningScene DetailsNPCs:MireiTasks:Do the thing", "dim content: {:?}", &plain[dim.0..dim.1]);
+        // The font range still covers exactly the quote.
+        let font = ranges
+            .iter()
+            .find(|(_, _, k)| matches!(k, TextRangeKind::Fg(Color::Rgb(255, 0, 0))))
+            .expect("font range");
+        assert_eq!(&plain[font.0..font.1], "\"Evening.\"");
+        assert!(text.contains("Second paragraph stays."), "{text:?}");
     }
 
     #[test]

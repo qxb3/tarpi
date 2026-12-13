@@ -40,7 +40,7 @@ impl App {
         let default_expanded = mode == "expanded";
         let expanded = match idx {
             Some(i) => default_expanded ^ self.thinking_toggled.contains(&i),
-            None => default_expanded,
+            None => default_expanded ^ self.pending_thinking_flipped,
         };
         let theme = crate::theme::current();
         let style = Style::default()
@@ -67,6 +67,7 @@ impl App {
 
     pub fn build_lines(&mut self, width: usize) -> Vec<Line<'static>> {
         self.reasoning_ranges.clear();
+        self.pending_reasoning_range = None;
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
@@ -186,18 +187,18 @@ impl App {
                     None
                 }
             };
-            if !is_user {
-                if let Some(r) = chat::reasoning_of(m) {
-                    let r = r.to_string();
-                    let lines = self.reasoning_lines(Some(idx), &r, width);
-                    if !lines.is_empty() {
-                        let s = out.len();
-                        out.extend(lines);
-                        self.reasoning_ranges.push((idx, s, out.len()));
+            let reasoning: Vec<Line<'static>> = if is_user {
+                Vec::new()
+            } else {
+                match chat::reasoning_of(m) {
+                    Some(r) => {
+                        let r = r.to_string();
+                        self.reasoning_lines(Some(idx), &r, width)
                     }
+                    None => Vec::new(),
                 }
-            }
-            out.extend(ui::message_lines_colored(
+            };
+            let (mlines, header_len) = ui::message_lines_colored(
                 is_user,
                 &text,
                 width,
@@ -207,7 +208,13 @@ impl App {
                 editing_idx == Some(idx),
                 sep,
                 &colors,
-            ));
+                &reasoning,
+            );
+            if !reasoning.is_empty() {
+                let s = start + header_len;
+                self.reasoning_ranges.push((idx, s, s + reasoning.len()));
+            }
+            out.extend(mlines);
             map.push((idx, start, out.len()));
         }
         let mut last_in_map = true;
@@ -225,8 +232,9 @@ impl App {
                     shown.as_str()
                 };
                 let pending_reasoning = p.reasoning.clone();
-                out.extend(self.reasoning_lines(None, &pending_reasoning, width));
-                out.extend(ui::message_lines(
+                let mid = self.reasoning_lines(None, &pending_reasoning, width);
+                let base = out.len();
+                let (mlines, header_len) = ui::message_lines_colored(
                     false,
                     text,
                     width,
@@ -239,7 +247,14 @@ impl App {
                     // streaming reply (it would vanish when the reply
                     // lands as the last message).
                     self.msg_sep,
-                ));
+                    &[],
+                    &mid,
+                );
+                if !mid.is_empty() {
+                    let s = base + header_len;
+                    self.pending_reasoning_range = Some((s, s + mid.len()));
+                }
+                out.extend(mlines);
             }
         }
         // No separator line under the very last message: pop the trailing

@@ -136,6 +136,13 @@ pub struct App {
     /// `(message index, first line, end line)` of each drawn thinking
     /// block, for click-to-collapse.
     pub(crate) reasoning_ranges: Vec<(usize, usize, usize)>,
+    /// The streaming reply's thinking block was flipped by a click
+    /// (from the formatting default); transferred to `thinking_toggled`
+    /// for the finished message.
+    pub(crate) pending_thinking_flipped: bool,
+    /// `(first line, end line)` of the streaming reply's thinking block
+    /// in the last drawn frame, for click-to-collapse while streaming.
+    pub(crate) pending_reasoning_range: Option<(usize, usize)>,
     gen_handle: Option<JoinHandle<()>>,
     /// Tokens the backend reported for the reply that just finished (prompt
     /// plus reply), until `update_stats` pins them to the chat as it is then.
@@ -378,6 +385,8 @@ impl App {
             edit_mode: false,
             thinking_toggled: std::collections::HashSet::new(),
             reasoning_ranges: Vec::new(),
+            pending_thinking_flipped: false,
+            pending_reasoning_range: None,
             gen_handle: None,
             summary_job: None,
             import_job: None,

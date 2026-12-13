@@ -175,16 +175,17 @@ class ChatMock(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        delay = getattr(self.server, "delay", 0.01)
         for piece in chunked(reason, 5):
             line = json.dumps({"choices": [{"delta": {"reasoning_content": piece}, "finish_reason": None}]})
             self.wfile.write(f"data: {line}\n\n".encode())
             self.wfile.flush()
-            time.sleep(0.01)
+            time.sleep(delay)
         for piece in chunked(reply):
             line = json.dumps({"choices": [{"delta": {"content": piece}, "finish_reason": None}]})
             self.wfile.write(f"data: {line}\n\n".encode())
             self.wfile.flush()
-            time.sleep(0.01)
+            time.sleep(delay)
         self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
         self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n')
         self.wfile.write(b"data: [DONE]\n\n")
@@ -356,6 +357,7 @@ def sc_picker() -> None:
             send("\x1b[A", 0.12)  # Up
         scr = screen_text()
         check("Vale" in scr, "tracker region rendered on screen", scr[:2000])
+        check("ValeDay" not in scr and "Vale Day" in scr, "inline tracker fields are spaced, not glued")
         check("**scene**" not in scr and "<!--" not in scr, "raw tracker syntax hidden natively")
         check("#7E8C54" not in scr, "dialogue hex consumed by font transform")
         # Display transforms never rewrite the stored chat.
@@ -914,6 +916,40 @@ def sc_editmode() -> None:
         mock.shutdown()
 
 
+
+def sc_thinkstream() -> None:
+    print("== thinkstream (thinking collapses/expands while streaming)")
+    mock = start_mock(ChatMock)
+    mock.delay = 0.25
+    mock.scripted = ["Slow hello."]
+    mock.scripted_reason = ["pondering slowly"]
+
+    def setup(cfg: Path) -> None:
+        write_mini_preset(cfg, active=True)
+
+    cfg = launch("thinkstream", "chat", mock.server_address[1], setup)
+    try:
+        type_line("hi there")
+        check(wait_for("thinking", label="thinking header mid-stream"), "thinking header appears while streaming")
+        check("pondering slowly" not in screen_text(), "collapsed by default mid-stream")
+        # Click the header while the reply is still streaming.
+        for row_i, line in enumerate(screen_text().splitlines()):
+            if "thinking" in line:
+                send(f"\x1b[<0;3;{row_i + 1}M", 0.25)
+                send(f"\x1b[<0;3;{row_i + 1}m", 0.5)
+                break
+        check(wait_for("pondering slowly", label="expanded mid-stream", timeout=10), "click expands it mid-stream")
+        check(wait_for("Slow hello", label="reply completes"), "reply completes")
+        time.sleep(0.8)
+        check("pondering slowly" in screen_text(), "expanded state sticks after landing")
+        msgs = chat_lines(cfg)
+        last = [m for m in msgs if not m.get("is_user")][-1]
+        check("pondering slowly" in str(last.get("extra", {}).get("reasoning", "")), "reasoning stored")
+    finally:
+        stop()
+        mock.shutdown()
+
+
 SCENARIOS = {
     "import": sc_import,
     "picker": sc_picker,
@@ -930,6 +966,7 @@ SCENARIOS = {
     "raw": sc_raw,
     "presetimport": sc_presetimport,
     "editmode": sc_editmode,
+    "thinkstream": sc_thinkstream,
 }
 
 

@@ -437,6 +437,7 @@ fn panel_block(
 /// blank row above and below the text inside it, and two columns of
 /// padding at both sides inside it).
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn message_lines(
     is_user: bool,
     text: &str,
@@ -447,13 +448,16 @@ pub fn message_lines(
     highlight: bool,
     sep: Option<char>,
 ) -> Vec<Line<'static>> {
-    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, &[])
+    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, &[], &[]).0
 }
 
 /// [`message_lines`] with extra colour/dim ranges over the text's
 /// characters (counting every char except `\n` as one position and `\t`
 /// as four), as produced by `regexscript::html_to_text` for RP-preset
-/// display transforms (dialogue colour, dimmed tracker cards).
+/// display transforms (dialogue colour, dimmed tracker cards), and
+/// `mid` lines (a thinking block) drawn between the counter header and
+/// the body. Returns the lines and how many of them precede the body
+/// (the header row, for locating the mid lines).
 #[allow(clippy::too_many_arguments)]
 pub fn message_lines_colored(
     is_user: bool,
@@ -465,8 +469,9 @@ pub fn message_lines_colored(
     highlight: bool,
     sep: Option<char>,
     colors: &[crate::regexscript::TextRange],
-) -> Vec<Line<'static>> {
-    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, colors)
+    mid: &[Line<'static>],
+) -> (Vec<Line<'static>>, usize) {
+    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, colors, mid)
 }
 
 /// Recolour styled chars whose plain-text position falls in a range.
@@ -533,7 +538,8 @@ fn message_lines_inner(
     highlight: bool,
     sep: Option<char>,
     colors: &[crate::regexscript::TextRange],
-) -> Vec<Line<'static>> {
+    mid: &[Line<'static>],
+) -> (Vec<Line<'static>>, usize) {
     let theme = theme::current();
     let dim = theme.muted_style();
     let modern = theme.header == Header::Plain;
@@ -571,6 +577,7 @@ fn message_lines_inner(
             out.push(Line::from(header));
         }
     }
+    let header_len = out.len();
     // The character's lines give up two columns on the left; yours give up
     // the rail's column plus two inside the panel (and two on the right).
     let indent = modern;
@@ -581,7 +588,7 @@ fn message_lines_inner(
     } else {
         width
     };
-    let mut body: Vec<Line<'static>> = Vec::new();
+    let mut body: Vec<Line<'static>> = mid.to_vec();
     if text.is_empty() && !streaming {
         body.push(Line::from(Span::styled("(empty message)".to_string(), dim)));
     } else {
@@ -625,7 +632,7 @@ fn message_lines_inner(
         }
         _ => Line::from(""),
     });
-    out
+    (out, header_len)
 }
 
 #[cfg(test)]
