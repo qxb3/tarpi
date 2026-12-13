@@ -255,9 +255,13 @@ def write_api_yaml(cfg: Path, kind: str, port: int) -> None:
 
 def seed_voyage(cfg: Path) -> None:
     # The CLI import is gone: seed the imported file directly (its slug
-    # id, as /preset-import would save it).
+    # id, as /preset-import would save it). The Voyage file carries no
+    # `name` of its own: import takes it from the file stem, so do the same.
     (cfg / "presets").mkdir(parents=True, exist_ok=True)
-    shutil.copy(VOYAGE_FILE, cfg / "presets" / "voyage-universal-v6-0-2.json")
+    data = json.loads(VOYAGE_FILE.read_text())
+    if not data.get("name"):
+        data["name"] = VOYAGE_FILE.stem
+    (cfg / "presets" / "voyage-universal-v6-0-2.json").write_text(json.dumps(data))
 
 
 def write_mini_preset(cfg: Path, active: bool) -> None:
