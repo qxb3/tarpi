@@ -48,7 +48,8 @@ impl App {
             return;
         }
         if self.preset_form_edit.take().is_some() {
-            // Back to the preset window.
+            // Back to the preset window (the tabbed edit session ends).
+            self.preset_screen = None;
             self.open_preset_picker().await;
             if dirty {
                 self.set_status("preset: changes discarded", false);

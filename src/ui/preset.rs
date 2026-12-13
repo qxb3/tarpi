@@ -9,9 +9,11 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Clear, Paragraph},
     Frame,
 };
+
+use super::widgets::Panel;
 
 fn clip(s: &str, width: usize) -> String {
     super::text::fit_cols(s, width)
@@ -20,6 +22,7 @@ fn clip(s: &str, width: usize) -> String {
 /// One screen row's text (before selection styling).
 fn row_text(screen: &PresetScreen, preset: &crate::preset::Preset, provider: Option<&dyn Provider>) -> Vec<String> {
     match screen.kind {
+        PresetScreenKind::Form => Vec::new(),
         PresetScreenKind::Blocks => {
             let filter = screen.filter.to_lowercase();
             preset
@@ -65,12 +68,31 @@ pub fn draw_preset_screen(
     provider: Option<&dyn Provider>,
 ) {
     let theme = theme::current();
-    let title = match screen.kind {
-        PresetScreenKind::Blocks => format!("preset blocks \u{b7} {}", preset.name),
-        PresetScreenKind::Vars => format!("preset variables \u{b7} {}", preset.name),
-        PresetScreenKind::Lint => format!("preset lint \u{b7} {}", preset.name),
-    };
-    let inner = crate::ui::screen_panel(f, area, &title, true);
+    // The edit session's pages as tabs in the title, like `/prompt`'s:
+    // the showing page is highlighted.
+    let on = theme.menu_selected();
+    let mut title_spans: Vec<Span<'static>> = vec![Span::raw(" PRESET ")];
+    for (i, label) in PresetScreenKind::TABS.iter().enumerate() {
+        if i > 0 {
+            title_spans.push(Span::raw(" "));
+        }
+        let style = if i == screen.kind.tab_index() {
+            on
+        } else {
+            Style::default()
+        };
+        title_spans.push(Span::styled(
+            format!(" {} ", label.to_uppercase()),
+            style,
+        ));
+    }
+    title_spans.push(Span::raw(format!(
+        " \u{b7} {} ",
+        preset.name.to_uppercase()
+    )));
+    f.render_widget(Clear, area);
+    let panel = Panel::plain().title_line(Line::from(title_spans));
+    let inner = panel.frame(f, area, theme);
     let rows = row_text(screen, preset, provider);
     let height = inner.height as usize;
     let footer_rows = 2usize;
@@ -90,6 +112,7 @@ pub fn draw_preset_screen(
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(
             match screen.kind {
+                PresetScreenKind::Form => "the preset form",
                 PresetScreenKind::Blocks => "no blocks match",
                 PresetScreenKind::Vars => "this preset sets no variables",
                 PresetScreenKind::Lint => "nothing to report",
@@ -121,11 +144,14 @@ pub fn draw_preset_screen(
         msg.clone()
     } else {
         match screen.kind {
+            PresetScreenKind::Form => "Tab page \u{b7} Esc back".to_string(),
             PresetScreenKind::Blocks => {
-                "Space on/off \u{b7} Enter edit \u{b7} Ctrl+\u{2191}\u{2193} move \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} q back".to_string()
+                "Space on/off \u{b7} Enter edit \u{b7} Ctrl+\u{2191}\u{2193} move \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} Tab page \u{b7} Esc form".to_string()
             }
-            PresetScreenKind::Vars => "Space/Enter flips the selected variable \u{b7} q back".to_string(),
-            PresetScreenKind::Lint => "q back".to_string(),
+            PresetScreenKind::Vars => {
+                "Space/Enter flips the selected variable \u{b7} Tab page \u{b7} Esc form".to_string()
+            }
+            PresetScreenKind::Lint => "Tab page \u{b7} Esc form".to_string(),
         }
     };
     lines.push(Line::from(Span::styled(

@@ -91,6 +91,45 @@ impl App {
             return;
         }
         if self.card_modal.is_some() {
+            // The tabbed preset edit: Tab / Shift+Tab switch pages from
+            // the form page too (like `/prompt`), in every mode and on
+            // every row — except where Tab is spoken for: a spelling
+            // menu, a `:` command line, or the block form on top. The
+            // page numbers (1–4) switch here only in NORMAL mode, never
+            // while typing (INSERT gets the digits as text).
+            let on_form_tab = self.preset_block_edit.is_none()
+                && self
+                    .preset_screen
+                    .as_ref()
+                    .is_some_and(|s| s.kind == PresetScreenKind::Form);
+            if on_form_tab && self.spell_menu.is_none() {
+                let command_mode = self
+                    .card_modal
+                    .as_ref()
+                    .map_or(true, |c| c.input.mode == Mode::Command);
+                let normal_mode = self
+                    .card_modal
+                    .as_ref()
+                    .is_some_and(|c| c.input.mode == Mode::Normal);
+                let go: Option<usize> = match k.code {
+                    KeyCode::Tab if !command_mode => Some(1),
+                    KeyCode::BackTab if !command_mode => Some(3),
+                    KeyCode::Char(c @ '1'..='4') if normal_mode => {
+                        Some(c as usize - '1' as usize)
+                    }
+                    _ => None,
+                };
+                if let Some(idx) = go {
+                    if !k.modifiers.contains(KeyModifiers::CONTROL)
+                        && !k.modifiers.contains(KeyModifiers::ALT)
+                    {
+                        // From the form page (index 0): Tab goes to the
+                        // next page, BackTab wraps to the last.
+                        self.switch_preset_tab(idx).await;
+                        return;
+                    }
+                }
+            }
             self.on_card_key(k).await;
             return;
         }
@@ -101,26 +140,6 @@ impl App {
         }
         if self.preset_screen.is_some() {
             self.preset_screen_key(k).await;
-            return;
-        }
-        // `/preset` extra keys (blocks / variables / lint / import), taken
-        // before the picker's own handling of those letters.
-        let preset_extra: Option<char> = match self.picker.as_ref() {
-            Some((kind, p))
-                if *kind == PickKind::Presets
-                    && p.confirm.is_none()
-                    && !k.modifiers.contains(KeyModifiers::CONTROL)
-                    && !k.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                match k.code {
-                    KeyCode::Char(ch) if matches!(ch, 'b' | 'v' | 'l' | 'i') => Some(ch),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        if let Some(ch) = preset_extra {
-            self.preset_picker_extra(ch).await;
             return;
         }
         if let Some((_, p)) = self.picker.as_mut() {
@@ -855,6 +874,33 @@ mod tests {
         assert!(a.thinking_toggled.contains(&last_idx), "flip transferred");
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("streamed thoughts"), "still expanded after landing: {text}");
+    }
+
+    #[tokio::test]
+    async fn system_is_disabled_while_a_preset_is_active() {
+        let mut a = app();
+        a.preset = Some(crate::preset::Preset {
+            name: "MiniVoyage".into(),
+            ..Default::default()
+        });
+        a.input.insert_str("/system");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert!(a.picker.is_none(), "/system must not open under a preset");
+        let (msg, err) = a.status_line();
+        assert!(err && msg.contains("MiniVoyage"), "refusal names the preset: {msg:?}");
+
+        a.preset = None;
+        a.input.insert_str("/system");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert!(a.picker.is_some(), "/system opens again with no preset on");
+        a.picker = None;
+
+        // The built-in none preset does not disable it either: its empty
+        // `main` block is what `/system` fills.
+        a.preset = Some(crate::preset::none_preset());
+        a.input.insert_str("/system");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
+        assert!(a.picker.is_some(), "/system opens under the built-in none");
     }
 
     #[tokio::test]

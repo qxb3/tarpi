@@ -387,13 +387,20 @@ def sc_vars() -> None:
     try:
         type_line("/preset")
         wait_for("PRESETS", label="picker")
-        send("v", 0.5)  # variables page on the active preset
+        send("e", 0.5)  # edit session, form page
+        send("\t", 0.4)  # Tab: blocks page
+        send("\t", 0.4)  # Tab: variables page
         check(wait_for("setting_tracker_scene = 1", label="scene var on"), "scene tracker starts on")
         send("\x1b[B", 0.3)  # Down: setting_tracker_scene is the second variable
         send("\r", 0.6)  # flip it
         check(wait_for("setting_tracker_scene = 0", label="scene var off"), "scene tracker flipped off")
-        send("q", 0.4)
-        send("q", 0.4)
+        send("q", 0.4)  # back to the form page
+        send("\x1b", 0.35)  # Esc: INSERT -> NORMAL
+        send("3", 0.4)  # digit in NORMAL switches to the variables page
+        check(wait_for("setting_tracker_scene = 0", label="vars via digit"), "digit 3 in NORMAL switches pages")
+        send("\x1b", 0.4)  # Esc: back to the form page
+        send("\x1b", 0.5)  # Esc in NORMAL: cancel the form, back to the picker
+        send("\x1b", 0.4)  # close the picker, back to the chat
         mock.scripted.append("A plain reply.")
         type_line("still there?")
         wait_for("A plain reply", label="reply after toggle")
@@ -422,8 +429,9 @@ def sc_blocks() -> None:
     try:
         type_line("/preset")
         wait_for("PRESETS", label="picker")
-        send("b", 0.5)
-        check(wait_for("PRESET BLOCKS", label="blocks screen"), "blocks screen opens")
+        send("e", 0.5)  # edit session, form page
+        send("\t", 0.5)  # Tab: blocks page
+        check(wait_for("2 BLOCKS", label="blocks screen"), "blocks screen opens")
         check(wait_for("Point of View", label="top blocks"), "top blocks listed")
         send("/", 0.3)
         send("reply structure", 0.4)
@@ -439,8 +447,9 @@ def sc_blocks() -> None:
         send("\x1b", 0.3)  # leave filter mode
         send("k", 0.2)  # previous row (keeps within list)
         send(" ", 0.5)  # toggle selected block off/on
-        send("q", 0.4)
-        send("q", 0.4)
+        send("q", 0.4)  # back to the form page
+        send("\x1b", 0.35)
+        send("\x1b", 0.5)  # cancel the form, back to the picker
         data = json.loads((fresh_xdg_probe("blocks") / "presets" / "voyage-universal-v6-0-2.json").read_text())
         group = next(g for g in data["prompt_order"] if g["character_id"] == 100001)
         by_id = {b["identifier"]: b["name"] for b in data["prompts"]}
@@ -663,8 +672,9 @@ def sc_lint() -> None:
     try:
         type_line("/preset")
         wait_for("PRESETS", label="picker")
-        send("l", 0.6)
-        check(wait_for("PRESET LINT", label="lint screen"), "lint screen opens")
+        send("e", 0.5)  # edit session, form page
+        send("\t\t\t", 0.8)  # Tab x3: lint page
+        check(wait_for("4 LINT", label="lint screen"), "lint screen opens")
         check(wait_for("media inlining", label="media note"), "deferred-feature lint note shown")
     finally:
         stop()
@@ -673,7 +683,7 @@ def sc_lint() -> None:
 
 
 def sc_manage() -> None:
-    print("== manage (picker delete-refusal, form save/validate, deactivate, import key, delete)")
+    print("== manage (picker delete-refusal, form save/validate, none preset, import command, delete)")
     mock = start_mock(LlamaMock)
 
     def setup(cfg: Path) -> None:
@@ -709,15 +719,14 @@ def sc_manage() -> None:
         # Activate "none".
         send("\x1b[A", 0.3)  # up to the none row
         send("\r", 0.7)
-        check(wait_for("no RP preset (classic prompt)", label="deactivated"), "none row deactivates")
-        check(not (cfg / "presets" / "active").exists(), "active pointer removed")
-        # Import key: re-import the same file -> skipped as identical.
+        check(wait_for("preset none on", label="none activated"), "none row activates the built-in preset")
+        check((cfg / "presets" / "active").read_text().strip() == "none", "active pointer is the built-in none")
+        # Re-import the same file with /preset-import -> skipped as identical.
         type_line("/preset")
         wait_for("PRESETS", label="picker for import")
-        send("i", 0.5)
-        send(str(cfg / "presets" / "mini.json"), 0.5)
-        send("\r", 0.8)
-        check(wait_for("skipped", label="import skipped"), "import key dedups")
+        send("\x1b", 0.4)  # close the picker before typing the command
+        type_line(f"/preset-import {cfg / 'presets' / 'mini.json'}")
+        check(wait_for("skipped", label="import skipped"), "import command dedups")
         # Delete the (now inactive) preset for good.
         type_line("/preset")
         wait_for("PRESETS", label="picker again")
@@ -747,14 +756,15 @@ def sc_blocksedit() -> None:
     try:
         type_line("/preset")
         wait_for("PRESETS", label="picker")
-        send("b", 0.5)
-        check(wait_for("PRESET BLOCKS", label="blocks screen"), "blocks screen opens")
+        send("e", 0.5)  # edit session, form page
+        send("\t", 0.5)  # Tab: blocks page
+        check(wait_for("2 BLOCKS", label="blocks screen"), "blocks screen opens")
         # Edit the first (non-marker) block, then cancel back.
         send("\r", 0.6)
         check(wait_for("PRESET BLOCK", label="block form"), "block form opens")
         send("\x1b", 0.35)
         send("\x1b", 0.5)
-        check(wait_for("PRESET BLOCKS", label="back to blocks"), "cancel returns to blocks")
+        check(wait_for("2 BLOCKS", label="back to blocks"), "cancel returns to blocks")
         # Add a block and type its content.
         send("a", 0.6)
         check(wait_for("PRESET BLOCK", label="new block form"), "add opens the block form")
@@ -763,14 +773,14 @@ def sc_blocksedit() -> None:
         send(harness.key("Ctrl+S"), 0.7)
         send("\x1b", 0.35)
         send("\x1b", 0.5)
-        check(wait_for("PRESET BLOCKS", label="blocks after add"), "back to blocks after save")
+        check(wait_for("2 BLOCKS", label="blocks after add"), "back to blocks after save")
         # Filter to the new block.
         send("/", 0.3)
         send("New rule", 0.4)
         check(wait_for("New rule", label="new block listed"), "new block listed")
         send("\r", 0.3)  # leave filter mode
         send("\x1b[1;5A", 0.4)  # Ctrl+Up: reorder (must not crash)
-        check("PRESET BLOCKS" in screen_text(), "reorder keeps the screen sane")
+        check("2 BLOCKS" in screen_text(), "reorder keeps the screen sane")
         # Delete it (confirm with y).
         send("d", 0.5)
         check(wait_for("delete block", label="delete confirm"), "delete asks first")
@@ -778,8 +788,9 @@ def sc_blocksedit() -> None:
         check(wait_for("no blocks match", label="block gone"), "block deleted under the filter")
         data = json.loads((cfg / "presets" / "mini.json").read_text())
         check(not any(b["name"] == "New rule" for b in data["prompts"]), "deletion persisted to disk")
-        send("q", 0.4)
-        send("q", 0.4)
+        send("q", 0.4)  # back to the form page
+        send("\x1b", 0.35)
+        send("\x1b", 0.5)  # cancel the form, back to the picker
     finally:
         stop()
         mock.shutdown()

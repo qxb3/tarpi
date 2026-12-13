@@ -171,17 +171,50 @@ pub enum PickKind {
     Presets,
 }
 
-/// Which page of the `/preset` screens is open (blocks, variables, lint).
+/// Which page of the `/preset` edit session is showing: the preset form
+/// itself, then blocks, variables and lint — pages in one tabbed window,
+/// like `/prompt`'s two pages.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PresetScreenKind {
+    Form,
     Blocks,
     Vars,
     Lint,
 }
 
-/// The `/preset` block-manager / variables / lint screen state.
+impl PresetScreenKind {
+    /// Title labels of the edit session's pages, in tab order.
+    pub const TABS: [&'static str; 4] = ["1 preset", "2 blocks", "3 variables", "4 lint"];
+
+    pub fn tab_index(self) -> usize {
+        match self {
+            PresetScreenKind::Form => 0,
+            PresetScreenKind::Blocks => 1,
+            PresetScreenKind::Vars => 2,
+            PresetScreenKind::Lint => 3,
+        }
+    }
+
+    pub fn at_tab(index: usize) -> PresetScreenKind {
+        match index % 4 {
+            0 => PresetScreenKind::Form,
+            1 => PresetScreenKind::Blocks,
+            2 => PresetScreenKind::Vars,
+            _ => PresetScreenKind::Lint,
+        }
+    }
+}
+
+/// The `/preset` tabbed edit session: the form page (its `CardModal`,
+/// stashed here while another page shows) and the blocks / variables /
+/// lint pages for one preset.
 pub struct PresetScreen {
     pub(crate) kind: PresetScreenKind,
+    /// The preset being edited (`preset::NONE_ID` for the built-in).
+    pub(crate) preset_id: Option<String>,
+    /// The form page's modal, kept while a blocks/vars/lint page shows
+    /// so unsaved form edits survive a trip to another tab.
+    pub(crate) form: Option<crate::cardedit::CardModal>,
     /// Selected row within the kind's visible rows.
     pub(crate) sel: usize,
     pub(crate) scroll: usize,
@@ -201,6 +234,8 @@ impl PresetScreen {
     pub(crate) fn new(kind: PresetScreenKind) -> PresetScreen {
         PresetScreen {
             kind,
+            preset_id: None,
+            form: None,
             sel: 0,
             scroll: 0,
             page: 10,
@@ -218,10 +253,9 @@ pub(super) const NEW_CHAT: &str = "\u{0}new";
 /// Key of the "new persona" row of the `/persona` window.
 pub(super) const NEW_PERSONA: &str = "\u{0}new";
 
-/// Key of the "+ new preset" row of the `/preset` window.
+/// Key of the "+ new preset" row of the `/preset` window. (The built-in
+/// `none` preset rows under its own id, `preset::NONE_ID`.)
 pub(super) const NEW_PRESET: &str = "\u{0}new_preset";
-/// Key of the "none (classic prompt)" row of the `/preset` window.
-pub(super) const NONE_PRESET: &str = "\u{0}none_preset";
 
 /// Key of the "new system prompt" row of the `/system` window.
 pub(super) const NEW_SYSPROMPT: &str = "\u{0}new";

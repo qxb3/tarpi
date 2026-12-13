@@ -101,6 +101,9 @@ pub struct CardModal {
     /// Show `//` and `/* */` notes in gray (the `/char` window). They stay in
     /// the card but are cut from the prompt (`prompt::strip_card_comments`).
     pub comments: bool,
+    /// Page tabs in the title (`(labels, current)`), drawn like `/prompt`'s:
+    /// only the preset form in its tabbed edit session carries any.
+    pub tabs: Option<(Vec<&'static str>, usize)>,
 }
 
 fn norm(s: &str) -> String {
@@ -537,6 +540,11 @@ impl CardModal {
     }
 
     /// The text of the field with this key, trimmed.
+    /// Show page tabs in the title, `current` highlighted (see `tabs`).
+    pub fn set_tabs(&mut self, labels: Vec<&'static str>, current: usize) {
+        self.tabs = Some((labels, current));
+    }
+
     pub fn value(&self, key: &str) -> String {
         self.fields
             .iter()
@@ -574,6 +582,7 @@ impl CardModal {
             picks: Vec::new(),
             fresh: true,
             comments: false,
+            tabs: None,
         }
     }
 

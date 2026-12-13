@@ -55,10 +55,33 @@ impl Component for CardModalView<'_> {
         let rect = centered(area, w, h);
         f.render_widget(Clear, rect);
 
-        let title = if m.dirty() {
-            format!(" {} (modified) ", m.title.to_uppercase())
-        } else {
-            format!(" {} ", m.title.to_uppercase())
+        let title: Line<'static> = match &m.tabs {
+            // Page tabs in the title, like `/prompt`'s: the showing page
+            // is highlighted, the rest plain.
+            Some((labels, current)) => {
+                let on = theme.menu_selected();
+                let mut spans: Vec<Span<'static>> =
+                    vec![Span::raw(format!(" {} ", m.title.to_uppercase()))];
+                for (i, label) in labels.iter().enumerate() {
+                    if i > 0 {
+                        spans.push(Span::raw(" "));
+                    }
+                    let style = if i == *current { on } else { Style::default() };
+                    spans.push(Span::styled(format!(" {label} "), style));
+                }
+                if m.dirty() {
+                    spans.push(Span::raw(" (modified) "));
+                }
+                Line::from(spans)
+            }
+            None => {
+                let t = if m.dirty() {
+                    format!(" {} (modified) ", m.title.to_uppercase())
+                } else {
+                    format!(" {} ", m.title.to_uppercase())
+                };
+                Line::from(t)
+            }
         };
         // Bottom edge: the vim mode (when vim modes are on) and the main keys.
         let mut bottom: Vec<Span<'static>> = Vec::new();
@@ -83,14 +106,19 @@ impl Component for CardModalView<'_> {
                 .add_modifier(Modifier::BOLD);
             bottom.push(Span::styled(tag, style));
         }
-        let hint = if on_pick {
-            " \u{2190}/\u{2192} change \u{b7} \u{2191}/\u{2193} move \u{b7} Ctrl+S save \u{b7} Esc cancel "
+        let page_hint = if m.tabs.is_some() {
+            "Tab page \u{b7} "
         } else {
-            " Ctrl+S save \u{b7} :wq save & close \u{b7} Esc cancel "
+            ""
+        };
+        let hint = if on_pick {
+            format!(" \u{2190}/\u{2192} change \u{b7} \u{2191}/\u{2193} move \u{b7} {page_hint}Ctrl+S save \u{b7} Esc cancel ")
+        } else {
+            format!(" {page_hint}Ctrl+S save \u{b7} :wq save & close \u{b7} Esc cancel ")
         };
         bottom.push(Span::styled(hint, theme.hint_style()));
         let panel = Panel::plain()
-            .title_line(Line::from(title))
+            .title_line(title)
             .bottom_line(Line::from(bottom));
         let inner = panel.frame(f, rect, theme);
         if inner.height < 3 || inner.width < 16 {

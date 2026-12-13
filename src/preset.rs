@@ -35,6 +35,75 @@ pub const DEFAULT_CONTINUE_NUDGE: &str =
     "[Continue your last message without repeating its original content.]";
 pub const DEFAULT_NEW_CHAT: &str = "[Start a new Chat]";
 pub const DEFAULT_NEW_EXAMPLE: &str = "[Example Chat]";
+/// Id of the built-in default preset: `none`, tarpi's classic prompt as a
+/// preset. It is synthesized in code ([`none_preset`]), never listed as a
+/// file preset and never deletable; edits to it are kept in
+/// `presets/none.json` (its backing store), which the file listing skips.
+pub const NONE_ID: &str = "none";
+
+/// The built-in default preset: the classic-prompt pieces as stock marker
+/// blocks (the system prompt and post-history come from `/system` and the
+/// card only because the `main`/`jailbreak` blocks are empty, exactly as
+/// the classic builder fills them). Switching it on stamps no samplers
+/// and stores no reasoning, like the classic prompt.
+pub fn none_preset() -> Preset {
+    fn marker(identifier: &str, name: &str) -> PromptBlock {
+        PromptBlock {
+            identifier: identifier.to_string(),
+            name: name.to_string(),
+            role: "system".to_string(),
+            marker: true,
+            system_prompt: identifier == "main",
+            ..Default::default()
+        }
+    }
+    let blocks: Vec<PromptBlock> = [
+        ("main", "Main Prompt"),
+        ("worldInfoBefore", "World Info (before)"),
+        ("charDescription", "Character Description"),
+        ("charPersonality", "Character Personality"),
+        ("scenario", "Scenario"),
+        ("worldInfoAfter", "World Info (after)"),
+        ("personaDescription", "Persona Description"),
+        ("dialogueExamples", "Dialogue Examples"),
+        ("chatHistory", "Chat History"),
+        ("jailbreak", "Post-History Instructions"),
+    ]
+    .iter()
+    .map(|(id, name)| marker(id, name))
+    .collect();
+    let order = blocks
+        .iter()
+        .map(|b| OrderEntry { identifier: b.identifier.clone(), enabled: true })
+        .collect();
+    Preset {
+        id: NONE_ID.to_string(),
+        name: "none".to_string(),
+        prompts: blocks,
+        prompt_order: vec![OrderGroup { character_id: 100001, order }],
+        wi_format: "{0}".to_string(),
+        scenario_format: "{0}".to_string(),
+        personality_format: "{0}".to_string(),
+        show_thoughts: false,
+        apply_samplers: false,
+        ..Default::default()
+    }
+}
+
+/// The `none` preset of `dir`: its saved edits when there are any, else
+/// the built-in default.
+pub fn none_preset_in(dir: &Path) -> Preset {
+    let text = std::fs::read_to_string(file_in(dir, NONE_ID)).ok();
+    match text.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+        Some(v) => {
+            let mut p = Preset::from_value(&v, "");
+            p.id = NONE_ID.to_string();
+            p
+        }
+        None => none_preset(),
+    }
+}
+
 /// The impersonation prompt `/impersonate` falls back to when the active
 /// preset carries none (or none is active).
 pub const DEFAULT_IMPERSONATION_PROMPT: &str = "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Write 1 reply only. Don't write as {{char}} or system. Don't describe actions of {{char}}.]";
@@ -1013,9 +1082,10 @@ fn default_dir() -> Result<PathBuf> {
     config::presets_dir().ok_or_else(|| anyhow!("no config directory on this system"))
 }
 
-/// An id no saved preset has (or `base` itself when free).
+/// An id no saved preset has (or `base` itself when free). The built-in
+/// `none` id is reserved and never handed out to a file preset.
 fn unique_id(list: &[Preset], base: &str) -> String {
-    if !list.iter().any(|p| p.id == base) {
+    if base != NONE_ID && !list.iter().any(|p| p.id == base) {
         return base.to_string();
     }
     (2..)
@@ -1047,6 +1117,11 @@ pub fn list_in(dir: &Path) -> Vec<Preset> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
+        // `none.json` is the built-in default preset's backing store,
+        // not a file preset in the list.
+        if stem == NONE_ID {
+            continue;
+        }
         let mut p = Preset::from_value(&v, "");
         p.id = stem;
         out.push(p);
@@ -1056,6 +1131,9 @@ pub fn list_in(dir: &Path) -> Vec<Preset> {
 }
 
 pub fn load_in(dir: &Path, id: &str) -> Option<Preset> {
+    if id == NONE_ID {
+        return Some(none_preset_in(dir));
+    }
     let text = std::fs::read_to_string(file_in(dir, id)).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     let mut p = Preset::from_value(&v, "");
@@ -1067,7 +1145,7 @@ pub fn load_in(dir: &Path, id: &str) -> Option<Preset> {
 /// assigning it an id when it has none.
 pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
     if p.id.trim().is_empty() {
-        p.id = slug(&p.name);
+        p.id = unique_id(&list_in(dir), &slug(&p.name));
     }
     let path = file_in(dir, &p.id);
     let mut text =
@@ -1078,6 +1156,9 @@ pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
 }
 
 pub fn remove_in(dir: &Path, id: &str) -> Result<()> {
+    if id == NONE_ID {
+        bail!("the built-in none preset cannot be deleted");
+    }
     let path = file_in(dir, id);
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -1156,10 +1237,6 @@ pub fn activate(id: &str) -> Result<Preset> {
     let p = load_in(&dir, id).ok_or_else(|| anyhow!("no preset '{id}'"))?;
     set_active_in(&dir, Some(id))?;
     Ok(p)
-}
-
-pub fn deactivate() -> Result<()> {
-    set_active_in(&default_dir()?, None)
 }
 
 // --------------------------------------------------------------------- import
@@ -1841,6 +1918,43 @@ mod tests {
         remove_in(&dir, &id).unwrap();
         assert!(load_in(&dir, &id).is_none());
         remove_in(&dir, &id).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn none_is_a_builtin_editable_undeletable_preset() {
+        let root = scratch("none");
+        let dir = root.join("presets");
+        // Built in: present with no files at all, classic-equivalent blocks.
+        let none = none_preset_in(&dir);
+        assert_eq!(none.id, NONE_ID);
+        assert_eq!(none.name, "none");
+        assert!(none.ordered_blocks().iter().all(|(_, on)| *on));
+        assert!(none
+            .ordered_blocks()
+            .iter()
+            .any(|(b, _)| b.identifier == "chatHistory"));
+        assert!(!none.show_thoughts && !none.apply_samplers);
+        // Not deletable, and refusing leaves no trace.
+        assert!(remove_in(&dir, NONE_ID).is_err());
+        // Saving edits is its backing store: load prefers it, the file
+        // listing still excludes it, and load_in("none") sees the edits.
+        let mut edited = none.clone();
+        edited.prompts[0].content = "Be yourself.".to_string();
+        save_in(&dir, &mut edited).unwrap();
+        assert_eq!(load_in(&dir, NONE_ID).unwrap().prompts[0].content, "Be yourself.");
+        assert!(list_in(&dir).is_empty(), "none.json is not a listed preset file");
+        // A file preset can never take the reserved id.
+        let imported = import_in(
+            &dir,
+            Preset::from_value(&voyage_like(), "none"),
+            false,
+        )
+        .unwrap();
+        assert_ne!(imported.id(), NONE_ID);
+        // Activating none round-trips through the pointer like any preset.
+        set_active_in(&dir, Some(NONE_ID)).unwrap();
+        assert_eq!(current_in(&dir).unwrap().id, NONE_ID);
         let _ = std::fs::remove_dir_all(&root);
     }
 

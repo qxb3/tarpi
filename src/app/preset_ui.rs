@@ -6,7 +6,9 @@ use super::*;
 
 
 impl App {
-    /// `/preset`: choose, create or delete an RP preset.
+    /// `/preset`: choose, create, edit or delete an RP preset. `e` opens
+    /// the tabbed edit session (form / blocks / variables / lint); a file
+    /// is imported with `/preset-import`.
     pub(super) async fn open_preset_picker(&mut self) {
         let active = crate::preset::active_id();
         let mut items = vec![
@@ -18,15 +20,26 @@ impl App {
                 deletable: false,
                 editable: false,
             },
-            PickItem {
-                key: NONE_PRESET.to_string(),
-                label: "none (classic prompt)".to_string(),
-                detail: String::new(),
-                current: active.is_none(),
-                deletable: false,
-                editable: false,
-            },
         ];
+        // The built-in default preset heads the list: synthesized in code
+        // (its edits live in their own backing store), editable like any
+        // preset but never deletable.
+        if let Some(none) = crate::preset::load(crate::preset::NONE_ID) {
+            let enabled = none.ordered_blocks().iter().filter(|(_, e)| *e).count();
+            items.push(PickItem {
+                label: none.name.clone(),
+                detail: format!(
+                    "{} blocks \u{b7} {} on \u{b7} built-in",
+                    none.prompts.len(),
+                    enabled
+                ),
+                current: active.is_none()
+                    || active.as_deref() == Some(crate::preset::NONE_ID),
+                deletable: false,
+                editable: true,
+                key: crate::preset::NONE_ID.to_string(),
+            });
+        }
         for p in crate::preset::list() {
             let enabled = p.ordered_blocks().iter().filter(|(_, e)| *e).count();
             let errors = crate::preset::lint_errors(&crate::preset::lint(&p));
@@ -48,68 +61,84 @@ impl App {
                 key: p.id.clone(),
             });
         }
-        let mut picker = Picker::new("presets", items);
-        picker.footer = vec![
-            "b blocks \u{b7} v variables \u{b7} l lint \u{b7} i import a file".to_string(),
-        ];
+        let picker = Picker::new("presets", items);
         self.picker = Some((PickKind::Presets, picker));
     }
 
-    /// Extra keys in the `/preset` window (`b`/`v`/`l`/`i`), intercepted
-    /// before the picker's own keys. Returns true when the key was taken.
-    pub(super) async fn preset_picker_extra(&mut self, ch: char) -> bool {
-        let Some((_, p)) = self.picker.as_ref() else {
-            return false;
+    /// `e` on a preset row: the tabbed edit session, opening on the form
+    /// page. Blocks / variables / lint are its other pages (Tab switches,
+    /// like `/prompt`).
+    pub(super) async fn open_preset_edit(&mut self, id: String) {
+        let Some(p) = crate::preset::load(&id) else {
+            self.set_status(format!("no preset '{id}'"), true);
+            return;
         };
-        let Some(item) = p.items.get(p.visible().get(p.sel).copied().unwrap_or(usize::MAX)) else {
-            return false;
+        let mut screen = PresetScreen::new(PresetScreenKind::Form);
+        screen.preset_id = Some(id.clone());
+        let mut form = CardModal::preset_form(&p, &self.input);
+        form.set_tabs(
+            PresetScreenKind::TABS.to_vec(),
+            PresetScreenKind::Form.tab_index(),
+        );
+        self.card_modal = Some(form);
+        self.preset_form_edit = Some(Some(id));
+        self.preset_screen = Some(screen);
+    }
+
+    /// Show page `index` of the preset edit session (0 preset, 1 blocks,
+    /// 2 variables, 3 lint), keeping the form page — and its unsaved
+    /// edits — intact while another page shows. The blocks / variables /
+    /// lint pages work on the active preset, so showing one activates
+    /// the preset being edited first; when that fails the form stays.
+    pub(super) async fn switch_preset_tab(&mut self, index: usize) {
+        let Some(mut screen) = self.preset_screen.take() else {
+            return;
         };
-        let key = item.key.clone();
-        match ch {
-            'b' | 'v' | 'l' => {
-                if key == NEW_PRESET || key == NONE_PRESET {
-                    if let Some((_, p)) = self.picker.as_mut() {
-                        p.note = Some((
-                            if ch == 'l' {
-                                "choose a preset first (its lint needs one)"
-                            } else {
-                                "activate a preset first (Enter on it)"
-                            }
-                            .to_string(),
-                            true,
-                        ));
-                    }
-                    return true;
-                }
-                self.picker = None;
-                // Blocks/variables/lint work on the *active* preset, so
-                // choosing one here activates it first (samplers included).
-                let want_active = crate::preset::active_id().as_deref() == Some(key.as_str());
-                if !want_active {
-                    self.activate_preset(&key).await;
-                    if crate::preset::active_id().as_deref() != Some(key.as_str()) {
-                        return true;
-                    }
-                }
-                let kind = match ch {
-                    'b' => PresetScreenKind::Blocks,
-                    'v' => PresetScreenKind::Vars,
-                    _ => PresetScreenKind::Lint,
-                };
-                self.preset_screen = Some(PresetScreen::new(kind));
-                true
-            }
-            'i' => {
-                self.picker = None;
-                self.set_input_text("/preset-import ".to_string());
-                self.set_status(
-                    "type the preset JSON file path, Enter imports it",
-                    false,
-                );
-                true
-            }
-            _ => false,
+        let target = PresetScreenKind::at_tab(index);
+        if screen.kind == target {
+            self.preset_screen = Some(screen);
+            return;
         }
+        // Leaving the form page: stash its modal with whatever is typed.
+        if screen.kind == PresetScreenKind::Form {
+            if let Some(m) = self.card_modal.as_mut() {
+                m.sync();
+            }
+            screen.form = self.card_modal.take();
+        }
+        if target != PresetScreenKind::Form {
+            let id = screen.preset_id.clone().unwrap_or_default();
+            let want_active = crate::preset::active_id().as_deref() == Some(id.as_str());
+            if !want_active {
+                self.activate_preset(&id).await;
+                if crate::preset::active_id().as_deref() != Some(id.as_str()) {
+                    // Back to the form page, edits intact.
+                    screen.kind = PresetScreenKind::Form;
+                    if let Some(mut m) = screen.form.take() {
+                        m.set_tabs(
+                            PresetScreenKind::TABS.to_vec(),
+                            PresetScreenKind::Form.tab_index(),
+                        );
+                        self.card_modal = Some(m);
+                    }
+                    self.preset_screen = Some(screen);
+                    return;
+                }
+            }
+        } else if let Some(mut m) = screen.form.take() {
+            m.set_tabs(
+                PresetScreenKind::TABS.to_vec(),
+                PresetScreenKind::Form.tab_index(),
+            );
+            self.card_modal = Some(m);
+        }
+        screen.kind = target;
+        screen.sel = 0;
+        screen.scroll = 0;
+        screen.filter.clear();
+        screen.filtering = false;
+        screen.confirm_delete = None;
+        self.preset_screen = Some(screen);
     }
 
     fn bump_prompt_version(&mut self) {
@@ -210,7 +239,7 @@ impl App {
                             Err(e) => report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}")),
                         }
                         if !map.dropped.is_empty() || !map.clamped.is_empty() {
-                            report.push_str(" (l in /preset shows what)");
+                            report.push_str(" (its lint tab in /preset shows what)");
                         }
                     } else {
                         report.push_str(" \u{b7} no connection: samplers not applied");
@@ -226,19 +255,16 @@ impl App {
         }
     }
 
-    pub(super) async fn deactivate_preset(&mut self) {
-        match crate::preset::deactivate() {
-            Ok(()) => {
-                self.preset = None;
-                self.refresh_regex_engine();
-                self.bump_prompt_version();
-                self.set_status("no RP preset (classic prompt)", false);
-            }
-            Err(e) => self.set_status(format!("{:#}", e), true),
-        }
-    }
-
     pub(super) async fn preset_delete(&mut self, id: &str) {
+        if id == crate::preset::NONE_ID {
+            if let Some((_, p)) = self.picker.as_mut() {
+                p.note = Some((
+                    "the built-in none preset cannot be deleted".to_string(),
+                    true,
+                ));
+            }
+            return;
+        }
         if crate::preset::active_id().as_deref() == Some(id) {
             if let Some((_, p)) = self.picker.as_mut() {
                 p.note = Some((
@@ -409,6 +435,8 @@ impl App {
         if close {
             self.card_modal = None;
             self.preset_form_edit = None;
+            // `:wq` ends the whole tabbed edit session, back to the picker.
+            self.preset_screen = None;
             self.open_preset_picker().await;
         } else {
             self.card_note(msg.clone(), false);
@@ -573,8 +601,31 @@ impl App {
             return;
         }
 
+        // The edit session's pages: Tab / Shift+Tab, ← / → (or h / l) and
+        // 1–4 switch pages, like `/prompt`.
+        let tab_to: Option<usize> = match k.code {
+            KeyCode::Tab | KeyCode::Right if !ctrl => {
+                Some((screen.kind.tab_index() + 1) % 4)
+            }
+            KeyCode::BackTab | KeyCode::Left if !ctrl => {
+                Some((screen.kind.tab_index() + 3) % 4)
+            }
+            KeyCode::Char('l') if !ctrl && !alt => Some((screen.kind.tab_index() + 1) % 4),
+            KeyCode::Char('h') if !ctrl && !alt => Some((screen.kind.tab_index() + 3) % 4),
+            KeyCode::Char(c @ '1'..='4') if !ctrl && !alt => {
+                Some(c as usize - '1' as usize)
+            }
+            _ => None,
+        };
+        if let Some(idx) = tab_to {
+            self.preset_screen = Some(screen);
+            self.switch_preset_tab(idx).await;
+            return;
+        }
+
         let mut close_to_picker = false;
         let rows_len = match screen.kind {
+            PresetScreenKind::Form => 0,
             PresetScreenKind::Blocks => {
                 // Clamp against the rows as they are now.
                 let n = {
@@ -745,8 +796,15 @@ impl App {
         }
         self.preset_screen = Some(screen);
         if close_to_picker {
-            self.preset_screen = None;
-            self.open_preset_picker().await;
+            if self.preset_form_edit.is_some() {
+                // Inside the tabbed edit session, Esc/q goes back to the
+                // form page; Esc there ends the session (the card modal
+                // owns the discard changes guard).
+                self.switch_preset_tab(PresetScreenKind::Form.tab_index()).await;
+            } else {
+                self.preset_screen = None;
+                self.open_preset_picker().await;
+            }
         }
     }
 

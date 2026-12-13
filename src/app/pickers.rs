@@ -134,8 +134,6 @@ impl App {
                     PickKind::Presets => {
                         if key == NEW_PRESET {
                             self.open_preset_form(None).await;
-                        } else if key == NONE_PRESET {
-                            self.deactivate_preset().await;
                         } else {
                             self.activate_preset(&key).await;
                         }
@@ -171,7 +169,7 @@ impl App {
                     self.open_sysprompt_form(Some(key)).await;
                 } else if kind == PickKind::Presets {
                     self.picker = None;
-                    self.open_preset_form(Some(key)).await;
+                    self.open_preset_edit(key).await;
                 }
             }
         }
