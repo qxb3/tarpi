@@ -985,9 +985,9 @@ def sc_apimodel() -> None:
 
     def goto_model_row() -> None:
         # The Model row sits near the end: PageDown to the last rows,
-        # then up two (use_tokenizer, extra_body, Model).
+        # then up three (use_tokenizer, extra_body, Reasoning effort, Model).
         send("\x1b[6~\x1b[6~\x1b[6~", 0.5)
-        send("\x1b[A\x1b[A", 0.4)
+        send("\x1b[A\x1b[A\x1b[A", 0.4)
 
     cfg = launch("apimodel", "chat", mock.server_address[1], None)
     try:
@@ -1002,6 +1002,19 @@ def sc_apimodel() -> None:
         check(wait_for("model set to beta-chat", label="beta picked"), "beta-chat picked")
         send("s", 0.8)  # save the connection
         check("beta-chat" in (cfg / "api.yaml").read_text(), "picked model saved to api.yaml")
+        # Reasoning effort: a ‹ › selector right below Model (arrows step
+        # the levels beta-chat takes; Enter opens no text editor).
+        send("\x1b[B", 0.4)  # down to Reasoning effort
+        send("\x1b[C", 0.4)  # Right: auto -> low
+        check(wait_for("\u2039 low \u203a", label="effort low"), "effort steps to low")
+        send("\x1b[C", 0.4)  # Right: low -> medium
+        check(wait_for("\u2039 medium \u203a", label="effort medium"), "effort steps to medium")
+        send("\r", 0.5)  # Enter: no manual input opens
+        check("\u2039 medium \u203a" in screen_text(), "Enter does not open an editor")
+        send("\x1b[D", 0.3)  # Left: medium -> low
+        send("s", 0.8)
+        saved_yaml = (cfg / "api.yaml").read_text()
+        check("reasoning_effort" in saved_yaml and "low" in saved_yaml, "effort saved to api.yaml")
         # Typed fallback: a name matching nothing in the list still works.
         goto_model_row()
         send("\r", 0.8)

@@ -1426,13 +1426,17 @@ pub fn sampler_map(p: &Preset, provider: &dyn crate::conn::Provider) -> SamplerM
             out.sets.push(("stream".into(), json!(stream)));
         }
     }
-    // Reasoning controls ride along as extra request fields where the
-    // kind has an extras bucket; `auto` is omission, exactly as in ST.
+    // Reasoning controls: `reasoning_effort` sets the kind's own setting
+    // where it has one (Chat completions, OpenRouter); otherwise both
+    // ride along as extra request fields where the kind has an extras
+    // bucket. `auto` is omission, exactly as in ST.
     for key in ["reasoning_effort", "verbosity"] {
         if let Some(v) = p.field_str(key) {
             let v = v.trim();
             if !v.is_empty() && !v.eq_ignore_ascii_case("auto") {
-                if def("extra_body").is_some() {
+                if key == "reasoning_effort" && def("reasoning_effort").is_some() {
+                    out.sets.push((key.to_string(), json!(v)));
+                } else if def("extra_body").is_some() {
                     out.extra_fields.push((key.to_string(), json!(v)));
                 } else {
                     out.dropped.push(format!("{key} (no extra-fields setting on {})", provider.label()));

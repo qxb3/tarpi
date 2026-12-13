@@ -23,6 +23,17 @@ use serde_json::{json, Map, Value};
 pub struct OpenAi;
 
 impl OpenAi {
+    /// The reasoning-effort setting of the kinds that expose it (Chat
+    /// completions and OpenRouter): a text value the `/api` screen
+    /// turns into a selector over the levels the current model takes
+    /// (see `conn::efforts_for_model`). Empty = not sent (the server's
+    /// own default).
+    pub(crate) fn reasoning_effort_param() -> ParamDef {
+        p("reasoning_effort", "Reasoning effort", G_ADV,
+          "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model takes; auto = not sent. Enter does not type a value.",
+          ParamKind::Text { default: "" })
+    }
+
     /// The request body both OpenAI-shaped kinds send: `field` (`prompt` for
     /// text completion, `messages` for chat completions) holds `payload`, the
     /// sampler settings go around it, and the *Extra request fields* are
@@ -52,6 +63,19 @@ impl OpenAi {
         let model = text_of(&val("model"));
         if !model.trim().is_empty() {
             m.insert("model".to_string(), json!(model.trim()));
+        }
+        // Reasoning effort (the kinds that expose the setting): sent as
+        // the OpenAI chat-completions field. Read straight from the
+        // stored params, since only some kinds carry the definition.
+        // OpenRouter translates it to its `reasoning: {effort}` object
+        // in its own `build_body`.
+        let effort = params
+            .get("reasoning_effort")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if !effort.is_empty() {
+            m.insert("reasoning_effort".to_string(), json!(effort));
         }
         // Standard fields: always sent.
         m.insert("max_tokens".to_string(), val("max_tokens"));

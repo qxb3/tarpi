@@ -275,17 +275,68 @@ impl Tui {
                 let on = cur.as_bool().unwrap_or(false);
                 self.set_param(i, Value::Bool(!on));
             }
-            ParamKind::Text { .. } => {}
+            ParamKind::Text { .. } => {
+                // The reasoning-effort selector steps through the levels
+                // the current model takes (see `effort_choices`). Fetch
+                // the model list first if it has not loaded yet, so the
+                // levels come from the server's own answer when it has one.
+                if d.key == "reasoning_effort" {
+                    if self.cached_models().is_none()
+                        && self.model_source().is_some()
+                        && !self.models_loading
+                    {
+                        self.load_models();
+                    }
+                    let choices = self.effort_choices();
+                    if !choices.is_empty() {
+                        let cur = cur.as_str().unwrap_or("").trim().to_string();
+                        let pos = choices.iter().position(|c| *c == cur).unwrap_or(0) as i32;
+                        let dir = if steps < 0.0 { -1 } else { 1 };
+                        let next = (pos + dir).rem_euclid(choices.len() as i32) as usize;
+                        self.set_param(i, Value::String(choices[next].clone()));
+                    }
+                }
+            }
         }
     }
 
-    /// Home / End on a slider.
+    /// Home / End on a slider; on the reasoning-effort selector they go
+    /// to its first (auto) / last level.
     fn to_end(&mut self, max: bool) {
         let Some((i, d)) = self.selected_def() else {
             return;
         };
         if let ParamKind::Slider { min, max: hi, .. } = d.kind {
             self.set_param(i, d.snap(if max { hi } else { min }));
+            return;
+        }
+        if d.key == "reasoning_effort" {
+            let choices = self.effort_choices();
+            if !choices.is_empty() {
+                let v = if max { choices[choices.len() - 1].clone() } else { choices[0].clone() };
+                self.set_param(i, Value::String(v));
+            }
+        }
+    }
+
+    /// The reasoning-effort levels on offer for the model in use: the
+    /// empty level first (auto — not sent), then what the model takes
+    /// (see `conn::efforts_for_model`).
+    fn effort_choices(&self) -> Vec<String> {
+        let model = self.current_model();
+        let entry = self
+            .cached_models()
+            .and_then(|l| l.iter().find(|m| m.id == model));
+        let mut out = vec![String::new()];
+        out.extend(conn::efforts_for_model(&model, entry));
+        out
+    }
+
+    /// The reasoning effort currently set (empty = auto/not sent).
+    fn current_effort(&self) -> String {
+        match self.defs.iter().find(|d| d.key == "reasoning_effort") {
+            Some(d) => self.value(d).as_str().unwrap_or("").trim().to_string(),
+            None => String::new(),
         }
     }
 
@@ -525,16 +576,29 @@ impl Tui {
             return;
         };
         self.set_param(i, Value::String(id.to_string()));
-        let ctx = self
+        let entry = self
             .cached_models()
             .and_then(|l| l.iter().find(|m| m.id == id))
-            .and_then(|m| m.context);
+            .cloned();
+        let ctx = entry.as_ref().and_then(|m| m.context);
+        // The effort selector is dynamic: a level this model does not
+        // take is cleared (back to auto) rather than sent and refused.
+        let mut cleared = String::new();
+        let effort = self.current_effort();
+        if !effort.is_empty()
+            && !conn::efforts_for_model(id, entry.as_ref()).contains(&effort)
+        {
+            if let Some(j) = self.defs.iter().position(|d| d.key == "reasoning_effort") {
+                self.set_param(j, Value::String(String::new()));
+                cleared = format!("; reasoning effort '{effort}' cleared ({id} does not take it)");
+            }
+        }
         let msg = match ctx {
             Some(n) => format!(
-                "model set to {} (context {}: press c to use it as Context size; s saves)",
-                id, n
+                "model set to {} (context {}: press c to use it as Context size; s saves){}",
+                id, n, cleared
             ),
-            None => format!("model set to {} (press s to save)", id),
+            None => format!("model set to {} (press s to save){}", id, cleared),
         };
         self.say(msg, false);
     }
@@ -593,6 +657,12 @@ impl Tui {
                 };
                 if matches!(d.kind, ParamKind::Toggle { .. }) {
                     self.adjust(1.0);
+                    return;
+                }
+                // The reasoning-effort selector is stepped only
+                // (arrows / Home / End): Enter never opens manual
+                // text input for it, like a lorebook pick row.
+                if d.key == "reasoning_effort" {
                     return;
                 }
                 if self.model_source().is_some_and(|src| src.param == d.key) {
@@ -1275,14 +1345,17 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
                 ParamKind::Number { .. } => (d.format(&v), None),
                 ParamKind::Text { .. } => {
                     let s = d.format(&v);
-                    (
-                        if s.is_empty() {
-                            "(empty)".to_string()
-                        } else {
-                            s
-                        },
-                        None,
-                    )
+                    let shown = if d.key == "reasoning_effort" {
+                        // A stepped selector, shown like the lorebook
+                        // editor's: `‹ value ›`, `auto` when unset.
+                        let v = if s.trim().is_empty() { "auto" } else { s.trim() };
+                        format!("\u{2039} {} \u{203a}", v)
+                    } else if s.is_empty() {
+                        "(empty)".to_string()
+                    } else {
+                        s
+                    };
+                    (shown, None)
                 }
             };
             (d.label.to_string(), shown, changed, frac)
@@ -1919,6 +1992,59 @@ mod tests {
         assert_eq!(short_ctx(131072), "131k");
         assert_eq!(short_ctx(1048576), "1M");
         assert_eq!(short_ctx(512), "512");
+    }
+
+    #[test]
+    fn the_effort_selector_steps_the_models_levels_and_enter_is_off() {
+        let mut c = conn::Connection::new("chat", "x").unwrap();
+        c.set("model", serde_json::json!("test-model"));
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mtx, _mrx) = tokio::sync::mpsc::unbounded_channel();
+        let mut t = Tui::new(store, tx, mtx);
+        // The model's list entry declares only low/high: the selector
+        // (auto, low, high) follows it, not the usual three.
+        let key = t.models_key().unwrap();
+        t.models = Some((
+            key,
+            vec![
+                ModelEntry {
+                    id: "test-model".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                    ..ModelEntry::default()
+                },
+                ModelEntry {
+                    id: "mystery".into(),
+                    efforts: vec!["low".into()],
+                    ..ModelEntry::default()
+                },
+            ],
+        ));
+        t.row = t
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Param(i) if t.defs[*i].key == "reasoning_effort"))
+            .unwrap();
+        assert_eq!(t.current_effort(), "", "starts at auto");
+        // Enter never opens manual text input for the selector.
+        t.begin_edit();
+        assert!(matches!(t.modal, Modal::None), "Enter must not open an editor");
+        // Arrows step (and wrap) through auto/low/high.
+        t.adjust(1.0);
+        assert_eq!(t.current_effort(), "low");
+        t.adjust(1.0);
+        assert_eq!(t.current_effort(), "high");
+        t.adjust(1.0);
+        assert_eq!(t.current_effort(), "", "wraps back to auto");
+        t.adjust(-1.0);
+        assert_eq!(t.current_effort(), "high", "wraps back to the last level");
+        // Picking a model that does not take the level clears it.
+        t.pick_model("mystery");
+        assert_eq!(t.current_effort(), "", "incompatible effort cleared");
+        assert_eq!(t.current_model(), "mystery");
     }
 
     #[test]

@@ -567,6 +567,8 @@ impl Provider for Ollama {
                     name: text_of_detail("family"),
                     context: None,
                     price: bits.join(" \u{b7} "),
+                    efforts: Vec::new(),
+                    reasoning: None,
                 })
             })
             .collect()

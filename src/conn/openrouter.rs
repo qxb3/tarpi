@@ -39,7 +39,7 @@ impl Provider for OpenRouter {
     }
 
     fn params(&self) -> Vec<ParamDef> {
-        OpenAi
+        let mut defs: Vec<ParamDef> = OpenAi
             .params()
             .into_iter()
             .filter(|d| d.key != "use_tokenizer" && d.key != "ignore_eos")
@@ -55,7 +55,11 @@ impl Provider for OpenRouter {
                     d
                 }
             })
-            .collect()
+            .collect();
+        if let Some(i) = defs.iter().position(|d| d.key == "model") {
+            defs.insert(i + 1, OpenAi::reasoning_effort_param());
+        }
+        defs
     }
 
     fn presets(&self) -> Vec<Preset> {
@@ -87,6 +91,14 @@ impl Provider for OpenRouter {
         if let Some(m) = body.as_object_mut() {
             // llama.cpp's spelling of the repetition penalty: not an OpenRouter field.
             m.remove("repeat_penalty");
+            // OpenRouter spells the effort as a `reasoning` object, not
+            // the flat `reasoning_effort` field (an *Extra request
+            // fields* `reasoning` object of your own wins over it).
+            if let Some(effort) = m.remove("reasoning_effort") {
+                if !m.contains_key("reasoning") {
+                    m.insert("reasoning".to_string(), json!({ "effort": effort }));
+                }
+            }
         }
         body
     }
@@ -174,6 +186,8 @@ impl Provider for OpenRouter {
                         .to_string(),
                     context,
                     price: price_of(m.get("pricing")),
+                    efforts: super::efforts_of(m),
+                    reasoning: super::reasoning_of_entry(m),
                 })
             })
             .collect()

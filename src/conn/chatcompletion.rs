@@ -125,7 +125,7 @@ impl Provider for Chat {
     // except `model`: here it is just **Model**, picked from the server's
     // own list (see `model_source`).
     fn params(&self) -> Vec<ParamDef> {
-        OpenAi.params()
+        let mut defs: Vec<ParamDef> = OpenAi.params()
             .into_iter()
             .map(|d| {
                 if d.key == "model" {
@@ -138,7 +138,11 @@ impl Provider for Chat {
                     d
                 }
             })
-            .collect()
+            .collect();
+        if let Some(i) = defs.iter().position(|d| d.key == "model") {
+            defs.insert(i + 1, OpenAi::reasoning_effort_param());
+        }
+        defs
     }
 
     fn presets(&self) -> Vec<Preset> {
@@ -347,6 +351,8 @@ impl Provider for Chat {
                         .to_string(),
                     context,
                     price: String::new(),
+                    efforts: super::efforts_of(m),
+                    reasoning: super::reasoning_of_entry(m),
                 })
             })
             .collect()
@@ -462,8 +468,11 @@ mod tests {
         assert!(Chat.uses_chat_messages());
         assert_eq!(Chat.generate_path(), "/v1/chat/completions");
         assert_eq!(Chat.textgen_type(), crate::textgen::CHAT_TYPE);
-        // The settings are the OpenAI-compatible ones.
-        assert_eq!(Chat.params().len(), OpenAi.params().len());
+        // The settings are the OpenAI-compatible ones, plus the
+        // reasoning-effort selector (Chat/OpenRouter only).
+        assert_eq!(Chat.params().len(), OpenAi.params().len() + 1);
+        assert!(Chat.params().iter().any(|d| d.key == "reasoning_effort"));
+        assert!(!OpenAi.params().iter().any(|d| d.key == "reasoning_effort"));
         assert_eq!(Chat.presets().len(), OpenAi.presets().len());
     }
 
@@ -495,6 +504,64 @@ mod tests {
         assert_eq!(l[1].context, Some(32768));
         assert_eq!(l[2].name, "Named Model");
         assert!(Chat.parse_models(&json!({"nope": []})).is_empty());
+    }
+
+    #[test]
+    fn effort_levels_follow_the_model() {
+        use super::super::{efforts_for_model, ModelEntry};
+        // Declared levels win over heuristics.
+        let declared = ModelEntry {
+            id: "x".into(),
+            efforts: vec!["low".into(), "high".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            efforts_for_model("gpt-5", Some(&declared)),
+            ["low", "high"]
+        );
+        // Known families by id.
+        assert_eq!(
+            efforts_for_model("openai/gpt-5", None),
+            ["minimal", "low", "medium", "high"]
+        );
+        assert_eq!(
+            efforts_for_model("openai/gpt-5.1-chat", None),
+            ["none", "minimal", "low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            efforts_for_model("anthropic/claude-sonnet-4", None),
+            ["low", "medium", "high", "max"]
+        );
+        assert_eq!(
+            efforts_for_model("some/local-model", None),
+            ["low", "medium", "high"]
+        );
+        // The list parsers pick up declared levels where servers spell them.
+        let body = json!({"data": [
+            {"id": "a", "reasoning_efforts": ["Low", "HIGH", "low"]},
+            {"id": "b", "reasoning": {"efforts": ["minimal", "low"]}}
+        ]});
+        let l = Chat.parse_models(&body);
+        assert_eq!(l[0].efforts, ["low", "high"]);
+        assert_eq!(l[1].efforts, ["minimal", "low"]);
+        // Fetched `supported_parameters` gates the selector: naming
+        // `reasoning` enables it (levels by id heuristic when none are
+        // declared), omitting it means the model takes no effort at all.
+        let body = json!({"data": [
+            {"id": "r1", "supported_parameters": ["temperature", "reasoning"]},
+            {"id": "plain", "supported_parameters": ["temperature", "top_p"]}
+        ]});
+        let l = Chat.parse_models(&body);
+        assert_eq!(l[0].reasoning, Some(true));
+        assert_eq!(l[1].reasoning, Some(false));
+        assert_eq!(
+            efforts_for_model("r1", Some(&l[0])),
+            ["low", "medium", "high"]
+        );
+        assert!(
+            efforts_for_model("plain", Some(&l[1])).is_empty(),
+            "a model whose fetched entry names no reasoning takes no effort"
+        );
     }
 
     #[test]
