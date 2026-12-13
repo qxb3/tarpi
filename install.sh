@@ -1,0 +1,240 @@
+#!/bin/sh
+# tarpi installer: prebuilt binary from the latest GitHub release, a build
+# from source, or the AUR package — your choice.
+#
+#   curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh -s -- --method source
+#
+# Options:
+#   --method binary|source|aur   install method (default: binary when a
+#                                prebuilt asset exists for this system,
+#                                otherwise source)
+#   --version vX.Y.Z             release to install (default: latest)
+#   --prefix DIR                 install prefix for binary/source
+#                                (default: ~/.local/bin)
+#
+# Environment equivalents: TARPI_VERSION, PREFIX.
+set -eu
+
+REPO="qxb3/tarpi"
+PREFIX="${PREFIX:-$HOME/.local/bin}"
+METHOD="${METHOD:-auto}"
+VERSION="${TARPI_VERSION:-}"
+WORK=""
+
+usage() {
+    cat <<'EOF'
+tarpi installer
+
+usage: install.sh [--method binary|source|aur] [--version vX.Y.Z] [--prefix DIR]
+
+  --method binary   download the prebuilt release binary for this system
+                    (default when one exists; checksum-verified)
+  --method source   download the release tarball and build it with cargo
+  --method aur      install tarpi-bin from the AUR with yay or paru
+  --version vX.Y.Z  install that release instead of the latest
+  --prefix DIR      where to put the binary (default ~/.local/bin)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --method) METHOD=$2; shift 2 ;;
+        --method=*) METHOD=${1#--method=}; shift ;;
+        --version) VERSION=$2; shift 2 ;;
+        --version=*) VERSION=${1#--version=}; shift ;;
+        --prefix) PREFIX=$2; shift 2 ;;
+        --prefix=*) PREFIX=${1#--prefix=}; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "install.sh: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+case "$METHOD" in
+    auto|binary|source|aur) ;;
+    *) echo "install.sh: unknown method: $METHOD (binary, source or aur)" >&2; exit 2 ;;
+esac
+
+cleanup() {
+    [ -n "$WORK" ] && rm -rf "$WORK"
+}
+trap cleanup 0 HUP INT TERM
+
+mkwork() {
+    WORK=$(mktemp -d)
+}
+
+# download URL DEST / fetch URL (to stdout)
+if command -v curl >/dev/null 2>&1; then
+    download() { curl -fsSL -o "$2" "$1"; }
+elif command -v wget >/dev/null 2>&1; then
+    download() { wget -q -O "$2" "$1"; }
+else
+    echo "install.sh: need curl or wget to download tarpi" >&2
+    exit 1
+fi
+
+latest_version() {
+    # The /releases/latest redirect lands on /releases/tag/<version>.
+    url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+        "https://github.com/$REPO/releases/latest" 2>/dev/null || true)
+    [ -n "$url" ] && printf '%s\n' "${url##*/}"
+}
+
+resolve_version() {
+    if [ -z "$VERSION" ]; then
+        VERSION=$(latest_version || true)
+    fi
+    if [ -z "$VERSION" ]; then
+        echo "install.sh: could not find the latest tarpi release" >&2
+        echo "             (network needed; or pass --version vX.Y.Z)" >&2
+        exit 1
+    fi
+    case "$VERSION" in
+        v*) ;;
+        *) VERSION="v$VERSION" ;;
+    esac
+}
+
+# The prebuilt asset name for this system, empty if none exists.
+detect_asset() {
+    arch=$(uname -m)
+    case "$arch" in
+        x86_64|amd64) a=x86_64 ;;
+        aarch64|arm64) a=aarch64 ;;
+        armv7*|armhf) a=armv7 ;;
+        *) a="" ;;
+    esac
+    [ -z "$a" ] && return 0
+
+    android=0
+    [ -n "${TERMUX_VERSION:-}" ] && android=1
+    [ "$(uname -o 2>/dev/null || true)" = "Android" ] && android=1
+
+    if [ "$android" -eq 1 ]; then
+        case "$a" in
+            x86_64) echo "tarpi-x86_64-linux-android" ;;
+            aarch64) echo "tarpi-aarch64-linux-android" ;;
+            armv7) echo "tarpi-armv7-linux-androideabi" ;;
+        esac
+    else
+        case "$a" in
+            x86_64) echo "tarpi-x86_64-unknown-linux-gnu" ;;
+            aarch64) echo "tarpi-aarch64-unknown-linux-gnu" ;;
+            armv7) echo "tarpi-armv7-unknown-linux-gnueabihf" ;;
+        esac
+    fi
+}
+
+install_binary_dest() {
+    # $1 = path of the downloaded binary, $2 = asset name (for checksums)
+    dest="$PREFIX/tarpi"
+    mkdir -p "$PREFIX"
+    cp "$1" "$dest"
+    chmod +x "$dest"
+    echo "installed: $dest"
+}
+
+verify_checksum() {
+    # $1 = asset name, $2 = downloaded binary path. Warns and skips when no
+    # checksum is available; fails hard on a mismatch.
+    command -v sha256sum >/dev/null 2>&1 || return 0
+    expected=""
+    if download "https://github.com/$REPO/releases/download/$VERSION/$1.sha256" "$WORK/sum.txt" 2>/dev/null; then
+        expected=$(cut -d' ' -f1 "$WORK/sum.txt")
+    elif download "https://github.com/$REPO/releases/download/$VERSION/SHA256SUMS-android" "$WORK/sum.txt" 2>/dev/null; then
+        expected=$(awk -v a="$1" '$2 == a { print $1; exit }' "$WORK/sum.txt")
+    fi
+    if [ -z "$expected" ]; then
+        echo "warning: no checksum published for $1; skipping verification" >&2
+        return 0
+    fi
+    actual=$(sha256sum "$2" | cut -d' ' -f1)
+    if [ "$actual" != "$expected" ]; then
+        echo "install.sh: checksum mismatch for $1" >&2
+        echo "  expected $expected" >&2
+        echo "  got      $actual" >&2
+        exit 1
+    fi
+    echo "checksum verified: $1"
+}
+
+install_binary() {
+    # $1 = asset name
+    resolve_version
+    mkwork
+    url="https://github.com/$REPO/releases/download/$VERSION/$1"
+    echo "downloading tarpi $VERSION ($1)..."
+    if ! download "$url" "$WORK/tarpi"; then
+        return 1
+    fi
+    verify_checksum "$1" "$WORK/tarpi"
+    install_binary_dest "$WORK/tarpi"
+}
+
+install_source() {
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "install.sh: cargo not found. Install Rust from https://rustup.rs" >&2
+        echo "             then re-run with --method source, or use --method binary." >&2
+        exit 1
+    fi
+    resolve_version
+    mkwork
+    echo "building tarpi $VERSION from source (this takes a few minutes)..."
+    download "https://github.com/$REPO/archive/refs/tags/$VERSION.tar.gz" "$WORK/tarpi.tar.gz"
+    tar -xzf "$WORK/tarpi.tar.gz" -C "$WORK"
+    (cd "$WORK/tarpi-${VERSION#v}" && cargo build --release --locked)
+    install_binary_dest "$WORK/tarpi-${VERSION#v}/target/release/tarpi"
+}
+
+install_aur() {
+    if command -v yay >/dev/null 2>&1; then
+        yay -S --noconfirm tarpi-bin
+    elif command -v paru >/dev/null 2>&1; then
+        paru -S --noconfirm tarpi-bin
+    else
+        echo "install.sh: no AUR helper (yay/paru) found." >&2
+        echo "             Install one, or use --method binary / --method source." >&2
+        exit 1
+    fi
+}
+
+report_installed() {
+    if [ -x "$PREFIX/tarpi" ]; then
+        "$PREFIX/tarpi" --version || true
+        case ":$PATH:" in
+            *":$PREFIX:"*) ;;
+            *) echo "note: $PREFIX is not on your PATH; add it or run $PREFIX/tarpi directly." ;;
+        esac
+    elif command -v tarpi >/dev/null 2>&1; then
+        tarpi --version || true
+    fi
+}
+
+case "$METHOD" in
+    aur)
+        install_aur
+        ;;
+    source)
+        install_source
+        ;;
+    binary)
+        asset=$(detect_asset)
+        if [ -z "$asset" ]; then
+            echo "install.sh: no prebuilt binary for this system (use --method source)" >&2
+            exit 1
+        fi
+        install_binary "$asset"
+        ;;
+    auto)
+        asset=$(detect_asset)
+        if [ -n "$asset" ] && install_binary "$asset"; then
+            :
+        else
+            echo "no usable prebuilt binary here; building from source instead..." >&2
+            install_source
+        fi
+        ;;
+esac
+
+report_installed

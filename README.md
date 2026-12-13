@@ -44,7 +44,7 @@ computer (llama.cpp, Ollama, LM Studio, ...) or one you reach over the internet
 ## what you need
 
 1. **A terminal.** Any one works. On a phone, use [Termux](https://termux.dev).
-2. **Rust**, to build the program. Get it from [rustup.rs](https://rustup.rs) (one command, takes a minute).
+2. **Rust** — only if you build tarpi yourself (see [install](#install) below; the one-command installer doesn't need it). Get it from [rustup.rs](https://rustup.rs) (one command, takes a minute).
 3. **An AI model that tarpi can talk to.** The easiest way to start is
    [llama.cpp](https://github.com/ggml-org/llama.cpp) or [Ollama](https://ollama.com) on your own computer.
 
@@ -54,6 +54,36 @@ computer (llama.cpp, Ollama, LM Studio, ...) or one you reach over the internet
 > a chat model, the *chat completions* API (`/v1/chat/completions`).
 
 ## install
+
+### The one-command installer (recommended)
+
+```
+$ curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
+```
+
+Downloads the latest release binary for your system (Linux x86_64 / aarch64 /
+armv7, Android/Termux), verifies its checksum, and installs it to
+`~/.local/bin`. On a system with no prebuilt binary it falls back to building
+from source with cargo. Options, passed after `sh -s --`, e.g.
+`... | sh -s -- --method source`:
+
+- `--method binary|source|aur` — force the prebuilt binary, a cargo build
+  from source, or the AUR package (below) instead of auto-detecting.
+- `--version v0.10.1` — install that release instead of the latest.
+- `--prefix DIR` — install somewhere other than `~/.local/bin`.
+
+### Arch Linux (AUR)
+
+```
+$ yay -S tarpi-bin      # or: paru -S tarpi-bin
+```
+
+`tarpi-bin` installs the prebuilt release binary. `yay -S tarpi` (or
+`paru -S tarpi`) builds the same program from source instead. The two
+conflict with each other, so switching between them with yay/paru replaces
+one with the other.
+
+### Manual build (cargo)
 
 Open a terminal in the tarpi folder and run these two commands:
 

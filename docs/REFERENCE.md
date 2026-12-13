@@ -944,6 +944,18 @@ Enter sends. For a new line, use the Termux extra-keys row: ALT then Enter, or C
 
 ## Build
 
+The easiest way is the one-command installer — it downloads the latest release binary for your system (Linux x86_64 / aarch64 / armv7, Android/Termux), verifies its checksum, and installs it to `~/.local/bin` (falling back to a source build where no binary exists):
+
+```
+curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
+```
+
+Options after `sh -s --`: `--method binary|source|aur`, `--version vX.Y.Z`, `--prefix DIR`.
+
+On Arch Linux the AUR packages do the same job: `yay -S tarpi-bin` (or `paru -S tarpi-bin`) installs the prebuilt release binary, `yay -S tarpi` builds from source; the two conflict, so yay/paru replaces one with the other when switching.
+
+By hand, with cargo:
+
 ```
 cargo build --release
 cp target/release/tarpi ~/.local/bin/
