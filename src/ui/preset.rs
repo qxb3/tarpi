@@ -70,13 +70,7 @@ pub fn draw_preset_screen(
         PresetScreenKind::Vars => format!("preset variables \u{b7} {}", preset.name),
         PresetScreenKind::Lint => format!("preset lint \u{b7} {}", preset.name),
     };
-    let inner = crate::ui::screen_panel(
-        f,
-        area,
-        &title,
-        true,
-        theme.element_bg,
-    );
+    let inner = crate::ui::screen_panel(f, area, &title, true);
     let rows = row_text(screen, preset, provider);
     let height = inner.height as usize;
     let footer_rows = 2usize;

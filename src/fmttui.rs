@@ -890,16 +890,11 @@ pub(crate) fn mode_tag(input: &Input) -> Span<'static> {
             }
         }
     };
-    // The Modern theme's tags are plain coloured text; the Default theme's sit
-    // on the border, filled like the chat box's tag.
-    let style = if theme::current().filled_windows {
-        Style::default().fg(color).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-            .fg(theme::badge_fg())
-            .bg(color)
-            .add_modifier(Modifier::BOLD)
-    };
+    // Tags sit on the border, filled like the chat box's tag.
+    let style = Style::default()
+        .fg(theme::badge_fg())
+        .bg(color)
+        .add_modifier(Modifier::BOLD);
     Span::styled(tag, style)
 }
 
@@ -927,14 +922,13 @@ pub(crate) fn draw_multi_marked(
     marks: &[(usize, usize)],
 ) -> (Option<(u16, u16)>, Rect) {
     let theme = theme::current();
-    let modern = theme.filled_windows;
     let w = if m.single {
         area.width.saturating_sub(4).clamp(20, 64)
     } else {
         area.width.saturating_sub(4).clamp(20, 110)
     };
-    // A border costs two columns, a filled panel pads its content in two.
-    let pad = if modern { 4 } else { 2 };
+    // A border costs two columns.
+    let pad = 2;
     let iw = (w as usize).saturating_sub(pad).max(1);
     let (lines, (cr, cc), starts) = ui::layout_input(&m.input.text, m.input.cursor, iw);
     // Text rows: what the text needs, at least one (a few more for the story
@@ -1026,56 +1020,6 @@ pub(crate) fn draw_multi_marked(
         Some((_, false)) if !command => Style::default().fg(theme::success()),
         _ => Style::default().fg(theme::muted()),
     };
-    // In the Modern theme the mode tag and the hint share the window's last
-    // row, under a padding row; the Default theme keeps the hint inside the
-    // box and the tag on its bottom border.
-    let (ox, oy) = if modern { (2, 2) } else { (1, 1) };
-    if modern {
-        f.render_widget(Clear, rect);
-        // The window is one shade lighter than the screen's own panels.
-        f.render_widget(
-            Paragraph::new("").style(Style::default().bg(theme.element_bg)),
-            rect,
-        );
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                format!(" {title}"),
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ))
-            .style(Style::default().bg(theme.element_bg)),
-            Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(1), 1),
-        );
-        f.render_widget(
-            Paragraph::new(shown),
-            Rect::new(
-                rect.x + ox,
-                rect.y + oy,
-                rect.width.saturating_sub(pad as u16),
-                rows as u16,
-            ),
-        );
-        let tag_w = if vim { 10 } else { 0 };
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        if vim {
-            spans.push(mode_tag(&m.input));
-            spans.push(Span::raw(" "));
-        }
-        spans.push(Span::styled(
-            clip(&bottom, iw.saturating_sub(tag_w)),
-            bstyle,
-        ));
-        f.render_widget(
-            Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.element_bg)),
-            Rect::new(
-                rect.x + ox,
-                rect.y + rect.height - 1,
-                rect.width.saturating_sub(pad as u16),
-                1,
-            ),
-        );
-    } else {
         shown.push(Line::from(Span::styled(clip(&bottom, iw), bstyle)));
         let mut block = Block::default()
             .borders(Borders::ALL)
@@ -1087,7 +1031,7 @@ pub(crate) fn draw_multi_marked(
             block = block.title_bottom(Line::from(mode_tag(&m.input)));
         }
         f.render_widget(Paragraph::new(shown).block(block), rect);
-    }
+    let (ox, oy) = (1, 1);
     if command {
         let col = ox as usize + dwidth(&m.input.command_text().to_string());
         f.set_cursor_position((
@@ -1141,7 +1085,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     f.render_widget(Paragraph::new(Line::from(title)), chunks[0]);
 
     // ---- settings
-    let inner = ui::screen_panel(f, chunks[1], "Settings", true, theme::current().panel_bg);
+    let inner = ui::screen_panel(f, chunks[1], "Settings", true);
     t.rows_rect = inner;
 
     let h = inner.height as usize;
@@ -1244,7 +1188,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::Presets(sec, sel) = &t.modal {
         let list = formatting::presets(*sec);
         let rect = centered(area, 70, list.len() as u16 + 4);
-        let inner = ui::screen_panel(f, rect, &format!("{} presets", sec.title()), true, theme::current().element_bg);
+        let inner = ui::screen_panel(f, rect, &format!("{} presets", sec.title()), true);
         let inner_w = inner.width as usize;
         // The list scrolls when the window is shorter than it.
         let vis = (rect.height as usize).saturating_sub(3).max(1);

@@ -77,7 +77,7 @@ def type_line(text: str) -> None:
 def fresh_xdg(tag: str) -> Path:
     xdg = ROOT / "target" / "harness" / f"preset-{tag}"
     harness.XDG = xdg
-    harness.write_fixture("default")
+    harness.write_fixture()
     return xdg / "tarpi"
 
 
@@ -591,10 +591,10 @@ def sc_sync() -> None:
     server_xdg = ROOT / "target" / "harness" / "preset-sync-server"
     harness.XDG = server_xdg
     shutil.rmtree(server_xdg, ignore_errors=True)
-    harness.write_fixture("default")
+    harness.write_fixture()
     scfg = server_xdg / "tarpi"
     (scfg / "config.yaml").write_text(
-        "theme: default\nsync:\n  items: [chat, api, system, config, preset]\n  serve_trust_all: true\n"
+        "sync:\n  items: [chat, api, system, config, preset]\n  serve_trust_all: true\n"
     )
     write_mini_preset(scfg, active=True)
     port = 17878

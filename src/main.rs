@@ -601,8 +601,6 @@ async fn main() -> Result<()> {
         None => {}
     }
     let cfg = config::load()?;
-    // The look of every screen (`theme:` in config.yaml).
-    theme::set(cfg.theme());
     // Copies of card lorebooks saved by an older version may name the wrong character.
     lorestore::repair_at_startup(config::lorebooks_dir(), &charstore::list());
 

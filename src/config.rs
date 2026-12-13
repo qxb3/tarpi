@@ -24,9 +24,6 @@ pub struct FileConfig {
     /// (`/char`, `/persona`, `/lore`): misspelled words get a red underline.
     /// Default false (off).
     pub spellcheck: Option<bool>,
-    /// The look of the screens: `default` (cyan borders) or
-    /// `modern` (flat, after opencode's TUI). Default `default`.
-    pub theme: Option<String>,
     /// `sync:` section: sharing between devices (`tarpi serve` / `tarpi connect`).
     sync: Option<SyncSection>,
     mouse: Option<MouseConfig>,
@@ -348,14 +345,6 @@ impl FileConfig {
         self.msg_separator.clone().unwrap_or_default()
     }
 
-    /// The theme the screens are drawn with. Unknown names are refused by
-    /// `load`; an old config without the key gets the Default theme.
-    pub fn theme(&self) -> crate::theme::Kind {
-        self.theme
-            .as_deref()
-            .and_then(crate::theme::Kind::parse)
-            .unwrap_or(crate::theme::Kind::Default)
-    }
 }
 
 /// A commented starting point, written the first time tarpi runs without
@@ -386,12 +375,6 @@ const TEMPLATE: &str = "\
 # line), and the character's and your persona's names are always accepted.
 # Off by default.
 # spellcheck: false
-
-# The look of the screens: default (cyan borders, the one
-# tarpi has always had) or modern (flat and quiet, after opencode's TUI: a
-# shaded borderless composer with a filled SEND chip, rails instead of boxes,
-# and your terminal's own colours).
-# theme: default
 
 # Sharing between devices (`tarpi serve` / `tarpi connect`).
 sync:
@@ -658,15 +641,6 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
             yaml.display(),
             cfg.msg_separator().ch
         );
-    }
-    if let Some(name) = &cfg.theme {
-        if crate::theme::Kind::parse(name).is_none() {
-            bail!(
-                "{}: theme must be default or modern, got '{}'",
-                yaml.display(),
-                name
-            );
-        }
     }
     if let Some(items) = &cfg.sync().items {
         // The names the serving machine may list under `sync: items:`.

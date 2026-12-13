@@ -128,8 +128,6 @@ impl App {
     /// come here). `serve_url` / `serve_trust_all` are only read when
     /// `tarpi serve` / `tarpi connect` start, so they need a restart.
     pub fn apply_config(&mut self, cfg: &config::FileConfig) {
-        // The look of every screen (`theme:`): a save in `/config` applies it live.
-        crate::theme::set(cfg.theme());
         self.vim = cfg.vim().enabled;
         self.input.configure(cfg.vim().enabled, cfg.vim().keys());
         self.input.set_autopair(cfg.autopair.unwrap_or(true));

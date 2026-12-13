@@ -67,14 +67,12 @@ impl Component for CommandMenu<'_> {
         let desc_w = list.iter().map(|c| cols_of(c.desc)).max().unwrap_or(0);
         let want = 1 + label_w + 2 + desc_w + 1;
         // A border costs two columns; a filled panel pads its content in two.
-        let pad = if theme.filled_windows { 4 } else { 2 };
+        let pad = 2;
         let w = (want as u16 + pad).min(self.input_area.width).max(4);
         let iw = (w - pad) as usize;
         let overflow = list.len() > shown;
         let h = shown as u16 + theme.window_chrome(false, overflow);
-        // The Modern theme keeps the menu off the screen's edge, lined up with
-        // the text inside the composer.
-        let indent = if theme.filled_windows { 2 } else { 0 };
+        let indent = 0;
         let rect = Rect::new(
             self.input_area.x + indent,
             self.input_area.y - h,
@@ -82,7 +80,7 @@ impl Component for CommandMenu<'_> {
             h,
         );
 
-        let mut panel = Panel::plain().fill(theme.element_bg);
+        let mut panel = Panel::plain();
         if overflow {
             panel = panel.bottom_line(Line::from(Span::styled(
                 format!(" {}/{} ", sel + 1, list.len()),
@@ -95,7 +93,7 @@ impl Component for CommandMenu<'_> {
             rows.push(menu_line(
                 &label(c),
                 c.desc,
-                if theme.is_modern() { theme.fg } else { theme.accent },
+                theme.accent,
                 label_w,
                 iw,
                 n == sel,
@@ -145,14 +143,14 @@ impl CommandMenu<'_> {
         let label_w = list.iter().map(|e| cols_of(&label(e))).max().unwrap_or(0);
         let desc_w = list.iter().map(|e| cols_of(&desc(e))).max().unwrap_or(0);
         let want = 1 + label_w + 2 + desc_w + 1;
-        let pad = if theme.filled_windows { 4 } else { 2 };
+        let pad = 2;
         let w = (want.min(u16::MAX as usize - pad as usize) as u16 + pad)
             .min(input_area.width)
             .max(4);
         let iw = (w - pad) as usize;
         let overflow = list.len() > shown;
         let h = shown as u16 + theme.window_chrome(false, overflow);
-        let indent = if theme.filled_windows { 2 } else { 0 };
+        let indent = 0;
         let rect = Rect::new(
             input_area.x + indent,
             input_area.y - h,
@@ -160,7 +158,7 @@ impl CommandMenu<'_> {
             h,
         );
 
-        let mut panel = Panel::plain().fill(theme.element_bg);
+        let mut panel = Panel::plain();
         if overflow {
             panel = panel.bottom_line(Line::from(Span::styled(
                 format!(" {}/{} ", sel + 1, list.len()),
@@ -271,7 +269,7 @@ pub fn place_spell_menu(
     let want = menu.sugg.iter().map(|s| cols_of(s)).max().unwrap_or(0) + 2;
     let hint = " Tab next \u{b7} Enter pick \u{b7} Esc ";
     let title = format!(" {} ", menu.word);
-    let pad = if theme.filled_windows { 4 } else { 2 };
+    let pad = 2;
     let w = (want.max(cols_of(hint)).max(cols_of(&title)) as u16 + pad)
         .min(screen.width)
         .max(4);
@@ -293,7 +291,7 @@ pub fn place_spell_menu(
             Rect::new(x, y, w, h)
         }
         SpellPlace::Above { input_area, .. } => {
-            let indent = if theme.filled_windows { 2 } else { 0 };
+            let indent = 0;
             Rect::new(
                 input_area.x + indent,
                 input_area.y - h,
@@ -305,7 +303,6 @@ pub fn place_spell_menu(
     let iw = (w - pad).min(rect.width.saturating_sub(pad)) as usize;
 
     let panel = Panel::plain()
-        .fill(theme.element_bg)
         .title_line(Line::from(Span::styled(
             title,
             Style::default()
@@ -323,7 +320,7 @@ pub fn place_spell_menu(
         rows.push(menu_line(
             s,
             "",
-            if theme.is_modern() { theme.fg } else { theme.accent },
+            theme.accent,
             0,
             iw,
             n == menu.sel,
@@ -349,7 +346,7 @@ impl Component for HelpOverlay<'_> {
         let theme = theme::current();
         // Narrow screens: the window takes the full width and long lines wrap.
         let w = 62u16.min(self.area.width);
-        let pad = if theme.filled_windows { 4 } else { 2 };
+        let pad = 2;
         let iw = (w as usize).saturating_sub(pad);
         let wrapped: Vec<String> = HELP.iter().flat_map(|l| wrap_help(l, iw)).collect();
         let chrome = theme.window_chrome(true, true);
@@ -390,7 +387,7 @@ impl Component for PromptOverlay<'_> {
     fn render(&mut self, f: &mut Frame, area: Rect) {
         let theme = theme::current();
         f.render_widget(Clear, area);
-        let pad = if theme.filled_windows { 4 } else { 2 };
+        let pad = 2;
         let iw = (area.width as usize).saturating_sub(pad).max(1);
         let rows = (area.height as usize)
             .saturating_sub(theme.window_chrome(true, true) as usize)
@@ -1072,7 +1069,7 @@ impl Component for ImageModalView<'_> {
         let theme = theme::current();
         let m = &mut *self.m;
         // Inside the frame: `side` columns by `side / 2` rows = `side` x `side` rows.
-        let pad_x = if theme.filled_windows { 4 } else { 2 };
+        let pad_x = 2;
         let chrome = theme.window_chrome(true, true);
         let side = (area.width.saturating_sub(pad_x) as u32)
             .min(area.height.saturating_sub(chrome) as u32 * 2)

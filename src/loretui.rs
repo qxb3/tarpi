@@ -2221,7 +2221,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         Screen::Book => " Settings and entries ",
         Screen::Entry => " Entry ",
     };
-    let inner = screen_panel(f, chunks[1], block_title.trim(), true, theme::current().panel_bg);
+    let inner = screen_panel(f, chunks[1], block_title.trim(), true);
     t.rows_rect = inner;
 
     let h = inner.height as usize;
@@ -2410,7 +2410,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::Toggle(list, sel) = &t.modal {
         let book = t.cur.as_ref();
         let rect = centered(area, 60, (list.len() as u16 + 4).min(area.height));
-        let inner = screen_panel(f, rect, "On for", true, theme::current().element_bg);
+        let inner = screen_panel(f, rect, "On for", true);
         let inner_w = inner.width as usize;
         // One row of the window is the hint under the list.
         let vis = (inner.height as usize).saturating_sub(1).max(1);
@@ -2451,7 +2451,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     // ---- characters with a lorebook
     if let Modal::Chars(list, sel) = &t.modal {
         let rect = centered(area, 70, list.len() as u16 + 4);
-        let inner = screen_panel(f, rect, "Lorebook of a character", true, theme::current().element_bg);
+        let inner = screen_panel(f, rect, "Lorebook of a character", true);
         let inner_w = inner.width as usize;
         let vis = (inner.height as usize).saturating_sub(1).max(1);
         let start = if *sel >= vis { *sel + 1 - vis } else { 0 };

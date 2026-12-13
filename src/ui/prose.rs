@@ -3,19 +3,18 @@
 //! messages. The colocations of the counters (for the mouse) are here too,
 //! since they have to match what is drawn.
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
-use super::text::{char_width, cols_of};
-use crate::theme::{self, Header, Theme};
+use super::text::char_width;
+use crate::theme::{self, Theme};
 
 /// A character with the style it is drawn in.
 pub type StyledChar = (char, Style);
 
 /// Style of one char given the markdown state it sits in. The colours come
-/// from the theme (the Default theme derives them from the terminal, the
-/// Modern theme has its own). `quote_outer` says which one was opened first
+/// from the theme (derived from the terminal). `quote_outer` says which one was opened first
 /// when both are active.
 fn mk_style(
     theme: &Theme,
@@ -368,74 +367,11 @@ pub fn swipe_zone(cur: usize, total: usize, branch: Option<(usize, usize)>) -> (
     (start.saturating_sub(2), start + counter + 2)
 }
 
-/// Shade `lines` as a panel like the composer: `bg` across the full width
-/// (a span's own background, e.g. inline code, is kept), a blank row above
-/// and below inside it, and trailing padding out to `width` so the fill
-/// reaches both edges. The caller has already left the side padding in the
-/// lines themselves. With `rail`, the first span of each line is the rail
-/// in its own column (the composer's `┃`, on the terminal's background):
-/// it is left unshaded, and the blank rows carry it too, so the rail runs
-/// the panel's full height.
-fn panel_block(
-    lines: Vec<Line<'static>>,
-    width: usize,
-    bg: Color,
-    rail: Option<Style>,
-) -> Vec<Line<'static>> {
-    let blank = || match rail {
-        Some(style) => Line::from(vec![
-            Span::styled("\u{2503}", style),
-            Span::styled(
-                " ".repeat(width.saturating_sub(1)),
-                Style::default().bg(bg),
-            ),
-        ]),
-        None => Line::from(Span::styled(
-            " ".repeat(width),
-            Style::default().bg(bg),
-        )),
-    };
-    let mut out = vec![blank()];
-    for line in lines {
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut cols = 0usize;
-        for (i, mut span) in line.spans.into_iter().enumerate() {
-            if !(rail.is_some() && i == 0) && span.style.bg.is_none() {
-                span.style.bg = Some(bg);
-            }
-            cols += cols_of(&span.content);
-            spans.push(span);
-        }
-        if cols < width {
-            spans.push(Span::styled(
-                " ".repeat(width - cols),
-                Style::default().bg(bg),
-            ));
-        }
-        let mut l = Line::from(spans);
-        if rail.is_none() {
-            l.style = Style::default().bg(bg);
-        }
-        out.push(l);
-    }
-    out.push(blank());
-    out
-}
-
 /// Render one chat message: the wrapped body, and the row that separates
 /// it from the next message: a faint line of `sep` (config
-/// `msg_seperator`), or an empty row when that is `None`. No message shows
-/// a name (neither yours nor the character's); the character's messages
-/// keep a header row only for their counters (swipe, branch), when there
-/// are any. The Modern theme has no rules: a
-/// blank row separates messages (except between two of the character's
-/// messages in a row, where the caller passes the configured separator),
-/// and both sides share one two-column
-/// gutter — the character's lines are indented by two columns, and yours
-/// sit in a shaded panel like the composer (a `┃` rail in its own column
-/// outside the panel, the panel colour across the rest of the width, a
-/// blank row above and below the text inside it, and two columns of
-/// padding at both sides inside it).
+/// `msg_seperator`), or an empty row when that is `None`. A header row
+/// (name badge, branch/swipe counters) is drawn only when a counter has
+/// something to say. Nothing marks a stream in progress: the reply grows.
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 pub fn message_lines(
@@ -445,10 +381,10 @@ pub fn message_lines(
     swipe: Option<(usize, usize)>,
     branch: Option<(usize, usize)>,
     streaming: bool,
-    highlight: bool,
+    _highlight: bool,
     sep: Option<char>,
 ) -> Vec<Line<'static>> {
-    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, &[], &[]).0
+    message_lines_inner(is_user, text, width, swipe, branch, streaming, _highlight, sep, &[], &[]).0
 }
 
 /// [`message_lines`] with extra colour/dim ranges over the text's
@@ -466,12 +402,12 @@ pub fn message_lines_colored(
     swipe: Option<(usize, usize)>,
     branch: Option<(usize, usize)>,
     streaming: bool,
-    highlight: bool,
+    _highlight: bool,
     sep: Option<char>,
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize) {
-    message_lines_inner(is_user, text, width, swipe, branch, streaming, highlight, sep, colors, mid)
+    message_lines_inner(is_user, text, width, swipe, branch, streaming, _highlight, sep, colors, mid)
 }
 
 /// Recolour styled chars whose plain-text position falls in a range.
@@ -535,23 +471,13 @@ fn message_lines_inner(
     swipe: Option<(usize, usize)>,
     branch: Option<(usize, usize)>,
     streaming: bool,
-    highlight: bool,
+    _highlight: bool,
     sep: Option<char>,
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize) {
     let theme = theme::current();
     let dim = theme.muted_style();
-    let modern = theme.header == Header::Plain;
-    // Your messages in the Modern theme sit in a shaded panel (see below),
-    // with the rail in its own column outside it like the composer's; the
-    // character's lines are indented by two columns.
-    let panel_user = modern && is_user;
-    let rail_style = Style::default().fg(if highlight {
-        theme.success
-    } else {
-        theme.accent
-    });
     // No name header on any message (neither yours nor the character's):
     // the character's keep a header row only when a counter has something
     // to say. Nothing marks a stream in progress: the reply just grows.
@@ -578,16 +504,7 @@ fn message_lines_inner(
         }
     }
     let header_len = out.len();
-    // The character's lines give up two columns on the left; yours give up
-    // the rail's column plus two inside the panel (and two on the right).
-    let indent = modern;
-    let body_w = if panel_user {
-        width.saturating_sub(5)
-    } else if indent {
-        width.saturating_sub(2)
-    } else {
-        width
-    };
+    let body_w = width;
     let mut body: Vec<Line<'static>> = mid.to_vec();
     if text.is_empty() && !streaming {
         body.push(Line::from(Span::styled("(empty message)".to_string(), dim)));
@@ -602,25 +519,9 @@ fn message_lines_inner(
             }
         }
     }
-    if indent {
-        for line in body {
-            let mut spans = if panel_user {
-                vec![Span::styled("\u{2503}", rail_style), Span::raw("  ")]
-            } else {
-                vec![Span::raw("  ")]
-            };
-            spans.extend(line.spans);
-            out.push(Line::from(spans));
-        }
-    } else {
-        out.extend(body);
-    }
-    if panel_user {
-        out = panel_block(out, width, theme.panel_bg, Some(rail_style));
-    }
+    out.extend(body);
     // The row under this message: the configured separator line when the
-    // caller passed one (every message in the Default theme; in the Modern
-    // one only between two LLM messages in a row), else a blank row.
+    // caller passed one (every message), else a blank row.
     out.push(match sep {
         Some(c) => {
             // A wide character takes two columns: fewer of them fill the row.

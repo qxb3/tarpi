@@ -4,8 +4,7 @@
 //! and draws itself into a rectangle: the title bar, the messages, the input
 //! box, the status row, the menus, the windows. They share the primitives in
 //! [`widgets`] (panels, buttons, menu rows) and take every colour, border and
-//! small layout decision from [`crate::theme`], so the Default and Modern
-//! themes are the same components with a different theme behind them.
+//! small layout decision from [`crate::theme`].
 //!
 //! | module | what it draws |
 //! | --- | --- |
@@ -144,7 +143,7 @@ mod tests {
     use crate::app::App;
     use crate::character::Character;
     use crate::chat::{self, ChatState};
-    use crate::theme::{self, Kind};
+    use crate::theme::{self};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     use serde_json::json;
@@ -188,131 +187,10 @@ mod tests {
         out
     }
 
-    /// The Modern theme's windows are solid: the composer and the dialogs sit
-    /// on `panel_bg`, not on the terminal's own background.
-    #[test]
-    fn modern_panels_are_filled() {
-        use ratatui::style::Color;
-        let _guard = THEME_LOCK.lock().unwrap();
-        theme::set(Kind::Modern);
-        let t = theme::current();
-        assert_ne!(t.panel_bg, Color::Reset);
-        let mut app = sample_app();
-        let backend = TestBackend::new(80, 24);
-        let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let row = |needle: &str| {
-            (0..buf.area.height).find(|&y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-                    .contains(needle)
-            })
-        };
-        // The borderless composer is still a filled panel, one column in: the
-        // `┃` rail stands in that first column, on the terminal's own
-        // background, touching the panel.
-        let y = app.input_text_area.y;
-        assert_eq!(buf[(0, y)].bg, Color::Reset);
-        assert_eq!(buf[(0, y)].symbol(), "\u{2503}");
-        assert_eq!(buf[(0, y)].fg, t.accent);
-        for x in 1..80 {
-            assert_eq!(buf[(x, y)].bg, t.panel_bg, "composer cell {x}");
-        }
-        // The mode tag is plain coloured text (no fill), and the send label
-        // is plain bold text in the accent colour on the same footer row, at
-        // the panel's right edge.
-        let y = row("INSERT").expect("mode row");
-        assert_eq!(buf[(3, y)].fg, t.success);
-        assert_eq!(buf[(3, y)].bg, t.panel_bg);
-        let sy = row("SEND").expect("send label");
-        assert_eq!(sy, y, "send label shares the badge row");
-        let sx = (0..80u16)
-            .find(|&x| {
-                (x..x + 4)
-                    .map(|x| buf[(x, sy)].symbol())
-                    .collect::<String>()
-                    == "SEND"
-            })
-            .expect("send label column");
-        assert_eq!(buf[(sx, sy)].fg, t.accent);
-        assert!(buf[(sx, sy)].modifier.contains(ratatui::style::Modifier::BOLD));
-        assert_eq!(buf[(sx, sy)].bg, t.panel_bg);
-        // The rail runs the panel's height: a full `┃` down to the footer
-        // row, then a heavy-up stub (`╹`, the top half of `┃`) on the
-        // padding row under it, connecting to the rail above and ending
-        // half a cell down with the panel instead of dangling past it.
-        assert_eq!(buf[(0, y)].symbol(), "\u{2503}", "rail at the footer row");
-        assert_eq!(buf[(0, y)].bg, Color::Reset, "rail bg at the footer row");
-        assert_eq!(buf[(0, y + 1)].symbol(), "\u{2579}", "rail foot stub");
-        assert_eq!(buf[(0, y + 1)].fg, t.accent, "rail foot fg");
-        assert_eq!(buf[(0, y + 1)].bg, Color::Reset, "rail foot bg");
-        // One row of padding sits under the badge row, but only half-height:
-        // upper-half blocks in the panel colour on the terminal's own
-        // background, running on unbroken from the badge row for half a
-        // cell (no black gap), so the panel ends there.
-        // Then the status row directly under the padding row, on the
-        // terminal's own background (no empty row between them): it is the
-        // session line now (no title bar above the chat).
-        for x in 1..80 {
-            assert_eq!(buf[(x, y + 1)].symbol(), "\u{2580}", "composer foot cell {x}");
-            assert_eq!(buf[(x, y + 1)].fg, t.panel_bg, "composer foot fg {x}");
-            assert_eq!(buf[(x, y + 1)].bg, Color::Reset, "composer foot bg {x}");
-        }
-        let status = y + 2;
-        assert_eq!(buf[(0, status)].bg, Color::Reset);
-        assert_eq!(buf[(0, status)].symbol(), "T", "session line has no rail");
-        assert_eq!(row("Tarpi/Tarpi01"), Some(status), "session line under the composer");
-        assert!(row("1 message").is_some(), "chat totals");
-        assert!(!row("shift+enter").is_some(), "no key hints");
-        // A dialog fills its whole panel, title and hint rows included.
-        app.show_help = true;
-        term.draw(|f| draw(f, &mut app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let y = (0..buf.area.height)
-            .find(|&y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-                    .contains("send (saves")
-            })
-            .expect("help row");
-        for x in 25..55 {
-            assert_eq!(buf[(x, y)].bg, t.panel_bg, "help cell {x}");
-        }
-        // Menus sit on `element_bg`, one shade lighter than a dialog, and the
-        // chosen row is one quiet step lighter still, right across, with its
-        // label in the accent colour.
-        app.show_help = false;
-        app.input.text = "/".to_string();
-        app.input.cursor = 1;
-        term.draw(|f| draw(f, &mut app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let y = (0..buf.area.height)
-            .find(|&y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-                    .contains("/help (/h)")
-            })
-            .expect("menu row");
-        // Two columns in, so the menu lines up with the composer's text.
-        assert_eq!(buf[(1, y)].bg, Color::Reset);
-        assert_eq!(buf[(2, y)].bg, t.element_bg);
-        assert_eq!(buf[(4, y)].bg, t.selected_bg);
-        assert_eq!(buf[(79, y)].bg, Color::Reset);
-        theme::set(Kind::Default);
-    }
-
     #[test]
     fn templates_are_drawn_in_the_primary_colour() {
         let _guard = THEME_LOCK.lock().unwrap();
-        for kind in [Kind::Default, Kind::Modern] {
-            theme::set(kind);
-            templates_are_drawn_in_the_primary_colour_for();
-        }
-        theme::set(Kind::Default);
+        templates_are_drawn_in_the_primary_colour_for();
     }
 
     fn templates_are_drawn_in_the_primary_colour_for() {
@@ -400,14 +278,10 @@ mod tests {
     }
 
     #[test]
-    fn both_themes_draw_the_whole_chat() {
+    fn draws_the_whole_chat() {
         let _guard = THEME_LOCK.lock().unwrap();
-        for kind in [Kind::Default, Kind::Modern] {
-            theme::set(kind);
-            let kind_name = match kind {
-                Kind::Default => "default",
-                Kind::Modern => "modern",
-            };
+        {
+            let kind_name = "default";
             let mut app = sample_app();
             for (w, h) in [(80, 24), (44, 16), (30, 10), (11, 7)] {
                 let text = screen(&mut app, w, h);
@@ -423,9 +297,7 @@ mod tests {
                 kind_name
             );
             assert!(text.contains("Hello there"), "{}: no message", kind_name);
-            // The empty box has no placeholder, and neither theme shows the
-            // old key hints any more: the Modern theme's bottom row is its
-            // session line.
+            // The empty box has no placeholder and shows no key hints.
             assert!(
                 !text.contains("Ask anything"),
                 "{}: placeholder",
@@ -458,108 +330,6 @@ mod tests {
             assert!(screen(&mut app, 80, 24).contains("Tarpi01"));
             app.picker = None;
         }
-        theme::set(Kind::Default);
-    }
-
-    /// In the Modern theme your own messages sit in a shaded panel like the
-    /// composer: a `┃` rail in its own column outside the panel (on the
-    /// terminal's background, running the panel's full height), the panel
-    /// colour across the rest of the width, a blank row above and below the
-    /// text inside it, and two columns of padding at the sides inside it.
-    /// The character's messages stay unshaded.
-    #[test]
-    fn modern_user_messages_are_panelled() {
-        use ratatui::style::Color;
-        let _guard = THEME_LOCK.lock().unwrap();
-        theme::set(Kind::Modern);
-        let t = theme::current();
-        let mut app = sample_app();
-        app.chat
-            .messages
-            .push(chat::user_message("User", "hello from me"));
-        let backend = TestBackend::new(80, 24);
-        let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let row_text = |y: u16| {
-            (0..buf.area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        };
-        // The messages area leaves the screen's last column alone; the
-        // panel fills the rest of the width from column 1 (column 0 is the
-        // rail's, on the terminal's own background like the composer's).
-        let filled = |y: u16| (1..79u16).all(|x| buf[(x, y)].bg == t.panel_bg);
-        let body = (0..buf.area.height)
-            .find(|&y| row_text(y).contains("hello from me"))
-            .expect("user message row");
-        // The rail in its own column, two columns of padding inside the
-        // panel, the text right after them.
-        assert_eq!(buf[(0, body)].symbol(), "\u{2503}", "rail at the body row");
-        assert_eq!(buf[(0, body)].fg, t.accent, "rail colour");
-        assert_eq!(buf[(0, body)].bg, Color::Reset, "rail on terminal bg");
-        assert_eq!(buf[(1, body)].symbol(), " ");
-        assert_eq!(buf[(2, body)].symbol(), " ");
-        assert_eq!(buf[(3, body)].symbol(), "h");
-        // No name row: your messages carry no persona name. Directly above
-        // the body is the blank panel row (rail included: the rail runs the
-        // panel's full height, blank rows and all), and above that the
-        // unshaded separator row with no rail.
-        assert!(filled(body - 1), "blank row above, shaded");
-        assert_eq!(buf[(0, body - 1)].symbol(), "\u{2503}", "rail at the blank row above");
-        assert_eq!(row_text(body - 1).trim_matches('\u{2503}').trim(), "", "blank row above is blank");
-        assert!(!row_text(body - 1).contains("User"), "no persona name: {}", row_text(body - 1));
-        assert_eq!(buf[(0, body - 2)].symbol(), " ", "no rail on the separator above");
-        assert_eq!(buf[(5, body - 2)].bg, Color::Reset, "separator above unshaded");
-        // A blank panel row below the body (then the separator row, unshaded).
-        assert!(filled(body + 1), "blank row below, shaded");
-        assert_eq!(buf[(0, body + 1)].symbol(), "\u{2503}", "rail at the blank row below");
-        assert_eq!(row_text(body + 1).trim_matches('\u{2503}').trim(), "", "blank row below is blank");
-        assert_eq!(buf[(5, body + 2)].bg, Color::Reset, "separator row unshaded");
-        // The character's greeting above is not shaded.
-        let greet = (0..buf.area.height)
-            .find(|&y| row_text(y).contains("Hello there"))
-            .expect("greeting row");
-        assert_eq!(buf[(5, greet)].bg, Color::Reset, "character message unshaded");
-        theme::set(Kind::Default);
-    }
-
-    /// In the Modern theme the configured separator line appears only
-    /// between two of the character's messages in a row; everywhere else
-    /// (to and from your own messages) it stays a blank row.
-    #[test]
-    fn modern_separator_only_between_llm_messages() {
-        let _guard = THEME_LOCK.lock().unwrap();
-        theme::set(Kind::Modern);
-        let mut app = sample_app();
-        app.msg_sep = Some('\u{254c}');
-        app.chat.messages.push(json!({"mes": "alpha reply", "is_user": false}));
-        app.chat.messages.push(json!({"mes": "beta reply", "is_user": false}));
-        app.chat.messages.push(chat::user_message("User", "my turn"));
-        app.chat.messages.push(json!({"mes": "gamma reply", "is_user": false}));
-        let backend = TestBackend::new(80, 24);
-        let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let row_text = |y: u16| {
-            (0..buf.area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        };
-        let find = |needle: &str| {
-            (0..buf.area.height)
-                .find(|&y| row_text(y).contains(needle))
-                .unwrap_or_else(|| panic!("row with {needle:?}"))
-        };
-        let seps: Vec<u16> = (0..buf.area.height)
-            .filter(|&y| row_text(y).contains('\u{254c}'))
-            .collect();
-        // Greeting -> alpha and alpha -> beta are LLM-to-LLM; beta -> mine
-        // and mine -> gamma are not.
-        assert_eq!(seps.len(), 2, "separator rows: {seps:?}");
-        assert!(find("Hello there") < seps[0] && seps[0] < find("alpha reply"));
-        assert!(find("alpha reply") < seps[1] && seps[1] < find("beta reply"));
-        theme::set(Kind::Default);
     }
 
     /// The separator also applies around a reply that is still streaming,
@@ -568,10 +338,9 @@ mod tests {
     /// under it: no end separator shows while streaming, exactly as none
     /// shows under the last saved message.
     #[test]
-    fn separator_applies_to_a_streaming_reply_in_both_themes() {
+    fn separator_applies_to_a_streaming_reply() {
         let _guard = THEME_LOCK.lock().unwrap();
-        for (kind, expected) in [(Kind::Modern, 1), (Kind::Default, 3)] {
-            theme::set(kind);
+        for expected in [3] {
             let mut app = sample_app();
             app.msg_sep = Some('\u{254c}');
             app.chat.messages.push(chat::user_message("User", "my question"));
@@ -588,58 +357,17 @@ mod tests {
                 .iter()
                 .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
                 .collect();
-            assert_eq!(seps, expected, "separator rows in {:?}:\n{}", kind, dump.join("\n"));
+            assert_eq!(seps, expected, "separator rows:\n{}", dump.join("\n"));
             let streaming_at = dump
                 .iter()
                 .position(|l| l.contains("streaming words"))
                 .expect("streaming row");
             assert!(
                 !dump[streaming_at + 1..].iter().any(|l| l.contains('\u{254c}')),
-                "no separator under the streaming reply in {:?}:\n{}",
-                kind,
+                "no separator under the streaming reply:\n{}",
                 dump.join("\n")
             );
         }
-        theme::set(Kind::Default);
-    }
-
-    /// In the Modern composer footer, Card save and Save are separated by
-    /// the status row's faint `·`, like the totals' separator.
-    #[tokio::test]
-    async fn modern_card_save_has_a_separator_before_save() {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let _guard = THEME_LOCK.lock().unwrap();
-        theme::set(Kind::Modern);
-        let t = theme::current();
-        let mut app = sample_app();
-        // Edit the greeting (the only message): Card save appears.
-        app.on_event(crossterm::event::Event::Key(KeyEvent::new(
-            KeyCode::Char('p'),
-            KeyModifiers::CONTROL,
-        )))
-        .await;
-        let backend = TestBackend::new(80, 24);
-        let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let row_text = |y: u16| {
-            (0..buf.area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        };
-        let y = (0..buf.area.height)
-            .find(|&y| row_text(y).contains("CARD SAVE"))
-            .expect("card save row");
-        assert!(
-            row_text(y).contains("CARD SAVE \u{b7} SAVE"),
-            "separator missing: {}",
-            row_text(y)
-        );
-        let dot = (0..80u16)
-            .find(|&x| buf[(x, y)].symbol() == "\u{b7}")
-            .expect("separator cell");
-        assert_eq!(buf[(dot, y)].fg, t.faint, "separator in the faint colour");
-        theme::set(Kind::Default);
     }
 
     /// The `/new-greeting` modal keeps its buttons inside the window:
@@ -648,7 +376,6 @@ mod tests {
     #[test]
     fn new_greeting_buttons_sit_inside_the_window() {
         let _guard = THEME_LOCK.lock().unwrap();
-        theme::set(Kind::Modern);
         let mut app = sample_app();
         let ge = crate::greetedit::GreetEdit::new(&app.input);
         app.greet_edit = Some(ge);
@@ -671,13 +398,12 @@ mod tests {
         let g = app.greet_edit.as_ref().unwrap();
         assert!(g.window.y <= cancel_row && cancel_row < g.window.y + g.window.height);
         assert_eq!(g.cancel_area.y, cancel_row);
-        assert_eq!(g.cancel_area.x, g.window.x + 2, "cancel at the panel's left edge");
+        assert_eq!(g.cancel_area.x, g.window.x + 1, "cancel at the panel's left edge");
         assert_eq!(g.save_area.y, save_row);
         assert_eq!(
             g.save_area.x + g.save_area.width,
-            g.window.x + g.window.width - 2,
+            g.window.x + g.window.width - 1,
             "save card at the panel's right edge"
         );
-        theme::set(Kind::Default);
     }
 }

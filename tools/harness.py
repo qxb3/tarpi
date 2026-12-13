@@ -5,9 +5,8 @@ Runs the real binary on a pty with a seeded config, a character and a chat,
 keeps the screen in a small terminal emulator (so every cell's colour is
 known, blank ones included) and renders it to a PNG.
 
-    tools/harness.py                       # Modern theme, 100x30
+    tools/harness.py                       # 100x30
     tools/harness.py --size 80x24          # any terminal size
-    tools/harness.py --theme default       # the other theme
     tools/harness.py --paste $'one\\ntwo'   # a multi-line draft in the box
     tools/harness.py --draft 'one|two'     # a draft typed line by line (vim)
     tools/harness.py --keys Escape,q       # key names sent afterwards
@@ -129,10 +128,9 @@ USER = [
 ]
 
 
-def write_fixture(theme: str, messages: int = 97) -> None:
+def write_fixture(messages: int = 97) -> None:
     shutil.rmtree(XDG, ignore_errors=True)
     cfg = (
-        f"theme: {theme}\n"
         "chars_per_token: 3.2\n"
         "msg_seperator:\n"
         "  enabled: true\n"
@@ -589,7 +587,7 @@ def launch(binary: Path, size: tuple[int, int], chat: str, wait: float) -> None:
     with LOCK:
         SCREEN = Screen(cols, rows)
     threading.Thread(target=_reader, daemon=True).start()
-    # Wait for the chat screen: the send label is drawn in both themes.
+    # Wait for the chat screen: the send label is drawn.
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         with LOCK:
@@ -722,7 +720,6 @@ def render(width: int, height: int, out: Path, font_size: int) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--size", default="100x30", help="terminal WxH (default 100x30)")
-    ap.add_argument("--theme", default="modern", help="theme: modern or default")
     ap.add_argument("--chat", default="Mirei01")
     ap.add_argument("--paste", default=None, help="paste this text (\\n for newlines)")
     ap.add_argument(
@@ -763,7 +760,7 @@ def main() -> int:
     if not binary.exists():
         return ap.error("target/debug/tarpi is missing (run cargo build)")
 
-    write_fixture(args.theme)
+    write_fixture()
     launch(binary, (width, height), args.chat, args.wait)
 
     try:

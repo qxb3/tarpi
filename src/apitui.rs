@@ -1442,8 +1442,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     // ---- body: connection list (when wide enough) + settings
     let body = chunks[2];
     let (list_area, set_area) = if body.width >= 65 {
-        // A one-column gutter between the two panels (the Modern theme fills
-        // them, so without it they would merge into one surface).
+        // A one-column gutter between the two panels.
         let parts = Layout::horizontal([
             Constraint::Length(24),
             Constraint::Length(1),
@@ -1457,7 +1456,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 
     t.list_rect = list_area.unwrap_or_default();
     if let Some(la) = list_area {
-        let inner = crate::ui::screen_panel(f, la, "Connections", t.focus_list, theme::current().panel_bg);
+        let inner = crate::ui::screen_panel(f, la, "Connections", t.focus_list);
         let w = inner.width as usize;
         let mut lines: Vec<Line> = Vec::new();
         for (i, c) in t.store.connections.iter().enumerate() {
@@ -1498,7 +1497,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         }
         None => "Settings".to_string(),
     };
-    let inner = crate::ui::screen_panel(f, set_area, &heading, !t.focus_list, theme::current().panel_bg);
+    let inner = crate::ui::screen_panel(f, set_area, &heading, !t.focus_list);
     t.rows_rect = inner;
 
     let h = inner.height as usize;
@@ -1614,7 +1613,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::PickPreset(sel) = &t.modal {
         let presets = t.presets();
         let rect = centered(area, 62, presets.len() as u16 + 4);
-        let inner = crate::ui::screen_panel(f, rect, "Presets (sampler settings)", true, theme::current().element_bg);
+        let inner = crate::ui::screen_panel(f, rect, "Presets (sampler settings)", true);
         let inner_w = inner.width as usize;
         let lines: Vec<Line> = presets
             .iter()
@@ -1646,7 +1645,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     };
     if let Some((filter_s, sel)) = picking {
         let rect = centered(area, 100, area.height.saturating_sub(2));
-        let inner = crate::ui::screen_panel(f, rect, "Pick a model", true, theme::current().element_bg);
+        let inner = crate::ui::screen_panel(f, rect, "Pick a model", true);
         let parts = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -1781,7 +1780,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::PickKind(sel) = &t.modal {
         let kinds = conn::providers();
         let rect = centered(area, 34, kinds.len() as u16 + 4);
-        let inner = crate::ui::screen_panel(f, rect, "New connection: kind", true, theme::current().element_bg);
+        let inner = crate::ui::screen_panel(f, rect, "New connection: kind", true);
         let lines: Vec<Line> = kinds
             .iter()
             .enumerate()

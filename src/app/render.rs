@@ -81,7 +81,6 @@ impl App {
             .as_ref()
             .and_then(|p| p.continue_from.clone().map(|o| (o, p.shown_text().to_string())));
         let editing_idx = self.editing.as_ref().map(|e| e.idx);
-        let modern = crate::theme::current().header == crate::theme::Header::Plain;
         let count = self.chat.messages.len();
         // RP-preset display transforms, precomputed (they need `&mut self`
         // for the cache while the loop below borrows the messages). Empty
@@ -157,36 +156,9 @@ impl App {
                 };
             let start = out.len();
             let branch = if idx == 0 { chat::branch_pos(m) } else { None };
-            // The separator under this message. The Default theme puts the
-            // configured line under every message; the Modern theme keeps a
-            // blank row, except between two LLM messages in a row, where
-            // the configured line applies.
-            let sep = if !modern {
-                self.msg_sep
-            } else if is_user {
-                None
-            } else {
-                // A reply still streaming in (not in the chat yet) counts
-                // as the LLM message after this one, too.
-                let next_llm = self.chat.messages[idx + 1..]
-                    .iter()
-                    .find(|n| !chat::is_system(n))
-                    .is_some_and(|n| !chat::is_user(n))
-                    || (self
-                        .chat
-                        .messages
-                        .iter()
-                        .skip(idx + 1)
-                        .all(|n| chat::is_system(n))
-                        && self.pending.as_ref().is_some_and(|p| {
-                            !p.summary && p.continue_from.is_none()
-                        }));
-                if next_llm {
-                    self.msg_sep
-                } else {
-                    None
-                }
-            };
+            // The separator under this message: the configured line
+            // under every message (or a blank row when it is off).
+            let sep = self.msg_sep;
             let reasoning: Vec<Line<'static>> = if is_user {
                 Vec::new()
             } else {

@@ -140,19 +140,8 @@ impl Palette {
         }
     }
 
-    /// An ANSI colour of the terminal's theme (1 red, 2 green, 3 yellow,
-    /// 4 blue, 5 magenta, 6 cyan): its reported RGB, or the indexed colour
-    /// when the terminal did not report it.
-    pub fn ansi(&self, idx: u8) -> Color {
-        let (c, real) = self.ansi_pair(idx);
-        if real {
-            rgb(c)
-        } else {
-            Color::Indexed(idx)
-        }
-    }
-
-    /// The RGB of [`ansi`](Palette::ansi): reported, or the guess used when it
+    /// The RGB of a terminal ANSI colour (1 red, 2 green, 3 yellow,
+    /// 4 blue, 5 magenta, 6 cyan): reported, or the guess used when it
     /// was not (for working out readable text on top of it).
     pub fn ansi_rgb(&self, idx: u8) -> Rgb {
         self.ansi_pair(idx).0

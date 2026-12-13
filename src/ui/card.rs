@@ -76,18 +76,11 @@ impl Component for CardModalView<'_> {
                     }
                 }
             };
-            // The Modern theme's tag is plain coloured text; the Default
-            // theme's sits on the window's bottom border, filled.
-            let style = if theme.filled_windows {
-                Style::default()
-                    .fg(color)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(theme.badge_fg)
-                    .bg(color)
-                    .add_modifier(Modifier::BOLD)
-            };
+            // The tag sits on the window's bottom border, filled.
+            let style = Style::default()
+                .fg(theme.badge_fg)
+                .bg(color)
+                .add_modifier(Modifier::BOLD);
             bottom.push(Span::styled(tag, style));
         }
         let hint = if on_pick {
