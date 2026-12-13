@@ -10,15 +10,18 @@
 #                                prebuilt asset exists for this system,
 #                                otherwise source)
 #   --version vX.Y.Z             release to install (default: latest)
-#   --prefix DIR                 install prefix for binary/source
-#                                (default: ~/.local/bin)
+#   --prefix DIR                 directory to install the binary into
+#                                (default: ~/.local/bin, or $PREFIX/bin
+#                                on Android/Termux)
 #
-# Environment equivalents: TARPI_VERSION, PREFIX.
+# Environment equivalents: TARPI_VERSION, TARPI_METHOD, TARPI_PREFIX.
+# (The generic PREFIX env var is NOT used as the install dir: Termux sets
+# it to its own usr/ root, which put the binary in usr/ instead of usr/bin/.)
 set -eu
 
 REPO="qxb3/tarpi"
-PREFIX="${PREFIX:-$HOME/.local/bin}"
-METHOD="${METHOD:-auto}"
+BIN_DIR="${TARPI_PREFIX:-}"
+METHOD="${TARPI_METHOD:-auto}"
 VERSION="${TARPI_VERSION:-}"
 WORK=""
 
@@ -33,7 +36,8 @@ usage: install.sh [--method binary|source|aur] [--version vX.Y.Z] [--prefix DIR]
   --method source   download the release tarball and build it with cargo
   --method aur      install tarpi-bin from the AUR with yay or paru
   --version vX.Y.Z  install that release instead of the latest
-  --prefix DIR      where to put the binary (default ~/.local/bin)
+  --prefix DIR      directory to install the binary into
+                    (default ~/.local/bin; on Android/Termux, $PREFIX/bin)
 EOF
 }
 
@@ -43,8 +47,8 @@ while [ $# -gt 0 ]; do
         --method=*) METHOD=${1#--method=}; shift ;;
         --version) VERSION=$2; shift 2 ;;
         --version=*) VERSION=${1#--version=}; shift ;;
-        --prefix) PREFIX=$2; shift 2 ;;
-        --prefix=*) PREFIX=${1#--prefix=}; shift ;;
+        --prefix) BIN_DIR=$2; shift 2 ;;
+        --prefix=*) BIN_DIR=${1#--prefix=}; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "install.sh: unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -96,6 +100,28 @@ resolve_version() {
     esac
 }
 
+# True (0) on Android/Termux: by TERMUX_VERSION, uname -o, or getprop.
+is_android() {
+    [ -n "${TERMUX_VERSION:-}" ] && return 0
+    [ "$(uname -o 2>/dev/null || true)" = "Android" ] && return 0
+    command -v getprop >/dev/null 2>&1 && return 0
+    return 1
+}
+
+# Where the binary goes when --prefix/TARPI_PREFIX did not say: Termux's
+# $PREFIX/bin (its PREFIX env var is the usr/ root, on PATH as usr/bin),
+# else ~/.local/bin.
+resolve_bin_dir() {
+    if [ -n "$BIN_DIR" ]; then
+        return 0
+    fi
+    if is_android; then
+        BIN_DIR="${PREFIX:-$HOME}/bin"
+    else
+        BIN_DIR="$HOME/.local/bin"
+    fi
+}
+
 # The prebuilt asset name for this system, empty if none exists.
 detect_asset() {
     arch=$(uname -m)
@@ -110,9 +136,7 @@ detect_asset() {
     [ -z "$a" ] && return 0
 
     android=0
-    [ -n "${TERMUX_VERSION:-}" ] && android=1
-    [ "$(uname -o 2>/dev/null || true)" = "Android" ] && android=1
-    command -v getprop >/dev/null 2>&1 && android=1
+    is_android && android=1
 
     if [ "$android" -eq 1 ]; then
         case "$a" in
@@ -130,9 +154,10 @@ detect_asset() {
 }
 
 install_binary_dest() {
-    # $1 = path of the downloaded binary, $2 = asset name (for checksums)
-    dest="$PREFIX/tarpi"
-    mkdir -p "$PREFIX"
+    # $1 = path of the downloaded binary
+    resolve_bin_dir
+    dest="$BIN_DIR/tarpi"
+    mkdir -p "$BIN_DIR"
     cp "$1" "$dest"
     chmod +x "$dest"
     echo "installed: $dest"
@@ -211,11 +236,12 @@ install_aur() {
 }
 
 report_installed() {
-    if [ -x "$PREFIX/tarpi" ]; then
-        "$PREFIX/tarpi" --version || true
+    resolve_bin_dir
+    if [ -x "$BIN_DIR/tarpi" ]; then
+        "$BIN_DIR/tarpi" --version || true
         case ":$PATH:" in
-            *":$PREFIX:"*) ;;
-            *) echo "note: $PREFIX is not on your PATH; add it or run $PREFIX/tarpi directly." ;;
+            *":$BIN_DIR:"*) ;;
+            *) echo "note: $BIN_DIR is not on your PATH; add it or run $BIN_DIR/tarpi directly." ;;
         esac
     elif command -v tarpi >/dev/null 2>&1; then
         tarpi --version || true
