@@ -107,6 +107,23 @@ jobs:
     needs: [build, android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      # The release body is one line for this tag only — who committed the
+      # tagged commit, and its subject — not generated notes over every
+      # commit since the previous tag.
+      - name: Release body (author and subject of the tagged commit)
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=$(git log -1 --format=%an HEAD)
+          email=$(git log -1 --format=%ae HEAD)
+          subject=$(git log -1 --format=%s HEAD)
+          login=$(gh api -X GET search/users -f q="$email" --jq '.items[0].login // empty' 2>/dev/null || true)
+          if [ -n "$login" ]; then mention="@$login"; else mention="@$name"; fi
+          echo "body=$mention - $subject" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -115,6 +132,6 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: ${{ inputs.tag || github.ref_name }}
-          generate_release_notes: true
+          body: ${{ steps.rel.outputs.body }}
           fail_on_unmatched_files: true
           files: dist/*
