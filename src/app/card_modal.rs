@@ -3,28 +3,59 @@
 use super::*;
 
 impl App {
-    /// `/char-img`: show the card's picture in a square window.
+    /// `/char-img`: show the card's picture in a square window. The
+    /// read + decode run on the Parse lane (Phase 3); the modal opens
+    /// when the stamped result lands (`UiMsg::ImageReady`).
     pub(super) async fn open_image_modal(&mut self) {
         let avatar = if self.character.avatar.trim().is_empty() {
             self.chat.avatar.clone()
         } else {
             self.character.avatar.clone()
         };
-        let res = match charstore::image(&avatar) {
-            Ok(bytes) => ImageModal::new(&self.character.name, &bytes),
-            Err(e) => Err(e),
+        let name = self.character.name.clone();
+        let Some(inbox) = self.inbox_tx.clone() else {
+            // No inbox (tests): decode inline as before.
+            let res = match charstore::image(&avatar) {
+                Ok(bytes) => ImageModal::new(&name, &bytes),
+                Err(e) => Err(e),
+            };
+            match res {
+                Ok(m) => self.image_modal = Some(m),
+                Err(e) => self.set_status(format!("{:#}", e), true),
+            }
+            return;
         };
-        match res {
-            Ok(m) => self.image_modal = Some(m),
-            Err(e) => self.set_status(format!("{:#}", e), true),
-        }
+        let stamp = self.stamp();
+        let services = self.services.clone();
+        self.session.spawn(async move {
+            let _permit = services
+                .lanes
+                .acquire(crate::services::Lane::Parse, &services.stats)
+                .await;
+            let res = tokio::task::spawn_blocking(move || {
+                let bytes = charstore::image(&avatar)?;
+                ImageModal::new(&name, &bytes)
+            })
+            .await;
+            let out = match res {
+                Ok(Ok(m)) => Ok(m),
+                Ok(Err(e)) => Err(format!("{e:#}")),
+                Err(e) => Err(format!("image job failed: {e}")),
+            };
+            let _ = inbox
+                .send(crate::services::UiMsg::ImageReady {
+                    stamp,
+                    result: out,
+                })
+                .await;
+        });
     }
 
     /// `/character`: open the card of this character as an editable form.
     pub(super) async fn open_card_modal(&mut self) {
         // Read the card fresh: it may have been edited since the chat opened.
         let avatar = self.character.avatar.clone();
-        let shown = match charstore::get(&avatar) {
+        let shown = match charstore::get_async(&self.services, &avatar).await {
             Ok(v) => {
                 let mut ch = Character::from_value(&v);
                 if ch.avatar.trim().is_empty() {
@@ -149,7 +180,7 @@ impl App {
         let avatar = self.character.avatar.clone();
         let total = changes.len();
         for (key, value) in changes {
-            if let Err(e) = charstore::set_field(&avatar, key, &value) {
+            if let Err(e) = charstore::set_field_async(&self.services, &avatar, key, &value).await {
                 self.card_note(format!("{:#}", e), true);
                 self.set_status(format!("{:#}", e), true);
                 return;
@@ -374,9 +405,7 @@ impl App {
             c.sync();
         }
         if let Some(text) = clip {
-            let (msg, err) = copy_to_clipboard(&text);
-            self.card_note(msg.clone(), err);
-            self.set_status(msg, err);
+            self.effects.push(Effect::CopyClipboard(text));
         }
         if cancel {
             self.cancel_card_modal().await;

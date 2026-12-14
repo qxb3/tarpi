@@ -863,6 +863,51 @@ impl Formatting {
         Ok(Some(f))
     }
 
+    fn to_text(&self) -> Result<String> {
+        // Write every setting, so the file shows what there is to edit.
+        let full = self.normalized();
+        let mut text = String::from(
+            "# tarpi formatting. Edited with /formatting in a chat; hand edits are fine too.\n",
+        );
+        text.push_str(&serde_yaml::to_string(&full).context("writing formatting.yaml")?);
+        Ok(text)
+    }
+
+    /// Async facade over `load`, through the file's writer actor (§4.3).
+    pub async fn load_async(
+        services: &crate::services::Services,
+    ) -> Result<Option<Formatting>> {
+        let Some(path) = config::formatting_path() else {
+            return Ok(None);
+        };
+        match services.writer_for(&path).read().await {
+            Ok(Some(bytes)) => {
+                if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    serde_yaml::from_slice(&bytes)
+                        .with_context(|| format!("parsing {}", path.display()))?,
+                ))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => Err(anyhow!(e)),
+        }
+    }
+
+    /// Async facade over `save`, through the file's writer actor (§4.3).
+    pub async fn save_async(&self, services: &crate::services::Services) -> Result<()> {
+        let path = config::formatting_path()
+            .ok_or_else(|| anyhow!("no config directory on this system"))?;
+        let text = self.to_text()?;
+        let writer = services.writer_for(&path);
+        let rev = writer.publish_bytes_auto(text.into_bytes());
+        writer
+            .flush(rev, std::time::Duration::from_secs(2))
+            .await
+            .map_err(|e| anyhow!(e))
+    }
+
     pub fn save(&self) -> Result<()> {
         let path = config::formatting_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
@@ -870,12 +915,7 @@ impl Formatting {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("creating {}", dir.display()))?;
         }
-        // Write every setting, so the file shows what there is to edit.
-        let full = self.normalized();
-        let mut text = String::from(
-            "# tarpi formatting. Edited with /formatting in a chat; hand edits are fine too.\n",
-        );
-        text.push_str(&serde_yaml::to_string(&full).context("writing formatting.yaml")?);
+        let text = self.to_text()?;
         let tmp = path.with_extension("yaml.tmp");
         std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;

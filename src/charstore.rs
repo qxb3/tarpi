@@ -694,6 +694,92 @@ then rewrite it in a new language out of spite like a normal person.\n\
 /// With no character card at all, write the default one (`Tarpi.json`) so the
 /// character window is never empty. Returns whether a card was made. Nothing
 /// is done when there is any card already.
+/// Async facades (§4.3): directory-level charstore operations run
+/// serialized on the charstore store worker, off the UI task. The sync
+/// bodies keep all the rules; these only change where they execute.
+pub async fn list_async(services: &crate::services::Services) -> Vec<Value> {
+    services
+        .charstore
+        .run(|| Ok(list()))
+        .await
+        .unwrap_or_default()
+}
+
+pub async fn get_async(
+    services: &crate::services::Services,
+    avatar: &str,
+) -> Result<Value> {
+    let avatar = avatar.to_string();
+    services
+        .charstore
+        .run(move || get(&avatar).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn save_async(
+    services: &crate::services::Services,
+    bytes: Vec<u8>,
+    hint: &str,
+    keep_stem: Option<String>,
+    overwrite: bool,
+) -> Result<Saved> {
+    let hint = hint.to_string();
+    services
+        .charstore
+        .run(move || save(&bytes, &hint, keep_stem.as_deref(), overwrite).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn delete_async(
+    services: &crate::services::Services,
+    avatar: &str,
+) -> Result<()> {
+    let avatar = avatar.to_string();
+    services
+        .charstore
+        .run(move || delete(&avatar).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn set_field_async(
+    services: &crate::services::Services,
+    avatar: &str,
+    field: &str,
+    value: &Value,
+) -> Result<()> {
+    let avatar = avatar.to_string();
+    let field = field.to_string();
+    let value = value.clone();
+    services
+        .charstore
+        .run(move || set_field(&avatar, &field, &value).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn ensure_default_async(services: &crate::services::Services) -> Result<bool> {
+    services
+        .charstore
+        .run(|| ensure_default().map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn image_async(
+    services: &crate::services::Services,
+    avatar: &str,
+) -> Result<Vec<u8>> {
+    let avatar = avatar.to_string();
+    services
+        .charstore
+        .run(move || image(&avatar).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
 pub fn ensure_default() -> Result<bool> {
     if !list().is_empty() {
         return Ok(false);

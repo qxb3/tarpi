@@ -931,6 +931,50 @@ pub struct TgPrompt {
     pub warn: Option<String>,
 }
 
+/// Owned snapshot of everything [`build_prompt`] reads (ASYNC_PLAN D3):
+/// built on the UI task at dispatch, built *from* on a lane worker, so
+/// the prompt build never borrows `App`. Byte-identical output to the
+/// borrowed path by construction (same builder, owned copies).
+pub struct PromptInputs {
+    pub settings: serde_json::Value,
+    pub ch: Character,
+    pub user_name: String,
+    pub persona: String,
+    pub persona_position: i64,
+    pub note: crate::note::Note,
+    pub history: Vec<serde_json::Value>,
+    pub chars_per_token: f32,
+    pub continue_text: Option<String>,
+    pub nudge: Option<String>,
+    /// Card avatar file name: the standalone lorebooks are resolved from
+    /// it inside the job (their files are read on the lane, not the UI).
+    pub avatar: String,
+    pub preset: Option<crate::preset::Preset>,
+    pub impersonate: bool,
+    pub regex_engine: Option<std::sync::Arc<crate::regexscript::RegexEngine>>,
+}
+
+/// [`build_prompt`] over owned inputs (same logic, owned args).
+pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
+    build_prompt(&TgArgs {
+        settings: &inputs.settings,
+        ch: &inputs.ch,
+        user_name: &inputs.user_name,
+        persona: &inputs.persona,
+        persona_position: inputs.persona_position,
+        note: &inputs.note,
+        history: &inputs.history,
+        chars_per_token: inputs.chars_per_token,
+        continue_text: inputs.continue_text.as_deref(),
+        nudge: inputs.nudge.as_deref(),
+        standalone: crate::lorestore::active_books(&inputs.avatar),
+        card_copied: crate::lorestore::replaces_card_book(&inputs.avatar),
+        preset: inputs.preset.as_ref(),
+        impersonate: inputs.impersonate,
+        regex_engine: inputs.regex_engine.as_deref(),
+    })
+}
+
 /// How many messages from the end of the prompt the `/prompt` window's
 /// post-prompt page shows.
 pub const POST_MESSAGES: usize = 20;
@@ -3153,6 +3197,56 @@ mod tests {
             tp.prompt[tp.view..].to_string(),
             tp.hidden,
         )
+    }
+
+    #[test]
+    fn owned_inputs_build_identically_to_borrowed() {
+        // Phase 3 (D3): the lane-built owned path must be byte-identical
+        // to the borrowed path that ran on the UI task.
+        let settings = settings("S {{description}}");
+        let ch = card();
+        let history = alternating(4);
+        let standalone = crate::lorestore::active_books("Sofia.png");
+        let card_copied = crate::lorestore::replaces_card_book("Sofia.png");
+        let borrowed = build_prompt(&TgArgs {
+            settings: &settings,
+            ch: &ch,
+            user_name: "Bob",
+            persona: "a tester",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &history,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: Some("be brief"),
+            standalone: standalone.clone(),
+            card_copied,
+            preset: None,
+            impersonate: false,
+            regex_engine: None,
+        });
+        let owned = build_prompt_owned(&PromptInputs {
+            settings: settings.clone(),
+            ch: ch.clone(),
+            user_name: "Bob".to_string(),
+            persona: "a tester".to_string(),
+            persona_position: 0,
+            note: Note::default(),
+            history: history.clone(),
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: Some("be brief".to_string()),
+            avatar: "Sofia.png".to_string(),
+            preset: None,
+            impersonate: false,
+            regex_engine: None,
+        });
+        assert_eq!(borrowed.prompt, owned.prompt);
+        assert_eq!(borrowed.stop, owned.stop);
+        assert_eq!(borrowed.messages.len(), owned.messages.len());
+        for (a, b) in borrowed.messages.iter().zip(owned.messages.iter()) {
+            assert_eq!((&a.role, &a.content, &a.name), (&b.role, &b.content, &b.name));
+        }
     }
 
     #[test]

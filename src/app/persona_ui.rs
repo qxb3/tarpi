@@ -6,6 +6,7 @@ impl App {
     /// `/persona`: choose who you are in this chat, make a new persona (the
     /// first row), edit one (`e`) or delete one (`d`).
     pub(super) async fn open_persona_picker(&mut self) {
+        let stamp = self.stamp();
         let active = persona::current().id;
         let mut items = vec![PickItem {
             key: NEW_PERSONA.to_string(),
@@ -15,7 +16,7 @@ impl App {
             deletable: false,
             editable: false,
         }];
-        items.extend(persona::list().into_iter().map(|p| PickItem {
+        items.extend(persona::list_async(&self.services).await.into_iter().map(|p| PickItem {
             label: p.label(),
             detail: persona::brief(&p.description, 80),
             current: p.id == active,
@@ -23,6 +24,9 @@ impl App {
             editable: true,
             key: p.id,
         }));
+        if !self.stamp_current(&stamp) {
+            return;
+        }
         let mut picker = Picker::new("persona", items);
         picker.position_key = true;
         self.picker = Some((PickKind::Personas, picker));
@@ -41,7 +45,7 @@ impl App {
     /// `p` in the `/persona` window: the window for where the description of
     /// persona `id` goes into the prompt.
     pub(super) async fn open_persona_pos(&mut self, id: String) {
-        match persona::list().into_iter().find(|p| p.id == id) {
+        match persona::list_async(&self.services).await.into_iter().find(|p| p.id == id) {
             Some(p) => {
                 self.pos_edit = Some(PosEdit::new(p.id.clone(), p.label(), p.position, p.depth, p.role));
             }
@@ -98,7 +102,7 @@ impl App {
     pub(super) async fn open_persona_form(&mut self, id: Option<String>) {
         let (name, title, description) = match &id {
             None => (String::new(), String::new(), String::new()),
-            Some(a) => match persona::list().into_iter().find(|p| p.id == *a) {
+            Some(a) => match persona::list_async(&self.services).await.into_iter().find(|p| p.id == *a) {
                 Some(p) => (p.name, p.title, p.description),
                 None => {
                     self.set_status("that persona no longer exists", true);
@@ -125,7 +129,7 @@ impl App {
             return;
         }
         let existing = self.persona_edit.as_ref().and_then(|e| e.avatar.clone());
-        let (saved, msg) = match persona::put(existing.as_deref(), &name, &title, &description) {
+        let (saved, msg) = match persona::put_async(&self.services, existing.as_deref(), &name, &title, &description).await {
             Ok(p) if existing.is_some() => (p, format!("saved persona {}", name)),
             Ok(p) => (p, format!("created persona {}", name)),
             Err(e) => {

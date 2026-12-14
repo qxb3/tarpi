@@ -208,6 +208,52 @@ pub fn put(id: Option<&str>, name: &str, content: &str, post_history: &str) -> R
     Ok(saved)
 }
 
+/// Async facades (§4.3): serialized on the sysprompt store worker, off
+/// the UI task; the sync bodies keep all the rules.
+pub async fn list_async(services: &crate::services::Services) -> Vec<SysPrompt> {
+    services
+        .store_worker("sysprompt")
+        .run(|| Ok(list()))
+        .await
+        .unwrap_or_default()
+}
+
+pub async fn put_async(
+    services: &crate::services::Services,
+    id: Option<&str>,
+    name: &str,
+    content: &str,
+    post_history: &str,
+) -> Result<SysPrompt> {
+    let id = id.map(str::to_string);
+    let name = name.to_string();
+    let content = content.to_string();
+    let post_history = post_history.to_string();
+    services
+        .store_worker("sysprompt")
+        .run(move || put(id.as_deref(), &name, &content, &post_history).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn activate_async(services: &crate::services::Services, id: &str) -> Result<SysPrompt> {
+    let id = id.to_string();
+    services
+        .store_worker("sysprompt")
+        .run(move || activate(&id).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
+    let id = id.to_string();
+    services
+        .store_worker("sysprompt")
+        .run(move || remove(&id).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
 /// Delete the system prompt `id` (nothing happens when there is none).
 pub fn remove(id: &str) -> Result<()> {
     let mut all = load_all();

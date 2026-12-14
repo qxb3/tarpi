@@ -4,47 +4,170 @@
 use super::*;
 
 impl App {
-    /// The prompt the prompt builder makes (one text prompt, or chat messages
-    /// for a chat-completion connection), sent straight to the standalone
-    /// connection with its own sampler settings.
-    pub(super) fn build_direct_request(
+    /// Snapshot everything the prompt builder reads (Phase 3, D3):
+    /// owned clones taken at dispatch; the build itself runs on a lane.
+    pub(crate) fn prompt_inputs(
         &self,
-        c: &conn::Connection,
         history_end: usize,
         continue_last: bool,
-        nudge: Option<&str>,
+        nudge: Option<String>,
         impersonate: bool,
-    ) -> anyhow::Result<conn::DirectRequest> {
-        let history = &self.chat.messages[..history_end];
-        let (history, continue_text) = match history.split_last() {
-            Some((last, rest)) if continue_last => (rest, Some(chat::mes(last))),
-            _ => (history, None),
+    ) -> textgen::PromptInputs {
+        let history_all = &self.chat.messages[..history_end.min(self.chat.messages.len())];
+        let (history, continue_text) = match history_all.split_last() {
+            Some((last, rest)) if continue_last => {
+                (rest.to_vec(), Some(chat::mes(last).to_string()))
+            }
+            _ => (history_all.to_vec(), None),
         };
-        let note = Note::from_chat(&self.chat);
-        let tp = textgen::build_prompt(&textgen::TgArgs {
-            settings: &self.settings,
-            ch: &self.character,
-            user_name: &self.user_name,
-            persona: &self.persona,
+        textgen::PromptInputs {
+            settings: self.settings.clone(),
+            ch: self.character.clone(),
+            user_name: self.user_name.clone(),
+            persona: self.persona.clone(),
             persona_position: self.persona_position,
-            note: &note,
+            note: Note::from_chat(&self.chat),
             history,
             chars_per_token: self.chars_per_token,
             continue_text,
             nudge,
-            standalone: crate::lorestore::active_books(&self.character.avatar),
-            card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
-            preset: self.preset.as_ref(),
+            avatar: self.character.avatar.clone(),
+            preset: self.preset.clone(),
             impersonate,
-            regex_engine: Some(&self.regex_engine),
+            regex_engine: Some(self.regex_engine.clone()),
+        }
+    }
+
+    /// Dispatch a prompt build to the Prompt lane, stamped (Phase 3).
+    /// The result arrives as `UiMsg::PromptReady`; `apply_prompt_ready`
+    /// matches it to the pending generation/view by job id.
+    pub(super) fn dispatch_prompt_job(&mut self, inputs: textgen::PromptInputs, stamp: Stamp) {
+        let Some(inbox) = self.inbox_tx.clone() else {
+            return;
+        };
+        let services = self.services.clone();
+        self.prompt_token = Some(self.session.child());
+        self.session.spawn(async move {
+            let _permit = services
+                .lanes
+                .acquire(crate::services::Lane::Prompt, &services.stats)
+                .await;
+            let built = tokio::task::spawn_blocking(move || textgen::build_prompt_owned(&inputs)).await;
+            match built {
+                Ok(tp) => {
+                    let _ = inbox
+                        .send(crate::services::UiMsg::PromptReady {
+                            stamp,
+                            prompt: Box::new(tp),
+                        })
+                        .await;
+                }
+                Err(e) => {
+                    let _ = inbox
+                        .send(crate::services::UiMsg::JobFailed(format!(
+                            "prompt build failed: {e}"
+                        )))
+                        .await;
+                }
+            }
         });
+    }
+
+    /// Build the wire request from an already-built prompt.
+    fn direct_from_prompt(
+        &self,
+        c: &conn::Connection,
+        tp: &textgen::TgPrompt,
+    ) -> anyhow::Result<conn::DirectRequest> {
         let mut req = conn::build_request(c, &tp.prompt, &tp.messages, &tp.stop)?;
-        req.guard = tp.guard;
+        req.guard = tp.guard.clone();
         // Reasoning is only pulled apart under an RP preset (which also
         // decides whether thoughts are shown); without one, `<think>`
         // text stays ordinary reply text exactly as before.
         req.extract_think = self.preset.is_some();
         Ok(req)
+    }
+
+    /// Start the HTTP generation for a built prompt (the tail of the
+    /// old synchronous `start_generation_mode`).
+    fn spawn_generation(
+        &mut self,
+        direct: conn::DirectRequest,
+        replace_last: bool,
+        reset: bool,
+        continue_from: Option<String>,
+        impersonate: bool,
+    ) {
+        self.gen_id += 1;
+        let id = self.gen_id;
+        let tx = self.gen_tx.clone();
+        self.pending_thinking_flipped = false;
+        self.gen_handle = Some(tokio::spawn(conn::run(
+            direct,
+            id,
+            tx,
+            self.services.http.clone(),
+            Some(self.services.stats.clone()),
+        )));
+        self.pending = Some(Pending {
+            text: String::new(),
+            shown: 0,
+            queue: std::collections::VecDeque::new(),
+            credit: 0.0,
+            shown_at: Instant::now(),
+            replace_last,
+            reset,
+            started: chat::now_iso(),
+            continue_from,
+            summary: false,
+            impersonate,
+            reasoning: String::new(),
+            end: None,
+        });
+        self.scroll = 0;
+        self.status = None;
+    }
+
+    /// A Prompt-lane build finished: apply it to the pending generation
+    /// or `/prompt` view it was dispatched for (matched by job id), if
+    /// its stamp is still current. Returns whether anything consumed it.
+    pub(crate) fn apply_prompt_ready(&mut self, stamp: &Stamp, tp: &textgen::TgPrompt) -> bool {
+        if let Some(pg) = &self.pending_prompt {
+            if pg.stamp.job_id != stamp.job_id {
+                return false; // superseded by a newer dispatch; keep waiting for it
+            }
+            let pg = self.pending_prompt.take().expect("checked above");
+            if !self.stamp_current(stamp) {
+                self.set_status("superseded prompt dropped", false);
+                return true;
+            }
+            match self.direct_from_prompt(&pg.conn, tp) {
+                Ok(direct) => {
+                    self.spawn_generation(
+                        direct,
+                        pg.replace_last,
+                        pg.reset,
+                        pg.continue_from,
+                        pg.impersonate,
+                    );
+                }
+                Err(e) => self.set_status(format!("{e:#}"), true),
+            }
+            return true;
+        }
+        if self
+            .pending_prompt_view
+            .as_ref()
+            .map(|s| s.job_id)
+            == Some(stamp.job_id)
+        {
+            self.pending_prompt_view = None;
+            if self.stamp_current(stamp) {
+                self.apply_prompt_view(tp);
+            }
+            return true;
+        }
+        false
     }
 
     /// Clean up a finished reply the way the web UI does.
@@ -156,36 +279,31 @@ impl App {
             self.set_status(NO_CONNECTION, true);
             return;
         };
-        let direct = match self.build_direct_request(&c, history_end, continue_last, nudge.as_deref(), impersonate) {
-            Ok(r) => r,
-            Err(e) => {
-                self.set_status(format!("{:#}", e), true);
-                return;
+        // Phase 3: the prompt is built on the Prompt lane from an owned
+        // snapshot, stamped; generation starts when the result lands
+        // (`apply_prompt_ready`). Without an inbox (tests), build inline.
+        if self.inbox_tx.is_none() {
+            let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
+            let tp = textgen::build_prompt_owned(&inputs);
+            match self.direct_from_prompt(&c, &tp) {
+                Ok(direct) => {
+                    self.spawn_generation(direct, replace_last, reset, continue_from, impersonate)
+                }
+                Err(e) => self.set_status(format!("{e:#}"), true),
             }
-        };
-
-        self.gen_id += 1;
-        let id = self.gen_id;
-        let tx = self.gen_tx.clone();
-        self.pending_thinking_flipped = false;
-        self.gen_handle = Some(tokio::spawn(conn::run(direct, id, tx)));
-        self.pending = Some(Pending {
-            text: String::new(),
-            shown: 0,
-            queue: std::collections::VecDeque::new(),
-            credit: 0.0,
-            shown_at: Instant::now(),
+            return;
+        }
+        let stamp = self.stamp();
+        let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
+        self.pending_prompt = Some(PendingGen {
+            stamp,
+            conn: c,
             replace_last,
             reset,
-            started: chat::now_iso(),
             continue_from,
-            summary: false,
             impersonate,
-            reasoning: String::new(),
-            end: None,
         });
-        self.scroll = 0;
-        self.status = None;
+        self.dispatch_prompt_job(inputs, stamp);
     }
 
     /// Ctrl+K, `/continue` or `/c`: let the model keep writing the last reply.
@@ -285,6 +403,12 @@ impl App {
     }
 
     pub(super) async fn cancel_generation(&mut self) {
+        // A prompt build still in flight is dropped with the generation.
+        if let Some(tok) = self.prompt_token.take() {
+            tok.cancel();
+        }
+        self.pending_prompt = None;
+        self.pending_prompt_view = None;
         if let Some(h) = self.gen_handle.take() {
             h.abort();
         }

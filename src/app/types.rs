@@ -8,6 +8,18 @@ use std::time::{Duration, Instant};
 pub(super) const NO_CONNECTION: &str =
     "no API connection: type /api, add one and press `a` to use it";
 
+/// A generation whose prompt is being built on the Prompt lane
+/// (Phase 3): everything `start_generation_mode` decided before the
+/// build, applied when the stamped `UiMsg::PromptReady` lands.
+pub struct PendingGen {
+    pub stamp: crate::services::Stamp,
+    pub conn: crate::conn::Connection,
+    pub replace_last: bool,
+    pub reset: bool,
+    pub continue_from: Option<String>,
+    pub impersonate: bool,
+}
+
 /// A reply that is currently streaming in.
 pub struct Pending {
     /// Everything received so far. This is what finishing saves, whole,

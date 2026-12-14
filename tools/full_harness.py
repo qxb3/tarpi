@@ -8,11 +8,24 @@ bodies/headers, and the files on disk.
 
     tools/full_harness.py                      # everything (core + preset suite)
     tools/full_harness.py backend_ollama       # one scenario by name
-    tools/full_harness.py --list               # scenario names
+    tools/full_harness.py backend              # fuzzy: every scenario whose name contains it
+    tools/full_harness.py --component backends # a whole part/component of tarpi
+    tools/full_harness.py --component sync --component cli
+    tools/full_harness.py --match swipe        # substring over names + components
+    tools/full_harness.py --list --component managers
     tools/full_harness.py --suite core         # skip the preset suite
     tools/full_harness.py --suite presets      # only the preset suite
     tools/full_harness.py unit                 # cargo test as a scenario
     tools/full_harness.py --no-build backend_llama
+
+Selection: positional names are exact or fuzzy (substring of a scenario
+name); --component takes a part of the app (cli, backends, generation,
+chat, pickers, managers, prompt, input, mouse, terminal, imports, sync,
+errors, files, presets and the preset-* sub-parts, unit; aliases like
+backend/chat-ops/gen/import/manager work too); --match is a substring
+over both scenario names and their components. All selectors union
+(deduped, registry order per selector). --suite still bounds the
+registry the selectors draw from. See `--list` for names + components.
 
 Core scenarios cover: CLI (`-l`, chat resolution, `-n`, startup picker,
 help/version), all five backends (llama.cpp, OpenAI text, Chat
@@ -954,6 +967,16 @@ def sc_generation_survives_api() -> None:
         check(s.wait_for("Slow reply", label="streaming"), "streaming before /api")
         type_line(s, "/api")
         check(s.wait_for("API", label="api manager"), "/api opens mid-generation")
+        # Phase 2 live drain: the reply completes into the chat file while
+        # /api is still open (the old modal loop froze gen processing).
+        landed_while_open = False
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            if "Slow reply behind manager." in (last_assistant(cfg).get("mes") or ""):
+                landed_while_open = True
+                break
+            time.sleep(0.5)
+        check(landed_while_open, "reply lands in the chat file while /api is still open (live drain)")
         s.key("q", 1.0)
         check(s.wait_for("Slow reply behind manager", label="reply after api"), "reply lands complete after manager closes")
         time.sleep(1.0)
@@ -1725,6 +1748,13 @@ def sc_quit_mid_generation() -> None:
         s.stop(); stop_mock(mock)
 
 
+def sc_audit() -> None:
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "async_audit.py")],
+                       capture_output=True, text=True, timeout=120)
+    check(r.returncode == 0, "async audit gate passes", (r.stdout + r.stderr)[-800:])
+    check("0 violations" in r.stdout, "audit reports 0 violations")
+
+
 def sc_unit() -> None:
     r = subprocess.run(["cargo", "test", "--quiet"], cwd=ROOT, capture_output=True, text=True, timeout=1800)
     out = r.stdout + r.stderr
@@ -1784,6 +1814,7 @@ CORE = {
     "quit_mid_generation": sc_quit_mid_generation,
     "sync_migrate_conflict": sc_sync_migrate_conflict,
     "sync_live": sc_sync_live_connect,
+    "audit": sc_audit,
     "unit": sc_unit,
 }
 
@@ -1840,11 +1871,117 @@ def preset_scenarios() -> dict:
     return out
 
 
+COMPONENTS: dict[str, list[str]] = {
+    "cli": ["cli_help", "cli_list", "cli_resolution", "cli_new", "startup_picker"],
+    "backends": ["backend_llama", "backend_openai", "backend_openai_nonstream",
+                 "backend_chat", "backend_openrouter", "backend_ollama",
+                 "backend_error", "backend_unreachable"],
+    "generation": ["send_persist", "swipe_flip", "regen_continue", "undo",
+                   "impersonate", "stop_generation", "generation_behind_api",
+                   "quit_mid_generation", "prompt_window", "backend_error",
+                   "no_connection"],
+    "imports": ["import_card_tabmenu", "import_duplicate", "import_png"],
+    "sync": ["sync_migrate_conflict", "sync_live"],
+    "audit": ["audit"],
+    "errors": ["backend_error", "backend_unreachable", "no_connection"],
+    "files": ["send_persist", "undo", "chats_picker", "new_command",
+              "summarize_deletebranch", "one_shot", "note"],
+    "unit": ["unit"],
+}
+COMPONENTS["chat"] = COMPONENTS["generation"] + ["new_command", "summarize_deletebranch", "one_shot"]
+COMPONENTS["pickers"] = ["chats_picker", "chars_picker", "persona", "system_prompt"]
+COMPONENTS["managers"] = ["api_manager", "formatting_manager", "config_editor", "char_card", "lore"]
+COMPONENTS["prompt"] = ["prompt_window", "note", "memory", "lore", "persona", "system_prompt"]
+COMPONENTS["input"] = ["input_paste_vim", "command_menu_history", "spellcheck", "mouse_scroll", "help_quit"]
+COMPONENTS["mouse"] = ["mouse_scroll", "input_paste_vim"]
+COMPONENTS["terminal"] = ["resize_small", "help_quit", "startup_picker", "mouse_scroll"]
+
+COMPONENT_ALIASES = {
+    "backend": "backends", "gen": "generation", "chat-ops": "chat",
+    "picker": "pickers", "manager": "managers", "import": "imports",
+    "preset": "presets", "tests": "unit", "rust": "unit",
+}
+
+# Extra tags for the wrapped preset-suite scenarios, by suffix after "preset:".
+PRESET_TAGS: dict[str, tuple[str, ...]] = {
+    "picker": ("prompt", "pickers", "preset-prompt"),
+    "vars": ("prompt", "preset-prompt"),
+    "blocks": ("prompt", "managers", "preset-prompt"),
+    "blocksedit": ("prompt", "managers", "preset-prompt"),
+    "manage": ("prompt", "managers", "preset-prompt"),
+    "lint": ("prompt", "preset-prompt"),
+    "raw": ("prompt", "preset-prompt"),
+    "nopreset": ("prompt", "backends", "preset-prompt"),
+    "chat": ("chat", "generation", "preset-chat"),
+    "think": ("chat", "generation", "preset-chat"),
+    "thinkstream": ("chat", "generation", "mouse", "preset-chat"),
+    "editmode": ("chat", "input", "mouse", "preset-chat"),
+    "apimodel": ("managers", "api", "preset-api"),
+    "import": ("imports", "preset-imports"),
+    "presetimport": ("imports", "preset-imports"),
+    "importst": ("imports", "preset-imports"),
+    "sync": ("sync", "preset-sync"),
+}
+
+
+def tags_for(name: str) -> set[str]:
+    if name.startswith("preset:"):
+        return {"presets", *PRESET_TAGS.get(name[len("preset:"):], ("preset-misc",))}
+    return {comp for comp, keys in COMPONENTS.items() if name in keys}
+
+
+def select_scenarios(registry: dict, tokens: list[str], components: list[str],
+                     matches: list[str]) -> tuple[list[str], list[str]]:
+    """Resolve positional names (exact, else fuzzy substring), --component
+    selections and --match substrings against the registry. Returns
+    (selected names in selector order, error strings)."""
+    selected: list[str] = []
+    errors: list[str] = []
+
+    def add(name: str) -> None:
+        if name not in selected:
+            selected.append(name)
+
+    for token in tokens:
+        if token in registry:
+            add(token)
+            continue
+        comp_key = COMPONENT_ALIASES.get(token.lower(), token.lower())
+        hits = [n for n in registry if token.lower() in n.lower() or comp_key in tags_for(n)]
+        if hits:
+            for h in hits:
+                add(h)
+        else:
+            errors.append(f"unknown scenario or component: {token!r}")
+    for comp in components:
+        key = COMPONENT_ALIASES.get(comp.lower(), comp.lower())
+        hits = [n for n in registry if key in tags_for(n)]
+        if not hits:
+            errors.append(f"unknown component: {comp!r} (nothing selected in this suite)")
+        for h in hits:
+            add(h)
+    for pat in matches:
+        hits = [n for n in registry if pat.lower() in n.lower()
+                or pat.lower() in tags_for(n)]
+        if not hits:
+            errors.append(f"no scenario matches {pat!r}")
+        for h in hits:
+            add(h)
+    return selected, errors
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("names", nargs="*", help="scenario names (default: per --suite)")
+    ap.add_argument("names", nargs="*",
+                    help="scenario names, exact or fuzzy (substring), or a component name")
+    ap.add_argument("--component", dest="components", action="append", default=[],
+                    help="run a whole part of tarpi (repeatable): cli, backends, generation, "
+                         "chat, pickers, managers, prompt, input, mouse, terminal, imports, "
+                         "sync, errors, files, presets, preset-prompt/-chat/-api/-imports/-sync, unit")
+    ap.add_argument("--match", dest="matches", action="append", default=[],
+                    help="substring over scenario names and components (repeatable)")
     ap.add_argument("--suite", choices=["core", "presets", "all"], default="all")
-    ap.add_argument("--list", action="store_true", help="list scenario names and exit")
+    ap.add_argument("--list", action="store_true", help="list selected scenarios (with components) and exit")
     ap.add_argument("--no-build", action="store_true")
     args = ap.parse_args()
 
@@ -1853,21 +1990,30 @@ def main() -> int:
         scenarios.update({k: v for k, v in CORE.items() if k != "unit"})
     if args.suite in ("presets", "all"):
         scenarios.update(preset_scenarios())
-    if "unit" in args.names:
+    wants_unit = (
+        "unit" in args.names
+        or any(c.lower() in ("unit", "tests", "rust") for c in args.components)
+        or any("unit".startswith(m.lower()) or m.lower() == "unit" for m in args.matches)
+    )
+    if wants_unit:
         scenarios["unit"] = CORE["unit"]
 
-    if args.list:
-        for name in scenarios:
-            print(name)
-        return 0
+    names, errors = select_scenarios(scenarios, args.names, args.components, args.matches)
+    if errors:
+        avail = sorted({t for n in scenarios for t in tags_for(n)})
+        for e in errors:
+            print(e)
+        print(f"components: {', '.join(avail)}")
+        print(f"scenarios: {', '.join(scenarios)}")
+        return 2
+    if not names:
+        names = list(scenarios)
 
-    names = args.names or list(scenarios)
-    for name in names:
-        if name not in scenarios and name not in CORE:
-            print(f"unknown scenario {name} (have: {', '.join(scenarios)})")
-            return 2
-    if all(n in CORE for n in names) and "unit" not in names and not args.no_build:
-        pass  # build below regardless
+    if args.list:
+        for name in names:
+            print(f"{name}  [{', '.join(sorted(tags_for(name)))}]")
+        return 0
+    print(f"running {len(names)} scenario(s): {', '.join(names)}")
 
     if not args.no_build:
         subprocess.run(["cargo", "build"], cwd=ROOT, check=True)

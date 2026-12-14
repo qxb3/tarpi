@@ -44,6 +44,7 @@ impl Backend {
 }
 
 /// Count of a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Totals {
     pub tokens: usize,
     /// `false` while it is still an estimate.
@@ -54,13 +55,17 @@ pub struct Totals {
 struct State {
     /// (backend, text) hash -> token count.
     counts: HashMap<u64, usize>,
-    /// The newest text waiting to be counted (older ones are not worth it).
-    pending: Option<(u64, String, Backend)>,
-    /// A worker task is running.
-    working: bool,
+    /// Hash last handed to the actor (dedupes pushes).
+    last_sent: Option<u64>,
+    /// The actor task has been spawned.
+    actor_started: bool,
     /// Backend that failed last, and when.
     failed: Option<(u64, Instant)>,
-    /// Why the last request failed, until `take_error` hands it out.
+    /// The actor task handle (polled for panics in `request`).
+    actor_handle: Option<tokio::task::JoinHandle<()>>,
+    /// Why the last request failed, until `take_error` hands it out
+    /// (only when no inbox is attached; with one, the error travels as
+    /// a `UiMsg::TokenError` edge instead — §4.5).
     last_error: Option<String>,
 }
 
@@ -75,16 +80,102 @@ fn text_key(backend: u64, text: &str) -> u64 {
     h.finish()
 }
 
-#[derive(Clone, Default)]
+/// One counting job handed to the token actor.
+#[derive(Clone)]
+struct TokenJob {
+    hash: u64,
+    text: String,
+    backend: Backend,
+}
+
+/// The token counter as an actor (§4.5): the UI *pushes* the newest
+/// (backend, text) when the prompt fingerprint changes (`request`);
+/// the actor counts it on the Prompt lane, publishes exact totals on
+/// a `watch`, and reports failures as inbox edges. The old
+/// mutating-poll `total()` (called from the draw/stats path, spawning
+/// ad-hoc workers) is gone.
+#[derive(Clone)]
 pub struct Counter {
     state: Arc<Mutex<State>>,
+    services: Arc<crate::services::Services>,
+    input_tx: tokio::sync::watch::Sender<Option<TokenJob>>,
+    out_tx: tokio::sync::watch::Sender<Totals>,
+    inbox: Arc<Mutex<Option<tokio::sync::mpsc::Sender<crate::services::UiMsg>>>>,
+}
+
+impl Default for Counter {
+    fn default() -> Self {
+        Counter::new(
+            Arc::new(crate::services::Services::new().expect("build shared HTTP client")),
+        )
+    }
 }
 
 impl Counter {
-    /// Token count of `text`: exact when the backend has already counted it,
-    /// otherwise an estimate (and the text is queued to be counted when
-    /// there is a `backend` to ask). Never waits for the network.
-    pub fn total(&self, backend: Option<&Backend>, text: &str, cpt: f32) -> Totals {
+    pub fn new(services: Arc<crate::services::Services>) -> Counter {
+        let (input_tx, _) = tokio::sync::watch::channel(None);
+        let (out_tx, _) = tokio::sync::watch::channel(Totals {
+            tokens: 0,
+            exact: false,
+        });
+        Counter {
+            state: Arc::new(Mutex::new(State::default())),
+            services,
+            input_tx,
+            out_tx,
+            inbox: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Attach the UI inbox: failures then travel as `UiMsg::TokenError`
+    /// edges instead of the `take_error` poll.
+    pub fn attach_inbox(&self, tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>) {
+        *self.inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+
+    /// The newest exact total the actor has published.
+    pub fn totals(&self) -> Totals {
+        *self.out_tx.borrow()
+    }
+
+    /// Push `text` to the actor (when it changed) and return the best
+    /// current count: exact from the cache, else the estimate. Never
+    /// waits for the network or spawns work per call — the actor is
+    /// spawned once, lazily, from the first async context.
+    pub fn request(&self, backend: Option<&Backend>, text: &str, cpt: f32) -> Totals {
+        // A panicked actor surfaces once (edge or poll) and may restart
+        // on the next push.
+        {
+            use futures_util::FutureExt;
+            let panicked = {
+                let mut st = lock(&self.state);
+                if st.actor_handle.as_ref().is_some_and(|h| h.is_finished()) {
+                    let mut h = st.actor_handle.take().expect("checked above");
+                    st.actor_started = false;
+                    match h.now_or_never() {
+                        Some(Err(e)) => Some(format!("token actor failed: {e}")),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(msg) = panicked {
+                let attached = self
+                    .inbox
+                    .lock()
+                    .unwrap_or_else(|x| x.into_inner())
+                    .clone();
+                match attached {
+                    Some(tx) => {
+                        let _ = tx.try_send(crate::services::UiMsg::TokenError(msg));
+                    }
+                    None => {
+                        lock(&self.state).last_error = Some(msg);
+                    }
+                }
+            }
+        }
         let cpt = if cpt < 1.0 { 3.2 } else { cpt };
         let estimate = (text.chars().count() as f32 / cpt).ceil() as usize;
         if text.is_empty() {
@@ -101,31 +192,35 @@ impl Counter {
         };
         let key = b.key();
         let h = text_key(key, text);
-        let mut st = lock(&self.state);
-        if let Some(&n) = st.counts.get(&h) {
-            return Totals {
-                tokens: n,
-                exact: true,
-            };
-        }
-        let failed = matches!(st.failed, Some((k, at)) if k == key && at.elapsed() < RETRY_AFTER);
-        if failed {
-            return Totals {
-                tokens: estimate,
-                exact: false,
-            };
-        }
-        // Only the newest text matters: it replaces one still waiting.
-        if st.pending.as_ref().map(|p| p.0) != Some(h) {
-            st.pending = Some((h, text.to_string(), b.clone()));
-        }
-        let start = !st.working;
-        if start {
-            st.working = true;
-        }
-        drop(st);
-        if start {
-            self.spawn_worker();
+        let send = {
+            let mut st = lock(&self.state);
+            if let Some(&n) = st.counts.get(&h) {
+                return Totals {
+                    tokens: n,
+                    exact: true,
+                };
+            }
+            let failed =
+                matches!(st.failed, Some((k, at)) if k == key && at.elapsed() < RETRY_AFTER);
+            if failed {
+                return Totals {
+                    tokens: estimate,
+                    exact: false,
+                };
+            }
+            let send = st.last_sent != Some(h);
+            if send {
+                st.last_sent = Some(h);
+            }
+            send
+        };
+        if send {
+            let _ = self.input_tx.send_replace(Some(TokenJob {
+                hash: h,
+                text: text.to_string(),
+                backend: b.clone(),
+            }));
+            self.ensure_actor();
         }
         Totals {
             tokens: estimate,
@@ -133,49 +228,137 @@ impl Counter {
         }
     }
 
-    /// The reason for the latest failure, once (so it can be shown once).
+    /// The reason for the latest failure, once (only when no inbox is
+    /// attached; with one, failures arrive as `UiMsg::TokenError`).
     pub fn take_error(&self) -> Option<String> {
         lock(&self.state).last_error.take()
     }
 
-    /// One task counts the waiting text, then any newer one, then stops.
-    fn spawn_worker(&self) {
+    fn ensure_actor(&self) {
+        {
+            let mut st = lock(&self.state);
+            if st.actor_started {
+                return;
+            }
+            st.actor_started = true;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            lock(&self.state).actor_started = false;
+            return;
+        };
         let state = self.state.clone();
-        tokio::spawn(async move {
+        let services = self.services.clone();
+        let out_tx = self.out_tx.clone();
+        let inbox = self.inbox.clone();
+        let mut rx = self.input_tx.subscribe();
+        let jh = handle.spawn(async move {
+            let mut last_done: Option<u64> = None;
+            // Prime: process the current value before waiting (a
+            // subscriber created after the first push never sees a
+            // `changed()` for that initial value).
+            let mut primed = false;
             loop {
-                let job = {
-                    let mut st = lock(&state);
-                    let job = st.pending.take();
-                    if job.is_none() {
-                        st.working = false;
-                    }
-                    job
+                if primed && rx.changed().await.is_err() {
+                    break;
+                }
+                primed = true;
+                let Some(job) = rx.borrow().clone() else {
+                    continue;
                 };
-                let Some((h, text, b)) = job else { break };
-                let res = match &b.conn {
-                    Some(c) => crate::conn::count_tokens(c, &text).await,
+                if Some(job.hash) == last_done {
+                    continue;
+                }
+                {
+                    let st = lock(&state);
+                    let failed = matches!(st.failed, Some((k, at))
+                        if k == job.backend.key() && at.elapsed() < RETRY_AFTER);
+                    if failed {
+                        continue;
+                    }
+                }
+                let _permit = services
+                    .lanes
+                    .acquire(crate::services::Lane::Prompt, &services.stats)
+                    .await;
+                let res = match &job.backend.conn {
+                    Some(c) => crate::conn::count_tokens(&services.http, c, &job.text).await,
                     None => Err(anyhow::anyhow!("no API connection")),
                 };
-                let mut st = lock(&state);
+                last_done = Some(job.hash);
                 match res {
                     Ok(n) => {
-                        if st.counts.len() >= MAX_CACHED {
-                            st.counts.clear();
+                        {
+                            let mut st = lock(&state);
+                            if st.counts.len() >= MAX_CACHED {
+                                st.counts.clear();
+                            }
+                            st.counts.insert(job.hash, n);
+                            st.failed = None;
                         }
-                        st.counts.insert(h, n);
-                        st.failed = None;
+                        let _ = out_tx.send_replace(Totals {
+                            tokens: n,
+                            exact: true,
+                        });
                     }
                     Err(e) => {
                         // Server down, or no tokenizer for this backend: give
                         // up for a while and keep showing the estimate.
-                        st.last_error = Some(format!("{:#}", e));
-                        st.pending = None;
-                        st.failed = Some((b.key(), Instant::now()));
-                        st.working = false;
-                        break;
+                        let msg = format!("{e:#}");
+                        let attached = inbox
+                            .lock()
+                            .unwrap_or_else(|x| x.into_inner())
+                            .clone();
+                        {
+                            let mut st = lock(&state);
+                            if attached.is_none() {
+                                st.last_error = Some(msg.clone());
+                            }
+                            st.failed = Some((job.backend.key(), Instant::now()));
+                        }
+                        if let Some(tx) = attached {
+                            let _ = tx.send(crate::services::UiMsg::TokenError(msg)).await;
+                        }
                     }
                 }
             }
         });
+        lock(&self.state).actor_handle = Some(jh);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn repeated_push_is_deduped_and_the_error_edges_once() {
+        let counter = Counter::new(std::sync::Arc::new(
+            crate::services::Services::new().unwrap(),
+        ));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        counter.attach_inbox(tx);
+        let backend = Backend {
+            api_type: "llamacpp".to_string(),
+            server: "http://127.0.0.1:1".to_string(),
+            model: String::new(),
+            conn: None, // nothing can count: the actor fails once, then backs off
+        };
+        for _ in 0..3 {
+            let t = counter.request(Some(&backend), "hello prompt", 3.2);
+            assert!(!t.exact);
+        }
+        let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("one TokenError edge")
+            .expect("inbox open");
+        assert!(
+            matches!(msg, crate::services::UiMsg::TokenError(_)),
+            "expected the single error edge"
+        );
+        // Backoff + dedup: no second edge arrives for the same text.
+        let again = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;
+        assert!(again.is_err(), "no duplicate error edge");
+        // With an inbox attached, the poll path stays quiet.
+        assert!(counter.take_error().is_none());
     }
 }

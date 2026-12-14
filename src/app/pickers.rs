@@ -27,7 +27,11 @@ impl App {
 
     /// `/characters`: choose another character to chat with.
     pub(super) async fn open_characters_picker(&mut self) {
-        let list = charstore::list();
+        let stamp = self.stamp();
+        let list = charstore::list_async(&self.services).await;
+        if !self.stamp_current(&stamp) {
+            return;
+        }
         let mut sorted: Vec<&Value> = list.iter().collect();
         sorted.sort_by_key(|c| crate::char_display_name(c).to_lowercase());
         let items: Vec<PickItem> = sorted
@@ -55,13 +59,17 @@ impl App {
 
     /// `/chats`: open, create or delete a chat of this character.
     pub(super) async fn open_chats_picker(&mut self) {
-        let mut chats = match chatstore::list(&self.chat.avatar) {
+        let stamp = self.stamp();
+        let mut chats = match chatstore::list_async(&self.services, &self.chat.avatar).await {
             Ok(c) => c,
             Err(e) => {
                 self.set_status(format!("{:#}", e), true);
                 return;
             }
         };
+        if !self.stamp_current(&stamp) {
+            return;
+        }
         crate::sort_chats_newest_first(&mut chats);
         let narrow = ui::term_cols() < 60;
         let mut items = vec![PickItem {
@@ -195,10 +203,12 @@ impl App {
             }
             return;
         }
-        let name = charstore::get(avatar)
+        let name = charstore::get_async(&self.services, avatar)
+            .await
             .map(|v| crate::char_display_name(&v))
             .unwrap_or_else(|_| avatar.to_string());
-        let chats = chatstore::list(avatar)
+        let chats = chatstore::list_async(&self.services, avatar)
+            .await
             .map(|l| {
                 l.iter()
                     .filter(|c| !chat::is_summary_backup(&chat::file_id(c)))
@@ -213,9 +223,9 @@ impl App {
             self.exit_to = Some(Exit::Pick);
             self.quit().await;
         }
-        let outcome = match charstore::delete(avatar) {
+        let outcome = match charstore::delete_async(&self.services, avatar).await {
             Err(e) => Err(format!("could not delete {}: {:#}", name, e)),
-            Ok(()) => match chatstore::delete_all(avatar) {
+            Ok(()) => match chatstore::delete_all_async(&self.services, avatar).await {
                 Ok(()) => Ok(()),
                 Err(e) => Err(format!(
                     "deleted the card of {} but not all its chats: {:#}",
@@ -228,9 +238,9 @@ impl App {
             1 => " and its 1 chat".to_string(),
             n => format!(" and its {} chats", n),
         };
-        let card_gone = charstore::get(avatar).is_err();
+        let card_gone = charstore::get_async(&self.services, avatar).await.is_err();
         if card_gone {
-            crate::connect::report(format!("deleted character {}{}", name, what));
+            self.services.report(format!("deleted character {}{}", name, what));
         }
         match (outcome, current) {
             (Ok(()), true) => {
@@ -279,12 +289,12 @@ impl App {
             self.quit().await;
             let avatar = self.chat.avatar.clone();
             let mut names = vec![key.to_string()];
-            if let Ok(chats) = chatstore::list(&avatar) {
+            if let Ok(chats) = chatstore::list_async(&self.services, &avatar).await {
                 let ids: Vec<String> = chats.iter().map(chat::file_id).collect();
                 names.extend(chat::backups_of(key, &ids));
             }
             for name in names {
-                let _ = chatstore::delete(&avatar, &name);
+                let _ = chatstore::delete_async(&self.services, &avatar, &name).await;
             }
             return;
         }
@@ -294,7 +304,7 @@ impl App {
                 true,
             )
         } else {
-            match chatstore::delete(&self.chat.avatar, key) {
+            match chatstore::delete_async(&self.services, &self.chat.avatar, key).await {
                 Ok(()) => {
                     if let Some((_, p)) = self.picker.as_mut() {
                         p.remove(key);

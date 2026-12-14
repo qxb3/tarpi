@@ -146,14 +146,61 @@ impl App {
         self.prompt_fp = None;
     }
 
-    /// Rebuild the regex engine from the active preset and drop the
-    /// display cache (its entries were transformed by the old scripts).
+    /// Rebuild the regex engine from the active preset in the background
+    /// (Phase 3): compile on the Prompt lane, swap the `Arc` when the
+    /// stamped result lands; the old engine serves until then. Falls
+    /// back to a synchronous build when no inbox is attached (tests).
     pub(super) fn refresh_regex_engine(&mut self) {
-        self.regex_engine = match &self.preset {
+        self.preset_rev += 1;
+        let preset = self.preset.clone();
+        let stamp = self.stamp();
+        let Some(tx) = self.inbox_tx.clone() else {
+            self.apply_regex_ready_sync(preset);
+            return;
+        };
+        let services = self.services.clone();
+        self.session.spawn(async move {
+            let _permit = services
+                .lanes
+                .acquire(crate::services::Lane::Prompt, &services.stats)
+                .await;
+            let engine = tokio::task::spawn_blocking(move || match &preset {
+                Some(p) => crate::regexscript::RegexEngine::from_preset(p),
+                None => crate::regexscript::RegexEngine::default(),
+            })
+            .await
+            .unwrap_or_default();
+            let _ = tx
+                .send(crate::services::UiMsg::RegexReady {
+                    stamp,
+                    engine: std::sync::Arc::new(engine),
+                })
+                .await;
+        });
+    }
+
+    fn apply_regex_ready_sync(&mut self, preset: Option<crate::preset::Preset>) {
+        self.regex_engine = std::sync::Arc::new(match &preset {
             Some(p) => crate::regexscript::RegexEngine::from_preset(p),
             None => crate::regexscript::RegexEngine::default(),
-        };
+        });
         self.regex_cache.clear();
+    }
+
+    /// Apply a background-built engine iff its stamp is still current
+    /// (the preset has not changed again since dispatch).
+    pub(crate) fn apply_regex_ready(
+        &mut self,
+        stamp: &crate::services::Stamp,
+        engine: std::sync::Arc<crate::regexscript::RegexEngine>,
+    ) -> bool {
+        if self.stamp_current(stamp) {
+            self.regex_engine = engine;
+            self.regex_cache.clear();
+            true
+        } else {
+            false
+        }
     }
 
     /// Whether preset display transforms render natively (`native`) or
@@ -206,15 +253,15 @@ impl App {
     }
 
     /// Persist the connection this App holds (after sampler application).
-    fn persist_connection(&self) -> anyhow::Result<()> {
+    async fn persist_connection(&self) -> anyhow::Result<()> {
         let Some(c) = &self.conn else {
             return Ok(());
         };
-        let mut store = conn::Store::load()?;
+        let mut store = conn::Store::load_async(&self.services).await?;
         if let Some(slot) = store.connections.iter_mut().find(|x| x.name == c.name) {
             *slot = c.clone();
         }
-        store.save()
+        store.save_async(&self.services).await
     }
 
     /// Make `id` the active preset: snapshot it, apply its samplers to the
@@ -234,7 +281,7 @@ impl App {
                             Some(c) => crate::preset::apply_to_connection(&p, c),
                             None => crate::preset::SamplerMap::default(),
                         };
-                        match self.persist_connection() {
+                        match self.persist_connection().await {
                             Ok(()) => report.push_str(&format!(" \u{b7} {}", map.summary())),
                             Err(e) => report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}")),
                         }
@@ -275,7 +322,7 @@ impl App {
             }
             return;
         }
-        match crate::preset::remove(id) {
+        match crate::preset::remove_async(&self.services, id).await {
             Ok(()) => {
                 if let Some((_, p)) = self.picker.as_mut() {
                     p.remove(id);
@@ -385,7 +432,7 @@ impl App {
                 if let Some(m) = self.card_modal.as_ref() {
                     Self::apply_preset_form_fields(&mut p, m);
                 }
-                if let Err(e) = crate::preset::save_in(&dir, &mut p) {
+                if let Err(e) = crate::preset::save_async(&self.services, &p).await {
                     self.card_note(format!("{:#}", e), true);
                     return;
                 }
@@ -447,11 +494,11 @@ impl App {
     // ---- block editing ----------------------------------------------------
 
     /// Save the active preset snapshot to its file.
-    fn save_active_preset(&mut self) -> Result<(), String> {
+    async fn save_active_preset(&mut self) -> Result<(), String> {
         let Some(p) = self.preset.as_ref() else {
             return Err("no preset is active".to_string());
         };
-        crate::preset::save(p).map_err(|e| format!("{:#}", e))
+        crate::preset::save_async(&self.services, p).await.map_err(|e| format!("{:#}", e))
     }
 
     pub(super) async fn open_preset_block_form(&mut self, identifier: &str) {
@@ -511,7 +558,7 @@ impl App {
             if let Some(o) = order {
                 block.injection_order = o;
             }
-            crate::preset::save(p).map_err(|e| format!("{:#}", e))
+            crate::preset::save_async(&self.services, p).await.map_err(|e| format!("{:#}", e))
         };
         if let Err(e) = saved {
             self.card_note(e, true);
@@ -571,7 +618,7 @@ impl App {
                     .map(|p| p.delete_block(&id))
                     .unwrap_or(false);
                 if deleted {
-                    match self.save_active_preset() {
+                    match self.save_active_preset().await {
                         Ok(()) => {
                             self.bump_prompt_version();
                             screen.note = Some(("block deleted".to_string(), false));
@@ -658,7 +705,7 @@ impl App {
                             if let Some(p) = self.preset.as_mut() {
                                 p.set_block_enabled(&id, !now);
                             }
-                            match self.save_active_preset() {
+                            match self.save_active_preset().await {
                                 Ok(()) => {
                                     self.bump_prompt_version();
                                     screen.note = Some((
@@ -682,7 +729,7 @@ impl App {
                             if let Some(p) = self.preset.as_mut() {
                                 p.move_block(&id, -1);
                             }
-                            let _ = self.save_active_preset();
+                            let _ = self.save_active_preset().await;
                             screen.sel = screen.sel.saturating_sub(1);
                         }
                     }
@@ -691,7 +738,7 @@ impl App {
                             if let Some(p) = self.preset.as_mut() {
                                 p.move_block(&id, 1);
                             }
-                            let _ = self.save_active_preset();
+                            let _ = self.save_active_preset().await;
                             screen.sel = screen.sel.saturating_add(1);
                         }
                     }
@@ -701,7 +748,7 @@ impl App {
                             .as_mut()
                             .map(|p| p.add_block("New rule", "", "system"));
                         if let Some(new_id) = new_id {
-                            let _ = self.save_active_preset();
+                            let _ = self.save_active_preset().await;
                             self.bump_prompt_version();
                             self.preset_screen = Some(screen);
                             self.open_preset_block_form(&new_id).await;
@@ -753,7 +800,7 @@ impl App {
                             if let Some(p) = self.preset.as_mut() {
                                 p.toggle_variable(&name);
                             }
-                            match self.save_active_preset() {
+                            match self.save_active_preset().await {
                                 Ok(()) => {
                                     self.bump_prompt_version();
                                     screen.note = Some((format!("{name} flipped"), false));

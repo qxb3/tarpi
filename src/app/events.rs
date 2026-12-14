@@ -3,16 +3,6 @@
 
 use super::*;
 
-/// `<leader>y`: put `text` on the system clipboard; the status-line message
-/// and whether it is an error.
-pub fn copy_to_clipboard(text: &str) -> (String, bool) {
-    let n = text.chars().count();
-    match crate::clipboard::copy(text) {
-        Ok(how) => (format!("yanked {} chars to the clipboard ({})", n, how), false),
-        Err(e) => (e, true),
-    }
-}
-
 impl App {
     pub async fn on_event(&mut self, ev: Event) {
         match ev {
@@ -247,8 +237,7 @@ impl App {
                 KeyCode::Char(c) => {
                     self.input.normal_key(c, self.input_w);
                     if let Some(text) = self.input.take_clipboard() {
-                        let (msg, err) = copy_to_clipboard(&text);
-                        self.set_status(msg, err);
+                        self.effects.push(Effect::CopyClipboard(text));
                     }
                     return;
                 }
@@ -402,7 +391,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn app() -> App {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let chat = ChatState {
             avatar: String::new(),
             char_name: String::new(),
@@ -410,7 +399,14 @@ mod tests {
             header: serde_json::json!({}),
             messages: Vec::new(),
         };
-        App::new(serde_json::json!({}), Character::default(), chat, tx, 4.0)
+        App::new(
+            serde_json::json!({}),
+            Character::default(),
+            chat,
+            tx,
+            std::sync::Arc::new(crate::services::Services::new().unwrap()),
+            4.0,
+        )
     }
 
     #[tokio::test]
@@ -760,7 +756,7 @@ mod tests {
         // Hermetic: `App::new` loads the real active preset/settings,
         // whose display scripts and formatting would leak in here.
         a.preset = None;
-        a.regex_engine = crate::regexscript::RegexEngine::default();
+        a.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
         let raw = "**bold** <font color=\"#ff0000\">hi</font> there";
         a.chat
             .messages
@@ -827,7 +823,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        a.regex_engine = crate::regexscript::RegexEngine::from_preset(&preset);
+        a.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
         a.settings["power_user"]["preset_display"] = serde_json::json!("native");
         a.settings["power_user"]["hide_markup"] = serde_json::json!(false);
         let text = lines_text(&a.build_lines(80));
@@ -1032,5 +1028,51 @@ mod tests {
         assert_eq!(a.input.text, "/chats");
         a.on_key(key(KeyCode::Down)).await;
         assert_eq!(a.input.text, "/");
+    }
+
+    #[test]
+    fn superseded_prompt_build_is_dropped_by_job_id() {
+        // Phase 3: a PromptReady for an older dispatch must not consume
+        // (or start) the newer pending generation.
+        let mut a = app();
+        let newer = a.stamp();
+        a.pending_prompt = Some(crate::app::types::PendingGen {
+            stamp: newer,
+            conn: crate::conn::Connection::new("llamacpp", "t").unwrap(),
+            replace_last: false,
+            reset: false,
+            continue_from: None,
+            impersonate: false,
+        });
+        let stale = Stamp { job_id: newer.job_id - 1, ..newer };
+        let tp = crate::textgen::TgPrompt {
+            prompt: String::new(),
+            messages: Vec::new(),
+            stop: Vec::new(),
+            guard: Vec::new(),
+            split: 0,
+            view: 0,
+            hidden: 0,
+            warn: None,
+        };
+        assert!(!a.apply_prompt_ready(&stale, &tp), "stale job must not apply");
+        assert!(a.pending_prompt.is_some(), "the newer dispatch is still pending");
+    }
+
+    #[test]
+    fn regex_swap_applies_only_when_the_stamp_is_current() {
+        // Phase 3: a background-built engine swaps in iff no revision
+        // it was built under has moved since dispatch.
+        let mut a = app();
+        let stamp = a.stamp();
+        let engine = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
+        assert!(a.apply_regex_ready(&stamp, engine.clone()));
+        assert!(std::sync::Arc::ptr_eq(&a.regex_engine, &engine));
+
+        let stale = a.stamp();
+        a.chat_rev += 1; // move a revision the build raced
+        let other = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
+        assert!(!a.apply_regex_ready(&stale, other));
+        assert!(std::sync::Arc::ptr_eq(&a.regex_engine, &engine));
     }
 }

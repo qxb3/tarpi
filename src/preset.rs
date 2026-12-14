@@ -1185,6 +1185,56 @@ pub fn save(p: &Preset) -> Result<()> {
     save_in(&dir, &mut p.clone())
 }
 
+/// Async facade over `save`, through the preset file's writer actor (§4.3).
+/// Byte-identical output to `save_in` (same pretty JSON + trailing newline).
+pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Result<()> {
+    let dir = default_dir()?;
+    let mut p = p.clone();
+    if p.id.trim().is_empty() {
+        p.id = unique_id(&list_in(&dir), &slug(&p.name));
+    }
+    let path = file_in(&dir, &p.id);
+    let mut text = serde_json::to_string_pretty(&p.to_value()).context("writing the preset")?;
+    text.push('\n');
+    let writer = services.writer_for(&path);
+    let rev = writer.publish_bytes_auto(text.into_bytes());
+    writer
+        .flush(rev, std::time::Duration::from_secs(2))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+/// Async facade over `remove`, through the preset file's writer actor.
+pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
+    if id == NONE_ID {
+        bail!("the built-in none preset cannot be deleted");
+    }
+    let path = file_in(&default_dir()?, id);
+    services
+        .writer_for(&path)
+        .delete()
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+/// Async facade over `list`, on the Parse lane.
+pub async fn list_async(services: &crate::services::Services) -> Vec<Preset> {
+    services
+        .block_on_lane(crate::services::Lane::Parse, || Ok(list()))
+        .await
+        .unwrap_or_default()
+}
+
+/// Async facade over `load`, on the Parse lane.
+pub async fn load_async(services: &crate::services::Services, id: &str) -> Option<Preset> {
+    let id = id.to_string();
+    services
+        .block_on_lane(crate::services::Lane::Parse, move || Ok(load(&id)))
+        .await
+        .ok()
+        .flatten()
+}
+
 pub fn remove(id: &str) -> Result<()> {
     remove_in(&default_dir()?, id)
 }

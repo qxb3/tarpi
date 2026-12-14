@@ -15,7 +15,7 @@
 //! load those entries are merged in (after the commands) and that file is
 //! removed, once.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How many entries are kept.
 const MAX: usize = 200;
@@ -167,19 +167,40 @@ impl History {
     }
 
     fn write(&self) {
-        let Some(path) = &self.path else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let mut text: String = self
-            .entries
-            .iter()
-            .map(|e| escape(e))
-            .collect::<Vec<_>>()
-            .join("\n");
-        text.push('\n');
-        let _ = std::fs::write(path, text);
+        write_entries(self.path.as_deref(), &self.entries);
     }
+
+    /// Async facade over `load`, on the Parse lane (§4.3).
+    pub async fn load_async(services: &crate::services::Services) -> History {
+        services
+            .block_on_lane(crate::services::Lane::Parse, || Ok(History::load()))
+            .await
+            .unwrap_or_else(|_| History::at(None))
+    }
+
+    /// Async facade over the file write, on the Save lane (§4.3).
+    /// (The per-command `add` path stays sync by design: tiny file,
+    /// failures ignored — see `add`.)
+    pub async fn save_async(&self, services: &crate::services::Services) {
+        let path = self.path.clone();
+        let entries = self.entries.clone();
+        let _ = services
+            .block_on_lane(crate::services::Lane::Save, move || {
+                write_entries(path.as_deref(), &entries);
+                Ok(())
+            })
+            .await;
+    }
+}
+
+fn write_entries(path: Option<&Path>, entries: &[String]) {
+    let Some(path) = path else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut text: String = entries.iter().map(|e| escape(e)).collect::<Vec<_>>().join("\n");
+    text.push('\n');
+    let _ = std::fs::write(path, text);
 }
 
 #[cfg(test)]

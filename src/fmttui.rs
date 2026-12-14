@@ -9,10 +9,9 @@ use crate::theme;
 use crate::ui;
 use anyhow::Result;
 use crossterm::event::{
-    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use futures_util::StreamExt;
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Modifier, Style},
@@ -72,6 +71,8 @@ pub(crate) struct MultiEdit {
     /// Shown on the bottom row instead of the usual keys, when there is no
     /// message and no `:` command.
     pub(crate) hint: Option<&'static str>,
+    /// Yanked clipboard text, harvested by the screen wrapper (§4.6).
+    pub(crate) clipboard: Option<String>,
 }
 
 /// How a key left the text window (see `multi_edit_key`).
@@ -117,6 +118,7 @@ impl MultiEdit {
             armed: false,
             note: None,
             hint: None,
+            clipboard: None,
         }
     }
 }
@@ -143,6 +145,10 @@ struct Tui {
     modal: Modal,
     quit: bool,
     rows_rect: Rect,
+    /// Clipboard text yanked in a modal editor, for the loop to run as
+    /// an External-lane job (§4.6 Effects; the result lands as a status).
+    pending_clipboard: Option<String>,
+    save_requested: bool,
 }
 
 impl Tui {
@@ -173,6 +179,8 @@ impl Tui {
             modal: Modal::None,
             quit: false,
             rows_rect: Rect::default(),
+            pending_clipboard: None,
+            save_requested: false,
         }
     }
 
@@ -376,21 +384,9 @@ impl Tui {
     }
 
     fn save(&mut self) {
-        // A file that could not be read is about to be replaced: keep it.
-        if self.backup_first {
-            if let Some(path) = crate::config::formatting_path() {
-                if std::fs::copy(&path, path.with_extension("yaml.bad")).is_ok() {
-                    self.backup_first = false;
-                }
-            }
-        }
-        match self.fmt.save() {
-            Ok(()) => {
-                self.saved = self.fmt.clone();
-                self.say("saved: chats pick the change up on the next reply", false);
-            }
-            Err(e) => self.say(format!("could not save: {:#}", e), true),
-        }
+        // Phase 4: the actual write runs as a lane job (the screen
+        // wrapper harvests this flag); nothing touches disk here.
+        self.save_requested = true;
     }
 
     fn try_quit(&mut self) {
@@ -676,7 +672,8 @@ pub(crate) fn multi_edit_key(m: &mut MultiEdit, k: KeyEvent) -> EditEnd {
         if let KeyCode::Char(ch) = k.code {
             m.input.normal_key(ch, w);
             if let Some(text) = m.input.take_clipboard() {
-                m.note = Some(crate::app::copy_to_clipboard(&text));
+                m.note = Some(("yanking to the clipboard…".to_string(), false));
+                m.clipboard = Some(text);
             }
         }
     } else {
@@ -1243,44 +1240,93 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 /// Open the editor in the chat's own terminal and run it until it is quit.
 /// With no `formatting.yaml` yet it starts from the built-in defaults.
 /// Whatever was saved is in `formatting.yaml` when this returns.
-pub async fn manage(term: &mut crate::Term, events: &mut EventStream, cfg: &Input) -> Result<()> {
-    // A file that cannot be read still opens the editor (on the defaults), so
-    // it can be fixed from here; saving keeps a copy of the old file.
-    let (fmt, fresh, broken) = match Formatting::load() {
-        Ok(Some(f)) => (f, false, None),
-        Ok(None) => (Formatting::default(), true, None),
-        Err(e) => (Formatting::default(), false, Some(format!("{:#}", e))),
-    };
-    let mut t = Tui::new(fmt);
-    // The same vim settings as the chat box.
-    t.cfg.copy_config(cfg);
-    if let Some(e) = broken {
-        t.backup_first = true;
-        t.say(
-            format!("{} \u{2014} showing the defaults; saving keeps the old file as formatting.yaml.bad", e),
-            true,
-        );
-    } else if fresh {
-        t.say(
-            "no formatting.yaml yet: these are the defaults, press s to save them",
-            false,
-        );
-    }
-    loop {
-        term.draw(|f| draw(f, &mut t))?;
-        match events.next().await {
-            Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => t.on_key(k),
-            Some(Ok(Event::Mouse(m))) => t.on_mouse(m),
-            Some(Ok(Event::Paste(s))) => t.on_paste(&s),
-            Some(Ok(_)) => {}
-            Some(Err(e)) => return Err(e.into()),
-            None => break,
+/// What one formatting-screen event asks the loop to run as a job.
+#[derive(Default)]
+pub(crate) struct FmtAction {
+    pub clipboard: Option<String>,
+    /// (snapshot to save, keep a .bad copy of the unreadable original)
+    pub save: Option<(Formatting, bool)>,
+}
+
+/// The `/formatting` manager as a Phase-2 screen state (§4.6): owned by
+/// the main loop, which draws it and routes events to it; generation and
+/// ticks keep flowing behind it.
+pub(crate) struct FmtScreen {
+    t: Tui,
+}
+
+impl FmtScreen {
+    pub fn new(cfg: &Input) -> FmtScreen {
+        // A file that cannot be read still opens the editor (on the defaults), so
+        // it can be fixed from here; saving keeps a copy of the old file.
+        let (fmt, fresh, broken) = match Formatting::load() {
+            Ok(Some(f)) => (f, false, None),
+            Ok(None) => (Formatting::default(), true, None),
+            Err(e) => (Formatting::default(), false, Some(format!("{:#}", e))),
+        };
+        let mut t = Tui::new(fmt);
+        // The same vim settings as the chat box.
+        t.cfg.copy_config(cfg);
+        if let Some(e) = broken {
+            t.backup_first = true;
+            t.say(
+                format!("{} \u{2014} showing the defaults; saving keeps the old file as formatting.yaml.bad", e),
+                true,
+            );
+        } else if fresh {
+            t.say(
+                "no formatting.yaml yet: these are the defaults, press s to save them",
+                false,
+            );
         }
-        if t.quit {
-            break;
+        FmtScreen { t }
+    }
+
+    /// Handles one terminal event; returns what the loop must run as
+    /// jobs (clipboard yank, formatting save).
+    pub fn on_event(&mut self, ev: Event) -> FmtAction {
+        match ev {
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
+            Event::Mouse(m) => self.t.on_mouse(m),
+            Event::Paste(s) => self.t.on_paste(&s),
+            _ => {}
+        }
+        if let Modal::Multi(m) = &mut self.t.modal {
+            if let Some(text) = m.clipboard.take() {
+                self.t.pending_clipboard = Some(text);
+            }
+        }
+        let save = if self.t.save_requested {
+            self.t.save_requested = false;
+            Some((self.t.fmt.clone(), self.t.backup_first))
+        } else {
+            None
+        };
+        FmtAction {
+            clipboard: self.t.pending_clipboard.take(),
+            save,
         }
     }
-    Ok(())
+
+    /// A lane formatting-save finished: apply it to the saved snapshot.
+    pub fn on_saved(&mut self, res: Result<Formatting, String>) {
+        match res {
+            Ok(fmt) => {
+                self.t.saved = fmt;
+                self.t.backup_first = false;
+                self.t.say("saved: chats pick the change up on the next reply", false);
+            }
+            Err(e) => self.t.say(format!("could not save: {e}"), true),
+        }
+    }
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        draw(f, &mut self.t);
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.t.quit
+    }
 }
 
 #[cfg(test)]

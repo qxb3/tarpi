@@ -30,10 +30,9 @@ use crate::theme;
 use crate::ui::{place_spell_menu, screen_panel, screen_title, SpellPlace};
 use anyhow::Result;
 use crossterm::event::{
-    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use futures_util::StreamExt;
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Modifier, Style},
@@ -2485,49 +2484,50 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 /// Open the manager in the chat's own terminal and run it until it is quit.
 /// `avatar` / `char_name`: the character of the chat it was opened from.
 /// Whatever was saved is in `~/.config/tarpi/lorebooks/` when this returns.
-pub async fn manage(
-    term: &mut crate::Term,
-    events: &mut EventStream,
-    cfg: &Input,
-    avatar: &str,
-    char_name: &str,
-    spellcheck: bool,
-) -> Result<()> {
-    let mut t = Tui::new(cfg, avatar, char_name);
-    t.spell = spellcheck.then(LoreSpell::new);
-    if !t.problems.is_empty() {
-        let msg = format!("could not read: {}", t.problems.join("; "));
-        t.say(msg, true);
-    } else if t.books.is_empty() {
-        t.say(
-            "no lorebooks yet: n writes one, i imports one, c copies a card's",
-            false,
-        );
+/// The `/lore` manager as a Phase-2 screen state (§4.6): owned by the
+/// main loop, which draws it and routes events to it. The spell-check
+/// underline refresh that used to wake this loop on a timer now happens
+/// on the loop's tick (see `on_tick`).
+pub(crate) struct LoreScreen {
+    t: Tui,
+}
+
+impl LoreScreen {
+    pub fn new(cfg: &Input, avatar: &str, char_name: &str, spellcheck: bool) -> LoreScreen {
+        let mut t = Tui::new(cfg, avatar, char_name);
+        t.spell = spellcheck.then(LoreSpell::new);
+        if !t.problems.is_empty() {
+            let msg = format!("could not read: {}", t.problems.join("; "));
+            t.say(msg, true);
+        } else if t.books.is_empty() {
+            t.say(
+                "no lorebooks yet: n writes one, i imports one, c copies a card's",
+                false,
+            );
+        }
+        LoreScreen { t }
     }
-    loop {
-        term.draw(|f| draw(f, &mut t))?;
-        // While a word is being typed in a spell-checked window, wake up when
-        // it counts as finished, so it is underlined without another key.
-        let ev = match t.spell_wait() {
-            Some(left) => match tokio::time::timeout(left, events.next()).await {
-                Ok(ev) => ev,
-                Err(_) => continue,
-            },
-            None => events.next().await,
-        };
+
+    pub fn on_event(&mut self, ev: Event) {
         match ev {
-            Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => t.on_key(k),
-            Some(Ok(Event::Mouse(m))) => t.on_mouse(m),
-            Some(Ok(Event::Paste(s))) => t.on_paste(&s),
-            Some(Ok(_)) => {}
-            Some(Err(e)) => return Err(e.into()),
-            None => break,
-        }
-        if t.quit {
-            break;
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
+            Event::Mouse(m) => self.t.on_mouse(m),
+            Event::Paste(s) => self.t.on_paste(&s),
+            _ => {}
         }
     }
-    Ok(())
+
+    /// The loop tick while this screen is open: draw refreshes the
+    /// spell-check underline (the old modal loop timed out per-word).
+    pub fn on_tick(&mut self) {}
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        draw(f, &mut self.t);
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.t.quit
+    }
 }
 
 #[cfg(test)]

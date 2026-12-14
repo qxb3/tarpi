@@ -1166,6 +1166,20 @@ Everything tarpi needs is its own: cards in `~/.config/tarpi/characters/`, perso
 3. `src/textgen.rs` renders your context template (story string), instruct template, example dialogue and stop strings — and, for a Chat completions connection, the same content as chat messages. `src/conn/` sends that prompt (or those messages) with the connection's own sampler values to the backend (llama.cpp's `/completion`, an OpenAI-compatible `/v1/completions`, a `/v1/chat/completions` server, or Ollama's `/api/generate`).
 4. The stream is shown live, and the chat is saved back to the same `.jsonl` file.
 
+### Architecture (async)
+
+One tokio runtime drives everything (`src/services.rs`, `ASYNC_PLAN.md` has the full design):
+
+- **Services** (process-wide, built once): one shared HTTP client, worker **lanes** with permit budgets (Save, Prompt, fancy-regex, Scan, Parse, External), a path-keyed **writer registry**, the model-list cache, and supervised task handles.
+- **Sessions** (per chat round): a cancellation token + `JoinSet` owning everything spawned for that round; round switches and quit drain them (cancel → flush saves → join).
+- **One UI inbox**: terminal events (via a forwarder task), generation chunks, job results and edge errors all arrive as `UiMsg` on one bounded channel; the single loop that owns the chat screen drains it with budgets and draws on a dirty flag (33 ms coalescing). Handlers never touch the terminal — side effects (mouse mode, clears, image escapes, clipboard) are queued as **Effects** and executed by the loop.
+- **Screens are states**: `/api`, `/formatting` and `/lore` are `Screen` variants in the same loop, so replies keep landing behind a manager. Each screen's jobs run under a child cancellation token.
+- **Writer actors**: each file's writes are serialized by one actor — chat saves publish snapshots to a latest-value mailbox (bursts coalesce) and flush by acknowledgement; a file changed underneath tarpi (hand edit, another terminal) is detected before rename and never silently overwritten. Directory-level stores (characters) run serialized on store workers. Reads go through the same actors, so a load sees the newest published writes.
+- **Actors**: token counting, health probes and the sync scanner are long-lived tasks publishing `watch` values (totals, health state is read from atomics at draw time, scan digests); prompt building, regex compilation (swapped in as an `Arc` when ready), image decoding and clipboard commands run on lanes, stamped with revision counters so superseded results are dropped instead of applied to changed state.
+- **Sync link**: `serve`/`connect` wire traffic rides bounded lanes (beats are generated in-loop and never queue behind bulk), with request replies awaited and notifications droppable-and-counted.
+
+`tools/async_audit.py` enforces the accompanying rule in CI-style checks: no `std::fs`/`std::thread`/`std::sync::*`/unbounded channels/detached spawns in production code outside a reviewed allowlist of lane/worker blocking sections.
+
 ---
 
 ## Limitations

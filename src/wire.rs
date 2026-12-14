@@ -56,7 +56,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use futures_util::FutureExt;
 use ring::{aead, agreement, digest, hmac, rand::SystemRandom};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -514,12 +514,19 @@ enum Out {
     Close,
 }
 
+/// Outbound queue bound (bulk lane, §4.2): beats are generated inside
+/// the write loop and never queue behind bulk.
+const OUT_CAP: usize = 256;
+/// Inbound queue bound (whole messages; beats are consumed in-loop).
+const IN_CAP: usize = 64;
+
 /// Where messages are sent to the other side. Cheap to clone.
 #[derive(Clone)]
 pub struct Sender {
-    tx: mpsc::UnboundedSender<Out>,
+    tx: mpsc::Sender<Out>,
     done: watch::Receiver<bool>,
     busy: Arc<AtomicUsize>,
+    dropped: Arc<AtomicU64>,
 }
 
 /// Held while a request waits for its answer: the link is then given the
@@ -533,9 +540,29 @@ impl Drop for Busy {
 }
 
 impl Sender {
-    /// Queue a message. `false` when the link is gone.
+    /// Queue a message without waiting (droppable class, §4.2):
+    /// `false` when the queue is full (counted in `dropped`) or the
+    /// link is gone. For callers that must not block (notifications).
     pub fn send(&self, m: Message) -> bool {
-        self.tx.send(Out::Msg(m)).is_ok()
+        match self.tx.try_send(Out::Msg(m)) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    /// Queue a message, waiting for space (backpressuring class):
+    /// `false` only when the link is gone. For request/response callers.
+    pub async fn send_async(&self, m: Message) -> bool {
+        self.tx.send(Out::Msg(m)).await.is_ok()
+    }
+
+    /// Messages dropped by `send` because the outbound queue was full.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     /// Mark the link busy until the returned guard is dropped.
@@ -546,9 +573,11 @@ impl Sender {
 
     /// Send what is queued, then close the connection. Waits at most `wait`.
     pub async fn close(&self, wait: Duration) {
-        let _ = self.tx.send(Out::Close);
+        let deadline = tokio::time::Instant::now() + wait;
+        let _ = tokio::time::timeout(wait, self.tx.send(Out::Close)).await;
+        let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut done = self.done.clone();
-        let _ = tokio::time::timeout(wait, done.wait_for(|d| *d)).await;
+        let _ = tokio::time::timeout(remain, done.wait_for(|d| *d)).await;
     }
 }
 
@@ -556,20 +585,38 @@ impl Sender {
 /// [`Sender`] go out, and what the other side sends arrives in the receiver
 /// (which returns `None` once the link is gone: closed, reset, or silent for
 /// longer than `silence`). Both ends send a beat every [`BEAT`] while quiet.
-pub fn start(sock: TcpStream, silence: Duration, link: Link) -> (Sender, mpsc::UnboundedReceiver<Message>) {
+///
+/// Both loops are spawned into the caller's `tasks` JoinSet under `tok`
+/// (dropping the set or cancelling the token ends the link), with bounded
+/// bulk lanes in both directions — beats never queue behind bulk (§4.2).
+pub fn start(
+    tasks: &mut tokio::task::JoinSet<()>,
+    tok: tokio_util::sync::CancellationToken,
+    sock: TcpStream,
+    silence: Duration,
+    link: Link,
+) -> (Sender, mpsc::Receiver<Message>) {
     let (rd, wr) = sock.into_split();
     let (seal, open) = match &link {
         Link::Plain => (None, None),
         Link::Secure(k) => (Some(Sealer::new(&k.send)), Some(Opener::new(&k.recv))),
     };
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (out_tx, out_rx) = mpsc::channel(OUT_CAP);
+    let (in_tx, in_rx) = mpsc::channel(IN_CAP);
     let (done_tx, done_rx) = watch::channel(false);
     let stop = Arc::new(Notify::new());
     let busy = Arc::new(AtomicUsize::new(0));
-    tokio::spawn(write_loop(Tx { wr, seal }, out_rx, stop.clone(), done_tx));
-    tokio::spawn(read_loop(Rx { rd, open }, in_tx, silence, busy.clone(), stop));
-    (Sender { tx: out_tx, done: done_rx, busy }, in_rx)
+    tasks.spawn(write_loop(Tx { wr, seal }, out_rx, stop.clone(), done_tx, tok.clone()));
+    tasks.spawn(read_loop(Rx { rd, open }, in_tx, silence, busy.clone(), stop, tok));
+    (
+        Sender {
+            tx: out_tx,
+            done: done_rx,
+            busy,
+            dropped: Arc::new(AtomicU64::new(0)),
+        },
+        in_rx,
+    )
 }
 
 /// The sending half: frames go out sealed when the link is encrypted.
@@ -625,15 +672,17 @@ async fn send_message(tx: &mut Tx, tick: &mut Interval, m: &Message) -> std::io:
 
 async fn write_loop(
     mut tx: Tx,
-    mut rx: mpsc::UnboundedReceiver<Out>,
+    mut rx: mpsc::Receiver<Out>,
     stop: Arc<Notify>,
     done: watch::Sender<bool>,
+    tok: tokio_util::sync::CancellationToken,
 ) {
     let mut tick = tokio::time::interval(BEAT);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
+            _ = tok.cancelled() => break,
             _ = stop.notified() => break,
             out = rx.recv() => match out {
                 Some(Out::Msg(m)) => {
@@ -643,6 +692,7 @@ async fn write_loop(
                                 break;
                             }
                         }
+                        _ = tok.cancelled() => break,
                         _ = stop.notified() => break,
                     }
                 }
@@ -739,15 +789,16 @@ impl Rx {
 
 async fn read_loop(
     mut rx: Rx,
-    tx: mpsc::UnboundedSender<Message>,
+    tx: mpsc::Sender<Message>,
     silence: Duration,
     busy: Arc<AtomicUsize>,
     stop: Arc<Notify>,
+    tok: tokio_util::sync::CancellationToken,
 ) {
     let patient = silence.max(BUSY_SILENCE);
     let mut buf: Vec<u8> = Vec::new();
     loop {
-        if tx.is_closed() {
+        if tok.is_cancelled() || tx.is_closed() {
             break;
         }
         let limit = if !buf.is_empty() || busy.load(Ordering::Relaxed) > 0 {
@@ -768,7 +819,10 @@ async fn read_loop(
         if kind == K_LAST {
             match decode(std::mem::take(&mut buf)) {
                 Some(m) => {
-                    if tx.send(m).is_err() {
+                    // Bounded inbound lane: a stalled consumer slows the
+                    // socket read (backpressure), beats are consumed
+                    // in-loop above and never queue behind bulk.
+                    if tx.send(m).await.is_err() {
                         break;
                     }
                 }
@@ -784,6 +838,23 @@ async fn read_loop(
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn sender_try_send_drops_and_counts_when_full() {
+        let (tx, _rx) = mpsc::channel(2);
+        let (_done_tx, done_rx) = watch::channel(false);
+        let s = Sender {
+            tx,
+            done: done_rx,
+            busy: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::new(AtomicU64::new(0)),
+        };
+        let m = || Message::new(1, json!({ "op": "put" }), vec![1]);
+        assert!(s.send(m()));
+        assert!(s.send(m()));
+        assert!(!s.send(m()), "third message finds the bounded queue full");
+        assert_eq!(s.dropped(), 1);
+    }
 
     #[test]
     fn messages_survive_encoding() {
@@ -815,6 +886,11 @@ mod tests {
         assert_eq!(no.error(), "changed");
     }
 
+    fn start_test(sock: TcpStream, silence: Duration, link: Link) -> (Sender, mpsc::Receiver<Message>) {
+        let tasks: &'static mut tokio::task::JoinSet<()> = Box::leak(Box::new(tokio::task::JoinSet::new()));
+        start(tasks, tokio_util::sync::CancellationToken::new(), sock, silence, link)
+    }
+
     async fn pair() -> (TcpStream, TcpStream) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
@@ -822,12 +898,20 @@ mod tests {
         (c.unwrap(), s.unwrap().0)
     }
 
-    async fn linked(secure: bool) -> ((Sender, mpsc::UnboundedReceiver<Message>), (Sender, mpsc::UnboundedReceiver<Message>), Option<[u8; 32]>, Option<[u8; 32]>) {
+    async fn linked(secure: bool) -> ((Sender, mpsc::Receiver<Message>), (Sender, mpsc::Receiver<Message>), Option<[u8; 32]>, Option<[u8; 32]>) {
         let (mut c, mut s) = pair().await;
         let (hc, hs) = tokio::join!(client_handshake(&mut c, secure), server_handshake(&mut s, secure));
         let (lc, ls) = (hc.unwrap(), hs.unwrap());
         let (bc, bs) = (lc.binding(), ls.binding());
-        (start(c, Duration::from_secs(2), lc), start(s, Duration::from_secs(2), ls), bc, bs)
+        // Leaked per test link: the loops end when their sockets close.
+        let tc: &'static mut tokio::task::JoinSet<()> = Box::leak(Box::new(tokio::task::JoinSet::new()));
+        let ts: &'static mut tokio::task::JoinSet<()> = Box::leak(Box::new(tokio::task::JoinSet::new()));
+        (
+            start(tc, tokio_util::sync::CancellationToken::new(), c, Duration::from_secs(2), lc),
+            start(ts, tokio_util::sync::CancellationToken::new(), s, Duration::from_secs(2), ls),
+            bc,
+            bs,
+        )
     }
 
     async fn big_message_crosses(secure: bool) {
@@ -870,7 +954,7 @@ mod tests {
         let (mut c, mut s) = (c.unwrap(), s.unwrap().0);
         let (hc, hs) = tokio::join!(client_handshake(&mut c, true), server_handshake(&mut s, true));
         let (lc, _ls) = (hc.unwrap(), hs.unwrap());
-        let (ctx, _crx) = start(c, Duration::from_secs(2), lc);
+        let (ctx, _crx) = start_test(c, Duration::from_secs(2), lc);
         assert!(ctx.send(Message::new(1, json!({ "op": "secret-op-name" }), b"secret body".to_vec())));
         tokio::time::sleep(Duration::from_millis(200)).await;
         let mut seen = vec![0u8; 4096];
@@ -885,7 +969,7 @@ mod tests {
         let (mut c, mut s) = pair().await;
         let (hc, hs) = tokio::join!(client_handshake(&mut c, true), server_handshake(&mut s, true));
         hc.unwrap();
-        let (_stx, mut srx) = start(s, Duration::from_secs(2), hs.unwrap());
+        let (_stx, mut srx) = start_test(s, Duration::from_secs(2), hs.unwrap());
         // The right shape (length, then bytes), but not made with the key.
         let mut frame = (20u32).to_be_bytes().to_vec();
         frame.extend_from_slice(&[7u8; 20]);
@@ -952,12 +1036,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_slow_consumer_backpressures_without_killing_the_link() {
+        // Phase 4: with the receiver never drained, bulk senders block
+        // on the bounded lanes (instead of buffering unboundedly);
+        // beats keep the link alive meanwhile, and draining resumes flow.
+        let ((ctx, _crx), (_stx, mut srx), _bc, _bs) = linked(false).await;
+        let body = vec![7u8; 64 * 1024];
+        let producer = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                let mut sent = 0usize;
+                for i in 0..400u32 {
+                    if ctx
+                        .send_async(Message::new(i, json!({ "op": "put" }), body.clone()))
+                        .await
+                    {
+                        sent += 1;
+                    }
+                }
+                sent
+            })
+        };
+        // Give the producer time to fill every buffer (socket + lanes).
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(
+            !producer.is_finished(),
+            "producer must be backpressured by the bounded lanes"
+        );
+        // Drain: everything arrives, in order, link intact throughout.
+        let mut count = 0usize;
+        while count < 400 {
+            match tokio::time::timeout(Duration::from_secs(10), srx.recv()).await {
+                Ok(Some(m)) => {
+                    assert_eq!(m.id as usize, count);
+                    count += 1;
+                }
+                other => panic!("drain failed at {count}: {other:?}"),
+            }
+        }
+        let sent = tokio::time::timeout(Duration::from_secs(5), producer)
+            .await
+            .expect("producer finishes after drain")
+            .unwrap();
+        assert_eq!(sent, 400);
+    }
+
+    #[tokio::test]
     async fn a_silent_peer_is_noticed() {
         let (c, s) = pair().await;
         // `s` is kept open but never speaks (no beats).
         let _keep = s;
         let _ = c.set_nodelay(true);
-        let (_tx, mut rx) = start(c, Duration::from_millis(200), Link::Plain);
+        let (_tx, mut rx) = start_test(c, Duration::from_millis(200), Link::Plain);
         assert!(rx.recv().await.is_none());
     }
 
@@ -983,7 +1113,7 @@ mod tests {
     async fn a_stall_on_a_quiet_link_does_not_end_it() {
         let (c, mut s) = pair().await;
         // The device's side, with the patience connect gives the server's beats.
-        let (_tx, mut rx) = start(c, Duration::from_secs(10), Link::Plain);
+        let (_tx, mut rx) = start_test(c, Duration::from_secs(10), Link::Plain);
         for _ in 0..4 {
             s.write_all(&plain_frame(K_BEAT, &[])).await.unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1004,7 +1134,7 @@ mod tests {
     async fn a_stall_inside_a_frame_header_does_not_split_it() {
         let (c, mut s) = pair().await;
         // A short quiet-link limit: only the first byte of a frame may wait it.
-        let (_tx, mut rx) = start(c, Duration::from_millis(200), Link::Plain);
+        let (_tx, mut rx) = start_test(c, Duration::from_millis(200), Link::Plain);
         let m = Message::new(4, json!({ "op": "event" }), Vec::new());
         let frame = plain_frame(K_LAST, &encode(&m));
         // The kind byte and half the length arrive, then the line stalls.

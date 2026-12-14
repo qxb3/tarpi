@@ -6,13 +6,14 @@
 //! connection needs no changes here.
 
 use crate::conn::{self, Connection, Info, ModelEntry, ParamDef, ParamKind, Store};
+use crate::services::Services;
 use crate::theme;
+use std::sync::Arc;
 use anyhow::Result;
 use crossterm::event::{
-    Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use futures_util::StreamExt;
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
@@ -21,7 +22,7 @@ use ratatui::{
     Frame,
 };
 use serde_json::Value;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{channel, Receiver, Sender};
 
 /// What a connection test came back with (`Err` = a message to show).
 type Probe = std::result::Result<Info, String>;
@@ -95,12 +96,16 @@ struct Tui {
     rows_rect: Rect,
     track_x: u16,
     track_w: u16,
-    tx: UnboundedSender<(String, Probe)>,
+    tx: Sender<(String, Probe)>,
     /// The last model list fetched, with the address it came from.
     models: Option<(String, Vec<ModelEntry>)>,
     models_loading: bool,
     models_err: Option<String>,
-    mtx: UnboundedSender<ModelsMsg>,
+    mtx: Sender<ModelsMsg>,
+    /// Shared services: the one HTTP client and the single-flight model
+    /// cache (keyed by `conn_rev`, ASYNC_PLAN F1).
+    services: Arc<Services>,
+    conn_rev: u64,
     /// Where the model picker drew its list, and the first entry shown.
     pick_rect: Rect,
     pick_top: usize,
@@ -109,8 +114,10 @@ struct Tui {
 impl Tui {
     fn new(
         store: Store,
-        tx: UnboundedSender<(String, Probe)>,
-        mtx: UnboundedSender<ModelsMsg>,
+        tx: Sender<(String, Probe)>,
+        mtx: Sender<ModelsMsg>,
+        services: Arc<Services>,
+        conn_rev: u64,
     ) -> Tui {
         let cur = store
             .connections
@@ -142,6 +149,8 @@ impl Tui {
             models_loading: false,
             models_err: None,
             mtx,
+            services,
+            conn_rev,
             pick_rect: Rect::default(),
             pick_top: 0,
         };
@@ -520,9 +529,15 @@ impl Tui {
         self.models_loading = true;
         self.models_err = None;
         let tx = self.mtx.clone();
-        tokio::spawn(async move {
-            let res = conn::list_models(&c).await.map_err(|e| format!("{:#}", e));
-            let _ = tx.send((c.base(), res));
+        let services = self.services.clone();
+        let conn_rev = self.conn_rev;
+        self.services.spawn_service(async move {
+            // Single-flighted through the services model cache (F1).
+            let res = services
+                .models_for(&c, conn_rev)
+                .await
+                .map(|arc| (*arc).clone());
+            let _ = tx.send((c.base(), res)).await;
         });
     }
 
@@ -757,9 +772,10 @@ impl Tui {
         };
         self.testing = true;
         let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let res = conn::probe(&c).await.map_err(|e| format!("{:#}", e));
-            let _ = tx.send((c.name.clone(), res));
+        let http = self.services.http.clone();
+        self.services.spawn_service(async move {
+            let res = conn::probe(&http, &c).await.map_err(|e| format!("{:#}", e));
+            let _ = tx.send((c.name.clone(), res)).await;
         });
     }
 
@@ -1872,76 +1888,132 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 
 // ------------------------------------------------------------------- entry
 
-/// Open the manager in the chat's own terminal and run it until it is quit.
-/// The chat keeps the screen (no leaving and re-entering the alternate
-/// screen), and the event stream is lent so no keypress is lost between the
-/// two views. Whatever was saved is in `api.yaml` when this returns.
-pub async fn manage(term: &mut crate::Term, events: &mut EventStream) -> Result<()> {
-    let mut store = Store::load()?;
-
-    // First time: start with one connection of the first kind (llama.cpp) to fill in.
-    let mut fresh = false;
-    if store.connections.is_empty() {
-        if let Some(p) = conn::providers().first() {
-            let name = "local".to_string();
-            if let Some(c) = Connection::new(p.kind(), &name) {
-                store.connections.push(c);
-                store.active = name;
-                fresh = true;
-            }
-        }
-    }
-
-    let (tx, mut rx) = unbounded_channel();
-    let (mtx, mut mrx) = unbounded_channel();
-    let mut tui = Tui::new(store, tx, mtx);
-    tui.dirty = fresh;
-    if fresh {
-        tui.say(
-            "first connection created: set its address, then press s to save",
-            false,
-        );
-    }
-    event_loop(term, &mut tui, &mut rx, &mut mrx, events).await
+/// The `/api` manager as a Phase-2 screen state (§4.6): owned by the
+/// main loop, which draws it, routes terminal events to it, and receives
+/// its probe/model results through the UI inbox (forwarded below under
+/// the screen's child cancellation token). Whatever was saved is in
+/// `api.yaml` when it closes.
+pub(crate) struct ApiScreen {
+    t: Tui,
+    rx: Option<Receiver<(String, Probe)>>,
+    mrx: Option<Receiver<ModelsMsg>>,
 }
 
-async fn event_loop(
-    term: &mut crate::Term,
-    t: &mut Tui,
-    rx: &mut UnboundedReceiver<(String, Probe)>,
-    mrx: &mut UnboundedReceiver<ModelsMsg>,
-    events: &mut EventStream,
-) -> Result<()> {
-    t.test();
-    loop {
-        term.draw(|f| draw(f, t))?;
-        tokio::select! {
-            ev = events.next() => {
-                match ev {
-                    Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => t.on_key(k),
-                    Some(Ok(Event::Mouse(m))) => t.on_mouse(m),
-                    Some(Ok(Event::Paste(s))) => t.on_paste(&s),
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => return Err(e.into()),
-                    None => break,
-                }
-            }
-            r = rx.recv() => {
-                if let Some((name, res)) = r {
-                    t.on_probe(name, res);
-                }
-            }
-            m = mrx.recv() => {
-                if let Some((key, res)) = m {
-                    t.on_models(key, res);
+impl ApiScreen {
+    pub fn new(services: Arc<Services>, conn_rev: u64) -> Result<ApiScreen> {
+        let mut store = Store::load()?;
+
+        // First time: start with one connection of the first kind (llama.cpp) to fill in.
+        let mut fresh = false;
+        if store.connections.is_empty() {
+            if let Some(p) = conn::providers().first() {
+                let name = "local".to_string();
+                if let Some(c) = Connection::new(p.kind(), &name) {
+                    store.connections.push(c);
+                    store.active = name;
+                    fresh = true;
                 }
             }
         }
-        if t.quit {
-            break;
+
+        let (tx, rx) = channel(16);
+        let (mtx, mrx) = channel(16);
+        let mut tui = Tui::new(store, tx, mtx, services, conn_rev);
+        tui.dirty = fresh;
+        if fresh {
+            tui.say(
+                "first connection created: set its address, then press s to save",
+                false,
+            );
+        }
+        tui.test();
+        Ok(ApiScreen {
+            t: tui,
+            rx: Some(rx),
+            mrx: Some(mrx),
+        })
+    }
+
+    /// Forwarder futures for the probe/model channels, to be spawned by
+    /// the session under the screen's child token: results land on the
+    /// UI inbox as `UiMsg::ApiProbe`/`ApiModels` until the token cancels.
+    pub fn forwarders(
+        &mut self,
+        tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
+        token: tokio_util::sync::CancellationToken,
+    ) -> Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        use crate::services::UiMsg;
+        let mut out = Vec::new();
+        if let Some(mut rx) = self.rx.take() {
+            let tx = tx.clone();
+            let tok = token.clone();
+            out.push(
+                Box::pin(async move {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = tok.cancelled() => break,
+                            r = rx.recv() => match r {
+                                Some((name, res)) => {
+                                    if tx.send(UiMsg::ApiProbe(name, res)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+                    }
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+            );
+        }
+        if let Some(mut mrx) = self.mrx.take() {
+            let tok = token.clone();
+            out.push(
+                Box::pin(async move {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = tok.cancelled() => break,
+                            r = mrx.recv() => match r {
+                                Some((key, res)) => {
+                                    if tx.send(UiMsg::ApiModels(key, res)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+                    }
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+            );
+        }
+        out
+    }
+
+    pub fn on_event(&mut self, ev: Event) {
+        match ev {
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
+            Event::Mouse(m) => self.t.on_mouse(m),
+            Event::Paste(s) => self.t.on_paste(&s),
+            _ => {}
         }
     }
-    Ok(())
+
+    pub fn on_probe(&mut self, name: String, res: Probe) {
+        self.t.on_probe(name, res);
+    }
+
+    pub fn on_models(&mut self, key: String, res: std::result::Result<Vec<ModelEntry>, String>) {
+        self.t.on_models(key, res);
+    }
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        draw(f, &mut self.t);
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.t.quit
+    }
 }
 
 #[cfg(test)]
@@ -2002,9 +2074,9 @@ mod tests {
             active: "x".to_string(),
             connections: vec![c],
         };
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let (mtx, _mrx) = tokio::sync::mpsc::unbounded_channel();
-        let mut t = Tui::new(store, tx, mtx);
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
         // The model's list entry declares only low/high: the selector
         // (auto, low, high) follows it, not the usual three.
         let key = t.models_key().unwrap();
@@ -2055,9 +2127,9 @@ mod tests {
             active: "x".to_string(),
             connections: vec![c],
         };
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let (mtx, _mrx) = tokio::sync::mpsc::unbounded_channel();
-        let mut t = Tui::new(store, tx, mtx);
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
         assert_eq!(t.conn().unwrap().preset_stamp, "Voyage");
         let temp_idx = t.defs.iter().position(|d| d.key == "temperature").unwrap();
         t.set_param(temp_idx, serde_json::json!(1.5));

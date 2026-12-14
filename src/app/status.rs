@@ -152,7 +152,7 @@ impl App {
             }
         }
         let backend = self.token_backend();
-        let t = self.tokens.total(
+        let t = self.tokens.request(
             backend.as_ref(),
             &self.prompt_text,
             self.chars_per_token,

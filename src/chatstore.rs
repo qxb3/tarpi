@@ -178,10 +178,13 @@ fn write(path: &Path, lines: &[Value]) -> Result<()> {
 
 /// Save a chat (`file` without `.jsonl`).
 pub fn save(avatar: &str, file: &str, lines: &[Value]) -> Result<()> {
-    save_to(&chat_path(avatar, file)?, lines)
+    write_guarded(&chat_path(avatar, file)?, lines)
 }
 
-fn save_to(path: &Path, lines: &[Value]) -> Result<()> {
+/// The guarded whole-chat write (integrity + seen-hash checks, then the
+/// atomic rename via `write`): the sync `save` and the Phase-1 writer
+/// actor's snapshot write both end here.
+pub(crate) fn write_guarded(path: &Path, lines: &[Value]) -> Result<()> {
     if let Ok(old) = std::fs::read_to_string(path) {
         let old_first = old
             .lines()
@@ -233,6 +236,116 @@ pub fn delete_all(avatar: &str) -> Result<()> {
     }
 }
 
+/// The on-disk path of a chat (for the writer registry, ASYNC_PLAN §4.3).
+pub(crate) fn path_for(avatar: &str, file: &str) -> Result<PathBuf> {
+    chat_path(avatar, file)
+}
+
+/// Async facade over the guarded `save`, through the file's writer
+/// actor: publishes one snapshot and flushes its ack.
+pub async fn save_async(
+    services: &crate::services::Services,
+    avatar: &str,
+    file: &str,
+    lines: &[Value],
+) -> Result<()> {
+    use crate::services::SnapshotData;
+    let path = chat_path(avatar, file)?;
+    let lines = lines.to_vec();
+    let writer = services.writer_for(&path);
+    let rev = writer.publish_auto(SnapshotData::Write(Box::new(move |p| {
+        write_guarded(p, &lines).map_err(|e| format!("{e:#}"))
+    })));
+    writer
+        .flush(rev, std::time::Duration::from_secs(2))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+/// Async facade over `load`, through the file's writer actor so a load
+/// sees this process's newest published snapshot (read-your-writes).
+pub async fn load_async(
+    services: &crate::services::Services,
+    avatar: &str,
+    file: &str,
+) -> Result<Vec<Value>> {
+    use crate::services::Lane;
+    let path = chat_path(avatar, file)?;
+    let writer = services.writer_for(&path);
+    match writer.read().await.map_err(|e| anyhow!(e))? {
+        Some(bytes) => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            remember(&path, &text);
+            let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
+            tokio::task::spawn_blocking(move || parse_lines(&text))
+                .await
+                .map_err(|e| anyhow!(e))
+        }
+        None => {
+            forget(&path);
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Async facade over `list` on the Parse lane.
+pub async fn list_async(
+    services: &crate::services::Services,
+    avatar: &str,
+) -> Result<Vec<Value>> {
+    use crate::services::Lane;
+    let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
+    let avatar = avatar.to_string();
+    tokio::task::spawn_blocking(move || list(&avatar))
+        .await
+        .map_err(|e| anyhow!(e))?
+}
+
+/// Async facade over `delete`, through the file's writer actor.
+pub async fn delete_async(
+    services: &crate::services::Services,
+    avatar: &str,
+    file: &str,
+) -> Result<()> {
+    let path = chat_path(avatar, file)?;
+    forget(&path);
+    services
+        .writer_for(&path)
+        .delete()
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+/// Async facade over `delete_all` on the Parse lane.
+pub async fn delete_all_async(
+    services: &crate::services::Services,
+    avatar: &str,
+) -> Result<()> {
+    use crate::services::Lane;
+    let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
+    let avatar = avatar.to_string();
+    tokio::task::spawn_blocking(move || delete_all(&avatar))
+        .await
+        .map_err(|e| anyhow!(e))?
+}
+
+/// Async facade over `import` on the Save lane.
+pub async fn import_async(
+    services: &crate::services::Services,
+    avatar: &str,
+    file: &str,
+    lines: Vec<Value>,
+    overwrite: bool,
+) -> Result<bool> {
+    use crate::services::Lane;
+    let _permit = services.lanes.acquire(Lane::Save, &services.stats).await;
+    let avatar = avatar.to_string();
+    let file = file.to_string();
+    tokio::task::spawn_blocking(move || import(&avatar, &file, &lines, overwrite))
+        .await
+        .map_err(|e| anyhow!(e))?
+}
+
 /// Put a chat made elsewhere (copied from SillyTavern) into the folder.
 /// Returns false when a chat of that name is already here and `overwrite` is off.
 pub fn import(avatar: &str, file: &str, lines: &[Value], overwrite: bool) -> Result<bool> {
@@ -269,21 +382,21 @@ mod tests {
     #[test]
     fn a_chat_another_device_added_to_is_not_overwritten() {
         let p = temp_path("seen");
-        save_to(&p, &chat(&["hi"])).unwrap();
+        write_guarded(&p, &chat(&["hi"])).unwrap();
         assert_eq!(read_path(&p).unwrap().len(), 2);
         // Saving what was loaded, and more, keeps working.
-        save_to(&p, &chat(&["hi", "there"])).unwrap();
+        write_guarded(&p, &chat(&["hi", "there"])).unwrap();
 
         // A sync replaces the file with another device's longer version of the
         // same chat (the same `integrity` id: only messages were added).
         std::fs::write(&p, as_file(&chat(&["hi", "there", "from the phone"]))).unwrap();
-        let err = save_to(&p, &chat(&["hi", "there", "from here"])).unwrap_err();
+        let err = write_guarded(&p, &chat(&["hi", "there", "from here"])).unwrap_err();
         assert!(format!("{:#}", err).contains("save refused"));
         // Nothing was written over it.
         assert_eq!(read_path(&p).unwrap().len(), 4);
 
         // After reopening (loading it again) saving works again.
-        save_to(&p, &chat(&["hi", "there", "from the phone", "and here"])).unwrap();
+        write_guarded(&p, &chat(&["hi", "there", "from the phone", "and here"])).unwrap();
         assert_eq!(read_path(&p).unwrap().len(), 5);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
@@ -294,22 +407,22 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, as_file(&chat(&["old"]))).unwrap();
         // Not loaded by this process: only the `integrity` check applies.
-        save_to(&p, &chat(&["old", "new"])).unwrap();
+        write_guarded(&p, &chat(&["old", "new"])).unwrap();
         let mut other = chat(&["x"]);
         other[0] = json!({ "chat_metadata": { "integrity": "different" } });
-        assert!(save_to(&p, &other).is_err());
+        assert!(write_guarded(&p, &other).is_err());
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
     #[test]
     fn a_deleted_chat_can_be_made_again() {
         let p = temp_path("deleted");
-        save_to(&p, &chat(&["a"])).unwrap();
+        write_guarded(&p, &chat(&["a"])).unwrap();
         std::fs::remove_file(&p).unwrap();
         forget(&p);
         // Another device's chat of the same name arrives, this one starts afresh.
         std::fs::write(&p, as_file(&chat(&["theirs"]))).unwrap();
-        save_to(&p, &chat(&["mine"])).unwrap();
+        write_guarded(&p, &chat(&["mine"])).unwrap();
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

@@ -98,13 +98,21 @@ struct State {
     /// `sync.items`: the kinds of files this machine offers to connecting
     /// devices (the connecting side cannot choose more than this).
     offer: mirror::Scope,
-    scanner: std::sync::Mutex<Scanner>,
+    scanner: std::sync::Arc<std::sync::Mutex<Scanner>>,
+    /// The actor that scans on an interval and publishes digests (§4.3).
+    scanner_actor: mirror::ScannerActor,
+    /// Root cancellation token for per-connection wire loops (Phase 4).
+    root_token: tokio_util::sync::CancellationToken,
+    /// Shared services (supervised task registry, lanes).
+    services: std::sync::Arc<crate::services::Services>,
     /// Held while a file is checked and changed, so two clients cannot both
     /// pass the "still the version you saw" check.
     write_lock: tokio::sync::Mutex<()>,
     /// Changes whenever a shared file does (see `monitor`); every connected
     /// device is told at once and syncs.
     changes: tokio::sync::watch::Sender<u64>,
+    /// The one shared HTTP client (for answering tokenize calls).
+    http: reqwest::Client,
 }
 
 /// The token kept in `serve-token`, made first if there is none (or `renew`).
@@ -145,7 +153,7 @@ fn lan_ip() -> Option<String> {
     }
 }
 
-pub async fn run() -> Result<()> {
+pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<()> {
     // argv is `tarpi serve ...`; drop the program name so "serve" plays the
     // part of the binary name in clap's messages.
     // `tarpi s` is short for `tarpi serve`; usage texts should say the long name.
@@ -210,8 +218,11 @@ pub async fn run() -> Result<()> {
     println!();
     println!("Ctrl+C to stop\n");
 
+    let scanner = std::sync::Arc::new(std::sync::Mutex::new(Scanner::new(root.clone(), offer)));
+    let scanner_actor = mirror::ScannerActor::spawn(scanner.clone(), services.clone());
     let state = Arc::new(State {
-        scanner: std::sync::Mutex::new(Scanner::new(root.clone(), offer)),
+        scanner,
+        scanner_actor,
         root,
         token,
         trust_all,
@@ -219,42 +230,43 @@ pub async fn run() -> Result<()> {
         offer,
         write_lock: tokio::sync::Mutex::new(()),
         changes: tokio::sync::watch::channel(0u64).0,
+        http: crate::conn::build_client()?,
+        root_token: tokio_util::sync::CancellationToken::new(),
+        services: services.clone(),
     });
-    tokio::spawn(monitor(state.clone()));
+    services.spawn_service(monitor(state.clone()));
 
+    let mut retry = tokio::time::interval(Duration::from_millis(100));
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        let (sock, peer) = match listener.accept().await {
-            Ok(x) => x,
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
+        let (sock, peer) = tokio::select! {
+            _ = retry.tick() => continue,
+            r = listener.accept() => match r {
+                Ok(x) => x,
+                Err(_) => continue,
+            },
         };
         let st = state.clone();
-        tokio::spawn(async move {
+        services.spawn_service(async move {
             session(sock, peer, st).await;
         });
     }
 }
 
-/// Look at the shared files every 200 ms (hashes are kept, so only files whose
-/// size or time changed are read again) and tell the watching devices when
-/// something is different: a device's upload, or this machine's own tarpi.
+/// Tell the watching devices when the scanner actor's digest changes:
+/// a device's upload, or this machine's own tarpi (§4.3 actor owns the
+/// 200 ms scan interval now; this task only forwards digest edges).
 async fn monitor(st: Arc<State>) {
+    let mut rx = st.scanner_actor.digest_rx();
     let mut last = 0u64;
     loop {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let st2 = st.clone();
-        let d = tokio::task::spawn_blocking(move || {
-            let files = st2.scanner.lock().unwrap_or_else(|e| e.into_inner()).scan();
-            mirror::digest(&files)
-        })
-        .await;
-        if let Ok(d) = d {
-            if d != last {
-                last = d;
-                st.changes.send_replace(d);
-            }
+        if rx.changed().await.is_err() {
+            break;
+        }
+        let d = rx.borrow().digest;
+        if d != last {
+            last = d;
+            st.changes.send_replace(d);
         }
     }
 }
@@ -274,7 +286,8 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
     };
     // On an encrypted link the token is proved, not sent (see `wire::proof`).
     let binding = link.binding();
-    let (tx, mut inbox) = wire::start(sock, SILENCE, link);
+    let mut wire_tasks = tokio::task::JoinSet::new();
+    let (tx, mut inbox) = wire::start(&mut wire_tasks, st.root_token.child_token(), sock, SILENCE, link);
     let mut authed = st.trust_all;
     let mut since: Option<std::time::Instant> = None;
     let mut changes = st.changes.subscribe();
@@ -297,10 +310,11 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
                         // What this machine offers (its `sync: items:`): the
                         // connecting device syncs exactly this and cannot
                         // ask for more.
-                        tx.send(Message::ok(
+                        tx.send_async(Message::ok(
                             m.id,
                             json!({ "tarpi": env!("CARGO_PKG_VERSION"), "proto": PROTO, "token": !st.trust_all, "sync": st.offer.names() }),
-                        ));
+                        ))
+                        .await;
                     }
                     "auth" => {
                         let known = match &binding {
@@ -318,17 +332,17 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
                                 Some(b) if !st.trust_all => json!({ "proof": wire::proof(&st.token, b, "server") }),
                                 _ => json!({}),
                             };
-                            tx.send(Message::ok(m.id, extra));
+                            tx.send_async(Message::ok(m.id, extra)).await;
                         } else {
                             println!("{}  {}  refused: missing or wrong token", stamp(), peer.ip());
-                            tx.send(Message::fail(m.id, 401, "missing or wrong token"));
+                            tx.send_async(Message::fail(m.id, 401, "missing or wrong token")).await;
                             tx.close(Duration::from_millis(500)).await;
                             break;
                         }
                     }
                     _ if !authed => {
                         println!("{}  {}  refused: missing or wrong token", stamp(), peer.ip());
-                        tx.send(Message::fail(m.id, 401, "missing or wrong token"));
+                        tx.send_async(Message::fail(m.id, 401, "missing or wrong token")).await;
                         tx.close(Duration::from_millis(500)).await;
                         break;
                     }
@@ -336,9 +350,10 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
                         // Answered apart from the loop, so a slow request
                         // (a token count) does not hold up the others.
                         let (st2, tx2) = (st.clone(), tx.clone());
-                        tokio::spawn(async move {
+                        let svc = st2.services.clone();
+                        svc.spawn_service(async move {
                             if let Some(r) = route(&st2, m, peer).await {
-                                tx2.send(r);
+                                tx2.send_async(r).await;
                             }
                         });
                     }
@@ -346,7 +361,7 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
             }
             // A shared file changed: sync now.
             c = changes.changed(), if authed => {
-                if c.is_err() || !tx.send(Message::new(0, json!({ "op": "changed" }), Vec::new())) {
+                if c.is_err() || !tx.send_async(Message::new(0, json!({ "op": "changed" }), Vec::new())).await {
                     break;
                 }
             }
@@ -401,7 +416,7 @@ fn stamp() -> String {
 
 /// Count `text` with this machine's own backend, for a `tarpi connect` device
 /// that cannot reach it. The connection is the named one, else the active one.
-async fn tokenize(m: &Message) -> Message {
+async fn tokenize(st: &State, m: &Message) -> Message {
     let Some(text) = m.str("text") else {
         return Message::fail(m.id, 400, "missing text");
     };
@@ -419,7 +434,7 @@ async fn tokenize(m: &Message) -> Message {
     let Some(conn) = conn else {
         return Message::fail(m.id, 409, "this server has no API connection");
     };
-    match crate::conn::count_tokens(&conn, text).await {
+    match crate::conn::count_tokens(&st.http, &conn, text).await {
         Ok(n) => Message::ok(m.id, json!({ "tokens": n })),
         Err(e) => Message::fail(m.id, 502, format!("{:#}", e)),
     }
@@ -437,7 +452,7 @@ async fn route(st: &Arc<State>, m: Message, peer: SocketAddr) -> Option<Message>
         // Anything else without a number cannot be answered.
         _ if id == 0 => return None,
         "manifest" => manifest(st, id).await,
-        "tokenize" => tokenize(&m).await,
+        "tokenize" => tokenize(st, &m).await,
         "get" => get_file(st, &m),
         "put" => put_file(st, &m, peer).await,
         "delete" => delete_file(st, &m, peer).await,
@@ -532,9 +547,18 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
         println!("{}  {}  refused {}: it changed here in the meantime", stamp(), peer.ip(), mirror::describe(&rel));
         return changed(m.id, now);
     }
-    if let Err(e) = mirror::write_atomic(&path, &m.body, mtime) {
-        return Message::fail(m.id, 500, format!("{:#}", e));
+    {
+        let p = path.clone();
+        let body = m.body.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || mirror::write_atomic(&p, &body, mtime))
+            .await
+            .map_err(|e| anyhow!(e))
+            .and_then(|r| r.map_err(|e| anyhow!(e)))
+        {
+            return Message::fail(m.id, 500, format!("{e:#}"));
+        }
     }
+    st.scanner_actor.request_scan();
     // A file that did not exist yet is a new chat, a new character (imported
     // on the device) and so on; otherwise it is a change to an existing one.
     let verb = if now.is_none() { "added" } else { "updated" };
@@ -556,9 +580,15 @@ async fn delete_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message 
     if Some(now.as_str()) != base_of(m) {
         return changed(m.id, Some(now));
     }
-    if let Err(e) = std::fs::remove_file(&path) {
-        return Message::fail(m.id, 500, format!("{}", e));
+    {
+        let p = path.clone();
+        match tokio::task::spawn_blocking(move || std::fs::remove_file(&p)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Message::fail(m.id, 500, format!("{e}")),
+            Err(e) => return Message::fail(m.id, 500, format!("{e}")),
+        }
     }
+    st.scanner_actor.request_scan();
     println!("{}  {}  deleted {}", stamp(), peer.ip(), mirror::describe(&rel));
     Message::ok(m.id, json!({ "deleted": true }))
 }

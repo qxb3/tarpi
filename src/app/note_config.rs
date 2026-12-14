@@ -80,7 +80,7 @@ impl App {
     /// as the chat box (when `vim.enabled`). Ctrl+S / `:w` / Save checks it,
     /// writes it and applies it to this running screen (see `apply_config`).
     pub(super) async fn open_config(&mut self) {
-        let text = config::read_text();
+        let text = config::read_text_async(&self.services).await;
         self.card_modal = Some(CardModal::config(&text, &self.input));
         self.config_edit = true;
     }
@@ -103,7 +103,7 @@ impl App {
                 return;
             }
         };
-        if let Err(e) = config::write_text(&text) {
+        if let Err(e) = config::write_text_async(&self.services, &text).await {
             self.card_note(format!("{:#}", e), true);
             return;
         }
@@ -128,6 +128,7 @@ impl App {
     /// come here). `serve_url` / `serve_trust_all` are only read when
     /// `tarpi serve` / `tarpi connect` start, so they need a restart.
     pub fn apply_config(&mut self, cfg: &config::FileConfig) {
+        self.settings_rev += 1;
         self.vim = cfg.vim().enabled;
         self.input.configure(cfg.vim().enabled, cfg.vim().keys());
         self.input.set_autopair(cfg.autopair.unwrap_or(true));

@@ -31,7 +31,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
 // ------------------------------------------------------------- parameters
 
@@ -574,6 +574,15 @@ impl Store {
         serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
+    fn to_text(&self) -> Result<String> {
+        let mut text = String::from(
+            "# tarpi API connections. Edited with /api in a chat; hand edits are fine too.\n\
+             # `active` names the connection chats use. Settings left out use their defaults.\n",
+        );
+        text.push_str(&serde_yaml::to_string(self).context("writing api.yaml")?);
+        Ok(text)
+    }
+
     pub fn save(&self) -> Result<()> {
         let path = crate::config::api_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
@@ -581,15 +590,42 @@ impl Store {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("creating {}", dir.display()))?;
         }
-        let mut text = String::from(
-            "# tarpi API connections. Edited with /api in a chat; hand edits are fine too.\n\
-             # `active` names the connection chats use. Settings left out use their defaults.\n",
-        );
-        text.push_str(&serde_yaml::to_string(self).context("writing api.yaml")?);
+        let text = self.to_text()?;
         let tmp = path.with_extension("yaml.tmp");
         std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
         Ok(())
+    }
+
+    /// Async facade over `load`, through the file's writer actor (§4.3).
+    pub async fn load_async(services: &crate::services::Services) -> Result<Store> {
+        let Some(path) = crate::config::api_path() else {
+            return Ok(Store::default());
+        };
+        match services.writer_for(&path).read().await {
+            Ok(Some(bytes)) => {
+                if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                    return Ok(Store::default());
+                }
+                serde_yaml::from_slice(&bytes)
+                    .with_context(|| format!("parsing {}", path.display()))
+            }
+            Ok(None) => Ok(Store::default()),
+            Err(e) => Err(anyhow!(e)),
+        }
+    }
+
+    /// Async facade over `save`, through the file's writer actor (§4.3).
+    pub async fn save_async(&self, services: &crate::services::Services) -> Result<()> {
+        let path = crate::config::api_path()
+            .ok_or_else(|| anyhow!("no config directory on this system"))?;
+        let text = self.to_text()?;
+        let writer = services.writer_for(&path);
+        let rev = writer.publish_bytes_auto(text.into_bytes());
+        writer
+            .flush(rev, Duration::from_secs(2))
+            .await
+            .map_err(|e| anyhow!(e))
     }
 
     /// The connection chats should use, if there is a usable one.
@@ -689,9 +725,19 @@ pub fn for_summary(c: &Connection, max_tokens: usize) -> Connection {
 
 // ------------------------------------------------------------------ network
 
-pub fn client() -> Result<reqwest::Client> {
+/// Build the ONE shared HTTP client (connection pooling, one TLS config).
+/// Called once by `Services::new` (ASYNC_PLAN F1/D9); every caller receives
+/// the client (cloned) instead of building its own. Per-operation timeouts
+/// live at the call sites: probes/list/tokenize get overall deadlines,
+/// generation gets a stream-idle read timeout and no overall deadline.
+pub fn build_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        // Stream-idle ceiling for body reads (generation): a long reply
+        // must not die on an overall deadline, but a wedged stream must
+        // not hang forever. Short operations set tighter overall
+        // per-request timeouts on top of this.
+        .read_timeout(Duration::from_secs(120))
         .build()
         .context("building HTTP client")
 }
@@ -760,13 +806,91 @@ pub fn build_request(
     })
 }
 
-/// Send the request and report the reply as `GenEvent`s.
-pub async fn run(req: DirectRequest, id: u64, tx: UnboundedSender<GenMsg>) {
-    let ev = match run_inner(&req, id, &tx).await {
+/// Flush streamed pieces in arrival order when this much text has
+/// piled up or this long has passed since the last flush (D7 batching).
+const GEN_FLUSH_BYTES: usize = 4096;
+const GEN_FLUSH_AFTER: Duration = Duration::from_millis(16);
+
+/// Bounded, batching sender for generation events (ASYNC_PLAN F1/D7):
+/// pieces accumulate and flush every ~16 ms or ~4 KB, in arrival order,
+/// so a stalled UI backpressures the HTTP read (bounded channel) without
+/// a wakeup per token. Usage/terminal events go immediately.
+struct GenSink {
+    tx: Sender<GenMsg>,
+    id: u64,
+    pending: Vec<GenEvent>,
+    pending_bytes: usize,
+    last_flush: std::time::Instant,
+    stats: Option<std::sync::Arc<crate::services::Stats>>,
+}
+
+impl GenSink {
+    fn new(tx: Sender<GenMsg>, id: u64, stats: Option<std::sync::Arc<crate::services::Stats>>) -> GenSink {
+        GenSink {
+            tx,
+            id,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            last_flush: std::time::Instant::now(),
+            stats,
+        }
+    }
+
+    async fn send_now(&self, ev: GenEvent) {
+        let _ = self.tx.send((self.id, ev)).await;
+    }
+
+    async fn push(&mut self, ev: GenEvent) {
+        match &ev {
+            GenEvent::Chunk(t, _) | GenEvent::Reason(t) => {
+                self.pending_bytes += t.len();
+                if let Some(s) = &self.stats {
+                    s.inc_gen_chunk();
+                }
+            }
+            _ => {}
+        }
+        self.pending.push(ev);
+        if self.pending_bytes >= GEN_FLUSH_BYTES
+            || self.last_flush.elapsed() >= GEN_FLUSH_AFTER
+        {
+            self.flush().await;
+        }
+    }
+
+    async fn flush(&mut self) {
+        self.last_flush = std::time::Instant::now();
+        if self.pending.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.pending);
+        self.pending_bytes = 0;
+        if let Some(s) = &self.stats {
+            s.inc_gen_batch();
+        }
+        for ev in batch {
+            if self.tx.send((self.id, ev)).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// Send the request and report the reply as `GenEvent`s over a bounded
+/// channel: a slow consumer slows this producer's sends (backpressure to
+/// the HTTP read), it does not buffer the whole reply in the channel.
+pub async fn run(
+    req: DirectRequest,
+    id: u64,
+    tx: Sender<GenMsg>,
+    http: reqwest::Client,
+    stats: Option<std::sync::Arc<crate::services::Stats>>,
+) {
+    let ev = match run_inner(&req, id, &tx, &http, stats).await {
         Ok(()) => GenEvent::Done,
         Err(e) => GenEvent::Error(format!("{:#}", e)),
     };
-    let _ = tx.send((id, ev));
+    let _ = tx.send((id, ev)).await;
 }
 
 /// Splits `<think>…</think>` spans out of a text stream into
@@ -869,13 +993,21 @@ impl ThinkSplitter {
     }
 }
 
-async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -> Result<()> {
+async fn run_inner(
+    req: &DirectRequest,
+    id: u64,
+    tx: &Sender<GenMsg>,
+    http: &reqwest::Client,
+    stats: Option<std::sync::Arc<crate::services::Stats>>,
+) -> Result<()> {
     let p = req
         .conn
         .provider()
         .ok_or_else(|| anyhow!("unknown connection kind '{}'", req.conn.kind))?;
     let url = format!("{}{}", req.conn.base(), p.generate_path());
-    let http = client()?;
+    let mut sink = GenSink::new(tx.clone(), id, stats);
+    // No overall timeout on generation (long replies); the client's
+    // read timeout bounds stream idleness instead (F1 timeout matrix).
     let mut resp = authed(http.post(&url), &req.conn)
         .json(&req.body)
         .send()
@@ -900,7 +1032,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
             bail!("{}", e);
         }
         if let Some(u) = p.usage_in(&v) {
-            let _ = tx.send((id, GenEvent::Usage(u)));
+            sink.send_now(GenEvent::Usage(u)).await;
         }
         let out = p.parse_full(&v).unwrap_or_default();
         if out.is_empty() {
@@ -909,7 +1041,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
         if req.extract_think {
             let reason = p.parse_reason_full(&v);
             if !reason.is_empty() {
-                let _ = tx.send((id, GenEvent::Reason(reason)));
+                sink.push(GenEvent::Reason(reason)).await;
             }
         }
         let mut guard = LeakGuard::new(&req.stop, &req.guard);
@@ -931,7 +1063,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                         }
                     }
                     Piece::Reason(r) => {
-                        let _ = tx.send((id, GenEvent::Reason(r)));
+                        sink.push(GenEvent::Reason(r)).await;
                     }
                     _ => {}
                 }
@@ -948,7 +1080,8 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
         }
         if !text.is_empty() {
             // Not streamed: the whole reply at once, no tokens to count.
-            let _ = tx.send((id, GenEvent::Chunk(text, 0)));
+            sink.push(GenEvent::Chunk(text, 0)).await;
+            sink.flush().await;
         }
         return Ok(());
     }
@@ -973,14 +1106,23 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
     let mut end = false;
     let read: Result<()> = async {
         loop {
-            let chunk = if done {
-                // Text is over: wait only a moment for the usage report.
-                match tokio::time::timeout(USAGE_WAIT, resp.chunk()).await {
-                    Ok(r) => r.context("stream interrupted")?,
-                    Err(_) => break,
+            // Poll the body with the batching flush interval: if the
+            // server goes quiet (slow/held stream), buffered pieces still
+            // reach the UI within one interval instead of sitting in the
+            // sink until the next piece. Once the text is over, wait up
+            // to USAGE_WAIT for the usage report instead. `resp.chunk()`
+            // futures are cancel-safe, so timing out and re-polling is fine.
+            let chunk = loop {
+                let wait = if done { USAGE_WAIT } else { GEN_FLUSH_AFTER };
+                match tokio::time::timeout(wait, resp.chunk()).await {
+                    Ok(r) => break r.context("stream interrupted")?,
+                    Err(_) => {
+                        if done {
+                            break None;
+                        }
+                        sink.flush().await;
+                    }
                 }
-            } else {
-                resp.chunk().await.context("stream interrupted")?
             };
             let Some(chunk) = chunk else { break };
             buf.extend_from_slice(&chunk);
@@ -989,7 +1131,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                 let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
                 if let Some(u) = usage_of_line(p, &line) {
                     got_usage = true;
-                    let _ = tx.send((id, GenEvent::Usage(u)));
+                    sink.send_now(GenEvent::Usage(u)).await;
                 }
                 if line.strip_prefix("data:").map(str::trim) == Some("[DONE]") {
                     end = true;
@@ -1010,7 +1152,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                                 match o {
                                     Piece::Text(t) => {
                                         if !t.is_empty()
-                                            && send_guarded(&mut guard, &t, id, tx, &mut held_tokens)
+                                            && send_guarded(&mut sink, &mut guard, &t, &mut held_tokens).await
                                         {
                                             // The model began writing a turn marker: the reply
                                             // ends here. Returning drops the connection, which
@@ -1020,7 +1162,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                                     }
                                     Piece::Reason(r) => {
                                         if req.extract_think && !r.is_empty() {
-                                            let _ = tx.send((id, GenEvent::Reason(r)));
+                                            sink.push(GenEvent::Reason(r)).await;
                                         }
                                     }
                                     _ => {}
@@ -1029,7 +1171,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                         }
                         Piece::Reason(r) => {
                             if req.extract_think && !r.is_empty() {
-                                let _ = tx.send((id, GenEvent::Reason(r)));
+                                sink.push(GenEvent::Reason(r)).await;
                             }
                         }
                         Piece::Done => {
@@ -1038,7 +1180,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                             // the usage report.
                             let rest = guard.finish();
                             if !rest.is_empty() {
-                                let _ = tx.send((id, GenEvent::Chunk(rest, held_tokens)));
+                                sink.push(GenEvent::Chunk(rest, held_tokens)).await;
                                 held_tokens = 0;
                             }
                         }
@@ -1054,7 +1196,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
         if !buf.is_empty() {
             let line = String::from_utf8_lossy(&buf).trim().to_string();
             if let Some(u) = usage_of_line(p, &line) {
-                let _ = tx.send((id, GenEvent::Usage(u)));
+                sink.send_now(GenEvent::Usage(u)).await;
             }
             if !done {
                 for piece in p.parse_stream_line_pieces(&line) {
@@ -1070,14 +1212,14 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                                 match o {
                                     Piece::Text(t) => {
                                         if !t.is_empty()
-                                            && send_guarded(&mut guard, &t, id, tx, &mut held_tokens)
+                                            && send_guarded(&mut sink, &mut guard, &t, &mut held_tokens).await
                                         {
                                             return Ok(());
                                         }
                                     }
                                     Piece::Reason(r) => {
                                         if req.extract_think && !r.is_empty() {
-                                            let _ = tx.send((id, GenEvent::Reason(r)));
+                                            sink.push(GenEvent::Reason(r)).await;
                                         }
                                     }
                                     _ => {}
@@ -1086,7 +1228,7 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                         }
                         Piece::Reason(r) => {
                             if req.extract_think && !r.is_empty() {
-                                let _ = tx.send((id, GenEvent::Reason(r)));
+                                sink.push(GenEvent::Reason(r)).await;
                             }
                         }
                         Piece::Error(e) => bail!("{}", e),
@@ -1109,13 +1251,13 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
                     held_tokens += 1;
                     let r = guard.push(&t);
                     if !r.text.is_empty() {
-                        let _ = tx.send((id, GenEvent::Chunk(r.text, held_tokens)));
+                        sink.push(GenEvent::Chunk(r.text, held_tokens)).await;
                         held_tokens = 0;
                     }
                 }
                 Piece::Reason(r) => {
                     if !r.is_empty() {
-                        let _ = tx.send((id, GenEvent::Reason(r)));
+                        sink.push(GenEvent::Reason(r)).await;
                     }
                 }
                 _ => {}
@@ -1124,8 +1266,9 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
     }
     let rest = guard.finish();
     if !rest.is_empty() {
-        let _ = tx.send((id, GenEvent::Chunk(rest, held_tokens)));
+        sink.push(GenEvent::Chunk(rest, held_tokens)).await;
     }
+    sink.flush().await;
     read
 }
 
@@ -1134,20 +1277,74 @@ async fn run_inner(req: &DirectRequest, id: u64, tx: &UnboundedSender<GenMsg>) -
 /// the pieces fed in since the text last went through (one piece is one
 /// streamed token): the guard may hold text back, so a piece's token is
 /// reported with the chunk that eventually carries its text.
-fn send_guarded(
+async fn send_guarded(
+    sink: &mut GenSink,
     guard: &mut LeakGuard,
     piece: &str,
-    id: u64,
-    tx: &UnboundedSender<GenMsg>,
     held_tokens: &mut usize,
 ) -> bool {
     *held_tokens += 1;
     let out = guard.push(piece);
     if !out.text.is_empty() {
-        let _ = tx.send((id, GenEvent::Chunk(out.text, *held_tokens)));
+        sink.push(GenEvent::Chunk(out.text, *held_tokens)).await;
         *held_tokens = 0;
     }
     out.stop
+}
+
+#[cfg(test)]
+mod gen_sink_tests {
+    use super::*;
+    use std::sync::Arc as StdArc;
+
+    #[tokio::test]
+    async fn small_pieces_batch_into_one_flush() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let stats = StdArc::new(crate::services::Stats::new());
+        let mut sink = GenSink::new(tx, 3, Some(stats.clone()));
+        for i in 0..10 {
+            sink.push(GenEvent::Chunk(format!("piece{i} "), 1)).await;
+        }
+        // Nothing flushed yet: under both the byte and time thresholds.
+        assert!(rx.try_recv().is_err());
+        sink.flush().await;
+        let mut got = String::new();
+        for _ in 0..10 {
+            let (id, ev) = rx.recv().await.unwrap();
+            assert_eq!(id, 3);
+            match ev {
+                GenEvent::Chunk(t, _) => got.push_str(&t),
+                _ => panic!("unexpected event"),
+            }
+        }
+        assert_eq!(got, (0..10).map(|i| format!("piece{i} ")).collect::<String>());
+        assert!(stats.summary().contains("gen_chunks_in=10"), "{}", stats.summary());
+        assert!(stats.summary().contains("gen_batches_out=1"), "{}", stats.summary());
+    }
+
+    #[tokio::test]
+    async fn a_full_bounded_channel_backpressures_the_producer() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let mut sink = GenSink::new(tx, 5, None);
+        // One flush fills the single slot.
+        sink.push(GenEvent::Chunk("x".repeat(GEN_FLUSH_BYTES), 1)).await;
+        // The next flush must wait for the consumer (would hang without drain).
+        let producer = tokio::spawn(async move {
+            sink.push(GenEvent::Chunk("y".repeat(GEN_FLUSH_BYTES), 1)).await;
+            sink.flush().await;
+            sink
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!producer.is_finished(), "producer must block on the full channel");
+        let first = rx.recv().await.unwrap();
+        assert_eq!(first.0, 5);
+        let _sink = tokio::time::timeout(Duration::from_secs(5), producer)
+            .await
+            .expect("producer completes once drained")
+            .unwrap();
+        let second = rx.recv().await.unwrap();
+        assert_eq!(second.0, 5);
+    }
 }
 
 /// How long to keep listening for the usage report once the text has ended.
@@ -1166,14 +1363,13 @@ fn usage_of_line(p: &dyn Provider, line: &str) -> Option<Usage> {
 }
 
 /// Ask the backend whether it is up and what it has loaded.
-pub async fn probe(c: &Connection) -> Result<Info> {
+pub async fn probe(http: &reqwest::Client, c: &Connection) -> Result<Info> {
     let p = c
         .provider()
         .ok_or_else(|| anyhow!("unknown connection kind '{}'", c.kind))?;
     if c.url.trim().is_empty() {
         bail!("no address set");
     }
-    let http = client()?;
     let mut last: Option<anyhow::Error> = None;
     for path in p.info_paths() {
         let url = format!("{}{}", c.base(), path);
@@ -1203,7 +1399,7 @@ pub async fn probe(c: &Connection) -> Result<Info> {
 }
 
 /// Fetch the model list of a connection whose kind has one.
-pub async fn list_models(c: &Connection) -> Result<Vec<ModelEntry>> {
+pub async fn list_models(http: &reqwest::Client, c: &Connection) -> Result<Vec<ModelEntry>> {
     let p = c
         .provider()
         .ok_or_else(|| anyhow!("unknown connection kind '{}'", c.kind))?;
@@ -1213,7 +1409,6 @@ pub async fn list_models(c: &Connection) -> Result<Vec<ModelEntry>> {
     if c.url.trim().is_empty() {
         bail!("no address set");
     }
-    let http = client()?;
     let url = format!("{}{}", c.base(), src.path);
     let rb = http.get(&url).timeout(Duration::from_secs(20));
     let rb = if src.needs_key { authed(rb, c) } else { rb };
@@ -1295,7 +1490,7 @@ pub fn set_remote_tokenizer(rpc: crate::connect::Rpc) {
 
 /// Exact token count of `text` from the backend's own tokenizer (the serving
 /// machine's, under `tarpi connect`).
-pub async fn count_tokens(c: &Connection, text: &str) -> Result<usize> {
+pub async fn count_tokens(http: &reqwest::Client, c: &Connection, text: &str) -> Result<usize> {
     if let Some(rpc) = REMOTE_TOKENIZER.get() {
         if let Some(n) = rpc.tokenize(text, &c.name).await? {
             return Ok(n);
@@ -1309,7 +1504,6 @@ pub async fn count_tokens(c: &Connection, text: &str) -> Result<usize> {
     }
     let (path, body) = p.tokenize_request(text);
     let url = format!("{}{}", c.base(), path);
-    let http = client()?;
     let resp = authed(http.post(&url), c)
         .timeout(Duration::from_secs(60))
         .json(&body)

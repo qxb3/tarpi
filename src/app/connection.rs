@@ -37,9 +37,9 @@ impl App {
 
     /// The API manager (`/api`) was closed: use whatever it saved right away
     /// (title bar, token counts), not only from the next reply on.
-    pub fn api_closed(&mut self, res: anyhow::Result<()>, rows: u16) {
+    pub async fn api_closed(&mut self, res: anyhow::Result<()>, rows: u16) {
         self.on_resize(rows);
-        self.reload_connection();
+        self.reload_connection().await;
         match res {
             Err(e) => self.set_status(format!("API settings: {:#}", e), true),
             Ok(()) => match &self.conn {
@@ -78,6 +78,7 @@ impl App {
     /// Use `c` from now on (with `None` there is no way to generate).
     /// The title bar then shows the connection's backend and address.
     pub fn set_connection(&mut self, c: Option<conn::Connection>) {
+        self.conn_rev += 1;
         self.conn = c;
         self.health.reset();
         if let Some(c) = &self.conn {
@@ -104,8 +105,8 @@ impl App {
     /// Re-read `api.yaml` so changes made in `/api` (even in another
     /// terminal) apply to the next reply. An unreadable file keeps the
     /// connection as it was.
-    pub(super) fn reload_connection(&mut self) {
-        let Ok(store) = conn::Store::load() else {
+    pub(super) async fn reload_connection(&mut self) {
+        let Ok(store) = conn::Store::load_async(&self.services).await else {
             return;
         };
         let fresh = store.active_connection();
@@ -130,7 +131,7 @@ impl App {
     /// written over them, so changes made in the windows (or by hand in the
     /// files, even from another terminal) apply to the next reply.
     pub(super) async fn refresh_settings(&mut self) {
-        self.reload_connection();
+        self.reload_connection().await;
         self.apply_settings(config::base_settings());
     }
 

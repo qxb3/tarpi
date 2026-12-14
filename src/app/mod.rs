@@ -75,12 +75,13 @@ use crate::prompt;
 use crate::prose;
 use crate::summary;
 use crate::sysprompt;
+use crate::services::{Effect, Services, Session, SnapshotData, Stamp, WriterHandle};
 use crate::textgen;
 use crate::tokens;
 use crate::ui;
 use futures_util::FutureExt;
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
@@ -88,10 +89,9 @@ use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
-use tokio::{sync::mpsc::UnboundedSender, task::JoinHandle};
+use tokio::{sync::mpsc::Sender, task::JoinHandle};
 
 // What the rest of the program uses from `app`.
-pub use self::events::copy_to_clipboard;
 pub use self::greetings::{make_greeting, sync_greetings};
 pub use self::types::{
     ChatStats, Exit, PickKind, Pending, PresetScreen, PresetScreenKind, PromptView, SpellMenu,
@@ -162,7 +162,37 @@ pub struct App {
     import_pending: Vec<ImportAsk>,
     /// Said on the terminal once the chat screen has closed (see `main`).
     pub exit_note: Option<String>,
-    gen_tx: UnboundedSender<GenMsg>,
+    gen_tx: Sender<GenMsg>,
+    /// Process-wide services (shared HTTP client, lanes, model cache,
+    /// stats), cloned in per round (ASYNC_PLAN §4.1).
+    pub(crate) services: std::sync::Arc<Services>,
+    /// This round's task ownership: cancellation token + JoinSet (§4.1).
+    pub(crate) session: Session,
+    /// Revision counters stamped onto off-thread jobs (§4.2): bumped at
+    /// the mutation points (save, apply_config, preset activation,
+    /// set_connection); a job result applies only if its stamp is current.
+    pub(crate) chat_rev: u64,
+    pub(crate) settings_rev: u64,
+    pub(crate) preset_rev: u64,
+    pub(crate) conn_rev: u64,
+    next_job_id: u64,
+    /// This chat file's writer actor (§4.3): saves publish snapshots to
+    /// its mailbox and flush by ack, never writing on the UI task.
+    chat_writer: WriterHandle,
+    /// Pending terminal side effects (§4.6), drained by the loop's
+    /// terminal owner after each handler; handlers never touch stdout.
+    pub(crate) effects: Vec<Effect>,
+    /// The UI inbox sender, attached by `main` per round: background
+    /// jobs (prompt builds, regex compiles, image decodes) report here.
+    pub(crate) inbox_tx: Option<tokio::sync::mpsc::Sender<crate::services::UiMsg>>,
+    /// A generation dispatched to the Prompt lane, awaiting its prompt.
+    pending_prompt: Option<PendingGen>,
+    /// A `/prompt` view dispatch awaiting its prompt.
+    pending_prompt_view: Option<crate::services::Stamp>,
+    /// Cancellation for the in-flight prompt build, if any.
+    prompt_token: Option<tokio_util::sync::CancellationToken>,
+    /// Newest published chat revision not yet known-acked.
+    dirty_rev: u64,
     pub should_quit: bool,
     /// Whether the terminal reports mouse events to us (off briefly on a
     /// phone while the keyboard opens, see `touch`).
@@ -215,7 +245,7 @@ pub struct App {
     preset_block_edit: Option<String>,
     /// The active preset's compiled regex scripts (display + prompt),
     /// rebuilt whenever the preset changes.
-    pub(crate) regex_engine: crate::regexscript::RegexEngine,
+    pub(crate) regex_engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     /// Display-transform cache: `(message index, text hash)` to the
     /// rendered plain text and colour ranges.
     regex_cache: std::collections::HashMap<(usize, u64), (String, Vec<crate::regexscript::TextRange>)>,
@@ -343,11 +373,42 @@ pub struct App {
 }
 
 impl App {
+    /// The current revision tuple, without consuming a job id.
+    pub(crate) fn current_stamp(&self) -> Stamp {
+        Stamp {
+            session: self.session.id,
+            chat_rev: self.chat_rev,
+            settings_rev: self.settings_rev,
+            preset_rev: self.preset_rev,
+            conn_rev: self.conn_rev,
+            job_id: self.next_job_id,
+        }
+    }
+
+    /// A fresh stamp for a job dispatched now.
+    pub(crate) fn stamp(&mut self) -> Stamp {
+        self.next_job_id += 1;
+        let mut s = self.current_stamp();
+        s.job_id = self.next_job_id;
+        s
+    }
+
+    /// Whether a job dispatched with `s` may still apply its result.
+    pub(crate) fn stamp_current(&self, s: &Stamp) -> bool {
+        let cur = self.current_stamp();
+        let ok = s.is_current(&cur);
+        if !ok {
+            self.services.stats.inc_stamp_drop();
+        }
+        ok
+    }
+
     pub fn new(
         mut settings: Value,
         character: Character,
         chat: ChatState,
-        gen_tx: UnboundedSender<GenMsg>,
+        gen_tx: Sender<GenMsg>,
+        services: std::sync::Arc<Services>,
         chars_per_token: f32,
     ) -> App {
         persona::normalize(&mut settings);
@@ -365,6 +426,12 @@ impl App {
             None => (String::new(), 0),
         };
         let (source, model, label) = backend_info(&settings);
+        let tokens = tokens::Counter::new(services.clone());
+        let health = Health::new_with_http(services.http.clone());
+        let chat_writer = services.writer_for(
+            &crate::chatstore::path_for(&chat.avatar, &chat.file)
+                .unwrap_or_else(|_| std::path::PathBuf::from(&chat.file)),
+        );
         let mut app = App {
             settings,
             character,
@@ -394,6 +461,20 @@ impl App {
             import_pending: Vec::new(),
             exit_note: None,
             gen_tx,
+            services,
+            session: Session::new(),
+            chat_rev: 0,
+            settings_rev: 0,
+            preset_rev: 0,
+            conn_rev: 0,
+            next_job_id: 0,
+            chat_writer,
+            effects: Vec::new(),
+            inbox_tx: None,
+            pending_prompt: None,
+            pending_prompt_view: None,
+            prompt_token: None,
+            dirty_rev: 0,
             should_quit: false,
             mouse: true,
             touch: false,
@@ -418,7 +499,7 @@ impl App {
             persona_edit: None,
             sys_edit: None,
             preset: crate::preset::current(),
-            regex_engine: crate::regexscript::RegexEngine::default(),
+            regex_engine: std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
             regex_cache: std::collections::HashMap::new(),
             preset_screen: None,
             preset_form_edit: None,
@@ -430,7 +511,7 @@ impl App {
             help_scroll: 0,
             help_page: 10,
             editing: None,
-            tokens: tokens::Counter::default(),
+            tokens,
             reported_pending: None,
             reported: None,
             prompt_text: String::new(),
@@ -479,12 +560,12 @@ impl App {
             source,
             label,
             server: String::new(),
-            health: Health::new(),
+            health,
         };
-        app.regex_engine = match &app.preset {
+        app.regex_engine = std::sync::Arc::new(match &app.preset {
             Some(p) => crate::regexscript::RegexEngine::from_preset(p),
             None => crate::regexscript::RegexEngine::default(),
-        };
+        });
         app.update_stats();
         app
     }

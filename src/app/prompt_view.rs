@@ -11,24 +11,21 @@ impl App {
     pub(super) async fn show_prompt(&mut self) {
         // The same fresh settings, persona and system prompt a reply would use.
         self.refresh_settings().await;
-        let note = Note::from_chat(&self.chat);
-        let tp = textgen::build_prompt(&textgen::TgArgs {
-            settings: &self.settings,
-            ch: &self.character,
-            user_name: &self.user_name,
-            persona: &self.persona,
-            persona_position: self.persona_position,
-            note: &note,
-            history: &self.chat.messages[..],
-            chars_per_token: self.chars_per_token,
-            continue_text: None,
-            nudge: None,
-            standalone: crate::lorestore::active_books(&self.character.avatar),
-            card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
-            preset: self.preset.as_ref(),
-            impersonate: false,
-            regex_engine: Some(&self.regex_engine),
-        });
+        // Phase 3: build on the Prompt lane from an owned snapshot; the
+        // window opens when the stamped result lands (apply_prompt_ready).
+        let stamp = self.stamp();
+        let inputs = self.prompt_inputs(self.chat.messages.len(), false, None, false);
+        if self.inbox_tx.is_none() {
+            let tp = textgen::build_prompt_owned(&inputs);
+            self.apply_prompt_view(&tp);
+            return;
+        }
+        self.pending_prompt_view = Some(stamp);
+        self.dispatch_prompt_job(inputs, stamp);
+    }
+
+    /// Render a built prompt into the `/prompt` window (two pages).
+    pub(crate) fn apply_prompt_view(&mut self, tp: &textgen::TgPrompt) {
         let chars = tp.prompt.chars().count();
         let tokens = prompt::est_tokens(&tp.prompt, self.chars_per_token);
         let tidy = |t: &str| -> String {

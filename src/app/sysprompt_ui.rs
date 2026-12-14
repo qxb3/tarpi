@@ -6,6 +6,7 @@ impl App {
     /// `/system`: choose the system prompt, make a new one (the first row),
     /// edit one (`e`) or delete one (`d`).
     pub(super) async fn open_sysprompt_picker(&mut self) {
+        let stamp = self.stamp();
         let active = sysprompt::current().map(|p| p.id);
         let mut items = vec![PickItem {
             key: NEW_SYSPROMPT.to_string(),
@@ -15,7 +16,10 @@ impl App {
             deletable: false,
             editable: false,
         }];
-        let list = sysprompt::list();
+        let list = sysprompt::list_async(&self.services).await;
+        if !self.stamp_current(&stamp) {
+            return;
+        }
         let none_yet = list.is_empty();
         items.extend(list.into_iter().map(|p| PickItem {
             label: p.name.clone(),
@@ -39,7 +43,7 @@ impl App {
     pub(super) async fn open_sysprompt_form(&mut self, id: Option<String>) {
         let (name, content, post_history) = match &id {
             None => (String::new(), String::new(), String::new()),
-            Some(i) => match sysprompt::list().into_iter().find(|p| p.id == *i) {
+            Some(i) => match sysprompt::list_async(&self.services).await.into_iter().find(|p| p.id == *i) {
                 Some(p) => (p.name, p.content, p.post_history),
                 None => {
                     self.set_status("that system prompt no longer exists", true);
@@ -71,7 +75,7 @@ impl App {
             return;
         }
         let existing = self.sys_edit.as_ref().and_then(|e| e.id.clone());
-        let (saved, msg) = match sysprompt::put(existing.as_deref(), &name, &content, &post_history)
+        let (saved, msg) = match sysprompt::put_async(&self.services, existing.as_deref(), &name, &content, &post_history).await
         {
             Ok(p) if existing.is_some() => (p, format!("saved system prompt {}", name)),
             Ok(p) => (p, format!("created system prompt {}", name)),
@@ -136,7 +140,7 @@ impl App {
         if sysprompt::current().map(|p| p.id == id).unwrap_or(false) {
             return;
         }
-        let p = match sysprompt::activate(id) {
+        let p = match sysprompt::activate_async(&self.services, id).await {
             Ok(p) => p,
             Err(e) => {
                 self.set_status(format!("could not switch the system prompt: {:#}", e), true);

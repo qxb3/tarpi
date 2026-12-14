@@ -79,7 +79,7 @@ impl App {
     fn import_saved(&mut self, ready: crate::import::Ready) {
         match crate::import::save(&ready) {
             Ok(saved) => {
-                report_import(&saved);
+                report_import(&self.services, &saved);
                 self.imported(saved);
             }
             Err(e) => {
@@ -200,7 +200,7 @@ impl App {
                         return;
                     }
                 };
-                report_import(&saved);
+                report_import(&self.services, &saved);
                 let mut msg = format!(
                     "imported duplicate \"{}\" as \"{}\" ({})",
                     a.character, a.new_name, saved.avatar
@@ -293,13 +293,13 @@ impl App {
 }
 
 /// Tell `tarpi connect`, if it is running, that a card was added.
-fn report_import(saved: &charstore::Saved) {
+fn report_import(services: &crate::services::Services, saved: &charstore::Saved) {
     let name = if saved.name.is_empty() {
         saved.avatar.clone()
     } else {
         saved.name.clone()
     };
-    crate::connect::report(format!("imported character {} ({})", name, saved.avatar));
+    services.report(format!("imported character {} ({})", name, saved.avatar));
 }
 
 /// The lorebook in the waiting card, under the name it will get (`Name-1`

@@ -398,6 +398,82 @@ impl Scanner {
     }
 }
 
+/// The latest scan digest published by a [`ScannerActor`].
+#[derive(Clone, Copy, Debug)]
+pub struct ScanDigest {
+    /// The scan-request revision this digest belongs to.
+    pub rev: u64,
+    pub digest: u64,
+    pub at: std::time::Instant,
+}
+
+/// Owns the periodic scan for one `Scanner` (ASYNC_PLAN §4.3/F5): an
+/// interval task on the Scan lane (plus on-demand request bumps),
+/// publishing rev-stamped digests on a `watch`. Stale-rev results are
+/// discarded at publish. This replaces the duplicated 200 ms poll loops
+/// in `serve` and `connect`.
+#[derive(Clone)]
+pub struct ScannerActor {
+    req_tx: tokio::sync::watch::Sender<u64>,
+    dig_tx: tokio::sync::watch::Sender<ScanDigest>,
+}
+
+impl ScannerActor {
+    pub fn spawn(
+        scanner: std::sync::Arc<std::sync::Mutex<Scanner>>,
+        services: std::sync::Arc<crate::services::Services>,
+    ) -> ScannerActor {
+        let (req_tx, mut req_rx) = tokio::sync::watch::channel(0u64);
+        let (dig_tx, _dig_rx) = tokio::sync::watch::channel(ScanDigest {
+            rev: 0,
+            digest: 0,
+            at: std::time::Instant::now(),
+        });
+        let dig_count_tx = dig_tx.clone();
+        let runner = services.clone();
+        runner.spawn_service(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = req_rx.changed() => {}
+                    _ = tick.tick() => {}
+                }
+                let rev = *req_rx.borrow();
+                let _permit = services
+                    .lanes
+                    .acquire(crate::services::Lane::Scan, &services.stats)
+                    .await;
+                let sc = scanner.clone();
+                let scanned = tokio::task::spawn_blocking(move || {
+                    let files = sc.lock().unwrap_or_else(|e| e.into_inner()).scan();
+                    digest(&files)
+                })
+                .await;
+                if let Ok(d) = scanned {
+                    if *req_rx.borrow() == rev {
+                        let _ = dig_count_tx.send_replace(ScanDigest {
+                            rev,
+                            digest: d,
+                            at: std::time::Instant::now(),
+                        });
+                    }
+                }
+            }
+        });
+        ScannerActor { req_tx, dig_tx }
+    }
+
+    /// Ask for a fresh scan now (in addition to the 200 ms interval).
+    pub fn request_scan(&self) {
+        self.req_tx.send_modify(|r| *r += 1);
+    }
+
+    pub fn digest_rx(&self) -> tokio::sync::watch::Receiver<ScanDigest> {
+        self.dig_tx.subscribe()
+    }
+}
+
 /// Is `path` one of the `skipped` entries of a scan (see
 /// [`Scanner::unreadable`] and [`Manifest::unreadable`])? An entry that ends
 /// in `/` stands for everything below that folder.
@@ -846,6 +922,49 @@ mod tests {
         std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(sc.scan().len(), 1);
         assert!(sc.unreadable().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn scanner_actor_publishes_the_direct_scan_digest() {
+        let root = temp_root("actor");
+        let chats = root.join("chats").join("Sofia");
+        std::fs::create_dir_all(&chats).unwrap();
+        std::fs::write(chats.join("Sofia01.jsonl"), b"hello").unwrap();
+
+        // The digest a direct scan computes is what the actor must publish.
+        let direct = {
+            let mut sc = Scanner::new(root.clone(), Scope::ALL);
+            digest(&sc.scan())
+        };
+
+        let scanner = std::sync::Arc::new(std::sync::Mutex::new(Scanner::new(
+            root.clone(),
+            Scope::ALL,
+        )));
+        let services = std::sync::Arc::new(crate::services::Services::new().unwrap());
+        let actor = ScannerActor::spawn(scanner, services);
+        let mut rx = actor.digest_rx();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), rx.changed())
+            .await
+            .expect("actor publishes a first digest");
+        assert!(first.is_ok());
+        assert_eq!(rx.borrow().digest, direct);
+
+        // A change plus an explicit request republishes a new digest.
+        std::fs::write(chats.join("Sofia01.jsonl"), b"hello, changed").unwrap();
+        actor.request_scan();
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                rx.changed().await.ok()?;
+                if rx.borrow().digest != direct {
+                    return Some(());
+                }
+            }
+        })
+        .await
+        .expect("actor republishes after request_scan");
+        assert!(changed.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

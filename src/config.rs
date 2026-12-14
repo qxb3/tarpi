@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Deserializer};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -692,6 +692,31 @@ pub fn write_text(text: &str) -> Result<()> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Async facade over `read_text`, through the file's writer actor (§4.3).
+pub async fn read_text_async(services: &crate::services::Services) -> String {
+    let Some(path) = config_path() else {
+        return TEMPLATE.to_string();
+    };
+    match services.writer_for(&path).read().await {
+        Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => TEMPLATE.to_string(),
+    }
+}
+
+/// Async facade over `write_text`, through the file's writer actor (§4.3).
+pub async fn write_text_async(
+    services: &crate::services::Services,
+    text: &str,
+) -> Result<()> {
+    let path = config_path().context("no config folder")?;
+    let writer = services.writer_for(&path);
+    let rev = writer.publish_bytes_auto(text.as_bytes().to_vec());
+    writer
+        .flush(rev, std::time::Duration::from_secs(2))
+        .await
+        .map_err(|e| anyhow!(e))
 }
 
 /// The settings the prompt builders start from, before tarpi's own persona,

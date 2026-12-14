@@ -41,6 +41,7 @@ mod prompt;
 mod prose;
 mod regexscript;
 mod serve;
+mod services;
 mod spell;
 mod summary;
 mod sysprompt;
@@ -68,7 +69,6 @@ use serde_json::Value;
 use std::io::{self, IsTerminal, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::mpsc::unbounded_channel;
 
 use crate::app::App;
 use crate::character::Character;
@@ -76,7 +76,7 @@ use crate::chat::{file_id, ChatState};
 use crate::jv::*;
 
 /// How the chat screen of a round was reached (told to the `tarpi serve` log
-/// when connected, see `connect::report`).
+/// when connected, see `Services::report`).
 #[derive(Clone, Copy)]
 enum Arrival {
     Start,
@@ -437,113 +437,355 @@ fn restore_terminal() {
     );
 }
 
-/// `/api`: show the API manager in this same terminal, then carry on with the
-/// chat exactly where it was (draft, scroll and swipes are untouched).
-async fn open_api_manager(term: &mut Term, events: &mut EventStream, app: &mut App) {
-    // The manager is clicked and dragged, so mouse reporting must be on even
-    // when a phone's keyboard had switched it off for the chat.
-    let mouse_was_on = app.mouse;
-    if !mouse_was_on {
-        let _ = execute!(io::stdout(), EnableMouseCapture);
-    }
-    let res = apitui::manage(term, events).await;
-    if !mouse_was_on {
-        let _ = execute!(io::stdout(), DisableMouseCapture);
-    }
-    // Redraw every cell: the manager left its own picture on the screen.
-    let _ = term.clear();
-    let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
-    app.api_closed(res, rows);
+/// The active screen (§4.6): managers are states in the one loop, not
+/// awaited modal sub-loops, so generation/tick events keep flowing
+/// behind them. Screen state stays encapsulated in the screen structs;
+/// `App` (the chat) is untouched by a screen except through its
+/// `*_closed` application points.
+enum Screen {
+    Chat,
+    Api(crate::apitui::ApiScreen),
+    Formatting(crate::fmttui::FmtScreen),
+    Lore(crate::loretui::LoreScreen),
 }
 
-/// `/formatting`: the same as `/api`, for the context and instruct templates.
-async fn open_formatting_manager(term: &mut Term, events: &mut EventStream, app: &mut App) {
-    let mouse_was_on = app.mouse;
-    if !mouse_was_on {
-        let _ = execute!(io::stdout(), EnableMouseCapture);
-    }
-    let res = fmttui::manage(term, events, &app.input).await;
-    if !mouse_was_on {
-        let _ = execute!(io::stdout(), DisableMouseCapture);
-    }
-    let _ = term.clear();
-    let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
-    app.formatting_closed(res, rows);
+/// Control for the crossterm forwarder: pause hands the `EventStream`
+/// back to the loop (the migration hand-back of §5 F4 — retained so a
+/// future modal can borrow the stream exactly as the old loops did).
+#[allow(dead_code)]
+enum TermCtl {
+    Pause {
+        reply: tokio::sync::oneshot::Sender<EventStream>,
+    },
+    #[allow(dead_code)]
+    Resume(EventStream),
 }
 
-/// `/lore`: the same as `/api`, for the lorebooks.
-async fn open_lore_manager(term: &mut Term, events: &mut EventStream, app: &mut App) {
-    let mouse_was_on = app.mouse;
-    if !mouse_was_on {
-        let _ = execute!(io::stdout(), EnableMouseCapture);
+/// Own the terminal event stream and forward events into the UI inbox
+/// (§4.2/§4.6): exactly one consumer of the stream, ever.
+async fn forwarder_task(
+    mut events: EventStream,
+    inbox: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
+    mut ctl: tokio::sync::mpsc::Receiver<TermCtl>,
+    tok: tokio_util::sync::CancellationToken,
+) {
+    use crate::services::UiMsg;
+    loop {
+        tokio::select! {
+            biased;
+            _ = tok.cancelled() => break,
+            c = ctl.recv() => match c {
+                Some(TermCtl::Pause { reply }) => {
+                    let _ = reply.send(events);
+                    match ctl.recv().await {
+                        Some(TermCtl::Resume(s)) => events = s,
+                        _ => break,
+                    }
+                }
+                Some(TermCtl::Resume(_)) => {}
+                None => break,
+            },
+            ev = events.next() => match ev {
+                Some(Ok(e)) => {
+                    if inbox.send(UiMsg::Term(e)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Err(_)) | None => break,
+            }
+        }
     }
-    let avatar = app.character.avatar.clone();
-    let name = app.character.name.clone();
-    let spellcheck = app.spell.is_some();
-    let res = loretui::manage(term, events, &app.input, &avatar, &name, spellcheck).await;
-    if !mouse_was_on {
-        let _ = execute!(io::stdout(), DisableMouseCapture);
-    }
-    let _ = term.clear();
-    let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
-    app.lore_closed(res, rows);
 }
+
+/// Execute the queued terminal side effects (§4.6) — the loop is the
+/// only task that ever writes to the terminal. Clipboard effects run
+/// as External-lane jobs (never blocking the loop on a hung tool).
+fn drain_effects(
+    app: &mut App,
+    term: &mut Term,
+    inbox_tx: &tokio::sync::mpsc::Sender<crate::services::UiMsg>,
+) {
+    use crate::services::{Effect, Lane, UiMsg};
+    let effects = std::mem::take(&mut app.effects);
+    for effect in effects {
+        match effect {
+            Effect::SetMouse(true) => {
+                let _ = execute!(io::stdout(), EnableMouseCapture);
+            }
+            Effect::SetMouse(false) => {
+                let _ = execute!(io::stdout(), DisableMouseCapture);
+            }
+            Effect::ClearScreen => {
+                let _ = term.clear();
+            }
+            Effect::RedrawForce => {}
+            Effect::WriteBytes(bytes) => {
+                let w = term.backend_mut();
+                let _ = w.write_all(&bytes);
+                let _ = w.flush();
+            }
+            Effect::CopyClipboard(text) => {
+                let tx = inbox_tx.clone();
+                let services = app.services.clone();
+                app.session.spawn(async move {
+                    let _permit = services.lanes.acquire(Lane::External, &services.stats).await;
+                    let n = text.chars().count();
+                    let res = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        tokio::task::spawn_blocking(move || crate::clipboard::copy(&text)),
+                    )
+                    .await;
+                    let out = match res {
+                        Ok(Ok(Ok(how))) => Ok((how, n)),
+                        Ok(Ok(Err(e))) => Err(e),
+                        Ok(Err(_)) => Err("clipboard job failed".to_string()),
+                        Err(_) => Err("clipboard tool timed out".to_string()),
+                    };
+                    let _ = tx.send(UiMsg::ClipboardDone(out)).await;
+                });
+            }
+        }
+    }
+}
+
 
 async fn run_tui(
     term: &mut Term,
     app: &mut App,
-    gen_rx: &mut tokio::sync::mpsc::UnboundedReceiver<gen::GenMsg>,
+    inbox_rx: &mut tokio::sync::mpsc::Receiver<crate::services::UiMsg>,
+    inbox_tx: &tokio::sync::mpsc::Sender<crate::services::UiMsg>,
+    _ctl_tx: tokio::sync::mpsc::Sender<TermCtl>,
 ) -> Result<()> {
-    let mut events = EventStream::new();
+    use crate::services::{Effect, UiMsg};
+    enum Closed {
+        Api,
+        Formatting,
+        Lore,
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let img_proto = charimg::detect();
     let mut img_shown = false;
+    // Draw coalescing (ASYNC_PLAN F1): draw on dirty, at most one frame
+    // per 33 ms for generation-driven updates; input/resize frames and
+    // the first frame bypass the budget so keys always echo immediately.
+    let mut dirty = true;
+    let mut bypass = true;
+    let mut last_draw = std::time::Instant::now() - Duration::from_secs(1);
+    // The active screen (§4.6): managers are loop states, not modal
+    // sub-loops, so generation and tick events keep flowing behind them.
+    let mut screen = Screen::Chat;
+    let mut screen_token: Option<tokio_util::sync::CancellationToken> = None;
+    let mut screen_mouse_was_on = true;
     loop {
         // The picture window closed: take a terminal-drawn picture off the screen.
         if img_shown && app.image_modal.is_none() {
             if img_proto == charimg::Proto::Kitty {
-                let w = term.backend_mut();
-                w.write_all(charimg::KITTY_DELETE)?;
-                w.flush()?;
+                app.effects
+                    .push(Effect::WriteBytes(charimg::KITTY_DELETE.to_vec()));
             }
-            term.clear()?;
+            app.effects.push(Effect::ClearScreen);
+            drain_effects(app, term, inbox_tx);
             img_shown = false;
+            dirty = true;
+            bypass = true;
         }
-        term.draw(|f| ui::draw(f, app))?;
-        // Terminal graphics are sent after the frame, over the blank cells.
-        if let Some(m) = app.image_modal.as_mut() {
-            if let Some(r) = m.want.take() {
-                if m.placed != Some(r) {
-                    let mut bytes = Vec::new();
-                    if m.proto == charimg::Proto::Kitty {
-                        bytes.extend_from_slice(charimg::KITTY_DELETE);
-                    }
-                    bytes.extend(m.escape(r));
-                    let w = term.backend_mut();
-                    w.write_all(&bytes)?;
-                    w.flush()?;
-                    m.placed = Some(r);
-                    img_shown = true;
+        if dirty && (bypass || last_draw.elapsed() >= Duration::from_millis(33)) {
+            let t0 = std::time::Instant::now();
+            match &mut screen {
+                Screen::Chat => {
+                    term.draw(|f| ui::draw(f, app))?;
                 }
+                Screen::Api(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Formatting(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Lore(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+            }
+            app.services.stats.record_draw(t0.elapsed());
+            last_draw = std::time::Instant::now();
+            dirty = false;
+            bypass = false;
+            // Terminal graphics are sent after the frame, over the blank cells.
+            let mut kitty_bytes: Option<Vec<u8>> = None;
+            if let Some(m) = app.image_modal.as_mut() {
+                if let Some(r) = m.want.take() {
+                    if m.placed != Some(r) {
+                        let mut bytes = Vec::new();
+                        if m.proto == charimg::Proto::Kitty {
+                            bytes.extend_from_slice(charimg::KITTY_DELETE);
+                        }
+                        bytes.extend(m.escape(r));
+                        kitty_bytes = Some(bytes);
+                        m.placed = Some(r);
+                        img_shown = true;
+                    }
+                }
+            }
+            if let Some(bytes) = kitty_bytes {
+                app.effects.push(Effect::WriteBytes(bytes));
+                drain_effects(app, term, inbox_tx);
             }
         }
         tokio::select! {
-            ev = events.next() => {
-                match ev {
-                    Some(Ok(Event::Resize(_, rows))) => {
-                        if let Some(m) = app.image_modal.as_mut() {
-                            m.placed = None; // the screen was cleared: send it again
+            msg = inbox_rx.recv() => {
+                match msg {
+                    Some(UiMsg::Term(ev)) => {
+                        dirty = true;
+                        bypass = true;
+                        let mut closed: Option<Closed> = None;
+                        match &mut screen {
+                            Screen::Chat => match ev {
+                                Event::Resize(_, rows) => {
+                                    if let Some(m) = app.image_modal.as_mut() {
+                                        m.placed = None;
+                                    }
+                                    app.on_resize(rows);
+                                }
+                                e => app.on_event(e).await,
+                            },
+                            Screen::Api(s) => {
+                                s.on_event(ev);
+                                if s.is_done() {
+                                    closed = Some(Closed::Api);
+                                }
+                            }
+                            Screen::Formatting(s) => {
+                                let act = s.on_event(ev);
+                                if let Some(text) = act.clipboard {
+                                    app.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if let Some((fmt, backup)) = act.save {
+                                    let services = app.services.clone();
+                                    let tx = inbox_tx.clone();
+                                    app.session.spawn(async move {
+                                        let _permit = services
+                                            .lanes
+                                            .acquire(crate::services::Lane::Save, &services.stats)
+                                            .await;
+                                        let res = tokio::task::spawn_blocking(move || {
+                                            if backup {
+                                                if let Some(path) = crate::config::formatting_path() {
+                                                    let _ = std::fs::copy(
+                                                        &path,
+                                                        path.with_extension("yaml.bad"),
+                                                    );
+                                                }
+                                            }
+                                            fmt.save().map_err(|e| format!("{e:#}")).map(|_| fmt)
+                                        })
+                                        .await;
+                                        let out = match res {
+                                            Ok(r) => r,
+                                            Err(e) => Err(format!("save job failed: {e}")),
+                                        };
+                                        let _ = tx
+                                            .send(crate::services::UiMsg::FormattingSaved(out))
+                                            .await;
+                                    });
+                                }
+                                if s.is_done() {
+                                    closed = Some(Closed::Formatting);
+                                }
+                            }
+                            Screen::Lore(s) => {
+                                s.on_event(ev);
+                                if s.is_done() {
+                                    closed = Some(Closed::Lore);
+                                }
+                            }
                         }
-                        app.on_resize(rows)
+                        if let Some(kind) = closed {
+                            if let Some(tok) = screen_token.take() {
+                                tok.cancel();
+                            }
+                            screen = Screen::Chat;
+                            if !screen_mouse_was_on {
+                                app.effects.push(Effect::SetMouse(false));
+                            }
+                            app.effects.push(Effect::ClearScreen);
+                            let rows = crossterm::terminal::size()
+                                .map(|(_, h)| h)
+                                .unwrap_or(0);
+                            match kind {
+                                Closed::Api => app.api_closed(Ok(()), rows).await,
+                                Closed::Formatting => app.formatting_closed(Ok(()), rows),
+                                Closed::Lore => app.lore_closed(Ok(()), rows),
+                            }
+                            // Do not fire the ticks that piled up while a manager was open.
+                            tick.reset();
+                        }
                     }
-                    Some(Ok(e)) => app.on_event(e).await,
-                    Some(Err(e)) => return Err(e.into()),
+                    Some(UiMsg::Gen(m)) => {
+                        app.on_gen_event(m).await;
+                        dirty = true;
+                    }
+                    Some(UiMsg::FormattingSaved(res)) => {
+                        if let Screen::Formatting(s) = &mut screen {
+                            s.on_saved(res);
+                            dirty = true;
+                        }
+                    }
+                    Some(UiMsg::ApiProbe(name, res)) => {
+                        if let Screen::Api(s) = &mut screen {
+                            s.on_probe(name, res);
+                            dirty = true;
+                        }
+                    }
+                    Some(UiMsg::PromptReady { stamp, prompt }) => {
+                        if app.apply_prompt_ready(&stamp, &prompt) {
+                            dirty = true;
+                            bypass = true;
+                        }
+                    }
+                    Some(UiMsg::ImageReady { stamp, result }) => {
+                        if app.stamp_current(&stamp) {
+                            match result {
+                                Ok(m) => app.image_modal = Some(m),
+                                Err(e) => app.show_status(e, true),
+                            }
+                            dirty = true;
+                            bypass = true;
+                        }
+                    }
+                    Some(UiMsg::RegexReady { stamp, engine }) => {
+                        if app.apply_regex_ready(&stamp, engine) {
+                            dirty = true;
+                            bypass = true;
+                        }
+                    }
+                    Some(UiMsg::ApiModels(key, res)) => {
+                        if let Screen::Api(s) = &mut screen {
+                            s.on_models(key, res);
+                            dirty = true;
+                        }
+                    }
+                    Some(UiMsg::ClipboardDone(Ok((how, n)))) => {
+                        app.show_status(
+                            format!("yanked {n} chars to the clipboard ({how})"),
+                            false,
+                        );
+                        dirty = true;
+                    }
+                    Some(UiMsg::ClipboardDone(Err(e))) => {
+                        app.show_status(e, true);
+                        dirty = true;
+                    }
+                    Some(UiMsg::TokenError(e)) => {
+                        app.show_status(
+                            format!("token count failed, using the estimate: {e}"),
+                            true,
+                        );
+                        dirty = true;
+                    }
+                    Some(UiMsg::JobFailed(e)) => {
+                        app.note_job_failed(e);
+                        dirty = true;
+                    }
                     None => break,
-                }
-            }
-            msg = gen_rx.recv() => {
-                if let Some(m) = msg {
-                    app.on_gen_event(m).await;
                 }
             }
             _ = tick.tick() => {
@@ -551,24 +793,78 @@ async fn run_tui(
                 if connect::server_lost() {
                     app.should_quit = true;
                 }
-                app.on_tick().await
+                app.on_tick().await;
+                if let Screen::Lore(s) = &mut screen {
+                    s.on_tick();
+                }
+                // Panicked session jobs surface on the status row (§4.1).
+                for e in app.session.poll_finished() {
+                    app.note_job_failed(e);
+                }
+                for e in app.services.poll_service_jobs() {
+                    app.note_job_failed(e);
+                }
+                dirty = true;
             }
         }
+        drain_effects(app, term, inbox_tx);
         if app.open_api {
             app.open_api = false;
-            open_api_manager(term, &mut events, app).await;
-            // Do not fire the ticks that piled up while the manager was open.
-            tick.reset();
+            // The manager is clicked and dragged, so mouse reporting must
+            // be on even when a phone's keyboard had switched it off.
+            screen_mouse_was_on = app.mouse;
+            if !app.mouse {
+                app.effects.push(Effect::SetMouse(true));
+            }
+            match crate::apitui::ApiScreen::new(app.services.clone(), app.conn_rev) {
+                Ok(mut s) => {
+                    let tok = app.session.child();
+                    for fut in s.forwarders(inbox_tx.clone(), tok.clone()) {
+                        app.session.spawn(fut);
+                    }
+                    screen_token = Some(tok);
+                    screen = Screen::Api(s);
+                }
+                Err(e) => {
+                    let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
+                    app.api_closed(Err(e), rows).await;
+                }
+            }
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
         }
         if app.open_formatting {
             app.open_formatting = false;
-            open_formatting_manager(term, &mut events, app).await;
-            tick.reset();
+            screen_mouse_was_on = app.mouse;
+            if !app.mouse {
+                app.effects.push(Effect::SetMouse(true));
+            }
+            screen_token = Some(app.session.child());
+            screen = Screen::Formatting(crate::fmttui::FmtScreen::new(&app.input));
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
         }
         if app.open_lore {
             app.open_lore = false;
-            open_lore_manager(term, &mut events, app).await;
-            tick.reset();
+            screen_mouse_was_on = app.mouse;
+            if !app.mouse {
+                app.effects.push(Effect::SetMouse(true));
+            }
+            let avatar = app.character.avatar.clone();
+            let name = app.character.name.clone();
+            let spellcheck = app.spell.is_some();
+            screen_token = Some(app.session.child());
+            screen = Screen::Lore(crate::loretui::LoreScreen::new(
+                &app.input,
+                &avatar,
+                &name,
+                spellcheck,
+            ));
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
         }
         if app.should_quit {
             break;
@@ -577,7 +873,7 @@ async fn run_tui(
     Ok(())
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<()> {
     let mut cli = Cli::parse();
     // The commands have their own arguments and `--help`: each module reads
@@ -585,10 +881,14 @@ async fn main() -> Result<()> {
     // `connect` is the chat CLI too, on a copy of another machine's data: it
     // syncs first (see `connect`), then you pick a character as usual.
     let mut sync_session: Option<connect::Session> = None;
+    // Process-wide services (ASYNC_PLAN §4.1): one shared HTTP client,
+    // lanes, model cache and stats, built once for every round (and
+    // handed to serve/connect so their tasks/reporter live in it).
+    let services = std::sync::Arc::new(crate::services::Services::new()?);
     match cli.command.take() {
         Some(Commands::ImportSt(_)) => return import_st::run().await,
-        Some(Commands::Serve(_)) => return serve::run().await,
-        Some(Commands::Connect(_)) => match connect::run().await? {
+        Some(Commands::Serve(_)) => return serve::run(services.clone()).await,
+        Some(Commands::Connect(_)) => match connect::run(services.clone()).await? {
             Some(s) => sync_session = Some(s),
             // `connect --migrate`: the migration already happened; exit
             // without opening the chat screen.
@@ -597,8 +897,11 @@ async fn main() -> Result<()> {
         None => {}
     }
     let cfg = config::load()?;
+    // Characters load on the charstore worker (Phase 1), before the
+    // lorebook repair that needs the list.
+    let characters = charstore::list_async(&services).await;
     // Copies of card lorebooks saved by an older version may name the wrong character.
-    lorestore::repair_at_startup(config::lorebooks_dir(), &charstore::list());
+    lorestore::repair_at_startup(config::lorebooks_dir(), &characters);
 
     let chars_per_token = cfg.chars_per_token.unwrap_or(3.2);
     // Mouse reporting starts on, so messages can be clicked or tapped. On a
@@ -607,7 +910,6 @@ async fn main() -> Result<()> {
     let touch = on_android();
     let mut mouse_on = true;
 
-    let characters = charstore::list();
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
 
     // ---- -l: list characters, or one character's chats, and exit
@@ -615,7 +917,7 @@ async fn main() -> Result<()> {
         match cli.character.as_deref() {
             Some(q) => {
                 let entry = find_character(&characters, q)?;
-                let mut chats = chatstore::list(&jstr(entry, "avatar"))?;
+                let mut chats = chatstore::list_async(&services, &jstr(entry, "avatar")).await?;
                 sort_chats_newest_first(&mut chats);
                 if chats.is_empty() {
                     println!("(no chats yet for {})", char_display_name(entry));
@@ -630,8 +932,10 @@ async fn main() -> Result<()> {
 
     // ---- no characters at all: make a basic one, so there is always something to pick
     let characters = if characters.is_empty() {
-        charstore::ensure_default().context("could not create the default character")?;
-        let fresh = charstore::list();
+        charstore::ensure_default_async(&services)
+            .await
+            .context("could not create the default character")?;
+        let fresh = charstore::list_async(&services).await;
         if fresh.is_empty() {
             bail!("no characters, and the default one could not be created");
         }
@@ -689,10 +993,15 @@ async fn main() -> Result<()> {
         }
         let avatar = jstr(&entry, "avatar");
         // The list may be "shallow" (lazyLoadCharacters), so always fetch the full card.
-        let full = charstore::get(&avatar)?;
+        // Card + chat list are independent: load them in parallel (Phase 1).
+        let (full_res, chats_res) = tokio::join!(
+            charstore::get_async(&services, &avatar),
+            chatstore::list_async(&services, &avatar),
+        );
+        let full = full_res?;
         let character = Character::from_value(&full);
 
-        let mut chats = chatstore::list(&avatar)?;
+        let mut chats = chats_res?;
         sort_chats_newest_first(&mut chats);
         let ids: Vec<String> = chats.iter().map(file_id).collect();
         let next_name = chat::next_chat_name(&character.name, &ids);
@@ -722,7 +1031,7 @@ async fn main() -> Result<()> {
             }
             (st, false)
         } else {
-            let lines = chatstore::load(&avatar, &file)?;
+            let lines = chatstore::load_async(&services, &avatar, &file).await?;
             if lines.is_empty() && explicit {
                 bail!(
                     "chat '{}' not found for {}. Run `tarpi {} -l`.",
@@ -740,7 +1049,7 @@ async fn main() -> Result<()> {
 
         let char_name = character.name.clone();
         if !startup {
-            connect::report(match (created_new, arrival) {
+            services.report(match (created_new, arrival) {
                 (true, _) => format!("started a new chat {} with {}", file, char_name),
                 (false, Arrival::Start) => format!("opened chat {} with {}", file, char_name),
                 (false, Arrival::Chat) => format!("switched to chat {} with {}", file, char_name),
@@ -749,14 +1058,64 @@ async fn main() -> Result<()> {
                 }
             });
         }
-        let (gen_tx, mut gen_rx) = unbounded_channel();
-        let mut app = App::new(settings, character, chat_state, gen_tx, chars_per_token);
+        // Bounded generation channel (backpressure to the HTTP read) feeding
+        // the one UI inbox through a session-owned forwarder task (§4.2).
+        let (gen_tx, mut gen_rx) = tokio::sync::mpsc::channel(256);
+        let (inbox_tx, mut inbox_rx) = tokio::sync::mpsc::channel(256);
+        let mut app = App::new(
+            settings,
+            character,
+            chat_state,
+            gen_tx,
+            services.clone(),
+            chars_per_token,
+        );
+        app.attach_token_inbox(inbox_tx.clone());
+        app.inbox_tx = Some(inbox_tx.clone());
+        {
+            let tok = app.session.child();
+            let inbox_tx = inbox_tx.clone();
+            app.session.spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = tok.cancelled() => break,
+                        msg = gen_rx.recv() => {
+                            match msg {
+                                Some(m) => {
+                                    if inbox_tx
+                                        .send(crate::services::UiMsg::Gen(m))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        // The crossterm forwarder (§4.6): owns the EventStream for the
+        // round and feeds terminal events into the same inbox.
+        let (ctl_tx, ctl_rx) = tokio::sync::mpsc::channel(4);
+        {
+            let tok = app.session.child();
+            app.session.spawn(forwarder_task(
+                EventStream::new(),
+                inbox_tx.clone(),
+                ctl_rx,
+                tok,
+            ));
+        }
         if (created_new && !startup) || synced {
             app.save().await;
         }
 
         // The standalone API connection (`/api`), if one is set up.
-        app.set_connection(conn::Store::load()?.active_connection());
+        app.set_connection(conn::Store::load_async(&services).await?.active_connection());
         app.hint_if_no_connection();
         app.touch = touch;
         // Also what `/config` runs after a save, so a change applies live.
@@ -767,7 +1126,11 @@ async fn main() -> Result<()> {
             app.open_startup_picker().await;
         }
         let mut term = setup_terminal(mouse_on)?;
-        let result = run_tui(&mut term, &mut app, &mut gen_rx).await;
+        let result = run_tui(&mut term, &mut app, &mut inbox_rx, &inbox_tx, ctl_tx).await;
+        app.flush_chat().await;
+        // Round teardown: cancel and drain this round's tasks (§4.7)
+        // before the next round (or exit) rebuilds the screen.
+        let _ = app.session.drain(Duration::from_secs(2)).await;
         restore_terminal();
         let _ = term.show_cursor();
         result?;
@@ -783,7 +1146,7 @@ async fn main() -> Result<()> {
         match app.exit_to.take() {
             None => {
                 if !startup {
-                    connect::report(format!("left chat {} with {}", file, char_name));
+                    services.report(format!("left chat {} with {}", file, char_name));
                 }
                 break;
             }
@@ -792,15 +1155,16 @@ async fn main() -> Result<()> {
                 // The last chat is gone, or the character was deleted: the
                 // `choose a character` window again. A deleted character has
                 // to be replaced to build the screen behind the window.
-                let mut fresh = charstore::list();
+                let mut fresh = charstore::list_async(&services).await;
                 if !fresh
                     .iter()
                     .any(|c| jstr(c, "avatar") == jstr(&entry, "avatar"))
                 {
                     if fresh.is_empty() {
-                        charstore::ensure_default()
+                        charstore::ensure_default_async(&services)
+                            .await
                             .context("could not create the default character")?;
-                        fresh = charstore::list();
+                        fresh = charstore::list_async(&services).await;
                     }
                     if fresh.is_empty() {
                         bail!("no characters, and the default one could not be created");
@@ -819,7 +1183,7 @@ async fn main() -> Result<()> {
             Some(app::Exit::Character(avatar)) => {
                 arrival = Arrival::Character;
                 // Read the list again: cards may have been added since the start.
-                let fresh = charstore::list();
+                let fresh = charstore::list_async(&services).await;
                 entry = fresh
                     .iter()
                     .find(|c| jstr(c, "avatar") == avatar)
@@ -832,6 +1196,9 @@ async fn main() -> Result<()> {
                 };
             }
         }
+    }
+    if std::env::var_os("TARPI_ASYNC_STATS").is_some() {
+        services.stats.print();
     }
     // `tarpi connect`: send what changed during the last seconds.
     if let Some(session) = sync_session {

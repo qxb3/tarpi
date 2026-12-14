@@ -252,6 +252,42 @@ pub fn set_injection(id: &str, position: i64, depth: i64, role: i64) -> Result<P
 }
 
 /// Delete the persona `id` (nothing happens when it has no file).
+/// Async facades (§4.3): serialized on the persona store worker.
+pub async fn list_async(services: &crate::services::Services) -> Vec<Persona> {
+    services
+        .store_worker("persona")
+        .run(|| Ok(list()))
+        .await
+        .unwrap_or_default()
+}
+
+pub async fn put_async(
+    services: &crate::services::Services,
+    id: Option<&str>,
+    name: &str,
+    title: &str,
+    description: &str,
+) -> Result<Persona> {
+    let id = id.map(str::to_string);
+    let name = name.to_string();
+    let title = title.to_string();
+    let description = description.to_string();
+    services
+        .store_worker("persona")
+        .run(move || put(id.as_deref(), &name, &title, &description).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
+    let id = id.to_string();
+    services
+        .store_worker("persona")
+        .run(move || remove(&id).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
 pub fn remove(id: &str) -> Result<()> {
     if !valid_id(id) {
         bail!("bad persona id '{}'", id);

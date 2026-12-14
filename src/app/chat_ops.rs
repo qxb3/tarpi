@@ -103,7 +103,7 @@ impl App {
             self.set_status("stop the generation first (Esc)", false);
             return;
         }
-        let ids: Vec<String> = match chatstore::list(&self.chat.avatar) {
+        let ids: Vec<String> = match chatstore::list_async(&self.services, &self.chat.avatar).await {
             Ok(list) => list.iter().map(chat::file_id).collect(),
             Err(_) => vec![self.chat.file.clone()],
         };
@@ -113,6 +113,7 @@ impl App {
             state.messages.push(g);
         }
         self.chat = state;
+        self.bind_chat_writer();
         self.auto_closed = None;
         self.scroll = 0;
         self.save().await;
@@ -127,7 +128,7 @@ impl App {
             return;
         }
         let file = self.chat.file.clone();
-        match chatstore::delete(&self.chat.avatar, &file) {
+        match chatstore::delete_async(&self.services, &self.chat.avatar, &file).await {
             Ok(()) => {
                 self.new_chat().await;
                 let now = self.chat.file.clone();
@@ -197,14 +198,14 @@ impl App {
         // The full-chat copy `/summarize` kept goes with the branch: the newest
         // one, or all that are left when no branch remains.
         let mut gone: Vec<String> = Vec::new();
-        if let Ok(chats) = chatstore::list(&self.chat.avatar) {
+        if let Ok(chats) = chatstore::list_async(&self.services, &self.chat.avatar).await {
             let ids: Vec<String> = chats.iter().map(chat::file_id).collect();
             let mut backups = chat::backups_of(&self.chat.file, &ids);
             if left >= 2 {
                 backups = backups.into_iter().last().into_iter().collect();
             }
             for name in backups {
-                if chatstore::delete(&self.chat.avatar, &name).is_ok() {
+                if chatstore::delete_async(&self.services, &self.chat.avatar, &name).await.is_ok() {
                     gone.push(name);
                 }
             }

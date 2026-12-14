@@ -239,19 +239,10 @@ fn migrate_order(mut entries: Vec<Entry>) -> Vec<Entry> {
     entries
 }
 
-/// Where [`report`] sends its lines; set while `tarpi connect` is running.
-static REPORTER: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>> =
-    std::sync::Mutex::new(None);
-
-/// Tell the server's log what this device just did ("opened chat Sofia03 with
-/// Sofia"). Does nothing outside `tarpi connect`, never waits, and a server
-/// that does not know the note (an older tarpi) or is gone is ignored. Lines
-/// are sent in the order they were reported.
-pub fn report(text: impl Into<String>) {
-    if let Some(tx) = REPORTER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = tx.send(text.into());
-    }
-}
+/// Telling the server's log what this device just did ("opened chat
+/// Sofia03 with Sofia") is `Services::report` now (Phase 4: no global
+/// static; the sink is installed by `connect::run` and cleared when the
+/// session finishes). Lines arrive in the order they were reported.
 
 /// How long one request may wait for its answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -264,6 +255,9 @@ const BEAT_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct RpcInner {
     tx: wire::Sender,
+    /// The link loops, supervised here (dropped with the Rpc, §4.1/Phase 4).
+    tasks: std::sync::Mutex<tokio::task::JoinSet<()>>,
+    tok: tokio_util::sync::CancellationToken,
     /// The binding of an encrypted link (what the token proofs are tied to).
     binding: Option<[u8; 32]>,
     /// Requests waiting for their answer, by number.
@@ -281,7 +275,7 @@ pub struct Rpc(Arc<RpcInner>);
 impl Rpc {
     /// Open the connection, do the greeting and start listening. The server's
     /// "a file changed" notes wake the sync; the end of the link sets [`LOST`].
-    async fn connect(addr: &str, encrypted: bool) -> Result<Rpc> {
+    async fn connect(addr: &str, encrypted: bool, services: &std::sync::Arc<crate::services::Services>) -> Result<Rpc> {
         let mut sock = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(addr))
             .await
             .map_err(|_| anyhow!("timed out reaching tarpi serve at {}", addr))?
@@ -298,15 +292,23 @@ impl Rpc {
             }
         };
         let binding = link.binding();
-        let (tx, mut inbox) = wire::start(sock, BEAT_TIMEOUT, link);
+        let mut tasks = tokio::task::JoinSet::new();
+        let tok = tokio_util::sync::CancellationToken::new();
+        let (tx, mut inbox) = wire::start(&mut tasks, tok.clone(), sock, BEAT_TIMEOUT, link);
         let inner = Arc::new(RpcInner {
             tx,
             binding,
+            tasks: std::sync::Mutex::new(tasks),
+            tok: tok.clone(),
+            // NOTE (D10): this map's lock is held only for insert/remove,
+            // never across an `.await` — measured/verified hold-time is
+            // the reason it stays a Mutex instead of an actor (Phase 4).
             pending: std::sync::Mutex::new(HashMap::new()),
             next: AtomicU32::new(1),
         });
         let dispatch = inner.clone();
-        tokio::spawn(async move {
+        let dtok = tok.clone();
+        services.spawn_service(async move {
             while let Some(m) = inbox.recv().await {
                 if m.id == 0 {
                     if m.op() == "changed" {
@@ -322,6 +324,7 @@ impl Rpc {
             // The link is gone: nothing more will be answered.
             LOST.store(true, Ordering::Relaxed);
             dispatch.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            dtok.cancel();
         });
         Ok(Rpc(inner))
     }
@@ -342,7 +345,7 @@ impl Rpc {
             }
         };
         self.0.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
-        if !self.0.tx.send(Message::new(id, head, body)) {
+        if !self.0.tx.send_async(Message::new(id, head, body)).await {
             self.forget(id);
             bail!("lost the connection to the server");
         }
@@ -510,17 +513,29 @@ impl Client {
 
     async fn pull(&mut self, rel: &str) -> Result<()> {
         let (bytes, mtime) = self.download(rel).await?;
-        write_atomic(&to_fs(&self.root, rel), &bytes, Some(mtime))?;
-        self.state.insert(rel.to_string(), hash_bytes(&bytes));
+        let dest = to_fs(&self.root, rel);
+        let hash = hash_bytes(&bytes);
+        tokio::task::spawn_blocking(move || write_atomic(&dest, &bytes, Some(mtime)))
+            .await
+            .map_err(|e| anyhow!(e))??;
+        self.state.insert(rel.to_string(), hash);
         Ok(())
     }
 
     async fn push(&mut self, rel: &str, remote_hash: Option<String>) -> Result<()> {
         let path = to_fs(&self.root, rel);
-        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let mtime = std::fs::metadata(&path)
-            .map(|m| mtime_ms(&m))
-            .unwrap_or_else(|_| now_ms());
+        let (bytes, mtime) = {
+            let p = path.clone();
+            tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64)> {
+                let bytes = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
+                let mtime = std::fs::metadata(&p)
+                    .map(|m| mtime_ms(&m))
+                    .unwrap_or_else(|_| now_ms());
+                Ok((bytes, mtime))
+            })
+            .await
+            .map_err(|e| anyhow!(e))??
+        };
         let hash = hash_bytes(&bytes);
         if self.upload(rel, bytes, remote_hash.as_deref(), mtime).await? {
             self.state.insert(rel.to_string(), hash);
@@ -531,7 +546,7 @@ impl Client {
     }
 
     /// Keep this device's version of a file before the server's replaces it.
-    fn backup_local(&self, rel: &str) -> Result<()> {
+    async fn backup_local(&self, rel: &str) -> Result<()> {
         let path = to_fs(&self.root, rel);
         let name = path
             .file_name()
@@ -539,8 +554,11 @@ impl Client {
             .unwrap_or("file")
             .to_string();
         let copy = path.with_file_name(format!("{}.conflict-{}", name, now_ms()));
-        std::fs::copy(&path, &copy)
-            .with_context(|| format!("keeping a copy of {} before replacing it", rel))?;
+        let rel_owned = rel.to_string();
+        tokio::task::spawn_blocking(move || std::fs::copy(&path, &copy))
+            .await
+            .map_err(|e| anyhow!(e))?
+            .with_context(|| format!("keeping a copy of {} before replacing it", rel_owned))?;
         Ok(())
     }
 
@@ -554,7 +572,9 @@ impl Client {
             .unwrap_or("file")
             .to_string();
         let copy = path.with_file_name(format!("{}.conflict-{}", name, now_ms()));
-        write_atomic(&copy, &bytes, None)
+        tokio::task::spawn_blocking(move || write_atomic(&copy, &bytes, None))
+            .await
+            .map_err(|e| anyhow!(e))?
     }
 
     async fn apply(
@@ -585,7 +605,7 @@ impl Client {
                 stats.pulled += 1;
             }
             Action::ConflictPull(p) => {
-                self.backup_local(&p)?;
+                self.backup_local(&p).await?;
                 self.pull(&p).await?;
                 stats.pulled += 1;
                 stats.conflicts += 1;
@@ -593,13 +613,22 @@ impl Client {
             Action::DeleteLocal(p) => {
                 // Same reason as for a download: never delete a file that was
                 // changed here after the listing (a chat that just got a new message).
-                if !copy_unchanged(&to_fs(&self.root, &p), local.get(&p).map(|e| e.hash.as_str())) {
+                let dest = to_fs(&self.root, &p);
+                let unchanged = {
+                    let d = dest.clone();
+                    let want = local.get(&p).map(|e| e.hash.clone());
+                    tokio::task::spawn_blocking(move || copy_unchanged(&d, want.as_deref()))
+                        .await
+                        .unwrap_or(false)
+                };
+                if !unchanged {
                     return Ok(());
                 }
-                match std::fs::remove_file(to_fs(&self.root, &p)) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e).with_context(|| format!("deleting {}", p)),
+                match tokio::task::spawn_blocking(move || std::fs::remove_file(&dest)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                    Ok(Err(e)) => return Err(e).with_context(|| format!("deleting {}", p)),
+                    Err(e) => return Err(anyhow!(e)),
                 }
                 self.state.remove(&p);
                 stats.deleted += 1;
@@ -627,9 +656,10 @@ impl Client {
         Ok(())
     }
 
-    fn save_state(&self) {
+    async fn save_state(&self) {
         if let Ok(text) = serde_json::to_vec(&self.state) {
-            let _ = write_atomic(&self.root.join(".sync-state.json"), &text, None);
+            let path = self.root.join(".sync-state.json");
+            let _ = tokio::task::spawn_blocking(move || write_atomic(&path, &text, None)).await;
         }
     }
 
@@ -693,7 +723,7 @@ impl Client {
                 }
             }
         }
-        self.save_state();
+        self.save_state().await;
         match first_err {
             Some(e) => Err(e),
             None => Ok(stats),
@@ -720,7 +750,12 @@ impl Client {
         for entry in migrate_order(remote.into_values().collect()) {
             let rel = entry.path.clone();
             let dest = to_fs(&self.root, &rel);
-            let local_hash = std::fs::read(&dest).ok().map(|b| hash_bytes(&b));
+            let local_hash = {
+                let d = dest.clone();
+                tokio::task::spawn_blocking(move || std::fs::read(&d).ok().map(|b| hash_bytes(&b)))
+                    .await
+                    .unwrap_or(None)
+            };
             let act = migrate_action(local_hash.as_deref(), &entry.hash);
             if act == MigrateAction::Skip {
                 stats.unchanged += 1;
@@ -728,14 +763,16 @@ impl Client {
             }
             let step = async {
                 if act == MigrateAction::Replace {
-                    self.backup_local(&rel)?;
+                    self.backup_local(&rel).await?;
                 }
                 let (bytes, mtime) = self.download(&rel).await?;
                 // The bytes must be the file the manifest described.
                 if hash_bytes(&bytes) != entry.hash {
                     bail!("{} changed on the server while migrating (got different bytes than listed)", rel);
                 }
-                write_atomic(&dest, &bytes, Some(mtime))?;
+                tokio::task::spawn_blocking(move || write_atomic(&dest, &bytes, Some(mtime)))
+                    .await
+                    .map_err(|e| anyhow!(e))??;
                 Ok::<(), anyhow::Error>(())
             };
             match step.await {
@@ -785,6 +822,7 @@ pub struct Session {
     rpc: Rpc,
     task: tokio::task::JoinHandle<()>,
     reporter: tokio::task::JoinHandle<()>,
+    services: std::sync::Arc<crate::services::Services>,
 }
 
 impl Session {
@@ -807,7 +845,7 @@ impl Session {
             match c.cycle().await {
                 Ok(s) => {
                     if let Some(t) = s.describe() {
-                        report(format!("synced on quit: {}", t));
+                        self.services.report(format!("synced on quit: {}", t));
                     }
                 }
                 Err(e) => eprintln!(
@@ -818,7 +856,7 @@ impl Session {
         }
         // Let the server hear what is still queued, then close the link (the
         // server logs that the device left).
-        *REPORTER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.services.clear_reporter();
         let _ = tokio::time::timeout(Duration::from_secs(3), self.reporter).await;
         self.rpc.close().await;
     }
@@ -837,16 +875,6 @@ fn log_status(root: &std::path::Path, res: &Result<Stats>) {
         Err(e) => format!("{} error: {:#}\n", when, e),
     };
     let _ = std::fs::write(root.join("sync.log"), line);
-}
-
-/// One number for the shared files here (see `mirror::digest`).
-async fn local_digest(scanner: &Arc<std::sync::Mutex<Scanner>>) -> u64 {
-    let sc = scanner.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::mirror::digest(&sc.lock().unwrap_or_else(|e| e.into_inner()).scan())
-    })
-    .await
-    .unwrap_or(0)
 }
 
 /// What the server offers, from its `hello` answer's `sync` list (its
@@ -879,7 +907,7 @@ fn effective_scope(offered: Option<Scope>, local_api: bool) -> Scope {
 /// The returned client holds the open connection. With `migrate`, the data
 /// folder stays this device's own (files land there directly) and no
 /// shared-api/formatting/config switches are touched.
-async fn open(token_arg: Option<String>, local_api: bool, migrate: bool) -> Result<Client> {
+async fn open(token_arg: Option<String>, local_api: bool, migrate: bool, services: &std::sync::Arc<crate::services::Services>) -> Result<Client> {
     let cfg = config::load()?;
     let sync = cfg.sync();
     let address = sync
@@ -911,7 +939,7 @@ async fn open(token_arg: Option<String>, local_api: bool, migrate: bool) -> Resu
         config::set_data_dir(root.clone());
     }
 
-    let rpc = Rpc::connect(&addr, sync.encrypted).await?;
+    let rpc = Rpc::connect(&addr, sync.encrypted, services).await?;
 
     // The greeting is answered without a token: it says which protocol the
     // server speaks and whether it wants a token.
@@ -978,8 +1006,8 @@ async fn open(token_arg: Option<String>, local_api: bool, migrate: bool) -> Resu
 /// `--migrate`: connect, download everything the server offers into this
 /// device's own `~/.config/tarpi/`, tell the server's log, and hang up. No
 /// sync session, no chat screen.
-async fn migrate(token: Option<String>, local_api: bool) -> Result<()> {
-    let mut client = open(token, local_api, true).await?;
+async fn migrate(token: Option<String>, local_api: bool, services: &std::sync::Arc<crate::services::Services>) -> Result<()> {
+    let mut client = open(token, local_api, true, services).await?;
     let addr = client.addr.clone();
     let dest = client.root.clone();
     if client.scope.names().is_empty() {
@@ -1028,7 +1056,7 @@ async fn migrate(token: Option<String>, local_api: bool) -> Result<()> {
 /// Returns the running sync; the caller then opens the chat as usual and calls
 /// `Session::finish` after it. With `--migrate` there is no session: the
 /// migration has already happened and `None` tells the caller to exit.
-pub async fn run() -> Result<Option<Session>> {
+pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<Option<Session>> {
     // argv is `tarpi connect ...`; drop the program name so "connect" plays
     // the part of the binary name in clap's messages.
     // `tarpi c` is short for `tarpi connect`; usage texts should say the long name.
@@ -1040,9 +1068,9 @@ pub async fn run() -> Result<Option<Session>> {
     }
     let cli = ConnectCli::parse_from(argv);
     if cli.migrate {
-        return migrate(cli.token.clone(), cli.local_api).await.map(|()| None);
+        return migrate(cli.token.clone(), cli.local_api, &services).await.map(|()| None);
     }
-    let mut client = open(cli.token.clone(), cli.local_api, false).await?;
+    let mut client = open(cli.token.clone(), cli.local_api, false, &services).await?;
     let root = client.root.clone();
     let addr = client.addr.clone();
     let rpc = client.rpc.clone();
@@ -1056,10 +1084,11 @@ pub async fn run() -> Result<Option<Session>> {
     }
 
     // What this device does is told to the server's log (see `report`).
-    let (report_tx, mut report_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    *REPORTER.lock().unwrap_or_else(|e| e.into_inner()) = Some(report_tx);
+    let (report_tx, mut report_rx) = tokio::sync::mpsc::channel::<String>(256);
+    services.set_reporter(report_tx);
     let reporter = {
         let rpc = rpc.clone();
+        // Owned by the Session (handle stored, aborted on finish).
         tokio::spawn(async move {
             while let Some(text) = report_rx.recv().await {
                 rpc.notify(json!({ "op": "event", "text": text }));
@@ -1073,7 +1102,7 @@ pub async fn run() -> Result<Option<Session>> {
         println!("Syncing with {} ({}) ...", addr, client.scope.names().join(", "));
     }
     let stats = client.cycle().await?;
-    report(match stats.describe() {
+    services.report(match stats.describe() {
         Some(t) => format!("first sync: {}", t),
         None => "first sync: already in step".to_string(),
     });
@@ -1093,21 +1122,27 @@ pub async fn run() -> Result<Option<Session>> {
     );
 
     let scanner = client.scanner.clone();
+    // The scanner actor owns the 200 ms scan interval (§4.3); this
+    // device's sync loop below wakes on its digest edges instead of polling.
+    let actor = crate::mirror::ScannerActor::spawn(scanner.clone(), services.clone());
+    let mut digest_rx = actor.digest_rx();
     let client = Arc::new(tokio::sync::Mutex::new(client));
     let bg = client.clone();
     let log_root = root.clone();
     // Sync as soon as something changed: here (looked at every 200 ms) or on
     // the server (it tells us over the connection), and every so often as a
     // safety net.
+    let bg_services = services.clone();
     let task = tokio::spawn(async move {
+        let _actor_keepalive = actor;
         let mut last_err: Option<String> = None;
-        let mut last = local_digest(&scanner).await;
+        let mut last = digest_rx.borrow().digest;
         let mut since = std::time::Instant::now();
         loop {
             tokio::select! {
                 _ = WAKE.notified() => {}
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {
-                    if local_digest(&scanner).await == last && since.elapsed() < SYNC_EVERY {
+                _ = digest_rx.changed() => {
+                    if digest_rx.borrow().digest == last && since.elapsed() < SYNC_EVERY {
                         continue;
                     }
                 }
@@ -1118,25 +1153,27 @@ pub async fn run() -> Result<Option<Session>> {
                 Ok(s) => {
                     last_err = None;
                     if let Some(t) = s.describe() {
-                        report(format!("synced: {}", t));
+                        bg_services.report(format!("synced: {}", t));
                     }
                 }
                 // The same failure every few seconds is told once.
                 Err(e) => {
                     let m = format!("sync failed: {:#}", e);
                     if last_err.as_deref() != Some(m.as_str()) {
-                        report(m.clone());
+                        bg_services.report(m.clone());
                     }
                     last_err = Some(m);
                 }
             }
-            // What the sync itself downloaded is not a new change.
-            last = local_digest(&scanner).await;
+            // What the sync itself downloaded is not a new change (the
+            // actor's next digest is the baseline; if a download races the
+            // scan, one extra no-op cycle follows, as with the old poll).
+            last = digest_rx.borrow().digest;
             since = std::time::Instant::now();
         }
     });
 
-    Ok(Some(Session { client, rpc, task, reporter }))
+    Ok(Some(Session { client, rpc, task, reporter, services }))
 }
 
 #[cfg(test)]

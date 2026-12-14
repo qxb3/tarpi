@@ -437,18 +437,14 @@ impl RegexEngine {
                 if s.fancy_timeouts.load(Relaxed) >= MAX_FANCY_TIMEOUTS {
                     return text.to_string();
                 }
-                let re = re.clone();
-                let text_c = text.clone();
-                let template_c = template.clone();
-                let global = s.flags.global;
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let result = fancy_replace_all(&re, &text_c, &template_c, global);
-                    let _ = tx.send(result);
-                });
-                match rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)) {
-                    Ok(v) => v,
-                    Err(_) => {
+                match fancy_via_pool(
+                    re.clone(),
+                    text.clone(),
+                    template.clone(),
+                    s.flags.global,
+                ) {
+                    Some(v) => v,
+                    None => {
                         s.fancy_timeouts.fetch_add(1, Relaxed);
                         text
                     }
@@ -487,6 +483,65 @@ impl RegexEngine {
             out = self.apply_one(s, &out);
         }
         out
+    }
+}
+
+/// One fancy-regex job on the shared pool.
+struct FancyJob {
+    re: fancy_regex::Regex,
+    text: String,
+    template: String,
+    global: bool,
+    reply: std::sync::mpsc::Sender<String>,
+}
+
+/// The fancy lane (§4.4): a process-wide pool of 2 workers bound­ing
+/// pool-wide how many backtracking runs can be abandoned at once
+/// (replacing a fresh thread per call). A job whose caller times out
+/// still runs to completion on its worker — the per-script circuit
+/// breaker above bounds how often that can happen.
+static FANCY_POOL: std::sync::OnceLock<std::sync::mpsc::SyncSender<FancyJob>> =
+    std::sync::OnceLock::new();
+
+fn fancy_via_pool(
+    re: fancy_regex::Regex,
+    text: String,
+    template: String,
+    global: bool,
+) -> Option<String> {
+    let tx = FANCY_POOL.get_or_init(|| {
+        // Bounded queue: a full pool refuses fast (counted as a miss by
+        // the caller) instead of accumulating abandoned jobs.
+        let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<FancyJob>(16);
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+        for i in 0..2 {
+            let shared = shared.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("tarpi-fancy-{i}"))
+                .spawn(move || loop {
+                    let job = {
+                        let rx = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        rx.recv()
+                    };
+                    let Ok(job) = job else { break };
+                    let out = fancy_replace_all(&job.re, &job.text, &job.template, job.global);
+                    let _ = job.reply.send(out);
+                });
+        }
+        job_tx
+    });
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    tx.try_send(FancyJob {
+        re,
+        text,
+        template,
+        global,
+        reply: reply_tx,
+    })
+    .ok()?;
+    match reply_rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)) {
+        Ok(v) => Some(v),
+        Err(_) => None,
     }
 }
 
@@ -909,6 +964,26 @@ mod tests {
         // Not at a word start: the lookbehind must hold.
         let out2 = e.apply_display("a#ff0000 \"nope\"", 2, Some(0));
         assert_eq!(out2, "a#ff0000 \"nope\"");
+    }
+
+    #[test]
+    fn fancy_pool_executes_and_breaker_passes_text_through() {
+        // The pool runs a normal fancy job.
+        let re = fancy_regex::Regex::new(r"(\w+)@(\w+)").unwrap();
+        assert_eq!(
+            fancy_via_pool(re, "a@b".to_string(), "$2@$1".to_string(), false).as_deref(),
+            Some("b@a")
+        );
+        // With the breaker tripped (3 deadline misses), the script is
+        // skipped entirely: input passes through untouched, immediately.
+        let s = script("t", "/(?<!\\S)#([0-9a-f]{6})/g", "X");
+        let mut e = RegexEngine::from_scripts(&[s]);
+        e.scripts[0]
+            .fancy_timeouts
+            .store(MAX_FANCY_TIMEOUTS, std::sync::atomic::Ordering::Relaxed);
+        let t0 = std::time::Instant::now();
+        assert_eq!(e.apply_display("say #ff0000 ok", 2, Some(0)), "say #ff0000 ok");
+        assert!(t0.elapsed() < std::time::Duration::from_millis(200));
     }
 
     #[test]

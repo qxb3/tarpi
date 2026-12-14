@@ -11,7 +11,9 @@ impl App {
         if let Some(p) = self.pending.as_mut().filter(|p| !p.summary) {
             p.reveal(tps, Instant::now());
         }
-        self.health.tick(self.conn.as_ref());
+        if let Some(panic) = self.health.tick(self.conn.as_ref(), self.is_generating()) {
+            self.note_job_failed(panic);
+        }
         if self.stats_at.map_or(true, |t| t.elapsed() >= Duration::from_millis(400)) {
             self.update_stats();
         }
@@ -60,11 +62,22 @@ impl App {
     /// Turn the terminal's mouse reporting on or off.
     pub(super) fn set_mouse(&mut self, on: bool) {
         self.mouse = on;
-        let _ = if on {
-            crossterm::execute!(std::io::stdout(), EnableMouseCapture)
-        } else {
-            crossterm::execute!(std::io::stdout(), DisableMouseCapture)
-        };
+        // Terminal side effect (§4.6): queued, executed by the loop owner.
+        self.effects.push(crate::services::Effect::SetMouse(on));
+    }
+
+    /// Wire the token actor's failure edge into the UI inbox (§4.5).
+    pub(crate) fn attach_token_inbox(
+        &mut self,
+        tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
+    ) {
+        self.tokens.attach_inbox(tx);
+    }
+
+    /// Show a status message produced outside the usual handlers
+    /// (clipboard job results, async completions).
+    pub fn show_status(&mut self, msg: String, is_error: bool) {
+        self.set_status(msg, is_error);
     }
 
     /// Close the chat screen and go back to a menu (see `main`).
@@ -87,14 +100,101 @@ impl App {
         if let Some((job, _)) = self.import_job.take() {
             job.abort();
         }
+        // Flush-before-exit (§4.7): the newest snapshot reaches disk (or
+        // the loss is reported) before the screen goes away.
+        self.flush_chat().await;
         self.should_quit = true;
     }
 
-    pub async fn save(&mut self) {
+    /// A background job failed (panicked or reported through the inbox):
+    /// surface it on the status row instead of losing it (contract P3).
+    pub fn note_job_failed(&mut self, msg: String) {
+        self.services.stats.inc_job_failures(1);
+        self.set_status(msg, true);
+    }
+
+    /// Point the chat writer at the current chat file (after an
+    /// in-place chat replacement such as `/new`, §4.3).
+    pub(crate) fn bind_chat_writer(&mut self) {
+        self.chat_writer = self.services.writer_for(
+            &crate::chatstore::path_for(&self.chat.avatar, &self.chat.file)
+                .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat.file)),
+        );
+        self.dirty_rev = 0;
+    }
+
+    /// Mark the chat dirty and publish a snapshot to its writer actor
+    /// (§4.3): serialization + fs now happen in the writer, off the UI
+    /// task; a burst of marks coalesces to the newest snapshot.
+    pub(crate) fn mark_dirty(&mut self) {
+        self.chat_rev += 1;
+        let rev = self.chat_rev;
+        self.dirty_rev = rev;
         let lines = self.chat.lines();
-        let result = chatstore::save(&self.chat.avatar, &self.chat.file, &lines);
-        if let Err(e) = result {
-            self.set_status(format!("{:#}", e), true);
+        self.chat_writer.publish(
+            rev,
+            SnapshotData::Write(Box::new(move |path| {
+                crate::chatstore::write_guarded(path, &lines).map_err(|e| format!("{e:#}"))
+            })),
+        );
+    }
+
+    /// Flush the newest published chat snapshot (contract #8): await its
+    /// ack with a deadline; a refusal (hand edit / changed elsewhere)
+    /// surfaces on the status row exactly where the sync save put it.
+    pub async fn flush_chat(&mut self) {
+        if self.dirty_rev == 0 {
+            return;
         }
+        if let Err(e) = self
+            .chat_writer
+            .flush(self.dirty_rev, Duration::from_secs(2))
+            .await
+        {
+            self.set_status(format!("could not save chat: {e}"), true);
+        }
+    }
+
+    pub async fn save(&mut self) {
+        self.mark_dirty();
+        self.flush_chat().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::ChatState;
+    use crate::character::Character;
+
+    fn test_app() -> App {
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let chat = ChatState {
+            avatar: String::new(),
+            char_name: String::new(),
+            file: String::new(),
+            header: serde_json::json!({}),
+            messages: Vec::new(),
+        };
+        App::new(
+            serde_json::json!({}),
+            Character::default(),
+            chat,
+            tx,
+            std::sync::Arc::new(crate::services::Services::new().unwrap()),
+            4.0,
+        )
+    }
+
+    #[test]
+    fn set_mouse_queues_an_effect_instead_of_touching_the_terminal() {
+        let mut a = test_app();
+        a.set_mouse(true);
+        assert!(a.mouse);
+        assert_eq!(a.effects, vec![crate::services::Effect::SetMouse(true)]);
+        a.set_mouse(false);
+        assert!(!a.mouse);
+        assert_eq!(a.effects.len(), 2);
+        assert_eq!(a.effects[1], crate::services::Effect::SetMouse(false));
     }
 }

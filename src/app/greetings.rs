@@ -205,7 +205,7 @@ impl App {
     pub(super) async fn write_greeting_to_card(&mut self, slot: GreetingSlot, text: &str) -> anyhow::Result<()> {
         let avatar = self.character.avatar.clone();
         // Read the card fresh: it may have been edited since the chat opened.
-        let full = charstore::get(&avatar)?;
+        let full = charstore::get_async(&self.services, &avatar).await?;
         let data = full.get("data").cloned().unwrap_or(Value::Null);
         // The chat shows {{char}} / {{user}} already replaced. Put them back
         // if the card text used them, so the card keeps working with any persona.
@@ -240,7 +240,7 @@ impl App {
                     if d.trim().is_empty() { jstr(&full, "first_mes") } else { d }
                 };
                 let value = unsubst(&raw);
-                charstore::set_field(&avatar, "first_mes", &Value::String(value.clone()))?;
+                charstore::set_field_async(&self.services, &avatar, "first_mes", &Value::String(value.clone())).await?;
                 self.character.first_mes = value;
             }
             GreetingSlot::Alt(n) => {
@@ -261,7 +261,7 @@ impl App {
                 let raw = arr[pos].as_str().unwrap_or("").to_string();
                 let value = unsubst(&raw);
                 arr[pos] = Value::String(value.clone());
-                charstore::set_field(&avatar, "alternate_greetings", &Value::Array(arr))?;
+                charstore::set_field_async(&self.services, &avatar, "alternate_greetings", &Value::Array(arr)).await?;
                 if let Some(slot) = self.character.alternate_greetings.get_mut(n) {
                     *slot = value;
                 }
@@ -274,7 +274,7 @@ impl App {
                     .cloned()
                     .unwrap_or_default();
                 arr.push(Value::String(text.to_string()));
-                charstore::set_field(&avatar, "alternate_greetings", &Value::Array(arr))?;
+                charstore::set_field_async(&self.services, &avatar, "alternate_greetings", &Value::Array(arr)).await?;
                 self.character.alternate_greetings.push(text.to_string());
             }
         }
@@ -426,7 +426,7 @@ impl App {
             .unwrap_or(0);
         let what = match self.greeting_slot_of(0) {
             Some(slot) => {
-                self.remove_greeting_from_card(slot)?;
+                self.remove_greeting_from_card(slot).await?;
                 self.slot_name(slot)
             }
             None => "this greeting".to_string(),
@@ -455,15 +455,15 @@ impl App {
     /// Take a greeting out of the character card: `first_mes` is emptied, an
     /// alternate greeting is removed from the list. A `New` greeting is not on
     /// the card yet, so there is nothing to take out.
-    fn remove_greeting_from_card(&mut self, slot: GreetingSlot) -> anyhow::Result<()> {
+    async fn remove_greeting_from_card(&mut self, slot: GreetingSlot) -> anyhow::Result<()> {
         let avatar = self.character.avatar.clone();
         match slot {
             GreetingSlot::First => {
-                charstore::set_field(&avatar, "first_mes", &Value::String(String::new()))?;
+                charstore::set_field_async(&self.services, &avatar, "first_mes", &Value::String(String::new())).await?;
                 self.character.first_mes = String::new();
             }
             GreetingSlot::Alt(n) => {
-                let full = charstore::get(&avatar)?;
+                let full = charstore::get_async(&self.services, &avatar).await?;
                 let data = full.get("data").cloned().unwrap_or(Value::Null);
                 let mut arr: Vec<Value> = data
                     .get("alternate_greetings")
@@ -479,7 +479,7 @@ impl App {
                     .map(|(i, _)| i)
                     .ok_or_else(|| anyhow::anyhow!("that alternate greeting is no longer on the card"))?;
                 arr.remove(pos);
-                charstore::set_field(&avatar, "alternate_greetings", &Value::Array(arr))?;
+                charstore::set_field_async(&self.services, &avatar, "alternate_greetings", &Value::Array(arr)).await?;
                 if n < self.character.alternate_greetings.len() {
                     self.character.alternate_greetings.remove(n);
                 }

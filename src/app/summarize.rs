@@ -91,7 +91,13 @@ impl App {
         self.gen_id += 1;
         let id = self.gen_id;
         let tx = self.gen_tx.clone();
-        self.gen_handle = Some(tokio::spawn(conn::run(direct, id, tx)));
+        self.gen_handle = Some(tokio::spawn(conn::run(
+            direct,
+            id,
+            tx,
+            self.services.http.clone(),
+            Some(self.services.stats.clone()),
+        )));
         self.pending = Some(Pending {
             text: String::new(),
             shown: 0,
@@ -233,7 +239,7 @@ impl App {
     /// Save the chat as it is now under a new name (`<chat>_before-summary`,
     /// then `...2`, `...3`), and return that name.
     pub(super) async fn backup_chat(&self) -> anyhow::Result<String> {
-        let existing: Vec<String> = chatstore::list(&self.chat.avatar)?
+        let existing: Vec<String> = chatstore::list_async(&self.services, &self.chat.avatar).await?
             .iter()
             .map(chat::file_id)
             .collect();
@@ -244,7 +250,7 @@ impl App {
             name = format!("{}{}", base, n);
             n += 1;
         }
-        chatstore::save(&self.chat.avatar, &name, &self.chat.copy_lines())?;
+        chatstore::save_async(&self.services, &self.chat.avatar, &name, &self.chat.copy_lines()).await?;
         Ok(name)
     }
 }

@@ -683,8 +683,9 @@ mod tests {
         c.url = format!("http://127.0.0.1:{}", port);
         let req = super::super::build_request(&c, "", &messages(), &[]).unwrap();
         assert!(req.stream);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(super::super::run(req, 7, tx));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let http = super::super::build_client().unwrap();
+        tokio::spawn(super::super::run(req, 7, tx, http, None));
 
         let mut text = String::new();
         let mut usage = None;
