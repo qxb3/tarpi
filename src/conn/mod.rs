@@ -364,16 +364,29 @@ pub struct ModelEntry {
 
 /// The reasoning-effort levels a model-list entry itself declares, under
 /// any of the spellings servers use (`reasoning_efforts`,
-/// `supported_reasoning_efforts`, `reasoning.efforts`), normalised
-/// (trimmed, lowercased, de-duplicated, order kept).
+/// `supported_reasoning_efforts`, `reasoning.efforts`, nested under
+/// `capabilities`/`model_info`, or as `{"effort": …}` objects),
+/// normalised (trimmed, lowercased, de-duplicated, order kept).
+/// `auto`/`off` declarations are dropped: the selector's first level
+/// is always the off choice (empty = not sent).
 pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut take = |arr: &Value| {
         if let Some(list) = arr.as_array() {
             for v in list {
-                if let Some(s) = v.as_str() {
+                let raw = v.as_str().map(str::to_string).or_else(|| {
+                    let o = v.as_object()?;
+                    ["effort", "name", "level", "id", "value"]
+                        .iter()
+                        .find_map(|k| o.get(*k).and_then(|x| x.as_str()).map(str::to_string))
+                });
+                if let Some(s) = raw {
                     let s = s.trim().to_lowercase();
-                    if !s.is_empty() && !out.contains(&s) {
+                    if !s.is_empty()
+                        && s != "auto"
+                        && s != "off"
+                        && !out.contains(&s)
+                    {
                         out.push(s);
                     }
                 }
@@ -384,6 +397,11 @@ pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
         "reasoning_efforts",
         "supported_reasoning_efforts",
         "reasoning_effort_levels",
+        "reasoning_levels",
+        "effort_levels",
+        "supported_efforts",
+        "thinking_efforts",
+        "thinking_levels",
     ] {
         if let Some(v) = m.get(key) {
             take(v);
@@ -392,7 +410,13 @@ pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
     for ptr in [
         "/reasoning/efforts",
         "/reasoning/supported_efforts",
+        "/reasoning/effort_levels",
+        "/reasoning/levels",
         "/capabilities/reasoning_efforts",
+        "/capabilities/effort_levels",
+        "/capabilities/reasoning/efforts",
+        "/thinking/efforts",
+        "/model_info/reasoning_efforts",
     ] {
         if let Some(v) = m.pointer(ptr) {
             take(v);
@@ -418,23 +442,32 @@ pub(crate) fn reasoning_of_entry(m: &Value) -> Option<bool> {
     None
 }
 
-/// The reasoning-effort levels the selector offers for `model`: what its
-/// list entry declares when it declares any, else the levels its id is
-/// known to take, else the common `low`/`medium`/`high`. (The empty
-/// level — auto, not sent — is the caller's first row, not included
-/// here.) A typed level outside this list still goes through, exactly
-/// like a model missing from the list.
+/// The reasoning-effort levels the selector offers for `model`:
+/// only levels the model is *known* to take — what its fetched list
+/// entry declares, else the documented levels of its family (GPT-5,
+/// Claude, the o-series). An unknown model gets no offered levels:
+/// the selector then holds just its off level plus whatever the user
+/// types manually (Enter on the row). Offering a guessed
+/// low/medium/high to a model that takes none got requests refused.
+/// (The empty off level is the caller's first row, not included here.)
 pub fn efforts_for_model(model: &str, entry: Option<&ModelEntry>) -> Vec<String> {
     if let Some(e) = entry {
         if !e.efforts.is_empty() {
             return e.efforts.clone();
         }
         // The fetched list says this model takes no reasoning: no
-        // levels to offer (the selector keeps only its auto row).
+        // levels to offer (the selector keeps only its off row, plus
+        // manual typing).
         if e.reasoning == Some(false) {
             return Vec::new();
         }
     }
+    effort_heuristic(model)
+}
+
+/// Documented reasoning-effort levels by model family, for models
+/// whose list entry declares none. Empty for anything unknown.
+fn effort_heuristic(model: &str) -> Vec<String> {
     let id = model.to_lowercase();
     let levels = |ss: &[&str]| ss.iter().map(|s| s.to_string()).collect::<Vec<String>>();
     // GPT-5 family: `minimal` joined at 5, `none`/`xhigh` at 5.1+.
@@ -452,8 +485,16 @@ pub fn efforts_for_model(model: &str, entry: Option<&ModelEntry>) -> Vec<String>
     if id.contains("claude") {
         return levels(&["low", "medium", "high", "max"]);
     }
-    // OpenAI's o-series and everything else: the widely accepted three.
-    levels(&["low", "medium", "high"])
+    // OpenAI's o-series (o1 / o3 / o4 families, vendor prefix allowed).
+    let seg = id.rsplit('/').next().unwrap_or(&id);
+    for fam in ["o1", "o3", "o4"] {
+        if let Some(rest) = seg.strip_prefix(fam) {
+            if rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                return levels(&["low", "medium", "high"]);
+            }
+        }
+    }
+    Vec::new()
 }
 
 static LLAMACPP: llamacpp::LlamaCpp = llamacpp::LlamaCpp;

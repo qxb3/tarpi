@@ -161,7 +161,7 @@ class ChatMock(BaseHTTPRequestHandler):
         self._send_json(200, {"data": [
             {"id": "mock-model", "max_model_len": 131072},
             {"id": "alpha-7b", "context_length": 8192},
-            {"id": "beta-chat", "max_model_len": 32768},
+            {"id": "beta-chat", "max_model_len": 32768, "reasoning_efforts": ["low", "medium", "high"]},
             {"id": "gamma"},
         ]})
 
@@ -1002,16 +1002,23 @@ def sc_apimodel() -> None:
         check(wait_for("model set to beta-chat", label="beta picked"), "beta-chat picked")
         send("s", 0.8)  # save the connection
         check("beta-chat" in (cfg / "api.yaml").read_text(), "picked model saved to api.yaml")
-        # Reasoning effort: a ‹ › selector right below Model (arrows step
-        # the levels beta-chat takes; Enter opens no text editor).
+        # Reasoning effort: a ‹ › selector right below Model. Off is
+        # the default level; arrows step the levels beta-chat's list
+        # entry declares; Enter opens manual typing for a custom level.
         send("\x1b[B", 0.4)  # down to Reasoning effort
-        send("\x1b[C", 0.4)  # Right: auto -> low
+        check(wait_for("\u2039 off \u203a", label="effort off"), "effort defaults to off")
+        send("\x1b[C", 0.4)  # Right: off -> low
         check(wait_for("\u2039 low \u203a", label="effort low"), "effort steps to low")
         send("\x1b[C", 0.4)  # Right: low -> medium
         check(wait_for("\u2039 medium \u203a", label="effort medium"), "effort steps to medium")
-        send("\r", 0.5)  # Enter: no manual input opens
-        check("\u2039 medium \u203a" in screen_text(), "Enter does not open an editor")
-        send("\x1b[D", 0.3)  # Left: medium -> low
+        send("\r", 0.5)  # Enter: manual level editor (prefilled "medium")
+        send("\x15", 0.3)  # Ctrl-U clears the buffer
+        send("turbo", 0.4)
+        send("\r", 0.8)  # commit the typed level
+        check(wait_for("\u2039 turbo \u203a", label="effort typed"), "typed custom effort shown")
+        send("\x1b[D", 0.3)  # Left: turbo -> high (last declared level)
+        check(wait_for("\u2039 high \u203a", label="effort high"), "effort steps back to high")
+        send("\x1b[D\x1b[D", 0.3)  # Left twice: high -> medium -> low
         send("s", 0.8)
         saved_yaml = (cfg / "api.yaml").read_text()
         check("reasoning_effort" in saved_yaml and "low" in saved_yaml, "effort saved to api.yaml")

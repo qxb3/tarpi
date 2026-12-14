@@ -310,7 +310,7 @@ impl Tui {
     }
 
     /// Home / End on a slider; on the reasoning-effort selector they go
-    /// to its first (auto) / last level.
+    /// to its first (off) / last level.
     fn to_end(&mut self, max: bool) {
         let Some((i, d)) = self.selected_def() else {
             return;
@@ -329,8 +329,10 @@ impl Tui {
     }
 
     /// The reasoning-effort levels on offer for the model in use: the
-    /// empty level first (auto — not sent), then what the model takes
-    /// (see `conn::efforts_for_model`).
+    /// off level first (empty — not sent, shown as `off`), then what
+    /// the model is known to take (see `conn::efforts_for_model`), and
+    /// finally the currently typed level when it is not among them
+    /// (a manually typed custom level stays steppable).
     fn effort_choices(&self) -> Vec<String> {
         let model = self.current_model();
         let entry = self
@@ -338,10 +340,15 @@ impl Tui {
             .and_then(|l| l.iter().find(|m| m.id == model));
         let mut out = vec![String::new()];
         out.extend(conn::efforts_for_model(&model, entry));
+        let cur = self.current_effort();
+        if !cur.is_empty() && !out.contains(&cur) {
+            out.push(cur);
+        }
         out
     }
 
-    /// The reasoning effort currently set (empty = auto/not sent).
+    /// The reasoning effort currently set (empty = off/not sent; a
+    /// stored "off"/"auto" reads as off too).
     fn current_effort(&self) -> String {
         match self.defs.iter().find(|d| d.key == "reasoning_effort") {
             Some(d) => self.value(d).as_str().unwrap_or("").trim().to_string(),
@@ -597,10 +604,14 @@ impl Tui {
             .cloned();
         let ctx = entry.as_ref().and_then(|m| m.context);
         // The effort selector is dynamic: a level this model does not
-        // take is cleared (back to auto) rather than sent and refused.
+        // take is cleared (back to off) rather than sent and refused —
+        // but only when the fetched list actually knows this model.
+        // For a model the list does not cover, a manually typed level
+        // is the user's call and stays.
         let mut cleared = String::new();
         let effort = self.current_effort();
         if !effort.is_empty()
+            && entry.is_some()
             && !conn::efforts_for_model(id, entry.as_ref()).contains(&effort)
         {
             if let Some(j) = self.defs.iter().position(|d| d.key == "reasoning_effort") {
@@ -674,12 +685,11 @@ impl Tui {
                     self.adjust(1.0);
                     return;
                 }
-                // The reasoning-effort selector is stepped only
-                // (arrows / Home / End): Enter never opens manual
-                // text input for it, like a lorebook pick row.
-                if d.key == "reasoning_effort" {
-                    return;
-                }
+                // The reasoning-effort selector is stepped with the
+                // arrows, but Enter also opens the text editor: when
+                // the fetched list declares no levels for this model
+                // (or the user wants a custom one), typing is how the
+                // level gets set (empty/`off` = off).
                 if self.model_source().is_some_and(|src| src.param == d.key) {
                     self.open_model_picker();
                     return;
@@ -752,10 +762,28 @@ impl Tui {
                         self.set_param(i, d.snap(x));
                     }
                     ParamKind::Text { .. } => {
-                        if let Some(p) = self.conn().and_then(|c| c.provider()) {
-                            p.validate_text(d.key, text)?;
+                        if d.key == "reasoning_effort" {
+                            // Manual level entry: normalized to the
+                            // off level or one lowercase token; any
+                            // other single token is stored as typed
+                            // (the server is the judge of it).
+                            let v = text.trim().to_lowercase();
+                            let v = if v.is_empty() || v == "off" || v == "auto" {
+                                String::new()
+                            } else if v.chars().any(|c| c.is_whitespace()) {
+                                return Err(
+                                    "type one level (e.g. low), or empty for off".to_string()
+                                );
+                            } else {
+                                v
+                            };
+                            self.set_param(i, Value::String(v));
+                        } else {
+                            if let Some(p) = self.conn().and_then(|c| c.provider()) {
+                                p.validate_text(d.key, text)?;
+                            }
+                            self.set_param(i, Value::String(text.to_string()));
                         }
-                        self.set_param(i, Value::String(text.to_string()));
                     }
                     ParamKind::Toggle { .. } => {}
                 }
@@ -1363,8 +1391,9 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
                     let s = d.format(&v);
                     let shown = if d.key == "reasoning_effort" {
                         // A stepped selector, shown like the lorebook
-                        // editor's: `‹ value ›`, `auto` when unset.
-                        let v = if s.trim().is_empty() { "auto" } else { s.trim() };
+                        // editor's: `‹ value ›`, `off` when unset (the
+                        // default level: nothing is sent).
+                        let v = if s.trim().is_empty() { "off" } else { s.trim() };
                         format!("\u{2039} {} \u{203a}", v)
                     } else if s.is_empty() {
                         "(empty)".to_string()
@@ -2078,7 +2107,7 @@ mod tests {
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
         let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
         // The model's list entry declares only low/high: the selector
-        // (auto, low, high) follows it, not the usual three.
+        // (off, low, high) follows it, not a guessed default three.
         let key = t.models_key().unwrap();
         t.models = Some((
             key,
@@ -2100,17 +2129,26 @@ mod tests {
             .iter()
             .position(|r| matches!(r, Row::Param(i) if t.defs[*i].key == "reasoning_effort"))
             .unwrap();
-        assert_eq!(t.current_effort(), "", "starts at auto");
-        // Enter never opens manual text input for the selector.
+        assert_eq!(t.current_effort(), "", "starts at off (the default level)");
+        // Enter opens manual text input (for models whose fetched
+        // entry declares no levels, a typed custom level is the way
+        // to set one); typed values normalize, empty means off.
         t.begin_edit();
-        assert!(matches!(t.modal, Modal::None), "Enter must not open an editor");
-        // Arrows step (and wrap) through auto/low/high.
+        assert!(matches!(t.modal, Modal::Edit { .. }), "Enter opens the level editor");
+        t.commit_edit("Turbo").unwrap();
+        assert_eq!(t.current_effort(), "turbo", "typed level stored (normalized)");
+        assert!(t.effort_choices().contains(&"turbo".to_string()), "typed level stays steppable");
+        t.commit_edit("").unwrap();
+        assert_eq!(t.current_effort(), "", "empty typed level is off");
+        t.commit_edit("two words").unwrap_err();
+        assert_eq!(t.current_effort(), "", "a multi-word level is refused, editor stays");
+        // Arrows step (and wrap) through off/low/high.
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "low");
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "high");
         t.adjust(1.0);
-        assert_eq!(t.current_effort(), "", "wraps back to auto");
+        assert_eq!(t.current_effort(), "", "wraps back to off");
         t.adjust(-1.0);
         assert_eq!(t.current_effort(), "high", "wraps back to the last level");
         // Picking a model that does not take the level clears it.

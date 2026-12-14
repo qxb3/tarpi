@@ -3208,6 +3208,45 @@ mod tests {
     }
 
     #[test]
+    fn thinking_display_setting_does_not_change_the_prompt() {
+        // /formatting's Thinking blocks is display-only: hidden vs
+        // expanded must produce byte-identical prompts (and messages)
+        // — the setting never reaches the request.
+        let base = settings("S {{description}}");
+        let ch = card();
+        let history = alternating(4);
+        let mut hidden = base.clone();
+        hidden["power_user"]["thinking_display"] = json!("hidden");
+        let mut expanded = base.clone();
+        expanded["power_user"]["thinking_display"] = json!("expanded");
+        let build = |st: &Value| {
+            build_prompt_owned(&PromptInputs {
+                settings: st.clone(),
+                ch: ch.clone(),
+                user_name: "Bob".to_string(),
+                persona: "a tester".to_string(),
+                persona_position: 0,
+                note: Note::default(),
+                history: history.clone(),
+                chars_per_token: 3.2,
+                continue_text: None,
+                nudge: Some("be brief".to_string()),
+                avatar: "Sofia.png".to_string(),
+                preset: None,
+                impersonate: false,
+                regex_engine: None,
+            })
+        };
+        let a = build(&hidden);
+        let b = build(&expanded);
+        assert_eq!(a.prompt, b.prompt, "thinking_display must not change the prompt");
+        assert_eq!(a.messages.len(), b.messages.len());
+        for (x, y) in a.messages.iter().zip(b.messages.iter()) {
+            assert_eq!((&x.role, &x.content, &x.name), (&y.role, &y.content, &y.name));
+        }
+    }
+
+    #[test]
     fn owned_inputs_build_identically_to_borrowed() {
         // the lane-built owned path must be byte-identical
         // to the borrowed path that ran on the UI task.

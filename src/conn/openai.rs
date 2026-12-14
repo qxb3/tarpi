@@ -26,11 +26,12 @@ impl OpenAi {
     /// The reasoning-effort setting of the kinds that expose it (Chat
     /// completions and OpenRouter): a text value the `/api` screen
     /// turns into a selector over the levels the current model takes
-    /// (see `conn::efforts_for_model`). Empty = not sent (the server's
-    /// own default).
+    /// (see `conn::efforts_for_model`). The first level is `off` (the
+    /// default, empty = not sent); Enter types a custom level when
+    /// the fetched list declares none.
     pub(crate) fn reasoning_effort_param() -> ParamDef {
         p("reasoning_effort", "Reasoning effort", G_ADV,
-          "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model takes; auto = not sent. Enter does not type a value.",
+          "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model takes; off (the default) sends nothing. Enter types a custom level.",
           ParamKind::Text { default: "" })
     }
 
@@ -74,6 +75,14 @@ impl OpenAi {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
+        // The selector's first level is `off` (stored empty, but a
+        // hand-typed or preset-stamped "off"/"auto" means the same):
+        // not sent at all, never a literal effort value.
+        let effort = if effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("auto") {
+            ""
+        } else {
+            effort
+        };
         if !effort.is_empty() {
             m.insert("reasoning_effort".to_string(), json!(effort));
         }
@@ -514,6 +523,24 @@ mod tests {
 
     fn defaults() -> Map<String, Value> {
         Map::new()
+    }
+
+    #[test]
+    fn reasoning_effort_off_is_not_sent_but_levels_are() {
+        let body = |effort: &str| {
+            let mut params = serde_json::Map::new();
+            params.insert("model".to_string(), json!("m"));
+            params.insert("reasoning_effort".to_string(), json!(effort));
+            OpenAi.build_body(&params, "hi", &[])
+        };
+        for off in ["", "off", "auto", "OFF"] {
+            assert!(
+                body(off).get("reasoning_effort").is_none(),
+                "{off:?} must omit the field"
+            );
+        }
+        assert_eq!(body("high")["reasoning_effort"], json!("high"));
+        assert_eq!(body("none")["reasoning_effort"], json!("none"));
     }
 
     #[test]

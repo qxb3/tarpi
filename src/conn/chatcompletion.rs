@@ -532,18 +532,28 @@ mod tests {
             efforts_for_model("anthropic/claude-sonnet-4", None),
             ["low", "medium", "high", "max"]
         );
+        // Unknown models offer no guessed levels (manual typing in
+        // /api covers them); the o-series keeps its documented three.
+        assert!(
+            efforts_for_model("some/local-model", None).is_empty(),
+            "an unknown model gets no offered levels"
+        );
         assert_eq!(
-            efforts_for_model("some/local-model", None),
+            efforts_for_model("openai/o3-mini", None),
             ["low", "medium", "high"]
         );
         // The list parsers pick up declared levels where servers spell them.
         let body = json!({"data": [
             {"id": "a", "reasoning_efforts": ["Low", "HIGH", "low"]},
-            {"id": "b", "reasoning": {"efforts": ["minimal", "low"]}}
+            {"id": "b", "reasoning": {"efforts": ["minimal", "low"]}},
+            {"id": "c", "capabilities": {"reasoning_efforts": ["Max"]}},
+            {"id": "d", "thinking_levels": [{"effort": "low"}, {"name": "high"}, {"level": "max"}]}
         ]});
         let l = Chat.parse_models(&body);
         assert_eq!(l[0].efforts, ["low", "high"]);
         assert_eq!(l[1].efforts, ["minimal", "low"]);
+        assert_eq!(l[2].efforts, ["max"]);
+        assert_eq!(l[3].efforts, ["low", "high", "max"]);
         // Fetched `supported_parameters` gates the selector: naming
         // `reasoning` enables it (levels by id heuristic when none are
         // declared), omitting it means the model takes no effort at all.
@@ -554,9 +564,9 @@ mod tests {
         let l = Chat.parse_models(&body);
         assert_eq!(l[0].reasoning, Some(true));
         assert_eq!(l[1].reasoning, Some(false));
-        assert_eq!(
-            efforts_for_model("r1", Some(&l[0])),
-            ["low", "medium", "high"]
+        assert!(
+            efforts_for_model("r1", Some(&l[0])).is_empty(),
+            "reasoning declared but no levels and no known family: manual typing only"
         );
         assert!(
             efforts_for_model("plain", Some(&l[1])).is_empty(),

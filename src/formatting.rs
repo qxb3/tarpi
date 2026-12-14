@@ -157,7 +157,7 @@ pub static FIELDS: &[Field] = &[
     fld(Sec::Display, "preset_display", "RP preset display", Kind::Choice(&["native", "raw"]), "native",
         "How an RP preset's regex display scripts (tracker cards, dialogue colour) are shown: native renders them, raw shows the model's text as-is."),
     fld(Sec::Display, "thinking_display", "Thinking blocks", Kind::Choice(&["hidden", "collapsed", "expanded"]), "collapsed",
-        "How reasoning (thinking) blocks are shown: hidden shows none, collapsed shows just the header (click it to expand), expanded shows all. Pick with \u{2190} / \u{2192}."),
+        "How reasoning (thinking) blocks are shown: hidden shows none, collapsed shows just the header (click it to expand), expanded shows all. Pick with \u{2190} / \u{2192}. Display only: this never changes what is sent to the model or whether it reasons (that is the Reasoning effort in /api)."),
     fld(Sec::Display, "hide_markup", "Hide HTML/Markdown", Kind::Toggle, "false",
         "Hide all HTML/Markdown markup in the chat: tags and Markdown markers go, markup blocks (HTML comments, <details>/tracker panels, style/script) are hidden whole, and preset display rendering is skipped. Display only — the stored message is unchanged, and editing a message still shows the raw markup."),
     fld(Sec::Display, "streaming_speed", "Streaming speed", Kind::Text, "0",
