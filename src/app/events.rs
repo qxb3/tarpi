@@ -1061,18 +1061,31 @@ mod tests {
 
     #[test]
     fn regex_swap_applies_only_when_the_stamp_is_current() {
-        // Phase 3: a background-built engine swaps in iff no revision
-        // it was built under has moved since dispatch.
+        // Phase 3/4: a background-built engine swaps in iff it was
+        // built for the current preset revision. Chat/settings movement
+        // since dispatch must NOT reject it (the startup-send case:
+        // sending a message before the deferred compile lands bumps
+        // chat_rev, and rejecting there would deadlock prompt jobs
+        // waiting on the readiness watch).
         let mut a = app();
         let stamp = a.stamp();
         let engine = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
         assert!(a.apply_regex_ready(&stamp, engine.clone()));
         assert!(std::sync::Arc::ptr_eq(&a.regex_engine, &engine));
 
-        let stale = a.stamp();
-        a.chat_rev += 1; // move a revision the build raced
+        let raced = a.stamp();
+        a.chat_rev += 1;
+        a.settings_rev += 1;
         let other = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
-        assert!(!a.apply_regex_ready(&stale, other));
-        assert!(std::sync::Arc::ptr_eq(&a.regex_engine, &engine));
+        assert!(
+            a.apply_regex_ready(&raced, other.clone()),
+            "chat/settings movement does not reject an engine build"
+        );
+
+        let stale = a.stamp();
+        a.preset_rev += 1; // the preset moved: the build is for a dead revision
+        let third = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
+        assert!(!a.apply_regex_ready(&stale, third));
+        assert!(std::sync::Arc::ptr_eq(&a.regex_engine, &other));
     }
 }

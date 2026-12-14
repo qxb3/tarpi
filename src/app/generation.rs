@@ -47,7 +47,24 @@ impl App {
         };
         let services = self.services.clone();
         self.prompt_token = Some(self.session.child());
+        // Wait (before taking a lane permit, so the engine build itself
+        // can progress) for the engine built for this preset revision:
+        // a prompt dispatched during the deferred startup compile still
+        // gets correct transforms, without blocking the first frame.
+        let mut engine_rx = self.engine_watch.subscribe();
+        let target_rev = stamp.preset_rev;
         self.session.spawn(async move {
+            let mut inputs = inputs;
+            {
+                let cur = engine_rx.borrow().clone();
+                if cur.0 < target_rev {
+                    let _ = engine_rx.wait_for(|(rev, _)| *rev >= target_rev).await;
+                }
+                let ready = engine_rx.borrow().clone();
+                if ready.0 >= target_rev {
+                    inputs.regex_engine = Some(ready.1);
+                }
+            }
             let _permit = services
                 .lanes
                 .acquire(crate::services::Lane::Prompt, &services.stats)
@@ -283,6 +300,9 @@ impl App {
         // snapshot, stamped; generation starts when the result lands
         // (`apply_prompt_ready`). Without an inbox (tests), build inline.
         if self.inbox_tx.is_none() {
+            if self.engine_deferred {
+                self.refresh_regex_engine();
+            }
             let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
             let tp = textgen::build_prompt_owned(&inputs);
             match self.direct_from_prompt(&c, &tp) {

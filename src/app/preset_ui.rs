@@ -150,8 +150,17 @@ impl App {
     /// (Phase 3): compile on the Prompt lane, swap the `Arc` when the
     /// stamped result lands; the old engine serves until then. Falls
     /// back to a synchronous build when no inbox is attached (tests).
+    /// Kick the deferred background engine build (called by `main`
+    /// right after the inbox is attached, before the first frame).
+    pub(crate) fn kick_regex_engine(&mut self) {
+        if self.engine_deferred {
+            self.refresh_regex_engine();
+        }
+    }
+
     pub(super) fn refresh_regex_engine(&mut self) {
         self.preset_rev += 1;
+        self.engine_deferred = true;
         let preset = self.preset.clone();
         let stamp = self.stamp();
         let Some(tx) = self.inbox_tx.clone() else {
@@ -184,19 +193,34 @@ impl App {
             Some(p) => crate::regexscript::RegexEngine::from_preset(p),
             None => crate::regexscript::RegexEngine::default(),
         });
+        self.engine_deferred = false;
+        let _ = self
+            .engine_watch
+            .send_replace((self.preset_rev, self.regex_engine.clone()));
         self.regex_cache.clear();
+        self.prompt_fp = None;
     }
 
-    /// Apply a background-built engine iff its stamp is still current
-    /// (the preset has not changed again since dispatch).
+    /// Apply a background-built engine iff it was built for the current
+    /// preset revision. Only the preset revision (and session) gate the
+    /// swap: an engine depends on nothing else, and checking e.g.
+    /// `chat_rev` would reject the startup build whenever the user
+    /// sends a message before it lands — deadlocking prompt jobs that
+    /// wait on the readiness watch.
     pub(crate) fn apply_regex_ready(
         &mut self,
         stamp: &crate::services::Stamp,
         engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     ) -> bool {
-        if self.stamp_current(stamp) {
+        if stamp.session == self.session.id && stamp.preset_rev == self.preset_rev {
             self.regex_engine = engine;
+            self.engine_deferred = false;
+            let _ = self
+                .engine_watch
+                .send_replace((stamp.preset_rev, self.regex_engine.clone()));
             self.regex_cache.clear();
+            // Stats were computed against the pre-swap engine's prompt.
+            self.prompt_fp = None;
             true
         } else {
             false

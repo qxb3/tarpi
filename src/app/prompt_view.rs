@@ -16,6 +16,10 @@ impl App {
         let stamp = self.stamp();
         let inputs = self.prompt_inputs(self.chat.messages.len(), false, None, false);
         if self.inbox_tx.is_none() {
+            if self.engine_deferred {
+                self.refresh_regex_engine();
+            }
+            let inputs = self.prompt_inputs(self.chat.messages.len(), false, None, false);
             let tp = textgen::build_prompt_owned(&inputs);
             self.apply_prompt_view(&tp);
             return;

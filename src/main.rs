@@ -1072,6 +1072,9 @@ async fn main() -> Result<()> {
         );
         app.attach_token_inbox(inbox_tx.clone());
         app.inbox_tx = Some(inbox_tx.clone());
+        // Deferred regex-engine compile (heavy presets): start it now so
+        // it overlaps terminal setup; the first frame does not wait.
+        app.kick_regex_engine();
         {
             let tok = app.session.child();
             let inbox_tx = inbox_tx.clone();

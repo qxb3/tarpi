@@ -246,6 +246,16 @@ pub struct App {
     /// The active preset's compiled regex scripts (display + prompt),
     /// rebuilt whenever the preset changes.
     pub(crate) regex_engine: std::sync::Arc<crate::regexscript::RegexEngine>,
+    /// (preset_rev, engine) readiness watch (Phase 3): prompt jobs wait
+    /// for the engine built for their revision before building, so the
+    /// startup/activation compile never has to block the first frame.
+    pub(crate) engine_watch: tokio::sync::watch::Sender<(
+        u64,
+        std::sync::Arc<crate::regexscript::RegexEngine>,
+    )>,
+    /// The active preset's engine has not been built yet (deferred from
+    /// `App::new`; built by `refresh_regex_engine` in the background).
+    pub(crate) engine_deferred: bool,
     /// Display-transform cache: `(message index, text hash)` to the
     /// rendered plain text and colour ranges.
     regex_cache: std::collections::HashMap<(usize, u64), (String, Vec<crate::regexscript::TextRange>)>,
@@ -500,6 +510,12 @@ impl App {
             sys_edit: None,
             preset: crate::preset::current(),
             regex_engine: std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
+            engine_watch: tokio::sync::watch::channel((
+                0,
+                std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
+            ))
+            .0,
+            engine_deferred: false,
             regex_cache: std::collections::HashMap::new(),
             preset_screen: None,
             preset_form_edit: None,
@@ -562,10 +578,11 @@ impl App {
             server: String::new(),
             health,
         };
-        app.regex_engine = std::sync::Arc::new(match &app.preset {
-            Some(p) => crate::regexscript::RegexEngine::from_preset(p),
-            None => crate::regexscript::RegexEngine::default(),
-        });
+        // Defer the regex-engine compile (26-script presets take ~600 ms):
+        // the first frame must not wait for it. `main` kicks the
+        // background build right after attaching the inbox; prompt jobs
+        // wait on `engine_watch` for their revision (see generation.rs).
+        app.engine_deferred = app.preset.is_some();
         app.update_stats();
         app
     }
