@@ -79,7 +79,6 @@ use crate::services::{Effect, Services, Session, SnapshotData, Stamp, WriterHand
 use crate::textgen;
 use crate::tokens;
 use crate::ui;
-use futures_util::FutureExt;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -89,7 +88,7 @@ use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
-use tokio::{sync::mpsc::Sender, task::JoinHandle};
+use tokio::{sync::mpsc::Sender, task::AbortHandle};
 
 // What the rest of the program uses from `app`.
 pub use self::greetings::{make_greeting, sync_greetings};
@@ -143,7 +142,8 @@ pub struct App {
     /// `(first line, end line)` of the streaming reply's thinking block
     /// in the last drawn frame, for click-to-collapse while streaming.
     pub(crate) pending_reasoning_range: Option<(usize, usize)>,
-    gen_handle: Option<JoinHandle<()>>,
+    /// The generation task's abort handle (session-owned; see `Session::spawn`).
+    gen_handle: Option<AbortHandle>,
     /// Tokens the backend reported for the reply that just finished (prompt
     /// plus reply), until `update_stats` pins them to the chat as it is then.
     reported_pending: Option<usize>,
@@ -152,8 +152,10 @@ pub struct App {
     reported: Option<(u64, usize)>,
     /// A running `/summarize` (its passes are generated one after the other).
     summary_job: Option<summary::Job>,
-    /// A running `/import` (a download can take a while) and when it started.
-    import_job: Option<(JoinHandle<anyhow::Result<crate::import::Ready>>, Instant)>,
+    /// A running `/import` fetch (a download can take a while) and when
+    /// it started; the fetch itself is a session job reporting over the
+    /// inbox (`UiMsg::ImportPrepared`).
+    import_running: Option<Instant>,
     /// The question `/import` asks when the card's name is taken: import it
     /// anyway (as `Name-1`), with its lorebook, or leave it out?
     pub import_ask: Option<ImportAsk>,
@@ -164,11 +166,11 @@ pub struct App {
     pub exit_note: Option<String>,
     gen_tx: Sender<GenMsg>,
     /// Process-wide services (shared HTTP client, lanes, model cache,
-    /// stats), cloned in per round (ASYNC_PLAN §4.1).
+    /// stats), cloned in per round.
     pub(crate) services: std::sync::Arc<Services>,
-    /// This round's task ownership: cancellation token + JoinSet (§4.1).
+    /// This round's task ownership: cancellation token + JoinSet.
     pub(crate) session: Session,
-    /// Revision counters stamped onto off-thread jobs (§4.2): bumped at
+    /// Revision counters stamped onto off-thread jobs: bumped at
     /// the mutation points (save, apply_config, preset activation,
     /// set_connection); a job result applies only if its stamp is current.
     pub(crate) chat_rev: u64,
@@ -176,10 +178,10 @@ pub struct App {
     pub(crate) preset_rev: u64,
     pub(crate) conn_rev: u64,
     next_job_id: u64,
-    /// This chat file's writer actor (§4.3): saves publish snapshots to
+    /// This chat file's writer actor: saves publish snapshots to
     /// its mailbox and flush by ack, never writing on the UI task.
     chat_writer: WriterHandle,
-    /// Pending terminal side effects (§4.6), drained by the loop's
+    /// Pending terminal side effects, drained by the loop's
     /// terminal owner after each handler; handlers never touch stdout.
     pub(crate) effects: Vec<Effect>,
     /// The UI inbox sender, attached by `main` per round: background
@@ -246,7 +248,7 @@ pub struct App {
     /// The active preset's compiled regex scripts (display + prompt),
     /// rebuilt whenever the preset changes.
     pub(crate) regex_engine: std::sync::Arc<crate::regexscript::RegexEngine>,
-    /// (preset_rev, engine) readiness watch (Phase 3): prompt jobs wait
+    /// (preset_rev, engine) readiness watch: prompt jobs wait
     /// for the engine built for their revision before building, so the
     /// startup/activation compile never has to block the first frame.
     pub(crate) engine_watch: tokio::sync::watch::Sender<(
@@ -256,10 +258,20 @@ pub struct App {
     /// The active preset's engine has not been built yet (deferred from
     /// `App::new`; built by `refresh_regex_engine` in the background).
     pub(crate) engine_deferred: bool,
-    /// Hash of the active preset's file the last time `self.preset` was
-    /// synced with disk: `apply_settings` skips the re-read/re-parse
-    /// when it is unchanged (and can never overwrite unsaved edits).
-    pub(crate) preset_disk_hash: Option<String>,
+    /// Metadata fingerprint (size, mtime) of the active preset's file
+    /// the last time `self.preset` was synced with disk. Only ever
+    /// updated at sync points (startup, activation, save, background
+    /// snapshot check) — `apply_settings` itself does no file I/O.
+    pub(crate) preset_fingerprint: Option<(u64, u128)>,
+    /// In-memory snapshots of the persona / system prompt files, taken
+    /// at startup and refreshed by background store-worker checks
+    /// (`kick_file_snapshot_check`). `apply_settings` writes these
+    /// into the settings value without touching the disk.
+    pub(crate) persona_snapshot: crate::persona::Persona,
+    pub(crate) sysprompt_snapshot: Option<crate::sysprompt::SysPrompt>,
+    pub(crate) formatting_snapshot: crate::formatting::Formatting,
+    /// A background file-snapshot check is in flight.
+    pub(crate) file_check_running: bool,
     /// Display-transform cache: `(message index, text hash)` to the
     /// rendered plain text and colour ranges.
     regex_cache: std::collections::HashMap<(usize, u64), (String, Vec<crate::regexscript::TextRange>)>,
@@ -470,7 +482,7 @@ impl App {
             pending_reasoning_range: None,
             gen_handle: None,
             summary_job: None,
-            import_job: None,
+            import_running: None,
             import_ask: None,
             import_pending: Vec::new(),
             exit_note: None,
@@ -520,7 +532,14 @@ impl App {
             ))
             .0,
             engine_deferred: false,
-            preset_disk_hash: None,
+            preset_fingerprint: None,
+            persona_snapshot: crate::persona::current(),
+            sysprompt_snapshot: crate::sysprompt::current(),
+            formatting_snapshot: crate::formatting::Formatting::load()
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            file_check_running: false,
             regex_cache: std::collections::HashMap::new(),
             preset_screen: None,
             preset_form_edit: None,
@@ -588,10 +607,10 @@ impl App {
         // background build right after attaching the inbox; prompt jobs
         // wait on `engine_watch` for their revision (see generation.rs).
         app.engine_deferred = app.preset.is_some();
-        app.preset_disk_hash = app
+        app.preset_fingerprint = app
             .preset
             .as_ref()
-            .and_then(|p| crate::preset::disk_hash(&p.id));
+            .and_then(|p| crate::preset::disk_fingerprint(&p.id));
         app.update_stats();
         app
     }

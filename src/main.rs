@@ -172,8 +172,7 @@ enum Commands {
 struct Rest {
     // Only here so clap accepts the arguments; the modules re-read them from argv.
     #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)]
-    #[allow(dead_code)]
-    args: Vec<String>,
+    _args: Vec<String>,
 }
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
@@ -437,7 +436,7 @@ fn restore_terminal() {
     );
 }
 
-/// The active screen (§4.6): managers are states in the one loop, not
+/// The active screen: managers are states in the one loop, not
 /// awaited modal sub-loops, so generation/tick events keep flowing
 /// behind them. Screen state stays encapsulated in the screen structs;
 /// `App` (the chat) is untouched by a screen except through its
@@ -449,24 +448,13 @@ enum Screen {
     Lore(crate::loretui::LoreScreen),
 }
 
-/// Control for the crossterm forwarder: pause hands the `EventStream`
-/// back to the loop (the migration hand-back of §5 F4 — retained so a
-/// future modal can borrow the stream exactly as the old loops did).
-#[allow(dead_code)]
-enum TermCtl {
-    Pause {
-        reply: tokio::sync::oneshot::Sender<EventStream>,
-    },
-    #[allow(dead_code)]
-    Resume(EventStream),
-}
-
-/// Own the terminal event stream and forward events into the UI inbox
-/// (§4.2/§4.6): exactly one consumer of the stream, ever.
+/// Own the terminal event stream and forward events into the UI inbox:
+/// exactly one consumer of the stream, ever. (An earlier pause/resume
+/// hand-back for modal sub-loops was removed when every screen became
+/// loop state — nothing pauses the forwarder any more.)
 async fn forwarder_task(
     mut events: EventStream,
     inbox: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
-    mut ctl: tokio::sync::mpsc::Receiver<TermCtl>,
     tok: tokio_util::sync::CancellationToken,
 ) {
     use crate::services::UiMsg;
@@ -474,17 +462,6 @@ async fn forwarder_task(
         tokio::select! {
             biased;
             _ = tok.cancelled() => break,
-            c = ctl.recv() => match c {
-                Some(TermCtl::Pause { reply }) => {
-                    let _ = reply.send(events);
-                    match ctl.recv().await {
-                        Some(TermCtl::Resume(s)) => events = s,
-                        _ => break,
-                    }
-                }
-                Some(TermCtl::Resume(_)) => {}
-                None => break,
-            },
             ev = events.next() => match ev {
                 Some(Ok(e)) => {
                     if inbox.send(UiMsg::Term(e)).await.is_err() {
@@ -497,7 +474,7 @@ async fn forwarder_task(
     }
 }
 
-/// Execute the queued terminal side effects (§4.6) — the loop is the
+/// Execute the queued terminal side effects — the loop is the
 /// only task that ever writes to the terminal. Clipboard effects run
 /// as External-lane jobs (never blocking the loop on a hung tool).
 fn drain_effects(
@@ -527,18 +504,29 @@ fn drain_effects(
                 let tx = inbox_tx.clone();
                 let services = app.services.clone();
                 app.session.spawn(async move {
-                    let _permit = services.lanes.acquire(Lane::External, &services.stats).await;
+                    let permit = services.lanes.acquire(Lane::External, &services.stats).await;
                     let n = text.chars().count();
-                    let res = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        tokio::task::spawn_blocking(move || crate::clipboard::copy(&text)),
-                    )
-                    .await;
-                    let out = match res {
+                    let mut handle =
+                        tokio::task::spawn_blocking(move || crate::clipboard::copy(&text));
+                    let timed = tokio::time::timeout(Duration::from_secs(2), &mut handle).await;
+                    let out = match timed {
                         Ok(Ok(Ok(how))) => Ok((how, n)),
                         Ok(Ok(Err(e))) => Err(e),
                         Ok(Err(_)) => Err("clipboard job failed".to_string()),
-                        Err(_) => Err("clipboard tool timed out".to_string()),
+                        Err(_) => {
+                            // The timeout reports to the user *now*, but
+                            // the blocking copy may keep running: move
+                            // the lane permit and the join handle into a
+                            // supervised waiter that holds the permit
+                            // until the copy actually finishes, so a hung
+                            // clipboard tool cannot accumulate unbounded
+                            // threads behind fresh permits.
+                            services.spawn_service(async move {
+                                let _permit = permit;
+                                let _ = handle.await;
+                            });
+                            Err("clipboard tool timed out".to_string())
+                        }
                     };
                     let _ = tx.send(UiMsg::ClipboardDone(out)).await;
                 });
@@ -553,7 +541,6 @@ async fn run_tui(
     app: &mut App,
     inbox_rx: &mut tokio::sync::mpsc::Receiver<crate::services::UiMsg>,
     inbox_tx: &tokio::sync::mpsc::Sender<crate::services::UiMsg>,
-    _ctl_tx: tokio::sync::mpsc::Sender<TermCtl>,
 ) -> Result<()> {
     use crate::services::{Effect, UiMsg};
     enum Closed {
@@ -562,15 +549,18 @@ async fn run_tui(
         Lore,
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
+    // A stall must not produce a burst of back-to-back ticks trying to
+    // "catch up": skip missed beats.
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let img_proto = charimg::detect();
     let mut img_shown = false;
-    // Draw coalescing (ASYNC_PLAN F1): draw on dirty, at most one frame
+    // Draw coalescing: draw on dirty, at most one frame
     // per 33 ms for generation-driven updates; input/resize frames and
     // the first frame bypass the budget so keys always echo immediately.
     let mut dirty = true;
     let mut bypass = true;
     let mut last_draw = std::time::Instant::now() - Duration::from_secs(1);
-    // The active screen (§4.6): managers are loop states, not modal
+    // The active screen: managers are loop states, not modal
     // sub-loops, so generation and tick events keep flowing behind them.
     let mut screen = Screen::Chat;
     let mut screen_token: Option<tokio_util::sync::CancellationToken> = None;
@@ -629,7 +619,23 @@ async fn run_tui(
                 drain_effects(app, term, inbox_tx);
             }
         }
+        // Draw coalescing wake-up: when a generation-driven frame is
+        // dirty but inside the 33 ms budget, sleep only until the
+        // budget expires (instead of waiting for the next event or the
+        // 250 ms tick). Recreated each iteration from `last_draw`, so
+        // intervening events just shorten the remaining wait.
+        let mut draw_sleep = Box::pin(tokio::time::sleep(
+            if dirty && !bypass {
+                Duration::from_millis(33).saturating_sub(last_draw.elapsed())
+            } else {
+                Duration::from_secs(3600)
+            },
+        ));
         tokio::select! {
+            biased;
+            _ = &mut draw_sleep => {
+                dirty = true;
+            }
             msg = inbox_rx.recv() => {
                 match msg {
                     Some(UiMsg::Term(ev)) => {
@@ -780,6 +786,43 @@ async fn run_tui(
                         );
                         dirty = true;
                     }
+                    Some(UiMsg::PresetImported(res)) => {
+                        app.apply_preset_imported(res);
+                        dirty = true;
+                        bypass = true;
+                    }
+                    Some(UiMsg::PresetPickerReady { stamp, items }) => {
+                        if app.apply_preset_picker_ready(stamp, items) {
+                            dirty = true;
+                            bypass = true;
+                        }
+                    }
+                    Some(UiMsg::LoreCopyDone(outcome)) => {
+                        app.apply_lore_copy_done(outcome);
+                        dirty = true;
+                        bypass = true;
+                    }
+                    Some(UiMsg::FileSnapshotsReady(payload)) => {
+                        if app.apply_file_snapshots(payload) {
+                            dirty = true;
+                            bypass = true;
+                        }
+                    }
+                    Some(UiMsg::ImportPrepared(res)) => {
+                        app.apply_import_prepared(res);
+                        dirty = true;
+                        bypass = true;
+                    }
+                    Some(UiMsg::ImportPlanned(plan)) => {
+                        app.apply_import_planned(plan);
+                        dirty = true;
+                        bypass = true;
+                    }
+                    Some(UiMsg::ImportAskDone(outcome)) => {
+                        app.apply_import_ask_done(outcome);
+                        dirty = true;
+                        bypass = true;
+                    }
                     Some(UiMsg::JobFailed(e)) => {
                         app.note_job_failed(e);
                         dirty = true;
@@ -796,7 +839,7 @@ async fn run_tui(
                 if let Screen::Lore(s) = &mut screen {
                     s.on_tick();
                 }
-                // Panicked session jobs surface on the status row (§4.1).
+                // Panicked session jobs surface on the status row.
                 for e in app.session.poll_finished() {
                     app.note_job_failed(e);
                 }
@@ -880,23 +923,38 @@ async fn main() -> Result<()> {
     // `connect` is the chat CLI too, on a copy of another machine's data: it
     // syncs first (see `connect`), then you pick a character as usual.
     let mut sync_session: Option<connect::Session> = None;
-    // Process-wide services (ASYNC_PLAN §4.1): one shared HTTP client,
+    // Process-wide services: one shared HTTP client,
     // lanes, model cache and stats, built once for every round (and
     // handed to serve/connect so their tasks/reporter live in it).
     let services = std::sync::Arc::new(crate::services::Services::new()?);
-    match cli.command.take() {
-        Some(Commands::ImportSt(_)) => return import_st::run().await,
-        Some(Commands::Serve(_)) => return serve::run(services.clone()).await,
+    // Subcommands that exit without opening the chat screen still go
+    // through the writer flush below: `serve`/`connect` writes land in
+    // the same per-file writers as chat saves.
+    let early_exit: Option<Result<()>> = match cli.command.take() {
+        Some(Commands::ImportSt(_)) => Some(import_st::run().await),
+        Some(Commands::Serve(_)) => Some(serve::run(services.clone()).await),
         Some(Commands::Connect(_)) => match connect::run(services.clone()).await? {
-            Some(s) => sync_session = Some(s),
+            Some(s) => {
+                sync_session = Some(s);
+                None
+            }
             // `connect --migrate`: the migration already happened; exit
             // without opening the chat screen.
-            None => return Ok(()),
+            None => Some(Ok(())),
         },
-        None => {}
+        None => None,
+    };
+    if let Some(result) = early_exit {
+        let unflushed = services.flush_all_writers(Duration::from_secs(10)).await;
+        if unflushed > 0 {
+            eprintln!(
+                "tarpi: {unflushed} file writer(s) still had unwritten snapshots at exit (check the disk)"
+            );
+        }
+        return result;
     }
     let cfg = config::load()?;
-    // Characters load on the charstore worker (Phase 1), before the
+    // Characters load on the charstore worker, before the
     // lorebook repair that needs the list.
     let characters = charstore::list_async(&services).await;
     // Copies of card lorebooks saved by an older version may name the wrong character.
@@ -992,7 +1050,7 @@ async fn main() -> Result<()> {
         }
         let avatar = jstr(&entry, "avatar");
         // The list may be "shallow" (lazyLoadCharacters), so always fetch the full card.
-        // Card + chat list are independent: load them in parallel (Phase 1).
+        // Card + chat list are independent: load them in parallel.
         let (full_res, chats_res) = tokio::join!(
             charstore::get_async(&services, &avatar),
             chatstore::list_async(&services, &avatar),
@@ -1058,7 +1116,7 @@ async fn main() -> Result<()> {
             });
         }
         // Bounded generation channel (backpressure to the HTTP read) feeding
-        // the one UI inbox through a session-owned forwarder task (§4.2).
+        // the one UI inbox through a session-owned forwarder task.
         let (gen_tx, mut gen_rx) = tokio::sync::mpsc::channel(256);
         let (inbox_tx, mut inbox_rx) = tokio::sync::mpsc::channel(256);
         let mut app = App::new(
@@ -1100,17 +1158,11 @@ async fn main() -> Result<()> {
                 }
             });
         }
-        // The crossterm forwarder (§4.6): owns the EventStream for the
+        // The crossterm forwarder: owns the EventStream for the
         // round and feeds terminal events into the same inbox.
-        let (ctl_tx, ctl_rx) = tokio::sync::mpsc::channel(4);
         {
             let tok = app.session.child();
-            app.session.spawn(forwarder_task(
-                EventStream::new(),
-                inbox_tx.clone(),
-                ctl_rx,
-                tok,
-            ));
+            app.session.spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
         }
         if (created_new && !startup) || synced {
             app.save().await;
@@ -1128,9 +1180,15 @@ async fn main() -> Result<()> {
             app.open_startup_picker().await;
         }
         let mut term = setup_terminal(mouse_on)?;
-        let result = run_tui(&mut term, &mut app, &mut inbox_rx, &inbox_tx, ctl_tx).await;
-        app.flush_chat().await;
-        // Round teardown: cancel and drain this round's tasks (§4.7)
+        let result = run_tui(&mut term, &mut app, &mut inbox_rx, &inbox_tx).await;
+        app.flush_chat_with(Duration::from_secs(10)).await;
+        let unflushed = services.flush_all_writers(Duration::from_secs(10)).await;
+        if unflushed > 0 {
+            eprintln!(
+                "tarpi: {unflushed} file writer(s) still had unwritten snapshots at exit (check the disk)"
+            );
+        }
+        // Round teardown: cancel and drain this round's tasks
         // before the next round (or exit) rebuilds the screen.
         let _ = app.session.drain(Duration::from_secs(2)).await;
         restore_terminal();

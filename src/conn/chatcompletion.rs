@@ -639,7 +639,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
+        let server = async move {
             let (mut sock, _) = listener.accept().await.unwrap();
             // Read the request headers and body (by Content-Length).
             let mut buf: Vec<u8> = Vec::new();
@@ -677,7 +677,7 @@ mod tests {
             );
             sock.write_all(resp.as_bytes()).await.unwrap();
             request
-        });
+        };
 
         let mut c = super::super::Connection::new("chat", "t").unwrap();
         c.url = format!("http://127.0.0.1:{}", port);
@@ -685,33 +685,36 @@ mod tests {
         assert!(req.stream);
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let http = super::super::build_client().unwrap();
-        tokio::spawn(super::super::run(req, 7, tx, http, None));
+        let client = async move {
+            super::super::run(req, 7, tx, http, None).await;
 
-        let mut text = String::new();
-        let mut usage = None;
-        let mut done = false;
-        while let Ok(Some((id, ev))) =
-            tokio::time::timeout(Duration::from_secs(10), rx.recv()).await
-        {
-            assert_eq!(id, 7);
-            match ev {
-                crate::gen::GenEvent::Chunk(t, _) => text.push_str(&t),
-                crate::gen::GenEvent::Reason(_) => {}
-                crate::gen::GenEvent::Usage(u) => {
-                    usage = Some((u.prompt_tokens, u.completion_tokens))
+            let mut text = String::new();
+            let mut usage = None;
+            let mut done = false;
+            while let Ok(Some((id, ev))) =
+                tokio::time::timeout(Duration::from_secs(10), rx.recv()).await
+            {
+                assert_eq!(id, 7);
+                match ev {
+                    crate::gen::GenEvent::Chunk(t, _) => text.push_str(&t),
+                    crate::gen::GenEvent::Reason(_) => {}
+                    crate::gen::GenEvent::Usage(u) => {
+                        usage = Some((u.prompt_tokens, u.completion_tokens))
+                    }
+                    crate::gen::GenEvent::Done => {
+                        done = true;
+                        break;
+                    }
+                    crate::gen::GenEvent::Error(e) => panic!("generation failed: {}", e),
                 }
-                crate::gen::GenEvent::Done => {
-                    done = true;
-                    break;
-                }
-                crate::gen::GenEvent::Error(e) => panic!("generation failed: {}", e),
             }
-        }
+            (text, usage, done)
+        };
+        let (request, (text, usage, done)) = tokio::join!(server, client);
         assert!(done, "stream never finished; text so far: {:?}", text);
         assert_eq!(text, "Hello there");
         assert_eq!(usage, Some((9, 2)));
 
-        let request = server.await.unwrap();
         assert!(
             request.starts_with("POST /v1/chat/completions"),
             "{}",

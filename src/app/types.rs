@@ -9,7 +9,7 @@ pub(super) const NO_CONNECTION: &str =
     "no API connection: type /api, add one and press `a` to use it";
 
 /// A generation whose prompt is being built on the Prompt lane
-/// (Phase 3): everything `start_generation_mode` decided before the
+///: everything `start_generation_mode` decided before the
 /// build, applied when the stamped `UiMsg::PromptReady` lands.
 pub struct PendingGen {
     pub stamp: crate::services::Stamp,

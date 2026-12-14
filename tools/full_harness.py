@@ -79,6 +79,7 @@ import sys
 import termios
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -90,7 +91,26 @@ _spec.loader.exec_module(harness)
 BINARY = ROOT / "target" / "debug" / "tarpi"
 
 FAILURES: list[str] = []
-CURRENT = {"name": "?", "checks": 0, "failed": 0}
+PRINT_LOCK = threading.Lock()
+FAIL_LOCK = threading.Lock()
+
+
+class _Current(threading.local):
+    """Per-thread scenario context (the harness runs core scenarios
+    on a thread pool; each worker's checks/timings attribute to its
+    own scenario)."""
+
+    def __init__(self) -> None:
+        self.name = "?"
+        self.checks = 0
+        self.failed = 0
+
+    def update(self, **kw) -> None:
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+CURRENT = _Current()
 RESULTS: dict[str, tuple[int, int]] = {}
 # Every measured interaction: (scenario, label, seconds, kind). "interaction"
 # entries are stamped at the keypress/write that triggered them and dated
@@ -101,17 +121,20 @@ TIMINGS: list[tuple[str, str, float, str]] = []
 
 
 def record_timing(label: str, seconds: float, kind: str = "interaction") -> None:
-    TIMINGS.append((CURRENT["name"], label, seconds, kind))
-    print(f"  [time] {label}: {seconds * 1000:.0f}ms")
+    TIMINGS.append((CURRENT.name, label, seconds, kind))
+    with PRINT_LOCK:
+        print(f"  [time] {label}: {seconds * 1000:.0f}ms")
 
 
 def check(cond: bool, label: str, extra: str = "") -> bool:
-    CURRENT["checks"] += 1
+    CURRENT.checks += 1
     status = "ok  " if cond else "FAIL"
-    print(f"  [{status}] {label}" + (f" -- {extra[:600]}" if extra and not cond else ""))
+    with PRINT_LOCK:
+        print(f"  [{status}] {label}" + (f" -- {extra[:600]}" if extra and not cond else ""))
     if not cond:
-        CURRENT["failed"] += 1
-        FAILURES.append(f"{CURRENT['name']}: {label}")
+        CURRENT.failed += 1
+        with FAIL_LOCK:
+            FAILURES.append(f"{CURRENT.name}: {label}")
     return bool(cond)
 
 
@@ -301,7 +324,17 @@ class Sess:
 # ------------------------------------------------------------------ fixtures
 
 
+_XDG_LOCK = threading.Lock()
+
+
 def make_xdg(tag: str, messages: int = 6, setup=None):
+    # harness.XDG is a process global: setting it and writing the
+    # fixture must be atomic w.r.t. other pool threads doing the same.
+    with _XDG_LOCK:
+        return _make_xdg_inner(tag, messages=messages, setup=setup)
+
+
+def _make_xdg_inner(tag: str, messages: int = 6, setup=None):
     xdg = ROOT / "target" / "harness" / f"full-{tag}"
     harness.XDG = xdg
     harness.write_fixture(messages=messages)
@@ -367,10 +400,24 @@ def launch_chat(tag, mock=None, kind="llamacpp", setup=None, size=(100, 30), mes
     return s, cfg
 
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+_HELD_PORTS: list[socket.socket] = []
+
+
+def free_port(for_serve: bool = False) -> int:
+    # Default: keep the socket bound (not listening) for the whole
+    # run, so a parallel scenario's ephemeral mock port can never
+    # land on the port an "unreachable" scenario is about to dial —
+    # connects to a bound-but-not-listening socket are refused.
+    # for_serve: release it instead, because `tarpi serve` must bind
+    # the port itself (the race window is then just until it binds).
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    if for_serve:
+        sock.close()
+    else:
+        _HELD_PORTS.append(sock)
+    return port
 
 
 def run_cli(args: list[str], xdg_root: Path, timeout: float = 30) -> subprocess.CompletedProcess:
@@ -967,7 +1014,7 @@ def sc_generation_survives_api() -> None:
         check(s.wait_for("Slow reply", label="streaming"), "streaming before /api")
         type_line(s, "/api")
         check(s.wait_for("API", label="api manager"), "/api opens mid-generation")
-        # Phase 2 live drain: the reply completes into the chat file while
+        # Live drain: the reply completes into the chat file while
         # /api is still open (the old modal loop froze gen processing).
         landed_while_open = False
         deadline = time.time() + 25
@@ -1641,7 +1688,7 @@ def _serve_setup(tag: str, mock) -> tuple[Path, Path, subprocess.Popen, str, int
     (scfg / "config.yaml").write_text(
         "sync:\n  items: [chat, api]\n  serve_trust_all: true\n  encrypted: false\n")
     write_api(scfg, "llamacpp", mock.server_address[1])
-    port = free_port()
+    port = free_port(for_serve=True)
     env = dict(os.environ)
     env["XDG_CONFIG_HOME"] = str(server_xdg)
     proc = subprocess.Popen([str(BINARY), "serve", "--port", str(port)], cwd=ROOT, env=env,
@@ -1983,6 +2030,10 @@ def main() -> int:
     ap.add_argument("--suite", choices=["core", "presets", "all"], default="all")
     ap.add_argument("--list", action="store_true", help="list selected scenarios (with components) and exit")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--jobs", type=int, default=0,
+                    help="parallel core scenarios (0 = auto: min(cpu count, 8); "
+                         "1 = sequential). Preset-suite, unit and audit scenarios "
+                         "always run sequentially (shared module globals / cargo lock).")
     args = ap.parse_args()
 
     scenarios: dict = {}
@@ -2021,23 +2072,52 @@ def main() -> int:
         print("target/debug/tarpi is missing (run cargo build)")
         return 2
 
-    for name in names:
+    def run_one(name: str) -> None:
         fn = scenarios.get(name) or CORE[name]
-        print(f"== {name}")
+        with PRINT_LOCK:
+            print(f"== {name}")
         CURRENT.update(name=name, checks=0, failed=0)
         t0 = time.monotonic()
         try:
             fn()
         except Exception as e:
             import traceback
-            traceback.print_exc()
+            with PRINT_LOCK:
+                traceback.print_exc()
             check(False, f"exception: {e!r}")
-        RESULTS[name] = (CURRENT["checks"], CURRENT["failed"])
+        RESULTS[name] = (CURRENT.checks, CURRENT.failed)
         record_timing(f"scenario {name} wall time", time.monotonic() - t0, kind="scenario")
-        try:  # belt: no stray tarpi processes between scenarios
-            harness.stop()
-        except Exception:
-            pass
+
+    def run_sequential(seq: list[str]) -> None:
+        for name in seq:
+            run_one(name)
+            try:  # belt: no stray tarpi processes between scenarios
+                harness.stop()
+            except Exception:
+                pass
+
+    # Sequential: preset suite (tools/preset_harness.py keeps module-
+    # global session state), unit (cargo's own parallelism + lock) and
+    # audit. Parallel: core scenarios (own Sess/mock/XDG per scenario;
+    # make_xdg is lock-guarded and lane-free ports are held).
+    sequential = [n for n in names if n.startswith("preset:") or n in ("unit", "audit")]
+    parallel = [n for n in names if n not in sequential]
+    jobs = args.jobs or int(os.environ.get("TARPI_HARNESS_JOBS") or 0)
+    if not jobs:
+        jobs = min(os.cpu_count() or 4, 8)
+    jobs = max(1, jobs)
+    run_sequential(sequential)
+    if jobs > 1 and len(parallel) > 1:
+        print(f"running {len(parallel)} core scenario(s) on {jobs} workers")
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futs = {pool.submit(run_one, n): n for n in parallel}
+            for fut in as_completed(futs):
+                fut.result()
+    else:
+        run_sequential(parallel)
+    # Present timings grouped in selection order (stable within a scenario).
+    order = {n: i for i, n in enumerate(names)}
+    TIMINGS.sort(key=lambda e: order.get(e[0], len(order)))
 
     print()
     if TIMINGS:

@@ -37,6 +37,25 @@ pub struct LoreAsk {
     pub no_area: Rect,
 }
 
+/// The outcome of a lorebook copy run on the charstore worker (the
+/// Yes answer never reads/decodes/writes on the UI thread).
+pub enum LoreCopyOutcome {
+    Copied {
+        avatar: String,
+        character: String,
+        book: String,
+        entries: usize,
+    },
+    Failed {
+        avatar: String,
+        character: String,
+        book: String,
+        entries: usize,
+        /// Full note for the ask window's bottom edge.
+        note: String,
+    },
+}
+
 impl LoreAsk {
     pub fn new(avatar: String, character: String, book: String, entries: usize) -> LoreAsk {
         LoreAsk {

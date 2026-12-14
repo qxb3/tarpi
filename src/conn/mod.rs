@@ -597,7 +597,7 @@ impl Store {
         Ok(())
     }
 
-    /// Async facade over `load`, through the file's writer actor (§4.3).
+    /// Async facade over `load`, through the file's writer actor.
     pub async fn load_async(services: &crate::services::Services) -> Result<Store> {
         let Some(path) = crate::config::api_path() else {
             return Ok(Store::default());
@@ -615,17 +615,14 @@ impl Store {
         }
     }
 
-    /// Async facade over `save`, through the file's writer actor (§4.3).
+    /// Async facade over `save`, through the file's writer actor.
     pub async fn save_async(&self, services: &crate::services::Services) -> Result<()> {
         let path = crate::config::api_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
         let text = self.to_text()?;
         let writer = services.writer_for(&path);
         let rev = writer.publish_bytes_auto(text.into_bytes());
-        writer
-            .flush(rev, Duration::from_secs(2))
-            .await
-            .map_err(|e| anyhow!(e))
+        crate::services::flush_outcome(writer.flush(rev, Duration::from_secs(2)).await)
     }
 
     /// The connection chats should use, if there is a usable one.
@@ -726,7 +723,7 @@ pub fn for_summary(c: &Connection, max_tokens: usize) -> Connection {
 // ------------------------------------------------------------------ network
 
 /// Build the ONE shared HTTP client (connection pooling, one TLS config).
-/// Called once by `Services::new` (ASYNC_PLAN F1/D9); every caller receives
+/// Called once by `Services::new`; every caller receives
 /// the client (cloned) instead of building its own. Per-operation timeouts
 /// live at the call sites: probes/list/tokenize get overall deadlines,
 /// generation gets a stream-idle read timeout and no overall deadline.
@@ -807,11 +804,11 @@ pub fn build_request(
 }
 
 /// Flush streamed pieces in arrival order when this much text has
-/// piled up or this long has passed since the last flush (D7 batching).
+/// piled up or this long has passed since the last flush.
 const GEN_FLUSH_BYTES: usize = 4096;
 const GEN_FLUSH_AFTER: Duration = Duration::from_millis(16);
 
-/// Bounded, batching sender for generation events (ASYNC_PLAN F1/D7):
+/// Bounded, batching sender for generation events:
 /// pieces accumulate and flush every ~16 ms or ~4 KB, in arrival order,
 /// so a stalled UI backpressures the HTTP read (bounded channel) without
 /// a wakeup per token. Usage/terminal events go immediately.
@@ -886,11 +883,37 @@ pub async fn run(
     http: reqwest::Client,
     stats: Option<std::sync::Arc<crate::services::Stats>>,
 ) {
-    let ev = match run_inner(&req, id, &tx, &http, stats).await {
+    // Supervised generation (review item 5): a panic inside the
+    // streaming path must still produce a terminal event, or the reply
+    // would hang in "generating" until the user presses Esc.
+    let ev = match guard_run(run_inner(&req, id, &tx, &http, stats)).await {
         Ok(()) => GenEvent::Done,
-        Err(e) => GenEvent::Error(format!("{:#}", e)),
+        Err(e) => GenEvent::Error(e),
     };
     let _ = tx.send((id, ev)).await;
+}
+
+/// Run a generation future, turning panics into error strings.
+async fn guard_run<Fut>(fut: Fut) -> Result<(), String>
+where
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    use futures_util::FutureExt;
+    match std::panic::AssertUnwindSafe(fut).catch_unwind().await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(p) => Err(format!("generation panicked: {}", panic_message(&p))),
+    }
+}
+
+fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        s.to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
 }
 
 /// Splits `<think>…</think>` spans out of a text stream into
@@ -1007,7 +1030,7 @@ async fn run_inner(
     let url = format!("{}{}", req.conn.base(), p.generate_path());
     let mut sink = GenSink::new(tx.clone(), id, stats);
     // No overall timeout on generation (long replies); the client's
-    // read timeout bounds stream idleness instead (F1 timeout matrix).
+    // read timeout bounds stream idleness instead.
     let mut resp = authed(http.post(&url), &req.conn)
         .json(&req.body)
         .send()
@@ -1293,6 +1316,19 @@ async fn send_guarded(
 }
 
 #[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn guard_run_turns_a_panic_into_an_error() {
+        let r: Result<(), String> = guard_run(async { panic!("boom") }).await;
+        assert!(r.unwrap_err().contains("boom"));
+        let ok: Result<(), String> = guard_run(async { Ok(()) }).await;
+        assert!(ok.is_ok());
+    }
+}
+
+#[cfg(test)]
 mod gen_sink_tests {
     use super::*;
     use std::sync::Arc as StdArc;
@@ -1329,22 +1365,30 @@ mod gen_sink_tests {
         // One flush fills the single slot.
         sink.push(GenEvent::Chunk("x".repeat(GEN_FLUSH_BYTES), 1)).await;
         // The next flush must wait for the consumer (would hang without drain).
-        let producer = tokio::spawn(async move {
-            sink.push(GenEvent::Chunk("y".repeat(GEN_FLUSH_BYTES), 1)).await;
-            sink.flush().await;
-            sink
-        });
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(!producer.is_finished(), "producer must block on the full channel");
-        let first = rx.recv().await.unwrap();
-        assert_eq!(first.0, 5);
-        let _sink = tokio::time::timeout(Duration::from_secs(5), producer)
-            .await
-            .expect("producer completes once drained")
-            .unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let producer = {
+            let done = done.clone();
+            async move {
+                sink.push(GenEvent::Chunk("y".repeat(GEN_FLUSH_BYTES), 1)).await;
+                sink.flush().await;
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                sink
+            }
+        };
+        let consumer = async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(
+                !done.load(std::sync::atomic::Ordering::SeqCst),
+                "producer must block on the full channel"
+            );
+            let first = rx.recv().await.unwrap();
+            assert_eq!(first.0, 5);
+        };
+        let (_sink, ()) = tokio::join!(producer, consumer);
         let second = rx.recv().await.unwrap();
         assert_eq!(second.0, 5);
     }
+
 }
 
 /// How long to keep listening for the usage report once the text has ended.

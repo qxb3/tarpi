@@ -89,8 +89,8 @@ impl Scope {
         config: false,
         preset: false,
     };
-    /// Every category.
-    #[allow(dead_code)] // the full set, for callers that offer everything
+    /// Every category (test helper: production builds pick explicit scopes).
+    #[cfg(test)]
     pub const ALL: Scope = Scope {
         chat: true,
         api: true,
@@ -404,7 +404,7 @@ pub struct ScanDigest {
     pub digest: u64,
 }
 
-/// Owns the periodic scan for one `Scanner` (ASYNC_PLAN §4.3/F5): an
+/// Owns the periodic scan for one `Scanner`: an
 /// interval task on the Scan lane (plus on-demand request bumps),
 /// publishing rev-stamped digests on a `watch`. Stale-rev results are
 /// discarded at publish. This replaces the duplicated 200 ms poll loops

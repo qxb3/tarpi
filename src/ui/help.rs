@@ -1,4 +1,4 @@
-//! The text of the help screen (F1 / `/help`).
+//! The text of the help screen.
 
 pub const HELP: &[&str] = &[
     "Enter            send (saves, while editing a message)",

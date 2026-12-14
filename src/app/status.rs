@@ -182,7 +182,7 @@ impl App {
             };
             return (text, false);
         }
-        if let Some((_, started)) = &self.import_job {
+        if let Some(started) = &self.import_running {
             return (format!("importing\u{2026} {}s", started.elapsed().as_secs()), false);
         }
         if let Some((text, is_err, when)) = &self.status {

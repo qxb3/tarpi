@@ -514,7 +514,7 @@ enum Out {
     Close,
 }
 
-/// Outbound queue bound (bulk lane, §4.2): beats are generated inside
+/// Outbound queue bound (bulk lane): beats are generated inside
 /// the write loop and never queue behind bulk.
 const OUT_CAP: usize = 256;
 /// Inbound queue bound (whole messages; beats are consumed in-loop).
@@ -540,7 +540,7 @@ impl Drop for Busy {
 }
 
 impl Sender {
-    /// Queue a message without waiting (droppable class, §4.2):
+    /// Queue a message without waiting (droppable class):
     /// `false` when the queue is full (counted in `dropped`) or the
     /// link is gone. For callers that must not block (notifications).
     pub fn send(&self, m: Message) -> bool {
@@ -589,7 +589,7 @@ impl Sender {
 ///
 /// Both loops are spawned into the caller's `tasks` JoinSet under `tok`
 /// (dropping the set or cancelling the token ends the link), with bounded
-/// bulk lanes in both directions — beats never queue behind bulk (§4.2).
+/// bulk lanes in both directions — beats never queue behind bulk.
 pub fn start(
     tasks: &mut tokio::task::JoinSet<()>,
     tok: tokio_util::sync::CancellationToken,
@@ -1038,14 +1038,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_consumer_backpressures_without_killing_the_link() {
-        // Phase 4: with the receiver never drained, bulk senders block
+        // with the receiver never drained, bulk senders block
         // on the bounded lanes (instead of buffering unboundedly);
         // beats keep the link alive meanwhile, and draining resumes flow.
         let ((ctx, _crx), (_stx, mut srx), _bc, _bs) = linked(false).await;
         let body = vec![7u8; 64 * 1024];
+        let sent_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let producer = {
             let ctx = ctx.clone();
-            tokio::spawn(async move {
+            let sent_count = sent_count.clone();
+            async move {
                 let mut sent = 0usize;
                 for i in 0..400u32 {
                     if ctx
@@ -1053,32 +1055,32 @@ mod tests {
                         .await
                     {
                         sent += 1;
+                        sent_count.store(sent, std::sync::atomic::Ordering::SeqCst);
                     }
                 }
                 sent
-            })
-        };
-        // Give the producer time to fill every buffer (socket + lanes).
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        assert!(
-            !producer.is_finished(),
-            "producer must be backpressured by the bounded lanes"
-        );
-        // Drain: everything arrives, in order, link intact throughout.
-        let mut count = 0usize;
-        while count < 400 {
-            match tokio::time::timeout(Duration::from_secs(10), srx.recv()).await {
-                Ok(Some(m)) => {
-                    assert_eq!(m.id as usize, count);
-                    count += 1;
-                }
-                other => panic!("drain failed at {count}: {other:?}"),
             }
-        }
-        let sent = tokio::time::timeout(Duration::from_secs(5), producer)
-            .await
-            .expect("producer finishes after drain")
-            .unwrap();
+        };
+        let consumer = async {
+            // Give the producer time to fill every buffer (socket + lanes).
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(
+                sent_count.load(std::sync::atomic::Ordering::SeqCst) < 400,
+                "producer must be backpressured by the bounded lanes"
+            );
+            // Drain: everything arrives, in order, link intact throughout.
+            let mut count = 0usize;
+            while count < 400 {
+                match tokio::time::timeout(Duration::from_secs(10), srx.recv()).await {
+                    Ok(Some(m)) => {
+                        assert_eq!(m.id as usize, count);
+                        count += 1;
+                    }
+                    other => panic!("drain failed at {count}: {other:?}"),
+                }
+            }
+        };
+        let (sent, ()) = tokio::join!(producer, consumer);
         assert_eq!(sent, 400);
     }
 

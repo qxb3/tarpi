@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Persona {
     /// File name without `.yaml`, the persona's id. Not stored in the file.
@@ -113,11 +113,61 @@ fn fallback() -> Persona {
 }
 
 /// Every persona file, unsorted. Files that cannot be read are skipped.
+/// Cache for [`load_all`]: keyed by the persona folder's file
+/// metadata (name/size/mtime), so the repeated `current` calls on
+/// every settings refresh stat the folder instead of re-reading and
+/// re-parsing every persona file. A changed file misses and reloads.
+static LOAD_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(String, Vec<(String, u64, u128)>, Vec<Persona>)>>,
+> = std::sync::OnceLock::new();
+
 fn load_all() -> Vec<Persona> {
     let Ok(dir) = dir() else {
         return Vec::new();
     };
-    let Ok(rd) = std::fs::read_dir(&dir) else {
+    {
+        let mut fp: Vec<(String, u64, u128)> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.extension().and_then(|x| x.to_str()) != Some("yaml") {
+                    continue;
+                }
+                if let Ok(md) = std::fs::metadata(&path) {
+                    let mtime = md
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    fp.push((
+                        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        md.len(),
+                        mtime,
+                    ));
+                }
+            }
+        }
+        fp.sort();
+        let key = dir.display().to_string();
+        let cache = LOAD_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((k, cached_fp, out)) = guard.as_ref() {
+                if *k == key && *cached_fp == fp {
+                    return out.clone();
+                }
+            }
+        }
+        let loaded = load_all_uncached(&dir);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((key, fp, loaded.clone()));
+        }
+        return loaded;
+    }
+}
+
+fn load_all_uncached(dir: &std::path::Path) -> Vec<Persona> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -252,7 +302,7 @@ pub fn set_injection(id: &str, position: i64, depth: i64, role: i64) -> Result<P
 }
 
 /// Delete the persona `id` (nothing happens when it has no file).
-/// Async facades (§4.3): serialized on the persona store worker.
+/// Async facades: serialized on the persona store worker.
 pub async fn list_async(services: &crate::services::Services) -> Vec<Persona> {
     services
         .store_worker("persona")
@@ -439,7 +489,7 @@ pub fn st_active_id(settings: &Value) -> String {
 }
 
 /// Write a persona's fields into `power_user` (what the prompt builders read).
-fn write_fields(settings: &mut Value, p: &Persona) {
+pub(crate) fn write_fields(settings: &mut Value, p: &Persona) {
     settings["username"] = json!(p.name);
     if !settings.get("power_user").map(|v| v.is_object()).unwrap_or(false) {
         settings["power_user"] = json!({});

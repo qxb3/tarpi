@@ -694,7 +694,7 @@ then rewrite it in a new language out of spite like a normal person.\n\
 /// With no character card at all, write the default one (`Tarpi.json`) so the
 /// character window is never empty. Returns whether a card was made. Nothing
 /// is done when there is any card already.
-/// Async facades (§4.3): directory-level charstore operations run
+/// Async facades: directory-level charstore operations run
 /// serialized on the charstore store worker, off the UI task. The sync
 /// bodies keep all the rules; these only change where they execute.
 pub async fn list_async(services: &crate::services::Services) -> Vec<Value> {

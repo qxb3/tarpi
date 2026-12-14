@@ -81,6 +81,106 @@ pub fn save(ready: &Ready) -> Result<charstore::Saved> {
     charstore::save(&ready.bytes, &ready.file_name, None, false)
 }
 
+/// The outcome of planning a prepared card on the charstore worker:
+/// the duplicate check and (when there is no duplicate) the save run
+/// atomically on that one serialized thread, so the check and the
+/// write cannot race another charstore operation in between.
+pub enum Planned {
+    /// Name was free and the card is written; carries the lorebook
+    /// question data (`None` = no uncopied lorebook) and whether an
+    /// older lorebook copy is now out of date.
+    Saved {
+        saved: charstore::Saved,
+        lore: Option<(String, usize)>,
+        outdated: bool,
+    },
+    /// Name is taken: the user is asked first (the save itself
+    /// re-checks on the worker when confirmed).
+    Ask {
+        ready: Ready,
+        character: String,
+        new_name: String,
+        lorebook: Option<(String, usize)>,
+    },
+    /// The save failed (one-line message for the status row).
+    Failed(String),
+}
+
+/// The outcome of a confirmed duplicate import, run on the charstore
+/// worker (save + lorebook copy) and applied on the UI thread.
+pub enum AskOutcome {
+    Done { msg: String, err: bool },
+    Failed {
+        ready: Ready,
+        character: String,
+        new_name: String,
+        lorebook: Option<(String, usize)>,
+        /// Full error text (the ask window shows it on its edge).
+        note: String,
+    },
+}
+
+/// The lorebook in a waiting card, under the name it will get: its
+/// entries. `None` when the card carries none.
+pub fn lorebook_of(ready: &Ready, avatar: &str) -> Option<(String, usize)> {
+    let card = charstore::raw_card(&ready.bytes)
+        .ok()
+        .map(|raw| charstore::normalize(&raw))?;
+    let imp = crate::lorestore::from_card(&card, avatar, avatar).ok()?;
+    Some((
+        crate::lorestore::next_name(&imp.book.name),
+        imp.book.entries.len(),
+    ))
+}
+
+/// What follows a save: the not-yet-copied lorebook question data and
+/// whether an older copy fell out of date.
+fn lore_after_save(saved: &charstore::Saved) -> (Option<(String, usize)>, bool) {
+    let ask = charstore::get(&saved.avatar)
+        .and_then(|card| crate::lorestore::from_card(&card, &saved.avatar, &saved.avatar))
+        .ok()
+        .filter(|imp| {
+            !crate::lorestore::list()
+                .0
+                .iter()
+                .any(|b| b.is_copy_of(&saved.avatar, &imp.book.name))
+        })
+        .map(|imp| (imp.book.name.clone(), imp.book.entries.len()));
+    let outdated = !crate::lorestore::outdated_copies(&saved.avatar).is_empty();
+    (ask, outdated)
+}
+
+/// Check for a duplicate name and, when free, save — one serialized
+/// unit on the charstore worker (see [`Planned`]).
+pub fn plan(ready: Ready) -> Planned {
+    let base = charstore::stem_for(&ready.name, &ready.file_name);
+    if !charstore::stem_taken(&base) && !charstore::name_taken(&ready.name) {
+        return match save(&ready) {
+            Ok(saved) => {
+                let (lore, outdated) = lore_after_save(&saved);
+                Planned::Saved { saved, lore, outdated }
+            }
+            Err(e) => Planned::Failed(
+                format!("{e:#}").split_whitespace().collect::<Vec<_>>().join(" "),
+            ),
+        };
+    }
+    let (new_name, stem) = charstore::duplicate_name(&ready.name, &ready.file_name);
+    let avatar = format!("{stem}.png");
+    let lorebook = lorebook_of(&ready, &avatar);
+    let character = if ready.name.trim().is_empty() {
+        base
+    } else {
+        ready.name.trim().to_string()
+    };
+    Planned::Ask {
+        ready,
+        character,
+        new_name,
+        lorebook,
+    }
+}
+
 /// The card's bytes and a file name for it, checked to be a usable card.
 async fn fetch(arg: &str) -> Result<(Vec<u8>, String)> {
     match classify(arg)? {

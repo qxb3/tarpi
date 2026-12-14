@@ -1230,18 +1230,27 @@ fn valid_preset_id(id: &str) -> bool {
         && !id.contains("..")
 }
 
-/// Fingerprint of a preset's file as it is now (`None`: file gone or unreadable).
-pub fn disk_hash_in(dir: &Path, id: &str) -> Option<String> {
+/// Metadata fingerprint of a preset's file as it is now: `(size,
+/// mtime-nanos)` from one `stat`, never a read (`None`: file gone).
+/// Change detection only — callers reload on mismatch, they never
+/// trust the fingerprint as content identity.
+pub fn disk_fingerprint_in(dir: &Path, id: &str) -> Option<(u64, u128)> {
     if !valid_preset_id(id) {
         return None;
     }
-    let bytes = std::fs::read(file_in(dir, id)).ok()?;
-    Some(crate::mirror::hash_bytes(&bytes))
+    let md = std::fs::metadata(file_in(dir, id)).ok()?;
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((md.len(), mtime))
 }
 
-/// `disk_hash_in` in the configured presets folder.
-pub fn disk_hash(id: &str) -> Option<String> {
-    disk_hash_in(&default_dir().ok()?, id)
+/// `disk_fingerprint_in` in the configured presets folder.
+pub fn disk_fingerprint(id: &str) -> Option<(u64, u128)> {
+    disk_fingerprint_in(&default_dir().ok()?, id)
 }
 
 pub fn load_in(dir: &Path, id: &str) -> Option<Preset> {
@@ -1301,12 +1310,78 @@ pub fn list() -> Vec<Preset> {
     }
 }
 
+/// Fingerprint of a presets directory: every `.json` file's name, size
+/// and modification time (nanoseconds). Metadata only — checking it
+/// never reads a file body.
+fn dir_fingerprint(dir: &Path) -> Option<Vec<(String, u64, u128)>> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut out: Vec<(String, u64, u128)> = Vec::new();
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().map(|x| x != "json").unwrap_or(true) {
+            continue;
+        }
+        let Ok(md) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let mtime = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        out.push((
+            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            md.len(),
+            mtime,
+        ));
+    }
+    out.sort();
+    Some(out)
+}
+
+static LIST_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(String, Vec<(String, u64, u128)>, std::sync::Arc<Vec<Preset>>)>>,
+> = std::sync::OnceLock::new();
+
+/// [`list`] with a cache: opening `/preset` repeatedly does not re-read
+/// and re-parse every preset file (up to 4 MiB each) when nothing on
+/// disk changed. The fingerprint is metadata-only; a changed, added or
+/// removed file (hand edit, another terminal, a save through tarpi)
+/// misses the cache and reloads. The load itself is the caller's job to
+/// keep off the UI thread (the picker runs it on a blocking lane).
+pub fn list_cached() -> std::sync::Arc<Vec<Preset>> {
+    let Some(dir) = config::presets_dir() else {
+        return std::sync::Arc::new(Vec::new());
+    };
+    let key = dir.display().to_string();
+    let cache = LIST_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((k, fp, presets)) = guard.as_ref() {
+            if *k == key && dir_fingerprint(&dir).as_ref() == Some(fp) {
+                return presets.clone();
+            }
+        }
+    }
+    let before = dir_fingerprint(&dir);
+    let presets = std::sync::Arc::new(list_in(&dir));
+    // Only cache when the directory was stable across the load.
+    if dir_fingerprint(&dir) == before {
+        if let Some(fp) = before {
+            if let Ok(mut guard) = cache.lock() {
+                *guard = Some((key, fp, presets.clone()));
+            }
+        }
+    }
+    presets
+}
+
 pub fn load(id: &str) -> Option<Preset> {
     config::presets_dir().and_then(|d| load_in(&d, id))
 }
 
 
-/// Async facade over `save`, through the preset file's writer actor (§4.3).
+/// Async facade over `save`, through the preset file's writer actor.
 /// Byte-identical output to `save_in` (same pretty JSON + trailing newline).
 pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Result<()> {
     let dir = default_dir()?;
@@ -1330,10 +1405,9 @@ pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Res
     };
     let writer = services.writer_for(&path);
     let rev = writer.publish_bytes_auto(text.into_bytes());
-    writer
-        .flush(rev, std::time::Duration::from_secs(2))
-        .await
-        .map_err(|e| anyhow!(e))
+    crate::services::flush_outcome(
+        writer.flush(rev, std::time::Duration::from_secs(2)).await,
+    )
 }
 
 /// Async facade over `remove`, through the preset file's writer actor.

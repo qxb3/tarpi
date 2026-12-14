@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SysPrompt {
     /// Short file-name-like id, stored in the file.
@@ -87,10 +87,46 @@ fn unique_id(list: &[SysPrompt], base: &str) -> String {
 
 /// Every prompt of the file, in file order. A missing or unreadable file, and
 /// lines that are not a JSON object, give nothing.
+/// Cache for [`load_all`], keyed by the file's (size, mtime): settings
+/// refreshes call `current`/`normalize` repeatedly and must not
+/// re-read the whole file each time.
+static LOAD_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::path::PathBuf, u64, u128, Vec<SysPrompt>)>>,
+> = std::sync::OnceLock::new();
+
 fn load_all() -> Vec<SysPrompt> {
     let Ok(path) = path() else {
         return Vec::new();
     };
+    let fp = std::fs::metadata(&path).ok().map(|md| {
+        (
+            md.len(),
+            md.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        )
+    });
+    if let Some((len, mtime)) = fp {
+        let cache = LOAD_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((p, l, m, out)) = guard.as_ref() {
+                if *p == path && *l == len && *m == mtime {
+                    return out.clone();
+                }
+            }
+        }
+        let loaded = load_all_uncached(&path);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((path, len, mtime, loaded.clone()));
+        }
+        return loaded;
+    }
+    load_all_uncached(&path)
+}
+
+fn load_all_uncached(path: &std::path::Path) -> Vec<SysPrompt> {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
@@ -208,7 +244,7 @@ pub fn put(id: Option<&str>, name: &str, content: &str, post_history: &str) -> R
     Ok(saved)
 }
 
-/// Async facades (§4.3): serialized on the sysprompt store worker, off
+/// Async facades: serialized on the sysprompt store worker, off
 /// the UI task; the sync bodies keep all the rules.
 pub async fn list_async(services: &crate::services::Services) -> Vec<SysPrompt> {
     services
@@ -361,8 +397,15 @@ pub fn st_list(presets: &[Value], settings: &Value) -> Vec<SysPrompt> {
 /// prompt is still "on", so a character card's own system prompt and
 /// post-history instructions keep working).
 pub fn normalize(settings: &mut Value) {
-    let (name, content, post_history) = match current() {
-        Some(p) => (p.name, p.content, p.post_history),
+    write_fields(settings, &current());
+}
+
+/// Write the snapshot's system prompt into `power_user.sysprompt`
+/// (the in-memory path `apply_settings` uses; `normalize` above is
+/// the startup/path-of-least-resistance variant that reads the file).
+pub fn write_fields(settings: &mut Value, snapshot: &Option<SysPrompt>) {
+    let (name, content, post_history) = match snapshot {
+        Some(p) => (p.name.clone(), p.content.clone(), p.post_history.clone()),
         None => (String::new(), String::new(), String::new()),
     };
     if !settings

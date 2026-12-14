@@ -174,7 +174,7 @@ fn write(path: &Path, lines: &[Value]) -> Result<()> {
 
 
 /// The guarded whole-chat write (integrity + seen-hash checks, then the
-/// atomic rename via `write`): the sync `save` and the Phase-1 writer
+/// atomic rename via `write`): the sync `save` and the writer
 /// actor's snapshot write both end here.
 pub(crate) fn write_guarded(path: &Path, lines: &[Value]) -> Result<()> {
     if let Ok(old) = std::fs::read_to_string(path) {
@@ -218,7 +218,7 @@ pub fn delete_all(avatar: &str) -> Result<()> {
     }
 }
 
-/// The on-disk path of a chat (for the writer registry, ASYNC_PLAN §4.3).
+/// The on-disk path of a chat (for the writer registry, ).
 pub(crate) fn path_for(avatar: &str, file: &str) -> Result<PathBuf> {
     chat_path(avatar, file)
 }
@@ -235,13 +235,10 @@ pub async fn save_async(
     let path = chat_path(avatar, file)?;
     let lines = lines.to_vec();
     let writer = services.writer_for(&path);
-    let rev = writer.publish_auto(SnapshotData::Write(Box::new(move |p| {
-        write_guarded(p, &lines).map_err(|e| format!("{e:#}"))
-    })));
-    writer
-        .flush(rev, std::time::Duration::from_secs(2))
-        .await
-        .map_err(|e| anyhow!(e))
+    let rev = writer.publish_auto(SnapshotData::ChatLines(std::sync::Arc::new(lines)));
+    crate::services::flush_outcome(
+        writer.flush(rev, std::time::Duration::from_secs(2)).await,
+    )
 }
 
 /// Async facade over `load`, through the file's writer actor so a load

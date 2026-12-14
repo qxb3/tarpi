@@ -99,9 +99,9 @@ struct State {
     /// devices (the connecting side cannot choose more than this).
     offer: mirror::Scope,
     scanner: std::sync::Arc<std::sync::Mutex<Scanner>>,
-    /// The actor that scans on an interval and publishes digests (§4.3).
+    /// The actor that scans on an interval and publishes digests.
     scanner_actor: mirror::ScannerActor,
-    /// Root cancellation token for per-connection wire loops (Phase 4).
+    /// Root cancellation token for per-connection wire loops.
     root_token: tokio_util::sync::CancellationToken,
     /// Shared services (supervised task registry, lanes).
     services: std::sync::Arc<crate::services::Services>,
@@ -254,7 +254,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
 }
 
 /// Tell the watching devices when the scanner actor's digest changes:
-/// a device's upload, or this machine's own tarpi (§4.3 actor owns the
+/// a device's upload, or this machine's own tarpi ( actor owns the
 /// 200 ms scan interval now; this task only forwards digest edges).
 async fn monitor(st: Arc<State>) {
     let mut rx = st.scanner_actor.digest_rx();

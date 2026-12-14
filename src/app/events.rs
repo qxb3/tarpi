@@ -1032,7 +1032,7 @@ mod tests {
 
     #[test]
     fn superseded_prompt_build_is_dropped_by_job_id() {
-        // Phase 3: a PromptReady for an older dispatch must not consume
+        // a PromptReady for an older dispatch must not consume
         // (or start) the newer pending generation.
         let mut a = app();
         let newer = a.stamp();
@@ -1061,7 +1061,7 @@ mod tests {
 
     #[test]
     fn regex_swap_applies_only_when_the_stamp_is_current() {
-        // Phase 3/4: a background-built engine swaps in iff it was
+        // a background-built engine swaps in iff it was
         // built for the current preset revision. Chat/settings movement
         // since dispatch must NOT reject it (the startup-send case:
         // sending a message before the deferred compile lands bumps

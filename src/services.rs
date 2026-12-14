@@ -1,11 +1,22 @@
 //! Process-wide services, per-round sessions, revision stamps, worker
-//! lanes and instrumentation — the ownership tiers from `ASYNC_PLAN.md` §4.
+//! lanes and instrumentation.
+//!
+//! The spawn taxonomy (one strategy per task kind, deliberately —
+//! production code has no bare spawns; the audit gate enforces it):
+//! `Session::spawn` owns per-round jobs (cancelled + drained at round
+//! teardown, panics surfaced on the tick; it returns an `AbortHandle`
+//! for the one job a user can cancel directly, generation);
+//! `Services::spawn_service` owns process-lived loops (scanner,
+//! serve/connect sessions, model fetches — polled on the tick, with
+//! an `AbortHandle` variant for connect's loops); plain threads are
+//! the store workers and the fancy-regex pool, which run blocking
+//! bodies under `catch_unwind`.
 //!
 //! `Services` is created once in `main` (and by `serve`/`connect`): the
 //! shared HTTP client, lane semaphores, path-keyed writer registry and
 //! the model-list cache. `Session` is per chat round: a cancellation
 //! token and a `JoinSet` owning everything spawned for that round, so
-//! round teardown can cancel and drain deterministically (§4.1, §4.7).
+//! round teardown can cancel and drain deterministically.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -14,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{watch, Mutex as TokioMutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -23,7 +34,7 @@ use crate::gen::GenMsg;
 
 // ------------------------------------------------------------------ stats
 
-/// Counters behind `TARPI_ASYNC_STATS` (F1): draw cost, generation
+/// Counters behind `TARPI_ASYNC_STATS`: draw cost, generation
 /// batching, stamp drops, job failures, lane waits. Printed on quit.
 #[derive(Default)]
 pub struct Stats {
@@ -36,6 +47,7 @@ pub struct Stats {
     job_failures: AtomicU64,
     lane_waits: AtomicU64,
     reporter_drops: AtomicU64,
+    flush_pendings: AtomicU64,
 }
 
 impl Stats {
@@ -74,6 +86,10 @@ impl Stats {
         self.reporter_drops.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn inc_flush_pending(&self) {
+        self.flush_pendings.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn summary(&self) -> String {
         let draws = self.draws.load(Ordering::Relaxed);
         let avg = if draws > 0 {
@@ -83,7 +99,7 @@ impl Stats {
         };
         format!(
             "draws={} draw_ms_avg={:.2} draw_ms_max={} gen_chunks_in={} \
-             gen_batches_out={} stamp_drops={} job_failures={} lane_waits={} reporter_drops={}",
+             gen_batches_out={} stamp_drops={} job_failures={} lane_waits={} reporter_drops={} flush_pendings={}",
             draws,
             avg,
             self.draw_ms_max.load(Ordering::Relaxed),
@@ -93,6 +109,7 @@ impl Stats {
             self.job_failures.load(Ordering::Relaxed),
             self.lane_waits.load(Ordering::Relaxed),
             self.reporter_drops.load(Ordering::Relaxed),
+            self.flush_pendings.load(Ordering::Relaxed),
         )
     }
 
@@ -103,7 +120,7 @@ impl Stats {
 
 // ------------------------------------------------------------------ lanes
 
-/// A worker lane (§4.4): a permit budget gating entry into a blocking
+/// A worker lane: a permit budget gating entry into a blocking
 /// section. Save permits are reserved for writers/serialization.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lane {
@@ -166,7 +183,7 @@ impl Default for Lanes {
 
 // ------------------------------------------------------------------ stamp
 
-/// Revision stamp carried by every off-thread job (§4.2). A result
+/// Revision stamp carried by every off-thread job. A result
 /// applies only if the revisions it read still match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
@@ -192,39 +209,76 @@ impl Stamp {
 
 // ------------------------------------------------------------------ ui msg
 
-/// Everything that can arrive on the one UI inbox (§4.2). Keyboard/mouse
-/// stay a direct `EventStream` branch until Phase 2's forwarder lands.
+/// Everything that can arrive on the one UI inbox: generation events,
+/// terminal events from the crossterm forwarder, and stamped results
+/// from lane/worker jobs.
 pub enum UiMsg {
     Gen(GenMsg),
-    /// A terminal event from the crossterm forwarder task (Phase 2).
+    /// A terminal event from the crossterm forwarder task.
     Term(crossterm::event::Event),
     /// `/api` screen job results, forwarded from its private channels.
     ApiProbe(String, Result<crate::conn::Info, String>),
     ApiModels(String, Result<Vec<crate::conn::ModelEntry>, String>),
     /// An External-lane clipboard job finished: (tool, char count) or the error.
     ClipboardDone(Result<(&'static str, usize), String>),
-    /// A lane formatting-save finished (Phase 4).
+    /// A lane formatting-save finished.
     FormattingSaved(Result<crate::formatting::Formatting, String>),
-    /// A background regex-engine build finished (Phase 3 swap).
+    /// A background regex-engine build finished.
     RegexReady {
         stamp: Stamp,
         engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     },
-    /// A Prompt-lane prompt build finished (Phase 3).
+    /// A Prompt-lane prompt build finished.
     PromptReady {
         stamp: Stamp,
         prompt: Box<crate::textgen::TgPrompt>,
     },
-    /// A Parse-lane character-image decode finished (Phase 3).
+    /// A Parse-lane character-image decode finished.
     ImageReady {
         stamp: Stamp,
         result: Result<crate::charimg::ImageModal, String>,
     },
+    /// A background file-snapshot check finished (`None` = nothing on
+    /// disk changed since the snapshots the UI already holds; `Some`
+    /// carries the reloaded persona/sysprompt/active-preset).
+    FileSnapshotsReady(Option<FileSnapshots>),
+    /// A lorebook copy (lore-ask Yes) finished on the charstore worker.
+    LoreCopyDone(crate::loreask::LoreCopyOutcome),
+    /// The preset picker rows finished loading/linting on the Scan lane.
+    PresetPickerReady {
+        stamp: Stamp,
+        items: Vec<crate::picker::Item>,
+    },
+    /// A preset import finished off-thread: the composed status line,
+    /// or the error text.
+    PresetImported(Result<String, String>),
+    /// A `/import` card fetch finished: the prepared card, or the
+    /// one-line error (a panicked fetch reports "stopped").
+    ImportPrepared(Result<crate::import::Ready, String>),
+    /// An import's duplicate check (+ save when free) finished on the
+    /// charstore worker; `apply_import_planned` applies it.
+    ImportPlanned(crate::import::Planned),
+    /// A confirmed duplicate import finished on the charstore worker.
+    ImportAskDone(crate::import::AskOutcome),
     JobFailed(String),
     TokenError(String),
 }
 
-/// A terminal side effect (§4.6): handlers never touch the terminal;
+/// Reloaded file snapshots from a background check (see
+/// `UiMsg::FileSnapshotsReady`): only present fields changed.
+#[derive(Clone)]
+pub struct FileSnapshots {
+    pub persona: crate::persona::Persona,
+    pub sysprompt: Option<crate::sysprompt::SysPrompt>,
+    /// The active preset reloaded from disk, when its fingerprint
+    /// (or the active id) moved; `None` when unchanged.
+    pub preset: Option<crate::preset::Preset>,
+    /// The formatting file's contents as loaded off-thread.
+    pub formatting: crate::formatting::Formatting,
+    pub preset_fingerprint: Option<(u64, u128)>,
+}
+
+/// A terminal side effect: handlers never touch the terminal;
 /// the loop's terminal owner executes these in order after each handler.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -238,7 +292,7 @@ pub enum Effect {
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
-/// Per-chat-round task ownership (§4.1): one cancellation token and one
+/// Per-chat-round task ownership: one cancellation token and one
 /// `JoinSet` for everything spawned for the round.
 pub struct Session {
     pub id: u64,
@@ -259,11 +313,14 @@ impl Session {
         self.token.child_token()
     }
 
-    pub fn spawn<F>(&mut self, fut: F)
+    /// Spawn a round-owned task; the returned `AbortHandle` is for
+    /// owners that must cancel one specific job (generation stop),
+    /// instead of reaching for a bare spawn with its own handle.
+    pub fn spawn<F>(&mut self, fut: F) -> tokio::task::AbortHandle
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.tasks.spawn(fut);
+        self.tasks.spawn(fut)
     }
 
     /// Drain finished tasks without blocking; panics become messages.
@@ -303,12 +360,47 @@ impl Default for Session {
 
 // ------------------------------------------------------------------ writers
 
-/// What a snapshot write does (§4.3): raw bytes, or a store-specific
+/// What a snapshot write does: raw bytes, or a store-specific
 /// whole-file write (the chat writer runs chatstore's guarded write,
 /// preserving its integrity/seen-hash checks).
+#[derive(Clone)]
 pub enum SnapshotData {
     Bytes(Vec<u8>),
-    Write(Box<dyn FnOnce(&Path) -> Result<(), String> + Send>),
+    /// Chat lines, written via chatstore's guarded write. Retryable:
+    /// the data stays in the mailbox until a write succeeds, unlike a
+    /// one-shot closure which a single failure would consume.
+    ChatLines(std::sync::Arc<Vec<serde_json::Value>>),
+}
+
+/// Why a flush did not complete: the write *failed* (reported, and a
+/// later flush retries it) vs it is *still pending* at the deadline
+/// (the snapshot is retained and will land; callers must not treat
+/// this as data loss — see `WriterHandle::flush`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlushError {
+    Failed(String),
+    Pending,
+}
+
+impl std::fmt::Display for FlushError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FlushError::Failed(m) => write!(f, "{m}"),
+            FlushError::Pending => write!(f, "still in progress (not yet written)"),
+        }
+    }
+}
+
+impl std::error::Error for FlushError {}
+
+/// Fold a flush outcome for whole-file save facades: `Pending` is not
+/// a failure (the snapshot is retained and lands; shutdown flushes
+/// again), `Failed` is an error the caller surfaces (and may roll back).
+pub fn flush_outcome(r: Result<(), FlushError>) -> anyhow::Result<()> {
+    match r {
+        Ok(()) | Err(FlushError::Pending) => Ok(()),
+        Err(FlushError::Failed(m)) => Err(anyhow::anyhow!(m)),
+    }
 }
 
 pub struct Snapshot {
@@ -351,7 +443,7 @@ struct WriterInner {
     cmds_tx: tokio::sync::mpsc::Sender<WriterCmd>,
     mailbox_tx: watch::Sender<Arc<Snapshot>>,
     ack_tx: watch::Sender<u64>,
-    err_tx: watch::Sender<Option<String>>,
+    err_tx: watch::Sender<Option<(u64, String)>>,
     spawned: AtomicBool,
     rev_counter: AtomicU64,
     rx_slot: StdMutex<Option<(
@@ -363,7 +455,7 @@ struct WriterInner {
     task_handles: Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
-/// One file's writer actor handle (§4.3): cloneable, cheap. The actor
+/// One file's writer actor handle: cloneable, cheap. The actor
 /// loop spawns lazily on first use from an async context, so handles can
 /// be created anywhere (the mailbox retains the latest snapshot even
 /// before the loop exists).
@@ -468,34 +560,57 @@ impl WriterHandle {
 
     /// Wait until the writer has acked `rev` (written it or a newer
     /// snapshot), with the flush deadline of contract #8.
-    pub async fn flush(&self, rev: u64, timeout: Duration) -> Result<(), String> {
+    ///
+    /// Outcomes are distinguished (review item 2):
+    /// - `Ok()`: written (or a newer snapshot was — then `rev`'s
+    ///   content is superseded on disk by design).
+    /// - `Err(FlushError::Failed(msg))`: the write was *refused/failed*
+    ///   for this revision (hand edit, guard, IO error). The snapshot
+    ///   is retained: a later `flush(rev)` retries it.
+    /// - `Err(FlushError::Pending)`: deadline hit with the write still
+    ///   in flight or queued. The snapshot is retained and will land;
+    ///   this is NOT data loss — callers must not roll back on it.
+    pub async fn flush(&self, rev: u64, timeout: Duration) -> Result<(), FlushError> {
         self.ensure_spawned();
+        // Kick a retry: republishing the current snapshot wakes the
+        // writer loop even if its last attempt failed earlier.
+        {
+            let cur = self.inner.mailbox_tx.borrow().clone();
+            if cur.rev == rev {
+                let _ = self.inner.mailbox_tx.send_replace(cur);
+            }
+        }
         let mut ack = self.inner.ack_tx.subscribe();
+        let mut err = self.inner.err_tx.subscribe();
+        // A previous attempt's error for this rev is stale the moment we
+        // kick a retry: clear it so the loop below only reports a
+        // failure produced by *this* flush's attempts.
+        if matches!(err.borrow().clone(), Some((r, _)) if r == rev) {
+            let _ = self.inner.err_tx.send_replace(None);
+        }
         let deadline = Instant::now() + timeout;
         loop {
             if *ack.borrow() >= rev {
                 return Ok(());
             }
+            if let Some((r, msg)) = err.borrow().clone() {
+                if r == rev {
+                    return Err(FlushError::Failed(msg));
+                }
+            }
             let remain = deadline.saturating_duration_since(Instant::now());
             if remain.is_zero() {
-                let err = self.inner.err_tx.borrow().clone();
-                return Err(err.unwrap_or_else(|| {
-                    "timed out waiting for the file writer".to_string()
-                }));
+                self.inner.stats.inc_flush_pending();
+                return Err(FlushError::Pending);
             }
-            match tokio::time::timeout(remain, ack.changed()).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return Err("writer went away".into()),
-                Err(_) => {
-                    let err = self.inner.err_tx.borrow().clone();
-                    return Err(err.unwrap_or_else(|| {
-                        "timed out waiting for the file writer".to_string()
-                    }));
-                }
+            tokio::select! {
+                biased;
+                _ = ack.changed() => {}
+                _ = err.changed() => {}
+                _ = tokio::time::sleep(remain) => {}
             }
         }
     }
-
 
     pub async fn read(&self) -> Result<Option<Vec<u8>>, String> {
         self.ensure_spawned();
@@ -539,7 +654,9 @@ async fn write_snapshot_blocking(
                 crate::mirror::write_atomic(&path, &bytes, None)
                     .map_err(|e| format!("{e:#}"))?;
             }
-            SnapshotData::Write(f) => f(&path)?,
+            SnapshotData::ChatLines(lines) => {
+                crate::chatstore::write_guarded(&path, &lines).map_err(|e| format!("{e:#}"))?
+            }
         }
         Ok(stat_guard(&path))
     })
@@ -553,7 +670,7 @@ async fn flush_pending(
     mut acked: u64,
     guard: &mut Option<(i64, u64)>,
     ack_tx: &watch::Sender<u64>,
-    err_tx: &watch::Sender<Option<String>>,
+    err_tx: &watch::Sender<Option<(u64, String)>>,
     lanes: &Lanes,
     stats: &Stats,
 ) -> u64 {
@@ -564,24 +681,30 @@ async fn flush_pending(
         }
         cur
     };
+    // Peek, don't take: the snapshot stays in the mailbox until a
+    // write succeeds, so a failed write is retried on the next flush
+    // instead of being dropped for good.
     let data = {
-        let mut slot = snap.data.lock().unwrap_or_else(|e| e.into_inner());
-        slot.take()
+        let slot = snap.data.lock().unwrap_or_else(|e| e.into_inner());
+        slot.clone()
     };
     let Some(data) = data else {
-        // Already taken (a racing flush); nothing to write for this rev.
-        return acked;
+        return acked; // already consumed by a successful write
     };
     let _permit = lanes.acquire(Lane::Save, stats).await;
     match write_snapshot_blocking(path.to_path_buf(), data, *guard).await {
         Ok(new_guard) => {
             *guard = new_guard;
             let _ = err_tx.send_replace(None);
+            {
+                let mut slot = snap.data.lock().unwrap_or_else(|e| e.into_inner());
+                *slot = None;
+            }
             acked = snap.rev;
             let _ = ack_tx.send_replace(acked);
         }
         Err(e) => {
-            let _ = err_tx.send_replace(Some(e));
+            let _ = err_tx.send_replace(Some((snap.rev, e)));
         }
     }
     acked
@@ -592,7 +715,7 @@ async fn writer_loop(
     mut cmds: tokio::sync::mpsc::Receiver<WriterCmd>,
     mut mailbox: watch::Receiver<Arc<Snapshot>>,
     ack_tx: watch::Sender<u64>,
-    err_tx: watch::Sender<Option<String>>,
+    err_tx: watch::Sender<Option<(u64, String)>>,
     lanes: Lanes,
     stats: Arc<Stats>,
 ) {
@@ -650,8 +773,7 @@ async fn writer_loop(
     }
 }
 
-/// A serialized worker for a store directory (§4.3's directory-level
-/// RMW): a long-lived blocking thread executing queued closures FIFO.
+/// A serialized worker for a store directory: a long-lived blocking thread executing queued closures FIFO.
 /// Used for charstore, whose operations probe the whole directory
 /// (stem selection, duplicate names) and cannot be per-file snapshots.
 #[derive(Clone)]
@@ -664,7 +786,10 @@ impl StoreWorker {
         let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let _ = std::thread::Builder::new().name(name.to_string()).spawn(move || {
             while let Ok(job) = rx.recv() {
-                job();
+                // A panicking job must not kill the worker for the rest
+                // of the process: the caller's oneshot sees the drop and
+                // its `run` returns an error; later jobs still execute.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
             }
         });
         StoreWorker { tx }
@@ -681,16 +806,22 @@ impl StoreWorker {
                 let _ = rtx.send(op());
             }))
             .map_err(|_| "store worker gone".to_string())?;
-        rrx.await.map_err(|_| "store worker died".to_string())?
+        rrx.await.map_err(|_| "store job panicked or worker died".to_string())?
     }
 }
 
 // ------------------------------------------------------------------ services
 
-/// Model-list cache value (§4.5): keyed by the connection revision it
+/// Model-list cache value: keyed by the connection revision it
 /// was fetched for, so a lagged reader resyncs from the value itself.
 #[derive(Clone, Default)]
 pub struct ModelCache {
+    /// Publish sequence: incremented on every fetch result. Waiters in
+    /// `models_for` wait for a value *newer* than the one they saw
+    /// before claiming/joining, so a stale error (or expired success)
+    /// already sitting in the cache is never returned to a caller who
+    /// triggered a refetch.
+    pub seq: u64,
     pub conn_rev: u64,
     pub fetched_at: Option<Instant>,
     pub entries: Arc<Vec<ModelEntry>>,
@@ -698,15 +829,20 @@ pub struct ModelCache {
 }
 
 impl ModelCache {
+    /// Only successes are fresh (5 min): an error is recorded so the
+    /// callers who waited on that fetch can see it, but the *next*
+    /// caller always refetches — a recovered server is retried on the
+    /// next request, never stuck behind a cached failure.
     pub fn fresh(&self, conn_rev: u64) -> bool {
         self.conn_rev == conn_rev
+            && self.error.is_none()
             && self
                 .fetched_at
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
     }
 }
 
-/// Process-wide services (§4.1). Built once in `main` (and by
+/// Process-wide services. Built once in `main` (and by
 /// `serve`/`connect`); cloned `Arc` into every round.
 pub struct Services {
     pub http: reqwest::Client,
@@ -716,16 +852,23 @@ pub struct Services {
     /// Held so `watch::send` never fails for lack of receivers (the cache
     /// must retain its value even when nobody is subscribed right now).
     _model_rx_keepalive: watch::Receiver<ModelCache>,
-    model_inflight: Arc<TokioMutex<Option<u64>>>,
+    /// (conn_rev, fetch token, claimed-at). A std mutex, not tokio's:
+    /// the fetch task's drop guard must clear its own marker from
+    /// `Drop` (blocking lock on a never-across-an-await section),
+    /// and the unique token stops a finishing fetch from clearing a
+    /// newer fetch's marker for the same revision.
+    model_inflight: Arc<StdMutex<Option<(u64, u64, Instant)>>>,
+    /// Monotonic counter for model-fetch tokens and publish sequences.
+    model_seq: Arc<AtomicU64>,
     writers: Arc<StdMutex<HashMap<PathBuf, WriterHandle>>>,
     /// Serialized worker for directory-level charstore operations.
     pub charstore: StoreWorker,
     store_workers: Arc<StdMutex<HashMap<String, StoreWorker>>>,
-    /// Supervised service tasks (§4.1): long-lived loops (scanner,
+    /// Supervised service tasks: long-lived loops (scanner,
     /// serve sessions, forwarders) spawned through `spawn_service`
     /// land here; the UI tick polls them and panics surface as status.
     task_handles: Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>,
-    /// The `connect` reporter sink (§4.2 droppable class): set by
+    /// The `connect` reporter sink: set by
     /// `connect::run`, read by `report` from anywhere.
     reporter: watch::Sender<Option<tokio::sync::mpsc::Sender<String>>>,
 }
@@ -739,7 +882,8 @@ impl Services {
             stats: Arc::new(Stats::new()),
             model_cache,
             _model_rx_keepalive: keepalive,
-            model_inflight: Arc::new(TokioMutex::new(None)),
+            model_inflight: Arc::new(StdMutex::new(None)),
+            model_seq: Arc::new(AtomicU64::new(0)),
             writers: Arc::new(StdMutex::new(HashMap::new())),
             charstore: StoreWorker::spawn("tarpi-charstore"),
             store_workers: Arc::new(StdMutex::new(HashMap::new())),
@@ -758,7 +902,7 @@ impl Services {
     }
 
 
-    /// Spawn a long-lived service task under supervision (§4.1): its
+    /// Spawn a long-lived service task under supervision: its
     /// handle is registered and polled on the UI tick; a panic surfaces
     /// as a status event instead of vanishing. No-op without a runtime
     /// (sync test contexts).
@@ -766,14 +910,24 @@ impl Services {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
+        let _ = self.spawn_service_handle(fut);
+    }
+
+    /// [`Self::spawn_service`] returning the abort handle, for owners
+    /// that must stop one specific service loop (connect's sync and
+    /// reporter tasks). `None` without a runtime (sync test contexts).
+    pub fn spawn_service_handle<F>(&self, fut: F) -> Option<tokio::task::AbortHandle>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let handle = tokio::runtime::Handle::try_current().ok()?;
         let jh = handle.spawn(fut);
+        let abort = jh.abort_handle();
         self.task_handles
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(jh);
+        Some(abort)
     }
 
     /// Drain finished service tasks; panics become error strings.
@@ -797,7 +951,60 @@ impl Services {
         errs
     }
 
-    /// Install the `connect` reporter sink (called by `connect::run`).
+    /// Flush every registered writer that has an unacked snapshot
+    /// (shutdown path). `timeout` is an *idle* budget, not a total
+    /// cap: passes retry until every writer acks, and while writes
+    /// keep making progress (the summed acked revisions keep
+    /// advancing) the idle deadline keeps resetting — a slow disk
+    /// draining a large queue is waited out, never cut off at an
+    /// arbitrary total. Only a writer that makes no ack progress for
+    /// a full `timeout` window is reported: the return value is how
+    /// many writers were still unacked then, so callers can say so
+    /// instead of silently losing the writes. A writer stuck on one
+    /// snapshot gets short slices per pass so it cannot starve every
+    /// later writer.
+    pub async fn flush_all_writers(&self, timeout: Duration) -> usize {
+        let handles: Vec<WriterHandle> = self
+            .writers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let ack_sum = |hs: &[WriterHandle]| -> u64 {
+            hs.iter().map(|h| *h.inner.ack_tx.borrow()).sum()
+        };
+        let mut progress = ack_sum(&handles);
+        let mut idle_deadline = Instant::now() + timeout;
+        loop {
+            let pending: Vec<WriterHandle> = handles
+                .iter()
+                .filter(|h| h.inner.mailbox_tx.borrow().rev > *h.inner.ack_tx.borrow())
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                return 0;
+            }
+            let remain = idle_deadline.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                return pending.len();
+            }
+            let slice = remain.min(Duration::from_millis(500));
+            for h in &pending {
+                let rev = h.inner.mailbox_tx.borrow().rev;
+                let _ = h.flush(rev, slice).await;
+            }
+            let now_sum = ack_sum(&handles);
+            if now_sum > progress {
+                progress = now_sum;
+                idle_deadline = Instant::now() + timeout;
+            } else {
+                // Failed writes return fast; don't hot-spin the passes.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
     pub fn set_reporter(&self, tx: tokio::sync::mpsc::Sender<String>) {
         let _ = self.reporter.send_replace(Some(tx));
     }
@@ -818,7 +1025,7 @@ impl Services {
     }
 
 
-    /// The writer actor for `path` (§4.3), creating it on first use.
+    /// The writer actor for `path`, creating it on first use.
     /// Local and synced writes to a path share this one actor.
     pub fn writer_for(&self, path: &Path) -> WriterHandle {
         let mut map = self.writers.lock().unwrap_or_else(|e| e.into_inner());
@@ -835,16 +1042,23 @@ impl Services {
     }
 
     /// Model list for `conn` at revision `conn_rev`, single-flighted:
-    /// concurrent callers for the same revision share one HTTP fetch and
-    /// one `watch` publish. Fresh cache values (same revision, <5 min)
-    /// return without any request. Errors publish into the cache too, so
-    /// every waiter sees the same failure instead of stampeding.
+    /// the fetch runs as a supervised service task (never inline in a
+    /// caller), so cancelling a caller cannot wedge the in-flight
+    /// marker; joiners wait on the cache `watch` for a publish *newer*
+    /// than the value they saw before claiming/joining (so a stale
+    /// error or expired success already cached is never handed to the
+    /// caller who triggered the refetch), and a timeout is an
+    /// *error*, never a silent empty list. Fresh successes serve from
+    /// cache for 5 minutes; errors are never served from cache (the
+    /// next caller refetches — see `ModelCache::fresh`).
     pub async fn models_for(
         &self,
         conn: &Connection,
         conn_rev: u64,
     ) -> Result<Arc<Vec<ModelEntry>>, String> {
-        {
+        // The cache sequence as seen before claiming/joining: the wait
+        // below only accepts a publish newer than this.
+        let seen_seq = {
             let c = self.model_cache.borrow();
             if c.fresh(conn_rev) {
                 return match &c.error {
@@ -852,58 +1066,83 @@ impl Services {
                     None => Ok(c.entries.clone()),
                 };
             }
-        }
-        let mut guard = self.model_inflight.lock().await;
-        if guard.is_some_and(|rev| rev == conn_rev) {
-            drop(guard);
-            let mut rx = self.model_cache.subscribe();
-            let _ = tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    {
-                        let c = rx.borrow();
-                        if c.conn_rev == conn_rev && c.fetched_at.is_some() {
-                            return;
-                        }
-                    }
-                    if rx.changed().await.is_err() {
-                        return;
-                    }
-                }
-            })
-            .await;
-            let c = rx.borrow().clone();
-            return match &c.error {
-                Some(e) => Err(e.clone()),
-                None => Ok(c.entries.clone()),
-            };
-        }
-        *guard = Some(conn_rev);
-        drop(guard);
-
-        let out = match conn::list_models(&self.http, conn).await {
-            Ok(list) => {
-                let arc = Arc::new(list);
-                let _ = self.model_cache.send(ModelCache {
-                    conn_rev,
-                    fetched_at: Some(Instant::now()),
-                    entries: arc.clone(),
-                    error: None,
-                });
-                Ok(arc)
-            }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                let _ = self.model_cache.send(ModelCache {
-                    conn_rev,
-                    fetched_at: Some(Instant::now()),
-                    entries: Arc::new(Vec::new()),
-                    error: Some(msg.clone()),
-                });
-                Err(msg)
+            c.seq
+        };
+        // Claim the fetch, or join the one already running for this rev.
+        // A marker older than the fetch budget is stale (its task died
+        // without clearing): steal it and fetch again.
+        let (claim, token) = {
+            let mut guard = self.model_inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh_marker = guard.is_some_and(|(rev, _, at)| {
+                rev == conn_rev && at.elapsed() < Duration::from_secs(35)
+            });
+            if fresh_marker {
+                (false, 0)
+            } else {
+                let token = self.model_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                *guard = Some((conn_rev, token, Instant::now()));
+                (true, token)
             }
         };
-        *self.model_inflight.lock().await = None;
-        out
+        if claim {
+            let http = self.http.clone();
+            let conn = conn.clone();
+            let cache_tx = self.model_cache.clone();
+            let inflight = self.model_inflight.clone();
+            let seq_counter = self.model_seq.clone();
+            self.spawn_service(async move {
+                // Drop guard: clear *this fetch's* marker (matched by
+                // unique token) on every exit path — completion, error,
+                // panic — so it can never wedge, and a slow fetch can
+                // never clear a newer fetch's marker for the same rev.
+                struct ClearOnDrop(Arc<StdMutex<Option<(u64, u64, Instant)>>>, u64);
+                impl Drop for ClearOnDrop {
+                    fn drop(&mut self) {
+                        if let Ok(mut g) = self.0.lock() {
+                            if matches!(g.as_ref(), Some((_, tok, _)) if *tok == self.1) {
+                                *g = None;
+                            }
+                        }
+                    }
+                }
+                let _guard = ClearOnDrop(inflight, token);
+                let (entries, error) = match conn::list_models(&http, &conn).await {
+                    Ok(list) => (Arc::new(list), None),
+                    Err(e) => (Arc::new(Vec::new()), Some(format!("{e:#}"))),
+                };
+                let seq = seq_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = cache_tx.send_replace(ModelCache {
+                    seq,
+                    conn_rev,
+                    fetched_at: Some(Instant::now()),
+                    entries,
+                    error,
+                });
+            });
+        }
+        // Wait for a publish newer than `seen_seq` for this revision.
+        let mut rx = self.model_cache.subscribe();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            {
+                let c = rx.borrow();
+                if c.seq > seen_seq && c.conn_rev == conn_rev && c.fetched_at.is_some() {
+                    return match &c.error {
+                        Some(e) => Err(e.clone()),
+                        None => Ok(c.entries.clone()),
+                    };
+                }
+            }
+            let remain = deadline.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                return Err("timed out waiting for the model list".to_string());
+            }
+            match tokio::time::timeout(remain, rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Err("model cache closed".to_string()),
+                Err(_) => return Err("timed out waiting for the model list".to_string()),
+            }
+        }
     }
 }
 
@@ -957,7 +1196,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn session_drain_obeys_virtual_time() {
         // Paused clock: the 50 ms drain deadline elapses in virtual time
-        // without any real sleeping (F1 paused-time test).
+        // without any real sleeping.
         let mut session = Session::new();
         session.spawn(async {
             std::future::pending::<()>().await;
@@ -976,6 +1215,195 @@ mod tests {
         });
         let aborted = session.drain(Duration::from_millis(50)).await;
         assert_eq!(aborted, 1);
+    }
+
+    #[tokio::test]
+    async fn store_worker_survives_a_panicking_job() {
+        let w = StoreWorker::spawn("test-panic");
+        let r: Result<i32, String> = w.run(|| panic!("boom")).await;
+        assert!(r.is_err(), "the panicking job reports an error");
+        let ok = w.run(|| Ok(42)).await.unwrap();
+        assert_eq!(ok, 42, "the worker keeps serving after a panic");
+    }
+
+    #[tokio::test]
+    async fn flush_distinguishes_pending_from_failed_and_retries() {
+        let services = Services::new().unwrap();
+        let base = std::env::temp_dir().join(format!("tarpi-flush-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // The parent path is a regular file: the write cannot proceed.
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("chat.jsonl");
+        let w = services.writer_for(&path);
+        let rev = w.publish_bytes_auto(b"payload".to_vec());
+        let first = w.flush(rev, Duration::from_secs(5)).await;
+        assert!(
+            matches!(&first, Err(FlushError::Failed(_))),
+            "blocked write is Failed, got {first:?}"
+        );
+        // A rev that was never published is Pending, not Failed.
+        let pending = w.flush(999, Duration::from_millis(100)).await;
+        assert!(matches!(pending, Err(FlushError::Pending)), "got {pending:?}");
+        // Unblock: the retained snapshot retries and lands.
+        std::fs::remove_file(&blocker).unwrap();
+        std::fs::create_dir_all(&blocker).unwrap();
+        w.flush(rev, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"payload");
+        // And a later flush of the same rev is a clean Ok, not the stale error.
+        w.flush(rev, Duration::from_secs(1)).await.unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn models_for_cancelled_caller_does_not_wedge_the_marker() {
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let mut c = Connection::new("llamacpp", "t").unwrap();
+        c.url = "http://127.0.0.1:1".to_string();
+        let s2 = services.clone();
+        let c2 = c.clone();
+        let task = services
+            .spawn_service_handle(async move {
+                let _ = s2.models_for(&c2, 3).await;
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        task.abort();
+        // The fetch itself (a refused connection) fails fast; the marker
+        // must be cleared by the fetch task's drop guard either way, and
+        // the next call must fail promptly — not wedge for 30 s and then
+        // return an empty Ok.
+        let t0 = Instant::now();
+        let r = services.models_for(&c, 3).await;
+        assert!(r.is_err(), "refused fetch is an error, got {r:?}");
+        assert!(t0.elapsed() < Duration::from_secs(10), "promptly: {:?}", t0.elapsed());
+        // The drop guard clears the marker as the fetch task ends (just
+        // after it publishes); poll briefly instead of racing it. A
+        // second call now also refetches (errors are never fresh), so
+        // wait for that fetch's guard too.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if services.model_inflight.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "in-flight marker wedged");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn models_for_caller_triggering_refetch_gets_the_new_result() {
+        // Regression (stale-while-revalidate): with the server down the
+        // first call caches an error; when the server comes back, the
+        // *next* caller triggers the refetch and must receive that
+        // refetch's result — not the stale cached error it saw when it
+        // claimed. (The old wait loop matched revision+fetched_at and
+        // returned the stale entry immediately.)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener); // nothing listening yet: first call fails
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let mut c = Connection::new("chat", "t").unwrap();
+        c.url = format!("http://{addr}");
+        let first = services.models_for(&c, 11).await;
+        assert!(first.is_err(), "refused while down: {first:?}");
+        // Server comes up on the same port and answers /v1/models.
+        let server = services
+            .spawn_service_handle(async move {
+                let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { break };
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let body = r#"{"data":[{"id":"fresh-model"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            })
+            .unwrap();
+        let second = services.models_for(&c, 11).await;
+        let entries = second.expect("the refetching caller gets the new list, not the stale error");
+        assert_eq!(entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["fresh-model"]);
+        server.abort();
+    }
+
+    #[test]
+    fn model_cache_errors_are_never_fresh_successes_are() {
+        let mut c = ModelCache::default();
+        assert!(!c.fresh(1), "empty cache is not fresh");
+        c.conn_rev = 7;
+        c.fetched_at = Some(Instant::now());
+        c.error = None;
+        assert!(c.fresh(7), "fresh success");
+        assert!(!c.fresh(8), "wrong revision");
+        c.error = Some("boom".to_string());
+        assert!(!c.fresh(7), "an error is recorded for waiters, never served as fresh");
+    }
+
+    #[tokio::test]
+    async fn flush_all_writers_reports_unflushed_and_retries() {
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let base = std::env::temp_dir().join(format!("tarpi-flushall-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let bad = services.writer_for(&blocker.join("chat.jsonl"));
+        bad.publish_bytes_auto(b"stuck".to_vec());
+        let good_path = base.join("good.jsonl");
+        let good = services.writer_for(&good_path);
+        good.publish_bytes_auto(b"fine".to_vec());
+        let stuck = services.flush_all_writers(Duration::from_millis(400)).await;
+        assert_eq!(stuck, 1, "the blocked writer is reported, the good one landed");
+        assert_eq!(std::fs::read(&good_path).unwrap(), b"fine");
+        std::fs::remove_file(&blocker).unwrap();
+        std::fs::create_dir_all(&blocker).unwrap();
+        assert_eq!(services.flush_all_writers(Duration::from_secs(5)).await, 0);
+        assert_eq!(std::fs::read(blocker.join("chat.jsonl")).unwrap(), b"stuck");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn flush_all_waits_while_writes_make_progress() {
+        // `timeout` is an idle budget: as long as acks keep advancing,
+        // flush_all keeps waiting (a slow drain is not cut off at the
+        // total deadline); the blocked writer is only reported after
+        // a full idle window with no progress anywhere.
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let base = std::env::temp_dir().join(format!("tarpi-flushall-progress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let bad = services.writer_for(&blocker.join("chat.jsonl"));
+        bad.publish_bytes_auto(b"stuck".to_vec());
+        let good = services.writer_for(&base.join("good.jsonl"));
+        good.publish_bytes_auto(b"fine".to_vec());
+        // Simulate ongoing progress elsewhere: bump the good writer's
+        // ack for ~1.5 s (as if a long queue were draining).
+        let ack_tx = good.inner.ack_tx.clone();
+        let bumper = std::thread::spawn(move || {
+            for v in 2..40u64 {
+                ack_tx.send_replace(v);
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let t0 = Instant::now();
+        let stuck = services.flush_all_writers(Duration::from_millis(250)).await;
+        let elapsed = t0.elapsed();
+        bumper.join().unwrap();
+        assert_eq!(stuck, 1, "only the blocked writer remains");
+        assert!(
+            elapsed >= Duration::from_secs(1),
+            "flush_all outlived its 250ms timeout while progress continued: {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
@@ -1013,6 +1441,7 @@ mod tests {
             reasoning: None,
         }]);
         services.model_cache.send(ModelCache {
+            seq: 1,
             conn_rev: 7,
             fetched_at: Some(Instant::now()),
             entries: entries.clone(),
@@ -1074,7 +1503,10 @@ mod tests {
         std::fs::write(&path, b"hand edited").unwrap();
         w.publish_bytes(2, b"ours-again".to_vec());
         let err = w.flush(2, Duration::from_millis(500)).await.unwrap_err();
-        assert!(err.contains("changed on disk"), "{err}");
+        assert!(
+            matches!(&err, FlushError::Failed(m) if m.contains("changed on disk")),
+            "{err:?}"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"hand edited");
         let _ = std::fs::remove_file(&path);
     }

@@ -2472,7 +2472,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 /// Open the manager in the chat's own terminal and run it until it is quit.
 /// `avatar` / `char_name`: the character of the chat it was opened from.
 /// Whatever was saved is in `~/.config/tarpi/lorebooks/` when this returns.
-/// The `/lore` manager as a Phase-2 screen state (§4.6): owned by the
+/// The `/lore` manager as a screen state: owned by the
 /// main loop, which draws it and routes events to it. The spell-check
 /// underline refresh that used to wake this loop on a timer now happens
 /// on the loop's tick (see `on_tick`).

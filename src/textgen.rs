@@ -931,7 +931,7 @@ pub struct TgPrompt {
     pub warn: Option<String>,
 }
 
-/// Owned snapshot of everything [`build_prompt`] reads (ASYNC_PLAN D3):
+/// Owned snapshot of everything [`build_prompt`] reads:
 /// built on the UI task at dispatch, built *from* on a lane worker, so
 /// the prompt build never borrows `App`. Byte-identical output to the
 /// borrowed path by construction (same builder, owned copies).
@@ -3209,7 +3209,7 @@ mod tests {
 
     #[test]
     fn owned_inputs_build_identically_to_borrowed() {
-        // Phase 3 (D3): the lane-built owned path must be byte-identical
+        // the lane-built owned path must be byte-identical
         // to the borrowed path that ran on the UI task.
         let settings = settings("S {{description}}");
         let ch = card();

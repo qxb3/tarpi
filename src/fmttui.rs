@@ -71,7 +71,7 @@ pub(crate) struct MultiEdit {
     /// Shown on the bottom row instead of the usual keys, when there is no
     /// message and no `:` command.
     pub(crate) hint: Option<&'static str>,
-    /// Yanked clipboard text, harvested by the screen wrapper (§4.6).
+    /// Yanked clipboard text, harvested by the screen wrapper.
     pub(crate) clipboard: Option<String>,
 }
 
@@ -146,7 +146,7 @@ struct Tui {
     quit: bool,
     rows_rect: Rect,
     /// Clipboard text yanked in a modal editor, for the loop to run as
-    /// an External-lane job (§4.6 Effects; the result lands as a status).
+    /// an External-lane job.
     pending_clipboard: Option<String>,
     save_requested: bool,
 }
@@ -384,7 +384,7 @@ impl Tui {
     }
 
     fn save(&mut self) {
-        // Phase 4: the actual write runs as a lane job (the screen
+        // the actual write runs as a lane job (the screen
         // wrapper harvests this flag); nothing touches disk here.
         self.save_requested = true;
     }
@@ -1248,7 +1248,7 @@ pub(crate) struct FmtAction {
     pub save: Option<(Formatting, bool)>,
 }
 
-/// The `/formatting` manager as a Phase-2 screen state (§4.6): owned by
+/// The `/formatting` manager as a screen state: owned by
 /// the main loop, which draws it and routes events to it; generation and
 /// ticks keep flowing behind it.
 pub(crate) struct FmtScreen {

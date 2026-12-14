@@ -65,7 +65,7 @@ struct State {
     actor_handle: Option<tokio::task::JoinHandle<()>>,
     /// Why the last request failed, until `take_error` hands it out
     /// (only when no inbox is attached; with one, the error travels as
-    /// a `UiMsg::TokenError` edge instead — §4.5).
+    /// a `UiMsg::TokenError` edge instead —).
     last_error: Option<String>,
 }
 
@@ -88,7 +88,7 @@ struct TokenJob {
     backend: Backend,
 }
 
-/// The token counter as an actor (§4.5): the UI *pushes* the newest
+/// The token counter as an actor: the UI *pushes* the newest
 /// (backend, text) when the prompt fingerprint changes (`request`);
 /// the actor counts it on the Prompt lane, publishes exact totals on
 /// a `watch`, and reports failures as inbox edges. The old

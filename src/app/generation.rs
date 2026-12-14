@@ -4,7 +4,7 @@
 use super::*;
 
 impl App {
-    /// Snapshot everything the prompt builder reads (Phase 3, D3):
+    /// Snapshot everything the prompt builder reads:
     /// owned clones taken at dispatch; the build itself runs on a lane.
     pub(crate) fn prompt_inputs(
         &self,
@@ -38,7 +38,7 @@ impl App {
         }
     }
 
-    /// Dispatch a prompt build to the Prompt lane, stamped (Phase 3).
+    /// Dispatch a prompt build to the Prompt lane, stamped.
     /// The result arrives as `UiMsg::PromptReady`; `apply_prompt_ready`
     /// matches it to the pending generation/view by job id.
     pub(super) fn dispatch_prompt_job(&mut self, inputs: textgen::PromptInputs, stamp: Stamp) {
@@ -119,7 +119,10 @@ impl App {
         let id = self.gen_id;
         let tx = self.gen_tx.clone();
         self.pending_thinking_flipped = false;
-        self.gen_handle = Some(tokio::spawn(conn::run(
+        // Session-owned (not a bare spawn): the handle only exists so
+        // Esc can abort this one job; panics surface on the tick poll
+        // and `conn::run` itself guards the streaming path.
+        self.gen_handle = Some(self.session.spawn(conn::run(
             direct,
             id,
             tx,
@@ -296,7 +299,7 @@ impl App {
             self.set_status(NO_CONNECTION, true);
             return;
         };
-        // Phase 3: the prompt is built on the Prompt lane from an owned
+        // the prompt is built on the Prompt lane from an owned
         // snapshot, stamped; generation starts when the result lands
         // (`apply_prompt_ready`). Without an inbox (tests), build inline.
         if self.inbox_tx.is_none() {

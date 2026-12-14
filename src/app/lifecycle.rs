@@ -25,7 +25,6 @@ impl App {
                 self.set_mouse(true);
             }
         }
-        self.collect_import();
         self.promote_import_ask();
         self.promote_lore_ask();
         if let Some((_, _, when)) = &self.status {
@@ -62,11 +61,11 @@ impl App {
     /// Turn the terminal's mouse reporting on or off.
     pub(super) fn set_mouse(&mut self, on: bool) {
         self.mouse = on;
-        // Terminal side effect (§4.6): queued, executed by the loop owner.
+        // Terminal side effect: queued, executed by the loop owner.
         self.effects.push(crate::services::Effect::SetMouse(on));
     }
 
-    /// Wire the token actor's failure edge into the UI inbox (§4.5).
+    /// Wire the token actor's failure edge into the UI inbox.
     pub(crate) fn attach_token_inbox(
         &mut self,
         tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
@@ -96,13 +95,13 @@ impl App {
         if self.is_generating() {
             self.cancel_generation().await;
         }
-        // A download that is still going has nowhere to land.
-        if let Some((job, _)) = self.import_job.take() {
-            job.abort();
-        }
-        // Flush-before-exit (§4.7): the newest snapshot reaches disk (or
+        // A download that is still going has nowhere to land: forget
+        // it here (the session drain at teardown cancels/aborts the
+        // fetch job, and its late report finds no loop attached).
+        self.import_running = None;
+        // Flush-before-exit: the newest snapshot reaches disk (or
         // the loss is reported) before the screen goes away.
-        self.flush_chat().await;
+        self.flush_chat_with(Duration::from_secs(10)).await;
         self.should_quit = true;
     }
 
@@ -114,7 +113,7 @@ impl App {
     }
 
     /// Point the chat writer at the current chat file (after an
-    /// in-place chat replacement such as `/new`, §4.3).
+    /// in-place chat replacement such as `/new`).
     pub(crate) fn bind_chat_writer(&mut self) {
         self.chat_writer = self.services.writer_for(
             &crate::chatstore::path_for(&self.chat.avatar, &self.chat.file)
@@ -124,34 +123,39 @@ impl App {
     }
 
     /// Mark the chat dirty and publish a snapshot to its writer actor
-    /// (§4.3): serialization + fs now happen in the writer, off the UI
+    ///: serialization + fs now happen in the writer, off the UI
     /// task; a burst of marks coalesces to the newest snapshot.
     pub(crate) fn mark_dirty(&mut self) {
         self.chat_rev += 1;
         let rev = self.chat_rev;
         self.dirty_rev = rev;
         let lines = self.chat.lines();
-        self.chat_writer.publish(
-            rev,
-            SnapshotData::Write(Box::new(move |path| {
-                crate::chatstore::write_guarded(path, &lines).map_err(|e| format!("{e:#}"))
-            })),
-        );
+        self.chat_writer
+            .publish(rev, SnapshotData::ChatLines(std::sync::Arc::new(lines)));
     }
 
     /// Flush the newest published chat snapshot (contract #8): await its
     /// ack with a deadline; a refusal (hand edit / changed elsewhere)
     /// surfaces on the status row exactly where the sync save put it.
     pub async fn flush_chat(&mut self) {
+        self.flush_chat_with(Duration::from_secs(2)).await;
+    }
+
+    /// Flush with an explicit deadline (quit paths pass a longer one):
+    /// a *failed* write is an error; a *pending* one is not data loss —
+    /// the snapshot stays in the mailbox and the next flush retries it.
+    pub async fn flush_chat_with(&mut self, timeout: Duration) {
         if self.dirty_rev == 0 {
             return;
         }
-        if let Err(e) = self
-            .chat_writer
-            .flush(self.dirty_rev, Duration::from_secs(2))
-            .await
-        {
-            self.set_status(format!("could not save chat: {e}"), true);
+        match self.chat_writer.flush(self.dirty_rev, timeout).await {
+            Ok(()) => {}
+            Err(crate::services::FlushError::Failed(e)) => {
+                self.set_status(format!("could not save chat: {e}"), true);
+            }
+            Err(crate::services::FlushError::Pending) => {
+                self.set_status("chat save still in progress (will finish writing)".to_string(), false);
+            }
         }
     }
 

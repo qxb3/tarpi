@@ -1168,7 +1168,7 @@ Everything tarpi needs is its own: cards in `~/.config/tarpi/characters/`, perso
 
 ### Architecture (async)
 
-One tokio runtime drives everything (`src/services.rs`, `ASYNC_PLAN.md` has the full design):
+One tokio runtime drives everything (`src/services.rs`):
 
 - **Services** (process-wide, built once): one shared HTTP client, worker **lanes** with permit budgets (Save, Prompt, fancy-regex, Scan, Parse, External), a path-keyed **writer registry**, the model-list cache, and supervised task handles.
 - **Sessions** (per chat round): a cancellation token + `JoinSet` owning everything spawned for that round; round switches and quit drain them (cancel → flush saves → join).

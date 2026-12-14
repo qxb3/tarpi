@@ -2,7 +2,7 @@
 //! seconds, whether it answers (the same probe as `t` in `/api`), so the top
 //! bar can show the connection in red while it does not.
 //!
-//! Phase 3 (§4.5): an actor owns the probing. The UI pushes the current
+//! an actor owns the probing. The UI pushes the current
 //! `(connection, generating)` input on a `watch`; the actor probes on
 //! change (new connection: at once) and then every few seconds on an
 //! interval with `MissedTickBehavior::Skip`, yielding while a generation

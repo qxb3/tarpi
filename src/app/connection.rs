@@ -136,41 +136,22 @@ impl App {
     }
 
     pub(super) fn apply_settings(&mut self, mut settings: Value) {
-        persona::normalize(&mut settings);
-        sysprompt::normalize(&mut settings);
-        formatting::normalize(&mut settings);
-        // The active RP preset, re-read like the files above (hand edits
-        // and another terminal's activation apply from the next reply);
-        // the regex engine is rebuilt only when it actually changed.
-        // Skipped entirely when the preset file is unchanged since memory
-        // was last synced with disk — unsaved in-memory state can then
-        // never be clobbered by a refresh, and no re-parse is paid.
-        {
-            let active_id = crate::preset::active_id();
-            let cur_hash = active_id.as_deref().and_then(crate::preset::disk_hash);
-            let synced = cur_hash.is_some()
-                && cur_hash == self.preset_disk_hash
-                && matches!(&self.preset, Some(p) if Some(p.id.as_str()) == active_id.as_deref());
-            if !synced {
-                let fresh = crate::preset::current();
-                let changed = match (&self.preset, &fresh) {
-                    (None, None) => false,
-                    (Some(a), Some(b)) => a.id != b.id || a.canonical() != b.canonical(),
-                    _ => true,
-                };
-                if changed {
-                    self.preset = fresh;
-                    self.refresh_regex_engine();
-                }
-                self.preset_disk_hash = cur_hash;
-            }
-        }
+        // Pure in-memory: persona/sysprompt come from the snapshots
+        // (refreshed off-thread by `kick_file_snapshot_check`), the
+        // preset is the in-memory active one. No directory scans, no
+        // file reads, no hashing on the UI thread — hand edits and
+        // other terminals' changes arrive via the background check
+        // kicked below and apply from the next tick/reply.
+        let persona_snap = self.persona_snapshot.clone();
+        persona::write_fields(&mut settings, &persona_snap);
+        let sys_snap = self.sysprompt_snapshot.clone();
+        sysprompt::write_fields(&mut settings, &sys_snap);
+        self.formatting_snapshot.apply(&mut settings);
         if let Some(c) = &self.conn {
             conn::overlay(&mut settings, c);
         }
-        let p = persona::current();
-        self.user_name = p.name;
-        self.persona_title = p.title;
+        self.user_name = persona_snap.name.clone();
+        self.persona_title = persona_snap.title.clone();
         if let Some(pu) = settings.get("power_user") {
             self.persona = jstr(pu, "persona_description");
             self.persona_position = ji64(pu, "persona_description_position", 0);
@@ -181,5 +162,109 @@ impl App {
         self.label = label;
         self.settings = settings;
         self.settings_ver += 1;
+        self.kick_file_snapshot_check();
+    }
+
+    /// Kick a background check of the persona / sysprompt / active
+    /// preset files: persona and sysprompt on their store workers
+    /// (queued behind any in-flight mutation on the same worker, so
+    /// the check sees post-mutation state), the preset fingerprint +
+    /// conditional reload on the blocking pool. A no-change result
+    /// clears the running flag silently; changed snapshots return as
+    /// `UiMsg::FileSnapshotsReady` and are applied by
+    /// `apply_file_snapshots`. At most one check runs at a time.
+    pub(crate) fn kick_file_snapshot_check(&mut self) {
+        if self.file_check_running {
+            return;
+        }
+        let Some(inbox) = self.inbox_tx.clone() else {
+            return;
+        };
+        self.file_check_running = true;
+        let services = self.services.clone();
+        let persona_snap = self.persona_snapshot.clone();
+        let sys_snap = self.sysprompt_snapshot.clone();
+        let preset_snap = self.preset.clone();
+        let preset_fp = self.preset_fingerprint;
+        let formatting_snap = self.formatting_snapshot.clone();
+        self.session.spawn(async move {
+            let persona_now = services
+                .store_worker("persona")
+                .run(|| Ok(crate::persona::current()))
+                .await
+                .unwrap_or_else(|_| persona_snap.clone());
+            let sys_now = services
+                .store_worker("sysprompt")
+                .run(|| Ok(crate::sysprompt::current()))
+                .await
+                .unwrap_or_else(|_| sys_snap.clone());
+            let (preset_now, fp_now, formatting_now) = tokio::task::spawn_blocking(move || {
+                let active = crate::preset::active_id();
+                let fp = active.as_deref().and_then(crate::preset::disk_fingerprint);
+                let unchanged = fp == preset_fp
+                    && matches!(&preset_snap, Some(p) if Some(p.id.as_str()) == active.as_deref());
+                let preset = if unchanged {
+                    None
+                } else {
+                    crate::preset::current()
+                };
+                let formatting = crate::formatting::Formatting::load()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                (preset, fp, formatting)
+            })
+            .await
+            .unwrap_or_else(|_| (None, preset_fp, formatting_snap.clone()));
+            let changed = persona_now != persona_snap
+                || sys_now != sys_snap
+                || formatting_now != formatting_snap
+                || preset_now.is_some();
+            let payload = changed.then(|| crate::services::FileSnapshots {
+                persona: persona_now,
+                sysprompt: sys_now,
+                preset: preset_now,
+                formatting: formatting_now,
+                preset_fingerprint: fp_now,
+            });
+            let _ = inbox
+                .send(crate::services::UiMsg::FileSnapshotsReady(payload))
+                .await;
+        });
+    }
+
+    /// Apply a finished background snapshot check. Returns whether
+    /// anything visible changed (the caller then redraws). The preset
+    /// reload only replaces the in-memory active preset (and rebuilds
+    /// the regex engine) when its canonical form actually moved —
+    /// unsaved in-memory edits are never clobbered by a fingerprint
+    /// that merely moved.
+    pub(crate) fn apply_file_snapshots(
+        &mut self,
+        payload: Option<crate::services::FileSnapshots>,
+    ) -> bool {
+        self.file_check_running = false;
+        let Some(snap) = payload else {
+            return false;
+        };
+        self.persona_snapshot = snap.persona;
+        self.sysprompt_snapshot = snap.sysprompt;
+        self.formatting_snapshot = snap.formatting;
+        self.preset_fingerprint = snap.preset_fingerprint;
+        if let Some(fresh) = snap.preset {
+            let changed = match (&self.preset, &fresh) {
+                (None, _) => true,
+                (Some(a), b) => a.id != b.id || a.canonical() != b.canonical(),
+            };
+            self.preset = Some(fresh);
+            if changed {
+                self.refresh_regex_engine();
+            }
+        }
+        // Re-apply the held settings value over the new snapshots
+        // (this also kicks the confirming no-change check).
+        let settings = self.settings.clone();
+        self.apply_settings(settings);
+        true
     }
 }

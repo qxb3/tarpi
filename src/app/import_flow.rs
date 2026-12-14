@@ -10,114 +10,129 @@ impl App {
     /// The card lands in the data folder, which under `tarpi connect` is the
     /// copy that the running sync uploads, so the other devices get it too.
     pub(super) async fn start_import(&mut self, arg: String) {
-        if self.import_job.is_some() {
+        if self.import_running.is_some() {
             self.set_status("an import is already running", false);
             return;
         }
-        let job = tokio::spawn(async move {
-            let ready = crate::import::prepare(&arg).await?;
-            Ok::<_, anyhow::Error>(ready)
-        });
         self.status = None;
-        self.import_job = Some((job, Instant::now()));
-    }
-
-    /// Pick up the result of `/import` once it is done (called on every tick).
-    pub(super) fn collect_import(&mut self) {
-        if !self.import_job.as_ref().is_some_and(|(j, _)| j.is_finished()) {
-            return;
-        }
-        let Some((job, _)) = self.import_job.take() else {
+        self.import_running = Some(Instant::now());
+        let Some(inbox) = self.inbox_tx.clone() else {
+            // No loop attached (tests): fetch inline as before.
+            let res = crate::import::prepare(&arg).await;
+            self.apply_import_prepared(match res {
+                Ok(ready) => Ok(ready),
+                Err(e) => Err(format!("{:#}", e).split_whitespace().collect::<Vec<_>>().join(" ")),
+            });
             return;
         };
-        match job.now_or_never() {
-            Some(Ok(Ok(ready))) => self.import_ready(ready),
-            Some(Ok(Err(e))) => {
-                // One row: the message may have line breaks (a download that failed several ways).
-                let msg = format!("{:#}", e).split_whitespace().collect::<Vec<_>>().join(" ");
-                self.set_status(format!("import failed: {}", msg), true);
-            }
-            Some(Err(_)) => self.set_status("import failed (stopped)", true),
-            None => {}
+        // Session-owned fetch job (not a bare spawn): it reports over
+        // the inbox, and a panicked fetch still clears the running
+        // flag because the report goes through `catch_unwind`.
+        self.session.spawn(async move {
+            use futures_util::FutureExt;
+            let res = std::panic::AssertUnwindSafe(crate::import::prepare(&arg))
+                .catch_unwind()
+                .await;
+            let out = match res {
+                Ok(Ok(ready)) => Ok(ready),
+                Ok(Err(e)) => Err(format!("{:#}", e)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")),
+                Err(_) => Err("stopped".to_string()),
+            };
+            let _ = inbox.send(crate::services::UiMsg::ImportPrepared(out)).await;
+        });
+    }
+
+    /// Apply a finished `/import` fetch (`UiMsg::ImportPrepared`).
+    pub(crate) fn apply_import_prepared(
+        &mut self,
+        res: Result<crate::import::Ready, String>,
+    ) {
+        self.import_running = None;
+        match res {
+            Ok(ready) => self.dispatch_import_plan(ready),
+            Err(msg) => self.set_status(format!("import failed: {}", msg), true),
         }
     }
 
-    /// The card is read: a name that is already taken is asked about first
-    /// (and a *Yes* saves it as `Name-1`, `Name-2`, ...); any other card is
-    /// saved at once.
-    fn import_ready(&mut self, ready: crate::import::Ready) {
-        let base = charstore::stem_for(&ready.name, &ready.file_name);
-        if !charstore::stem_taken(&base) && !charstore::name_taken(&ready.name) {
-            self.import_saved(ready);
+    /// The card is read: hand it to the charstore worker, where the
+    /// duplicate-name check and (when the name is free) the save run as
+    /// one serialized unit — no other charstore operation can slip a
+    /// card in between the check and the write. The result returns as
+    /// `UiMsg::ImportPlanned` and is applied by
+    /// [`App::apply_import_planned`].
+    fn dispatch_import_plan(&mut self, ready: crate::import::Ready) {
+        let Some(inbox) = self.inbox_tx.clone() else {
+            // No loop attached (tests): plan inline as before.
+            let plan = crate::import::plan(ready);
+            self.apply_import_planned(plan);
             return;
-        }
-        let (new_name, stem) = charstore::duplicate_name(&ready.name, &ready.file_name);
-        let character = if ready.name.trim().is_empty() {
-            base.clone()
-        } else {
-            ready.name.trim().to_string()
         };
-        let avatar = format!("{}.png", stem);
-        let lorebook = card_lorebook(&ready, &avatar);
-        self.import_pending.push(ImportAsk::new(
-            character.clone(),
-            new_name.clone(),
-            lorebook,
-            ready,
-        ));
-        self.promote_import_ask();
-        self.set_status(
-            format!(
-                "\"{}\" is already in your characters \u{2014} import it as \"{}\" ({})?",
-                character, new_name, avatar
-            ),
-            false,
-        );
+        let services = self.services.clone();
+        self.session.spawn(async move {
+            let plan = services
+                .charstore
+                .run(move || Ok(crate::import::plan(ready)))
+                .await
+                .unwrap_or_else(|e| crate::import::Planned::Failed(e));
+            let _ = inbox.send(crate::services::UiMsg::ImportPlanned(plan)).await;
+        });
     }
 
-    /// Save a card that raised no question, then do what follows an import.
-    fn import_saved(&mut self, ready: crate::import::Ready) {
-        match crate::import::save(&ready) {
-            Ok(saved) => {
+    /// Apply a finished import plan (see [`crate::import::Planned`]).
+    pub(crate) fn apply_import_planned(&mut self, plan: crate::import::Planned) {
+        use crate::import::Planned;
+        match plan {
+            Planned::Saved { saved, lore, outdated } => {
                 report_import(&self.services, &saved);
-                self.imported(saved);
+                self.imported_with(saved, lore, outdated);
             }
-            Err(e) => {
-                let msg = format!("{:#}", e).split_whitespace().collect::<Vec<_>>().join(" ");
+            Planned::Ask { ready, character, new_name, lorebook } => {
+                // The numbered avatar the duplicate would get, for the
+                // status wording (the save re-derives it on confirm).
+                let stem = charstore::stem_for(&new_name, &ready.file_name);
+                let avatar = format!("{stem}.png");
+                self.import_pending.push(ImportAsk::new(
+                    character.clone(),
+                    new_name.clone(),
+                    lorebook,
+                    ready,
+                ));
+                self.promote_import_ask();
+                self.set_status(
+                    format!(
+                        "\"{}\" is already in your characters \u{2014} import it as \"{}\" ({})?",
+                        character, new_name, avatar
+                    ),
+                    false,
+                );
+            }
+            Planned::Failed(msg) => {
                 self.set_status(format!("import failed: {}", msg), true);
             }
         }
     }
 
     /// What happens after a card was written: if it carries a lorebook not
-    /// copied yet, ask whether to copy it into `/lore` and link it.
-    fn imported(&mut self, saved: charstore::Saved) {
+    /// copied yet, ask whether to copy it into `/lore` and link it. The
+    /// lorebook probing already happened on the charstore worker; this
+    /// only builds the ask and the status line.
+    fn imported_with(
+        &mut self,
+        saved: charstore::Saved,
+        lore: Option<(String, usize)>,
+        outdated: bool,
+    ) {
         let name = if saved.name.is_empty() {
             saved.avatar.clone()
         } else {
             saved.name.clone()
         };
-        let ask = charstore::get(&saved.avatar)
-            .and_then(|card| crate::lorestore::from_card(&card, &saved.avatar, &saved.avatar))
-            .ok()
-            // Not again when this card's book is already among the user's
-            // lorebooks. A copy remembers its character, so a book of the same
-            // name from another character does not count (only older copies,
-            // with no character, go by name).
-            .filter(|imp| {
-                !crate::lorestore::list()
-                    .0
-                    .iter()
-                    .any(|b| b.is_copy_of(&saved.avatar, &imp.book.name))
-            })
-            .map(|imp| {
-                LoreAsk::new(
-                    saved.avatar.clone(),
-                    name.clone(),
-                    imp.book.name.clone(),
-                    imp.book.entries.len(),
-                )
-            });
+        let ask = lore.map(|(book_name, entries)| {
+            LoreAsk::new(saved.avatar.clone(), name.clone(), book_name, entries)
+        });
         let asking = ask.is_some();
         if let Some(a) = ask {
             self.lore_pending.push(a);
@@ -125,7 +140,7 @@ impl App {
         }
         // A card imported again may carry a changed lorebook while the
         // copy made earlier is still the one in use: say so.
-        let outdated = !asking && !crate::lorestore::outdated_copies(&saved.avatar).is_empty();
+        let outdated = !asking && outdated;
         self.set_status(
             format!(
                 "imported \"{}\" ({}) \u{2014} {}",
@@ -191,48 +206,104 @@ impl App {
                 let Some(a) = self.import_ask.take() else {
                     return;
                 };
-                let saved = match crate::import::save(&a.ready) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let mut a = a;
-                        a.note = Some(format!("could not import: {:#}", e));
-                        self.import_ask = Some(a);
-                        return;
-                    }
+                let Some(inbox) = self.inbox_tx.clone() else {
+                    self.import_ask = Some(a);
+                    self.set_status("import failed: no UI inbox", true);
+                    return;
                 };
-                report_import(&self.services, &saved);
-                let mut msg = format!(
-                    "imported duplicate \"{}\" as \"{}\" ({})",
-                    a.character, a.new_name, saved.avatar
-                );
-                let mut err = false;
-                if a.lorebook.is_some() {
-                    let result = charstore::get(&saved.avatar)
-                        .and_then(|card| crate::lorestore::from_card(&card, &saved.avatar, &saved.avatar))
-                        .map(|mut imp| {
-                            imp.book
-                                .characters
-                                .push(saved.avatar.trim_end_matches(".png").to_string());
-                            imp
+                // Save (which re-checks the duplicate name) and the
+                // lorebook copy run on the charstore worker as one
+                // serialized unit; the outcome returns as
+                // `UiMsg::ImportAskDone`.
+                let services = self.services.clone();
+                self.session.spawn(async move {
+                    let character = a.character.clone();
+                    let new_name = a.new_name.clone();
+                    let lorebook = a.lorebook.clone();
+                    let has_lorebook = lorebook.is_some();
+                    let ready = a.ready;
+                    let outcome = services
+                        .charstore
+                        .run(move || -> Result<crate::import::AskOutcome, String> {
+                            match crate::import::save(&ready) {
+                                Err(e) => Ok(crate::import::AskOutcome::Failed {
+                                    ready,
+                                    character,
+                                    new_name,
+                                    lorebook,
+                                    note: format!("could not import: {:#}", e),
+                                }),
+                                Ok(saved) => {
+                                    let mut msg = format!(
+                                        "imported duplicate \"{}\" as \"{}\" ({})",
+                                        character, new_name, saved.avatar
+                                    );
+                                    let mut err = false;
+                                    if has_lorebook {
+                                        let result = charstore::get(&saved.avatar)
+                                            .and_then(|card| {
+                                                crate::lorestore::from_card(
+                                                    &card,
+                                                    &saved.avatar,
+                                                    &saved.avatar,
+                                                )
+                                            })
+                                            .map(|mut imp| {
+                                                imp.book.characters.push(
+                                                    saved
+                                                        .avatar
+                                                        .trim_end_matches(".png")
+                                                        .to_string(),
+                                                );
+                                                imp
+                                            })
+                                            .and_then(crate::lorestore::add);
+                                        match result {
+                                            Ok(b) => msg.push_str(&format!(
+                                                " \u{2014} lorebook '{}' ({}) copied and linked",
+                                                b.name,
+                                                plural(b.entries.len(), "entry", "entries")
+                                            )),
+                                            Err(e) => {
+                                                err = true;
+                                                msg.push_str(&format!(
+                                                    " \u{2014} could not copy its lorebook: {:#}",
+                                                    e
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    Ok(crate::import::AskOutcome::Done { msg, err })
+                                }
+                            }
                         })
-                        .and_then(crate::lorestore::add);
-                    match result {
-                        Ok(b) => msg.push_str(&format!(
-                            " \u{2014} lorebook '{}' ({}) copied and linked",
-                            b.name,
-                            plural(b.entries.len(), "entry", "entries")
-                        )),
-                        Err(e) => {
-                            err = true;
-                            msg.push_str(&format!(
-                                " \u{2014} could not copy its lorebook: {:#}",
-                                e
-                            ));
-                        }
-                    }
-                }
+                        .await
+                        .unwrap_or_else(|e| crate::import::AskOutcome::Done {
+                            msg: format!("import failed: {e}"),
+                            err: true,
+                        });
+                    let _ = inbox
+                        .send(crate::services::UiMsg::ImportAskDone(outcome))
+                        .await;
+                });
+            }
+        }
+    }
+
+    /// Apply a finished confirmed-duplicate import (see
+    /// [`crate::import::AskOutcome`]): on failure the ask reopens with
+    /// the error on its edge, exactly as the inline save used to.
+    pub(crate) fn apply_import_ask_done(&mut self, outcome: crate::import::AskOutcome) {
+        use crate::import::AskOutcome;
+        match outcome {
+            AskOutcome::Done { msg, err } => {
                 self.set_status(msg, err);
                 self.promote_import_ask();
+            }
+            AskOutcome::Failed { ready, character, new_name, lorebook, note } => {
+                let mut ask = ImportAsk::new(character, new_name, lorebook, ready);
+                ask.note = Some(note);
+                self.import_ask = Some(ask);
             }
         }
     }
@@ -256,36 +327,106 @@ impl App {
                 self.promote_lore_ask();
             }
             LoreAskAction::Yes => {
-                let Some(a) = self.lore_ask.as_ref() else {
+                let Some(a) = self.lore_ask.take() else {
                     return;
                 };
-                let (avatar, character) = (a.avatar.clone(), a.character.clone());
-                let result = charstore::get(&avatar)
-                    .and_then(|card| crate::lorestore::from_card(&card, &avatar, &avatar))
-                    .map(|mut imp| {
-                        imp.book.characters.push(avatar.trim_end_matches(".png").to_string());
-                        imp
-                    })
-                    .and_then(crate::lorestore::add);
-                match result {
-                    Ok(b) => {
-                        self.lore_ask = None;
-                        self.set_status(
-                            format!(
-                                "lorebook '{}' ({} entries) copied and linked to {}",
-                                b.name,
-                                b.entries.len(),
-                                character
-                            ),
-                            false,
-                        );
-                        self.promote_lore_ask();
-                    }
-                    Err(e) => {
-                        if let Some(a) = self.lore_ask.as_mut() {
-                            a.note = Some(format!("could not copy: {:#}", e));
-                        }
-                    }
+                let Some(inbox) = self.inbox_tx.clone() else {
+                    // No loop attached (tests): put the ask back rather
+                    // than doing the read+write inline here.
+                    let mut a = a;
+                    a.note = Some("could not copy: no UI inbox".to_string());
+                    self.lore_ask = Some(a);
+                    return;
+                };
+                // The card read/decode and the lorebook write run on
+                // the charstore worker; the loop keeps drawing (and
+                // the ask window is gone meanwhile — a failure puts
+                // it back with its note, see `apply_lore_copy_done`).
+                let services = self.services.clone();
+                let avatar = a.avatar.clone();
+                let character = a.character.clone();
+                let book = a.book.clone();
+                let entries = a.entries;
+                self.set_status("copying lorebook\u{2026}", false);
+                // Fallback copies for the worker-died path (the closure
+                // moves the originals).
+                let avatar_fb = avatar.clone();
+                let character_fb = character.clone();
+                let book_fb = book.clone();
+                self.session.spawn(async move {
+                    let outcome = services
+                        .charstore
+                        .run(move || -> Result<crate::loreask::LoreCopyOutcome, String> {
+                            let result = charstore::get(&avatar)
+                                .and_then(|card| {
+                                    crate::lorestore::from_card(&card, &avatar, &avatar)
+                                })
+                                .map(|mut imp| {
+                                    imp.book.characters.push(
+                                        avatar.trim_end_matches(".png").to_string(),
+                                    );
+                                    imp
+                                })
+                                .and_then(crate::lorestore::add);
+                            Ok(match result {
+                                Ok(b) => crate::loreask::LoreCopyOutcome::Copied {
+                                    avatar,
+                                    character,
+                                    book: b.name,
+                                    entries: b.entries.len(),
+                                },
+                                Err(e) => crate::loreask::LoreCopyOutcome::Failed {
+                                    avatar,
+                                    character,
+                                    book,
+                                    entries,
+                                    note: format!("could not copy: {:#}", e),
+                                },
+                            })
+                        })
+                        .await
+                        .unwrap_or_else(|e| crate::loreask::LoreCopyOutcome::Failed {
+                            avatar: avatar_fb,
+                            character: character_fb,
+                            book: book_fb,
+                            entries,
+                            note: format!("could not copy: {e}"),
+                        });
+                    let _ = inbox
+                        .send(crate::services::UiMsg::LoreCopyDone(outcome))
+                        .await;
+                });
+            }
+        }
+    }
+    /// Apply a finished lorebook copy (see `LoreCopyOutcome`).
+    pub(crate) fn apply_lore_copy_done(&mut self, outcome: crate::loreask::LoreCopyOutcome) {
+        use crate::loreask::LoreCopyOutcome;
+        match outcome {
+            LoreCopyOutcome::Copied { avatar, character, book, entries } => {
+                // Only clear the ask if it is still this one (a queued
+                // ask may have been promoted while the copy ran).
+                if self.lore_ask.as_ref().is_some_and(|a| a.avatar == avatar) {
+                    self.lore_ask = None;
+                }
+                self.set_status(
+                    format!(
+                        "lorebook '{}' ({} entries) copied and linked to {}",
+                        book,
+                        entries,
+                        character
+                    ),
+                    false,
+                );
+                self.promote_lore_ask();
+            }
+            LoreCopyOutcome::Failed { avatar, character, book, entries, note } => {
+                if self.lore_ask.is_none() {
+                    let mut ask = crate::loreask::LoreAsk::new(avatar, character, book, entries);
+                    ask.note = Some(note);
+                    self.lore_ask = Some(ask);
+                } else {
+                    self.set_status(note, true);
                 }
             }
         }
@@ -302,20 +443,6 @@ fn report_import(services: &crate::services::Services, saved: &charstore::Saved)
     services.report(format!("imported character {} ({})", name, saved.avatar));
 }
 
-/// The lorebook in the waiting card, under the name it will get (`Name-1`
-/// when that name is taken): its entries.
-fn card_lorebook(ready: &crate::import::Ready, avatar: &str) -> Option<(String, usize)> {
-    let card = charstore::raw_card(&ready.bytes)
-        .ok()
-        .map(|raw| charstore::normalize(&raw))?;
-    let imp = crate::lorestore::from_card(&card, avatar, avatar).ok()?;
-    Some((
-        crate::lorestore::next_name(&imp.book.name),
-        imp.book.entries.len(),
-    ))
-}
-
-/// `1 entry`, `2 entries`.
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", n, if n == 1 { one } else { many })
 }

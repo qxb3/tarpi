@@ -103,7 +103,7 @@ struct Tui {
     models_err: Option<String>,
     mtx: Sender<ModelsMsg>,
     /// Shared services: the one HTTP client and the single-flight model
-    /// cache (keyed by `conn_rev`, ASYNC_PLAN F1).
+    /// cache (keyed by `conn_rev`).
     services: Arc<Services>,
     conn_rev: u64,
     /// Where the model picker drew its list, and the first entry shown.
@@ -532,7 +532,7 @@ impl Tui {
         let services = self.services.clone();
         let conn_rev = self.conn_rev;
         self.services.spawn_service(async move {
-            // Single-flighted through the services model cache (F1).
+            // Single-flighted through the services model cache.
             let res = services
                 .models_for(&c, conn_rev)
                 .await
@@ -1888,7 +1888,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 
 // ------------------------------------------------------------------- entry
 
-/// The `/api` manager as a Phase-2 screen state (§4.6): owned by the
+/// The `/api` manager as a screen state: owned by the
 /// main loop, which draws it, routes terminal events to it, and receives
 /// its probe/model results through the UI inbox (forwarded below under
 /// the screen's child cancellation token). Whatever was saved is in

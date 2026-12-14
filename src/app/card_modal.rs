@@ -4,7 +4,7 @@ use super::*;
 
 impl App {
     /// `/char-img`: show the card's picture in a square window. The
-    /// read + decode run on the Parse lane (Phase 3); the modal opens
+    /// read + decode run on the Parse lane; the modal opens
     /// when the stamped result lands (`UiMsg::ImageReady`).
     pub(super) async fn open_image_modal(&mut self) {
         let avatar = if self.character.avatar.trim().is_empty() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Async audit gate (ASYNC_PLAN F6): no blocking primitives in production
+"""Async audit gate: no blocking primitives in production
 code outside an explicit, reviewed allowlist.
 
 Scans src/**/*.rs (excluding #[cfg(test)] regions) for:
@@ -40,7 +40,7 @@ PATTERNS = [
 # (file suffix, pattern, reason) — reviewed claims, one per bounded site class.
 ALLOW: list[tuple[str, str, str]] = [
     # std::fs: sync store bodies that run on lanes/workers/writer blocking
-    # sections behind the Phase-1 async facades (never on the UI task).
+    # sections behind the async facades (never on the UI task).
     ("src/services.rs", "std::fs", "writer-actor blocking sections + stat guards"),
     ("src/chatstore.rs", "std::fs", "sync bodies via writer/lane facades"),
     ("src/charstore.rs", "std::fs", "sync bodies on the charstore store worker"),
@@ -69,16 +69,18 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/serve.rs", "std::sync::Mutex", "Scanner shared with the actor (lock held only in scan)"),
     ("src/pathcomp.rs", "std::sync::Mutex", "completion cache"),
     ("src/regexscript.rs", "std::sync::Mutex", "fancy pool receiver stand-in"),
+    ("src/persona.rs", "std::sync::Mutex", "load_all metadata-fingerprint cache (lock dropped before reload)"),
+    ("src/preset.rs", "std::sync::Mutex", "preset list metadata-fingerprint cache (lock dropped before reload)"),
+    ("src/sysprompt.rs", "std::sync::Mutex", "load_all (size, mtime) cache (lock dropped before reload)"),
     # std::sync::mpsc: the two bounded worker pools' queues.
     ("src/services.rs", "std::sync::mpsc", "StoreWorker job queues"),
     ("src/regexscript.rs", "std::sync::mpsc", "fancy pool job/reply channels"),
     # External commands: only as External-lane blocking jobs.
     ("src/clipboard.rs", "process::Command", "clipboard tools, External lane with timeout"),
-    # tokio::spawn: only owned handles (stored, aborted/joined by owner).
-    ("src/app/generation.rs", "tokio::spawn", "gen_handle (owned, aborted on stop)"),
-    ("src/app/summarize.rs", "tokio::spawn", "gen_handle (owned, aborted on stop)"),
-    ("src/app/import_flow.rs", "tokio::spawn", "import_job (owned, aborted on quit)"),
-    ("src/connect.rs", "tokio::spawn", "Session-owned reporter/bg-sync handles"),
+    # tokio::spawn: no production entries remain — generation/import run
+    # as session jobs, connect's loops as supervised service tasks
+    # (AbortHandles kept by their owners). Test-only spawns are excluded
+    # by the audit's cfg(test) handling.
 ]
 
 

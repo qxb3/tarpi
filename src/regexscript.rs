@@ -18,7 +18,7 @@
 use crate::preset::{RegexScript, MAX_SCRIPTS};
 use ratatui::style::Color;
 
-/// Caps (§3 invariant 7 of PLAN_PRESET.md): a hostile or broken preset
+/// Caps: a hostile or broken preset
 /// cannot hang the TUI.
 pub const MAX_PATTERN_CHARS: usize = 8192;
 pub const MAX_INPUT_CHARS: usize = 65536;
@@ -527,7 +527,7 @@ struct FancyJob {
     reply: std::sync::mpsc::Sender<String>,
 }
 
-/// The fancy lane (§4.4): a process-wide pool of 2 workers bound­ing
+/// The fancy lane: a process-wide pool of 2 workers bound­ing
 /// pool-wide how many backtracking runs can be abandoned at once
 /// (replacing a fresh thread per call). A job whose caller times out
 /// still runs to completion on its worker — the per-script circuit
@@ -557,8 +557,15 @@ fn fancy_via_pool(
                         rx.recv()
                     };
                     let Ok(job) = job else { break };
-                    let out = fancy_replace_all(&job.re, &job.text, &job.template, job.global, &job.trim_strings);
-                    let _ = job.reply.send(out);
+                    // A panicking run must not kill the pool worker: on
+                    // panic the reply sender drops and the caller counts
+                    // a timeout miss (the circuit breaker then applies).
+                    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        fancy_replace_all(&job.re, &job.text, &job.template, job.global, &job.trim_strings)
+                    }));
+                    if let Ok(out) = out {
+                        let _ = job.reply.send(out);
+                    }
                 });
         }
         job_tx

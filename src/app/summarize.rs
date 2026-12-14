@@ -91,7 +91,7 @@ impl App {
         self.gen_id += 1;
         let id = self.gen_id;
         let tx = self.gen_tx.clone();
-        self.gen_handle = Some(tokio::spawn(conn::run(
+        self.gen_handle = Some(self.session.spawn(conn::run(
             direct,
             id,
             tx,

@@ -240,7 +240,7 @@ fn migrate_order(mut entries: Vec<Entry>) -> Vec<Entry> {
 }
 
 /// Telling the server's log what this device just did ("opened chat
-/// Sofia03 with Sofia") is `Services::report` now (Phase 4: no global
+/// Sofia03 with Sofia") is `Services::report` now (no global
 /// static; the sink is installed by `connect::run` and cleared when the
 /// session finishes). Lines arrive in the order they were reported.
 
@@ -255,7 +255,7 @@ const BEAT_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct RpcInner {
     tx: wire::Sender,
-    /// The link loops, supervised here (dropped with the Rpc, §4.1/Phase 4).
+    /// The link loops, supervised here (dropped with the Rpc).
     _tasks: std::sync::Mutex<tokio::task::JoinSet<()>>,
     tok: tokio_util::sync::CancellationToken,
     /// The binding of an encrypted link (what the token proofs are tied to).
@@ -300,9 +300,9 @@ impl Rpc {
             binding,
             _tasks: std::sync::Mutex::new(tasks),
             tok: tok.clone(),
-            // NOTE (D10): this map's lock is held only for insert/remove,
+            // NOTE: this map's lock is held only for insert/remove,
             // never across an `.await` — measured/verified hold-time is
-            // the reason it stays a Mutex instead of an actor (Phase 4).
+            // the reason it stays a Mutex instead of an actor.
             pending: std::sync::Mutex::new(HashMap::new()),
             next: AtomicU32::new(1),
         });
@@ -821,8 +821,9 @@ const SYNC_EVERY: Duration = Duration::from_secs(30);
 pub struct Session {
     client: Arc<tokio::sync::Mutex<Client>>,
     rpc: Rpc,
-    task: tokio::task::JoinHandle<()>,
-    reporter: tokio::task::JoinHandle<()>,
+    /// Abort handles of the supervised bg-sync / reporter service tasks.
+    task: tokio::task::AbortHandle,
+    reporter: tokio::task::AbortHandle,
     services: std::sync::Arc<crate::services::Services>,
 }
 
@@ -856,9 +857,14 @@ impl Session {
             }
         }
         // Let the server hear what is still queued, then close the link (the
-        // server logs that the device left).
+        // server logs that the device left). Clearing the reporter drops
+        // the channel sender, so the reporter task drains its queue and
+        // ends on its own; wait (bounded) for that instead of aborting.
         self.services.clear_reporter();
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.reporter).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !self.reporter.is_finished() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         self.rpc.close().await;
     }
 }
@@ -1089,12 +1095,15 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     services.set_reporter(report_tx);
     let reporter = {
         let rpc = rpc.clone();
-        // Owned by the Session (handle stored, aborted on finish).
-        tokio::spawn(async move {
-            while let Some(text) = report_rx.recv().await {
-                rpc.notify(json!({ "op": "event", "text": text }));
-            }
-        })
+        // Supervised service task; the Session keeps the abort handle
+        // so `finish` can stop and drain it before closing the link.
+        services
+            .spawn_service_handle(async move {
+                while let Some(text) = report_rx.recv().await {
+                    rpc.notify(json!({ "op": "event", "text": text }));
+                }
+            })
+            .expect("connect runs on the tokio runtime")
     };
 
     if client.scope.names().is_empty() {
@@ -1123,7 +1132,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     );
 
     let scanner = client.scanner.clone();
-    // The scanner actor owns the 200 ms scan interval (§4.3); this
+    // The scanner actor owns the 200 ms scan interval; this
     // device's sync loop below wakes on its digest edges instead of polling.
     let actor = crate::mirror::ScannerActor::spawn(scanner.clone(), services.clone());
     let mut digest_rx = actor.digest_rx();
@@ -1134,7 +1143,8 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     // the server (it tells us over the connection), and every so often as a
     // safety net.
     let bg_services = services.clone();
-    let task = tokio::spawn(async move {
+    let task = services
+        .spawn_service_handle(async move {
         let _actor_keepalive = actor;
         let mut last_err: Option<String> = None;
         let mut last = digest_rx.borrow().digest;
@@ -1172,7 +1182,8 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
             last = digest_rx.borrow().digest;
             since = std::time::Instant::now();
         }
-    });
+        })
+        .expect("connect runs on the tokio runtime");
 
     Ok(Some(Session { client, rpc, task, reporter, services }))
 }

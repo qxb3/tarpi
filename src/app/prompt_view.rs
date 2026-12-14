@@ -11,7 +11,7 @@ impl App {
     pub(super) async fn show_prompt(&mut self) {
         // The same fresh settings, persona and system prompt a reply would use.
         self.refresh_settings().await;
-        // Phase 3: build on the Prompt lane from an owned snapshot; the
+        // build on the Prompt lane from an owned snapshot; the
         // window opens when the stamped result lands (apply_prompt_ready).
         let stamp = self.stamp();
         let inputs = self.prompt_inputs(self.chat.messages.len(), false, None, false);
