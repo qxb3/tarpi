@@ -43,7 +43,7 @@ use ratatui::{
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 // ------------------------------------------------------------------- state
 
@@ -1024,18 +1024,6 @@ impl Tui {
         }
     }
 
-    /// How long until the word being typed in a spell-checked window counts
-    /// as finished (and gets underlined), when that is still to come.
-    fn spell_wait(&self) -> Option<Duration> {
-        let sp = self.spell.as_ref()?;
-        let Modal::Edit(m, target) = &self.modal else {
-            return None;
-        };
-        if !spell_target(*target) || m.input.mode != Mode::Insert {
-            return None;
-        }
-        crate::app::SPELL_DELAY.checked_sub(sp.since.elapsed())
-    }
 
     fn begin_import(&mut self) {
         self.start_edit(

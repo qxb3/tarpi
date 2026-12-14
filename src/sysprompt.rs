@@ -245,17 +245,7 @@ pub async fn activate_async(services: &crate::services::Services, id: &str) -> R
         .map_err(|e| anyhow!(e))
 }
 
-pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
-    let id = id.to_string();
-    services
-        .store_worker("sysprompt")
-        .run(move || remove(&id).map_err(|e| format!("{e:#}")))
-        .await
-        .map_err(|e| anyhow!(e))
-}
-
-/// Delete the system prompt `id` (nothing happens when there is none).
-pub fn remove(id: &str) -> Result<()> {
+fn remove_entry(id: &str) -> Result<()> {
     let mut all = load_all();
     let before = all.len();
     all.retain(|p| p.id != id);
@@ -264,6 +254,16 @@ pub fn remove(id: &str) -> Result<()> {
     }
     Ok(())
 }
+
+pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
+    let id = id.to_string();
+    services
+        .store_worker("sysprompt")
+        .run(move || remove_entry(&id).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
 
 fn same_text(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()

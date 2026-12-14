@@ -256,7 +256,7 @@ const BEAT_TIMEOUT: Duration = Duration::from_secs(10);
 struct RpcInner {
     tx: wire::Sender,
     /// The link loops, supervised here (dropped with the Rpc, §4.1/Phase 4).
-    tasks: std::sync::Mutex<tokio::task::JoinSet<()>>,
+    _tasks: std::sync::Mutex<tokio::task::JoinSet<()>>,
     tok: tokio_util::sync::CancellationToken,
     /// The binding of an encrypted link (what the token proofs are tied to).
     binding: Option<[u8; 32]>,
@@ -298,7 +298,7 @@ impl Rpc {
         let inner = Arc::new(RpcInner {
             tx,
             binding,
-            tasks: std::sync::Mutex::new(tasks),
+            _tasks: std::sync::Mutex::new(tasks),
             tok: tok.clone(),
             // NOTE (D10): this map's lock is held only for insert/remove,
             // never across an `.await` — measured/verified hold-time is
@@ -397,6 +397,7 @@ impl Rpc {
 
     /// Send what is still queued and hang up.
     async fn close(&self) {
+        self.0.tok.cancel();
         self.0.tx.close(Duration::from_secs(2)).await;
     }
 }

@@ -659,13 +659,6 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// `/config`: the text of `config.yaml` as it is now (the commented starting
-/// point when there is no file yet).
-pub fn read_text() -> String {
-    config_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_else(|| TEMPLATE.to_string())
-}
 
 /// `/config`: check `text` the way `load` checks the file, without writing
 /// anything. The error says what is wrong (YAML mistake, bad `vim` value).
@@ -684,15 +677,6 @@ pub fn parse_text(text: &str) -> Result<FileConfig> {
     Ok(cfg)
 }
 
-/// `/config`: write `text` as `config.yaml`.
-pub fn write_text(text: &str) -> Result<()> {
-    let path = config_path().context("no config folder")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
-}
 
 /// Async facade over `read_text`, through the file's writer actor (§4.3).
 pub async fn read_text_async(services: &crate::services::Services) -> String {

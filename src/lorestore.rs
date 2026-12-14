@@ -688,55 +688,9 @@ pub fn save(book: &mut Book) -> Result<()> {
     crate::mirror::write_atomic(&p, &bytes, None)
 }
 
-/// Async facades (§4.3): serialized on the lore store worker, off the
-/// UI task; the sync bodies (including the `seen` guard) keep the rules.
-pub async fn list_async(services: &crate::services::Services) -> (Vec<Book>, Vec<String>) {
-    services
-        .store_worker("lore")
-        .run(|| Ok(list()))
-        .await
-        .unwrap_or_default()
-}
 
-pub async fn load_async(
-    services: &crate::services::Services,
-    id: &str,
-) -> Result<(Book, String)> {
-    let id = id.to_string();
-    services
-        .store_worker("lore")
-        .run(move || load(&id).map_err(|e| format!("{e:#}")))
-        .await
-        .map_err(|e| anyhow!(e))
-}
 
-pub async fn save_checked_async(
-    services: &crate::services::Services,
-    book: &mut Book,
-    seen: &str,
-) -> Result<String> {
-    let mut to_save = book.clone();
-    let seen = seen.to_string();
-    let (hash, saved) = services
-        .store_worker("lore")
-        .run(move || {
-            let h = save_checked(&mut to_save, &seen).map_err(|e| format!("{e:#}"))?;
-            Ok((h, to_save))
-        })
-        .await
-        .map_err(|e| anyhow!(e))?;
-    *book = saved;
-    Ok(hash)
-}
 
-pub async fn delete_async(services: &crate::services::Services, id: &str) -> Result<()> {
-    let id = id.to_string();
-    services
-        .store_worker("lore")
-        .run(move || delete(&id).map_err(|e| format!("{e:#}")))
-        .await
-        .map_err(|e| anyhow!(e))
-}
 
 pub fn delete(id: &str) -> Result<()> {
     let p = path_of(id)?;

@@ -561,6 +561,7 @@ impl Sender {
     }
 
     /// Messages dropped by `send` because the outbound queue was full.
+    #[cfg(test)]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }

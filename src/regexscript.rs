@@ -977,7 +977,7 @@ mod tests {
         // With the breaker tripped (3 deadline misses), the script is
         // skipped entirely: input passes through untouched, immediately.
         let s = script("t", "/(?<!\\S)#([0-9a-f]{6})/g", "X");
-        let mut e = RegexEngine::from_scripts(&[s]);
+        let e = RegexEngine::from_scripts(&[s]);
         e.scripts[0]
             .fancy_timeouts
             .store(MAX_FANCY_TIMEOUTS, std::sync::atomic::Ordering::Relaxed);

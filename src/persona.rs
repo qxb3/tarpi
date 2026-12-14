@@ -279,16 +279,7 @@ pub async fn put_async(
         .map_err(|e| anyhow!(e))
 }
 
-pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
-    let id = id.to_string();
-    services
-        .store_worker("persona")
-        .run(move || remove(&id).map_err(|e| format!("{e:#}")))
-        .await
-        .map_err(|e| anyhow!(e))
-}
-
-pub fn remove(id: &str) -> Result<()> {
+fn remove_entry(id: &str) -> Result<()> {
     if !valid_id(id) {
         bail!("bad persona id '{}'", id);
     }
@@ -298,6 +289,16 @@ pub fn remove(id: &str) -> Result<()> {
     }
     Ok(())
 }
+
+pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
+    let id = id.to_string();
+    services
+        .store_worker("persona")
+        .run(move || remove_entry(&id).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
 
 /// What [`import`] did with one persona.
 #[derive(Debug)]

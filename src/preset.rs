@@ -1143,6 +1143,19 @@ pub fn load_in(dir: &Path, id: &str) -> Option<Preset> {
 
 /// Write a preset to its file in `dir` (creating the folder if needed),
 /// assigning it an id when it has none.
+#[cfg(test)]
+pub fn remove_in(dir: &Path, id: &str) -> Result<()> {
+    if id == NONE_ID {
+        bail!("the built-in none preset cannot be deleted");
+    }
+    let path = file_in(dir, id);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("deleting {}", path.display())),
+    }
+}
+
 pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
     if p.id.trim().is_empty() {
         p.id = unique_id(&list_in(dir), &slug(&p.name));
@@ -1155,17 +1168,6 @@ pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-pub fn remove_in(dir: &Path, id: &str) -> Result<()> {
-    if id == NONE_ID {
-        bail!("the built-in none preset cannot be deleted");
-    }
-    let path = file_in(dir, id);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("deleting {}", path.display())),
-    }
-}
 
 // ---- the configured folder (`~/.config/tarpi/presets/`)
 
@@ -1180,10 +1182,6 @@ pub fn load(id: &str) -> Option<Preset> {
     config::presets_dir().and_then(|d| load_in(&d, id))
 }
 
-pub fn save(p: &Preset) -> Result<()> {
-    let dir = default_dir()?;
-    save_in(&dir, &mut p.clone())
-}
 
 /// Async facade over `save`, through the preset file's writer actor (§4.3).
 /// Byte-identical output to `save_in` (same pretty JSON + trailing newline).
@@ -1217,27 +1215,8 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
         .map_err(|e| anyhow!(e))
 }
 
-/// Async facade over `list`, on the Parse lane.
-pub async fn list_async(services: &crate::services::Services) -> Vec<Preset> {
-    services
-        .block_on_lane(crate::services::Lane::Parse, || Ok(list()))
-        .await
-        .unwrap_or_default()
-}
 
-/// Async facade over `load`, on the Parse lane.
-pub async fn load_async(services: &crate::services::Services, id: &str) -> Option<Preset> {
-    let id = id.to_string();
-    services
-        .block_on_lane(crate::services::Lane::Parse, move || Ok(load(&id)))
-        .await
-        .ok()
-        .flatten()
-}
 
-pub fn remove(id: &str) -> Result<()> {
-    remove_in(&default_dir()?, id)
-}
 
 /// The id in `dir/active`, if one is chosen.
 pub fn active_id_in(dir: &Path) -> Option<String> {

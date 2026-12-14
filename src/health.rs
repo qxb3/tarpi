@@ -74,7 +74,7 @@ impl Health {
     /// Returns a panic message if the actor died since the last tick.
     pub fn tick(&mut self, c: Option<&Connection>, generating: bool) -> Option<String> {
         let panicked = if self.actor.as_ref().is_some_and(|h| h.is_finished()) {
-            let mut h = self.actor.take().expect("checked above");
+            let h = self.actor.take().expect("checked above");
             self.started.store(false, Ordering::SeqCst);
             match h.now_or_never() {
                 Some(Err(e)) => Some(format!("health probe actor failed: {e}")),

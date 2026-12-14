@@ -401,10 +401,7 @@ impl Scanner {
 /// The latest scan digest published by a [`ScannerActor`].
 #[derive(Clone, Copy, Debug)]
 pub struct ScanDigest {
-    /// The scan-request revision this digest belongs to.
-    pub rev: u64,
     pub digest: u64,
-    pub at: std::time::Instant,
 }
 
 /// Owns the periodic scan for one `Scanner` (ASYNC_PLAN §4.3/F5): an
@@ -424,11 +421,7 @@ impl ScannerActor {
         services: std::sync::Arc<crate::services::Services>,
     ) -> ScannerActor {
         let (req_tx, mut req_rx) = tokio::sync::watch::channel(0u64);
-        let (dig_tx, _dig_rx) = tokio::sync::watch::channel(ScanDigest {
-            rev: 0,
-            digest: 0,
-            at: std::time::Instant::now(),
-        });
+        let (dig_tx, _dig_rx) = tokio::sync::watch::channel(ScanDigest { digest: 0 });
         let dig_count_tx = dig_tx.clone();
         let runner = services.clone();
         runner.spawn_service(async move {
@@ -452,11 +445,7 @@ impl ScannerActor {
                 .await;
                 if let Ok(d) = scanned {
                     if *req_rx.borrow() == rev {
-                        let _ = dig_count_tx.send_replace(ScanDigest {
-                            rev,
-                            digest: d,
-                            at: std::time::Instant::now(),
-                        });
+                        let _ = dig_count_tx.send_replace(ScanDigest { digest: d });
                     }
                 }
             }

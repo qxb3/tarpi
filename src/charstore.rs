@@ -717,20 +717,6 @@ pub async fn get_async(
         .map_err(|e| anyhow!(e))
 }
 
-pub async fn save_async(
-    services: &crate::services::Services,
-    bytes: Vec<u8>,
-    hint: &str,
-    keep_stem: Option<String>,
-    overwrite: bool,
-) -> Result<Saved> {
-    let hint = hint.to_string();
-    services
-        .charstore
-        .run(move || save(&bytes, &hint, keep_stem.as_deref(), overwrite).map_err(|e| format!("{e:#}")))
-        .await
-        .map_err(|e| anyhow!(e))
-}
 
 pub async fn delete_async(
     services: &crate::services::Services,
@@ -768,17 +754,6 @@ pub async fn ensure_default_async(services: &crate::services::Services) -> Resul
         .map_err(|e| anyhow!(e))
 }
 
-pub async fn image_async(
-    services: &crate::services::Services,
-    avatar: &str,
-) -> Result<Vec<u8>> {
-    let avatar = avatar.to_string();
-    services
-        .charstore
-        .run(move || image(&avatar).map_err(|e| format!("{e:#}")))
-        .await
-        .map_err(|e| anyhow!(e))
-}
 
 pub fn ensure_default() -> Result<bool> {
     if !list().is_empty() {

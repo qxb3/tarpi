@@ -139,12 +139,8 @@ pub fn list(avatar: &str) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// The lines of a chat: the header first, then the messages. A chat that does
-/// not exist is empty.
-pub fn load(avatar: &str, file: &str) -> Result<Vec<Value>> {
-    read_path(&chat_path(avatar, file)?)
-}
 
+#[cfg(test)]
 fn read_path(path: &Path) -> Result<Vec<Value>> {
     match std::fs::read_to_string(path) {
         Ok(t) => {
@@ -176,10 +172,6 @@ fn write(path: &Path, lines: &[Value]) -> Result<()> {
     Ok(())
 }
 
-/// Save a chat (`file` without `.jsonl`).
-pub fn save(avatar: &str, file: &str, lines: &[Value]) -> Result<()> {
-    write_guarded(&chat_path(avatar, file)?, lines)
-}
 
 /// The guarded whole-chat write (integrity + seen-hash checks, then the
 /// atomic rename via `write`): the sync `save` and the Phase-1 writer
@@ -214,16 +206,6 @@ pub(crate) fn write_guarded(path: &Path, lines: &[Value]) -> Result<()> {
     write(path, lines)
 }
 
-/// Delete one chat file (`file` without `.jsonl`). A missing file is fine.
-pub fn delete(avatar: &str, file: &str) -> Result<()> {
-    let path = chat_path(avatar, file)?;
-    forget(&path);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("deleting {}", path.display())),
-    }
-}
 
 /// Delete every chat of a character (its folder).
 pub fn delete_all(avatar: &str) -> Result<()> {
@@ -341,21 +323,18 @@ pub async fn import_async(
     let _permit = services.lanes.acquire(Lane::Save, &services.stats).await;
     let avatar = avatar.to_string();
     let file = file.to_string();
-    tokio::task::spawn_blocking(move || import(&avatar, &file, &lines, overwrite))
+    tokio::task::spawn_blocking(move || {
+        let path = chat_path(&avatar, &file)?;
+        if path.exists() && !overwrite {
+            return Ok(false);
+        }
+        write(&path, &lines)?;
+        Ok(true)
+    })
         .await
         .map_err(|e| anyhow!(e))?
 }
 
-/// Put a chat made elsewhere (copied from SillyTavern) into the folder.
-/// Returns false when a chat of that name is already here and `overwrite` is off.
-pub fn import(avatar: &str, file: &str, lines: &[Value], overwrite: bool) -> Result<bool> {
-    let path = chat_path(avatar, file)?;
-    if path.exists() && !overwrite {
-        return Ok(false);
-    }
-    write(&path, lines)?;
-    Ok(true)
-}
 
 #[cfg(test)]
 mod tests {

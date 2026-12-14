@@ -71,6 +71,7 @@ fn with_scheme(url: &str) -> String {
 }
 
 pub async fn run() -> Result<()> {
+    let services = std::sync::Arc::new(crate::services::Services::new()?);
     // argv is `tarpi import-st ...`; drop the program name so "import-st"
     // plays the part of the binary name in clap's messages.
     let cli = ImportStArgs::parse_from(std::env::args().skip(1));
@@ -266,7 +267,7 @@ pub async fn run() -> Result<()> {
                             if lines.is_empty() {
                                 anyhow::bail!("empty chat");
                             }
-                            chatstore::import(&avatar, &file, &lines, cli.overwrite)
+                            chatstore::import_async(&services, &avatar, &file, lines, cli.overwrite).await
                         }
                         .await;
                         match one {

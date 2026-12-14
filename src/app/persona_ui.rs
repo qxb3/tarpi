@@ -171,7 +171,7 @@ impl App {
                 true,
             )
         } else {
-            match persona::remove(key) {
+            match persona::remove_async(&self.services, key).await {
                 Ok(()) => {
                     if let Some((_, p)) = self.picker.as_mut() {
                         p.remove(key);

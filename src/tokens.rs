@@ -99,7 +99,6 @@ pub struct Counter {
     state: Arc<Mutex<State>>,
     services: Arc<crate::services::Services>,
     input_tx: tokio::sync::watch::Sender<Option<TokenJob>>,
-    out_tx: tokio::sync::watch::Sender<Totals>,
     inbox: Arc<Mutex<Option<tokio::sync::mpsc::Sender<crate::services::UiMsg>>>>,
 }
 
@@ -114,15 +113,10 @@ impl Default for Counter {
 impl Counter {
     pub fn new(services: Arc<crate::services::Services>) -> Counter {
         let (input_tx, _) = tokio::sync::watch::channel(None);
-        let (out_tx, _) = tokio::sync::watch::channel(Totals {
-            tokens: 0,
-            exact: false,
-        });
         Counter {
             state: Arc::new(Mutex::new(State::default())),
             services,
             input_tx,
-            out_tx,
             inbox: Arc::new(Mutex::new(None)),
         }
     }
@@ -131,11 +125,6 @@ impl Counter {
     /// edges instead of the `take_error` poll.
     pub fn attach_inbox(&self, tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>) {
         *self.inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-    }
-
-    /// The newest exact total the actor has published.
-    pub fn totals(&self) -> Totals {
-        *self.out_tx.borrow()
     }
 
     /// Push `text` to the actor (when it changed) and return the best
@@ -150,7 +139,7 @@ impl Counter {
             let panicked = {
                 let mut st = lock(&self.state);
                 if st.actor_handle.as_ref().is_some_and(|h| h.is_finished()) {
-                    let mut h = st.actor_handle.take().expect("checked above");
+                    let h = st.actor_handle.take().expect("checked above");
                     st.actor_started = false;
                     match h.now_or_never() {
                         Some(Err(e)) => Some(format!("token actor failed: {e}")),
@@ -248,7 +237,6 @@ impl Counter {
         };
         let state = self.state.clone();
         let services = self.services.clone();
-        let out_tx = self.out_tx.clone();
         let inbox = self.inbox.clone();
         let mut rx = self.input_tx.subscribe();
         let jh = handle.spawn(async move {
@@ -295,10 +283,6 @@ impl Counter {
                             st.counts.insert(job.hash, n);
                             st.failed = None;
                         }
-                        let _ = out_tx.send_replace(Totals {
-                            tokens: n,
-                            exact: true,
-                        });
                     }
                     Err(e) => {
                         // Server down, or no tokenizer for this backend: give

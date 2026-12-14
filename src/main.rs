@@ -518,7 +518,6 @@ fn drain_effects(
             Effect::ClearScreen => {
                 let _ = term.clear();
             }
-            Effect::RedrawForce => {}
             Effect::WriteBytes(bytes) => {
                 let w = term.backend_mut();
                 let _ = w.write_all(&bytes);

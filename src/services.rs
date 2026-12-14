@@ -109,7 +109,6 @@ impl Stats {
 pub enum Lane {
     Save,
     Prompt,
-    Fancy,
     Scan,
     Parse,
     External,
@@ -119,7 +118,6 @@ pub enum Lane {
 pub struct Lanes {
     save: Arc<Semaphore>,
     prompt: Arc<Semaphore>,
-    fancy: Arc<Semaphore>,
     scan: Arc<Semaphore>,
     parse: Arc<Semaphore>,
     external: Arc<Semaphore>,
@@ -130,7 +128,6 @@ impl Lanes {
         Lanes {
             save: Arc::new(Semaphore::new(2)),
             prompt: Arc::new(Semaphore::new(2)),
-            fancy: Arc::new(Semaphore::new(2)),
             scan: Arc::new(Semaphore::new(1)),
             parse: Arc::new(Semaphore::new(2)),
             external: Arc::new(Semaphore::new(1)),
@@ -141,13 +138,13 @@ impl Lanes {
         match lane {
             Lane::Save => &self.save,
             Lane::Prompt => &self.prompt,
-            Lane::Fancy => &self.fancy,
             Lane::Scan => &self.scan,
             Lane::Parse => &self.parse,
             Lane::External => &self.external,
         }
     }
 
+    #[cfg(test)]
     pub fn permits(&self, lane: Lane) -> usize {
         self.sem(lane).available_permits()
     }
@@ -233,7 +230,6 @@ pub enum UiMsg {
 pub enum Effect {
     SetMouse(bool),
     ClearScreen,
-    RedrawForce,
     WriteBytes(Vec<u8>),
     CopyClipboard(String),
 }
@@ -324,10 +320,6 @@ pub enum WriterCmd {
     Read {
         reply: tokio::sync::oneshot::Sender<Result<Option<Vec<u8>>, String>>,
     },
-    Modify {
-        transform: Box<dyn FnOnce(Option<Vec<u8>>) -> Result<Vec<u8>, String> + Send>,
-        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
-    },
     Delete {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
@@ -411,9 +403,6 @@ impl WriterHandle {
         }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.inner.path
-    }
 
     fn ensure_spawned(&self) {
         if self.inner.spawned.swap(true, Ordering::SeqCst) {
@@ -458,6 +447,8 @@ impl WriterHandle {
         }));
     }
 
+
+    #[cfg(test)]
     pub fn publish_bytes(&self, rev: u64, bytes: Vec<u8>) {
         self.publish(rev, SnapshotData::Bytes(bytes));
     }
@@ -505,9 +496,6 @@ impl WriterHandle {
         }
     }
 
-    pub fn last_error(&self) -> Option<String> {
-        self.inner.err_tx.borrow().clone()
-    }
 
     pub async fn read(&self) -> Result<Option<Vec<u8>>, String> {
         self.ensure_spawned();
@@ -520,22 +508,6 @@ impl WriterHandle {
         rx.await.map_err(|_| "writer died".to_string())?
     }
 
-    pub async fn modify<F>(&self, transform: F) -> Result<(), String>
-    where
-        F: FnOnce(Option<Vec<u8>>) -> Result<Vec<u8>, String> + Send + 'static,
-    {
-        self.ensure_spawned();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.inner
-            .cmds_tx
-            .send(WriterCmd::Modify {
-                transform: Box::new(transform),
-                reply: tx,
-            })
-            .await
-            .map_err(|_| "writer went away".to_string())?;
-        rx.await.map_err(|_| "writer died".to_string())?
-    }
 
     pub async fn delete(&self) -> Result<(), String> {
         self.ensure_spawned();
@@ -646,41 +618,6 @@ async fn writer_loop(
                             Ok(r) => r,
                             Err(e) => Err(format!("writer task failed: {e}")),
                         });
-                    }
-                    Some(WriterCmd::Modify { transform, reply }) => {
-                        acked = flush_pending(&path, &mut mailbox, acked, &mut guard, &ack_tx, &err_tx, &lanes, &stats).await;
-                        let _permit = lanes.acquire(Lane::Save, &stats).await;
-                        let p = path.clone();
-                        let res = tokio::task::spawn_blocking(move || -> Result<Option<(i64, u64)>, String> {
-                            let g1 = stat_guard(&p);
-                            let cur = match std::fs::read(&p) {
-                                Ok(b) => Some(b),
-                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                                Err(e) => return Err(format!("reading {}: {e:#}", p.display())),
-                            };
-                            let new = transform(cur)?;
-                            if guard_changed(&p, g1) {
-                                return Err("the file changed on disk since tarpi read it; not overwriting your edit".to_string());
-                            }
-                            crate::mirror::write_atomic(&p, &new, None).map_err(|e| format!("{e:#}"))?;
-                            Ok(stat_guard(&p))
-                        }).await;
-                        match res {
-                            Ok(Ok(new_guard)) => {
-                                guard = new_guard;
-                                let _ = err_tx.send_replace(None);
-                                let _ = reply.send(Ok(()));
-                            }
-                            Ok(Err(e)) => {
-                                let _ = err_tx.send_replace(Some(e.clone()));
-                                let _ = reply.send(Err(e));
-                            }
-                            Err(e) => {
-                                let msg = format!("writer task failed: {e}");
-                                let _ = err_tx.send_replace(Some(msg.clone()));
-                                let _ = reply.send(Err(msg));
-                            }
-                        }
                     }
                     Some(WriterCmd::Delete { reply }) => {
                         acked = flush_pending(&path, &mut mailbox, acked, &mut guard, &ack_tx, &err_tx, &lanes, &stats).await;
@@ -820,22 +757,6 @@ impl Services {
             .clone()
     }
 
-    /// Run a sync store body on a lane's blocking section (§4.4): the
-    /// bridge for cold-path facades whose bodies stay sync in Phase 1.
-    pub async fn block_on_lane<T, F>(
-        &self,
-        lane: Lane,
-        op: F,
-    ) -> anyhow::Result<T>
-    where
-        T: Send + 'static,
-        F: FnOnce() -> anyhow::Result<T> + Send + 'static,
-    {
-        let _permit = self.lanes.acquire(lane, &self.stats).await;
-        tokio::task::spawn_blocking(op)
-            .await
-            .map_err(|e| anyhow::anyhow!("store task failed: {e}"))?
-    }
 
     /// Spawn a long-lived service task under supervision (§4.1): its
     /// handle is registered and polled on the UI tick; a panic surfaces
@@ -863,7 +784,7 @@ impl Services {
         );
         let mut errs = Vec::new();
         let mut alive = Vec::new();
-        for mut h in taken {
+        for h in taken {
             if h.is_finished() {
                 if let Some(Err(e)) = h.now_or_never() {
                     errs.push(format!("background service failed: {e}"));
@@ -896,9 +817,6 @@ impl Services {
         }
     }
 
-    pub fn model_cache_rx(&self) -> watch::Receiver<ModelCache> {
-        self.model_cache.subscribe()
-    }
 
     /// The writer actor for `path` (§4.3), creating it on first use.
     /// Local and synced writes to a path share this one actor.
@@ -1078,7 +996,6 @@ mod tests {
         let lanes = Lanes::new();
         assert_eq!(lanes.permits(Lane::Save), 2);
         assert_eq!(lanes.permits(Lane::Prompt), 2);
-        assert_eq!(lanes.permits(Lane::Fancy), 2);
         assert_eq!(lanes.permits(Lane::Scan), 1);
         assert_eq!(lanes.permits(Lane::Parse), 2);
         assert_eq!(lanes.permits(Lane::External), 1);
@@ -1106,7 +1023,6 @@ mod tests {
         let c = Connection::new("llamacpp", "cache-test").unwrap();
         let got = services.models_for(&c, 7).await.unwrap();
         assert_eq!(got[0].id, "cached-model");
-        let _ = services.model_cache_rx();
     }
 
     fn temp_file(tag: &str) -> PathBuf {
@@ -1164,25 +1080,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn writer_modify_and_delete() {
+    async fn writer_publish_and_delete() {
         let services = Services::new().unwrap();
         let path = temp_file("modify");
         let _ = std::fs::remove_file(&path);
         let w = services.writer_for(&path);
-        w.modify(|cur| {
-            assert!(cur.is_none());
-            Ok(b"created".to_vec())
-        })
-        .await
-        .unwrap();
-        w.modify(|cur| {
-            let mut b = cur.unwrap();
-            b.extend_from_slice(b"+more");
-            Ok(b)
-        })
-        .await
-        .unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"created+more");
+        let rev = w.publish_bytes_auto(b"created".to_vec());
+        w.flush(rev, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"created");
         w.delete().await.unwrap();
         assert!(!path.exists());
     }

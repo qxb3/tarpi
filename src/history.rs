@@ -170,27 +170,7 @@ impl History {
         write_entries(self.path.as_deref(), &self.entries);
     }
 
-    /// Async facade over `load`, on the Parse lane (§4.3).
-    pub async fn load_async(services: &crate::services::Services) -> History {
-        services
-            .block_on_lane(crate::services::Lane::Parse, || Ok(History::load()))
-            .await
-            .unwrap_or_else(|_| History::at(None))
-    }
 
-    /// Async facade over the file write, on the Save lane (§4.3).
-    /// (The per-command `add` path stays sync by design: tiny file,
-    /// failures ignored — see `add`.)
-    pub async fn save_async(&self, services: &crate::services::Services) {
-        let path = self.path.clone();
-        let entries = self.entries.clone();
-        let _ = services
-            .block_on_lane(crate::services::Lane::Save, move || {
-                write_entries(path.as_deref(), &entries);
-                Ok(())
-            })
-            .await;
-    }
 }
 
 fn write_entries(path: Option<&Path>, entries: &[String]) {
