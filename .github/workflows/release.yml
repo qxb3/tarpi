@@ -110,20 +110,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref_name }}
-      # The release body is one line for this tag only — who committed the
-      # tagged commit, and its subject — not generated notes over every
-      # commit since the previous tag.
-      - name: Release body (author and subject of the tagged commit)
-        id: rel
+          # Full history + tags, so the previous tag and the commit
+          # range since it resolve in the body step below.
+          fetch-depth: 0
+      # The release body lists every (non-merge) commit since the
+      # previous tag — not just the tagged commit.
+      - name: Release body (commits since the previous tag)
         env:
-          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          name=$(git log -1 --format=%an HEAD)
-          email=$(git log -1 --format=%ae HEAD)
-          subject=$(git log -1 --format=%s HEAD)
-          login=$(gh api -X GET search/users -f q="$email" --jq '.items[0].login // empty' 2>/dev/null || true)
-          if [ -n "$login" ]; then mention="@$login"; else mention="@$name"; fi
-          echo "body=$mention - $subject" >> "$GITHUB_OUTPUT"
+          prev=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            range="${prev}..${TAG}"
+            heading="Commits since ${prev}"
+          else
+            range="$TAG"
+            heading="Commits"
+          fi
+          count=$(git rev-list --count --no-merges "$range")
+          {
+            echo "## $TAG"
+            echo
+            echo "$heading ($count):"
+            echo
+            git log --no-merges --format='- %s (%h)' "$range"
+          } > release-body.md
+          cat release-body.md
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -132,6 +144,6 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: ${{ inputs.tag || github.ref_name }}
-          body: ${{ steps.rel.outputs.body }}
+          body_path: release-body.md
           fail_on_unmatched_files: true
           files: dist/*
