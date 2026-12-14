@@ -1230,6 +1230,20 @@ fn valid_preset_id(id: &str) -> bool {
         && !id.contains("..")
 }
 
+/// Fingerprint of a preset's file as it is now (`None`: file gone or unreadable).
+pub fn disk_hash_in(dir: &Path, id: &str) -> Option<String> {
+    if !valid_preset_id(id) {
+        return None;
+    }
+    let bytes = std::fs::read(file_in(dir, id)).ok()?;
+    Some(crate::mirror::hash_bytes(&bytes))
+}
+
+/// `disk_hash_in` in the configured presets folder.
+pub fn disk_hash(id: &str) -> Option<String> {
+    disk_hash_in(&default_dir().ok()?, id)
+}
+
 pub fn load_in(dir: &Path, id: &str) -> Option<Preset> {
     if id == NONE_ID {
         return Some(none_preset_in(dir));
@@ -1685,6 +1699,14 @@ const KNOWN_SAMPLER_KEYS: &[&str] = &[
 /// behind under the new preset's stamp). Keys come from the stamped
 /// preset's own sampler map when its file is still there, else from
 /// the known candidate list. Clears the stamp.
+///
+/// Cleared keys fall back to the provider defaults — the values the
+/// user had *before* the old preset was applied were overwritten at
+/// apply time and are not restored (the activation status says so).
+/// The fallback list may also clear a candidate key the old preset
+/// never set; that is safe while the stamp is present, because a
+/// present stamp means those keys are preset-owned (a manual `/api`
+/// edit clears the stamp and takes ownership back).
 pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str) {
     if old_name.trim().is_empty() {
         return;

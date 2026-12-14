@@ -76,9 +76,14 @@ pub fn draw_preset_screen(
     f: &mut Frame,
     area: Rect,
     screen: &mut PresetScreen,
-    preset: &crate::preset::Preset,
+    fallback: Option<&crate::preset::Preset>,
     provider: Option<&dyn Provider>,
 ) {
+    // Borrow, don't clone: the screen's snapshot when present (viewing
+    // without activating), else the active preset as fallback.
+    let Some(preset) = screen.preset.as_ref().or(fallback) else {
+        return;
+    };
     let theme = theme::current();
     // The edit session's pages as tabs in the title, like `/prompt`'s:
     // the showing page is highlighted.

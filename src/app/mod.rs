@@ -256,6 +256,10 @@ pub struct App {
     /// The active preset's engine has not been built yet (deferred from
     /// `App::new`; built by `refresh_regex_engine` in the background).
     pub(crate) engine_deferred: bool,
+    /// Hash of the active preset's file the last time `self.preset` was
+    /// synced with disk: `apply_settings` skips the re-read/re-parse
+    /// when it is unchanged (and can never overwrite unsaved edits).
+    pub(crate) preset_disk_hash: Option<String>,
     /// Display-transform cache: `(message index, text hash)` to the
     /// rendered plain text and colour ranges.
     regex_cache: std::collections::HashMap<(usize, u64), (String, Vec<crate::regexscript::TextRange>)>,
@@ -516,6 +520,7 @@ impl App {
             ))
             .0,
             engine_deferred: false,
+            preset_disk_hash: None,
             regex_cache: std::collections::HashMap::new(),
             preset_screen: None,
             preset_form_edit: None,
@@ -583,6 +588,10 @@ impl App {
         // background build right after attaching the inbox; prompt jobs
         // wait on `engine_watch` for their revision (see generation.rs).
         app.engine_deferred = app.preset.is_some();
+        app.preset_disk_hash = app
+            .preset
+            .as_ref()
+            .and_then(|p| crate::preset::disk_hash(&p.id));
         app.update_stats();
         app
     }

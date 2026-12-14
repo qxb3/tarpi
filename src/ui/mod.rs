@@ -104,16 +104,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             draw_card_modal(f, modal, m, sp, rested);
         }
     } else if app.preset_screen.is_some() {
-        // The screen's own snapshot when present (viewing without
-        // activating), else the active preset.
-        let preset = app
-            .preset_screen
-            .as_ref()
-            .and_then(|s| s.preset.clone())
-            .or_else(|| app.preset.clone());
-        if let (Some(screen), Some(preset)) = (app.preset_screen.as_mut(), preset.as_ref()) {
-            let provider = app.conn.as_ref().and_then(|c| c.provider());
-            preset::draw_preset_screen(f, modal, screen, preset, provider);
+        // Borrowed, not cloned per frame: the screen resolves its own
+        // snapshot presets first (see draw_preset_screen).
+        let fallback = app.preset.as_ref();
+        let provider = app.conn.as_ref().and_then(|c| c.provider());
+        if let Some(screen) = app.preset_screen.as_mut() {
+            preset::draw_preset_screen(f, modal, screen, fallback, provider);
         }
     } else if let Some(e) = app.pos_edit.as_mut() {
         PosEditView { edit: e }.render(f, modal);

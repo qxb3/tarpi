@@ -210,7 +210,7 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
             flags,
             kind: Compiled::Linear(re),
             fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
-                    big_input_warned: std::sync::atomic::AtomicBool::new(false),
+            big_input_warned: std::sync::atomic::AtomicBool::new(false),
         }),
         Err(linear_err) => match fancy_regex::Regex::new(&js_pattern) {
             Ok(re) => {
@@ -243,7 +243,7 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
                     flags,
                     kind: Compiled::Fancy(re2),
                     fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
-                    big_input_warned: std::sync::atomic::AtomicBool::new(false),
+            big_input_warned: std::sync::atomic::AtomicBool::new(false),
                 })
             }
             Err(_) => Err(format!("{linear_err}")),

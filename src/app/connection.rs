@@ -142,16 +142,27 @@ impl App {
         // The active RP preset, re-read like the files above (hand edits
         // and another terminal's activation apply from the next reply);
         // the regex engine is rebuilt only when it actually changed.
+        // Skipped entirely when the preset file is unchanged since memory
+        // was last synced with disk — unsaved in-memory state can then
+        // never be clobbered by a refresh, and no re-parse is paid.
         {
-            let fresh = crate::preset::current();
-            let changed = match (&self.preset, &fresh) {
-                (None, None) => false,
-                (Some(a), Some(b)) => a.id != b.id || a.canonical() != b.canonical(),
-                _ => true,
-            };
-            if changed {
-                self.preset = fresh;
-                self.refresh_regex_engine();
+            let active_id = crate::preset::active_id();
+            let cur_hash = active_id.as_deref().and_then(crate::preset::disk_hash);
+            let synced = cur_hash.is_some()
+                && cur_hash == self.preset_disk_hash
+                && matches!(&self.preset, Some(p) if Some(p.id.as_str()) == active_id.as_deref());
+            if !synced {
+                let fresh = crate::preset::current();
+                let changed = match (&self.preset, &fresh) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => a.id != b.id || a.canonical() != b.canonical(),
+                    _ => true,
+                };
+                if changed {
+                    self.preset = fresh;
+                    self.refresh_regex_engine();
+                }
+                self.preset_disk_hash = cur_hash;
             }
         }
         if let Some(c) = &self.conn {

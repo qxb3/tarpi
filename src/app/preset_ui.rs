@@ -281,6 +281,7 @@ impl App {
                 let name = p.name.clone();
                 let apply = p.apply_samplers;
                 self.preset = Some(p.clone());
+                self.preset_disk_hash = crate::preset::disk_hash(&p.id);
                 self.refresh_regex_engine();
                 self.bump_prompt_version();
                 let mut report = format!("preset {name} on");
@@ -303,7 +304,14 @@ impl App {
                             None => crate::preset::SamplerMap::default(),
                         };
                         match self.persist_connection().await {
-                            Ok(()) => report.push_str(&format!(" \u{b7} {}", map.summary())),
+                            Ok(()) => {
+                                report.push_str(&format!(" \u{b7} {}", map.summary()));
+                                if !old_stamp.is_empty() {
+                                    report.push_str(
+                                        " \u{b7} previous preset's samplers cleared (earlier values not restored)",
+                                    );
+                                }
+                            }
                             Err(e) => report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}")),
                         }
                         if !map.dropped.is_empty() || !map.clamped.is_empty() {
@@ -314,7 +322,9 @@ impl App {
                     }
                 } else if self.conn.is_some() && !old_stamp.is_empty() {
                     match self.persist_connection().await {
-                        Ok(()) => report.push_str(" \u{b7} previous preset's samplers cleared"),
+                        Ok(()) => report.push_str(
+                            " \u{b7} previous preset's samplers cleared (earlier values not restored)",
+                        ),
                         Err(e) => report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}")),
                     }
                 }
@@ -538,7 +548,6 @@ impl App {
 
     // ---- block editing ----------------------------------------------------
 
-    /// Save the active preset snapshot to its file.
     /// The preset the blocks/vars/lint pages show and edit: the screen's
     /// snapshot when there is one, else the active preset.
     pub(crate) fn screen_preset<'a>(
@@ -560,6 +569,7 @@ impl App {
         let active = crate::preset::active_id();
         if screen.preset_id.as_deref() == active.as_deref() {
             self.preset = Some(p.clone());
+            self.preset_disk_hash = crate::preset::disk_hash(&p.id);
             self.refresh_regex_engine();
         }
         Ok(())
