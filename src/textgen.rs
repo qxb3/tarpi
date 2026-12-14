@@ -1758,28 +1758,28 @@ fn build_preset_prompt(
         }
 
         let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
-        let total_now = |chunks: &[Chunk], hist_from: usize| -> usize {
-            let mut total = 0usize;
-            for c in chunks {
-                match c {
-                    Chunk::Fixed(m) => total += chars(m),
-                    Chunk::Examples(i) => {
-                        if let Some(b) = chat_example_blocks.get(*i) {
-                            total += b.iter().map(chars).sum::<usize>();
-                        }
-                    }
-                    Chunk::History => {
-                        total += hist_chat.iter().skip(hist_from).map(chars).sum::<usize>()
-                    }
-                }
-            }
-            total
-        };
+        // Linear trimming (was O(n^2): the old loop re-summed every
+        // chunk and the whole history suffix on each one-message drop).
+        // Per-message/per-block char counts are precomputed once and the
+        // running total is decremented per drop — integer-identical to
+        // re-summing, so the kept history is exactly the same.
+        let ex_chars: Vec<usize> = chat_example_blocks
+            .iter()
+            .map(|b| b.iter().map(chars).sum())
+            .collect();
+        let hist_chars: Vec<usize> = hist_chat.iter().map(chars).collect();
+        let mut total: usize = chunks
+            .iter()
+            .map(|c| match c {
+                Chunk::Fixed(m) => chars(m),
+                Chunk::Examples(i) => ex_chars.get(*i).copied().unwrap_or(0),
+                Chunk::History => hist_chars.iter().sum(),
+            })
+            .sum();
         let mut dropped_ex: HashSet<usize> = HashSet::new();
         let mut hist_from = 0usize;
         let mut warn = None;
         loop {
-            let total = total_now(&chunks, hist_from);
             if (total as f32) <= max_prompt as f32 * budget_cpt {
                 break;
             }
@@ -1790,11 +1790,13 @@ fn build_preset_prompt(
                     _ => None,
                 });
                 if let Some(i) = victim {
+                    total -= ex_chars.get(i).copied().unwrap_or(0);
                     dropped_ex.insert(i);
                     continue;
                 }
             }
             if hist_from + 1 < hist_chat.len() {
+                total -= hist_chars[hist_from];
                 hist_from += 1;
                 continue;
             }
@@ -1826,6 +1828,12 @@ fn build_preset_prompt(
         }
         if history_start == usize::MAX {
             history_start = messages.len();
+        }
+        if let Some(w) = engine.poll_big_input_warning() {
+            warn = Some(match warn {
+                Some(prev) => format!("{prev}; {w}"),
+                None => w,
+            });
         }
         let (prompt, split, view, hidden) = render_chat_messages(&messages, history_start);
         return finish(prompt, messages, split, view, hidden, warn);
@@ -3837,6 +3845,35 @@ mod tests {
         let got: Vec<(&str, &str)> =
             msgs.iter().map(|m| (m.role.as_str(), m.content.as_str())).collect();
         assert_eq!(got, vec![("user", "one"), ("assistant", "reply-one"), ("user", "Go on")]);
+    }
+
+    #[test]
+    fn long_history_trimming_keeps_the_newest_suffix() {
+        // Regression for the O(n^2) trimming loop: with a small context
+        // and a long history the build must still finish promptly and
+        // keep exactly the newest suffix that fits.
+        let mut s = settings("{{description}}");
+        s["max_context"] = json!(300);
+        let preset = preset_of(mini_voyage());
+        let ch = card();
+        let mut h: Vec<Value> = Vec::new();
+        for i in 0..1500 {
+            if i % 2 == 0 {
+                h.push(chat::user_message("Bob", &format!("message-{i}")));
+            } else {
+                h.push(chat::assistant_message("Sofia", &format!("message-{i}"), "m", "t", "t"));
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let p = preset_build(&s, &ch, &h, &preset, None);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(5),
+            "trimming a 1500-message history took {:?}",
+            t0.elapsed()
+        );
+        assert!(p.prompt.contains("message-1499"), "newest message kept");
+        assert!(!p.prompt.contains("message-0\n"), "oldest message trimmed");
+        assert!(p.hidden > 0, "some history was trimmed (hidden={})", p.hidden);
     }
 
     #[test]

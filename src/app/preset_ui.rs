@@ -75,6 +75,7 @@ impl App {
         };
         let mut screen = PresetScreen::new(PresetScreenKind::Form);
         screen.preset_id = Some(id.clone());
+        screen.preset = Some(p.clone());
         let mut form = CardModal::preset_form(&p, &self.input);
         form.set_tabs(
             PresetScreenKind::TABS.to_vec(),
@@ -87,9 +88,10 @@ impl App {
 
     /// Show page `index` of the preset edit session (0 preset, 1 blocks,
     /// 2 variables, 3 lint), keeping the form page — and its unsaved
-    /// edits — intact while another page shows. The blocks / variables /
-    /// lint pages work on the active preset, so showing one activates
-    /// the preset being edited first; when that fails the form stays.
+    /// edits — intact while another page shows. Viewing is side-effect
+    /// free: the non-form pages work on the screen's own preset snapshot
+    /// (`screen.preset`), never by activating the preset (no sampler
+    /// apply, no `api.yaml` write, no active-preset switch).
     pub(super) async fn switch_preset_tab(&mut self, index: usize) {
         let Some(mut screen) = self.preset_screen.take() else {
             return;
@@ -106,31 +108,14 @@ impl App {
             }
             screen.form = self.card_modal.take();
         }
-        if target != PresetScreenKind::Form {
-            let id = screen.preset_id.clone().unwrap_or_default();
-            let want_active = crate::preset::active_id().as_deref() == Some(id.as_str());
-            if !want_active {
-                self.activate_preset(&id).await;
-                if crate::preset::active_id().as_deref() != Some(id.as_str()) {
-                    // Back to the form page, edits intact.
-                    screen.kind = PresetScreenKind::Form;
-                    if let Some(mut m) = screen.form.take() {
-                        m.set_tabs(
-                            PresetScreenKind::TABS.to_vec(),
-                            PresetScreenKind::Form.tab_index(),
-                        );
-                        self.card_modal = Some(m);
-                    }
-                    self.preset_screen = Some(screen);
-                    return;
-                }
+        if target == PresetScreenKind::Form {
+            if let Some(mut m) = screen.form.take() {
+                m.set_tabs(
+                    PresetScreenKind::TABS.to_vec(),
+                    PresetScreenKind::Form.tab_index(),
+                );
+                self.card_modal = Some(m);
             }
-        } else if let Some(mut m) = screen.form.take() {
-            m.set_tabs(
-                PresetScreenKind::TABS.to_vec(),
-                PresetScreenKind::Form.tab_index(),
-            );
-            self.card_modal = Some(m);
         }
         screen.kind = target;
         screen.sel = 0;
@@ -299,6 +284,18 @@ impl App {
                 self.refresh_regex_engine();
                 self.bump_prompt_version();
                 let mut report = format!("preset {name} on");
+                // Switching presets clears the previous preset's stamped
+                // samplers first (item 2), whether or not the new one applies.
+                let old_stamp = self
+                    .conn
+                    .as_ref()
+                    .map(|c| c.preset_stamp.clone())
+                    .unwrap_or_default();
+                if self.conn.is_some() && !old_stamp.is_empty() {
+                    if let Some(c) = self.conn.as_mut() {
+                        crate::preset::clear_preset_samplers(c, &old_stamp);
+                    }
+                }
                 if apply {
                     if self.conn.is_some() {
                         let map = match self.conn.as_mut() {
@@ -314,6 +311,11 @@ impl App {
                         }
                     } else {
                         report.push_str(" \u{b7} no connection: samplers not applied");
+                    }
+                } else if self.conn.is_some() && !old_stamp.is_empty() {
+                    match self.persist_connection().await {
+                        Ok(()) => report.push_str(" \u{b7} previous preset's samplers cleared"),
+                        Err(e) => report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}")),
                     }
                 }
                 let errors = crate::preset::lint_errors(&crate::preset::lint(&p));
@@ -422,6 +424,15 @@ impl App {
         p.continue_nudge_prompt = m.value("continue_nudge_prompt");
         p.continue_postfix = m.value("continue_postfix");
         p.impersonation_prompt = m.value("impersonation_prompt");
+        p.assistant_prefill = m.value("assistant_prefill");
+        p.send_if_empty = m.value("send_if_empty");
+        p.names_behavior = m
+            .value("names_behavior")
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        p.squash_system_messages = m.value("squash_system_messages") == "on";
+        p.continue_prefill = m.value("continue_prefill") == "on";
     }
 
     pub(super) async fn save_preset_form(&mut self, close: bool) {
@@ -436,6 +447,16 @@ impl App {
         if name.is_empty() {
             self.card_note("give the preset a name", true);
             return;
+        }
+        if let Some(m) = self.card_modal.as_ref() {
+            let nb = m.value("names_behavior");
+            if !matches!(nb.trim(), "0" | "1" | "2") {
+                self.card_note(
+                    format!("names in chat messages must be 0, 1 or 2 (not '{nb}')"),
+                    true,
+                );
+                return;
+            }
         }
         let dir = match crate::config::presets_dir() {
             Some(d) => d,
@@ -463,7 +484,7 @@ impl App {
                 id.clone()
             }
             None => {
-                let mut p = crate::preset::Preset::default();
+                let mut p = crate::preset::Preset::starter();
                 if let Some(m) = self.card_modal.as_ref() {
                     Self::apply_preset_form_fields(&mut p, m);
                 }
@@ -518,15 +539,61 @@ impl App {
     // ---- block editing ----------------------------------------------------
 
     /// Save the active preset snapshot to its file.
-    async fn save_active_preset(&mut self) -> Result<(), String> {
-        let Some(p) = self.preset.as_ref() else {
-            return Err("no preset is active".to_string());
+    /// The preset the blocks/vars/lint pages show and edit: the screen's
+    /// snapshot when there is one, else the active preset.
+    pub(crate) fn screen_preset<'a>(
+        &'a self,
+        screen: &'a PresetScreen,
+    ) -> Option<&'a crate::preset::Preset> {
+        screen.preset.as_ref().or(self.preset.as_ref())
+    }
+
+    /// Save the screen snapshot to its own preset file. When that preset
+    /// is the active one, the in-memory active preset is kept in sync
+    /// (and the regex engine rebuilt); viewing another preset never
+    /// touches the active preset, its samplers or `api.yaml`.
+    async fn save_screen_preset(&mut self, screen: &PresetScreen) -> Result<(), String> {
+        let Some(p) = screen.preset.as_ref() else {
+            return Err("no preset open".to_string());
         };
-        crate::preset::save_async(&self.services, p).await.map_err(|e| format!("{:#}", e))
+        crate::preset::save_async(&self.services, p).await.map_err(|e| format!("{:#}", e))?;
+        let active = crate::preset::active_id();
+        if screen.preset_id.as_deref() == active.as_deref() {
+            self.preset = Some(p.clone());
+            self.refresh_regex_engine();
+        }
+        Ok(())
+    }
+
+    /// Mutate the screen snapshot and save it, reverting the in-memory
+    /// snapshot when the save fails (a failed save must not leave
+    /// memory and disk diverged for a later save to write out — item 6).
+    async fn mutate_screen_preset(
+        &mut self,
+        screen: &mut PresetScreen,
+        f: impl FnOnce(&mut crate::preset::Preset),
+    ) -> Result<(), String> {
+        let backup = screen.preset.clone();
+        let Some(p) = screen.preset.as_mut() else {
+            return Err("no preset open".to_string());
+        };
+        f(p);
+        match self.save_screen_preset(screen).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                screen.preset = backup;
+                Err(e)
+            }
+        }
     }
 
     pub(super) async fn open_preset_block_form(&mut self, identifier: &str) {
-        let Some(p) = self.preset.as_ref() else {
+        let p = self
+            .preset_screen
+            .as_ref()
+            .and_then(|s| self.screen_preset(s))
+            .or(self.preset.as_ref());
+        let Some(p) = p else {
             return;
         };
         let Some(block) = p.block(identifier) else {
@@ -550,7 +617,7 @@ impl App {
         let Some(identifier) = self.preset_block_edit.clone() else {
             return;
         };
-        let (name, content, role, position, depth, order) = match self.card_modal.as_mut() {
+        let (name, content, role, position, depth_s, order_s) = match self.card_modal.as_mut() {
             Some(m) => {
                 m.sync();
                 (
@@ -558,36 +625,77 @@ impl App {
                     m.value("content"),
                     m.value("role"),
                     m.value("position"),
-                    m.value("depth").trim().parse::<i64>().ok(),
-                    m.value("order").trim().parse::<i64>().ok(),
+                    m.value("depth"),
+                    m.value("order"),
                 )
             }
             None => return,
         };
-        let saved = {
-            let Some(p) = self.preset.as_mut() else {
-                return;
-            };
-            let Some(block) = p.prompts.iter_mut().find(|b| b.identifier == identifier) else {
-                self.card_note("that block is gone", true);
-                return;
-            };
-            block.name = name;
-            block.content = content;
-            block.role = role;
-            block.injection_position = if position == "depth" { 1 } else { 0 };
-            if let Some(d) = depth {
-                block.injection_depth = d.max(0);
-            }
-            if let Some(o) = order {
-                block.injection_order = o;
-            }
-            crate::preset::save_async(&self.services, p).await.map_err(|e| format!("{:#}", e))
+        // Validate before mutating anything: a bad role or number is
+        // refused (form stays open), never silently defaulted.
+        if !matches!(role.as_str(), "system" | "user" | "assistant") {
+            self.card_note(
+                format!("unknown role '{role}' (expected system, user or assistant)"),
+                true,
+            );
+            return;
+        }
+        let depth_bad = !depth_s.trim().is_empty() && depth_s.trim().parse::<i64>().is_err();
+        let order_bad = !order_s.trim().is_empty() && order_s.trim().parse::<i64>().is_err();
+        if depth_bad {
+            self.card_note(
+                format!("depth is not a number: '{}'", depth_s.trim()),
+                true,
+            );
+            return;
+        }
+        if order_bad {
+            self.card_note(
+                format!("order is not a number: '{}'", order_s.trim()),
+                true,
+            );
+            return;
+        }
+        let depth = depth_s.trim().parse::<i64>().ok();
+        let order = order_s.trim().parse::<i64>().ok();
+        // Work on the screen snapshot (the preset being viewed/edited);
+        // a failed save reverts it (see mutate_screen_preset).
+        let Some(mut screen) = self.preset_screen.take() else {
+            return;
         };
+        let backup = screen.preset.clone();
+        let found = match screen.preset.as_mut() {
+            Some(p) => match p.prompts.iter_mut().find(|b| b.identifier == identifier) {
+                Some(block) => {
+                    block.name = name;
+                    block.content = content;
+                    block.role = role;
+                    block.injection_position = if position == "depth" { 1 } else { 0 };
+                    if let Some(d) = depth {
+                        block.injection_depth = d.max(0);
+                    }
+                    if let Some(o) = order {
+                        block.injection_order = o;
+                    }
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        };
+        if !found {
+            self.card_note("that block is gone", true);
+            self.preset_screen = Some(screen);
+            return;
+        }
+        let saved = self.save_screen_preset(&screen).await;
         if let Err(e) = saved {
+            screen.preset = backup;
+            self.preset_screen = Some(screen);
             self.card_note(e, true);
             return;
         }
+        self.preset_screen = Some(screen);
         self.bump_prompt_version();
         if let Some(m) = self.card_modal.as_mut() {
             for key in ["name", "content", "role", "position", "depth", "order"] {
@@ -607,18 +715,30 @@ impl App {
 
     /// Display rows' block identifiers (after the filter), for the Blocks page.
     pub(super) fn preset_block_rows(&self, screen: &PresetScreen) -> Vec<String> {
-        let Some(p) = self.preset.as_ref() else {
+        let Some(p) = self.screen_preset(screen) else {
             return Vec::new();
         };
         let filter = screen.filter.to_lowercase();
-        p.ordered_blocks()
-            .iter()
-            .filter(|(b, _)| {
+        // Ordered blocks first (in prompt order), then blocks that are
+        // not in the order at all — listed (off) so they can be enabled
+        // from here with Space (`set_block_enabled` inserts them).
+        let ordered = p.ordered_blocks();
+        let in_order: std::collections::HashSet<&str> =
+            ordered.iter().map(|(b, _)| b.identifier.as_str()).collect();
+        let mut rows: Vec<&crate::preset::PromptBlock> =
+            ordered.iter().map(|(b, _)| *b).collect();
+        for b in &p.prompts {
+            if !in_order.contains(b.identifier.as_str()) {
+                rows.push(b);
+            }
+        }
+        rows.iter()
+            .filter(|b| {
                 filter.is_empty()
                     || b.name.to_lowercase().contains(&filter)
                     || b.identifier.to_lowercase().contains(&filter)
             })
-            .map(|(b, _)| b.identifier.clone())
+            .map(|b| b.identifier.clone())
             .collect()
     }
 
@@ -636,21 +756,21 @@ impl App {
             let id = screen.confirm_delete.take().unwrap();
             let yes = matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y'));
             if yes {
-                let deleted = self
-                    .preset
-                    .as_mut()
-                    .map(|p| p.delete_block(&id))
-                    .unwrap_or(false);
-                if deleted {
-                    match self.save_active_preset().await {
-                        Ok(()) => {
-                            self.bump_prompt_version();
-                            screen.note = Some(("block deleted".to_string(), false));
-                        }
-                        Err(e) => screen.note = Some((e, true)),
+                let mut deleted = false;
+                let res = self
+                    .mutate_screen_preset(&mut screen, |p| {
+                        deleted = p.delete_block(&id);
+                    })
+                    .await;
+                match res {
+                    Ok(()) if deleted => {
+                        self.bump_prompt_version();
+                        screen.note = Some(("block deleted".to_string(), false));
                     }
-                } else {
-                    screen.note = Some(("that block cannot be deleted".to_string(), true));
+                    Ok(()) => {
+                        screen.note = Some(("that block cannot be deleted".to_string(), true))
+                    }
+                    Err(e) => screen.note = Some((e, true)),
                 }
             }
             self.preset_screen = Some(screen);
@@ -721,15 +841,17 @@ impl App {
                     KeyCode::Char('/') if !ctrl && !alt => screen.filtering = true,
                     KeyCode::Char(' ') if !ctrl && !alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
+                            // Not in the order at all counts as off: Space enables it.
                             let now = self
-                                .preset
-                                .as_ref()
+                                .screen_preset(&screen)
                                 .and_then(|p| p.ordered_blocks().iter().find(|(b, _)| b.identifier == id).map(|(_, e)| *e))
-                                .unwrap_or(true);
-                            if let Some(p) = self.preset.as_mut() {
-                                p.set_block_enabled(&id, !now);
-                            }
-                            match self.save_active_preset().await {
+                                .unwrap_or(false);
+                            match self
+                                .mutate_screen_preset(&mut screen, |p| {
+                                    p.set_block_enabled(&id, !now);
+                                })
+                                .await
+                            {
                                 Ok(()) => {
                                     self.bump_prompt_version();
                                     screen.note = Some((
@@ -750,40 +872,53 @@ impl App {
                     }
                     KeyCode::Up if ctrl || alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
-                            if let Some(p) = self.preset.as_mut() {
-                                p.move_block(&id, -1);
+                            match self
+                                .mutate_screen_preset(&mut screen, |p| {
+                                    p.move_block(&id, -1);
+                                })
+                                .await
+                            {
+                                Ok(()) => screen.sel = screen.sel.saturating_sub(1),
+                                Err(e) => screen.note = Some((e, true)),
                             }
-                            let _ = self.save_active_preset().await;
-                            screen.sel = screen.sel.saturating_sub(1);
                         }
                     }
                     KeyCode::Down if ctrl || alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
-                            if let Some(p) = self.preset.as_mut() {
-                                p.move_block(&id, 1);
+                            match self
+                                .mutate_screen_preset(&mut screen, |p| {
+                                    p.move_block(&id, 1);
+                                })
+                                .await
+                            {
+                                Ok(()) => screen.sel = screen.sel.saturating_add(1),
+                                Err(e) => screen.note = Some((e, true)),
                             }
-                            let _ = self.save_active_preset().await;
-                            screen.sel = screen.sel.saturating_add(1);
                         }
                     }
                     KeyCode::Char('a') if !ctrl && !alt => {
-                        let new_id = self
-                            .preset
-                            .as_mut()
-                            .map(|p| p.add_block("New rule", "", "system"));
-                        if let Some(new_id) = new_id {
-                            let _ = self.save_active_preset().await;
-                            self.bump_prompt_version();
-                            self.preset_screen = Some(screen);
-                            self.open_preset_block_form(&new_id).await;
-                            return;
+                        let mut new_id: Option<String> = None;
+                        let res = self
+                            .mutate_screen_preset(&mut screen, |p| {
+                                new_id = Some(p.add_block("New rule", "", "system"));
+                            })
+                            .await;
+                        match res {
+                            Ok(()) => {
+                                if let Some(new_id) = new_id {
+                                    self.bump_prompt_version();
+                                    self.preset_screen = Some(screen);
+                                    self.open_preset_block_form(&new_id).await;
+                                    return;
+                                }
+                            }
+                            Err(e) => screen.note = Some((e, true)),
                         }
                     }
                     KeyCode::Char('d') if !ctrl && !alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
                             let is_marker = self
-                                .preset
-                                .as_ref()
+                                .screen_preset(&screen)
                                 .and_then(|p| p.block(&id))
                                 .map(|b| b.marker || crate::preset::PromptBlock::is_marker_name(&id))
                                 .unwrap_or(false);
@@ -803,8 +938,7 @@ impl App {
             }
             PresetScreenKind::Vars => {
                 let names: Vec<String> = self
-                    .preset
-                    .as_ref()
+                    .screen_preset(&screen)
                     .map(|p| p.dry_run_vars().0.iter().map(|(n, _)| n.clone()).collect())
                     .unwrap_or_default();
                 match k.code {
@@ -821,10 +955,12 @@ impl App {
                     KeyCode::End | KeyCode::Char('G') if !ctrl => screen.sel = usize::MAX,
                     KeyCode::Enter | KeyCode::Char(' ') if !ctrl && !alt => {
                         if let Some(name) = names.get(screen.sel).cloned() {
-                            if let Some(p) = self.preset.as_mut() {
-                                p.toggle_variable(&name);
-                            }
-                            match self.save_active_preset().await {
+                            match self
+                                .mutate_screen_preset(&mut screen, |p| {
+                                    p.toggle_variable(&name);
+                                })
+                                .await
+                            {
                                 Ok(()) => {
                                     self.bump_prompt_version();
                                     screen.note = Some((format!("{name} flipped"), false));

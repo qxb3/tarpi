@@ -58,6 +58,13 @@ pub const ROLES: &[(&str, &str)] = &[
 
 /// The on / off row of the `/memory` form.
 pub const ON_OFF: &[(&str, &str)] = &[("off", "Off"), ("on", "On")];
+/// `names_behavior`: 0 = no names (classic), 1 = the `name` field,
+/// 2 = a `Name:` prefix on every turn (see textgen's hmsg_to_chat).
+pub const NAMES_BEHAVIOR: &[(&str, &str)] = &[
+    ("0", "Off (classic)"),
+    ("1", "Name field"),
+    ("2", "Prefix names"),
+];
 /// Largest `results` and `recent` the `/memory` form steps to.
 pub const VECTOR_MAX_RESULTS: usize = 20;
 pub const VECTOR_MAX_RECENT: usize = 999;
@@ -286,9 +293,31 @@ impl CardModal {
             field("continue_nudge_prompt", "Continue prompt", &p.continue_nudge_prompt),
             field("continue_postfix", "Continue postfix", &p.continue_postfix),
             field("impersonation_prompt", "Impersonation prompt", &p.impersonation_prompt),
+            field("assistant_prefill", "Assistant prefill", &p.assistant_prefill),
+            field("send_if_empty", "Send if empty", &p.send_if_empty),
+            field(
+                "names_behavior",
+                "Names in chat messages",
+                &p.names_behavior.to_string(),
+            ),
+            field(
+                "squash_system_messages",
+                "Squash system messages",
+                if p.squash_system_messages { "on" } else { "off" },
+            ),
+            field(
+                "continue_prefill",
+                "Continue prefill",
+                if p.continue_prefill { "on" } else { "off" },
+            ),
         ];
         let mut m = CardModal::from_fields(fields, cfg);
-        m.picks = vec![(1, Pick::Words(ON_OFF))];
+        m.picks = vec![
+            (1, Pick::Words(ON_OFF)),
+            (12, Pick::Words(NAMES_BEHAVIOR)),
+            (13, Pick::Words(ON_OFF)),
+            (14, Pick::Words(ON_OFF)),
+        ];
         m.title = "preset".to_string();
         m
     }

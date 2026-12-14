@@ -50,6 +50,9 @@ struct Script {
     /// stopped, only abandoned): at `MAX_FANCY_TIMEOUTS` the script is
     /// skipped from then on, bounding the abandoned threads it can leak.
     fancy_timeouts: std::sync::atomic::AtomicUsize,
+    /// Set when a run skipped an oversized input (surfaced once via
+    /// `poll_big_input_warning` into the prompt's warn line).
+    big_input_warned: std::sync::atomic::AtomicBool,
 }
 
 /// How many deadline misses a fancy script may have before it is
@@ -207,6 +210,7 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
             flags,
             kind: Compiled::Linear(re),
             fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
+                    big_input_warned: std::sync::atomic::AtomicBool::new(false),
         }),
         Err(linear_err) => match fancy_regex::Regex::new(&js_pattern) {
             Ok(re) => {
@@ -239,6 +243,7 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
                     flags,
                     kind: Compiled::Fancy(re2),
                     fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
+                    big_input_warned: std::sync::atomic::AtomicBool::new(false),
                 })
             }
             Err(_) => Err(format!("{linear_err}")),
@@ -247,14 +252,54 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
 }
 
 /// Expand an ST replacement template against one match's captures.
+fn filter_trim(s: &str, trim_strings: &[String]) -> String {
+    // ST `filterString`: remove every occurrence of each trim string
+    // from a substituted group text. (Trim strings are not
+    // macro-substituted here: the engine has no char/user context;
+    // a trim string containing macros simply never matches.)
+    let mut out = s.to_string();
+    for t in trim_strings {
+        if !t.is_empty() {
+            out = out.replace(t.as_str(), "");
+        }
+    }
+    out
+}
+
+/// Replacement expansion following SillyTavern's engine
+/// (`runRegexScript`, verified against ST source): not JS
+/// `String.replace` patterns. `{{match}}` (any case) becomes `$0`;
+/// `$<digits>` is the full group index (`$0` = whole match, a missing
+/// or non-participating group expands to nothing); `$<name>` is a
+/// named group; every other `$` sequence (`$$`, `$&`, `$'`, `${...}`)
+/// stays literal. Each substituted piece passes `filter_trim`.
 fn expand_replacement(
     template: &str,
     whole: &str,
     groups: &[Option<String>],
     named: &[(String, String)],
+    trim_strings: &[String],
 ) -> String {
+    // ST preprocesses the replacement string: {{match}} -> $0.
+    let mut templ = String::with_capacity(template.len());
+    {
+        let chars: Vec<char> = template.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if i + 9 <= chars.len() {
+                let window: String = chars[i..i + 9].iter().collect();
+                if window.eq_ignore_ascii_case("{{match}}") {
+                    templ.push_str("$0");
+                    i += 9;
+                    continue;
+                }
+            }
+            templ.push(chars[i]);
+            i += 1;
+        }
+    }
+    let chars: Vec<char> = templ.chars().collect();
     let mut out = String::new();
-    let chars: Vec<char> = template.chars().collect();
     let mut i = 0usize;
     while i < chars.len() {
         let c = chars[i];
@@ -264,65 +309,36 @@ fn expand_replacement(
             continue;
         }
         let next = chars[i + 1];
-        if next == '$' {
-            out.push('$');
-            i += 2;
+        if next.is_ascii_digit() {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            let digits: String = chars[i + 1..j].iter().collect();
+            let n: usize = digits.parse().unwrap_or(usize::MAX);
+            let piece = if n == 0 {
+                Some(whole)
+            } else {
+                groups.get(n - 1).and_then(|g| g.as_deref())
+            };
+            if let Some(p) = piece {
+                out.push_str(&filter_trim(p, trim_strings));
+            }
+            i = j;
             continue;
         }
-        if next == '{' {
-            // ${name} or ${n}
-            if let Some(end) = chars[i + 2..].iter().position(|&c| c == '}') {
-                let inner: String = chars[i + 2..i + 2 + end].iter().collect();
-                if let Ok(n) = inner.parse::<usize>() {
-                    if n == 0 {
-                        out.push_str(whole);
-                    } else if let Some(Some(g)) = groups.get(n - 1) {
-                        out.push_str(g);
-                    }
-                } else if let Some((_, v)) = named.iter().find(|(k, _)| k == &inner) {
-                    out.push_str(v);
+        if next == '<' {
+            if let Some(end) = chars[i + 2..].iter().position(|&c| c == '>') {
+                let name: String = chars[i + 2..i + 2 + end].iter().collect();
+                if let Some((_, v)) = named.iter().find(|(k, _)| k == &name) {
+                    out.push_str(&filter_trim(v, trim_strings));
                 }
                 i += 2 + end + 1;
                 continue;
             }
-            out.push(c);
-            i += 1;
-            continue;
         }
-        if next.is_ascii_digit() {
-            // $n, preferring a two-digit group when it exists (JS rules).
-            let d1 = next.to_digit(10).unwrap() as usize;
-            let two = if i + 2 < chars.len() && chars[i + 2].is_ascii_digit() {
-                Some(d1 * 10 + chars[i + 2].to_digit(10).unwrap() as usize)
-            } else {
-                None
-            };
-            let pick = match two {
-                Some(n) if n >= 1 && n <= groups.len() => Some(n),
-                _ if d1 >= 1 && d1 <= groups.len() => Some(d1),
-                _ => None,
-            };
-            match pick {
-                Some(n) => {
-                    if let Some(Some(g)) = groups.get(n - 1) {
-                        out.push_str(g);
-                    }
-                    i += if two == pick && pick != Some(d1) { 3 } else { 2 };
-                }
-                None if d1 == 0 => {
-                    // `$0` (not followed by a digit making it valid) is the
-                    // whole match in ST-flavoured templates.
-                    out.push_str(whole);
-                    i += 2;
-                }
-                None => {
-                    // No such group: drop the marker digits only.
-                    i += 2;
-                }
-            }
-            continue;
-        }
-        out.push(c);
+        // Any other $ sequence stays literal (ST semantics).
+        out.push('$');
         i += 1;
     }
     out
@@ -384,14 +400,11 @@ impl RegexEngine {
 
     fn apply_one(&self, s: &Script, text: &str) -> String {
         if text.chars().count() > MAX_INPUT_CHARS {
+            s.big_input_warned
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             return text.to_string();
         }
-        let mut text = text.to_string();
-        for trim in &s.def.trim_strings {
-            if !trim.is_empty() {
-                text = text.replace(trim, "");
-            }
-        }
+        let text = text.to_string();
         let template = s.def.replace_string.clone();
         match &s.kind {
             Compiled::Linear(re) => {
@@ -418,6 +431,7 @@ impl RegexEngine {
                         m.as_str(),
                         &groups,
                         &named,
+                        &s.def.trim_strings,
                     ));
                     last = m.end();
                     if !s.flags.global {
@@ -442,6 +456,7 @@ impl RegexEngine {
                     text.clone(),
                     template.clone(),
                     s.flags.global,
+                    s.def.trim_strings.clone(),
                 ) {
                     Some(v) => v,
                     None => {
@@ -455,6 +470,22 @@ impl RegexEngine {
 
     /// Display transforms (`markdownOnly`, or neither flag) for a message
     /// of the given side. `placement` 1 = user, 2 = AI.
+    /// A one-time warning for scripts that skipped an oversized input
+    /// (`> MAX_INPUT_CHARS`) since the last poll, for the prompt's warn line.
+    pub fn poll_big_input_warning(&self) -> Option<String> {
+        for s in &self.scripts {
+            if s.big_input_warned
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Some(format!(
+                    "regex script '{}' skipped text over {MAX_INPUT_CHARS} chars",
+                    s.def.script_name
+                ));
+            }
+        }
+        None
+    }
+
     pub fn apply_display(&self, text: &str, placement: i64, depth_from_end: Option<usize>) -> String {
         let mut out = text.to_string();
         for s in &self.scripts {
@@ -492,6 +523,7 @@ struct FancyJob {
     text: String,
     template: String,
     global: bool,
+    trim_strings: Vec<String>,
     reply: std::sync::mpsc::Sender<String>,
 }
 
@@ -508,6 +540,7 @@ fn fancy_via_pool(
     text: String,
     template: String,
     global: bool,
+    trim_strings: Vec<String>,
 ) -> Option<String> {
     let tx = FANCY_POOL.get_or_init(|| {
         // Bounded queue: a full pool refuses fast (counted as a miss by
@@ -524,7 +557,7 @@ fn fancy_via_pool(
                         rx.recv()
                     };
                     let Ok(job) = job else { break };
-                    let out = fancy_replace_all(&job.re, &job.text, &job.template, job.global);
+                    let out = fancy_replace_all(&job.re, &job.text, &job.template, job.global, &job.trim_strings);
                     let _ = job.reply.send(out);
                 });
         }
@@ -536,6 +569,7 @@ fn fancy_via_pool(
         text,
         template,
         global,
+        trim_strings,
         reply: reply_tx,
     })
     .ok()?;
@@ -545,7 +579,7 @@ fn fancy_via_pool(
     }
 }
 
-fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global: bool) -> String {
+fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global: bool, trim_strings: &[String]) -> String {
     let mut out = String::new();
     let mut last = 0usize;
     let mut count = 0usize;
@@ -573,6 +607,7 @@ fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global
             m.as_str(),
             &groups,
             &named,
+            trim_strings,
         ));
         last = m.end();
         count += 1;
@@ -927,7 +962,12 @@ mod tests {
         let s = script("t", "/(\\w+)@(\\w+)/g", "$2/$1 $$ $0 ${2}x");
         let e = RegexEngine::from_scripts(&[s]);
         assert!(e.errors.is_empty(), "{:?}", e.errors);
-        assert_eq!(e.apply_display("a user@host!", 2, Some(0)), "a host/user $ user@host hostx!");
+        // ST semantics (verified against ST's engine.js): $$ and ${2}
+        // stay literal; only $0/$<digits>/$<name> substitute.
+        assert_eq!(
+            e.apply_display("a user@host!", 2, Some(0)),
+            "a host/user $$ user@host ${2}x!"
+        );
         // No global flag: first match only.
         let s = script("t", "/o/", "0");
         let e = RegexEngine::from_scripts(&[s]);
@@ -967,11 +1007,53 @@ mod tests {
     }
 
     #[test]
+    fn replacement_follows_sillytavern_semantics() {
+        // $0 / {{match}} = whole match; $$ and $& stay literal (ST does
+        // not use JS String.replace $-patterns); $12 is group 12, not
+        // group 1 followed by "2"; a missing group expands to nothing.
+        let e = RegexEngine::from_scripts(&[script(
+            "t",
+            "/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/g",
+            "[$12][$0][{{MATCH}}][$13][$$][$&]",
+        )]);
+        assert_eq!(
+            e.apply_display("xabcdefghijkl y", 2, Some(0)),
+            "x[l][abcdefghijkl][abcdefghijkl][][$$][$&] y"
+        );
+        let e2 = RegexEngine::from_scripts(&[script("t", "/(ab)/g", "[$3]")]);
+        assert_eq!(e2.apply_display("zabz", 2, Some(0)), "z[]z");
+    }
+
+    #[test]
+    fn trim_strings_apply_per_group_not_to_the_whole_input() {
+        // ST filterString: each trim string is removed from every
+        // substituted group text; text outside matches is untouched.
+        let mut s = script("t", "/(\\w+)@(\\w+)/g", "$2$1");
+        s.trim_strings = vec!["l".to_string()];
+        let e = RegexEngine::from_scripts(&[s]);
+        // "hello"->"heo", "world"->"word"; the l's outside the match
+        // (before/after the `!`s) are untouched — the old whole-input
+        // pre-strip would have removed them everywhere.
+        assert_eq!(e.apply_display("l!hello@world!l", 2, Some(0)), "l!wordheo!l");
+    }
+
+    #[test]
+    fn oversized_input_warns_once() {
+        let s = script("biggy", "/x/g", "y");
+        let e = RegexEngine::from_scripts(&[s]);
+        let big = "x".repeat(MAX_INPUT_CHARS + 1);
+        assert_eq!(e.apply_display(&big, 2, Some(0)).len(), big.len());
+        let w = e.poll_big_input_warning().expect("warning surfaces once");
+        assert!(w.contains("biggy"), "{w}");
+        assert!(e.poll_big_input_warning().is_none());
+    }
+
+    #[test]
     fn fancy_pool_executes_and_breaker_passes_text_through() {
         // The pool runs a normal fancy job.
         let re = fancy_regex::Regex::new(r"(\w+)@(\w+)").unwrap();
         assert_eq!(
-            fancy_via_pool(re, "a@b".to_string(), "$2@$1".to_string(), false).as_deref(),
+            fancy_via_pool(re, "a@b".to_string(), "$2@$1".to_string(), false, Vec::new()).as_deref(),
             Some("b@a")
         );
         // With the breaker tripped (3 deadline misses), the script is

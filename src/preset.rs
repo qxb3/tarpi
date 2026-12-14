@@ -46,7 +46,7 @@ pub const NONE_ID: &str = "none";
 /// card only because the `main`/`jailbreak` blocks are empty, exactly as
 /// the classic builder fills them). Switching it on stamps no samplers
 /// and stores no reasoning, like the classic prompt.
-pub fn none_preset() -> Preset {
+fn starter_blocks() -> Vec<PromptBlock> {
     fn marker(identifier: &str, name: &str) -> PromptBlock {
         PromptBlock {
             identifier: identifier.to_string(),
@@ -57,7 +57,7 @@ pub fn none_preset() -> Preset {
             ..Default::default()
         }
     }
-    let blocks: Vec<PromptBlock> = [
+    [
         ("main", "Main Prompt"),
         ("worldInfoBefore", "World Info (before)"),
         ("charDescription", "Character Description"),
@@ -71,7 +71,11 @@ pub fn none_preset() -> Preset {
     ]
     .iter()
     .map(|(id, name)| marker(id, name))
-    .collect();
+    .collect()
+}
+
+pub fn none_preset() -> Preset {
+    let blocks = starter_blocks();
     let order = blocks
         .iter()
         .map(|b| OrderEntry { identifier: b.identifier.clone(), enabled: true })
@@ -82,11 +86,36 @@ pub fn none_preset() -> Preset {
         prompts: blocks,
         prompt_order: vec![OrderGroup { character_id: 100001, order }],
         wi_format: "{0}".to_string(),
-        scenario_format: "{0}".to_string(),
-        personality_format: "{0}".to_string(),
+        scenario_format: "{{scenario}}".to_string(),
+        personality_format: "{{personality}}".to_string(),
         show_thoughts: false,
         apply_samplers: false,
+        // The classic builder never emits a new-chat prompt.
+        new_chat_prompt: String::new(),
         ..Default::default()
+    }
+}
+
+impl Preset {
+    /// A fresh preset seeded with the stock marker blocks (the same
+    /// pieces `none` uses), so a preset created in the UI starts from
+    /// the classic prompt shape instead of an empty block list — with
+    /// no blocks, only the chat history would be sent and the card
+    /// would silently drop out of every prompt.
+    pub fn starter() -> Preset {
+        let blocks = starter_blocks();
+        let order = blocks
+            .iter()
+            .map(|b| OrderEntry { identifier: b.identifier.clone(), enabled: true })
+            .collect();
+        Preset {
+            prompts: blocks,
+            prompt_order: vec![OrderGroup { character_id: 100001, order }],
+            wi_format: "{0}".to_string(),
+            scenario_format: "{{scenario}}".to_string(),
+            personality_format: "{{personality}}".to_string(),
+            ..Default::default()
+        }
     }
 }
 
@@ -110,7 +139,7 @@ pub const DEFAULT_IMPERSONATION_PROMPT: &str = "[Write your next reply from the 
 
 // --------------------------------------------------------------------- types
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PromptBlock {
     pub identifier: String,
     pub name: String,
@@ -127,6 +156,27 @@ pub struct PromptBlock {
     /// Fields tarpi does not read (including the block's own `enabled`,
     /// which the order overrides — see `lint`).
     pub extra: Map<String, Value>,
+}
+
+/// Defaults matching the file parser (`parse_block`): a block created
+/// in the UI must not differ from the same block read from a file.
+impl Default for PromptBlock {
+    fn default() -> Self {
+        PromptBlock {
+            identifier: String::new(),
+            name: String::new(),
+            role: "system".to_string(),
+            content: String::new(),
+            marker: false,
+            injection_position: 0,
+            injection_depth: 4,
+            injection_order: 100,
+            injection_trigger: Vec::new(),
+            forbid_overrides: false,
+            system_prompt: true,
+            extra: Map::new(),
+        }
+    }
 }
 
 impl PromptBlock {
@@ -590,7 +640,13 @@ impl Preset {
             return self.prompts.iter().map(|b| (b, true)).collect();
         };
         let mut out = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         for e in &group.order {
+            // Duplicate order entries emit the block once (first wins);
+            // `lint` reports the duplication.
+            if !seen.insert(e.identifier.as_str()) {
+                continue;
+            }
             if let Some(b) = self.block(&e.identifier) {
                 out.push((b, e.enabled));
             }
@@ -825,6 +881,12 @@ fn mk_lint(level: LintLevel, msg: impl Into<String>) -> Lint {
 /// and the `/preset` window all read it).
 pub fn lint(p: &Preset) -> Vec<Lint> {
     let mut out = Vec::new();
+    if p.prompts.is_empty() {
+        out.push(mk_lint(
+            LintLevel::Error,
+            "no prompt blocks: only the chat history will be sent (the character card, persona and scenario are dropped)",
+        ));
+    }
     if p.prompts.len() > MAX_BLOCKS {
         out.push(mk_lint(
             LintLevel::Error,
@@ -857,8 +919,31 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
             format!("duplicate prompt identifier '{d}' (the first one wins)"),
         ));
     }
+    // Roles the builder understands.
+    for b in &p.prompts {
+        if !b.role.is_empty() && !matches!(b.role.as_str(), "system" | "user" | "assistant") {
+            out.push(mk_lint(
+                LintLevel::Warn,
+                format!("block '{}' has unknown role '{}' (expected system/user/assistant)", b.name, b.role),
+            ));
+        }
+    }
     // Order vs prompts.
     if let Some(group) = p.chosen_order() {
+        // Duplicate order entries (the builder emits the first only).
+        let mut order_seen: HashSet<&str> = HashSet::new();
+        let mut order_dupes: Vec<String> = Vec::new();
+        for e in &group.order {
+            if !order_seen.insert(e.identifier.as_str()) && !order_dupes.contains(&e.identifier) {
+                order_dupes.push(e.identifier.clone());
+            }
+        }
+        for d in &order_dupes {
+            out.push(mk_lint(
+                LintLevel::Error,
+                format!("prompt order lists '{d}' more than once (only the first is used)"),
+            ));
+        }
         let known: HashSet<&str> = p.prompts.iter().map(|b| b.identifier.as_str()).collect();
         let mut missing: Vec<String> = Vec::new();
         for e in &group.order {
@@ -1106,6 +1191,9 @@ pub fn list_in(dir: &Path) -> Vec<Preset> {
         if path.extension().map(|x| x != "json").unwrap_or(true) {
             continue;
         }
+        if std::fs::metadata(&path).map(|m| m.len() > MAX_PRESET_BYTES).unwrap_or(false) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -1130,19 +1218,38 @@ pub fn list_in(dir: &Path) -> Vec<Preset> {
     out
 }
 
+/// A preset id that is safe to turn into a file name: no path
+/// separators or traversal, whatever the active file (hand-edited)
+/// contains.
+fn valid_preset_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains("..")
+}
+
 pub fn load_in(dir: &Path, id: &str) -> Option<Preset> {
     if id == NONE_ID {
         return Some(none_preset_in(dir));
     }
-    let text = std::fs::read_to_string(file_in(dir, id)).ok()?;
+    if !valid_preset_id(id) {
+        return None;
+    }
+    let path = file_in(dir, id);
+    if std::fs::metadata(&path).map(|m| m.len() > MAX_PRESET_BYTES).unwrap_or(false) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     let mut p = Preset::from_value(&v, "");
     p.id = id.to_string();
     Some(p)
 }
 
-/// Write a preset to its file in `dir` (creating the folder if needed),
-/// assigning it an id when it has none.
+/// Delete a preset file from `dir` (test-only helper; production
+/// deletion goes through the writer actor in `remove_async`).
 #[cfg(test)]
 pub fn remove_in(dir: &Path, id: &str) -> Result<()> {
     if id == NONE_ID {
@@ -1156,6 +1263,8 @@ pub fn remove_in(dir: &Path, id: &str) -> Result<()> {
     }
 }
 
+/// Write a preset to its file in `dir` (creating the folder if needed),
+/// assigning it an id when it has none.
 pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
     if p.id.trim().is_empty() {
         p.id = unique_id(&list_in(dir), &slug(&p.name));
@@ -1188,12 +1297,23 @@ pub fn load(id: &str) -> Option<Preset> {
 pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Result<()> {
     let dir = default_dir()?;
     let mut p = p.clone();
-    if p.id.trim().is_empty() {
-        p.id = unique_id(&list_in(&dir), &slug(&p.name));
-    }
-    let path = file_in(&dir, &p.id);
-    let mut text = serde_json::to_string_pretty(&p.to_value()).context("writing the preset")?;
-    text.push('\n');
+    // Id assignment scans the folder: keep that (and the serialize)
+    // off the caller's task.
+    let (path, text) = {
+        let dir = dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<(PathBuf, String)> {
+            if p.id.trim().is_empty() {
+                p.id = unique_id(&list_in(&dir), &slug(&p.name));
+            }
+            let path = file_in(&dir, &p.id);
+            let mut text =
+                serde_json::to_string_pretty(&p.to_value()).context("writing the preset")?;
+            text.push('\n');
+            Ok((path, text))
+        })
+        .await
+        .map_err(|e| anyhow!(e))??
+    };
     let writer = services.writer_for(&path);
     let rev = writer.publish_bytes_auto(text.into_bytes());
     writer
@@ -1541,6 +1661,72 @@ pub fn apply_to_connection(p: &Preset, conn: &mut crate::conn::Connection) -> Sa
     map
 }
 
+/// Sampler keys a preset application can set on some provider kind
+/// (fallback when the previously-applied preset file is gone).
+const KNOWN_SAMPLER_KEYS: &[&str] = &[
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "typical_p",
+    "top_a",
+    "repetition_penalty",
+    "repeat_penalty",
+    "frequency_penalty",
+    "presence_penalty",
+    "seed",
+    "max_context",
+    "max_tokens",
+    "reasoning_effort",
+];
+
+/// Remove the sampler keys a previous preset stamped onto `conn`
+/// (item 2: switching presets must not leave the old preset's samplers
+/// behind under the new preset's stamp). Keys come from the stamped
+/// preset's own sampler map when its file is still there, else from
+/// the known candidate list. Clears the stamp.
+pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str) {
+    if old_name.trim().is_empty() {
+        return;
+    }
+    let Some(provider) = conn.provider() else {
+        conn.preset_stamp.clear();
+        return;
+    };
+    let old = list().into_iter().find(|p| p.name == old_name);
+    let (keys, extra_keys): (Vec<String>, Vec<String>) = match &old {
+        Some(p) => {
+            let m = sampler_map(p, provider);
+            (
+                m.sets.iter().map(|(k, _)| k.clone()).collect(),
+                m.extra_fields.iter().map(|(k, _)| k.clone()).collect(),
+            )
+        }
+        None => (KNOWN_SAMPLER_KEYS.iter().map(|s| s.to_string()).collect(), Vec::new()),
+    };
+    for k in &keys {
+        conn.params.remove(k);
+    }
+    if !extra_keys.is_empty() {
+        if provider.params().iter().any(|d| d.key == "extra_body") {
+            let defs = provider.params();
+            let def = defs.iter().find(|d| d.key == "extra_body").unwrap();
+            let existing = crate::conn::text_of(&crate::conn::value_of(&conn.params, def));
+            if let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(existing.trim()) {
+                for k in &extra_keys {
+                    obj.remove(k);
+                }
+                if obj.is_empty() {
+                    conn.params.remove("extra_body");
+                } else {
+                    conn.set("extra_body", json!(Value::Object(obj).to_string()));
+                }
+            }
+        }
+    }
+    conn.preset_stamp.clear();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1634,6 +1820,90 @@ mod tests {
             serde_json::to_string(&q2.to_value()).unwrap(),
             serde_json::to_string(&back).unwrap()
         );
+    }
+
+    #[test]
+    fn starter_and_none_presets_carry_the_card_markers() {
+        // Item 1: a preset created in the UI must not drop the card.
+        let st = Preset::starter();
+        let ids: Vec<&str> = st.prompts.iter().map(|b| b.identifier.as_str()).collect();
+        for want in ["main", "charDescription", "charPersonality", "scenario", "personaDescription", "chatHistory", "jailbreak"] {
+            assert!(ids.contains(&want), "starter blocks missing {want}: {ids:?}");
+        }
+        assert_eq!(st.ordered_blocks().len(), st.prompts.len());
+        assert!(st.ordered_blocks().iter().all(|(_, on)| *on));
+        // Items 3/9: none's formats resolve through the macro table
+        // (not literal "{0}") and it sends no new-chat prompt.
+        let none = none_preset();
+        assert_eq!(none.scenario_format, "{{scenario}}");
+        assert_eq!(none.personality_format, "{{personality}}");
+        assert_eq!(none.wi_format, "{0}", "wi format keeps the ST {{0}} placeholder");
+        assert!(none.new_chat_prompt.is_empty());
+        // Item 11: PromptBlock::default matches the file parser.
+        let b = PromptBlock::default();
+        assert_eq!((b.role.as_str(), b.injection_depth, b.injection_order, b.system_prompt), ("system", 4, 100, true));
+    }
+
+    #[test]
+    fn duplicate_order_entries_emit_once_and_lint() {
+        // Item 12.
+        let v = json!({
+            "prompts": [
+                {"identifier":"a","name":"A","role":"system","content":"AAA"},
+                {"identifier":"b","name":"B","role":"system","content":"BBB"}
+            ],
+            "prompt_order": [{"character_id":100001,"order":[
+                {"identifier":"a","enabled":true},
+                {"identifier":"b","enabled":true},
+                {"identifier":"a","enabled":true}
+            ]}]
+        });
+        let p = Preset::from_value(&v, "T");
+        let ids: Vec<&str> = p.ordered_blocks().iter().map(|(b, _)| b.identifier.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b"], "duplicate order entry emitted once");
+        let joined = lint(&p).iter().map(|l| l.msg.clone()).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("more than once"), "{joined}");
+    }
+
+    #[test]
+    fn lint_flags_empty_prompts_and_bad_roles() {
+        let p = Preset::default();
+        let joined = lint(&p).iter().map(|l| l.msg.clone()).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("no prompt blocks"), "{joined}");
+        let v = json!({
+            "prompts": [{"identifier":"a","name":"A","role":"narrator","content":"x"}],
+            "prompt_order": [{"character_id":100001,"order":[{"identifier":"a","enabled":true}]}]
+        });
+        let p = Preset::from_value(&v, "T");
+        let joined = lint(&p).iter().map(|l| l.msg.clone()).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("unknown role 'narrator'"), "{joined}");
+    }
+
+    #[test]
+    fn clearing_a_presets_samplers_removes_its_stamped_keys() {
+        // Item 2 (fallback path: the stamped preset file is not on disk
+        // in this test environment, so the known-key list applies).
+        let mut c = crate::conn::Connection::new("openai", "x").unwrap();
+        let v = json!({"temperature": 1.2, "top_k": 64, "prompts": []});
+        let a = Preset::from_value(&v, "Alpha");
+        apply_to_connection(&a, &mut c);
+        assert_eq!(c.preset_stamp, "Alpha");
+        assert_eq!(c.params.get("temperature"), Some(&json!(1.2)));
+        clear_preset_samplers(&mut c, "Alpha");
+        assert!(c.preset_stamp.is_empty());
+        assert!(!c.params.contains_key("temperature"), "temperature cleared: {:?}", c.params);
+        assert!(!c.params.contains_key("top_k"), "top_k cleared: {:?}", c.params);
+    }
+
+    #[test]
+    fn load_in_refuses_traversal_and_oversized_files() {
+        let dir = std::env::temp_dir().join(format!("tarpi-preset-load-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("big.json"), vec![b'x'; (MAX_PRESET_BYTES + 1) as usize]).unwrap();
+        assert!(load_in(&dir, "../big").is_none());
+        assert!(load_in(&dir, "..\\big").is_none());
+        assert!(load_in(&dir, "big").is_none(), "oversized preset refused");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

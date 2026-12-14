@@ -25,27 +25,39 @@ fn row_text(screen: &PresetScreen, preset: &crate::preset::Preset, provider: Opt
         PresetScreenKind::Form => Vec::new(),
         PresetScreenKind::Blocks => {
             let filter = screen.filter.to_lowercase();
-            preset
-                .ordered_blocks()
+            let format_row = |b: &PromptBlock, on: bool| {
+                let mark = if on { "\u{2713}" } else { "\u{b7}" };
+                let badge = if b.marker || PromptBlock::is_marker_name(&b.identifier) {
+                    " marker"
+                } else if b.injection_position == 1 {
+                    " depth"
+                } else {
+                    ""
+                };
+                let name = if b.name.is_empty() { b.identifier.as_str() } else { &b.name };
+                format!("{mark} {name}{badge} \u{b7} {}", b.role)
+            };
+            let matches = |b: &PromptBlock| {
+                filter.is_empty()
+                    || b.name.to_lowercase().contains(&filter)
+                    || b.identifier.to_lowercase().contains(&filter)
+            };
+            let ordered = preset.ordered_blocks();
+            let mut rows: Vec<String> = ordered
                 .iter()
-                .filter(|(b, _)| {
-                    filter.is_empty()
-                        || b.name.to_lowercase().contains(&filter)
-                        || b.identifier.to_lowercase().contains(&filter)
-                })
-                .map(|(b, on)| {
-                    let mark = if *on { "\u{2713}" } else { "\u{b7}" };
-                    let badge = if b.marker || PromptBlock::is_marker_name(&b.identifier) {
-                        " marker"
-                    } else if b.injection_position == 1 {
-                        " depth"
-                    } else {
-                        ""
-                    };
-                    let name = if b.name.is_empty() { b.identifier.as_str() } else { &b.name };
-                    format!("{mark} {name}{badge} \u{b7} {}", b.role)
-                })
-                .collect()
+                .filter(|(b, _)| matches(b))
+                .map(|(b, on)| format_row(b, *on))
+                .collect();
+            // Blocks outside the prompt order, listed (off) at the end so
+            // they can be enabled from here with Space.
+            let in_order: std::collections::HashSet<&str> =
+                ordered.iter().map(|(b, _)| b.identifier.as_str()).collect();
+            for b in &preset.prompts {
+                if !in_order.contains(b.identifier.as_str()) && matches(b) {
+                    rows.push(format_row(b, false));
+                }
+            }
+            rows
         }
         PresetScreenKind::Vars => preset
             .dry_run_vars()

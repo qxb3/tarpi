@@ -224,6 +224,11 @@ pub struct PresetScreen {
     pub(crate) kind: PresetScreenKind,
     /// The preset being edited (`preset::NONE_ID` for the built-in).
     pub(crate) preset_id: Option<String>,
+    /// Snapshot of the preset being edited, for the Blocks/Var/Lint
+    /// pages: viewing a preset never activates it (no sampler apply, no
+    /// `api.yaml` write, no active-preset switch) — edits save to this
+    /// preset's own file via `save_screen_preset`.
+    pub(crate) preset: Option<crate::preset::Preset>,
     /// The form page's modal, kept while a blocks/vars/lint page shows
     /// so unsaved form edits survive a trip to another tab.
     pub(crate) form: Option<crate::cardedit::CardModal>,
@@ -247,6 +252,7 @@ impl PresetScreen {
         PresetScreen {
             kind,
             preset_id: None,
+            preset: None,
             form: None,
             sel: 0,
             scroll: 0,
