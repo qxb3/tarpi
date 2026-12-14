@@ -46,7 +46,15 @@ struct Script {
     def: RegexScript,
     flags: Flags,
     kind: Compiled,
+    /// Fancy-engine runs that hit the deadline (their threads cannot be
+    /// stopped, only abandoned): at `MAX_FANCY_TIMEOUTS` the script is
+    /// skipped from then on, bounding the abandoned threads it can leak.
+    fancy_timeouts: std::sync::atomic::AtomicUsize,
 }
+
+/// How many deadline misses a fancy script may have before it is
+/// switched off for the rest of the engine's life.
+const MAX_FANCY_TIMEOUTS: usize = 3;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Flags {
@@ -110,6 +118,61 @@ pub fn parse_js_literal(raw: &str) -> Result<(String, Flags), String> {
     Err("unterminated /regex/ literal".to_string())
 }
 
+/// The largest `{n}`/`{n,m}` bound in `pattern` (outside character
+/// classes), or 0 when there is none. Both engines expand bounded
+/// repetitions into the program, so one huge bound (`[\s\S]{0,30000}?`,
+/// the tracker-script idiom for "the rest of the block") makes compile
+/// grind for hundreds of milliseconds per script before the size caps
+/// refuse it anyway.
+fn max_quantifier_bound(pattern: &str) -> u32 {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut max = 0u32;
+    let mut in_class = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 1,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '{' if !in_class => {
+                let mut j = i + 1;
+                let mut lo = String::new();
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    lo.push(chars[j]);
+                    j += 1;
+                }
+                let mut hi: Option<String> = None;
+                if j < chars.len() && chars[j] == ',' {
+                    j += 1;
+                    let mut h = String::new();
+                    while j < chars.len() && chars[j].is_ascii_digit() {
+                        h.push(chars[j]);
+                        j += 1;
+                    }
+                    hi = Some(h);
+                }
+                if j < chars.len() && chars[j] == '}' && !lo.is_empty() {
+                    let bound = match &hi {
+                        Some(h) if !h.is_empty() => h.parse().unwrap_or(0),
+                        _ => lo.parse().unwrap_or(0),
+                    };
+                    max = max.max(bound);
+                    i = j;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    max
+}
+
+/// Quantifier bounds above this are refused before compiling (see
+/// `max_quantifier_bound`): expanding them costs seconds of compile
+/// time across a preset's scripts and both engines then refuse the
+/// compiled size anyway.
+const MAX_QUANTIFIER_BOUND: u32 = 8192;
+
 fn compile_one(def: &RegexScript) -> Result<Script, String> {
     if def.find_regex.chars().count() > MAX_PATTERN_CHARS {
         return Err(format!(
@@ -118,17 +181,32 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
         ));
     }
     let (pattern, flags) = parse_js_literal(&def.find_regex)?;
+    let bound = max_quantifier_bound(&pattern);
+    if bound > MAX_QUANTIFIER_BOUND {
+        return Err(format!(
+            "pattern too large (quantifier bound {bound} > {MAX_QUANTIFIER_BOUND})"
+        ));
+    }
     let js_pattern = pattern.clone();
+    // Modest size caps: a pattern with huge bounded repetitions
+    // ([\s\S]{0,30000}? and friends, common in tracker scripts) otherwise
+    // spends ~0.5s determinizing before the default 10MB cap refuses it
+    // — several such scripts made one preset take ~4s just to compile.
+    // Hitting the cap sooner refuses them in milliseconds; patterns that
+    // fit under the cap compile exactly as before.
     let linear = regex::RegexBuilder::new(&pattern)
         .case_insensitive(flags.case_i)
         .multi_line(flags.multi)
         .dot_matches_new_line(flags.dotall)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 19)
         .build();
     match linear {
         Ok(re) => Ok(Script {
             def: def.clone(),
             flags,
             kind: Compiled::Linear(re),
+            fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
         }),
         Err(linear_err) => match fancy_regex::Regex::new(&js_pattern) {
             Ok(re) => {
@@ -160,6 +238,7 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
                     def: def.clone(),
                     flags,
                     kind: Compiled::Fancy(re2),
+                    fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
                 })
             }
             Err(_) => Err(format!("{linear_err}")),
@@ -350,7 +429,14 @@ impl RegexEngine {
             }
             Compiled::Fancy(re) => {
                 // Fancy patterns can backtrack catastrophically; run the
-                // replacement on its own thread under a deadline.
+                // replacement on its own thread under a deadline. A
+                // thread that misses its deadline cannot be stopped, so
+                // after a few misses the script is switched off rather
+                // than leaking another abandoned thread per message.
+                use std::sync::atomic::Ordering::Relaxed;
+                if s.fancy_timeouts.load(Relaxed) >= MAX_FANCY_TIMEOUTS {
+                    return text.to_string();
+                }
                 let re = re.clone();
                 let text_c = text.clone();
                 let template_c = template.clone();
@@ -362,7 +448,10 @@ impl RegexEngine {
                 });
                 match rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)) {
                     Ok(v) => v,
-                    Err(_) => text,
+                    Err(_) => {
+                        s.fancy_timeouts.fetch_add(1, Relaxed);
+                        text
+                    }
                 }
             }
         }
@@ -923,4 +1012,26 @@ mod tests {
         assert!(out.starts_with("<details>"), "{out}");
         assert!(out.contains("SCENE Vale / Inn"), "{out}");
     }
+
+    #[test]
+    fn huge_quantifier_bounds_are_refused_before_compile() {
+        // The tracker idiom `[\s\S]{0,30000}?` expands to a giant program
+        // in both engines (~0.3s of compile churn per script before the
+        // size caps refuse it). Refuse it up front instead.
+        assert_eq!(max_quantifier_bound(r"[\s\S]{0,30000}?"), 30000);
+        assert_eq!(max_quantifier_bound(r"a{2,5}b{3}c{4,}"), 5);
+        assert_eq!(max_quantifier_bound(r"[{99999}]x"), 0, "in a class it is literal");
+        assert_eq!(max_quantifier_bound(r"no bounds"), 0);
+        let s = script("big", r"/[\s\S]{0,30000}?END/g", "");
+        let t = std::time::Instant::now();
+        let err = match compile_one(&s) {
+            Err(e) => e,
+            Ok(_) => panic!("oversized bound must be refused"),
+        };
+        assert!(err.contains("quantifier bound"), "{err}");
+        assert!(t.elapsed().as_millis() < 100, "refused fast: {:?}", t.elapsed());
+        // Ordinary bounds still compile.
+        assert!(compile_one(&script("ok", r"/a{0,2000}?b/g", "")).is_ok());
+    }
 }
+
