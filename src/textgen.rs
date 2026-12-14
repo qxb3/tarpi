@@ -1147,8 +1147,16 @@ fn build_preset_prompt(
         History,
     }
 
-    let owned_engine = crate::regexscript::RegexEngine::from_preset(preset);
-    let engine = a.regex_engine.unwrap_or(&owned_engine);
+    // Compile the preset's scripts only when the caller did not hand us
+    // an engine: building one here recompiled every script (hundreds of
+    // ms for script-heavy presets) on every single prompt build.
+    let owned_engine;
+    let engine = if let Some(e) = a.regex_engine {
+        e
+    } else {
+        owned_engine = crate::regexscript::RegexEngine::from_preset(preset);
+        &owned_engine
+    };
     let (wi_before_raw, wi_after_raw, lore_depth_raw) = lore_raw_entries(a, ch);
     let user_msgs = a
         .history
