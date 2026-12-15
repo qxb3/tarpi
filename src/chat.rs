@@ -270,25 +270,25 @@ impl ChatState {
 
 // ---------------------------------------------------------------- accessors
 
-pub fn mes(m: &Value) -> &str {
+pub fn mes(m: &Message) -> &str {
     m.get("mes").and_then(|x| x.as_str()).unwrap_or("")
 }
 
-pub fn is_user(m: &Value) -> bool {
+pub fn is_user(m: &Message) -> bool {
     jbool(m, "is_user", false)
 }
 
-pub fn is_system(m: &Value) -> bool {
+pub fn is_system(m: &Message) -> bool {
     jbool(m, "is_system", false)
 }
 
 /// Was this message written by the model (as opposed to a card greeting)?
 /// Only a generated reply has `extra.api`; a greeting's `extra` is empty.
-pub fn is_generated(m: &Value) -> bool {
+pub fn is_generated(m: &Message) -> bool {
     m.get("extra").and_then(|e| e.get("api")).is_some()
 }
 
-pub fn name(m: &Value) -> String {
+pub fn name(m: &Message) -> String {
     jstr(m, "name")
 }
 
@@ -377,7 +377,7 @@ pub fn greeting_message(name: &str, greetings: &[String]) -> Message {
 
 // ------------------------------------------------------------------- swipes
 
-fn ensure_swipes(m: &mut Value) {
+fn ensure_swipes(m: &mut Message) {
     if m.get("swipes").and_then(|s| s.as_array()).is_none() {
         let text = mes(m).to_string();
         m["swipes"] = json!([text]);
@@ -390,7 +390,7 @@ fn ensure_swipes(m: &mut Value) {
 
 /// Add greetings as extra swipes of a message without changing what it shows
 /// (used to give an older chat the card's alternate greetings).
-pub fn add_greeting_swipes(m: &mut Value, extra: &[String]) {
+pub fn add_greeting_swipes(m: &mut Message, extra: &[String]) {
     ensure_swipes(m);
     let now = now_iso();
     let sent = m.get("send_date").cloned().unwrap_or_else(|| json!(now));
@@ -421,7 +421,7 @@ pub fn add_greeting_swipes(m: &mut Value, extra: &[String]) {
 }
 
 /// Make swipe `idx` the visible one (copies its text and metadata into the message).
-pub fn set_swipe(m: &mut Value, idx: usize) {
+pub fn set_swipe(m: &mut Message, idx: usize) {
     let text = m
         .get("swipes")
         .and_then(|s| s.as_array())
@@ -446,7 +446,7 @@ pub fn set_swipe(m: &mut Value, idx: usize) {
 }
 
 /// Append a freshly generated swipe and show it.
-pub fn add_swipe(m: &mut Value, text: &str, model: &str, started: &str, finished: &str) {
+pub fn add_swipe(m: &mut Message, text: &str, model: &str, started: &str, finished: &str) {
     ensure_swipes(m);
     if let Some(a) = m["swipes"].as_array_mut() {
         a.push(json!(text));
@@ -485,7 +485,7 @@ pub fn reasoning_of(m: &Message) -> Option<&str> {
 /// Set (or, with `None`/blank, clear) a reply's reasoning on the message
 /// and on its current swipe's info, so flipping swipes keeps each reply's
 /// own thoughts with it and a regenerated reply never inherits stale ones.
-pub fn set_reasoning(m: &mut Value, reasoning: Option<&str>) {
+pub fn set_reasoning(m: &mut Message, reasoning: Option<&str>) {
     fn apply(extra: &mut Value, reasoning: Option<&str>) {
         match reasoning.filter(|r| !r.trim().is_empty()) {
             Some(r) => extra["reasoning"] = json!(r),
@@ -519,7 +519,7 @@ pub fn set_reasoning(m: &mut Value, reasoning: Option<&str>) {
 
 /// Replace a message with a freshly generated reply and drop every swipe it
 /// had: afterwards it has exactly one swipe (what /regen and Ctrl+R do).
-pub fn reset_swipes(m: &mut Value, text: &str, model: &str, started: &str, finished: &str) {
+pub fn reset_swipes(m: &mut Message, text: &str, model: &str, started: &str, finished: &str) {
     let extra = json!({ "api": "openai", "model": model });
     m["mes"] = json!(text);
     m["send_date"] = json!(started);
@@ -584,7 +584,7 @@ fn take_slots(first: &Message) -> Option<(usize, Vec<Value>)> {
 }
 
 /// Remove the branch field from a first message.
-fn strip_branch(m: &mut Value) {
+fn strip_branch(m: &mut Message) {
     if let Some(o) = m.as_object_mut() {
         o.remove(BRANCH_KEY);
     }
@@ -615,7 +615,7 @@ pub fn switch_branch(messages: &mut Vec<Message>, dir: i32) -> bool {
     let cur_tail: Vec<Message> = messages.drain(1..).collect();
     slots[active] = json!({ "first": cur_first, "tail": cur_tail });
     let slot = std::mem::replace(&mut slots[target], Value::Null);
-    let mut next_first = slot.get("first").cloned().unwrap_or(Value::Null);
+    let mut next_first = Message(slot.get("first").cloned().unwrap_or(Value::Null));
     let next_tail: Vec<Message> = slot
         .get("tail")
         .and_then(|t| t.as_array())
@@ -626,7 +626,7 @@ pub fn switch_branch(messages: &mut Vec<Message>, dir: i32) -> bool {
         .collect();
     strip_branch(&mut next_first);
     next_first[BRANCH_KEY] = json!({ "active": target, "branches": slots });
-    let mut out = vec![Message(next_first)];
+    let mut out = vec![next_first];
     out.extend(next_tail);
     *messages = out;
     true
@@ -641,7 +641,7 @@ pub fn delete_branch(messages: &mut Vec<Message>) -> Option<(usize, usize)> {
     slots.remove(active);
     let target = active.saturating_sub(1).min(slots.len() - 1);
     let slot = std::mem::replace(&mut slots[target], Value::Null);
-    let mut next_first = slot.get("first").cloned().unwrap_or(Value::Null);
+    let mut next_first = Message(slot.get("first").cloned().unwrap_or(Value::Null));
     let next_tail: Vec<Message> = slot
         .get("tail")
         .and_then(|t| t.as_array())
@@ -655,7 +655,7 @@ pub fn delete_branch(messages: &mut Vec<Message>) -> Option<(usize, usize)> {
     if total >= 2 {
         next_first[BRANCH_KEY] = json!({ "active": target, "branches": slots });
     }
-    let mut out = vec![Message(next_first)];
+    let mut out = vec![next_first];
     out.extend(next_tail);
     *messages = out;
     Some((target, total))
@@ -687,7 +687,10 @@ pub fn with_summary_branch(
     // Name, avatar and the like come from the conversation's first message.
     let template = slots[0]
         .get("first")
-        .filter(|m| !is_user(m) && !is_system(m))
+        .filter(|m| {
+            let m = Message::from_value((*m).clone());
+            !is_user(&m) && !is_system(&m)
+        })
         .cloned();
     let info = json!({
         "send_date": started,
@@ -725,7 +728,7 @@ pub fn tidy(text: &str) -> String {
 }
 
 /// Replace the text of a message (and of the swipe it is showing).
-pub fn set_text(m: &mut Value, text: &str) {
+pub fn set_text(m: &mut Message, text: &str) {
     let id = ji64(m, "swipe_id", 0).max(0) as usize;
     m["mes"] = json!(text);
     if let Some(slot) = m
@@ -738,7 +741,7 @@ pub fn set_text(m: &mut Value, text: &str) {
 }
 
 /// Record when a message (and its current swipe) was last generated into.
-pub fn touch_finished(m: &mut Value, finished: &str) {
+pub fn touch_finished(m: &mut Message, finished: &str) {
     let id = ji64(m, "swipe_id", 0).max(0) as usize;
     m["gen_finished"] = json!(finished);
     if let Some(info) = m

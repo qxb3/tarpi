@@ -21,8 +21,6 @@
 //! only stop re-deriving these rules.
 
 use anyhow::{Context, Result};
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -153,33 +151,6 @@ where
 
 // ------------------------------------------------------------- generic store
 
-/// How a [`Store`] serializes an item.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Format {
-    Yaml,
-    Json,
-}
-
-impl Format {
-    fn encode<T: Serialize>(self, item: &T) -> Result<Vec<u8>> {
-        match self {
-            Format::Yaml => Ok(serde_yaml::to_string(item).context("encoding")?.into_bytes()),
-            Format::Json => {
-                let mut text = serde_json::to_string_pretty(item).context("encoding")?;
-                text.push('\n');
-                Ok(text.into_bytes())
-            }
-        }
-    }
-
-    fn decode<T: DeserializeOwned>(self, bytes: &[u8]) -> Option<T> {
-        match self {
-            Format::Yaml => serde_yaml::from_slice(bytes).ok(),
-            Format::Json => serde_json::from_slice(bytes).ok(),
-        }
-    }
-}
-
 /// Which id rule a [`Store`] enforces on file names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IdRule {
@@ -189,24 +160,53 @@ pub enum IdRule {
     Path,
 }
 
-/// A directory of `<id>.<ext>` files. One type serves the file-per-item
-/// stores (personas, presets, lorebooks); the single-file and line-oriented
-/// stores (system prompts) use its primitives but keep their own layout.
-#[derive(Clone, Debug)]
-pub struct Store {
-    pub dir: PathBuf,
-    pub ext: &'static str,
-    pub format: Format,
-    pub id_rule: IdRule,
+/// How a [`Store<T>`] turns an item into the bytes of its file and back.
+///
+/// The stores keep their own on-disk shapes (persona YAML, preset JSON with
+/// preserved unknown fields, lorebook JSON in the card shape); only the
+/// directory walk, id rules, size cap and atomic write are shared.
+pub trait Stored: Sized {
+    fn decode(id: &str, bytes: &[u8]) -> Result<Self>;
+    fn encode(&self) -> Result<Vec<u8>>;
+    fn id(&self) -> &str;
+    /// Whether a file with this id appears in the listing (presets hide the
+    /// built-in `none.json` backing store).
+    fn listed(_id: &str) -> bool {
+        true
+    }
+    /// Refuse files larger than this many bytes, when the shape has a cap.
+    fn max_bytes() -> Option<u64> {
+        None
+    }
 }
 
-impl Store {
-    pub fn new(dir: impl Into<PathBuf>, ext: &'static str, format: Format, id_rule: IdRule) -> Store {
+/// A directory of `<id>.<ext>` files, one generic path for loading, listing,
+/// saving and deleting the items of a store.
+pub struct Store<T> {
+    dir: PathBuf,
+    ext: &'static str,
+    id_rule: IdRule,
+    _item: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Store<T> {
+    fn clone(&self) -> Self {
+        Store {
+            dir: self.dir.clone(),
+            ext: self.ext,
+            id_rule: self.id_rule,
+            _item: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T: Stored> Store<T> {
+    pub fn new(dir: impl Into<PathBuf>, ext: &'static str, id_rule: IdRule) -> Store<T> {
         Store {
             dir: dir.into(),
             ext,
-            format,
             id_rule,
+            _item: std::marker::PhantomData,
         }
     }
 
@@ -226,14 +226,59 @@ impl Store {
         Ok(self.dir.join(format!("{id}.{}", self.ext)))
     }
 
-    /// Every file with this store's extension, as `(id, item)`. A file whose
-    /// id is illegal or whose body does not parse is skipped, so one bad file
-    /// never hides its neighbours.
-    pub fn load_all<T: DeserializeOwned>(&self) -> Vec<(String, T)> {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
+    /// The bytes [`Store::save`] would write for `item`.
+    pub fn encode(&self, item: &T) -> Result<Vec<u8>> {
+        T::encode(item)
+    }
+
+    /// Write already-encoded bytes as `id` atomically.
+    pub fn write_bytes(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        let path = self.path_of(id)?;
+        write_atomic(&path, bytes, None)
+    }
+
+    /// Read the bytes of `id`'s file, enforcing the item type's size cap.
+    pub fn read_bytes(&self, id: &str) -> Result<Vec<u8>> {
+        let path = self.path_of(id)?;
+        if let Some(max) = T::max_bytes() {
+            if std::fs::metadata(&path).map(|m| m.len() > max).unwrap_or(false) {
+                anyhow::bail!("{id}: file is larger than {max} bytes");
+            }
+        }
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        if let Some(max) = T::max_bytes() {
+            if bytes.len() as u64 > max {
+                anyhow::bail!("{id}: file is larger than {max} bytes");
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Decode `bytes` as the item of `id`.
+    pub fn decode(&self, id: &str, bytes: &[u8]) -> Result<T> {
+        T::decode(id, bytes)
+    }
+
+    /// Whether `id` has a file in this store.
+    pub fn exists(&self, id: &str) -> bool {
+        self.path_of(id).map(|p| p.is_file()).unwrap_or(false)
+    }
+
+    /// Load one item by id.
+    pub fn load(&self, id: &str) -> Result<T> {
+        let bytes = self.read_bytes(id)?;
+        self.decode(id, &bytes)
+    }
+
+    /// Every file with this store's extension, as `(id, item)`, including the
+    /// files that failed to load and why. A bad file never hides its
+    /// neighbours.
+    pub fn load_all_reporting(&self) -> (Vec<(String, T)>, Vec<String>) {
         let mut out = Vec::new();
+        let mut errors = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return (out, errors);
+        };
         for e in rd.flatten() {
             let path = e.path();
             if path.extension().and_then(|x| x.to_str()) != Some(self.ext) {
@@ -242,24 +287,47 @@ impl Store {
             let Some(id) = path.file_stem().and_then(|x| x.to_str()).map(str::to_string) else {
                 continue;
             };
-            if !self.valid_id(&id) {
+            if !T::listed(&id) {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&path) else {
+            if !self.valid_id(&id) {
+                errors.push(format!(
+                    "{}: not a usable file name (rename the file: no leading dot, no / \\ or :)",
+                    id
+                ));
                 continue;
+            }
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) => {
+                    errors.push(format!("{}: {:#}", id, e));
+                    continue;
+                }
             };
-            if let Some(item) = self.format.decode::<T>(&bytes) {
-                out.push((id, item));
+            if let Some(max) = T::max_bytes() {
+                if bytes.len() as u64 > max {
+                    errors.push(format!("{id}: file is larger than {max} bytes"));
+                    continue;
+                }
+            }
+            match T::decode(&id, &bytes) {
+                Ok(item) => out.push((id, item)),
+                Err(e) => errors.push(format!("{}: {:#}", id, e)),
             }
         }
-        out
+        (out, errors)
     }
 
-    /// Write `item` as `id` (creating the folder if needed).
-    pub fn save<T: Serialize>(&self, id: &str, item: &T) -> Result<()> {
-        let path = self.path_of(id)?;
-        let bytes = self.format.encode(item)?;
-        write_atomic(&path, &bytes, None)
+    /// Every item of the store; files whose id is illegal or whose body does
+    /// not parse are skipped, so one bad file never hides its neighbours.
+    pub fn load_all(&self) -> Vec<(String, T)> {
+        self.load_all_reporting().0
+    }
+
+    /// Write `item` as its own id (creating the folder if needed).
+    pub fn save(&self, item: &T) -> Result<()> {
+        let bytes = T::encode(item)?;
+        self.write_bytes(item.id(), &bytes)
     }
 
     /// Delete `id`'s file (nothing happens when it is already gone).
@@ -274,12 +342,61 @@ impl Store {
 
     /// `base` or `base-N`, whichever file does not exist yet.
     pub fn unique_seq(&self, base: &str, reserved: &[&str]) -> String {
-        unique_seq(base, reserved, |id| self.path_of(id).map(|p| p.exists()).unwrap_or(true))
+        unique_seq(base, reserved, |id| self.exists(id))
     }
 
     /// `base` plus random hex, whichever file does not exist yet.
     pub fn unique_random(&self, base: &str) -> String {
-        unique_random(base, |id| self.path_of(id).map(|p| p.exists()).unwrap_or(true))
+        unique_random(base, |id| self.exists(id))
+    }
+
+    // ---- async facades, serialized on the existing StoreWorker -------------
+
+    /// [`Store::load_all`] on `worker` (off the caller's task).
+    #[allow(dead_code)]
+    pub async fn load_all_async(&self, worker: &crate::services::StoreWorker) -> Vec<(String, T)>
+    where
+        T: Send + 'static,
+    {
+        let store = self.clone();
+        worker
+            .run(move || Ok(store.load_all()))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// [`Store::save`] on `worker`.
+    #[allow(dead_code)]
+    pub async fn save_async(
+        &self,
+        worker: &crate::services::StoreWorker,
+        item: T,
+    ) -> Result<()>
+    where
+        T: Send + 'static,
+    {
+        let store = self.clone();
+        worker
+            .run(move || store.save(&item).map_err(|e| format!("{e:#}")))
+            .await
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// [`Store::delete`] on `worker`.
+    pub async fn delete_async(
+        &self,
+        worker: &crate::services::StoreWorker,
+        id: &str,
+    ) -> Result<()>
+    where
+        T: Send + 'static,
+    {
+        let store = self.clone();
+        let id = id.to_string();
+        worker
+            .run(move || store.delete(&id).map_err(|e| format!("{e:#}")))
+            .await
+            .map_err(|e| anyhow::anyhow!(e))
     }
 }
 
@@ -290,8 +407,24 @@ mod tests {
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct Item {
+        #[serde(skip)]
+        id: String,
         name: String,
         n: i64,
+    }
+
+    impl Stored for Item {
+        fn decode(id: &str, bytes: &[u8]) -> Result<Self> {
+            let mut item: Item = serde_yaml::from_slice(bytes).context("decoding")?;
+            item.id = id.to_string();
+            Ok(item)
+        }
+        fn encode(&self) -> Result<Vec<u8>> {
+            Ok(serde_yaml::to_string(self).context("encoding")?.into_bytes())
+        }
+        fn id(&self) -> &str {
+            &self.id
+        }
     }
 
     fn tmpdir(tag: &str) -> PathBuf {
@@ -349,43 +482,46 @@ mod tests {
     }
 
     #[test]
-    fn store_round_trips_yaml() {
+    fn store_round_trips_and_skips_bad_files() {
         let dir = tmpdir("yaml");
-        let s = Store::new(&dir, "yaml", Format::Yaml, IdRule::Strict);
-        let item = Item { name: "A".into(), n: 3 };
-        s.save("a", &item).unwrap();
-        let all = s.load_all::<Item>();
+        let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
+        let item = Item { id: "a".into(), name: "A".into(), n: 3 };
+        s.save(&item).unwrap();
+        let all = s.load_all();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].0, "a");
         assert_eq!(all[0].1, item);
+        // A junk file with the right extension is skipped, not fatal.
+        std::fs::write(dir.join("broken.yaml"), b": not yaml").unwrap();
+        // A file with an illegal id is skipped too.
+        std::fs::write(dir.join("bad name.yaml"), b"name: x\nn: 1\n").unwrap();
+        let all = s.load_all();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].1.name, "A");
+        assert_eq!(s.load("a").unwrap().n, 3);
         s.delete("a").unwrap();
-        assert!(s.load_all::<Item>().is_empty());
+        assert!(s.load_all().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn store_round_trips_json_and_skips_bad_files() {
-        let dir = tmpdir("json");
-        let s = Store::new(&dir, "json", Format::Json, IdRule::Strict);
-        let item = Item { name: "B".into(), n: 7 };
-        s.save("b", &item).unwrap();
-        // A junk file with the right extension is skipped, not fatal.
-        std::fs::write(dir.join("broken.json"), b"{ not json").unwrap();
-        // A file with an illegal id is skipped too.
-        std::fs::write(dir.join("bad name.json"), b"{}").unwrap();
-        let all = s.load_all::<Item>();
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].0, "b");
-        assert_eq!(all[0].1, item);
+    fn store_reports_bad_files() {
+        let dir = tmpdir("report");
+        let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
+        std::fs::write(dir.join("bad name.yaml"), b"name: x\nn: 1\n").unwrap();
+        std::fs::write(dir.join("broken.yaml"), b": not yaml").unwrap();
+        let (items, errors) = s.load_all_reporting();
+        assert!(items.is_empty());
+        assert_eq!(errors.len(), 2, "{errors:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn store_unique_seq_and_random() {
         let dir = tmpdir("uniq");
-        let s = Store::new(&dir, "json", Format::Json, IdRule::Strict);
-        let item = Item { name: "x".into(), n: 1 };
-        s.save("a", &item).unwrap();
+        let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
+        let item = Item { id: "a".into(), name: "x".into(), n: 1 };
+        s.save(&item).unwrap();
         assert_eq!(s.unique_seq("a", &[]), "a-2");
         assert_eq!(s.unique_seq("b", &[]), "b");
         let r = s.unique_random("a");
@@ -396,9 +532,9 @@ mod tests {
 
     #[test]
     fn path_of_rejects_traversal() {
-        let s = Store::new("/tmp", "json", Format::Json, IdRule::Strict);
+        let s: Store<Item> = Store::new("/tmp", "yaml", IdRule::Strict);
         assert!(s.path_of("../etc/passwd").is_err());
-        let p = Store::new("/tmp", "json", Format::Json, IdRule::Path);
+        let p: Store<Item> = Store::new("/tmp", "yaml", IdRule::Path);
         assert!(p.path_of("../x").is_err());
         assert!(p.path_of("ok.name").is_ok());
     }
@@ -417,6 +553,21 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn async_facade_uses_the_store_worker() {
+        let dir = tmpdir("async");
+        let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
+        let worker = crate::services::StoreWorker::spawn("store-test");
+        let item = Item { id: "a".into(), name: "A".into(), n: 1 };
+        s.save_async(&worker, item.clone()).await.unwrap();
+        let all = s.load_all_async(&worker).await;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].1, item);
+        s.delete_async(&worker, "a").await.unwrap();
+        assert!(s.load_all_async(&worker).await.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

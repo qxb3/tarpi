@@ -572,7 +572,7 @@ async fn run_tui(
     let mut screen_mouse_was_on = true;
     loop {
         // The picture window closed: take a terminal-drawn picture off the screen.
-        if img_shown && app.image_modal.is_none() {
+        if img_shown && app.windows.image_modal().is_none() {
             if img_proto == charimg::Proto::Kitty {
                 app.effects
                     .push(Effect::WriteBytes(charimg::KITTY_DELETE.to_vec()));
@@ -605,7 +605,7 @@ async fn run_tui(
             bypass = false;
             // Terminal graphics are sent after the frame, over the blank cells.
             let mut kitty_bytes: Option<Vec<u8>> = None;
-            if let Some(m) = app.image_modal.as_mut() {
+            if let Some(m) = app.windows.image_modal_mut() {
                 if let Some(r) = m.want.take() {
                     if m.placed != Some(r) {
                         let mut bytes = Vec::new();
@@ -650,7 +650,7 @@ async fn run_tui(
                         match &mut screen {
                             Screen::Chat => match ev {
                                 Event::Resize(_, rows) => {
-                                    if let Some(m) = app.image_modal.as_mut() {
+                                    if let Some(m) = app.windows.image_modal_mut() {
                                         m.placed = None;
                                     }
                                     app.on_resize(rows);
@@ -757,7 +757,7 @@ async fn run_tui(
                     Some(UiMsg::ImageReady { stamp, result }) => {
                         if app.stamp_current(&stamp) {
                             match result {
-                                Ok(m) => app.image_modal = Some(m),
+                                Ok(m) => app.windows.set_image_modal(Some(m)),
                                 Err(e) => app.show_status(e, true),
                             }
                             dirty = true;
@@ -871,7 +871,7 @@ async fn run_tui(
             if !app.mouse {
                 app.effects.push(Effect::SetMouse(true));
             }
-            match crate::apitui::ApiScreen::new(app.services.clone(), app.conn_rev) {
+            match crate::apitui::ApiScreen::new(app.services.clone(), app.connection_rev()) {
                 Ok(mut s) => {
                     let tok = app.session.child();
                     for fut in s.forwarders(inbox_tx.clone(), tok.clone()) {
@@ -909,7 +909,7 @@ async fn run_tui(
             }
             let avatar = app.character.avatar.clone();
             let name = app.character.name.clone();
-            let spellcheck = app.spell.is_some();
+            let spellcheck = app.spell_enabled();
             screen_token = Some(app.session.child());
             screen = Screen::Lore(crate::loretui::LoreScreen::new(
                 &app.input,

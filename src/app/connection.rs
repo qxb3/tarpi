@@ -4,20 +4,13 @@
 
 use super::*;
 
-/// `host:port` of a URL, without the scheme or any path.
-pub fn host_of(url: &str) -> String {
-    let u = url.trim();
-    let u = u.split_once("://").map(|(_, rest)| rest).unwrap_or(u);
-    u.split('/').next().unwrap_or("").to_string()
-}
-
 /// `(source, model, api type for the title bar)` for the active API.
 pub(super) fn backend_info(settings: &Value) -> (String, String, String) {
-    match jstr(settings, "main_api").as_str() {
+    let api = crate::settings::ApiSettings::from_settings(settings);
+    match api.main_api.as_str() {
         "textgenerationwebui" => {
-            let ty = textgen::api_type(settings);
-            let label = ty.clone();
-            (ty, String::new(), label)
+            let label = api.textgen_type.clone();
+            (api.textgen_type, String::new(), label)
         }
         other => (
             other.to_string(),
@@ -30,7 +23,7 @@ pub(super) fn backend_info(settings: &Value) -> (String, String, String) {
 impl App {
     /// At start-up: say how to get going when there is no API connection yet.
     pub fn hint_if_no_connection(&mut self) {
-        if self.conn.is_none() {
+        if !self.backend.has_connection() {
             self.set_status(NO_CONNECTION, false);
         }
     }
@@ -42,7 +35,7 @@ impl App {
         self.reload_connection().await;
         match res {
             Err(e) => self.set_status(format!("API settings: {:#}", e), true),
-            Ok(()) => match &self.conn {
+            Ok(()) => match self.backend.connection() {
                 Some(c) => {
                     let msg = format!("back in the chat, using API connection '{}'", c.name);
                     self.set_status(msg, false);
@@ -78,28 +71,12 @@ impl App {
     /// Use `c` from now on (with `None` there is no way to generate).
     /// The title bar then shows the connection's backend and address.
     pub fn set_connection(&mut self, c: Option<conn::Connection>) {
-        self.conn_rev += 1;
-        self.conn = c;
-        self.health.reset();
-        if let Some(c) = &self.conn {
+        self.backend.replace(c);
+        if let Some(c) = self.backend.connection() {
             conn::overlay(&mut self.settings, c);
-            self.server = host_of(&c.url);
         }
-        let (source, model, label) = self.backend_labels(&self.settings);
-        self.source = source;
-        self.model = model;
-        self.label = label;
+        self.backend.apply_labels(&self.settings);
         self.settings_ver += 1;
-    }
-
-    /// `(source, model, title-bar label)`: the standalone connection's, or a
-    /// reminder that there is none.
-    pub(super) fn backend_labels(&self, settings: &Value) -> (String, String, String) {
-        if self.conn.is_some() {
-            backend_info(settings)
-        } else {
-            (String::new(), String::new(), "no API connection".to_string())
-        }
     }
 
     /// Re-read `api.yaml` so changes made in `/api` (even in another
@@ -110,7 +87,7 @@ impl App {
             return;
         };
         let fresh = store.active_connection();
-        let changed = match (&self.conn, &fresh) {
+        let changed = match (self.backend.connection(), &fresh) {
             (None, None) => false,
             (Some(a), Some(b)) => {
                 a.name != b.name
@@ -142,12 +119,9 @@ impl App {
         // file reads, no hashing on the UI thread — hand edits and
         // other terminals' changes arrive via the background check
         // kicked below and apply from the next tick/reply.
-        let persona_snap = self.persona_snapshot.clone();
-        persona::write_fields(&mut settings, &persona_snap);
-        let sys_snap = self.sysprompt_snapshot.clone();
-        sysprompt::write_fields(&mut settings, &sys_snap);
-        self.formatting_snapshot.apply(&mut settings);
-        if let Some(c) = &self.conn {
+        let persona_snap = self.files.persona().clone();
+        self.files.apply_to(&mut settings);
+        if let Some(c) = self.backend.connection() {
             conn::overlay(&mut settings, c);
         }
         self.user_name = persona_snap.name.clone();
@@ -155,10 +129,7 @@ impl App {
         let pi = crate::settings::PersonaInjection::from_settings(&settings);
         self.persona = pi.description;
         self.persona_position = pi.position;
-        let (source, model, label) = self.backend_labels(&settings);
-        self.source = source;
-        self.model = model;
-        self.label = label;
+        self.backend.apply_labels(&settings);
         self.settings = settings;
         self.settings_ver += 1;
         self.kick_file_snapshot_check();
@@ -173,19 +144,18 @@ impl App {
     /// `UiMsg::FileSnapshotsReady` and are applied by
     /// `apply_file_snapshots`. At most one check runs at a time.
     pub(crate) fn kick_file_snapshot_check(&mut self) {
-        if self.file_check_running {
-            return;
-        }
         let Some(inbox) = self.inbox_tx.clone() else {
             return;
         };
-        self.file_check_running = true;
+        if !self.files.begin_check() {
+            return;
+        }
         let services = self.services.clone();
-        let persona_snap = self.persona_snapshot.clone();
-        let sys_snap = self.sysprompt_snapshot.clone();
+        let persona_snap = self.files.persona().clone();
+        let sys_snap = self.files.sysprompt().cloned();
         let preset_snap = self.preset.clone();
-        let preset_fp = self.preset_fingerprint;
-        let formatting_snap = self.formatting_snapshot.clone();
+        let preset_fp = self.files.preset_fingerprint();
+        let formatting_snap = self.files.formatting().clone();
         self.session.spawn(async move {
             let persona_now = services
                 .store_worker("persona")
@@ -242,14 +212,16 @@ impl App {
         &mut self,
         payload: Option<crate::services::FileSnapshots>,
     ) -> bool {
-        self.file_check_running = false;
+        self.files.finish_check();
         let Some(snap) = payload else {
             return false;
         };
-        self.persona_snapshot = snap.persona;
-        self.sysprompt_snapshot = snap.sysprompt;
-        self.formatting_snapshot = snap.formatting;
-        self.preset_fingerprint = snap.preset_fingerprint;
+        self.files.install(
+            snap.persona,
+            snap.sysprompt,
+            snap.formatting,
+            snap.preset_fingerprint,
+        );
         if let Some(fresh) = snap.preset {
             let changed = match (&self.preset, &fresh) {
                 (None, _) => true,

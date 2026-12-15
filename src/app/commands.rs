@@ -43,7 +43,7 @@ impl App {
             return;
         }
         let text = self.input.text.trim().to_string();
-        self.hist_pos = None;
+        self.hist.clear_pos();
 
         if text.is_empty() {
             // Like the web UI: an empty send adds nothing to the chat, it just
@@ -66,7 +66,7 @@ impl App {
             match head.as_str() {
                 "help" | "h" | "?" => {
                     self.input.clear();
-                    self.show_help = true;
+                    self.windows.set_show_help(true);
                 }
                 "quit" | "q" | "exit" => {
                     self.input.clear();

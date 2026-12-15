@@ -11,7 +11,7 @@
 
 use crate::config;
 use crate::jv::*;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -65,17 +65,31 @@ fn dir() -> Result<PathBuf> {
 
 /// The persona folder as a generic [`crate::store::Store`]: one `<id>.yaml`
 /// per persona, strict file-name ids.
-fn store_in(dir: PathBuf) -> crate::store::Store {
-    crate::store::Store::new(dir, "yaml", crate::store::Format::Yaml, crate::store::IdRule::Strict)
+fn store_in(dir: PathBuf) -> crate::store::Store<Persona> {
+    crate::store::Store::<Persona>::new(dir, "yaml", crate::store::IdRule::Strict)
 }
 
-fn persona_store() -> Result<crate::store::Store> {
+fn persona_store() -> Result<crate::store::Store<Persona>> {
     Ok(store_in(dir()?))
 }
 
-/// A file-name friendly id made from a persona's name.
-fn slug(name: &str) -> String {
-    crate::store::slug(name, "persona", 40)
+impl crate::store::Stored for Persona {
+    fn decode(id: &str, bytes: &[u8]) -> Result<Persona> {
+        let mut p: Persona = serde_yaml::from_slice(bytes).context("parsing persona")?;
+        p.id = id.to_string();
+        if p.name.trim().is_empty() {
+            p.name = p.id.clone();
+        }
+        Ok(p)
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        Ok(serde_yaml::to_string(self).context("writing persona")?.into_bytes())
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 /// What a fresh install starts with: [`current`]'s fallback when no persona
@@ -152,15 +166,11 @@ fn load_all() -> Vec<Persona> {
 }
 
 fn load_all_uncached(dir: &std::path::Path) -> Vec<Persona> {
-    let mut out = Vec::new();
-    for (id, mut p) in store_in(dir.to_path_buf()).load_all::<Persona>() {
-        p.id = id;
-        if p.name.trim().is_empty() {
-            p.name = p.id.clone();
-        }
-        out.push(p);
-    }
-    out
+    store_in(dir.to_path_buf())
+        .load_all()
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect()
 }
 
 /// All personas, sorted by name. Never empty: with none saved yet, a plain
@@ -201,7 +211,7 @@ fn save(p: &Persona) -> Result<()> {
     if !crate::store::valid_id_strict(&p.id) {
         bail!("bad persona id '{}'", p.id);
     }
-    persona_store()?.save(&p.id, p)
+    persona_store()?.save(p)
 }
 
 /// Make `id` the active persona.
@@ -227,7 +237,7 @@ pub fn put(id: Option<&str>, name: &str, title: &str, description: &str) -> Resu
             .find(|p| p.id == id)
             .ok_or_else(|| anyhow!("no persona '{}'", id))?,
         None => Persona {
-            id: persona_store()?.unique_seq(&slug(name), &[]),
+            id: persona_store()?.unique_seq(&crate::store::slug(name, "persona", 40), &[]),
             ..Persona::default()
         },
     };
@@ -283,20 +293,13 @@ pub async fn put_async(
         .map_err(|e| anyhow!(e))
 }
 
-fn remove_entry(id: &str) -> Result<()> {
+pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
     if !crate::store::valid_id_strict(id) {
         bail!("bad persona id '{}'", id);
     }
-    persona_store()?.delete(id)
-}
-
-pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
-    let id = id.to_string();
-    services
-        .store_worker("persona")
-        .run(move || remove_entry(&id).map_err(|e| format!("{e:#}")))
+    persona_store()?
+        .delete_async(&services.store_worker("persona"), id)
         .await
-        .map_err(|e| anyhow!(e))
 }
 
 
@@ -345,7 +348,7 @@ pub fn import(mut p: Persona, overwrite: bool) -> Result<Imported> {
             return Ok(Imported::Updated(p.id));
         }
     }
-    p.id = persona_store()?.unique_seq(&slug(&p.name), &[]);
+    p.id = persona_store()?.unique_seq(&crate::store::slug(&p.name, "persona", 40), &[]);
     save(&p)?;
     Ok(Imported::Added(p.id))
 }

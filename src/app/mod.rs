@@ -21,17 +21,29 @@
 //! | `summarize` | `/summarize` |
 //!
 //! The child modules see everything private in this file (`use super::*`),
-//! so the fields of `App` stay private to the `app` module. Methods that
-//! another module here calls are `pub(super)`.
+//! so a field left directly on `App` is visible to all twenty sibling impls.
+//! Only genuine chat-screen state stays there. Everything with an invariant
+//! or a topic of its own lives in a type with private fields and named
+//! transitions:
 //!
-//! Two groups of fields are not `App` fields at all any more, because they
-//! are not chat state and have their own invariants: [`jobs::Jobs`] (the reply
-//! being written and its abort handle, the prompt builds, the summarize and
-//! import jobs) and [`layout::Layout`] (what the last draw measured). Both are
-//! plain fields of `App` (`app.jobs`, `app.layout`) so a handler still reaches
-//! them without a borrow dance, but they are one type each, with one place to
-//! change and one place to test.
+//! * [`jobs::Jobs`] — the reply being written and its abort handle, prompt
+//!   builds, the summarize and import jobs.
+//! * [`layout::Layout`] — what the last draw measured.
+//! * [`backend::Backend`] — the API connection, its health, revision stamp
+//!   and the labels derived from it.
+//! * [`state::FileSnapshots`] — persona/sysprompt/formatting snapshots and
+//!   their background file check.
+//! * [`state::StatsState`] — token counter, cached prompt and status totals.
+//! * [`state::SpellState`], [`state::RenderState`], [`state::HistoryState`],
+//!   [`state::PathState`], [`state::PointerState`] — spell check/menu,
+//!   display caches, history walk, `/import` path menu, pointer bursts.
+//! * [`windows::Windows`] — every modal window, picker and pending ask.
+//!
+//! Each is a plain field of `App` so a handler still reaches it without a
+//! borrow dance, but the modules outside the `app` tree only see its public
+//! methods.
 
+mod backend;
 mod card_modal;
 mod chat_ops;
 mod cmdline;
@@ -54,10 +66,12 @@ mod prompt_view;
 mod render;
 mod seed;
 mod spellcheck;
+mod state;
 mod status;
 mod summarize;
 mod sysprompt_ui;
 mod types;
+mod windows;
 
 use crate::cardedit::CardModal;
 use crate::charimg::ImageModal;
@@ -108,11 +122,16 @@ pub use self::types::{
 };
 pub(crate) use self::types::SPELL_DELAY;
 // For the child modules, which pick these up with `use super::*`.
+use self::backend::Backend;
 use self::connection::backend_info;
 use self::jobs::Jobs;
 use self::layout::Layout;
 use self::seed::Seed;
+use self::state::{
+    FileSnapshots, HistoryState, PathState, PointerState, RenderState, SpellState, StatsState,
+};
 use self::types::*;
+pub use self::windows::Windows;
 
 pub struct App {
     /// The user's full settings.json.
@@ -143,26 +162,9 @@ pub struct App {
     /// Edit mode (`Ctrl+E`, `/edit`): clicking a message edits it. Off by
     /// default, and turned off again when an edit is saved or cancelled.
     pub(crate) edit_mode: bool,
-    /// Messages whose thinking block the user flipped from the formatting
-    /// default (expanded/collapsed) by clicking it.
-    pub(crate) thinking_toggled: std::collections::HashSet<usize>,
-    /// `(message index, first line, end line)` of each drawn thinking
-    /// block, for click-to-collapse.
-    pub(crate) reasoning_ranges: Vec<(usize, usize, usize)>,
-    /// The streaming reply's thinking block was flipped by a click
-    /// (from the formatting default); transferred to `thinking_toggled`
-    /// for the finished message.
-    pub(crate) pending_thinking_flipped: bool,
-    /// `(first line, end line)` of the streaming reply's thinking block
-    /// in the last drawn frame, for click-to-collapse while streaming.
-    pub(crate) pending_reasoning_range: Option<(usize, usize)>,
-    /// A running `/import` fetch (a download can take a while) and when
-    /// it started; the fetch itself is a session job reporting over the
-    /// inbox (`UiMsg::ImportPrepared`).
-    pub import_ask: Option<ImportAsk>,
-    /// Questions that came up while another window was open; asked one at a
-    /// time, as soon as nothing else is in the way.
-    import_pending: Vec<ImportAsk>,
+    /// Display-only thinking-block flips, measured ranges and preset
+    /// display-transform cache.
+    pub(crate) render: RenderState,
     /// Said on the terminal once the chat screen has closed (see `main`).
     pub exit_note: Option<String>,
     gen_tx: Sender<GenMsg>,
@@ -177,7 +179,6 @@ pub struct App {
     pub(crate) chat_rev: u64,
     pub(crate) settings_rev: u64,
     pub(crate) preset_rev: u64,
-    pub(crate) conn_rev: u64,
     next_job_id: u64,
     /// This chat file's writer actor: saves publish snapshots to
     /// its mailbox and flush by ack, never writing on the UI task.
@@ -206,40 +207,15 @@ pub struct App {
     /// Set together with `should_quit` when a choice in the `/chats` or
     /// `/characters` window sends us to another chat.
     pub exit_to: Option<Exit>,
-    /// The `/characters` or `/chats` window, if open.
-    pub picker: Option<(PickKind, Picker)>,
     /// Start-up without a character on the command line: the chat screen is
     /// only the setting for the `/chars` window. Nothing of it is saved, no
     /// character counts as the current one, choosing always leaves the screen
     /// (to chat with that character) and closing the window quits tarpi.
     pub startup_pick: bool,
-    /// The position window of the `/persona` window's `p` key, if open.
-    pub pos_edit: Option<PosEdit>,
-    /// The question asked after `/import` when the new card has a lorebook:
-    /// copy it into `/lore` and link it to the character?
-    pub lore_ask: Option<LoreAsk>,
-    /// The `/del-greeting` question: delete the greeting that is showing?
-    pub greet_ask: Option<GreetAsk>,
-    /// Writing a new greeting (`/new-greeting`): the modal with *Cancel* and
-    /// *Save card*.
-    pub greet_edit: Option<GreetEdit>,
-    /// Questions that came up while another window was open; asked one at a
-    /// time, as soon as nothing else is in the way.
-    lore_pending: Vec<LoreAsk>,
-    /// Set while `card_modal` is the persona form, not the character card.
-    persona_edit: Option<PersonaEdit>,
-    /// Set while `card_modal` is the system prompt form.
-    sys_edit: Option<SysEdit>,
+    // (the pickers, asks and modal windows live in `windows`)
     /// The active RP preset (`/presets`), loaded at startup and on every
     /// activation; `None` keeps the classic story-string prompt.
     pub preset: Option<crate::preset::Preset>,
-    /// The `/presets` blocks/variables/lint screen, if open.
-    pub preset_screen: Option<PresetScreen>,
-    /// Set while `card_modal` is the preset form: `Some(None)` = a new
-    /// preset, `Some(Some(id))` = editing that preset.
-    preset_form_edit: Option<Option<String>>,
-    /// Set while `card_modal` edits one preset block (by identifier).
-    preset_block_edit: Option<String>,
     /// The active preset's compiled regex scripts (display + prompt),
     /// rebuilt whenever the preset changes.
     pub(crate) regex_engine: std::sync::Arc<crate::regexscript::RegexEngine>,
@@ -253,29 +229,9 @@ pub struct App {
     /// The active preset's engine has not been built yet (deferred from
     /// `App::new`; built by `refresh_regex_engine` in the background).
     pub(crate) engine_deferred: bool,
-    /// Metadata fingerprint (size, mtime) of the active preset's file
-    /// the last time `self.preset` was synced with disk. Only ever
-    /// updated at sync points (startup, activation, save, background
-    /// snapshot check) — `apply_settings` itself does no file I/O.
-    pub(crate) preset_fingerprint: Option<(u64, u128)>,
-    /// In-memory snapshots of the persona / system prompt files, taken
-    /// at startup and refreshed by background store-worker checks
-    /// (`kick_file_snapshot_check`). `apply_settings` writes these
-    /// into the settings value without touching the disk.
-    pub(crate) persona_snapshot: crate::persona::Persona,
-    pub(crate) sysprompt_snapshot: Option<crate::sysprompt::SysPrompt>,
-    pub(crate) formatting_snapshot: crate::formatting::Formatting,
-    /// A background file-snapshot check is in flight.
-    pub(crate) file_check_running: bool,
-    /// Display-transform cache: `(message index, text hash)` to the
-    /// rendered plain text and colour ranges.
-    regex_cache: std::collections::HashMap<(usize, u64), (String, Vec<crate::regexscript::TextRange>)>,
-    /// Set while `card_modal` is the Author's Note form (`/note`).
-    note_edit: bool,
-    /// Set while `card_modal` is the vector memory form (`/memory`).
-    vector_edit: bool,
-    /// Set while `card_modal` is the `/config` window (config.yaml).
-    pub config_edit: bool,
+    /// In-memory snapshots of the persona / system prompt / formatting
+    /// files and the active preset fingerprint, refreshed in the background.
+    pub(crate) files: FileSnapshots,
     /// `/one-shot` was typed once and waits for the second time.
     one_shot_armed: bool,
     /// Set by `/api`: the main loop opens the API manager in this terminal and
@@ -285,57 +241,27 @@ pub struct App {
     pub open_formatting: bool,
     /// Set by `/lore`: the main loop then opens the lorebook manager.
     pub open_lore: bool,
-    pub show_help: bool,
-    /// The `/prompt` window (the whole prompt of the next reply), if open.
-    pub prompt_view: Option<PromptView>,
-    /// The `/character` window (the whole card as an editable form), if open.
-    pub card_modal: Option<CardModal>,
-    /// The `/char-img` window (the card picture), if open.
-    pub image_modal: Option<ImageModal>,
+    /// Every modal window, picker and pending ask on the chat screen.
+    pub windows: Windows,
     editing: Option<Editing>,
-    /// Background token counter for the status row.
-    tokens: tokens::Counter,
-    /// The whole prompt as last built for counting, and what it was built from.
-    prompt_text: String,
-    prompt_fp: Option<u64>,
     /// Bumped whenever the settings are re-read (they shape the prompt).
     settings_ver: u64,
-    /// Message and token totals shown right of the status line (see `update_stats`).
-    pub stats: ChatStats,
-    stats_at: Option<Instant>,
+    /// Token counter, cached prompt text and the status-row totals.
+    metrics: StatsState,
     /// Message to scroll into view on the next draw.
     pub reveal: Option<usize>,
     comp: Comp,
     /// Everything sent or run so far, commands and messages in one list
-    /// (Up walks through them).
-    hist: History,
-    /// Which history entry the box is showing (`None`: not browsing).
-    hist_pos: Option<usize>,
-    /// What the box held when browsing started, put back by Down past the
-    /// newest entry.
-    hist_draft: String,
+    /// (Up walks through them), plus the walk position and saved draft.
+    hist: HistoryState,
     /// Config `command_menu`: the `/command` menu above the input box.
     pub command_menu: bool,
-    /// Config `spellcheck`: the spell checker for the input box (`None` = off).
-    pub spell: Option<crate::spell::Checker>,
-    pub spell_menu: Option<SpellMenu>,
-    /// Hash of (text, cursor, mode) and since when it has been the same.
-    spell_key: u64,
-    spell_since: Instant,
-
-    /// The last folder listing of the path menu (see `pathcomp::Cache`).
-    path_cache: crate::pathcomp::Cache,
-    /// The path menu is open: Tab opened it after `/import ` (see
-    /// `path_key`). It closes when the box stops being an `/import` path, on
-    /// Esc / Ctrl+C and when a file is picked.
-    path_open: bool,
-    /// Manual scroll position of the input box (first text row shown), set
-    /// by the mouse wheel over the box. `None`: the box follows the cursor.
-    /// Cleared by any key press or paste.
-    pub input_scroll: Option<usize>,
-    /// Where the left button went down in the message area `(column, row)`.
-    /// A click or swipe is decided when it comes up.
-    press: Option<(u16, u16)>,
+    /// Spell checker, its suggestion menu and the rest timer.
+    pub spell: SpellState,
+    /// The `/import` path menu: folder-listing cache and open flag.
+    path: PathState,
+    /// Pointer/scroll state: manual input scroll, pending click and wheel burst.
+    pointer: PointerState,
     /// Config `vim.enabled`: vim modes in the input box (false = plain editing).
     pub vim: bool,
     /// Config `mouse.tap_to_move_cursor`: clicking in the input box moves the cursor.
@@ -345,19 +271,9 @@ pub struct App {
     /// The character of the line between messages (config `msg_seperator`);
     /// `None`: an empty row.
     pub msg_sep: Option<char>,
-    wheel_burst: Option<WheelBurst>,
     chars_per_token: f32,
-    model: String,
-    source: String,
-    /// The API type the title bar shows, e.g. "llamacpp".
-    label: String,
-    /// `host:port` of the API connection.
-    pub server: String,
-    /// The standalone API connection (`/api`) replies are generated
-    /// with. `None`: nothing is generated until one is set up.
-    pub(crate) conn: Option<conn::Connection>,
-    /// Whether that connection answers (the title bar shows it red when not).
-    health: Health,
+    /// The API connection, its health and the labels derived from it.
+    backend: Backend,
 }
 
 impl App {
@@ -368,7 +284,7 @@ impl App {
             chat_rev: self.chat_rev,
             settings_rev: self.settings_rev,
             preset_rev: self.preset_rev,
-            conn_rev: self.conn_rev,
+            conn_rev: self.backend.rev(),
             job_id: self.next_job_id,
         }
     }

@@ -8,9 +8,8 @@ impl App {
     /// How thinking blocks are shown (`thinking_display` in
     /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
     fn thinking_mode(&self) -> &'static str {
-        let null = Value::Null;
-        let pu = self.settings.get("power_user").unwrap_or(&null);
-        match crate::jv::jstr(pu, "thinking_display").as_str() {
+        let mode = crate::settings::power_user(&self.settings).thinking_display;
+        match mode.as_str() {
             "hidden" => "hidden",
             "expanded" => "expanded",
             _ => "collapsed",
@@ -47,8 +46,8 @@ impl App {
         }
         let default_expanded = mode == "expanded";
         let expanded = match idx {
-            Some(i) => default_expanded ^ self.thinking_toggled.contains(&i),
-            None => default_expanded ^ self.pending_thinking_flipped,
+            Some(i) => default_expanded ^ self.render.is_toggled(i),
+            None => default_expanded ^ self.render.pending_flipped(),
         };
         let theme = crate::theme::current();
         let style = Style::default()
@@ -81,8 +80,7 @@ impl App {
     }
 
     pub fn build_lines(&mut self, width: usize) -> Vec<Line<'static>> {
-        self.reasoning_ranges.clear();
-        self.pending_reasoning_range = None;
+        self.render.begin_frame();
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
@@ -222,7 +220,7 @@ impl App {
             );
             if !reasoning.is_empty() {
                 let s = start + header_len;
-                self.reasoning_ranges.push((idx, s, s + reasoning.len()));
+                self.render.push_reasoning_range((idx, s, s + reasoning.len()));
             }
             out.extend(mlines);
             map.push((idx, start, out.len()));
@@ -276,7 +274,7 @@ impl App {
                 );
                 if !mid.is_empty() {
                     let s = base + header_len;
-                    self.pending_reasoning_range = Some((s, s + mid.len()));
+                    self.render.set_pending_range((s, s + mid.len()));
                 }
                 out.extend(mlines);
             }

@@ -137,7 +137,7 @@ impl App {
                 // status wording (the save re-derives it on confirm).
                 let stem = charstore::stem_for(&new_name, &ready.file_name);
                 let avatar = format!("{stem}.png");
-                self.import_pending.push(ImportAsk::new(
+                self.windows.push_import_ask(ImportAsk::new(
                     character.clone(),
                     new_name.clone(),
                     lorebook,
@@ -178,7 +178,7 @@ impl App {
         });
         let asking = ask.is_some();
         if let Some(a) = ask {
-            self.lore_pending.push(a);
+            self.windows.push_lore_ask(a);
             self.promote_lore_ask();
         }
         // A card imported again may carry a changed lorebook while the
@@ -203,30 +203,23 @@ impl App {
 
     /// Is a window open that the import or lorebook question must not cover?
     pub(super) fn other_window_open(&self) -> bool {
-        self.show_help
-            || self.prompt_view.is_some()
-            || self.image_modal.is_some()
-            || self.card_modal.is_some()
-            || self.pos_edit.is_some()
-            || self.picker.is_some()
-            || self.import_ask.is_some()
-            || self.lore_ask.is_some()
-            || self.greet_ask.is_some()
-            || self.greet_edit.is_some()
+        self.windows.any_open()
     }
 
     /// Show the next waiting duplicate question when nothing else is open.
     pub(super) fn promote_import_ask(&mut self) {
-        if self.import_ask.is_none() && !self.import_pending.is_empty() && !self.other_window_open()
+        if self.windows.import_ask().is_none() && self.windows.has_pending_import() && !self.other_window_open()
         {
-            self.import_ask = Some(self.import_pending.remove(0));
+            let next = self.windows.first_pending_import();
+            self.windows.set_import_ask(next);
         }
     }
 
     /// Show the next waiting lorebook question when nothing else is open.
     pub(super) fn promote_lore_ask(&mut self) {
-        if self.lore_ask.is_none() && !self.lore_pending.is_empty() && !self.other_window_open() {
-            self.lore_ask = Some(self.lore_pending.remove(0));
+        if self.windows.lore_ask().is_none() && self.windows.has_pending_lore() && !self.other_window_open() {
+            let next = self.windows.first_pending_lore();
+            self.windows.set_lore_ask(next);
         }
     }
 
@@ -237,7 +230,7 @@ impl App {
         match act {
             ImportAskAction::None => {}
             ImportAskAction::Cancel => {
-                if let Some(a) = self.import_ask.take() {
+                if let Some(a) = self.windows.take_import_ask() {
                     self.set_status(
                         format!("\"{}\" was not imported", a.character),
                         false,
@@ -246,11 +239,11 @@ impl App {
                 self.promote_import_ask();
             }
             ImportAskAction::Import => {
-                let Some(a) = self.import_ask.take() else {
+                let Some(a) = self.windows.take_import_ask() else {
                     return;
                 };
                 let Some(inbox) = self.inbox_tx.clone() else {
-                    self.import_ask = Some(a);
+                    self.windows.set_import_ask(Some(a));
                     self.set_status("import failed: no UI inbox", true);
                     return;
                 };
@@ -346,7 +339,7 @@ impl App {
             AskOutcome::Failed { ready, character, new_name, lorebook, note } => {
                 let mut ask = ImportAsk::new(character, new_name, lorebook, ready);
                 ask.note = Some(note);
-                self.import_ask = Some(ask);
+                self.windows.set_import_ask(Some(ask));
             }
         }
     }
@@ -358,7 +351,7 @@ impl App {
         match act {
             LoreAskAction::None => {}
             LoreAskAction::No => {
-                if let Some(a) = self.lore_ask.take() {
+                if let Some(a) = self.windows.take_lore_ask() {
                     self.set_status(
                         format!(
                             "lorebook of {} not copied \u{2014} /lore, then c, copies it later",
@@ -370,7 +363,7 @@ impl App {
                 self.promote_lore_ask();
             }
             LoreAskAction::Yes => {
-                let Some(a) = self.lore_ask.take() else {
+                let Some(a) = self.windows.take_lore_ask() else {
                     return;
                 };
                 let Some(inbox) = self.inbox_tx.clone() else {
@@ -378,7 +371,7 @@ impl App {
                     // than doing the read+write inline here.
                     let mut a = a;
                     a.note = Some("could not copy: no UI inbox".to_string());
-                    self.lore_ask = Some(a);
+                    self.windows.set_lore_ask(Some(a));
                     return;
                 };
                 // The card read/decode and the lorebook write run on
@@ -449,8 +442,8 @@ impl App {
             LoreCopyOutcome::Copied { avatar, character, book, entries } => {
                 // Only clear the ask if it is still this one (a queued
                 // ask may have been promoted while the copy ran).
-                if self.lore_ask.as_ref().is_some_and(|a| a.avatar == avatar) {
-                    self.lore_ask = None;
+                if self.windows.lore_ask().is_some_and(|a| a.avatar == avatar) {
+                    self.windows.set_lore_ask(None);
                 }
                 self.set_status(
                     format!(
@@ -464,10 +457,10 @@ impl App {
                 self.promote_lore_ask();
             }
             LoreCopyOutcome::Failed { avatar, character, book, entries, note } => {
-                if self.lore_ask.is_none() {
+                if self.windows.lore_ask().is_none() {
                     let mut ask = crate::loreask::LoreAsk::new(avatar, character, book, entries);
                     ask.note = Some(note);
-                    self.lore_ask = Some(ask);
+                    self.windows.set_lore_ask(Some(ask));
                 } else {
                     self.set_status(note, true);
                 }

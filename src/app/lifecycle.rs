@@ -20,10 +20,10 @@ impl App {
         // An impersonation streams into the input box, not the chat:
         // keep the box showing whatever has been revealed by now.
         self.sync_impersonate_box();
-        if let Some(panic) = self.health.tick(self.conn.as_ref(), self.is_generating()) {
+        if let Some(panic) = self.backend.tick(self.is_generating()) {
             self.note_job_failed(panic);
         }
-        if self.stats_at.map_or(true, |t| t.elapsed() >= Duration::from_millis(400)) {
+        if self.metrics.recount_due(Duration::from_millis(400)) {
             self.update_stats();
         }
         // No resize came after the tap (the keyboard was already open): give
@@ -78,7 +78,7 @@ impl App {
         &mut self,
         tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
     ) {
-        self.tokens.attach_inbox(tx);
+        self.metrics.attach_inbox(tx);
     }
 
     /// Show a status message produced outside the usual handlers

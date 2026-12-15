@@ -492,32 +492,29 @@ const MAX_ID: usize = crate::store::MAX_ID;
 
 /// The lorebook folder as a generic [`crate::store::Store`]: one `<id>.json`
 /// per book, sync-friendly (path-rule) ids.
-fn lore_store(d: &Path) -> crate::store::Store {
-    crate::store::Store::new(d, "json", crate::store::Format::Json, crate::store::IdRule::Path)
+fn lore_store(d: &Path) -> crate::store::Store<Book> {
+    crate::store::Store::<Book>::new(d, "json", crate::store::IdRule::Path)
 }
 
-/// Ids become file names. Any name a file in the folder (or one that arrives
-/// with a sync) can have is fine, spaces and dots included, as long as it
-/// cannot reach outside the folder or hide: no `/`, `\\` or `:`, no control
-/// characters, no leading dot.
-fn valid_id(id: &str) -> bool {
-    crate::store::valid_id_path(id)
-}
+impl crate::store::Stored for Book {
+    fn decode(id: &str, bytes: &[u8]) -> Result<Book> {
+        parse_book(id, &book_text(bytes))
+    }
 
-/// A file-name friendly id made from a book's name.
-pub fn slug(name: &str) -> String {
-    crate::store::slug(name, "lorebook", 40)
+    fn encode(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec_pretty(&self.to_value())?)
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 /// `base` and six random characters (`dragons-3fa9c1`). The ending keeps two
 /// devices that each make a book with the same name (see `tarpi connect`)
 /// from writing the same file.
-fn unique_id(dir: &Path, base: &str) -> String {
-    lore_store(dir).unique_random(base)
-}
-
 fn path_of(id: &str) -> Result<PathBuf> {
-    if !valid_id(id) {
+    if !crate::store::valid_id_path(id) {
         bail!("bad lorebook file name '{}'", id);
     }
     Ok(dir()?.join(format!("{}.json", id)))
@@ -557,7 +554,7 @@ fn book_files_in(d: &Path) -> Vec<PathBuf> {
 fn usable_id(p: &Path) -> Option<String> {
     p.file_stem()
         .and_then(|s| s.to_str())
-        .filter(|s| valid_id(s))
+        .filter(|s| crate::store::valid_id_path(s))
         .map(str::to_string)
 }
 
@@ -569,35 +566,13 @@ pub fn list() -> (Vec<Book>, Vec<String>) {
 /// Writes `book` as the file of the folder `d`.
 #[cfg(test)]
 pub(crate) fn save_in(d: &Path, book: &Book) -> Result<()> {
-    let p = d.join(format!("{}.json", book.id));
-    let bytes = serde_json::to_vec_pretty(&book.to_value())?;
-    crate::mirror::write_atomic(&p, &bytes, None)?;
-    Ok(())
+    lore_store(d).save(book).map_err(|e| anyhow!(e))
 }
 
 /// `list`, reading the books of the folder `d`.
 pub(crate) fn list_in(d: &Path) -> (Vec<Book>, Vec<String>) {
-    let mut books = Vec::new();
-    let mut errors = Vec::new();
-    for p in book_files_in(d) {
-        let Some(id) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
-            continue;
-        };
-        if !valid_id(&id) {
-            errors.push(format!(
-                "{}: not a usable file name (rename the file: no leading dot, no / \\ or :)",
-                id
-            ));
-            continue;
-        }
-        match std::fs::read(&p)
-            .map_err(anyhow::Error::from)
-            .and_then(|b| parse_book(&id, &book_text(&b)))
-        {
-            Ok(b) => books.push(b),
-            Err(e) => errors.push(format!("{}: {:#}", id, e)),
-        }
-    }
+    let (loaded, errors) = lore_store(d).load_all_reporting();
+    let mut books: Vec<Book> = loaded.into_iter().map(|(_, b)| b).collect();
     books.sort_by_key(|b| b.name.to_lowercase());
     (books, errors)
 }
@@ -610,12 +585,11 @@ pub fn load(id: &str) -> Result<(Book, String)> {
 
 /// `load`, reading the book `id` from the folder `d`.
 fn load_in(d: &Path, id: &str) -> Result<(Book, String)> {
-    if !valid_id(id) {
-        bail!("bad lorebook file name '{}'", id);
-    }
-    let p = d.join(format!("{}.json", id));
-    let bytes = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
-    Ok((parse_book(id, &book_text(&bytes))?, crate::mirror::hash_bytes(&bytes)))
+    let store = lore_store(d);
+    let bytes = store
+        .read_bytes(id)
+        .map_err(|e| if crate::store::valid_id_path(id) { e } else { anyhow!("bad lorebook file name '{}'", id) })?;
+    Ok((store.decode(id, &bytes)?, crate::mirror::hash_bytes(&bytes)))
 }
 
 /// The fingerprint of the book's file as it is now; `None` when it is gone.
@@ -634,12 +608,12 @@ pub fn save_checked(book: &mut Book, seen: &str) -> Result<String> {
         check_seen(disk_hash(&book.id), seen)?;
     }
     let d = dir()?;
+    let store = lore_store(&d);
     if book.id.is_empty() {
-        book.id = unique_id(&d, &slug(&book.name));
+        book.id = store.unique_random(&crate::store::slug(&book.name, "lorebook", 40));
     }
-    let p = path_of(&book.id)?;
-    let bytes = serde_json::to_vec_pretty(&book.to_value())?;
-    crate::mirror::write_atomic(&p, &bytes, None)?;
+    let bytes = store.encode(book)?;
+    store.write_bytes(&book.id, &bytes)?;
     Ok(crate::mirror::hash_bytes(&bytes))
 }
 
@@ -663,12 +637,11 @@ fn check_seen(now: Option<String>, seen: &str) -> Result<()> {
 /// Write the book (a new one gets its file name from its name).
 pub fn save(book: &mut Book) -> Result<()> {
     let d = dir()?;
+    let store = lore_store(&d);
     if book.id.is_empty() {
-        book.id = unique_id(&d, &slug(&book.name));
+        book.id = store.unique_random(&crate::store::slug(&book.name, "lorebook", 40));
     }
-    let p = path_of(&book.id)?;
-    let bytes = serde_json::to_vec_pretty(&book.to_value())?;
-    crate::mirror::write_atomic(&p, &bytes, None)
+    store.save(book)
 }
 
 
@@ -1143,7 +1116,7 @@ pub fn export_to(book: &Book, path_text: &str, st: bool) -> Result<PathBuf> {
     }
     let mut p = crate::import::expand_path(t);
     if p.is_dir() {
-        p = p.join(format!("{}.json", slug(&book.name)));
+        p = p.join(format!("{}.json", crate::store::slug(&book.name, "lorebook", 40)));
     }
     let value = if st { to_st(book) } else { book.to_value() };
     let bytes = serde_json::to_vec_pretty(&value)?;
@@ -1564,23 +1537,23 @@ mod tests {
 
     #[test]
     fn ids_are_file_name_safe() {
-        assert_eq!(slug("The Realm of  Aldor!"), "the-realm-of-aldor");
-        assert_eq!(slug("???"), "lorebook");
+        assert_eq!(crate::store::slug("The Realm of  Aldor!", "lorebook", 40), "the-realm-of-aldor");
+        assert_eq!(crate::store::slug("???", "lorebook", 40), "lorebook");
     }
 
     #[test]
     fn file_names_with_spaces_and_dots_are_usable_but_not_ones_that_escape() {
-        assert!(valid_id("My Book"));
-        assert!(valid_id("world.v2"));
-        assert!(valid_id("Café – notes"));
-        assert!(!valid_id(".hidden"));
-        assert!(!valid_id(".."));
-        assert!(!valid_id("a/b"));
-        assert!(!valid_id("a\\b"));
-        assert!(!valid_id("a:b"));
-        assert!(!valid_id("a\u{7}b"));
-        assert!(!valid_id(&"x".repeat(MAX_ID + 1)));
-        assert!(valid_id(&"x".repeat(MAX_ID)));
+        assert!(crate::store::valid_id_path("My Book"));
+        assert!(crate::store::valid_id_path("world.v2"));
+        assert!(crate::store::valid_id_path("Café – notes"));
+        assert!(!crate::store::valid_id_path(".hidden"));
+        assert!(!crate::store::valid_id_path(".."));
+        assert!(!crate::store::valid_id_path("a/b"));
+        assert!(!crate::store::valid_id_path("a\\b"));
+        assert!(!crate::store::valid_id_path("a:b"));
+        assert!(!crate::store::valid_id_path("a\u{7}b"));
+        assert!(!crate::store::valid_id_path(&"x".repeat(MAX_ID + 1)));
+        assert!(crate::store::valid_id_path(&"x".repeat(MAX_ID)));
         // The id of a file is its name without `.json`, dots and all.
         assert_eq!(usable_id(Path::new("/d/world.v2.json")).as_deref(), Some("world.v2"));
         assert_eq!(usable_id(Path::new("/d/.x.json")), None);
@@ -1766,12 +1739,12 @@ mod tests {
     #[test]
     fn new_ids_never_repeat_across_devices() {
         let d = std::env::temp_dir();
-        let (a, b) = (unique_id(&d, "dragons"), unique_id(&d, "dragons"));
-        assert!(a.starts_with("dragons-") && valid_id(&a));
+        let (a, b) = (lore_store(&d).unique_random("dragons"), lore_store(&d).unique_random("dragons"));
+        assert!(a.starts_with("dragons-") && crate::store::valid_id_path(&a));
         assert_eq!(a.len(), "dragons-".len() + 6);
         assert_ne!(a, b);
-        assert!(valid_id("my-book_2"));
-        assert!(!valid_id("../x"));
-        assert!(!valid_id(""));
+        assert!(crate::store::valid_id_path("my-book_2"));
+        assert!(!crate::store::valid_id_path("../x"));
+        assert!(!crate::store::valid_id_path(""));
     }
 }

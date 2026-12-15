@@ -8,7 +8,7 @@ impl App {
     pub async fn open_startup_picker(&mut self) {
         self.startup_pick = true;
         self.open_characters_picker().await;
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             p.title = "choose a character".to_string();
             // Only the default character: a first start, or no card added since.
             let default_avatar = format!("{}.png", charstore::DEFAULT_STEM);
@@ -54,7 +54,7 @@ impl App {
             .collect();
         let mut p = Picker::new("characters", items);
         p.delete_what = " and its chats".to_string();
-        self.picker = Some((PickKind::Characters, p));
+        self.windows.set_picker(Some((PickKind::Characters, p)));
     }
 
     /// `/chats`: open, create or delete a chat of this character.
@@ -101,24 +101,24 @@ impl App {
             });
         }
         let title = format!("chats of {}", self.character.name);
-        self.picker = Some((PickKind::Chats, Picker::new(title, items)));
+        self.windows.set_picker(Some((PickKind::Chats, Picker::new(title, items))));
     }
 
     pub(super) async fn picker_action(&mut self, act: PickAction) {
-        let Some(kind) = self.picker.as_ref().map(|(k, _)| *k) else {
+        let Some(kind) = self.windows.picker().map(|(k, _)| *k) else {
             return;
         };
         match act {
             PickAction::None => {}
             PickAction::Cancel => {
-                self.picker = None;
+                self.windows.set_picker(None);
                 // Nothing is open behind the start-up window: closing it quits.
                 if self.startup_pick && kind == PickKind::Characters {
                     self.quit().await;
                 }
             }
             PickAction::Choose(key) => {
-                self.picker = None;
+                self.windows.set_picker(None);
                 match kind {
                     PickKind::Characters => {
                         if key != self.chat.avatar || self.startup_pick {
@@ -164,19 +164,19 @@ impl App {
             },
             PickAction::Position(key) => {
                 if kind == PickKind::Personas {
-                    self.picker = None;
+                    self.windows.set_picker(None);
                     self.open_persona_pos(key).await;
                 }
             }
             PickAction::Edit(key) => {
                 if kind == PickKind::Personas {
-                    self.picker = None;
+                    self.windows.set_picker(None);
                     self.open_persona_form(Some(key)).await;
                 } else if kind == PickKind::SysPrompts {
-                    self.picker = None;
+                    self.windows.set_picker(None);
                     self.open_sysprompt_form(Some(key)).await;
                 } else if kind == PickKind::Presets {
-                    self.picker = None;
+                    self.windows.set_picker(None);
                     self.open_preset_edit(key).await;
                 }
             }
@@ -195,7 +195,7 @@ impl App {
         // A reply that is being written in a one-shot chat can't be stopped,
         // and the chat can't be closed under it.
         if current && self.is_generating() && self.chat.is_one_shot() {
-            if let Some((_, p)) = self.picker.as_mut() {
+            if let Some((_, p)) = self.windows.picker_mut() {
                 p.note = Some((
                     "one-shot chat: wait for the reply to finish first".to_string(),
                     true,
@@ -219,7 +219,7 @@ impl App {
             // Stop first: finishing a generation would save the chat again.
             // Then back to the `choose a character` window, like deleting the
             // last chat of the character, instead of leaving tarpi.
-            self.picker = None;
+            self.windows.set_picker(None);
             self.exit_to = Some(Exit::Pick);
             self.quit().await;
         }
@@ -246,10 +246,10 @@ impl App {
             (Ok(()), true) => {
                 // Nothing to show on this screen any more: the next round
                 // opens the `choose a character` window (`Exit::Pick`).
-                self.picker = None;
+                self.windows.set_picker(None);
             }
             (Ok(()), false) => {
-                if let Some((_, p)) = self.picker.as_mut() {
+                if let Some((_, p)) = self.windows.picker_mut() {
                     p.remove(avatar);
                     p.note = Some((format!("deleted {}{}", name, what), false));
                 }
@@ -261,9 +261,9 @@ impl App {
                     self.exit_to = None;
                 }
                 if current && card_gone {
-                    self.picker = None;
+                    self.windows.set_picker(None);
                     self.exit_note = Some(msg.clone());
-                } else if let Some((_, p)) = self.picker.as_mut() {
+                } else if let Some((_, p)) = self.windows.picker_mut() {
                     if card_gone {
                         p.remove(avatar);
                     }
@@ -278,13 +278,13 @@ impl App {
         // The open chat is the only one left: delete it (and its hidden
         // `_before-summary` copies) and go back to the `choose a character` window.
         let only_one = self
-            .picker
-            .as_ref()
+            .windows
+            .picker()
             .map(|(_, p)| p.items.iter().filter(|i| i.deletable).count() == 1)
             .unwrap_or(false);
         if key == self.chat.file && only_one {
             // Stop first: finishing a generation would save the chat again.
-            self.picker = None;
+            self.windows.set_picker(None);
             self.exit_to = Some(Exit::Pick);
             self.quit().await;
             let avatar = self.chat.avatar.clone();
@@ -306,7 +306,7 @@ impl App {
         } else {
             match chatstore::delete_async(&self.services, &self.chat.avatar, key).await {
                 Ok(()) => {
-                    if let Some((_, p)) = self.picker.as_mut() {
+                    if let Some((_, p)) = self.windows.picker_mut() {
                         p.remove(key);
                     }
                     (format!("deleted {}", key), false)
@@ -314,7 +314,7 @@ impl App {
                 Err(e) => (format!("could not delete {}: {:#}", key, e), true),
             }
         };
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             p.note = Some(note);
         }
     }
@@ -328,7 +328,7 @@ impl App {
         let big = if k.modifiers.contains(KeyModifiers::SHIFT) { 10 } else { 1 };
         let mut cancel = false;
         {
-            let Some(c) = self.card_modal.as_mut() else {
+            let Some(c) = self.windows.card_modal_mut() else {
                 return;
             };
             c.note.clear();

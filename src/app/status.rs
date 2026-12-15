@@ -12,18 +12,62 @@ impl App {
         self.editing.is_some()
     }
 
+    /// Message and token totals shown right of the status line.
+    pub fn stats(&self) -> ChatStats {
+        self.metrics.stats()
+    }
+
+    /// Manual scroll row of the input box, when the wheel moved it.
+    pub fn input_scroll(&self) -> Option<usize> {
+        self.pointer.input_scroll()
+    }
+
+    pub fn spell_enabled(&self) -> bool {
+        self.spell.is_on()
+    }
+
+    /// The open suggestion menu, if any.
+    pub fn spell_menu(&self) -> Option<&SpellMenu> {
+        self.spell.menu()
+    }
+
+    /// The open card modal and its spell checker as two disjoint mutable
+    /// borrows (the modal renderer draws both).
+    pub fn card_modal_and_spell_mut(
+        &mut self,
+        no_spell: bool,
+    ) -> (
+        Option<&mut crate::cardedit::CardModal>,
+        Option<&mut crate::spell::Checker>,
+    ) {
+        let sp = if no_spell { None } else { self.spell.checker_mut() };
+        (self.windows.card_modal_mut(), sp)
+    }
+
+    /// Put a suggestion menu up (used by the UI tests).
+    #[cfg(test)]
+    pub fn set_spell_menu(&mut self, menu: SpellMenu) {
+        self.spell.set_menu(menu);
+    }
+
     /// No connection is set, or the backend did not answer the last check.
     pub fn api_down(&self) -> bool {
-        self.conn.is_none() || self.health.down()
+        self.backend.is_down()
+    }
+
+    /// Connection revision for screens opened on top of the chat (`/api`).
+    pub fn connection_rev(&self) -> u64 {
+        self.backend.rev()
+    }
+
+    /// Provider of the active connection, when it has one.
+    pub fn api_provider(&self) -> Option<&'static dyn conn::Provider> {
+        self.backend.connection().and_then(|c| c.provider())
     }
 
     /// `api@host:port`: the type and address of the API connection.
     pub fn model_label(&self) -> String {
-        if self.server.is_empty() {
-            self.label.clone()
-        } else {
-            format!("{}@{}", self.label, self.server)
-        }
+        self.backend.model_label()
     }
 
     /// `Name (Title)` of the active persona, for the title bar.
@@ -42,25 +86,26 @@ impl App {
     /// Text and "is error" flag for the bottom status line.
     /// Where the backend can tokenize: only through the standalone connection.
     pub(super) fn token_backend(&self) -> Option<tokens::Backend> {
-        let c = self.conn.as_ref()?;
+        let c = self.backend.connection()?;
         // A connection that cannot count tokens keeps the estimate.
         if !c.provider().is_some_and(|p| p.tokenizes(&c.resolved())) {
             return None;
         }
-        if jstr(&self.settings, "main_api") != "textgenerationwebui" {
+        let api = crate::settings::ApiSettings::from_settings(&self.settings);
+        if !api.is_textgen() {
             return None;
         }
-        let api_type = textgen::api_type(&self.settings);
-        let server = textgen::server_url(&self.settings);
+        let api_type = api.textgen_type;
+        let server = api.server_url;
         if api_type.is_empty() || server.is_empty() {
             return None;
         }
-        let model = textgen::current_model(&self.settings);
+        let model = api.model;
         Some(tokens::Backend {
             api_type,
             server,
             model,
-            conn: self.conn.clone(),
+            conn: self.backend.connection_cloned(),
         })
     }
 
@@ -81,16 +126,16 @@ impl App {
     pub(super) fn full_prompt_text(&self) -> String {
         // A chars-per-token this large keeps the history trimming from cutting anything.
         const NO_TRIM: f32 = textgen::NO_TRIM;
-        let owned: Vec<Value> = self.chat.messages.iter().map(|m| m.value().clone()).collect();
-        let history = owned.as_slice();
+        let history = self.chat.messages.as_slice();
         let note = Note::from_chat(&self.chat);
+        let config = crate::settings::PromptConfig::from_settings(&self.settings);
         // Replies are always built by `textgen` now (the standalone
         // connection decides text vs chat messages); anything else shows
         // the bare history.
-        match jstr(&self.settings, "main_api").as_str() {
+        match config.api.main_api.as_str() {
             "textgenerationwebui" => {
                 textgen::build_prompt(&textgen::TgArgs {
-                    settings: &self.settings,
+                    config: &config,
                     ch: &self.character,
                     user_name: &self.user_name,
                     persona: &self.persona,
@@ -130,42 +175,36 @@ impl App {
         // The reply is in the chat now: the backend's count belongs to it.
         if let Some(n) = self.jobs.take_reported_pending() {
             self.jobs.record_tokens(self.prompt_fingerprint(), n);
-            self.stats_at = None;
+            self.metrics.clear_timer();
         }
         let fp = self.prompt_fingerprint();
-        if self.prompt_fp != Some(fp) {
-            self.prompt_text = self.full_prompt_text();
-            self.prompt_fp = Some(fp);
-        } else if self.stats.exact && self.stats_at.is_some() {
-            self.stats_at = Some(Instant::now());
+        if self.metrics.prompt_for(fp).is_none() {
+            let text = self.full_prompt_text();
+            self.metrics.store_prompt(fp, text);
+        } else if self.metrics.exact_recent() {
+            self.metrics.touch();
             return;
         }
         // Exactly the chat the backend counted: its own figure, as reported.
         if let Some((rfp, n)) = self.jobs.reported() {
             if rfp == fp {
-                self.stats = ChatStats {
+                self.metrics.set_stats(ChatStats {
                     messages: self.chat.messages.len(),
                     tokens: n,
                     exact: true,
-                };
-                self.stats_at = Some(Instant::now());
+                });
                 return;
             }
         }
         let backend = self.token_backend();
-        let t = self.tokens.request(
-            backend.as_ref(),
-            &self.prompt_text,
-            self.chars_per_token,
-        );
-        self.stats = ChatStats {
+        let t = self.metrics.request(backend.as_ref(), self.chars_per_token);
+        self.metrics.set_stats(ChatStats {
             messages: self.chat.messages.len(),
             tokens: t.tokens,
             exact: t.exact,
-        };
-        self.stats_at = Some(Instant::now());
+        });
         // Say why the exact count is not available (once per failure).
-        if let Some(e) = self.tokens.take_error() {
+        if let Some(e) = self.metrics.take_error() {
             self.set_status(
                 format!("token count failed, using the estimate: {}", e),
                 true,

@@ -29,13 +29,13 @@ impl App {
         }
         let mut picker = Picker::new("persona", items);
         picker.position_key = true;
-        self.picker = Some((PickKind::Personas, picker));
+        self.windows.set_picker(Some((PickKind::Personas, picker)));
     }
 
     /// The `/persona` window again, with the cursor on persona `id`.
     pub(super) async fn open_persona_picker_at(&mut self, id: &str) {
         self.open_persona_picker().await;
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             if let Some(i) = p.items.iter().position(|it| it.key == id) {
                 p.sel = i;
             }
@@ -47,7 +47,7 @@ impl App {
     pub(super) async fn open_persona_pos(&mut self, id: String) {
         match persona::list_async(&self.services).await.into_iter().find(|p| p.id == id) {
             Some(p) => {
-                self.pos_edit = Some(PosEdit::new(p.id.clone(), p.label(), p.position, p.depth, p.role));
+                self.windows.set_pos_edit(Some(PosEdit::new(p.id.clone(), p.label(), p.position, p.depth, p.role)));
             }
             None => {
                 self.set_status("that persona no longer exists", true);
@@ -63,12 +63,12 @@ impl App {
         match act {
             PosAction::None => {}
             PosAction::Cancel => {
-                if let Some(e) = self.pos_edit.take() {
+                if let Some(e) = self.windows.take_pos_edit() {
                     self.open_persona_picker_at(&e.id).await;
                 }
             }
             PosAction::Save => {
-                let Some(e) = self.pos_edit.as_ref() else {
+                let Some(e) = self.windows.pos_edit() else {
                     return;
                 };
                 let (id, position, depth, role) = (e.id.clone(), e.position, e.depth, e.role);
@@ -77,19 +77,19 @@ impl App {
                         // The active persona may just have been changed.
                         let settings = self.settings.clone();
                         self.apply_settings(settings);
-                        self.pos_edit = None;
+                        self.windows.set_pos_edit(None);
                         self.open_persona_picker_at(&id).await;
                         let msg = format!(
                             "{}: {}",
                             p.name,
                             crate::posedit::position_note(p.position, p.depth, p.role)
                         );
-                        if let Some((_, pk)) = self.picker.as_mut() {
+                        if let Some((_, pk)) = self.windows.picker_mut() {
                             pk.note = Some((msg, false));
                         }
                     }
                     Err(err) => {
-                        if let Some(e) = self.pos_edit.as_mut() {
+                        if let Some(e) = self.windows.pos_edit_mut() {
                             e.note = Some(format!("could not save: {:#}", err));
                         }
                     }
@@ -110,14 +110,14 @@ impl App {
                 }
             },
         };
-        self.card_modal = Some(CardModal::persona(&name, &title, &description, &self.input));
-        self.persona_edit = Some(PersonaEdit { avatar: id });
+        self.windows.set_card_modal(Some(CardModal::persona(&name, &title, &description, &self.input)));
+        self.windows.set_persona_edit(Some(PersonaEdit { avatar: id }));
     }
 
     /// Ctrl+S in the persona form: create or update the persona, then show the
     /// persona window again. On a failure the form stays open.
     pub(super) async fn save_persona_form(&mut self, close: bool) {
-        let (name, title, description) = match self.card_modal.as_mut() {
+        let (name, title, description) = match self.windows.card_modal_mut() {
             Some(m) => {
                 m.sync();
                 (m.value("name"), m.value("title"), m.value("description"))
@@ -128,7 +128,7 @@ impl App {
             self.card_note("give the persona a name", true);
             return;
         }
-        let existing = self.persona_edit.as_ref().and_then(|e| e.avatar.clone());
+        let existing = self.windows.persona_edit().and_then(|e| e.avatar.clone());
         let (saved, msg) = match persona::put_async(&self.services, existing.as_deref(), &name, &title, &description).await {
             Ok(p) if existing.is_some() => (p, format!("saved persona {}", name)),
             Ok(p) => (p, format!("created persona {}", name)),
@@ -143,10 +143,10 @@ impl App {
         if !close {
             // Stay in the form. A new persona now exists: further saves
             // update it instead of making another one.
-            self.persona_edit = Some(PersonaEdit {
+            self.windows.set_persona_edit(Some(PersonaEdit {
                 avatar: Some(saved.id.clone()),
-            });
-            if let Some(m) = self.card_modal.as_mut() {
+            }));
+            if let Some(m) = self.windows.card_modal_mut() {
                 for k in ["name", "title", "description"] {
                     m.mark_saved(k);
                 }
@@ -155,10 +155,10 @@ impl App {
             self.set_status(msg, false);
             return;
         }
-        self.card_modal = None;
-        self.persona_edit = None;
+        self.windows.set_card_modal(None);
+        self.windows.set_persona_edit(None);
         self.open_persona_picker().await;
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             p.note = Some((msg, false));
         }
     }
@@ -173,7 +173,7 @@ impl App {
         } else {
             match persona::remove_async(&self.services, key).await {
                 Ok(()) => {
-                    if let Some((_, p)) = self.picker.as_mut() {
+                    if let Some((_, p)) = self.windows.picker_mut() {
                         p.remove(key);
                     }
                     ("deleted the persona".to_string(), false)
@@ -181,7 +181,7 @@ impl App {
                 Err(e) => (format!("could not delete the persona: {:#}", e), true),
             }
         };
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             p.note = Some(note);
         }
     }

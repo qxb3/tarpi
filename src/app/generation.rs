@@ -13,11 +13,9 @@ impl App {
         nudge: Option<String>,
         impersonate: bool,
     ) -> textgen::PromptInputs {
-        let history_all: Vec<Value> = self.chat.messages
+        let history_all: Vec<chat::Message> = self.chat.messages
             [..history_end.min(self.chat.messages.len())]
-            .iter()
-            .map(|m| m.value().clone())
-            .collect();
+            .to_vec();
         let (history, continue_text) = match history_all.split_last() {
             Some((last, rest)) if continue_last => {
                 (rest.to_vec(), Some(chat::mes(last).to_string()))
@@ -25,7 +23,7 @@ impl App {
             _ => (history_all.to_vec(), None),
         };
         textgen::PromptInputs {
-            settings: self.settings.clone(),
+            config: crate::settings::PromptConfig::from_settings(&self.settings),
             ch: self.character.clone(),
             user_name: self.user_name.clone(),
             persona: self.persona.clone(),
@@ -123,7 +121,7 @@ impl App {
     ) {
         let id = self.jobs.bump_id();
         let tx = self.gen_tx.clone();
-        self.pending_thinking_flipped = false;
+        self.render.set_pending_flipped(false);
         // Session-owned (not a bare spawn): the handle only exists so
         // Esc can abort this one job; panics surface on the tick poll
         // and `conn::run` itself guards the streaming path.
@@ -196,7 +194,7 @@ impl App {
         // The stream is guarded already; this makes sure no control token is
         // ever saved in a message, whatever way the text got here.
         let mut out = chat::tidy(&crate::leakguard::scrub(text));
-        if jstr(&self.settings, "main_api") == "textgenerationwebui" {
+        if crate::settings::ApiSettings::from_settings(&self.settings).is_textgen() {
             let name_prefix = format!("{}:", self.character.name);
             if let Some(rest) = out.strip_prefix(name_prefix.as_str()) {
                 out = rest.trim_start().to_string();
@@ -238,7 +236,9 @@ impl App {
             return None;
         }
         let mut out = chat::join_continuation(orig, &chunk);
-        if jstr(&self.settings, "main_api") == "textgenerationwebui" && self.trims_sentences() {
+        if crate::settings::ApiSettings::from_settings(&self.settings).is_textgen()
+            && self.trims_sentences()
+        {
             out = textgen::trim_to_end_sentence(&out);
         }
         Some(out)
@@ -346,7 +346,7 @@ impl App {
             String::new()
         };
         // Replies come only from the standalone connection (`/api`).
-        let Some(c) = self.conn.clone() else {
+        let Some(c) = self.backend.connection_cloned() else {
             self.set_status(NO_CONNECTION, true);
             return;
         };
@@ -514,7 +514,7 @@ impl App {
     fn transfer_thinking_flip(&mut self, flipped: bool) {
         if flipped && !self.chat.messages.is_empty() {
             let idx = self.chat.messages.len() - 1;
-            self.thinking_toggled.insert(idx);
+            self.render.set_toggled(idx);
         }
     }
 
@@ -525,7 +525,7 @@ impl App {
         // A thinking flip made while the reply streamed applies to the
         // finished message (its index is the last message in both the
         // new-reply and continuation paths below).
-        let thinking_flipped = std::mem::take(&mut self.pending_thinking_flipped);
+        let thinking_flipped = self.render.take_pending_flip();
 
         if p.summary {
             self.finish_summary_pass(p, outcome).await;
@@ -654,16 +654,16 @@ impl App {
         if p.replace_last && last_is_assistant {
             if let Some(m) = self.chat.messages.last_mut() {
                 if p.reset {
-                    chat::reset_swipes(m, &text, &self.model, &p.started, &finished);
+                    chat::reset_swipes(m, &text, self.backend.model(), &p.started, &finished);
                 } else {
-                    chat::add_swipe(m, &text, &self.model, &p.started, &finished);
+                    chat::add_swipe(m, &text, self.backend.model(), &p.started, &finished);
                 }
             }
         } else {
             self.chat.messages.push(chat::assistant_message(
                 &self.character.name,
                 &text,
-                &self.model,
+                self.backend.model(),
                 &p.started,
                 &finished,
             ));

@@ -9,14 +9,12 @@
 
 use crate::character::Character;
 use crate::chat;
-use crate::jv::*;
 use crate::lorebook::Place;
 use crate::note::{self, Note};
 use crate::prompt::{strip_card_comments, subst, ChatMsg, Ctx};
+use crate::settings::{ContextTemplate, InstructTemplate, PromptConfig, SysPromptSettings};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-
-static NULL: Value = Value::Null;
 
 /// A `chars_per_token` that keeps the history from being trimmed (the status
 /// row counts the whole prompt with it).
@@ -31,10 +29,6 @@ pub const CHAT_TYPE: &str = "chat";
 /// Whether `textgenerationwebui_settings.type` is a chat-completion kind.
 pub fn is_chat_type(ty: &str) -> bool {
     ty == CHAT_TYPE
-}
-
-fn sub<'a>(v: &'a Value, key: &str) -> &'a Value {
-    v.get(key).unwrap_or(&NULL)
 }
 
 // ------------------------------------------------------------ small helpers
@@ -284,35 +278,35 @@ struct Instruct {
 }
 
 impl Instruct {
-    fn from_value(v: &Value) -> Instruct {
-        let nb = jstr(v, "names_behavior");
+    fn from_template(t: &InstructTemplate) -> Instruct {
         Instruct {
-            enabled: jbool(v, "enabled", false),
-            input_sequence: jstr(v, "input_sequence"),
-            output_sequence: jstr(v, "output_sequence"),
-            first_output_sequence: jstr(v, "first_output_sequence"),
-            last_output_sequence: jstr(v, "last_output_sequence"),
-            system_sequence: jstr(v, "system_sequence"),
-            last_system_sequence: jstr(v, "last_system_sequence"),
-            first_input_sequence: jstr(v, "first_input_sequence"),
-            last_input_sequence: jstr(v, "last_input_sequence"),
-            input_suffix: jstr(v, "input_suffix"),
-            output_suffix: jstr(v, "output_suffix"),
-            system_suffix: jstr(v, "system_suffix"),
-            stop_sequence: jstr(v, "stop_sequence"),
-            wrap: jbool(v, "wrap", true),
-            macro_on: jbool(v, "macro", true),
-            names_behavior: if nb.is_empty() {
-                "force".to_string()
-            } else {
-                nb
-            },
-            system_same_as_user: jbool(v, "system_same_as_user", false),
-            skip_examples: jbool(v, "skip_examples", false),
-            sequences_as_stop_strings: jbool(v, "sequences_as_stop_strings", false),
-            story_string_prefix: jstr(v, "story_string_prefix"),
-            story_string_suffix: jstr(v, "story_string_suffix"),
+            enabled: t.enabled,
+            input_sequence: t.input_sequence.clone(),
+            output_sequence: t.output_sequence.clone(),
+            first_output_sequence: t.first_output_sequence.clone(),
+            last_output_sequence: t.last_output_sequence.clone(),
+            system_sequence: t.system_sequence.clone(),
+            last_system_sequence: t.last_system_sequence.clone(),
+            first_input_sequence: t.first_input_sequence.clone(),
+            last_input_sequence: t.last_input_sequence.clone(),
+            input_suffix: t.input_suffix.clone(),
+            output_suffix: t.output_suffix.clone(),
+            system_suffix: t.system_suffix.clone(),
+            stop_sequence: t.stop_sequence.clone(),
+            wrap: t.wrap,
+            macro_on: t.macro_on,
+            names_behavior: t.names_behavior.clone(),
+            system_same_as_user: t.system_same_as_user,
+            skip_examples: t.skip_examples,
+            sequences_as_stop_strings: t.sequences_as_stop_strings,
+            story_string_prefix: t.story_string_prefix.clone(),
+            story_string_suffix: t.story_string_suffix.clone(),
         }
+    }
+
+    #[cfg(test)]
+    fn from_value(v: &Value) -> Instruct {
+        Instruct::from_template(&InstructTemplate::from_value(v))
     }
 
     fn sep(&self) -> &'static str {
@@ -483,7 +477,7 @@ fn user_cue_tail(
 }
 
 /// Stop strings derived from instruct sequences and the context template.
-fn instruct_stop_strings(ins: &Instruct, ctx_v: &Value, user: &str, ch: &str) -> Vec<String> {
+fn instruct_stop_strings(ins: &Instruct, ctx_t: &ContextTemplate, user: &str, ch: &str) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     if ins.enabled {
         let mut combined: Vec<String> = vec![ins.stop_sequence.clone()];
@@ -517,12 +511,11 @@ fn instruct_stop_strings(ins: &Instruct, ctx_v: &Value, user: &str, ch: &str) ->
             });
         }
     }
-    if jbool(ctx_v, "use_stop_strings", false) {
+    if ctx_t.use_stop_strings {
         let c = names_ctx(user, ch);
-        for key in ["chat_start", "example_separator"] {
-            let s = jstr(ctx_v, key);
+        for s in [&ctx_t.chat_start, &ctx_t.example_separator] {
             if !s.is_empty() {
-                result.push(format!("\n{}", subst(&s, &c)));
+                result.push(format!("\n{}", subst(s, &c)));
             }
         }
     }
@@ -866,15 +859,16 @@ fn role_num(s: &str) -> u8 {
 // ------------------------------------------------------------ prompt output
 
 pub struct TgArgs<'a> {
-    /// The user's full settings.json.
-    pub settings: &'a Value,
+    /// The typed settings a prompt build reads, taken at the boundary from
+    /// the full settings blob.
+    pub config: &'a PromptConfig,
     pub ch: &'a Character,
     pub user_name: &'a str,
     pub persona: &'a str,
     pub persona_position: i64,
     /// The Author's Note of this chat (`/note`).
     pub note: &'a Note,
-    pub history: &'a [Value],
+    pub history: &'a [chat::Message],
     pub chars_per_token: f32,
     /// Text of the reply being continued. `history` then excludes that reply
     /// and the prompt ends with it, right after the character cue.
@@ -936,13 +930,13 @@ pub struct TgPrompt {
 /// the prompt build never borrows `App`. Byte-identical output to the
 /// borrowed path by construction (same builder, owned copies).
 pub struct PromptInputs {
-    pub settings: serde_json::Value,
+    pub config: PromptConfig,
     pub ch: Character,
     pub user_name: String,
     pub persona: String,
     pub persona_position: i64,
     pub note: crate::note::Note,
-    pub history: Vec<serde_json::Value>,
+    pub history: Vec<chat::Message>,
     pub chars_per_token: f32,
     pub continue_text: Option<String>,
     pub nudge: Option<String>,
@@ -957,7 +951,7 @@ pub struct PromptInputs {
 /// [`build_prompt`] over owned inputs (same logic, owned args).
 pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
     build_prompt(&TgArgs {
-        settings: &inputs.settings,
+        config: &inputs.config,
         ch: &inputs.ch,
         user_name: &inputs.user_name,
         persona: &inputs.persona,
@@ -1020,8 +1014,8 @@ fn lore_raw_entries(
     // the prompt has (as SillyTavern's default), so that lore cannot push
     // the whole chat out of the context.
     let mut room = {
-        let max_ctx = ji64(a.settings, "max_context", 8192).max(256) as usize;
-        let amount = ji64(a.settings, "amount_gen", 350).max(1) as usize;
+        let max_ctx = a.config.api.context_window();
+        let amount = a.config.api.reply_budget();
         (max_ctx.saturating_sub(amount) / 4).max(1)
     };
     for book in books {
@@ -1117,16 +1111,16 @@ fn build_preset_prompt(
     is_instruct: bool,
 ) -> TgPrompt {
     use crate::prompt::{subst_s, MacroState};
-    let pu = sub(a.settings, "power_user");
-    let pu_view = crate::settings::power_user(a.settings);
+    let cfg = a.config;
+    let pu_view = &cfg.power;
     let pi = &pu_view.persona;
-    let ctx_v = sub(pu, "context");
-    let sysp = sub(pu, "sysprompt");
+    let ctx_t = &cfg.context;
+    let sysp = &cfg.sysprompt;
     let user = a.user_name;
     let chn = ch.name.as_str();
-    let prefer_char_prompt = jbool(pu, "prefer_character_prompt", true);
-    let prefer_char_jb = jbool(pu, "prefer_character_jailbreak", true);
-    let sys_enabled = jbool(sysp, "enabled", false);
+    let prefer_char_prompt = pu_view.prefer_character_prompt;
+    let prefer_char_jb = pu_view.prefer_character_jailbreak;
+    let sys_enabled = sysp.enabled;
 
     // The tarpi system prompt / post-history as the classic builder
     // computes them, but substituted with the preset's live state. Used
@@ -1135,7 +1129,7 @@ fn build_preset_prompt(
         state: &mut MacroState,
         ctx: &Ctx,
         ch: &Character,
-        sysp: &Value,
+        sysp: &SysPromptSettings,
         enabled: bool,
         prefer_card: bool,
         post: bool,
@@ -1144,9 +1138,9 @@ fn build_preset_prompt(
             return String::new();
         }
         let (own, card) = if post {
-            (jstr(sysp, "post_history"), &ch.post_history_instructions)
+            (sysp.post_history.clone(), &ch.post_history_instructions)
         } else {
-            (jstr(sysp, "content"), &ch.system_prompt)
+            (sysp.content.clone(), &ch.system_prompt)
         };
         let chosen = if prefer_card && !card.trim().is_empty() {
             card.clone()
@@ -1602,11 +1596,11 @@ fn build_preset_prompt(
     let pin_examples = pu_view.pin_examples;
     let strip_examples = pu_view.strip_examples;
     let example_sep_legacy = {
-        let s = jstr(ctx_v, "example_separator");
+        let s = &ctx_t.example_separator;
         if s.is_empty() {
             String::new()
         } else {
-            subst(&s, ctx)
+            subst(s, ctx)
         }
     };
     let (text_examples, chat_example_blocks) = if strip_examples {
@@ -1633,8 +1627,8 @@ fn build_preset_prompt(
     };
 
     // ---- shared budget inputs
-    let max_ctx = ji64(a.settings, "max_context", 8192).max(256) as usize;
-    let amount = ji64(a.settings, "amount_gen", 350).max(1) as usize;
+    let max_ctx = cfg.api.context_window();
+    let amount = cfg.api.reply_budget();
     let budget_cpt = if a.chars_per_token < 1.0 {
         3.2
     } else {
@@ -1675,14 +1669,14 @@ fn build_preset_prompt(
                   warn: Option<String>|
      -> TgPrompt {
         let mut stop: Vec<String> = Vec::new();
-        if jbool(ctx_v, "names_as_stop_strings", false) {
+        if ctx_t.names_as_stop_strings {
             stop.push(format!("\n{}:", user));
         }
         if !chat {
-            stop.extend(instruct_stop_strings(ins, ctx_v, user, chn));
+            stop.extend(instruct_stop_strings(ins, ctx_t, user, chn));
         }
-        stop.extend(custom_stop_strings(pu, ctx));
-        if jbool(pu, "single_line", false) {
+        stop.extend(custom_stop_strings(pu_view, ctx));
+        if pu_view.single_line {
             stop.insert(0, "\n".to_string());
         }
         let mut uniq: Vec<String> = Vec::new();
@@ -1935,7 +1929,7 @@ fn build_preset_prompt(
     }
     // The formatting chat-start line rides right before the history.
     let chat_start = {
-        let s = jstr(ctx_v, "chat_start");
+        let s = &ctx_t.chat_start;
         if s.is_empty() {
             String::new()
         } else {
@@ -2072,7 +2066,7 @@ fn build_preset_prompt(
         }
         prompt.push_str(&cont_text);
     }
-    let collapse = jbool(pu, "collapse_newlines", false);
+    let collapse = pu_view.collapse_newlines;
     let tidy = |t: &str| -> String {
         let mut t = t.replace('\r', "");
         if collapse {
@@ -2105,12 +2099,12 @@ fn build_preset_prompt(
 }
 
 pub fn build_prompt(a: &TgArgs) -> TgPrompt {
-    let pu = sub(a.settings, "power_user");
-    let pu_view = crate::settings::power_user(a.settings);
+    let cfg = a.config;
+    let pu_view = &cfg.power;
     let pi = &pu_view.persona;
-    let ctx_v = sub(pu, "context");
-    let ins = Instruct::from_value(sub(pu, "instruct"));
-    let sysp = sub(pu, "sysprompt");
+    let ctx_t = &cfg.context;
+    let ins = Instruct::from_template(&cfg.instruct);
+    let sysp = &cfg.sysprompt;
     let user = a.user_name;
     // `//` and `/* */` notes in the card are cut here: they are shown in
     // `/char` but never reach the model (see `prompt::strip_comments`).
@@ -2119,7 +2113,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     // A chat-completion connection is sent `messages`: the server writes the
     // model's own chat template around them, so tarpi's instruct template is
     // not used (the roles say who speaks).
-    let chat = is_chat_type(&api_type(a.settings));
+    let chat = cfg.api.is_chat_completion();
     let is_instruct = ins.enabled && !chat;
 
     // ---- macro context
@@ -2153,11 +2147,11 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
 
     // ---- examples
     let example_sep = {
-        let s = jstr(ctx_v, "example_separator");
+        let s = &ctx_t.example_separator;
         if s.is_empty() {
             String::new()
         } else {
-            subst(&s, &ctx)
+            subst(s, &ctx)
         }
     };
     let mut examples = parse_mes_examples(&ctx.mes_examples, is_instruct, &example_sep);
@@ -2167,13 +2161,13 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     }
 
     // ---- system prompt (power_user.sysprompt)
-    let prefer_char_prompt = jbool(pu, "prefer_character_prompt", true);
-    let prefer_char_jb = jbool(pu, "prefer_character_jailbreak", true);
-    let sys_enabled = jbool(sysp, "enabled", false);
+    let prefer_char_prompt = pu_view.prefer_character_prompt;
+    let prefer_char_jb = pu_view.prefer_character_jailbreak;
+    let sys_enabled = sysp.enabled;
     let mut system = String::new();
     let mut post_history = String::new();
     if sys_enabled {
-        let content = jstr(sysp, "content");
+        let content = sysp.content.clone();
         let mut c = ctx_clone(&ctx);
         c.original = content.clone();
         system = if prefer_char_prompt && !ch.system_prompt.trim().is_empty() {
@@ -2181,7 +2175,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         } else {
             subst(&content, &ctx)
         };
-        let ph = jstr(sysp, "post_history");
+        let ph = sysp.post_history.clone();
         c.original = ph.clone();
         post_history = if prefer_char_jb && !ch.post_history_instructions.trim().is_empty() {
             subst(&ch.post_history_instructions, &c)
@@ -2285,8 +2279,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     vars.insert("mesExamples", examples.join(""));
     vars.insert("mesExamplesRaw", examples_raw.join(""));
 
-    let story_pos = ji64(ctx_v, "story_string_position", 0);
-    let template = jstr(ctx_v, "story_string");
+    let story_in_chat = ctx_t.story_in_chat();
+    let template = ctx_t.story_string.clone();
     let mut story = String::new();
     render_nodes(&parse_template(&template), &vars, &mut story);
     // A template that has no {{anchorBefore}} / {{anchorAfter}} of its own
@@ -2305,13 +2299,13 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     story = story.trim_start_matches('\n').to_string();
     if !story.is_empty()
         && !story.ends_with('\n')
-        && story_pos != 1
+        && !story_in_chat
         && (!is_instruct || (ins.wrap && ins.story_string_suffix.is_empty()))
     {
         story.push('\n');
     }
     let mut combined_story = story;
-    if is_instruct && !combined_story.is_empty() && story_pos != 1 {
+    if is_instruct && !combined_story.is_empty() && !story_in_chat {
         if !ins.story_string_prefix.is_empty() {
             let p = replace_ci(&subst(&ins.story_string_prefix, &ctx), "{{name}}", "System");
             combined_story = format!("{}{}{}", p, ins.sep(), combined_story);
@@ -2322,7 +2316,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     }
     // The system message of a chat-completion request: the story string as it
     // is. With position `chat` it is injected into the history below instead.
-    let chat_story = if story_pos == 1 {
+    let chat_story = if story_in_chat {
         String::new()
     } else {
         combined_story.clone()
@@ -2330,10 +2324,10 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
 
     // ---- depth injections
     let mut injects: Vec<Inject> = Vec::new();
-    if story_pos == 1 && !combined_story.is_empty() {
+    if story_in_chat && !combined_story.is_empty() {
         injects.push(Inject {
-            depth: ji64(ctx_v, "story_string_depth", 1).max(0) as usize,
-            role: ji64(ctx_v, "story_string_role", 0).clamp(0, 2) as u8,
+            depth: ctx_t.story_depth(),
+            role: ctx_t.story_role(),
             text: std::mem::take(&mut combined_story),
         });
     }
@@ -2373,8 +2367,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     }
 
     // ---- budget (context size, reply length, characters per token)
-    let max_ctx = ji64(a.settings, "max_context", 8192).max(256) as usize;
-    let amount = ji64(a.settings, "amount_gen", 350).max(1) as usize;
+    let max_ctx = cfg.api.context_window();
+    let amount = cfg.api.reply_budget();
     let budget_chars_per_tok = if a.chars_per_token < 1.0 {
         3.2
     } else {
@@ -2534,7 +2528,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
 
     // ---- assembly
     let chat_start = {
-        let s = jstr(ctx_v, "chat_start");
+        let s = &ctx_t.chat_start;
         if s.is_empty() {
             String::new()
         } else {
@@ -2604,7 +2598,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         }
         prompt.push_str(&cont_text);
     }
-    let collapse = jbool(pu, "collapse_newlines", false);
+    let collapse = pu_view.collapse_newlines;
     let tidy = |t: &str| -> String {
         let mut t = t.replace('\r', "");
         if collapse {
@@ -2631,17 +2625,17 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
 
     // ---- stop strings (getStoppingStrings for Text Completion)
     let mut stop: Vec<String> = Vec::new();
-    if jbool(ctx_v, "names_as_stop_strings", false) {
+    if ctx_t.names_as_stop_strings {
         stop.push(format!("\n{}:", user));
         stop.push(format!("\n{}:", user));
     }
     // A chat request holds no instruct sequences: the server writes the
     // model's own template around the messages, so its markers are not stops.
     if !chat {
-        stop.extend(instruct_stop_strings(&ins, ctx_v, user, chn));
+        stop.extend(instruct_stop_strings(&ins, ctx_t, user, chn));
     }
-    stop.extend(custom_stop_strings(pu, &ctx));
-    if jbool(pu, "single_line", false) {
+    stop.extend(custom_stop_strings(pu_view, &ctx));
+    if pu_view.single_line {
         stop.insert(0, "\n".to_string());
     }
     let mut uniq: Vec<String> = Vec::new();
@@ -2935,10 +2929,10 @@ fn render_chat_messages(
 /// chat-completion connection is sent the same text as a single user message
 /// (the server writes the chat template itself).
 pub fn build_summary_prompt(settings: &Value, user: &str, ch: &str, body: &str) -> TgPrompt {
-    let pu = sub(settings, "power_user");
-    let ctx_v = sub(pu, "context");
-    let ins = Instruct::from_value(sub(pu, "instruct"));
-    let chat = is_chat_type(&api_type(settings));
+    let cfg = PromptConfig::from_settings(settings);
+    let ctx_t = &cfg.context;
+    let ins = Instruct::from_template(&cfg.instruct);
+    let chat = cfg.api.is_chat_completion();
     let mut prompt = String::new();
     let mut stop: Vec<String> = Vec::new();
     let mut messages: Vec<ChatMsg> = Vec::new();
@@ -2953,7 +2947,7 @@ pub fn build_summary_prompt(settings: &Value, user: &str, ch: &str, body: &str) 
         }
         prompt.push_str(&turn);
         prompt.push_str(&format_instruct_prompt(&ins, user, ch));
-        stop = instruct_stop_strings(&ins, ctx_v, user, ch);
+        stop = instruct_stop_strings(&ins, ctx_t, user, ch);
     } else {
         prompt.push_str(body);
         prompt.push_str("\n\nSUMMARY:\n");
@@ -2994,57 +2988,20 @@ fn ctx_clone(c: &Ctx) -> Ctx {
     }
 }
 
-fn custom_stop_strings(pu: &Value, ctx: &Ctx) -> Vec<String> {
-    let raw = jstr(pu, "custom_stopping_strings");
-    if raw.trim().is_empty() {
-        return Vec::new();
-    }
-    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    let macros = jbool(pu, "custom_stopping_strings_macro", true);
-    arr.iter()
-        .filter_map(|x| x.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| if macros { subst(s, ctx) } else { s.to_string() })
+fn custom_stop_strings(pu: &crate::settings::PowerUser, ctx: &Ctx) -> Vec<String> {
+    pu.custom_stopping_strings
+        .iter()
+        .map(|s| {
+            if pu.custom_stopping_strings_macro {
+                subst(s, ctx)
+            } else {
+                s.clone()
+            }
+        })
         .collect()
 }
 
 // ------------------------------------------------------------------ backend
-
-pub fn api_type(settings: &Value) -> String {
-    jstr(sub(settings, "textgenerationwebui_settings"), "type")
-}
-
-pub fn server_url(settings: &Value) -> String {
-    let t = sub(settings, "textgenerationwebui_settings");
-    jstr(sub(t, "server_urls"), &jstr(t, "type"))
-}
-
-/// The model name the in-memory settings hold for the selected Text Completion type
-/// (empty for types that have none).
-pub fn current_model(settings: &Value) -> String {
-    let t = sub(settings, "textgenerationwebui_settings");
-    model_name(t, &jstr(t, "type"))
-}
-
-fn model_name(t: &Value, ty: &str) -> String {
-    let key = match ty {
-        "ooba" => "custom_model",
-        "generic" => "generic_model",
-        "vllm" => "vllm_model",
-        "aphrodite" => "aphrodite_model",
-        "ollama" => "ollama_model",
-        "tabby" => "tabby_model",
-        "llamacpp" => "llamacpp_model",
-        _ => "",
-    };
-    if key.is_empty() {
-        String::new()
-    } else {
-        jstr(t, key)
-    }
-}
 
 // -------------------------------------------------------------- post-process
 
@@ -3147,7 +3104,7 @@ mod tests {
         }
     }
 
-    fn history() -> Vec<Value> {
+    fn history() -> Vec<chat::Message> {
         vec![
             chat::user_message("Bob", "Hi").into(),
             chat::assistant_message("Sofia", "Hello", "m", "t", "t").into(),
@@ -3170,12 +3127,12 @@ mod tests {
         note: &Note,
         persona: &str,
         persona_position: i64,
-        history: &[Value],
+        history: &[chat::Message],
     ) -> String {
         let settings = settings(story);
         let ch = card();
         build_prompt(&TgArgs {
-            settings: &settings,
+            config: &PromptConfig::from_settings(&settings),
             ch: &ch,
             user_name: "Bob",
             persona,
@@ -3194,7 +3151,7 @@ mod tests {
         .prompt
     }
 
-    fn alternating(n: usize) -> Vec<Value> {
+    fn alternating(n: usize) -> Vec<chat::Message> {
         (0..n)
             .map(|i| {
                 if i % 2 == 0 {
@@ -3206,11 +3163,11 @@ mod tests {
             .collect()
     }
 
-    fn pages(h: &[Value]) -> (String, String, usize) {
+    fn pages(h: &[chat::Message]) -> (String, String, usize) {
         let settings = settings("{{description}}");
         let ch = card();
         let tp = build_prompt(&TgArgs {
-            settings: &settings,
+            config: &PromptConfig::from_settings(&settings),
             ch: &ch,
             user_name: "Bob",
             persona: "",
@@ -3247,7 +3204,7 @@ mod tests {
         expanded["power_user"]["thinking_display"] = json!("expanded");
         let build = |st: &Value| {
             build_prompt_owned(&PromptInputs {
-                settings: st.clone(),
+                config: PromptConfig::from_settings(st),
                 ch: ch.clone(),
                 user_name: "Bob".to_string(),
                 persona: "a tester".to_string(),
@@ -3282,7 +3239,7 @@ mod tests {
         let standalone = crate::lorestore::active_books("Sofia.png");
         let card_copied = crate::lorestore::replaces_card_book("Sofia.png");
         let borrowed = build_prompt(&TgArgs {
-            settings: &settings,
+            config: &PromptConfig::from_settings(&settings),
             ch: &ch,
             user_name: "Bob",
             persona: "a tester",
@@ -3299,7 +3256,7 @@ mod tests {
             regex_engine: None,
         });
         let owned = build_prompt_owned(&PromptInputs {
-            settings: settings.clone(),
+            config: PromptConfig::from_settings(&settings),
             ch: ch.clone(),
             user_name: "Bob".to_string(),
             persona: "a tester".to_string(),
@@ -3417,7 +3374,7 @@ mod tests {
 
     // ---- lorebook
 
-    fn lore_prompt(entries: Value, story: &str, history: &[Value]) -> String {
+    fn lore_prompt(entries: Value, story: &str, history: &[chat::Message]) -> String {
         let mut ch = card();
         ch.lorebook = crate::lorebook::Lorebook::from_card_data(
             &json!({ "character_book": { "entries": entries } }),
@@ -3425,7 +3382,7 @@ mod tests {
         let settings = settings(story);
         let n = note("", note::IN_CHAT, 1);
         build_prompt(&TgArgs {
-            settings: &settings,
+            config: &PromptConfig::from_settings(&settings),
             ch: &ch,
             user_name: "Bob",
             persona: "",
@@ -3453,7 +3410,7 @@ mod tests {
             { "keys": ["dragon"], "content": "Embedded secret lore.", "position": "before_char" },
         ]);
         let story = "{{wiBefore}}|{{description}}";
-        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
+        let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let p = lore_prompt(entries, story, &h);
         assert!(p.contains("Embedded secret lore.|A baker."), "{}", p);
     }
@@ -3466,7 +3423,7 @@ mod tests {
             { "keys": ["unicorn"], "content": "Never shown." },
         ]);
         let story = "{{wiBefore}}|{{description}}|{{wiAfter}}";
-        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
+        let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let p = lore_prompt(entries, story, &h);
         assert!(p.contains("Dragons hoard gold.|A baker.|Sofia fears them."), "{}", p);
         assert!(!p.contains("Never shown."), "{}", p);
@@ -3507,10 +3464,10 @@ mod tests {
         ch.lorebook = Some(card_book);
         let settings = settings("{{wiBefore}}|{{description}}");
         let n = note("", note::IN_CHAT, 1);
-        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
+        let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let prompt_with = |standalone: Vec<crate::lorebook::Lorebook>, card_copied: bool| {
             build_prompt(&TgArgs {
-                settings: &settings,
+                config: &PromptConfig::from_settings(&settings),
                 ch: &ch,
                 user_name: "Bob",
                 persona: "",
@@ -3563,9 +3520,9 @@ mod tests {
             { "keys": ["dragon"], "content": "Card dragons hoard gold.", "position": "before_char" }] } }));
         let settings = settings("{{wiBefore}}|{{description}}");
         let n = note("", note::IN_CHAT, 1);
-        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
+        let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let p = build_prompt(&TgArgs {
-            settings: &settings,
+            config: &PromptConfig::from_settings(&settings),
             ch: &ch,
             user_name: "Bob",
             persona: "",
@@ -3595,9 +3552,9 @@ mod tests {
         s
     }
 
-    fn chat_prompt(settings: &Value, ch: &Character, h: &[Value], note: &Note) -> TgPrompt {
+    fn chat_prompt(settings: &Value, ch: &Character, h: &[chat::Message], note: &Note) -> TgPrompt {
         build_prompt(&TgArgs {
-            settings,
+            config: &PromptConfig::from_settings(settings),
             ch,
             user_name: "Bob",
             persona: "",
@@ -3675,7 +3632,7 @@ mod tests {
             &json!({ "character_book": { "entries": entries } }),
         );
         let s = chat_settings("{{wiBefore}}|{{description}}");
-        let h: Vec<Value> = vec![
+        let h: Vec<chat::Message> = vec![
             chat::user_message("Bob", "Tell me about the dragon").into(),
             chat::assistant_message("Sofia", "Hello", "m", "t", "t").into(),
             chat::user_message("Bob", "Go on").into(),
@@ -3734,11 +3691,11 @@ mod tests {
 
     #[test]
     fn a_continued_reply_is_assistant_turn_then_continue_instruction() {
-        let h: Vec<Value> = vec![chat::user_message("Bob", "Hi").into()];
+        let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Hi").into()];
         let ch = card();
         let settings = chat_settings("{{description}}");
         let p = build_prompt(&TgArgs {
-            settings: &settings,
+            config: &PromptConfig::from_settings(&settings),
             ch: &ch,
             user_name: "Bob",
             persona: "",
@@ -3769,11 +3726,11 @@ mod tests {
 
     #[test]
     fn a_nudge_is_the_last_system_message() {
-        let h: Vec<Value> = vec![chat::user_message("Bob", "Hi").into()];
+        let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Hi").into()];
         let ch = card();
         let settings = chat_settings("{{description}}");
         let p = build_prompt(&TgArgs {
-            settings: &settings,
+            config: &PromptConfig::from_settings(&settings),
             ch: &ch,
             user_name: "Bob",
             persona: "",
@@ -3824,7 +3781,7 @@ mod tests {
 
     #[test]
     fn a_speaker_who_is_neither_side_keeps_their_name() {
-        let h: Vec<Value> = vec![
+        let h: Vec<chat::Message> = vec![
             chat::assistant_message("The Narrator", "Once upon a time.", "m", "t", "t").into(),
             chat::user_message("Bob", "Go on").into(),
         ];
@@ -3930,7 +3887,7 @@ mod tests {
         s["max_context"] = json!(300);
         let preset = preset_of(mini_voyage());
         let ch = card();
-        let mut h: Vec<Value> = Vec::new();
+        let mut h: Vec<chat::Message> = Vec::new();
         for i in 0..1500 {
             if i % 2 == 0 {
                 h.push(chat::user_message("Bob", &format!("message-{i}")).into());
@@ -4001,12 +3958,12 @@ mod tests {
     fn preset_build(
         settings: &Value,
         ch: &Character,
-        h: &[Value],
+        h: &[chat::Message],
         preset: &crate::preset::Preset,
         continue_text: Option<&str>,
     ) -> TgPrompt {
         build_prompt(&TgArgs {
-            settings,
+            config: &PromptConfig::from_settings(settings),
             ch,
             user_name: "Bob",
             persona: "",
@@ -4171,7 +4128,7 @@ mod tests {
         let mut v = mini_voyage();
         v["continue_nudge_prompt"] = json!("[Continue it.]");
         let s = settings("{{description}}");
-        let h: Vec<Value> = vec![chat::user_message("Bob", "Hi").into()];
+        let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Hi").into()];
         let p = preset_build(&s, &card(), &h, &preset_of(v.clone()), Some("Hello there."));
         assert!(p.prompt.contains("[Continue it.]"), "{}", p.prompt);
         assert!(p.prompt.trim_end().ends_with("Hello there."), "{}", p.prompt);
@@ -4210,7 +4167,7 @@ mod tests {
         let p = preset_build(&s, &card(), &[], &preset, None);
         assert!(p.prompt.contains("[Start a new Chat]"), "{}", p.prompt);
         // History ending with the character (a greeting) → send_if_empty.
-        let h: Vec<Value> = vec![chat::assistant_message("Sofia", "Hello!", "m", "t", "t").into()];
+        let h: Vec<chat::Message> = vec![chat::assistant_message("Sofia", "Hello!", "m", "t", "t").into()];
         let p2 = preset_build(&s, &card(), &h, &preset, None);
         assert!(p2.prompt.contains("IF_EMPTY_TEXT"), "{}", p2.prompt);
         // History ending with the user → not sent.
@@ -4225,7 +4182,7 @@ mod tests {
         let preset = preset_of(v);
         let build = |settings: &Value| {
             build_prompt(&TgArgs {
-                settings,
+                config: &PromptConfig::from_settings(settings),
                 ch: &card(),
                 user_name: "Bob",
                 persona: "",
@@ -4286,7 +4243,7 @@ mod tests {
     fn impersonate_without_preset_uses_the_default_prompt() {
         let build = |settings: &Value| {
             build_prompt(&TgArgs {
-                settings,
+                config: &PromptConfig::from_settings(settings),
                 ch: &card(),
                 user_name: "Bob",
                 persona: "",
@@ -4323,7 +4280,7 @@ mod tests {
         // mini_voyage carries no impersonation_prompt: the default applies.
         let preset = preset_of(mini_voyage());
         let p = build_prompt(&TgArgs {
-            settings: &settings("{{description}}"),
+            config: &PromptConfig::from_settings(&settings("{{description}}")),
             ch: &card(),
             user_name: "Bob",
             persona: "",
@@ -4351,7 +4308,7 @@ mod tests {
         let preset = preset_of(mini_voyage());
         let mut greeted = chat::assistant_message("Sofia", "Hello!", "m", "t", "t");
         chat::set_reasoning(&mut greeted, Some("SECRET_THOUGHT"));
-        let h: Vec<Value> = vec![
+        let h: Vec<chat::Message> = vec![
             greeted.into(),
             chat::user_message("Bob", "Hi").into(),
         ];

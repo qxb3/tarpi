@@ -26,7 +26,9 @@ impl App {
         }
         // The context size and the connection may have changed since the last reply.
         self.refresh_settings().await;
-        let ctx = ji64(&self.settings, "max_context", 8192).max(512) as usize;
+        let ctx = crate::settings::ApiSettings::from_settings(&self.settings)
+            .context_window()
+            .max(512);
         let plan = match summary::plan(&blocks, ctx, self.chars_per_token) {
             Ok(p) => p,
             Err(e) => {
@@ -61,7 +63,7 @@ impl App {
             self.jobs.clear_summary_job();
             return;
         };
-        let Some(c) = self.conn.clone() else {
+        let Some(c) = self.backend.connection_cloned() else {
             self.jobs.clear_summary_job();
             self.set_status(NO_CONNECTION, true);
             return;
@@ -207,7 +209,7 @@ impl App {
             &self.chat.messages,
             &self.character.name,
             &so_far,
-            &self.model,
+            self.backend.model(),
             &started,
             &finished,
         );

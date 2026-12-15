@@ -376,7 +376,7 @@ impl Component for InputBox<'_> {
         let block = self.frame_block();
         let text_area = self.theme.input_inner(input_area);
         let max_first = self.lines.len().saturating_sub(self.visible);
-        let first_row = match self.app.input_scroll {
+        let first_row = match self.app.input_scroll() {
             // Scrolled by hand (mouse wheel over the box): the cursor may be out of view.
             Some(s) => s.min(max_first),
             None if self.lines.len() > self.visible => (self.cur_row + 1)
@@ -538,7 +538,7 @@ impl StatusBar<'_> {
             messages: msgs,
             tokens,
             exact,
-        } = self.app.stats;
+        } = self.app.stats();
         // Exact counts (from the server's tokenizer) show in full; estimates as ~1.2k.
         let tok = if exact {
             group_digits(tokens)

@@ -115,8 +115,9 @@ impl App {
             source,
             label,
         } = seed;
-        let tokens = tokens::Counter::new(services.clone());
-        let health = Health::new_with_http(services.http.clone());
+        let metrics = StatsState::new(services.clone());
+        let backend = Backend::new(&services);
+        let files = FileSnapshots::new(persona_snapshot, sysprompt_snapshot, formatting_snapshot);
         let mut app = App {
             settings,
             character,
@@ -133,12 +134,7 @@ impl App {
             next_nudge: None,
             next_impersonate: false,
             edit_mode: false,
-            thinking_toggled: std::collections::HashSet::new(),
-            reasoning_ranges: Vec::new(),
-            pending_thinking_flipped: false,
-            pending_reasoning_range: None,
-            import_ask: None,
-            import_pending: Vec::new(),
+            render: RenderState::default(),
             exit_note: None,
             gen_tx,
             services,
@@ -146,7 +142,6 @@ impl App {
             chat_rev: 0,
             settings_rev: 0,
             preset_rev: 0,
-            conn_rev: 0,
             next_job_id: 0,
             chat_writer,
             effects: Vec::new(),
@@ -162,20 +157,9 @@ impl App {
             open_api: false,
             open_formatting: false,
             open_lore: false,
-            show_help: false,
-            prompt_view: None,
-            card_modal: None,
-            image_modal: None,
-            picker: None,
             startup_pick: false,
-            pos_edit: None,
-            lore_ask: None,
-            greet_ask: None,
-            greet_edit: None,
-            lore_pending: Vec::new(),
-            persona_edit: None,
-            sys_edit: None,
             preset,
+            windows: Windows::default(),
             regex_engine: std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
             engine_watch: tokio::sync::watch::channel((
                 0,
@@ -183,62 +167,36 @@ impl App {
             ))
             .0,
             engine_deferred: false,
-            preset_fingerprint: None,
-            persona_snapshot,
-            sysprompt_snapshot,
-            formatting_snapshot,
-            file_check_running: false,
-            regex_cache: std::collections::HashMap::new(),
-            preset_screen: None,
-            preset_form_edit: None,
-            preset_block_edit: None,
-            note_edit: false,
-            vector_edit: false,
-            config_edit: false,
+            files,
             one_shot_armed: false,
             editing: None,
-            tokens,
-            prompt_text: String::new(),
-            prompt_fp: None,
             settings_ver: 0,
-            conn: None,
-            stats: ChatStats::default(),
-            stats_at: None,
+            metrics,
             reveal: None,
             comp: Comp::default(),
-            hist,
-            hist_pos: None,
-            hist_draft: String::new(),
+            hist: HistoryState::new(hist),
             command_menu: true,
-            spell: None,
-            spell_menu: None,
-            spell_key: 0,
-            spell_since: Instant::now(),
-            path_cache: crate::pathcomp::Cache::default(),
-            path_open: false,
-            input_scroll: None,
-            press: None,
+            spell: SpellState::default(),
+            path: PathState::default(),
+            pointer: PointerState::default(),
             vim: true,
             tap_move_cursor: true,
             tap_open_keyboard: true,
             msg_sep: Some('\u{254C}'),
-            wheel_burst: None,
             chars_per_token,
-            model,
-            source,
-            label,
-            server: String::new(),
-            health,
+            backend,
         };
+        app.backend.set_labels(source, model, label);
         // Defer the regex-engine compile (26-script presets take ~600 ms):
         // the first frame must not wait for it. `main` kicks the background
         // build right after attaching the inbox; prompt jobs wait on
         // `engine_watch` for their revision (see generation.rs).
         app.engine_deferred = app.preset.is_some();
-        app.preset_fingerprint = app
+        let fp = app
             .preset
             .as_ref()
             .and_then(|p| crate::preset::disk_fingerprint(&p.id));
+        app.files.set_preset_fingerprint(fp);
         app.update_stats();
         app
     }
@@ -268,15 +226,15 @@ mod tests {
         // The defaults a fresh install would have, none of them read from
         // disk: the fallback persona, no preset, no system prompt, no history.
         assert_eq!(a.user_name, "User");
-        assert_eq!(a.persona_snapshot.id, "user");
+        assert_eq!(a.files.persona().id, "user");
         assert!(a.preset.is_none(), "no preset file is read");
-        assert!(a.sysprompt_snapshot.is_none());
+        assert!(a.files.sysprompt().is_none());
         assert_eq!(a.hist.len(), 0);
         assert!(!a.jobs.is_generating());
         assert_eq!(a.chars_per_token, 4.0);
         // The backend still comes from the settings it was handed.
-        assert_eq!(a.source, "openai");
-        assert_eq!(a.label, "openai (unsupported)");
+        assert_eq!(a.backend.source(), "openai");
+        assert_eq!(a.backend.label(), "openai (unsupported)");
     }
 
     #[test]

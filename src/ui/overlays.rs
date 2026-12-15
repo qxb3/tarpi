@@ -212,8 +212,8 @@ impl Component for SpellMenuView<'_> {
         self.app.layout.spell_rows.clear();
         // The cursor cell to anchor at: the focused field's in a window,
         // otherwise the chat box's.
-        let in_window = self.app.card_modal.is_some();
-        let at = match self.app.card_modal.as_ref() {
+        let in_window = self.app.windows.card_modal().is_some();
+        let at = match self.app.windows.card_modal() {
             Some(m) => m.cursor_xy,
             None => self.input_cursor,
         };
@@ -227,11 +227,11 @@ impl Component for SpellMenuView<'_> {
         // cursor scrolled away) the menu hides; in the chat it falls back
         // to above the box below.
         if (in_window && at.is_none())
-            || self.app.show_help
-            || self.app.prompt_view.is_some()
-            || self.app.image_modal.is_some()
-            || self.app.picker.is_some()
-            || self.app.pos_edit.is_some()
+            || self.app.windows.show_help()
+            || self.app.windows.prompt_view().is_some()
+            || self.app.windows.image_modal().is_some()
+            || self.app.windows.picker().is_some()
+            || self.app.windows.pos_edit().is_some()
         {
             return;
         }
@@ -242,7 +242,7 @@ impl Component for SpellMenuView<'_> {
                 top: self.top,
             },
         };
-        let menu = match self.app.spell_menu.as_ref() {
+        let menu = match self.app.spell_menu() {
             Some(m) => m,
             None => return,
         };

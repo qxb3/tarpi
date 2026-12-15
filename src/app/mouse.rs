@@ -5,63 +5,63 @@ use super::*;
 
 impl App {
     pub(super) async fn on_mouse(&mut self, m: MouseEvent) {
-        if self.preset_screen.is_some() {
+        if self.windows.preset_screen().is_some() {
             return;
         }
-        if let Some(a) = self.import_ask.as_mut() {
+        if let Some(a) = self.windows.import_ask_mut() {
             let act = a.on_mouse(m);
             self.import_ask_action(act);
             return;
         }
-        if let Some(a) = self.lore_ask.as_mut() {
+        if let Some(a) = self.windows.lore_ask_mut() {
             let act = a.on_mouse(m);
             self.lore_ask_action(act);
             return;
         }
-        if let Some(a) = self.greet_ask.as_mut() {
+        if let Some(a) = self.windows.greet_ask_mut() {
             let act = a.on_mouse(m);
             self.greet_ask_action(act).await;
             return;
         }
-        if let Some(g) = self.greet_edit.as_mut() {
+        if let Some(g) = self.windows.greet_edit_mut() {
             let act = g.on_mouse(m);
             self.greet_edit_action(act).await;
             return;
         }
-        if self.image_modal.is_some() {
+        if self.windows.image_modal().is_some() {
             if matches!(m.kind, MouseEventKind::Down(_)) {
-                self.image_modal = None;
+                self.windows.set_image_modal(None);
             }
             return;
         }
-        if self.card_modal.is_some() {
+        if self.windows.card_modal().is_some() {
             self.on_card_mouse(m).await;
             return;
         }
-        if let Some(e) = self.pos_edit.as_mut() {
+        if let Some(e) = self.windows.pos_edit_mut() {
             let act = e.on_mouse(m);
             self.pos_action(act).await;
             return;
         }
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             let act = p.on_mouse(m);
             self.picker_action(act).await;
             return;
         }
-        if self.prompt_view.is_some() {
+        if self.windows.prompt_view().is_some() {
             // The wheel scrolls the prompt; a click closes it.
             match m.kind {
                 MouseEventKind::ScrollUp => {
-                    if let Some(v) = self.prompt_view.as_mut() {
+                    if let Some(v) = self.windows.prompt_view_mut() {
                         v.scroll = v.scroll.saturating_sub(3);
                     }
                 }
                 MouseEventKind::ScrollDown => {
-                    if let Some(v) = self.prompt_view.as_mut() {
+                    if let Some(v) = self.windows.prompt_view_mut() {
                         v.scroll = v.scroll.saturating_add(3);
                     }
                 }
-                MouseEventKind::Down(MouseButton::Left) => self.prompt_view = None,
+                MouseEventKind::Down(MouseButton::Left) => self.windows.set_prompt_view(None),
                 _ => {}
             }
             return;
@@ -71,7 +71,7 @@ impl App {
             // when it is over the box, the chat everywhere else.
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
-                if self.show_help {
+                if self.windows.show_help() {
                     self.layout.help_scroll = if up {
                         self.layout.help_scroll.saturating_sub(3)
                     } else {
@@ -82,13 +82,13 @@ impl App {
                 if self.layout.input_area.contains(Position::new(m.column, m.row)) {
                     let (total, visible) = self.layout.input_rows;
                     let max = total.saturating_sub(visible);
-                    let base = self.input_scroll.unwrap_or(self.layout.input_first_row);
+                    let base = self.pointer.input_scroll().unwrap_or(self.layout.input_first_row);
                     let next = if up {
                         base.saturating_sub(3)
                     } else {
                         (base + 3).min(max)
                     };
-                    self.input_scroll = Some(next.min(max));
+                    self.pointer.set_input_scroll(Some(next.min(max)));
                 } else {
                     match self.wheel_gesture(m.column, m.row) {
                         WheelAction::Swipe(dir) => self.swipe(dir).await,
@@ -99,7 +99,7 @@ impl App {
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some((x0, y0)) = self.press.take() else {
+                let Some((x0, y0)) = self.pointer.take_press() else {
                     return;
                 };
                 let dx = m.column as i32 - x0 as i32;
@@ -112,14 +112,14 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                self.press = None;
-                if self.show_help {
-                    self.show_help = false;
+                self.pointer.clear_press();
+                if self.windows.show_help() {
+                    self.windows.set_show_help(false);
                     self.layout.help_scroll = 0;
                     return;
                 }
                 let pos = Position::new(m.column, m.row);
-                if self.spell_menu.is_some() && self.layout.spell_area.contains(pos) {
+                if self.spell.has_menu() && self.layout.spell_area.contains(pos) {
                     // A click on a suggestion puts it in.
                     if let Some(&(_, i)) = self.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
                         self.spell_accept(i);
@@ -156,7 +156,7 @@ impl App {
                     }
                 } else if self.layout.msg_area.contains(pos) {
                     // Not a click yet: it may become a swipe. Decided on release.
-                    self.press = Some((m.column, m.row));
+                    self.pointer.set_press(Some((m.column, m.row)));
                 } else if self.layout.input_text_area.width > 0
                     && self.layout.input_text_area.height > 0
                     && self.layout.input_text_area.contains(pos)
@@ -199,44 +199,14 @@ impl App {
     /// that is undone, and the rest of the burst (including the fling that
     /// follows) is ignored so that one drag flips exactly one swipe.
     pub(super) fn wheel_gesture(&mut self, col: u16, row: u16) -> WheelAction {
-        if !self.touch {
-            return WheelAction::Scroll;
-        }
-        let now = Instant::now();
-        let gap = Duration::from_millis(350);
-        let continues = self
-            .wheel_burst
-            .as_ref()
-            .is_some_and(|b| now.duration_since(b.last) <= gap);
-        if !continues {
-            self.wheel_burst = Some(WheelBurst {
-                last: now,
-                x0: col,
-                y0: row,
-                scroll0: self.scroll,
-                fired: false,
-            });
-            return WheelAction::Scroll;
-        }
         let swipeable = self.swipe_bar_info().is_some();
-        let Some(b) = self.wheel_burst.as_mut() else {
-            return WheelAction::Scroll;
-        };
-        b.last = now;
-        if b.fired {
-            return WheelAction::Ignore;
+        let (action, restore_scroll) =
+            self.pointer
+                .wheel_gesture(col, row, self.touch, self.scroll, swipeable);
+        if let Some(scroll) = restore_scroll {
+            self.scroll = scroll;
         }
-        if !swipeable {
-            return WheelAction::Scroll;
-        }
-        let dx = col as i32 - b.x0 as i32;
-        let dy = (row as i32 - b.y0 as i32).abs();
-        if dx.abs() >= 10 && dx.abs() >= 4 * dy.max(1) {
-            b.fired = true;
-            self.scroll = b.scroll0;
-            return WheelAction::Swipe(if dx < 0 { 1 } else { -1 });
-        }
-        WheelAction::Scroll
+        action
     }
 
     /// A click or tap at (`col`, `row`) in the message area: the ‹n/m› counter
@@ -249,9 +219,9 @@ impl App {
         // A click on the streaming reply's thinking block folds/unfolds
         // it too (it is not in `line_map`: it lands as a message when the
         // reply finishes, carrying the flip with it).
-        if let Some((s, e)) = self.pending_reasoning_range {
+        if let Some((s, e)) = self.render.pending_range() {
             if line >= s && line < e {
-                self.pending_thinking_flipped = !self.pending_thinking_flipped;
+                self.render.flip_pending();
                 return;
             }
         }
@@ -262,14 +232,8 @@ impl App {
             return;
         };
         // A click on a thinking block folds/unfolds it (in any mode).
-        if self
-            .reasoning_ranges
-            .iter()
-            .any(|(i, s, e)| *i == idx && line >= *s && line < *e)
-        {
-            if !self.thinking_toggled.insert(idx) {
-                self.thinking_toggled.remove(&idx);
-            }
+        if self.render.is_reasoning_line(idx, line) {
+            self.render.toggle(idx);
             return;
         }
         if line == start && idx == 0 && !chat::is_user(&self.chat.messages[0]) {

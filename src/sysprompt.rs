@@ -46,21 +46,6 @@ fn path() -> Result<PathBuf> {
     config::sysprompt_path().ok_or_else(|| anyhow!("no config directory on this system"))
 }
 
-/// Ids are short and plain.
-fn valid_id(id: &str) -> bool {
-    crate::store::valid_id_strict(id)
-}
-
-/// An id made from a prompt's name.
-fn slug(name: &str) -> String {
-    crate::store::slug(name, "system-prompt", 40)
-}
-
-/// `base`, or `base-2`, `base-3`, ... when that id is taken.
-fn unique_id(list: &[SysPrompt], base: &str) -> String {
-    crate::store::unique_seq(base, &[], |id| list.iter().any(|p| p.id == id))
-}
-
 /// Every prompt of the file, in file order. A missing or unreadable file, and
 /// lines that are not a JSON object, give nothing.
 /// Cache for [`load_all`], keyed by the file's (size, mtime): settings
@@ -115,8 +100,8 @@ fn load_all_uncached(path: &std::path::Path) -> Vec<SysPrompt> {
         let Ok(mut p) = serde_json::from_str::<SysPrompt>(line) else {
             continue;
         };
-        if !valid_id(&p.id) || out.iter().any(|o| o.id == p.id) {
-            p.id = unique_id(&out, &slug(&p.name));
+        if !crate::store::valid_id_strict(&p.id) || out.iter().any(|o| o.id == p.id) {
+            p.id = crate::store::unique_seq(&crate::store::slug(&p.name, "system-prompt", 40), &[], |id| out.iter().any(|o| o.id == id));
         }
         if p.name.trim().is_empty() {
             p.name = p.id.clone();
@@ -203,7 +188,7 @@ pub fn put(id: Option<&str>, name: &str, content: &str, post_history: &str) -> R
         }
         None => {
             let p = SysPrompt {
-                id: unique_id(&all, &slug(name)),
+                id: crate::store::unique_seq(&crate::store::slug(name, "system-prompt", 40), &[], |id| all.iter().any(|p| p.id == id)),
                 name: name.to_string(),
                 content: content.to_string(),
                 post_history: post_history.to_string(),
@@ -307,7 +292,7 @@ pub fn import(mut p: SysPrompt, overwrite: bool) -> Result<Imported> {
             return Ok(Imported::Updated(id));
         }
     }
-    p.id = unique_id(&all, &slug(&p.name));
+    p.id = crate::store::unique_seq(&crate::store::slug(&p.name, "system-prompt", 40), &[], |id| all.iter().any(|p| p.id == id));
     p.active = false;
     let id = p.id.clone();
     all.push(p);
@@ -410,11 +395,11 @@ mod tests {
 
     #[test]
     fn ids_are_plain() {
-        assert_eq!(slug("Roleplay - Simple"), "roleplay-simple");
-        assert_eq!(slug("  !! "), "system-prompt");
-        assert!(valid_id("roleplay-simple"));
-        assert!(!valid_id("a/b"));
-        assert!(!valid_id(""));
+        assert_eq!(crate::store::slug("Roleplay - Simple", "system-prompt", 40), "roleplay-simple");
+        assert_eq!(crate::store::slug("  !! ", "system-prompt", 40), "system-prompt");
+        assert!(crate::store::valid_id_strict("roleplay-simple"));
+        assert!(!crate::store::valid_id_strict("a/b"));
+        assert!(!crate::store::valid_id_strict(""));
     }
 
     #[test]
@@ -424,8 +409,11 @@ mod tests {
         let mut a2 = p("A", "y");
         a2.id = "a-2".to_string();
         let list = vec![a, a2];
-        assert_eq!(unique_id(&list, "b"), "b");
-        assert_eq!(unique_id(&list, "a"), "a-3");
+        let uniq = |base: &str| {
+            crate::store::unique_seq(base, &[], |id| list.iter().any(|p| p.id == id))
+        };
+        assert_eq!(uniq("b"), "b");
+        assert_eq!(uniq("a"), "a-3");
     }
 
     #[test]

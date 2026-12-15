@@ -79,7 +79,7 @@ impl App {
         if let Some(w) = &tp.warn {
             title.push_str(&format!("\u{b7} {w} "));
         }
-        self.prompt_view = Some(PromptView {
+        self.windows.set_prompt_view(Some(PromptView {
             texts: [tidy(pre), post_text],
             tab: 0,
             title,
@@ -87,14 +87,14 @@ impl App {
             page: 10,
             wrapped: Vec::new(),
             wrapped_w: 0,
-        });
+        }));
     }
 
     /// Keys in the `/prompt` window: scroll, Esc / q / Enter close.
     pub(super) fn prompt_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let mut close = false;
-        if let Some(v) = self.prompt_view.as_mut() {
+        if let Some(v) = self.windows.prompt_view_mut() {
             let page = v.page.max(1);
             let half = (page / 2).max(1);
             match k.code {
@@ -119,7 +119,7 @@ impl App {
             }
         }
         if close {
-            self.prompt_view = None;
+            self.windows.set_prompt_view(None);
         }
     }
 }

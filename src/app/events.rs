@@ -8,31 +8,31 @@ impl App {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Paste(s) => {
-                if let Some(c) = self.card_modal.as_mut() {
+                if let Some(c) = self.windows.card_modal_mut() {
                     c.paste(&s);
                     c.follow = true;
                     return;
                 }
-                if let Some(g) = self.greet_edit.as_mut() {
+                if let Some(g) = self.windows.greet_edit_mut() {
                     let text = s.replace("\r\n", "\n").replace('\r', "\n");
                     g.edit.input.paste_text(&text);
                     return;
                 }
-                if self.picker.is_some()
-                    || self.pos_edit.is_some()
-                    || self.preset_screen.is_some()
-                    || self.prompt_view.is_some()
-                    || self.import_ask.is_some()
-                    || self.lore_ask.is_some()
-                    || self.greet_ask.is_some()
+                if self.windows.picker().is_some()
+                    || self.windows.pos_edit().is_some()
+                    || self.windows.preset_screen().is_some()
+                    || self.windows.prompt_view().is_some()
+                    || self.windows.import_ask().is_some()
+                    || self.windows.lore_ask().is_some()
+                    || self.windows.greet_ask().is_some()
                 {
                     return;
                 }
                 if self.impersonating() {
                     return;
                 }
-                self.input_scroll = None;
-                self.hist_pos = None;
+                self.pointer.clear_input_scroll();
+                self.hist.clear_pos();
                 if self.input.mode == Mode::Command {
                     self.input.command_paste(&s);
                 } else {
@@ -53,56 +53,56 @@ impl App {
 
     pub(super) async fn on_key(&mut self, k: KeyEvent) {
         // Typing or moving the cursor brings the box back to the cursor.
-        self.input_scroll = None;
+        self.pointer.clear_input_scroll();
         // The path menu only lives while the box holds an `/import` path.
-        if self.path_open && crate::pathcomp::typed_arg(&self.input.text).is_none() {
-            self.path_open = false;
+        if self.path.is_open() && crate::pathcomp::typed_arg(&self.input.text).is_none() {
+            self.path.set_open(false);
         }
-        if let Some(a) = self.import_ask.as_mut() {
+        if let Some(a) = self.windows.import_ask_mut() {
             let act = a.handle_key(k);
             self.import_ask_action(act);
             return;
         }
-        if let Some(a) = self.lore_ask.as_mut() {
+        if let Some(a) = self.windows.lore_ask_mut() {
             let act = a.handle_key(k);
             self.lore_ask_action(act);
             return;
         }
-        if let Some(a) = self.greet_ask.as_mut() {
+        if let Some(a) = self.windows.greet_ask_mut() {
             let act = a.handle_key(k);
             self.greet_ask_action(act).await;
             return;
         }
-        if let Some(g) = self.greet_edit.as_mut() {
+        if let Some(g) = self.windows.greet_edit_mut() {
             let act = g.handle_key(k);
             self.greet_edit_action(act).await;
             return;
         }
-        if self.image_modal.is_some() {
+        if self.windows.image_modal().is_some() {
             // Any key closes the picture.
-            self.image_modal = None;
+            self.windows.set_image_modal(None);
             return;
         }
-        if self.card_modal.is_some() {
+        if self.windows.card_modal().is_some() {
             // The tabbed preset edit: Tab / Shift+Tab switch pages from
             // the form page too (like `/prompt`), in every mode and on
             // every row — except where Tab is spoken for: a spelling
             // menu, a `:` command line, or the block form on top. The
             // page numbers (1–4) switch here only in NORMAL mode, never
             // while typing (INSERT gets the digits as text).
-            let on_form_tab = self.preset_block_edit.is_none()
+            let on_form_tab = self.windows.preset_block_edit().is_none()
                 && self
-                    .preset_screen
-                    .as_ref()
+                    .windows
+                    .preset_screen()
                     .is_some_and(|s| s.kind == PresetScreenKind::Form);
-            if on_form_tab && self.spell_menu.is_none() {
+            if on_form_tab && !self.spell.has_menu() {
                 let command_mode = self
-                    .card_modal
-                    .as_ref()
+                    .windows
+                    .card_modal()
                     .map_or(true, |c| c.input.mode == Mode::Command);
                 let normal_mode = self
-                    .card_modal
-                    .as_ref()
+                    .windows
+                    .card_modal()
                     .is_some_and(|c| c.input.mode == Mode::Normal);
                 let go: Option<usize> = match k.code {
                     KeyCode::Tab if !command_mode => Some(1),
@@ -126,25 +126,25 @@ impl App {
             self.on_card_key(k).await;
             return;
         }
-        if let Some(e) = self.pos_edit.as_mut() {
+        if let Some(e) = self.windows.pos_edit_mut() {
             let act = e.handle_key(k);
             self.pos_action(act).await;
             return;
         }
-        if self.preset_screen.is_some() {
+        if self.windows.preset_screen().is_some() {
             self.preset_screen_key(k).await;
             return;
         }
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             let act = p.handle_key(k);
             self.picker_action(act).await;
             return;
         }
-        if self.prompt_view.is_some() {
+        if self.windows.prompt_view().is_some() {
             self.prompt_key(k);
             return;
         }
-        if self.show_help {
+        if self.windows.show_help() {
             // The help window scrolls; any other key closes it.
             let page = self.layout.help_page.max(1);
             match k.code {
@@ -161,7 +161,7 @@ impl App {
                 KeyCode::Home | KeyCode::Char('g') => self.layout.help_scroll = 0,
                 KeyCode::End | KeyCode::Char('G') => self.layout.help_scroll = usize::MAX,
                 _ => {
-                    self.show_help = false;
+                    self.windows.set_show_help(false);
                     self.layout.help_scroll = 0;
                 }
             }
@@ -305,12 +305,12 @@ impl App {
                 }
             }
             KeyCode::Char('u') if ctrl => {
-                self.hist_pos = None;
+                self.hist.clear_pos();
                 self.input.clear_undoable();
                 self.scroll_to_bottom();
             }
             KeyCode::Char('w') if ctrl => {
-                self.hist_pos = None;
+                self.hist.clear_pos();
                 self.input.delete_word_back();
                 self.scroll_to_bottom();
             }
@@ -341,13 +341,13 @@ impl App {
                     }
                 }
             }
-            KeyCode::F(1) => self.show_help = true,
+            KeyCode::F(1) => self.windows.set_show_help(true),
             KeyCode::Enter => {
                 // Enter sends (or saves an edit). Shift+Enter never does: it
                 // writes a new line in every mode (NORMAL / VISUAL above).
                 let shift = k.modifiers.contains(KeyModifiers::SHIFT);
                 if shift && !ctrl && !alt {
-                    self.hist_pos = None;
+                    self.hist.clear_pos();
                     self.input.insert_char('\n');
                     self.scroll_to_bottom();
                 } else {
@@ -358,17 +358,17 @@ impl App {
                 // The NORMAL-mode keys (default `qq`, typed quickly) leave INSERT mode.
                 // Typing ends any history walk at once (not lazily on the
                 // next Up/Down), so no stale walk state lingers.
-                self.hist_pos = None;
+                self.hist.clear_pos();
                 self.input.type_char(c);
                 self.scroll_to_bottom();
             }
             KeyCode::Backspace => {
-                self.hist_pos = None;
+                self.hist.clear_pos();
                 self.input.backspace();
                 self.scroll_to_bottom();
             }
             KeyCode::Delete => {
-                self.hist_pos = None;
+                self.hist.clear_pos();
                 self.input.delete();
                 self.scroll_to_bottom();
             }
@@ -797,7 +797,7 @@ mod tests {
         a.input.cursor = typed.chars().count();
         let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
         assert!(a.path_key(&tab), "Tab should open the path menu");
-        assert!(a.path_open);
+        assert!(a.path.is_open());
         assert_eq!(
             a.input.text,
             format!("/import {}/MyPreset.json", dir.display())
@@ -827,7 +827,7 @@ mod tests {
         a.input.text = typed.clone();
         a.input.cursor = typed.chars().count();
         a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)).await;
-        assert!(a.path_open, "Tab should open the path menu: {:?}", a.input.text);
+        assert!(a.path.is_open(), "Tab should open the path menu: {:?}", a.input.text);
         assert_eq!(a.input.text, format!("/import ~/{tag}/"));
         drop(cleanup);
     }
@@ -903,17 +903,17 @@ mod tests {
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("thinking"), "{text}");
         assert!(!text.contains("because reasons"), "collapsed hides the thoughts: {text}");
-        assert_eq!(a.reasoning_ranges.len(), 1);
+        assert_eq!(a.render.reasoning_ranges().len(), 1);
 
         // Clicking the header (tap_message) expands it.
         a.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
-        let header_row = a.reasoning_ranges[0].1 as u16;
+        let header_row = a.render.reasoning_at(0).unwrap().1 as u16;
         a.tap_message(3, header_row).await;
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("because reasons are deep"), "click expands: {text}");
 
         // Formatting expanded: shown without any click.
-        a.thinking_toggled.clear();
+        a.render.clear_toggles();
         a.settings["power_user"]["thinking_display"] = serde_json::json!("expanded");
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("because reasons are deep"), "expanded mode: {text}");
@@ -1051,7 +1051,7 @@ mod tests {
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("thinking"), "{text}");
         assert!(!text.contains("streamed thoughts"), "collapsed: {text}");
-        let (s, _e) = a.pending_reasoning_range.expect("pending range recorded");
+        let (s, _e) = a.render.pending_range().expect("pending range recorded");
 
         // Click the header mid-stream: expands.
         a.tap_message(3, s as u16).await;
@@ -1064,7 +1064,7 @@ mod tests {
         a.jobs.set_pending(p);
         a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
         let last_idx = a.chat.messages.len() - 1;
-        assert!(a.thinking_toggled.contains(&last_idx), "flip transferred");
+        assert!(a.render.is_toggled(last_idx), "flip transferred");
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("streamed thoughts"), "still expanded after landing: {text}");
     }
@@ -1078,22 +1078,22 @@ mod tests {
         });
         a.input.insert_str("/system");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.picker.is_none(), "/system must not open under a preset");
+        assert!(a.windows.picker().is_none(), "/system must not open under a preset");
         let (msg, err) = a.status_line();
         assert!(err && msg.contains("MiniVoyage"), "refusal names the preset: {msg:?}");
 
         a.preset = None;
         a.input.insert_str("/system");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.picker.is_some(), "/system opens again with no preset on");
-        a.picker = None;
+        assert!(a.windows.picker().is_some(), "/system opens again with no preset on");
+        a.windows.set_picker(None);
 
         // The built-in none preset does not disable it either: its empty
         // `main` block is what `/system` fills.
         a.preset = Some(crate::preset::none_preset());
         a.input.insert_str("/system");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.picker.is_some(), "/system opens under the built-in none");
+        assert!(a.windows.picker().is_some(), "/system opens under the built-in none");
     }
 
     #[tokio::test]
@@ -1128,7 +1128,7 @@ mod tests {
     /// sending: that would reload the real API connection and generate).
     fn app_with_msg_hist() -> App {
         let mut a = app();
-        a.hist = crate::history::History::at(None);
+        a.hist.replace(crate::history::History::at(None));
         a.hist.add("first message");
         a.hist.add("second message");
         a
@@ -1164,13 +1164,13 @@ mod tests {
         a.input.insert_str("one\ntwo");
         a.on_key(key(KeyCode::Up)).await;
         assert_eq!(a.input.text, "one\ntwo");
-        assert!(a.hist_pos.is_none());
+        assert!(a.hist.pos().is_none());
     }
 
     #[tokio::test]
     async fn up_down_do_not_scroll_without_a_history_walk() {
         let mut a = app_with_msg_hist();
-        a.hist = crate::history::History::at(None);
+        a.hist.replace(crate::history::History::at(None));
         a.scroll = 5;
         a.on_key(key(KeyCode::Up)).await;
         a.on_key(key(KeyCode::Down)).await;
@@ -1180,12 +1180,12 @@ mod tests {
     #[tokio::test]
     async fn a_run_command_is_recorded_and_walked_back() {
         let mut a = app();
-        a.hist = crate::history::History::at(None);
+        a.hist.replace(crate::history::History::at(None));
         a.input.insert_str("/help");
         a.on_key(key(KeyCode::Enter)).await;
         assert_eq!(a.hist.len(), 1, "the run command was not recorded");
         assert_eq!(a.hist.get(0).map(|s| s.as_str()), Some("/help"));
-        a.show_help = false;
+        a.windows.set_show_help(false);
         // Up on the empty box brings the command back...
         a.on_key(key(KeyCode::Up)).await;
         assert_eq!(a.input.text, "/help");
@@ -1218,7 +1218,7 @@ mod tests {
     #[tokio::test]
     async fn the_command_walk_from_a_bare_slash_still_works() {
         let mut a = app();
-        a.hist = crate::history::History::at(None);
+        a.hist.replace(crate::history::History::at(None));
         a.hist.add("/chats");
         a.input.insert_str("/");
         a.on_key(key(KeyCode::Up)).await;

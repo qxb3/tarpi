@@ -1027,7 +1027,7 @@ impl Tui {
         let Some(b) = book else {
             return;
         };
-        let id = lorestore::slug(&b.name);
+        let id = crate::store::slug(&b.name, "lorebook", 40);
         let name = if st {
             format!("{}-st.json", id)
         } else {

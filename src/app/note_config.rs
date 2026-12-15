@@ -6,21 +6,21 @@ impl App {
     /// `/note`: the Author's Note of this chat as a form.
     pub(super) async fn open_note(&mut self) {
         let n = Note::from_chat(&self.chat);
-        self.card_modal = Some(CardModal::note(&n, &self.input));
-        self.note_edit = true;
+        self.windows.set_card_modal(Some(CardModal::note(&n, &self.input)));
+        self.windows.set_note_edit(true);
     }
 
     /// `/memory`: the vector memory settings as a form of arrow-key rows.
     pub(super) async fn open_vector(&mut self) {
         let v = config::load_vector_memory();
-        self.card_modal = Some(CardModal::vector(&v, &self.input));
-        self.vector_edit = true;
+        self.windows.set_card_modal(Some(CardModal::vector(&v, &self.input)));
+        self.windows.set_vector_edit(true);
     }
 
     /// Ctrl+S in the vector memory form: write the settings to
     /// `vector-memory.yaml`. The next reply's prompt uses them.
     pub(super) async fn save_vector_form(&mut self, close: bool) {
-        let v = match self.card_modal.as_mut() {
+        let v = match self.windows.card_modal_mut() {
             Some(m) => {
                 m.sync();
                 config::VectorMemoryConfig {
@@ -55,10 +55,10 @@ impl App {
             "vector memory saved (off)"
         };
         if close {
-            self.card_modal = None;
-            self.vector_edit = false;
+            self.windows.set_card_modal(None);
+            self.windows.set_vector_edit(false);
         } else {
-            if let Some(m) = self.card_modal.as_mut() {
+            if let Some(m) = self.windows.card_modal_mut() {
                 for k in [
                     "enabled",
                     "results",
@@ -81,15 +81,15 @@ impl App {
     /// writes it and applies it to this running screen (see `apply_config`).
     pub(super) async fn open_config(&mut self) {
         let text = config::read_text_async(&self.services).await;
-        self.card_modal = Some(CardModal::config(&text, &self.input));
-        self.config_edit = true;
+        self.windows.set_card_modal(Some(CardModal::config(&text, &self.input)));
+        self.windows.set_config_edit(true);
     }
 
     /// Ctrl+S in the `/config` window: check the YAML, write it to
     /// `config.yaml` and use it right away. On a mistake nothing is written
     /// and the window stays open, saying what is wrong.
     pub(super) async fn save_config_form(&mut self, close: bool) {
-        let text = match self.card_modal.as_mut() {
+        let text = match self.windows.card_modal_mut() {
             Some(m) => {
                 m.sync();
                 m.fields.first().map(|f| f.text.clone()).unwrap_or_default()
@@ -109,9 +109,9 @@ impl App {
         }
         self.apply_config(&cfg);
         if close {
-            self.card_modal = None;
-            self.config_edit = false;
-        } else if let Some(m) = self.card_modal.as_mut() {
+            self.windows.set_card_modal(None);
+            self.windows.set_config_edit(false);
+        } else if let Some(m) = self.windows.card_modal_mut() {
             m.mark_saved("config");
             // The window itself follows the new vim settings at once.
             m.input.configure(cfg.vim().enabled, cfg.vim().keys());
@@ -135,14 +135,7 @@ impl App {
         self.command_menu = cfg.command_menu.unwrap_or(true);
         self.comp = Comp::default();
         // The word list is only loaded when spell checking is switched on.
-        if cfg.spellcheck.unwrap_or(false) {
-            if self.spell.is_none() {
-                self.spell = Some(crate::spell::Checker::new());
-            }
-        } else {
-            self.spell = None;
-            self.spell_menu = None;
-        }
+        self.spell.set_enabled(cfg.spellcheck.unwrap_or(false));
         if let Some(l) = cfg.vim().leader_char() {
             self.input.set_leader(l);
         }
@@ -158,7 +151,7 @@ impl App {
     /// Ctrl+S in the Author's Note form: keep the note in the chat file and
     /// use it from the next reply on.
     pub(super) async fn save_note_form(&mut self, close: bool) {
-        let (text, position, depth, role, interval) = match self.card_modal.as_mut() {
+        let (text, position, depth, role, interval) = match self.windows.card_modal_mut() {
             Some(m) => {
                 m.sync();
                 (
@@ -197,10 +190,10 @@ impl App {
             "author's note saved"
         };
         if close {
-            self.card_modal = None;
-            self.note_edit = false;
+            self.windows.set_card_modal(None);
+            self.windows.set_note_edit(false);
         } else {
-            if let Some(m) = self.card_modal.as_mut() {
+            if let Some(m) = self.windows.card_modal_mut() {
                 for k in ["note", "position", "depth", "role", "interval"] {
                     m.mark_saved(k);
                 }

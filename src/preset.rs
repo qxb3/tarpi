@@ -122,7 +122,10 @@ impl Preset {
 /// The `none` preset of `dir`: its saved edits when there are any, else
 /// the built-in default.
 pub fn none_preset_in(dir: &Path) -> Preset {
-    let text = std::fs::read_to_string(file_in(dir, NONE_ID)).ok();
+    let text = preset_store(dir)
+        .path_of(NONE_ID)
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok());
     match text.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
         Some(v) => {
             let mut p = Preset::from_value(&v, "");
@@ -333,6 +336,33 @@ impl Default for Preset {
             extra: Map::new(),
             extensions_extra: Map::new(),
         }
+    }
+}
+
+impl crate::store::Stored for Preset {
+    fn decode(id: &str, bytes: &[u8]) -> Result<Preset> {
+        let v: Value = serde_json::from_slice(bytes).context("parsing preset")?;
+        let mut p = Preset::from_value(&v, "");
+        p.id = id.to_string();
+        Ok(p)
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut text = serde_json::to_string_pretty(&self.to_value()).context("writing the preset")?;
+        text.push('\n');
+        Ok(text.into_bytes())
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn listed(id: &str) -> bool {
+        id != NONE_ID
+    }
+
+    fn max_bytes() -> Option<u64> {
+        Some(MAX_PRESET_BYTES)
     }
 }
 
@@ -1141,73 +1171,24 @@ pub fn lint_errors(lints: &[Lint]) -> usize {
 
 // -------------------------------------------------------------------- storage
 
-fn slug(name: &str) -> String {
-    crate::store::slug(name, "preset", 48)
-}
-
-fn file_in(dir: &Path, id: &str) -> PathBuf {
-    dir.join(format!("{id}.json"))
+fn preset_store(dir: &Path) -> crate::store::Store<Preset> {
+    crate::store::Store::<Preset>::new(dir, "json", crate::store::IdRule::Path)
 }
 
 fn default_dir() -> Result<PathBuf> {
     config::presets_dir().ok_or_else(|| anyhow!("no config directory on this system"))
 }
 
-/// An id no saved preset has (or `base` itself when free). The built-in
-/// `none` id is reserved and never handed out to a file preset.
-fn unique_id(list: &[Preset], base: &str) -> String {
-    crate::store::unique_seq(base, &[NONE_ID], |id| list.iter().any(|p| p.id == id))
-}
-
 /// Every saved preset in `dir`, sorted by name. A file that cannot be read
 /// or parsed is skipped (its neighbors are unaffected).
 pub fn list_in(dir: &Path) -> Vec<Preset> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for e in rd.flatten() {
-        let path = e.path();
-        if path.extension().map(|x| x != "json").unwrap_or(true) {
-            continue;
-        }
-        if std::fs::metadata(&path).map(|m| m.len() > MAX_PRESET_BYTES).unwrap_or(false) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        // `none.json` is the built-in default preset's backing store,
-        // not a file preset in the list.
-        if stem == NONE_ID {
-            continue;
-        }
-        let mut p = Preset::from_value(&v, "");
-        p.id = stem;
-        out.push(p);
-    }
+    let mut out: Vec<Preset> = preset_store(dir)
+        .load_all()
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
     out.sort_by_key(|p| p.name.to_lowercase());
     out
-}
-
-/// A preset id that is safe to turn into a file name: no path
-/// separators or traversal, whatever the active file (hand-edited)
-/// contains.
-fn valid_preset_id(id: &str) -> bool {
-    !id.is_empty()
-        && id != "."
-        && id != ".."
-        && !id.contains('/')
-        && !id.contains('\\')
-        && !id.contains("..")
 }
 
 /// Metadata fingerprint of a preset's file as it is now: `(size,
@@ -1215,10 +1196,8 @@ fn valid_preset_id(id: &str) -> bool {
 /// Change detection only — callers reload on mismatch, they never
 /// trust the fingerprint as content identity.
 pub fn disk_fingerprint_in(dir: &Path, id: &str) -> Option<(u64, u128)> {
-    if !valid_preset_id(id) {
-        return None;
-    }
-    let md = std::fs::metadata(file_in(dir, id)).ok()?;
+    let path = preset_store(dir).path_of(id).ok()?;
+    let md = std::fs::metadata(path).ok()?;
     let mtime = md
         .modified()
         .ok()
@@ -1237,18 +1216,7 @@ pub fn load_in(dir: &Path, id: &str) -> Option<Preset> {
     if id == NONE_ID {
         return Some(none_preset_in(dir));
     }
-    if !valid_preset_id(id) {
-        return None;
-    }
-    let path = file_in(dir, id);
-    if std::fs::metadata(&path).map(|m| m.len() > MAX_PRESET_BYTES).unwrap_or(false) {
-        return None;
-    }
-    let text = std::fs::read_to_string(&path).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    let mut p = Preset::from_value(&v, "");
-    p.id = id.to_string();
-    Some(p)
+    preset_store(dir).load(id).ok()
 }
 
 /// Delete a preset file from `dir` (test-only helper; production
@@ -1258,26 +1226,17 @@ pub fn remove_in(dir: &Path, id: &str) -> Result<()> {
     if id == NONE_ID {
         bail!("the built-in none preset cannot be deleted");
     }
-    let path = file_in(dir, id);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("deleting {}", path.display())),
-    }
+    preset_store(dir).delete(id)
 }
 
 /// Write a preset to its file in `dir` (creating the folder if needed),
 /// assigning it an id when it has none.
 pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
+    let store = preset_store(dir);
     if p.id.trim().is_empty() {
-        p.id = unique_id(&list_in(dir), &slug(&p.name));
+        p.id = store.unique_seq(&crate::store::slug(&p.name, "preset", 48), &[NONE_ID]);
     }
-    let path = file_in(dir, &p.id);
-    let mut text =
-        serde_json::to_string_pretty(&p.to_value()).context("writing the preset")?;
-    text.push('\n');
-    crate::mirror::write_atomic(&path, text.as_bytes(), None)
-        .with_context(|| format!("writing {}", path.display()))
+    store.save(p)
 }
 
 
@@ -1371,13 +1330,12 @@ pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Res
     let (path, text) = {
         let dir = dir.clone();
         tokio::task::spawn_blocking(move || -> Result<(PathBuf, String)> {
+            let store = preset_store(&dir);
             if p.id.trim().is_empty() {
-                p.id = unique_id(&list_in(&dir), &slug(&p.name));
+                p.id = store.unique_seq(&crate::store::slug(&p.name, "preset", 48), &[NONE_ID]);
             }
-            let path = file_in(&dir, &p.id);
-            let mut text =
-                serde_json::to_string_pretty(&p.to_value()).context("writing the preset")?;
-            text.push('\n');
+            let path = store.path_of(&p.id)?;
+            let text = String::from_utf8(store.encode(&p)?)?;
             Ok((path, text))
         })
         .await
@@ -1395,7 +1353,7 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
     if id == NONE_ID {
         bail!("the built-in none preset cannot be deleted");
     }
-    let path = file_in(&default_dir()?, id);
+    let path = preset_store(&default_dir()?).path_of(id)?;
     services
         .writer_for(&path)
         .delete()
@@ -1428,7 +1386,7 @@ pub fn set_active_in(dir: &Path, id: Option<&str>) -> Result<()> {
         Some(id) => {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("creating {}", dir.display()))?;
-            crate::mirror::write_atomic(&path, format!("{id}\n").as_bytes(), None)
+            crate::mirror::write_atomic(&dir.join("active"), format!("{id}\n").as_bytes(), None)
                 .with_context(|| format!("writing {}", path.display()))
         }
         None => match std::fs::remove_file(&path) {
@@ -1491,7 +1449,7 @@ pub fn import_in(dir: &Path, mut p: Preset, overwrite: bool) -> Result<Imported>
             return Ok(Imported::Updated(p.id.clone()));
         }
     }
-    p.id = unique_id(&all, &slug(&p.name));
+    p.id = preset_store(dir).unique_seq(&crate::store::slug(&p.name, "preset", 48), &[NONE_ID]);
     save_in(dir, &mut p)?;
     Ok(Imported::Added(p.id.clone()))
 }

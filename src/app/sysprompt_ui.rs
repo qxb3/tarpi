@@ -36,7 +36,7 @@ impl App {
                 false,
             ));
         }
-        self.picker = Some((PickKind::SysPrompts, picker));
+        self.windows.set_picker(Some((PickKind::SysPrompts, picker)));
     }
 
     /// Open the system prompt form for `id`, or an empty one for a new prompt.
@@ -51,19 +51,19 @@ impl App {
                 }
             },
         };
-        self.card_modal = Some(CardModal::sysprompt(
+        self.windows.set_card_modal(Some(CardModal::sysprompt(
             &name,
             &content,
             &post_history,
             &self.input,
-        ));
-        self.sys_edit = Some(SysEdit { id });
+        )));
+        self.windows.set_sys_edit(Some(SysEdit { id }));
     }
 
     /// Ctrl+S in the system prompt form: create or update the prompt, then
     /// show the `/system` window again. On a failure the form stays open.
     pub(super) async fn save_sysprompt_form(&mut self, close: bool) {
-        let (name, content, post_history) = match self.card_modal.as_mut() {
+        let (name, content, post_history) = match self.windows.card_modal_mut() {
             Some(m) => {
                 m.sync();
                 (m.value("name"), m.value("content"), m.value("post_history"))
@@ -74,7 +74,7 @@ impl App {
             self.card_note("give the system prompt a name", true);
             return;
         }
-        let existing = self.sys_edit.as_ref().and_then(|e| e.id.clone());
+        let existing = self.windows.sys_edit().and_then(|e| e.id.clone());
         let (saved, msg) = match sysprompt::put_async(&self.services, existing.as_deref(), &name, &content, &post_history).await
         {
             Ok(p) if existing.is_some() => (p, format!("saved system prompt {}", name)),
@@ -89,10 +89,10 @@ impl App {
         self.apply_settings(settings);
         if !close {
             // Stay in the form; a new prompt now exists, so later saves update it.
-            self.sys_edit = Some(SysEdit {
+            self.windows.set_sys_edit(Some(SysEdit {
                 id: Some(saved.id.clone()),
-            });
-            if let Some(m) = self.card_modal.as_mut() {
+            }));
+            if let Some(m) = self.windows.card_modal_mut() {
                 for k in ["name", "content", "post_history"] {
                     m.mark_saved(k);
                 }
@@ -101,10 +101,10 @@ impl App {
             self.set_status(msg, false);
             return;
         }
-        self.card_modal = None;
-        self.sys_edit = None;
+        self.windows.set_card_modal(None);
+        self.windows.set_sys_edit(None);
         self.open_sysprompt_picker().await;
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             p.note = Some((msg, false));
         }
     }
@@ -121,7 +121,7 @@ impl App {
         } else {
             match sysprompt::remove_async(&self.services, key).await {
                 Ok(()) => {
-                    if let Some((_, p)) = self.picker.as_mut() {
+                    if let Some((_, p)) = self.windows.picker_mut() {
                         p.remove(key);
                     }
                     ("deleted the system prompt".to_string(), false)
@@ -129,7 +129,7 @@ impl App {
                 Err(e) => (format!("could not delete the system prompt: {:#}", e), true),
             }
         };
-        if let Some((_, p)) = self.picker.as_mut() {
+        if let Some((_, p)) = self.windows.picker_mut() {
             p.note = Some(note);
         }
     }

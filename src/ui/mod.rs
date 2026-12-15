@@ -61,7 +61,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // Start-up (see `App::startup_pick`): the character window is the whole
     // screen; no title bar, chat or input box around it.
     if app.startup_pick {
-        if let Some((_, p)) = app.picker.as_mut() {
+        if let Some((_, p)) = app.windows.picker_mut() {
             draw_picker(f, area, p, true);
             return;
         }
@@ -79,41 +79,41 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     // ---- windows (help, /char, /chars, /chats, /persona, /char-img)
     let modal = areas.modal;
     let mut overlay_open = true;
-    if app.show_help {
+    if app.windows.show_help() {
         HelpOverlay { app, area: modal }.render(f, modal);
-    } else if let Some(a) = app.import_ask.as_mut() {
+    } else if let Some(a) = app.windows.import_ask_mut() {
         ImportAskView { ask: a }.render(f, modal);
-    } else if let Some(a) = app.greet_ask.as_mut() {
+    } else if let Some(a) = app.windows.greet_ask_mut() {
         GreetAskView { ask: a }.render(f, modal);
-    } else if let Some(g) = app.greet_edit.as_mut() {
+    } else if let Some(g) = app.windows.greet_edit_mut() {
         GreetEditView { edit: g }.render(f, modal);
-    } else if let Some(a) = app.lore_ask.as_mut() {
+    } else if let Some(a) = app.windows.lore_ask_mut() {
         LoreAskView { ask: a }.render(f, modal);
-    } else if let Some(v) = app.prompt_view.as_mut() {
+    } else if let Some(v) = app.windows.prompt_view_mut() {
         PromptOverlay { view: v }.render(f, modal);
-    } else if let Some(m) = app.image_modal.as_mut() {
+    } else if let Some(m) = app.windows.image_modal_mut() {
         ImageModalView { m }.render(f, modal);
-    } else if app.card_modal.is_some() {
+    } else if app.windows.card_modal().is_some() {
         app.spell_names();
         app.spell_touch();
         let rested = app.spell_rested();
         // The `/config` window (YAML) is never spell checked.
-        let no_spell = app.config_edit;
-        if let Some(m) = app.card_modal.as_mut() {
-            let sp = if no_spell { None } else { app.spell.as_mut() };
+        let no_spell = app.windows.config_edit();
+        let (card, sp) = app.card_modal_and_spell_mut(no_spell);
+        if let Some(m) = card {
             draw_card_modal(f, modal, m, sp, rested);
         }
-    } else if app.preset_screen.is_some() {
+    } else if app.windows.preset_screen().is_some() {
         // Borrowed, not cloned per frame: the screen resolves its own
         // snapshot presets first (see draw_preset_screen).
         let fallback = app.preset.as_ref();
-        let provider = app.conn.as_ref().and_then(|c| c.provider());
-        if let Some(screen) = app.preset_screen.as_mut() {
+        let provider = app.api_provider();
+        if let Some(screen) = app.windows.preset_screen_mut() {
             preset::draw_preset_screen(f, modal, screen, fallback, provider);
         }
-    } else if let Some(e) = app.pos_edit.as_mut() {
+    } else if let Some(e) = app.windows.pos_edit_mut() {
         PosEditView { edit: e }.render(f, modal);
-    } else if let Some((_, p)) = app.picker.as_mut() {
+    } else if let Some((_, p)) = app.windows.picker_mut() {
         PickerView {
             picker: p,
             full: false,
@@ -248,7 +248,7 @@ mod tests {
         let mut app = sample_app();
         let mut ch = app.character.clone();
         ch.description = "about {{char}}".to_string();
-        app.card_modal = Some(crate::cardedit::CardModal::new(&ch, &app.input));
+        app.windows.set_card_modal(Some(crate::cardedit::CardModal::new(&ch, &app.input)));
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| draw(f, &mut app)).unwrap();
@@ -317,10 +317,10 @@ mod tests {
             );
             // The windows over the chat draw with the same theme, and none
             // of them panics at this size either.
-            app.show_help = true;
+            app.windows.set_show_help(true);
             assert!(screen(&mut app, 80, 24).contains("HELP"));
-            app.show_help = false;
-            app.picker = Some((
+            app.windows.set_show_help(false);
+            app.windows.set_picker(Some((
                 crate::app::PickKind::Chats,
                 crate::picker::Picker::new(
                     "chats",
@@ -333,9 +333,9 @@ mod tests {
                         editable: false,
                     }],
                 ),
-            ));
+            )));
             assert!(screen(&mut app, 80, 24).contains("Tarpi01"));
-            app.picker = None;
+            app.windows.set_picker(None);
         }
     }
 
@@ -385,7 +385,7 @@ mod tests {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();
         let ge = crate::greetedit::GreetEdit::new(&app.input);
-        app.greet_edit = Some(ge);
+        app.windows.set_greet_edit(Some(ge));
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| draw(f, &mut app)).unwrap();
@@ -402,7 +402,7 @@ mod tests {
             .find(|&y| row_text(y).contains("Save card"))
             .expect("save button row");
         assert_eq!(cancel_row, save_row, "both buttons share a row");
-        let g = app.greet_edit.as_ref().unwrap();
+        let g = app.windows.greet_edit().unwrap();
         assert!(g.window.y <= cancel_row && cancel_row < g.window.y + g.window.height);
         assert_eq!(g.cancel_area.y, cancel_row);
         assert_eq!(g.cancel_area.x, g.window.x + 1, "cancel at the panel's left edge");
@@ -433,7 +433,7 @@ mod tests {
         // One frame to settle: drawing notes the text/cursor key, and a
         // change would close the menu (as typing would).
         screen(&mut app, 80, 24);
-        app.spell_menu = Some(menu());
+        app.set_spell_menu(menu());
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("tech"), "suggestions drawn");
         let r = app.layout.spell_area;
@@ -453,7 +453,7 @@ mod tests {
         use ratatui::layout::Rect;
         let view_draw = |input_cursor| {
             let mut app = sample_app();
-            app.spell_menu = Some(menu());
+            app.set_spell_menu(menu());
             let backend = TestBackend::new(80, 24);
             let mut term = Terminal::new(backend).unwrap();
             let area = Rect::new(0, 0, 80, 24);

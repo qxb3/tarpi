@@ -289,7 +289,7 @@ impl App {
         if self.one_shot_blocks("adding greetings") {
             return;
         }
-        if self.is_generating() || self.editing.is_some() || self.greet_edit.is_some() {
+        if self.is_generating() || self.editing.is_some() || self.windows.greet_edit().is_some() {
             self.set_status("finish what you are doing first, then /new-greeting", false);
             return;
         }
@@ -305,7 +305,7 @@ impl App {
             self.set_status("/new-greeting works on the chat's greeting, not on a reply or a summary", false);
             return;
         }
-        self.greet_edit = Some(crate::greetedit::GreetEdit::new(&self.input));
+        self.windows.set_greet_edit(Some(crate::greetedit::GreetEdit::new(&self.input)));
     }
 
     /// The answer in the `/new-greeting` window. Save writes the greeting to
@@ -316,18 +316,18 @@ impl App {
         match act {
             GreetEditAction::None => {}
             GreetEditAction::Cancel => {
-                self.greet_edit = None;
+                self.windows.set_greet_edit(None);
                 self.set_status("new greeting discarded", false);
             }
             GreetEditAction::Save => {
-                let Some(mut e) = self.greet_edit.take() else {
+                let Some(mut e) = self.windows.take_greet_edit() else {
                     return;
                 };
                 let text = chat::tidy(e.text());
                 if text.trim().is_empty() {
                     e.edit.note =
                         Some(("the greeting would be empty \u{2014} write something first".into(), true));
-                    self.greet_edit = Some(e);
+                    self.windows.set_greet_edit(Some(e));
                     return;
                 }
                 match self.write_greeting_to_card(GreetingSlot::New, &text).await {
@@ -349,7 +349,7 @@ impl App {
                     }
                     Err(err) => {
                         e.edit.note = Some((format!("{:#}", err), true));
-                        self.greet_edit = Some(e);
+                        self.windows.set_greet_edit(Some(e));
                     }
                 }
             }
@@ -387,7 +387,7 @@ impl App {
             Some(slot) => self.slot_name(slot),
             None => "this greeting".to_string(),
         };
-        self.greet_ask = Some(GreetAsk::new(what));
+        self.windows.set_greet_ask(Some(GreetAsk::new(what)));
     }
 
     /// The answer in the `/del-greeting` window. Yes deletes the greeting that
@@ -396,18 +396,18 @@ impl App {
         match act {
             GreetAskAction::None => {}
             GreetAskAction::No => {
-                self.greet_ask = None;
+                self.windows.set_greet_ask(None);
                 self.set_status("greeting kept", false);
             }
             GreetAskAction::Yes => {
-                let Some(mut a) = self.greet_ask.take() else {
+                let Some(mut a) = self.windows.take_greet_ask() else {
                     return;
                 };
                 match self.delete_shown_greeting().await {
                     Ok(msg) => self.set_status(msg, false),
                     Err(e) => {
                         a.note = Some(format!("{:#}", e));
-                        self.greet_ask = Some(a);
+                        self.windows.set_greet_ask(Some(a));
                     }
                 }
             }

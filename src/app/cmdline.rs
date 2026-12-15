@@ -65,7 +65,7 @@ impl App {
             _ => return false,
         };
         // A walk only goes on while the box still shows the entry it put there.
-        if let Some(p) = self.hist_pos {
+        if let Some(p) = self.hist.pos() {
             if self.hist.get(p) != Some(&self.input.text) {
                 // Edited since: the walk is over, and this press is not
                 // reused to start a new one — unless the box is now a bare
@@ -73,7 +73,7 @@ impl App {
                 // press there would let the completion menu fill a command
                 // name over the `/`, after which no walk could ever start
                 // again (the history would seem lost).
-                self.hist_pos = None;
+                self.hist.clear_pos();
                 if self.input.text != "/" && !self.input.text.is_empty() {
                     return false;
                 }
@@ -82,7 +82,7 @@ impl App {
         // Only Up starts a walk: from a bare `/`, an empty box, or a
         // single-line normal draft. (A half-typed `/word` belongs to the
         // completion menu below.)
-        if self.hist_pos.is_none() {
+        if self.hist.pos().is_none() {
             if !up {
                 return false;
             }
@@ -91,28 +91,28 @@ impl App {
                 return false;
             }
         }
-        let Some(step) = crate::history::walk(self.hist_pos, up, self.hist.len()) else {
+        let Some(step) = crate::history::walk(self.hist.pos(), up, self.hist.len()) else {
             return false;
         };
         let to = match step {
             crate::history::Walk::To(i) => i,
             crate::history::Walk::Back => {
                 // Past the newest: back to what was there before.
-                let draft = std::mem::take(&mut self.hist_draft);
-                self.hist_pos = None;
+                let draft = self.hist.take_draft();
+                self.hist.clear_pos();
                 self.comp = Comp::default();
                 self.set_input_text(draft);
                 return true;
             }
         };
-        if self.hist_pos.is_none() {
-            self.hist_draft = self.input.text.clone();
+        if self.hist.pos().is_none() {
+            self.hist.set_draft(self.input.text.clone());
         }
         let entry = self.hist.get(to).cloned();
         let Some(entry) = entry else {
             return false;
         };
-        self.hist_pos = Some(to);
+        self.hist.set_pos(Some(to));
         self.comp = Comp::default();
         self.set_input_text(entry);
         true
@@ -201,13 +201,13 @@ impl App {
         if !esc && !ctrl_c {
             return false;
         }
-        if self.spell_menu.is_some() {
-            self.spell_menu = None;
+        if self.spell.has_menu() {
+            self.spell.clear_menu();
             return true;
         }
-        if self.card_modal.is_none() {
+        if self.windows.card_modal().is_none() {
             if self.path_completion().is_some() {
-                self.path_open = false;
+                self.path.set_open(false);
                 self.comp = Comp::default();
                 return true;
             }
@@ -226,7 +226,7 @@ impl App {
     /// Whether the box is in a state where the path menu may be used: INSERT
     /// mode, no message being edited, no command history walk going on.
     pub(super) fn path_usable(&self) -> bool {
-        self.editing.is_none() && self.hist_pos.is_none() && self.input.mode == Mode::Insert
+        self.editing.is_none() && self.hist.pos().is_none() && self.input.mode == Mode::Insert
     }
 
     /// The command whose path the menu is completing (`import`), as
@@ -245,21 +245,21 @@ impl App {
     /// Tab / the arrows move it) and whether it has been filled into the
     /// box. It does not depend on `command_menu`: it never opens by itself.
     pub fn path_completion(&self) -> Option<(Vec<crate::pathcomp::Entry>, usize, bool)> {
-        if !self.path_open || !self.path_usable() {
+        if !self.path.is_open() || !self.path_usable() {
             return None;
         }
         let arg = crate::pathcomp::typed_arg(&self.input.text)?;
         // While cycling, the list stays that of the path typed at the start,
         // even though the box now holds one of its entries.
         if let Some(base) = &self.comp.base {
-            let list = self.path_cache.entries(base);
+            let list = self.path.entries(base);
             if let Some(e) = list.get(self.comp.sel) {
                 if arg == e.insert {
                     return Some((list, self.comp.sel, true));
                 }
             }
         }
-        let list = self.path_cache.entries(arg);
+        let list = self.path.entries(arg);
         if list.is_empty() {
             None
         } else {
@@ -281,7 +281,7 @@ impl App {
         if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
             return false;
         }
-        if !self.path_open {
+        if !self.path.is_open() {
             // Tab on `/import <path>` opens the menu. While the command menu
             // is cycling, Tab belongs to it, except on `/import ` itself
             // (filled in by Tab): that goes on to the paths.
@@ -294,11 +294,11 @@ impl App {
             if k.code == KeyCode::Tab && self.path_usable() && !cmd_menu_has_tab {
                 let typed = crate::pathcomp::typed_arg(&self.input.text).map(str::to_string);
                 if let Some(arg) = typed {
-                    let list = self.path_cache.entries(&arg);
+                    let list = self.path.entries(&arg);
                     if let Some(first) = list.first() {
                         // Opens the menu and fills in the very first entry
                         // right away; the next Tab goes on to the second.
-                        self.path_open = true;
+                        self.path.set_open(true);
                         let cmd = self.path_cmd();
                         self.set_input_text(format!("/{cmd} {}", first.insert));
                         self.comp = Comp {
@@ -380,7 +380,7 @@ impl App {
         self.set_input_text(format!("/{cmd} {}", insert));
         self.comp = Comp::default();
         // A folder keeps the menu open on its contents; a file closes it.
-        self.path_open = is_dir;
+        self.path.set_open(is_dir);
     }
 
     /// A command was clicked in the menu: fill it in and close the menu.

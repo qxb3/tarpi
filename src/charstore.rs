@@ -362,10 +362,6 @@ fn sanitize_stem(name: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    crate::store::write_atomic(path, bytes, None)
-}
-
 /// The file of `avatar` and whether it is a PNG.
 fn path_for(avatar: &str) -> Result<(PathBuf, bool)> {
     let stem = stem_of(avatar);
@@ -525,10 +521,10 @@ pub fn set_field(avatar: &str, field: &str, value: &Value) -> Result<()> {
         card[field] = value.clone();
     }
     if png {
-        write_atomic(&path, &rewrite_png(&bytes, &card, had_v3)?)
+        crate::store::write_atomic(&path, &rewrite_png(&bytes, &card, had_v3)?, None)
     } else {
         let text = serde_json::to_string_pretty(&card).context("writing the card")?;
-        write_atomic(&path, text.as_bytes())
+        crate::store::write_atomic(&path, text.as_bytes(), None)
     }
 }
 
@@ -623,7 +619,7 @@ pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) 
         }
     };
     let file = d.join(format!("{}.{}", stem, if png { "png" } else { "json" }));
-    write_atomic(&file, rewritten.as_deref().unwrap_or(bytes))?;
+    crate::store::write_atomic(&file, rewritten.as_deref().unwrap_or(bytes), None)?;
     Ok(Saved {
         avatar: format!("{}.png", stem),
         name,
