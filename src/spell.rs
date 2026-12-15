@@ -10,9 +10,12 @@
 //! (Indian, New Zealand, Irish, Singaporean) vocabulary, and derived
 //! forms Hunspell never generates (`dict/derived.txt`: `-ly` adverbs of
 //! participial adjectives like `obsessedly`, `-ness` nouns, ...), so a
-//! correct spelling in any of them passes. It is never loaded or parsed: a lookup
-//! is a binary search over the embedded text itself, so start-up costs
-//! nothing and no memory is used beyond the text. The answer for the text in
+//! correct spelling in any of them passes. A lookup is one hash probe: the
+//! lines of the embedded text are indexed into a shared set lazily, on
+//! first use (spell checking is off by default, so start-up still costs
+//! nothing), and suggestions are generated into a reused buffer with the
+//! two-edit search probe-budgeted, so opening the suggestion menu takes
+//! milliseconds, not tens of milliseconds. The answer for the text in
 //! the box is cached and only worked out again when the text changes.
 //!
 //! Extra words that are never marked: the ones in
@@ -29,6 +32,7 @@
 //! allowed after any known word, and stretched words (`sooo`, `heyyy`) pass
 //! when a shorter spelling is a word.
 
+#[cfg(test)]
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -42,9 +46,30 @@ const CLIPPED: &[&str] = &[
     "em", "til", "cause", "bout", "round", "tis", "twas", "cuz", "sup", "kay", "nuff",
 ];
 
+/// Every line of `WORDS` as a set, built lazily on first use and shared by
+/// every checker: one O(1) hash probe instead of ~22 binary-search steps
+/// over the text. The set borrows the embedded text (no word copies), and
+/// it is only built when spell checking is actually on.
+fn word_index() -> &'static HashSet<&'static str> {
+    static INDEX: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut set = HashSet::with_capacity(WORDS.lines().count());
+        set.extend(WORDS.lines());
+        set
+    })
+}
+
+/// Is `word` (lowercase) in the built-in list?
+fn listed_words(word: &str) -> bool {
+    !word.is_empty() && word_index().contains(word)
+}
+
 /// Is `word` (lowercase) one of the lines of `data`, which is sorted by byte
 /// value? Binary search over the text: the region `lo..hi` always starts at a
-/// line start and ends at a line start (or at the end of the text).
+/// line start and ends at a line start (or at the end of the text). The
+/// reference implementation: tests use it, and the production lookups above
+/// go through the hash index instead.
+#[cfg(test)]
 fn listed(data: &str, word: &str) -> bool {
     let d = data.as_bytes();
     let w = word.as_bytes();
@@ -176,8 +201,18 @@ fn find(text: &[char], is_known: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
             if letters.iter().skip(1).any(|c| c.is_uppercase()) {
                 continue;
             }
-            let word: String = letters.iter().collect();
-            let lc = word.to_lowercase().replace('\u{2019}', "'");
+            // Lowercase in the same pass that copies the word out (one
+            // allocation, and the curly apostrophe becomes a straight one).
+            let mut lc = String::with_capacity(we - ws);
+            for &c in letters {
+                if is_apostrophe(c) {
+                    lc.push('\'');
+                } else if c.is_ascii() {
+                    lc.push(c.to_ascii_lowercase());
+                } else {
+                    lc.extend(c.to_lowercase());
+                }
+            }
             if ws > s && is_apostrophe(text[ws - 1]) && CLIPPED.contains(&lc.as_str()) {
                 continue;
             }
@@ -201,35 +236,118 @@ fn find(text: &[char], is_known: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
     out
 }
 
-/// Every spelling one edit away from `w`: a letter deleted, two neighbours
-/// swapped, a letter changed or a letter added (Norvig's method).
-fn edits1(w: &str) -> Vec<String> {
+/// The kind of a one-letter edit, in the order `suggest` tries them out:
+/// swaps and inserts first (the typo kinds its ranking favours), then
+/// deletes and replacements.
+#[derive(Clone, Copy, PartialEq)]
+enum Edit {
+    Swap,
+    Insert,
+    Delete,
+    Replace,
+}
+
+/// Calls `f` with every spelling one `kind` edit away from `c` (Norvig's
+/// method, one kind at a time), writing each into the reused `buf` so no
+/// per-spelling allocation happens; `f` copies what it keeps and returns
+/// false to stop the search early.
+fn edits_of(kind: Edit, c: &[char], buf: &mut String, mut f: impl FnMut(&str) -> bool) {
     const ALPHA: &str = "abcdefghijklmnopqrstuvwxyz'";
-    let c: Vec<char> = w.chars().collect();
-    let mut out: Vec<String> = Vec::new();
-    for i in 0..=c.len() {
-        if i < c.len() {
-            let mut d = c.clone();
-            d.remove(i);
-            out.push(d.iter().collect());
-        }
-        if i + 1 < c.len() {
-            let mut t = c.clone();
-            t.swap(i, i + 1);
-            out.push(t.iter().collect());
-        }
-        for a in ALPHA.chars() {
-            if i < c.len() && c[i] != a {
-                let mut r = c.clone();
-                r[i] = a;
-                out.push(r.iter().collect());
+    match kind {
+        Edit::Delete => {
+            for i in 0..c.len() {
+                buf.clear();
+                buf.extend(&c[..i]);
+                buf.extend(&c[i + 1..]);
+                if !f(buf) {
+                    return;
+                }
             }
-            let mut ins = c.clone();
-            ins.insert(i, a);
-            out.push(ins.iter().collect());
+        }
+        Edit::Swap => {
+            for i in 0..c.len().saturating_sub(1) {
+                buf.clear();
+                buf.extend(&c[..i]);
+                buf.push(c[i + 1]);
+                buf.push(c[i]);
+                buf.extend(&c[i + 2..]);
+                if !f(buf) {
+                    return;
+                }
+            }
+        }
+        Edit::Insert => {
+            for i in 0..=c.len() {
+                for a in ALPHA.chars() {
+                    buf.clear();
+                    buf.extend(&c[..i]);
+                    buf.push(a);
+                    buf.extend(&c[i..]);
+                    if !f(buf) {
+                        return;
+                    }
+                }
+            }
+        }
+        Edit::Replace => {
+            for i in 0..c.len() {
+                for a in ALPHA.chars() {
+                    if c[i] == a {
+                        continue;
+                    }
+                    buf.clear();
+                    buf.extend(&c[..i]);
+                    buf.push(a);
+                    buf.extend(&c[i + 1..]);
+                    if !f(buf) {
+                        return;
+                    }
+                }
+            }
         }
     }
-    out
+}
+
+/// Ranking key of a suggestion: distance first, then typo kind (swapped
+/// letters, then missing letters, then anything else), then keeping the
+/// first letter and the length; the spelling itself breaks remaining ties.
+type Ranked = (u8, u8, bool, usize, String);
+
+fn rank_of(cl: &[char], cand: &str, dist: u8) -> Ranked {
+    let cc: Vec<char> = cand.chars().collect();
+    // One adjacent swap away: the first letter that differs is the swap.
+    let swapped = cc.len() == cl.len() && {
+        let mut i = 0;
+        while i < cc.len() && cc[i] == cl[i] {
+            i += 1;
+        }
+        i + 1 < cc.len() && cc[i] == cl[i + 1] && cc[i + 1] == cl[i] && cc[i + 2..] == cl[i + 2..]
+    };
+    // The candidate has letters the typed word is missing: `cl` is a
+    // subsequence of `cc`.
+    let missing = cc.len() > cl.len() && {
+        let mut j = 0;
+        for &c in &cc {
+            if j < cl.len() && c == cl[j] {
+                j += 1;
+            }
+        }
+        j == cl.len()
+    };
+    let kind = if swapped {
+        0
+    } else if missing {
+        1
+    } else {
+        2
+    };
+    (
+        dist,
+        kind,
+        cc.first() != cl.first(),
+        cc.len().abs_diff(cl.len()),
+        cand.to_string(),
+    )
 }
 
 /// The spell checker, shared by every editable text (the chat input box and
@@ -345,7 +463,7 @@ impl Checker {
             let names = &self.names;
             let extra = &self.extra;
             find(&chars, |w| {
-                listed(WORDS, w) || user.contains(w) || names.contains(w) || extra.contains(w)
+                listed_words(w) || user.contains(w) || names.contains(w) || extra.contains(w)
             })
         };
         if self.cache.len() >= CACHE_MAX {
@@ -356,7 +474,7 @@ impl Checker {
     }
 
     fn is_word(&self, w: &str) -> bool {
-        listed(WORDS, w)
+        listed_words(w)
             || self.user.contains(w)
             || self.names.contains(w)
             || self.extra.contains(w)
@@ -372,50 +490,60 @@ impl Checker {
         if cl.is_empty() || cl.len() > 24 {
             return Vec::new();
         }
-        // Typo kinds, most likely first: two letters swapped (`teh`), a
-        // letter left out (`helo`: the word is `hello` with letters
-        // missing), anything else.
-        let rank = |cand: &str, dist: u8| -> (u8, u8, bool, usize, String) {
-            let cc: Vec<char> = cand.chars().collect();
-            let swapped = cc.len() == cl.len()
-                && (0..cc.len().saturating_sub(1)).any(|i| {
-                    let mut t = cl.clone();
-                    t.swap(i, i + 1);
-                    t == cc
-                });
-            let mut it = cc.iter();
-            let missing = cc.len() > cl.len() && cl.iter().all(|c| it.any(|d| d == c));
-            let kind = if swapped {
-                0
-            } else if missing {
-                1
-            } else {
-                2
-            };
-            (
-                dist,
-                kind,
-                cc.first() != cl.first(),
-                cc.len().abs_diff(cl.len()),
-                cand.to_string(),
-            )
-        };
-        let mut seen: HashSet<String> = HashSet::new();
-        seen.insert(lc.clone());
-        let mut one: Vec<String> = Vec::new();
-        for e in edits1(&lc) {
-            if seen.insert(e.clone()) && self.is_word(&e) {
-                one.push(e);
-            }
+        // The word itself is never suggested; `found` holds every word
+        // accepted so far (either distance), so nothing is offered twice.
+        let mut found: HashSet<String> = HashSet::new();
+        found.insert(lc.clone());
+        let mut ranked: Vec<Ranked> = Vec::new();
+        let mut buf = String::with_capacity(lc.len() + 2);
+        // One edit away: every kind, complete (only a few hundred tries).
+        for kind in [Edit::Swap, Edit::Insert, Edit::Delete, Edit::Replace] {
+            edits_of(kind, &cl, &mut buf, |cand| {
+                if cand != lc.as_str()
+                    && !found.contains(cand)
+                    && self.is_word(cand)
+                    && found.insert(cand.to_string())
+                {
+                    ranked.push(rank_of(&cl, cand, 1));
+                }
+                true
+            });
         }
-        let mut ranked: Vec<(u8, u8, bool, usize, String)> =
-            one.iter().map(|w| rank(w, 1)).collect();
         if ranked.len() < max && cl.len() <= 12 {
-            let firsts = edits1(&lc);
-            for f in firsts {
-                for e in edits1(&f) {
-                    if seen.insert(e.clone()) && self.is_word(&e) {
-                        ranked.push(rank(&e, 2));
+            // Two edits away: trying every pair is ~200k spellings and tens
+            // of milliseconds of probes, most of them junk. The kinds are
+            // tried in the ranking's favour (`Edit` order) and the search
+            // stops after a probe budget, so the menu opens in a few
+            // milliseconds; the one-edit answers above are already complete.
+            const BUDGET: usize = 20_000;
+            const ENOUGH: usize = 48;
+            let mut probes = 0usize;
+            'outer: for kind1 in [Edit::Swap, Edit::Insert, Edit::Delete, Edit::Replace] {
+                let mut firsts: Vec<String> = Vec::new();
+                edits_of(kind1, &cl, &mut buf, |cand| {
+                    firsts.push(cand.to_string());
+                    true
+                });
+                for f in &firsts {
+                    let fc: Vec<char> = f.chars().collect();
+                    for kind2 in [Edit::Swap, Edit::Insert, Edit::Delete, Edit::Replace] {
+                        edits_of(kind2, &fc, &mut buf, |cand| {
+                            if probes >= BUDGET || ranked.len() >= ENOUGH {
+                                return false;
+                            }
+                            probes += 1;
+                            if cand != lc.as_str()
+                                && !found.contains(cand)
+                                && self.is_word(cand)
+                                && found.insert(cand.to_string())
+                            {
+                                ranked.push(rank_of(&cl, cand, 2));
+                            }
+                            probes < BUDGET && ranked.len() < ENOUGH
+                        });
+                        if probes >= BUDGET || ranked.len() >= ENOUGH {
+                            break 'outer;
+                        }
                     }
                 }
             }
