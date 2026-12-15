@@ -6,9 +6,11 @@
 //! into the program: lowercase words, one per line, sorted by byte value.
 //! It is the union of the Hunspell dictionaries for the modern English
 //! variants (American, British, Canadian, Australian and South African),
-//! the previous list kept whole, and curated modern, roleplay and regional
-//! (Indian, New Zealand, Irish, Singaporean) vocabulary, so a correct
-//! spelling in any of them passes. It is never loaded or parsed: a lookup
+//! the previous list kept whole, curated modern, roleplay and regional
+//! (Indian, New Zealand, Irish, Singaporean) vocabulary, and derived
+//! forms Hunspell never generates (`dict/derived.txt`: `-ly` adverbs of
+//! participial adjectives like `obsessedly`, `-ness` nouns, ...), so a
+//! correct spelling in any of them passes. It is never loaded or parsed: a lookup
 //! is a binary search over the embedded text itself, so start-up costs
 //! nothing and no memory is used beyond the text. The answer for the text in
 //! the box is cached and only worked out again when the text changes.
@@ -590,6 +592,16 @@ mod tests {
         assert!(bad("ai llm nft wfh btw xe ze").is_empty());
     }
 
+    #[test]
+    fn derived_forms_pass() {
+        // Adverbs of participial adjectives: Hunspell has `obsessed` but
+        // never generated `obsessedly` (dict/derived.txt now does).
+        assert!(bad("obsessedly boredly frightenedly surprisedly annoyedly stunnedly shockedly sillily sighingly quaverily unfazedly").is_empty());
+        // And the matching -ness nouns.
+        assert!(bad("abashedness unfazedness").is_empty());
+        // Obsolete wrong variants of those adverbs are still wrong.
+        assert_eq!(bad("truely wholely"), vec!["truely", "wholely"]);
+    }
 
     #[test]
     fn names_and_the_user_dictionary_count() {
