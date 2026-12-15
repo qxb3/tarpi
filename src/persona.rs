@@ -228,23 +228,29 @@ fn set_active(id: &str) -> Result<()> {
     crate::store::write_atomic(&dir()?.join("active"), id.as_bytes(), None)
 }
 
-/// Create a persona (`id` None), or change the name, title and description of
-/// an existing one (position, depth, role and lorebook stay as they are).
-pub fn put(id: Option<&str>, name: &str, title: &str, description: &str) -> Result<Persona> {
+fn put_with(
+    store: &crate::store::Store<Persona>,
+    all: &[Persona],
+    id: Option<&str>,
+    name: &str,
+    title: &str,
+    description: &str,
+) -> Result<Persona> {
     let mut p = match id {
-        Some(id) => list()
-            .into_iter()
+        Some(id) => all
+            .iter()
             .find(|p| p.id == id)
+            .cloned()
             .ok_or_else(|| anyhow!("no persona '{}'", id))?,
         None => Persona {
-            id: persona_store()?.unique_seq(&crate::store::slug(name, "persona", 40), &[]),
+            id: store.unique_seq(&crate::store::slug(name, "persona", 40), &[]),
             ..Persona::default()
         },
     };
     p.name = name.to_string();
     p.title = title.to_string();
     p.description = description.to_string();
-    save(&p)?;
+    store.save(&p)?;
     Ok(p)
 }
 
@@ -265,14 +271,23 @@ pub fn set_injection(id: &str, position: i64, depth: i64, role: i64) -> Result<P
     Ok(p)
 }
 
-/// Delete the persona `id` (nothing happens when it has no file).
-/// Async facades: serialized on the persona store worker.
+/// Async facades: serialized on the persona store worker through the
+/// generic [`Store`] facade.
 pub async fn list_async(services: &crate::services::Services) -> Vec<Persona> {
-    services
-        .store_worker("persona")
-        .run(|| Ok(list()))
+    let Ok(store) = persona_store() else {
+        return Vec::new();
+    };
+    let mut out: Vec<Persona> = store
+        .load_all_async(&services.store_worker("persona"))
         .await
-        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    out.sort_by_key(|p| p.name.to_lowercase());
+    if out.is_empty() {
+        out.push(fallback());
+    }
+    out
 }
 
 pub async fn put_async(
@@ -282,15 +297,21 @@ pub async fn put_async(
     title: &str,
     description: &str,
 ) -> Result<Persona> {
+    let store = persona_store()?;
     let id = id.map(str::to_string);
     let name = name.to_string();
     let title = title.to_string();
     let description = description.to_string();
-    services
-        .store_worker("persona")
-        .run(move || put(id.as_deref(), &name, &title, &description).map_err(|e| format!("{e:#}")))
+    store
+        .mutate_async(&services.store_worker("persona"), move |store| {
+            let all: Vec<Persona> = store
+                .load_all()
+                .into_iter()
+                .map(|(_, p)| p)
+                .collect();
+            put_with(store, &all, id.as_deref(), &name, &title, &description)
+        })
         .await
-        .map_err(|e| anyhow!(e))
 }
 
 pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {

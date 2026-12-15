@@ -75,7 +75,7 @@ impl App {
                 match persona::set_injection(&id, position, depth, role) {
                     Ok(p) => {
                         // The active persona may just have been changed.
-                        let settings = self.settings.clone();
+                        let settings = self.config.settings().clone();
                         self.apply_settings(settings);
                         self.windows.set_pos_edit(None);
                         self.open_persona_picker_at(&id).await;
@@ -138,7 +138,7 @@ impl App {
             }
         };
         // The active persona may just have been edited.
-        let settings = self.settings.clone();
+        let settings = self.config.settings().clone();
         self.apply_settings(settings);
         if !close {
             // Stay in the form. A new persona now exists: further saves
@@ -199,7 +199,7 @@ impl App {
                 return;
             }
         };
-        let settings = self.settings.clone();
+        let settings = self.config.settings().clone();
         self.apply_settings(settings);
         self.set_status(format!("now chatting as {}", p.label()), false);
     }

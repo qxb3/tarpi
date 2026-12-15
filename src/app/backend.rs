@@ -120,7 +120,7 @@ impl Backend {
 
     /// Recompute the labels from the connection and the settings it was
     /// overlaid onto (the only writer of `source`, `model` and `label`).
-    pub fn apply_labels(&mut self, settings: &Value) {
+    pub fn apply_labels(&mut self, settings: &Settings) {
         let (source, model, label) = if self.conn.is_some() {
             connection::backend_info(settings)
         } else {
@@ -141,7 +141,7 @@ mod tests {
         let mut b = Backend::new(&services);
         assert!(!b.has_connection());
         assert_eq!(b.rev(), 0);
-        b.apply_labels(&json!({}));
+        b.apply_labels(&Settings::new(json!({})));
         assert_eq!(b.model_label(), "no API connection");
         let c = conn::Connection::new("llamacpp", "local").unwrap();
         b.replace(Some(c));
@@ -162,13 +162,13 @@ mod tests {
     fn labels_follow_the_connection() {
         let services = Services::new().unwrap();
         let mut b = Backend::new(&services);
-        let mut settings = json!({
+        let mut settings = Settings::new(json!({
             "main_api": "textgenerationwebui",
             "textgenerationwebui_settings": { "type": "ollama" }
-        });
+        }));
         let c = conn::Connection::new("llamacpp", "local").unwrap();
         b.replace(Some(c));
-        conn::overlay(&mut settings, b.connection().unwrap());
+        conn::overlay(settings.raw_mut(), b.connection().unwrap());
         b.apply_labels(&settings);
         assert_eq!(b.model(), "");
         assert!(b.model_label().starts_with("llamacpp@"));

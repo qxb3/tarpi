@@ -16,9 +16,10 @@
 use crate::config;
 use crate::jv::*;
 use crate::persona::Imported;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use crate::store::{LineItem, LineStore};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +45,44 @@ fn is_false(b: &bool) -> bool {
 
 fn path() -> Result<PathBuf> {
     config::sysprompt_path().ok_or_else(|| anyhow!("no config directory on this system"))
+}
+
+fn sysprompt_store() -> Result<LineStore<SysPrompt>> {
+    Ok(LineStore::new(path()?))
+}
+
+impl LineItem for SysPrompt {
+    fn decode_line(line: &str) -> Option<SysPrompt> {
+        serde_json::from_str::<SysPrompt>(line).ok()
+    }
+
+    fn encode_line(&self) -> Result<String> {
+        serde_json::to_string(self).map_err(|e| anyhow!("writing the system prompt: {e}"))
+    }
+
+    fn normalize(out: &mut Vec<SysPrompt>) {
+        for i in 0..out.len() {
+            let taken: Vec<String> = out[..i].iter().map(|o| o.id.clone()).collect();
+            let p = &mut out[i];
+            if !crate::store::valid_id_strict(&p.id) || taken.contains(&p.id) {
+                let base = crate::store::slug(&p.name, "system-prompt", 40);
+                p.id = crate::store::unique_seq(&base, &[], |id| taken.iter().any(|t| t == id));
+            }
+            if p.name.trim().is_empty() {
+                p.name = p.id.clone();
+            }
+        }
+        // Only one prompt is in use.
+        let mut seen = false;
+        for p in out.iter_mut() {
+            if p.active {
+                if seen {
+                    p.active = false;
+                }
+                seen = true;
+            }
+        }
+    }
 }
 
 /// Every prompt of the file, in file order. A missing or unreadable file, and
@@ -78,68 +117,18 @@ fn load_all() -> Vec<SysPrompt> {
                 }
             }
         }
-        let loaded = load_all_uncached(&path);
+        let loaded = LineStore::new(&path).load_all();
         if let Ok(mut guard) = cache.lock() {
             *guard = Some((path, len, mtime, loaded.clone()));
         }
         return loaded;
     }
-    load_all_uncached(&path)
-}
-
-fn load_all_uncached(path: &std::path::Path) -> Vec<SysPrompt> {
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let mut out: Vec<SysPrompt> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(mut p) = serde_json::from_str::<SysPrompt>(line) else {
-            continue;
-        };
-        if !crate::store::valid_id_strict(&p.id) || out.iter().any(|o| o.id == p.id) {
-            p.id = crate::store::unique_seq(&crate::store::slug(&p.name, "system-prompt", 40), &[], |id| out.iter().any(|o| o.id == id));
-        }
-        if p.name.trim().is_empty() {
-            p.name = p.id.clone();
-        }
-        out.push(p);
-    }
-    // Only one prompt is in use.
-    let mut seen = false;
-    for p in out.iter_mut() {
-        if p.active {
-            if seen {
-                p.active = false;
-            }
-            seen = true;
-        }
-    }
-    out
+    LineStore::new(&path).load_all()
 }
 
 /// Write the whole file (the folder is made when needed).
 fn write_all(list: &[SysPrompt]) -> Result<()> {
-    let path = path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
-    let mut text = String::new();
-    for p in list {
-        text.push_str(&serde_json::to_string(p).context("writing the system prompt")?);
-        text.push('\n');
-    }
-    crate::store::write_atomic(&path, text.as_bytes(), None)
-}
-
-/// All system prompts, sorted by name. Empty when none are saved.
-pub fn list() -> Vec<SysPrompt> {
-    let mut out = load_all();
-    out.sort_by_key(|p| p.name.to_lowercase());
-    out
+    sysprompt_store()?.write_all(list)
 }
 
 /// The system prompt in use, if one was chosen.
@@ -147,19 +136,25 @@ pub fn current() -> Option<SysPrompt> {
     load_all().into_iter().find(|p| p.active)
 }
 
-/// Make `id` the system prompt in use.
-pub fn activate(id: &str) -> Result<SysPrompt> {
-    let mut all = load_all();
+fn activate_in(store: &LineStore<SysPrompt>, id: &str, all: &mut Vec<SysPrompt>) -> Result<SysPrompt> {
     if !all.iter().any(|p| p.id == id) {
         bail!("no system prompt '{}'", id);
     }
     for p in all.iter_mut() {
         p.active = p.id == id;
     }
-    write_all(&all)?;
-    all.into_iter()
+    store.write_all(all)?;
+    all.iter()
         .find(|p| p.id == id)
+        .cloned()
         .ok_or_else(|| anyhow!("no system prompt '{}'", id))
+}
+
+/// Make `id` the system prompt in use.
+pub fn activate(id: &str) -> Result<SysPrompt> {
+    let store = sysprompt_store()?;
+    let mut all = load_all();
+    activate_in(&store, id, &mut all)
 }
 
 /// Make `id` the one in use unless a system prompt is in use already.
@@ -171,10 +166,14 @@ pub fn activate_if_unset(id: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Create a system prompt (`id` None), or change the name, prompt and
-/// post-history instructions of an existing one.
-pub fn put(id: Option<&str>, name: &str, content: &str, post_history: &str) -> Result<SysPrompt> {
-    let mut all = load_all();
+fn put_in(
+    store: &LineStore<SysPrompt>,
+    all: &mut Vec<SysPrompt>,
+    id: Option<&str>,
+    name: &str,
+    content: &str,
+    post_history: &str,
+) -> Result<SysPrompt> {
     let saved = match id {
         Some(id) => {
             let p = all
@@ -187,8 +186,9 @@ pub fn put(id: Option<&str>, name: &str, content: &str, post_history: &str) -> R
             p.clone()
         }
         None => {
+            let base = crate::store::slug(name, "system-prompt", 40);
             let p = SysPrompt {
-                id: crate::store::unique_seq(&crate::store::slug(name, "system-prompt", 40), &[], |id| all.iter().any(|p| p.id == id)),
+                id: crate::store::unique_seq(&base, &[], |id| all.iter().any(|p| p.id == id)),
                 name: name.to_string(),
                 content: content.to_string(),
                 post_history: post_history.to_string(),
@@ -198,18 +198,21 @@ pub fn put(id: Option<&str>, name: &str, content: &str, post_history: &str) -> R
             p
         }
     };
-    write_all(&all)?;
+    store.write_all(all)?;
     Ok(saved)
 }
 
-/// Async facades: serialized on the sysprompt store worker, off
-/// the UI task; the sync bodies keep all the rules.
+/// Async facades: serialized on the sysprompt store worker through the
+/// generic [`LineStore`] facade, off the UI task.
 pub async fn list_async(services: &crate::services::Services) -> Vec<SysPrompt> {
-    services
-        .store_worker("sysprompt")
-        .run(|| Ok(list()))
-        .await
-        .unwrap_or_default()
+    let Ok(store) = sysprompt_store() else {
+        return Vec::new();
+    };
+    let mut out = store
+        .load_all_async(&services.store_worker("sysprompt"))
+        .await;
+    out.sort_by_key(|p| p.name.to_lowercase());
+    out
 }
 
 pub async fn put_async(
@@ -219,43 +222,55 @@ pub async fn put_async(
     content: &str,
     post_history: &str,
 ) -> Result<SysPrompt> {
+    let store = sysprompt_store()?;
     let id = id.map(str::to_string);
     let name = name.to_string();
     let content = content.to_string();
     let post_history = post_history.to_string();
-    services
-        .store_worker("sysprompt")
-        .run(move || put(id.as_deref(), &name, &content, &post_history).map_err(|e| format!("{e:#}")))
+    store
+        .mutate_async(&services.store_worker("sysprompt"), move |store| {
+            let mut all = store.load_all();
+            put_in(
+                store,
+                &mut all,
+                id.as_deref(),
+                &name,
+                &content,
+                &post_history,
+            )
+        })
         .await
-        .map_err(|e| anyhow!(e))
 }
 
 pub async fn activate_async(services: &crate::services::Services, id: &str) -> Result<SysPrompt> {
+    let store = sysprompt_store()?;
     let id = id.to_string();
-    services
-        .store_worker("sysprompt")
-        .run(move || activate(&id).map_err(|e| format!("{e:#}")))
+    store
+        .mutate_async(&services.store_worker("sysprompt"), move |store| {
+            let mut all = store.load_all();
+            activate_in(store, &id, &mut all)
+        })
         .await
-        .map_err(|e| anyhow!(e))
 }
 
-fn remove_entry(id: &str) -> Result<()> {
-    let mut all = load_all();
+fn remove_in(store: &LineStore<SysPrompt>, id: &str, all: &mut Vec<SysPrompt>) -> Result<()> {
     let before = all.len();
     all.retain(|p| p.id != id);
     if all.len() != before {
-        write_all(&all)?;
+        store.write_all(all)?;
     }
     Ok(())
 }
 
 pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
+    let store = sysprompt_store()?;
     let id = id.to_string();
-    services
-        .store_worker("sysprompt")
-        .run(move || remove_entry(&id).map_err(|e| format!("{e:#}")))
+    store
+        .mutate_async(&services.store_worker("sysprompt"), move |store| {
+            let mut all = store.load_all();
+            remove_in(store, &id, &mut all)
+        })
         .await
-        .map_err(|e| anyhow!(e))
 }
 
 

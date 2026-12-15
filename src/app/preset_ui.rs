@@ -190,7 +190,7 @@ impl App {
     }
 
     fn bump_prompt_version(&mut self) {
-        self.settings_ver += 1;
+        self.config.bump_version();
         self.metrics.invalidate_prompt();
     }
 
@@ -207,7 +207,7 @@ impl App {
     }
 
     pub(super) fn refresh_regex_engine(&mut self) {
-        self.preset_rev += 1;
+        self.revisions.bump_preset();
         self.engine_deferred = true;
         let preset = self.preset.clone();
         let stamp = self.stamp();
@@ -244,7 +244,7 @@ impl App {
         self.engine_deferred = false;
         let _ = self
             .engine_watch
-            .send_replace((self.preset_rev, self.regex_engine.clone()));
+            .send_replace((self.revisions.preset_rev(), self.regex_engine.clone()));
         self.render.clear_regex_cache();
         self.metrics.invalidate_prompt();
     }
@@ -260,7 +260,7 @@ impl App {
         stamp: &crate::services::Stamp,
         engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     ) -> bool {
-        if stamp.session == self.session.id && stamp.preset_rev == self.preset_rev {
+        if stamp.session == self.session.id && stamp.preset_rev == self.revisions.preset_rev() {
             self.regex_engine = engine;
             self.engine_deferred = false;
             let _ = self
@@ -278,7 +278,7 @@ impl App {
     /// Whether preset display transforms render natively (`native`) or
     /// the model's raw text is shown (`raw`, `/formatting` Display).
     pub(super) fn preset_display_native(&self) -> bool {
-        crate::settings::power_user(&self.settings).preset_display != "raw"
+        self.config.settings().power_user().preset_display != "raw"
     }
 
     /// One saved message's display text: name macros substituted, then
@@ -292,7 +292,7 @@ impl App {
         is_user: bool,
         depth_from_end: usize,
     ) -> (String, Vec<crate::regexscript::TextRange>) {
-        let text = prompt::subst_display(raw, &self.user_name, &self.character.name);
+        let text = prompt::subst_display(raw, self.config.user_name(), &self.character.name);
         if self.regex_engine.is_empty() || !self.preset_display_native() {
             return (text, Vec::new());
         }
@@ -342,7 +342,8 @@ impl App {
                 let name = p.name.clone();
                 let apply = p.apply_samplers;
                 self.preset = Some(p.clone());
-                self.files
+                self.config
+                    .files_mut()
                     .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
                 self.refresh_regex_engine();
                 self.bump_prompt_version();
@@ -673,7 +674,8 @@ impl App {
         let active = crate::preset::active_id();
         if screen.preset_id.as_deref() == active.as_deref() {
             self.preset = Some(p.clone());
-            self.files
+            self.config
+                .files_mut()
                 .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
             self.refresh_regex_engine();
         }

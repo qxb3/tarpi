@@ -175,12 +175,16 @@ impl App {
                             self.input.cancel_pending();
                             self.input.clamp_normal();
                         }
-                        if self.touch && self.tap_open_keyboard && self.mouse && !self.kbd_up {
+                        if self.terminal.touch()
+                            && self.tap_open_keyboard
+                            && self.terminal.mouse()
+                            && !self.terminal.keyboard_up()
+                        {
                             // With mouse reporting off a tap opens the phone
                             // keyboard. It comes back on by itself when the
                             // keyboard is up (see `on_resize`).
                             self.set_mouse(false);
-                            self.mouse_back_at = Some(Instant::now() + Duration::from_secs(3));
+                            self.terminal.set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
                         }
                     }
                 }
@@ -202,7 +206,7 @@ impl App {
         let swipeable = self.swipe_bar_info().is_some();
         let (action, restore_scroll) =
             self.pointer
-                .wheel_gesture(col, row, self.touch, self.scroll, swipeable);
+                .wheel_gesture(col, row, self.terminal.touch(), self.scroll, swipeable);
         if let Some(scroll) = restore_scroll {
             self.scroll = scroll;
         }

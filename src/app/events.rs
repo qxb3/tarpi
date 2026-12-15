@@ -702,7 +702,7 @@ mod tests {
     #[tokio::test]
     async fn a_finished_stream_drains_at_streaming_speed_before_the_reply_lands() {
         let mut a = app();
-        a.settings = serde_json::json!({"power_user": {"streaming_speed": 9999}});
+        a.config.replace_settings(crate::settings::Settings::new(serde_json::json!({"power_user": {"streaming_speed": 9999}})));
         a.jobs.set_pending(pending_with(&[("hello ", 1), ("world", 1)]));
         let before = a.chat.messages.len();
         // The stream is over, but two tokens are still undrawn: the reply
@@ -914,12 +914,12 @@ mod tests {
 
         // Formatting expanded: shown without any click.
         a.render.clear_toggles();
-        a.settings["power_user"]["thinking_display"] = serde_json::json!("expanded");
+        a.config.settings_mut().raw_mut()["power_user"]["thinking_display"] = serde_json::json!("expanded");
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("because reasons are deep"), "expanded mode: {text}");
 
         // Formatting hidden: nothing at all.
-        a.settings["power_user"]["thinking_display"] = serde_json::json!("hidden");
+        a.config.settings_mut().raw_mut()["power_user"]["thinking_display"] = serde_json::json!("hidden");
         let text = lines_text(&a.build_lines(80));
         assert!(!text.contains("thinking"), "hidden mode: {text}");
         assert!(!text.contains("because reasons"), "hidden mode: {text}");
@@ -938,7 +938,7 @@ mod tests {
         chat::set_swipe(&mut m, 0);
         chat::set_reasoning(&mut m, Some("because reasons"));
         a.chat.messages.push(m);
-        a.settings["power_user"]["thinking_display"] = serde_json::json!("expanded");
+        a.config.settings_mut().raw_mut()["power_user"]["thinking_display"] = serde_json::json!("expanded");
         let text = lines_text(&a.build_lines(80));
         let counter_at = text.find("\u{2039}1/2\u{203a}").expect("swipe counter");
         let thinking_at = text.find("thinking").expect("thinking header");
@@ -966,13 +966,13 @@ mod tests {
         // styling already consumes those markers either way; the HTML tag
         // and the heading markers are the tells here. Set explicitly:
         // `App::new` loads the real formatting.yaml, which may say true.)
-        a.settings["power_user"]["hide_markup"] = serde_json::json!(false);
+        a.config.settings_mut().raw_mut()["power_user"]["hide_markup"] = serde_json::json!(false);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("<font"), "raw by default: {text}");
         assert!(text.contains("##"), "raw by default: {text}");
 
         // On: the chat shows plain words only, on both sides...
-        a.settings["power_user"]["hide_markup"] = serde_json::json!(true);
+        a.config.settings_mut().raw_mut()["power_user"]["hide_markup"] = serde_json::json!(true);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("bold"), "words kept: {text}");
         assert!(text.contains("hi"), "words kept: {text}");
@@ -1021,11 +1021,11 @@ mod tests {
             ..Default::default()
         };
         a.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
-        a.settings["power_user"]["preset_display"] = serde_json::json!("native");
-        a.settings["power_user"]["hide_markup"] = serde_json::json!(false);
+        a.config.settings_mut().raw_mut()["power_user"]["preset_display"] = serde_json::json!("native");
+        a.config.settings_mut().raw_mut()["power_user"]["hide_markup"] = serde_json::json!(false);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("SCENE SECRET"), "preset panel renders when on: {text}");
-        a.settings["power_user"]["hide_markup"] = serde_json::json!(true);
+        a.config.settings_mut().raw_mut()["power_user"]["hide_markup"] = serde_json::json!(true);
         let text = lines_text(&a.build_lines(80));
         assert!(!text.contains("SCENE SECRET"), "no rendered panel: {text}");
         assert!(!text.contains("Vale"), "tracker comment hidden whole: {text}");
@@ -1099,7 +1099,7 @@ mod tests {
     #[tokio::test]
     async fn a_finished_stream_with_nothing_queued_finishes_at_once() {
         let mut a = app();
-        a.settings = serde_json::json!({"power_user": {"streaming_speed": 5}});
+        a.config.replace_settings(crate::settings::Settings::new(serde_json::json!({"power_user": {"streaming_speed": 5}})));
         let mut p = pending_with(&[("hi", 1)]);
         p.reveal(0, Instant::now()); // shown, queue empty
         a.jobs.set_pending(p);
@@ -1272,8 +1272,8 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&a.regex_engine, &engine));
 
         let raced = a.stamp();
-        a.chat_rev += 1;
-        a.settings_rev += 1;
+        a.revisions.bump_chat();
+        a.revisions.bump_settings();
         let other = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
         assert!(
             a.apply_regex_ready(&raced, other.clone()),
@@ -1281,7 +1281,7 @@ mod tests {
         );
 
         let stale = a.stamp();
-        a.preset_rev += 1; // the preset moved: the build is for a dead revision
+        a.revisions.bump_preset(); // the preset moved: the build is for a dead revision
         let third = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
         assert!(!a.apply_regex_ready(&stale, third));
         assert!(std::sync::Arc::ptr_eq(&a.regex_engine, &other));

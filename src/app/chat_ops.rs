@@ -108,7 +108,7 @@ impl App {
         };
         let file = chat::next_chat_name(&self.character.name, &ids);
         let mut state = ChatState::new_empty(&self.chat.avatar, &self.chat.char_name, &file);
-        if let Some(g) = make_greeting(&self.character, &self.user_name, &self.persona) {
+        if let Some(g) = make_greeting(&self.character, self.config.user_name(), self.config.persona_text()) {
             state.messages.push(g);
         }
         self.chat = state;

@@ -8,7 +8,7 @@ impl App {
     /// How thinking blocks are shown (`thinking_display` in
     /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
     fn thinking_mode(&self) -> &'static str {
-        let mode = crate::settings::power_user(&self.settings).thinking_display;
+        let mode = self.config.settings().power_user().thinking_display;
         match mode.as_str() {
             "hidden" => "hidden",
             "expanded" => "expanded",
@@ -20,7 +20,7 @@ impl App {
     /// (`hide_markup` in `/formatting` Display). Display only: the stored
     /// text is untouched and editing a message still shows the raw markup.
     fn hide_markup(&self) -> bool {
-        crate::settings::power_user(&self.settings).hide_markup
+        self.config.settings().power_user().hide_markup
     }
 
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
@@ -157,12 +157,12 @@ impl App {
                     let t = match &cont {
                         Some((orig, chunk)) if continuing => prompt::subst_display(
                             &prose::close_for_display(&chat::join_continuation(orig, chunk)),
-                            &self.user_name,
+                            self.config.user_name(),
                             &self.character.name,
                         ),
                         _ => prompt::subst_display(
                             chat::mes(m),
-                            &self.user_name,
+                            self.config.user_name(),
                             &self.character.name,
                         ),
                     };
@@ -197,7 +197,7 @@ impl App {
                 let n = stored_name.clone();
                 if n.trim().is_empty() {
                     if is_user {
-                        self.user_name.clone()
+                        self.config.user_name().to_string()
                     } else {
                         self.character.name.clone()
                     }

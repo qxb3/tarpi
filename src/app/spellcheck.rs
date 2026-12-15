@@ -173,8 +173,8 @@ impl App {
         let mut names: Vec<String> = vec![
             self.character.name.clone(),
             avatar,
-            self.user_name.clone(),
-            self.persona_title.clone(),
+            self.config.user_name().to_string(),
+            self.config.persona_title().to_string(),
         ];
         for p in crate::persona::list() {
             names.push(p.name);

@@ -19,16 +19,14 @@ impl App {
             return;
         }
         let blocks =
-            summary::transcript(&self.chat.messages, &self.user_name, &self.character.name);
+            summary::transcript(&self.chat.messages, self.config.user_name(), &self.character.name);
         if blocks.len() < 3 {
             self.set_status("nothing to summarize yet", false);
             return;
         }
         // The context size and the connection may have changed since the last reply.
         self.refresh_settings().await;
-        let ctx = crate::settings::ApiSettings::from_settings(&self.settings)
-            .context_window()
-            .max(512);
+        let ctx = self.config.settings().api().context_window().max(512);
         let plan = match summary::plan(&blocks, ctx, self.chars_per_token) {
             Ok(p) => p,
             Err(e) => {
@@ -70,7 +68,7 @@ impl App {
         };
         let pt = summary::pass_target(target, pass, passes);
         let body = summary::body(
-            &self.user_name,
+            self.config.user_name(),
             &self.character.name,
             &part,
             &so_far,
@@ -79,8 +77,8 @@ impl App {
             passes,
         );
         let tp = textgen::build_summary_prompt(
-            &self.settings,
-            &self.user_name,
+            self.config.settings().raw(),
+            self.config.user_name(),
             &self.character.name,
             &body,
         );

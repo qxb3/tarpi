@@ -142,7 +142,7 @@ impl App {
         }
         let shown = chat::tidy(chat::mes(m));
         let by_text = cards.iter().find(|(_, raw)| {
-            let text = chat::tidy(&prompt::subst_card(raw, &self.user_name, &self.persona, ch));
+            let text = chat::tidy(&prompt::subst_card(raw, self.config.user_name(), self.config.persona_text(), ch));
             !text.trim().is_empty() && text == shown
         });
         if let Some((slot, _)) = by_text {
@@ -213,7 +213,7 @@ impl App {
             let lower = raw.to_lowercase();
             let mut out = text.to_string();
             let cname = self.character.name.as_str();
-            let uname = self.user_name.as_str();
+            let uname = self.config.user_name();
             // Put back the placeholder style the card used.
             if !cname.is_empty() {
                 if lower.contains("{{char}}") {

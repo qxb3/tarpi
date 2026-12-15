@@ -28,6 +28,61 @@
 use crate::jv::{jbool, ji64, jlenient_bool, jstr, set_i64, set_str};
 use serde_json::{json, Value};
 
+/// The in-memory settings blob, behind one named type.
+///
+/// It wraps SillyTavern's `settings.json` value: unknown fields have to
+/// survive untouched, so the raw JSON is kept, but callers reach it through
+/// typed views (`api`, `power_user`, `persona`, `prompt`) or the explicit
+/// `raw`/`raw_mut` boundary instead of a loose `serde_json::Value` field.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Settings(Value);
+
+impl Settings {
+    pub fn new(value: Value) -> Settings {
+        Settings(value)
+    }
+
+    pub fn raw(&self) -> &Value {
+        &self.0
+    }
+
+    pub fn raw_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+
+    pub fn into_value(self) -> Value {
+        self.0
+    }
+
+    pub fn api(&self) -> ApiSettings {
+        ApiSettings::from_settings(&self.0)
+    }
+
+    pub fn power_user(&self) -> PowerUser {
+        PowerUser::from_settings(&self.0)
+    }
+
+    pub fn persona(&self) -> PersonaInjection {
+        PersonaInjection::from_settings(&self.0)
+    }
+
+    pub fn prompt(&self) -> PromptConfig {
+        PromptConfig::from_settings(&self.0)
+    }
+}
+
+impl From<Value> for Settings {
+    fn from(v: Value) -> Settings {
+        Settings(v)
+    }
+}
+
+impl From<Settings> for Value {
+    fn from(s: Settings) -> Value {
+        s.0
+    }
+}
+
 /// Where the active persona's description goes into the prompt, as
 /// `power_user` stores it (`persona_description*`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -671,5 +726,21 @@ mod tests {
         assert!(power_user(&s).custom_stopping_strings.is_empty());
         let s = json!({"power_user": {"custom_stopping_strings": "[\"a\", 3, \"b\"]"}});
         assert_eq!(power_user(&s).custom_stopping_strings, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn settings_wrapper_keeps_unknown_fields_and_uses_typed_views() {
+        let mut s = Settings::new(json!({
+            "username": "Me",
+            "unknown_tool_field": {"keep": true},
+            "main_api": "openai",
+            "power_user": {"hide_markup": true}
+        }));
+        assert_eq!(s.api().main_api, "openai");
+        assert!(s.power_user().hide_markup);
+        s.raw_mut()["power_user"]["hide_markup"] = json!(false);
+        assert!(!s.power_user().hide_markup);
+        let v = s.into_value();
+        assert_eq!(v["unknown_tool_field"]["keep"], json!(true));
     }
 }

@@ -48,7 +48,7 @@ impl App {
             return;
         }
         // The prompt (and its token count) now holds the memories, or not.
-        self.settings_ver += 1;
+        self.config.bump_version();
         let msg = if v.enabled {
             "vector memory saved (on)"
         } else {
@@ -128,7 +128,7 @@ impl App {
     /// come here). `serve_url` / `serve_trust_all` are only read when
     /// `tarpi serve` / `tarpi connect` start, so they need a restart.
     pub fn apply_config(&mut self, cfg: &config::FileConfig) {
-        self.settings_rev += 1;
+        self.revisions.bump_settings();
         self.vim = cfg.vim().enabled;
         self.input.configure(cfg.vim().enabled, cfg.vim().keys());
         self.input.set_autopair(cfg.autopair.unwrap_or(true));
@@ -145,7 +145,7 @@ impl App {
         self.msg_sep = if sep.enabled { sep.glyph() } else { None };
         self.chars_per_token = cfg.chars_per_token.unwrap_or(3.2);
         // The token estimate (and so the status row) depends on it.
-        self.settings_ver += 1;
+        self.config.bump_version();
     }
 
     /// Ctrl+S in the Author's Note form: keep the note in the chat file and
@@ -181,7 +181,7 @@ impl App {
         n.store(&mut self.chat);
         self.save().await;
         // The prompt (and its token count) is built from the note too.
-        self.settings_ver += 1;
+        self.config.bump_version();
         let msg = if n.text.trim().is_empty() {
             "author's note saved (no text: nothing is sent)"
         } else if n.interval == 0 {

@@ -85,7 +85,7 @@ impl App {
             }
         };
         // The prompt in use may just have been edited.
-        let settings = self.settings.clone();
+        let settings = self.config.settings().clone();
         self.apply_settings(settings);
         if !close {
             // Stay in the form; a new prompt now exists, so later saves update it.
@@ -147,7 +147,7 @@ impl App {
                 return;
             }
         };
-        let settings = self.settings.clone();
+        let settings = self.config.settings().clone();
         self.apply_settings(settings);
         self.set_status(format!("system prompt: {}", p.name), false);
     }

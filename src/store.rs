@@ -353,7 +353,6 @@ impl<T: Stored> Store<T> {
     // ---- async facades, serialized on the existing StoreWorker -------------
 
     /// [`Store::load_all`] on `worker` (off the caller's task).
-    #[allow(dead_code)]
     pub async fn load_all_async(&self, worker: &crate::services::StoreWorker) -> Vec<(String, T)>
     where
         T: Send + 'static,
@@ -365,19 +364,21 @@ impl<T: Stored> Store<T> {
             .unwrap_or_default()
     }
 
-    /// [`Store::save`] on `worker`.
-    #[allow(dead_code)]
-    pub async fn save_async(
+    /// Run one whole read-modify-write transition on the store worker, so a
+    /// concurrent operation cannot interleave between the read and the write.
+    pub async fn mutate_async<R, F>(
         &self,
         worker: &crate::services::StoreWorker,
-        item: T,
-    ) -> Result<()>
+        op: F,
+    ) -> Result<R>
     where
         T: Send + 'static,
+        R: Send + 'static,
+        F: FnOnce(&Store<T>) -> Result<R> + Send + 'static,
     {
         let store = self.clone();
         worker
-            .run(move || store.save(&item).map_err(|e| format!("{e:#}")))
+            .run(move || op(&store).map_err(|e| format!("{e:#}")))
             .await
             .map_err(|e| anyhow::anyhow!(e))
     }
@@ -395,6 +396,106 @@ impl<T: Stored> Store<T> {
         let id = id.to_string();
         worker
             .run(move || store.delete(&id).map_err(|e| format!("{e:#}")))
+            .await
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+}
+
+
+// ------------------------------------------------------- line-oriented store
+
+/// An item of a single-file JSONL store like the system prompts: the id lives
+/// inside the line rather than in the file name.
+pub trait LineItem: Sized {
+    fn decode_line(line: &str) -> Option<Self>;
+    fn encode_line(&self) -> Result<String>;
+    /// Repair what a hand-edited file may carry after parsing (duplicate or
+    /// missing ids, at most one active line, …).
+    fn normalize(_items: &mut Vec<Self>) {}
+}
+
+/// A single text file with one item per line, written atomically as a whole.
+/// This is the JSONL counterpart of [`Store<T>`] for stores whose layout is
+/// one file instead of a directory of files.
+pub struct LineStore<T> {
+    path: PathBuf,
+    _item: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for LineStore<T> {
+    fn clone(&self) -> Self {
+        LineStore {
+            path: self.path.clone(),
+            _item: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T: LineItem> LineStore<T> {
+    pub fn new(path: impl Into<PathBuf>) -> LineStore<T> {
+        LineStore {
+            path: path.into(),
+            _item: std::marker::PhantomData,
+        }
+    }
+
+    /// Every parseable line, in file order, normalized by the item type.
+    pub fn load_all(&self) -> Vec<T> {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return Vec::new();
+        };
+        let mut out: Vec<T> = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(item) = T::decode_line(line) {
+                out.push(item);
+            }
+        }
+        T::normalize(&mut out);
+        out
+    }
+
+    /// Write every item as one line, whole-file atomically (creating folders
+    /// as needed).
+    pub fn write_all(&self, items: &[T]) -> Result<()> {
+        let mut text = String::new();
+        for item in items {
+            text.push_str(&T::encode_line(item)?);
+            text.push('\n');
+        }
+        write_atomic(&self.path, text.as_bytes(), None)
+    }
+
+    /// [`LineStore::load_all`] on the existing store worker.
+    pub async fn load_all_async(&self, worker: &crate::services::StoreWorker) -> Vec<T>
+    where
+        T: Send + 'static,
+    {
+        let store = self.clone();
+        worker
+            .run(move || Ok(store.load_all()))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Run one whole read-modify-write transition on the store worker, so a
+    /// concurrent operation cannot interleave between the read and the write.
+    pub async fn mutate_async<R, F>(
+        &self,
+        worker: &crate::services::StoreWorker,
+        op: F,
+    ) -> Result<R>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+        F: FnOnce(&LineStore<T>) -> Result<R> + Send + 'static,
+    {
+        let store = self.clone();
+        worker
+            .run(move || op(&store).map_err(|e| format!("{e:#}")))
             .await
             .map_err(|e| anyhow::anyhow!(e))
     }
@@ -562,12 +663,69 @@ mod tests {
         let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
         let worker = crate::services::StoreWorker::spawn("store-test");
         let item = Item { id: "a".into(), name: "A".into(), n: 1 };
-        s.save_async(&worker, item.clone()).await.unwrap();
+        s.mutate_async(&worker, move |store| store.save(&item))
+            .await
+            .unwrap();
         let all = s.load_all_async(&worker).await;
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].1, item);
+        assert_eq!(all[0].1.name, "A");
         s.delete_async(&worker, "a").await.unwrap();
         assert!(s.load_all_async(&worker).await.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Line {
+        id: String,
+        text: String,
+    }
+
+    impl LineItem for Line {
+        fn decode_line(line: &str) -> Option<Self> {
+            let (id, text) = line.split_once('=')?;
+            Some(Line { id: id.to_string(), text: text.to_string() })
+        }
+        fn encode_line(&self) -> Result<String> {
+            Ok(format!("{}={}", self.id, self.text))
+        }
+        fn normalize(items: &mut Vec<Self>) {
+            for (i, item) in items.iter_mut().enumerate() {
+                if item.id.is_empty() {
+                    item.id = format!("item-{}", i + 1);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn line_store_round_trips_and_mutates_on_worker() {
+        let dir = tmpdir("lines");
+        let path = dir.join("items.jsonl");
+        let store: LineStore<Line> = LineStore::new(&path);
+        store
+            .write_all(&[
+                Line { id: "a".into(), text: "one".into() },
+                Line { id: String::new(), text: "two".into() },
+            ])
+            .unwrap();
+        let all = store.load_all();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].id, "item-2");
+
+        let worker = crate::services::StoreWorker::spawn("line-test");
+        let loaded = store.load_all_async(&worker).await;
+        assert_eq!(loaded, all);
+
+        store
+            .mutate_async(&worker, move |s| {
+                let mut items = s.load_all();
+                items.push(Line { id: "c".into(), text: "three".into() });
+                s.write_all(&items)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.load_all().len(), 3);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -23,11 +23,11 @@ impl App {
             _ => (history_all.to_vec(), None),
         };
         textgen::PromptInputs {
-            config: crate::settings::PromptConfig::from_settings(&self.settings),
+            config: self.config.settings().prompt(),
             ch: self.character.clone(),
-            user_name: self.user_name.clone(),
-            persona: self.persona.clone(),
-            persona_position: self.persona_position,
+            user_name: self.config.user_name().to_string(),
+            persona: self.config.persona_text().to_string(),
+            persona_position: self.config.persona_position(),
             note: Note::from_chat(&self.chat),
             history,
             chars_per_token: self.chars_per_token,
@@ -194,7 +194,7 @@ impl App {
         // The stream is guarded already; this makes sure no control token is
         // ever saved in a message, whatever way the text got here.
         let mut out = chat::tidy(&crate::leakguard::scrub(text));
-        if crate::settings::ApiSettings::from_settings(&self.settings).is_textgen() {
+        if self.config.settings().api().is_textgen() {
             let name_prefix = format!("{}:", self.character.name);
             if let Some(rest) = out.strip_prefix(name_prefix.as_str()) {
                 out = rest.trim_start().to_string();
@@ -210,11 +210,11 @@ impl App {
     /// (`streaming_speed` in `/formatting`; 0 = as fast as it arrives).
     /// Display only: the received text is never held back from saving.
     pub(super) fn streaming_speed(&self) -> usize {
-        crate::settings::power_user(&self.settings).streaming_speed
+        self.config.settings().power_user().streaming_speed
     }
 
     pub(super) fn trims_sentences(&self) -> bool {
-        crate::settings::power_user(&self.settings).trim_sentences
+        self.config.settings().power_user().trim_sentences
     }
 
     /// The old text plus the new chunk, or `None` when nothing was added.
@@ -236,8 +236,7 @@ impl App {
             return None;
         }
         let mut out = chat::join_continuation(orig, &chunk);
-        if crate::settings::ApiSettings::from_settings(&self.settings).is_textgen()
-            && self.trims_sentences()
+        if self.config.settings().api().is_textgen() && self.trims_sentences()
         {
             out = textgen::trim_to_end_sentence(&out);
         }
@@ -278,7 +277,7 @@ impl App {
             return;
         };
         let mut text = crate::leakguard::scrub(&shown);
-        let user_prefix = format!("{}:", self.user_name);
+        let user_prefix = format!("{}:", self.config.user_name());
         if let Some(rest) = text.strip_prefix(&user_prefix) {
             text = rest.trim_start().to_string();
         }
@@ -539,7 +538,7 @@ impl App {
             // whole text; a failure or an empty return puts back the
             // draft that was in the box when impersonation was asked for.
             let mut text = self.clean_reply(&p.text);
-            let user_prefix = format!("{}:", self.user_name);
+            let user_prefix = format!("{}:", self.config.user_name());
             if let Some(rest) = text.strip_prefix(&user_prefix) {
                 text = rest.trim_start().to_string();
             }

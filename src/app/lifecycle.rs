@@ -28,9 +28,9 @@ impl App {
         }
         // No resize came after the tap (the keyboard was already open): give
         // the messages their taps back anyway.
-        if let Some(t) = self.mouse_back_at {
+        if let Some(t) = self.terminal.mouse_back_at() {
             if Instant::now() >= t {
-                self.mouse_back_at = None;
+                self.terminal.set_mouse_back_at(None);
                 self.set_mouse(true);
             }
         }
@@ -59,16 +59,18 @@ impl App {
     /// closing: remember which, and as soon as it is open turn taps on
     /// messages back on.
     pub fn on_resize(&mut self, rows: u16) {
-        self.max_rows = self.max_rows.max(rows);
-        self.kbd_up = self.max_rows > 0 && (rows as u32) * 10 < (self.max_rows as u32) * 8;
-        if self.touch && !self.mouse && self.mouse_back_at.take().is_some() {
+        self.terminal.on_resize(rows);
+        if self.terminal.touch()
+            && !self.terminal.mouse()
+            && self.terminal.take_mouse_back_at().is_some()
+        {
             self.set_mouse(true);
         }
     }
 
     /// Turn the terminal's mouse reporting on or off.
     pub(super) fn set_mouse(&mut self, on: bool) {
-        self.mouse = on;
+        self.terminal.set_mouse(on);
         // Terminal side effect: queued, executed by the loop owner.
         self.effects.push(crate::services::Effect::SetMouse(on));
     }
@@ -127,16 +129,14 @@ impl App {
             &crate::chatstore::path_for(&self.chat.avatar, &self.chat.file)
                 .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat.file)),
         );
-        self.dirty_rev = 0;
+        self.revisions.clear_dirty_chat();
     }
 
     /// Mark the chat dirty and publish a snapshot to its writer actor
     ///: serialization + fs now happen in the writer, off the UI
     /// task; a burst of marks coalesces to the newest snapshot.
     pub(crate) fn mark_dirty(&mut self) {
-        self.chat_rev += 1;
-        let rev = self.chat_rev;
-        self.dirty_rev = rev;
+        let rev = self.revisions.bump_chat();
         let lines = self.chat.lines();
         self.chat_writer
             .publish(rev, SnapshotData::ChatLines(std::sync::Arc::new(lines)));
@@ -153,10 +153,11 @@ impl App {
     /// a *failed* write is an error; a *pending* one is not data loss —
     /// the snapshot stays in the mailbox and the next flush retries it.
     pub async fn flush_chat_with(&mut self, timeout: Duration) {
-        if self.dirty_rev == 0 {
+        let dirty = self.revisions.dirty_chat();
+        if dirty == 0 {
             return;
         }
-        match self.chat_writer.flush(self.dirty_rev, timeout).await {
+        match self.chat_writer.flush(dirty, timeout).await {
             Ok(()) => {}
             Err(crate::services::FlushError::Failed(e)) => {
                 self.set_status(format!("could not save chat: {e}"), true);
@@ -194,10 +195,10 @@ mod tests {
     fn set_mouse_queues_an_effect_instead_of_touching_the_terminal() {
         let mut a = test_app();
         a.set_mouse(true);
-        assert!(a.mouse);
+        assert!(a.terminal.mouse());
         assert_eq!(a.effects, vec![crate::services::Effect::SetMouse(true)]);
         a.set_mouse(false);
-        assert!(!a.mouse);
+        assert!(!a.terminal.mouse());
         assert_eq!(a.effects.len(), 2);
         assert_eq!(a.effects[1], crate::services::Effect::SetMouse(false));
     }

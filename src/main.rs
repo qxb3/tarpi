@@ -867,8 +867,8 @@ async fn run_tui(
             app.open_api = false;
             // The manager is clicked and dragged, so mouse reporting must
             // be on even when a phone's keyboard had switched it off.
-            screen_mouse_was_on = app.mouse;
-            if !app.mouse {
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
                 app.effects.push(Effect::SetMouse(true));
             }
             match crate::apitui::ApiScreen::new(app.services.clone(), app.connection_rev()) {
@@ -891,8 +891,8 @@ async fn run_tui(
         }
         if app.open_formatting {
             app.open_formatting = false;
-            screen_mouse_was_on = app.mouse;
-            if !app.mouse {
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
                 app.effects.push(Effect::SetMouse(true));
             }
             screen_token = Some(app.session.child());
@@ -903,8 +903,8 @@ async fn run_tui(
         }
         if app.open_lore {
             app.open_lore = false;
-            screen_mouse_was_on = app.mouse;
-            if !app.mouse {
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
                 app.effects.push(Effect::SetMouse(true));
             }
             let avatar = app.character.avatar.clone();
@@ -1079,10 +1079,7 @@ async fn main() -> Result<()> {
         let mut settings = config::base_settings();
         persona::normalize(&mut settings);
         let user_name = persona::current().name;
-        let persona_text = jstr(
-            settings.get("power_user").unwrap_or(&Value::Null),
-            "persona_description",
-        );
+        let persona_text = crate::settings::Settings::new(settings.clone()).persona().description;
 
         let explicit = matches!(want, Want::File(_));
         let (file, created_new) = match std::mem::replace(&mut want, Want::Latest) {
@@ -1184,11 +1181,11 @@ async fn main() -> Result<()> {
         // The standalone API connection (`/api`), if one is set up.
         app.set_connection(conn::Store::load_async(&services).await?.active_connection());
         app.hint_if_no_connection();
-        app.touch = touch;
+        app.set_touch(touch);
         // Also what `/config` runs after a save, so a change applies live.
         app.apply_config(&cfg);
-        app.max_rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
-        app.mouse = mouse_on;
+        app.set_max_rows(crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0));
+        app.set_mouse_reporting(mouse_on);
         if startup {
             app.open_startup_picker().await;
         }
@@ -1211,7 +1208,7 @@ async fn main() -> Result<()> {
         if let Some(note) = app.exit_note.take() {
             println!("{}", note);
         }
-        mouse_on = app.mouse || touch;
+        mouse_on = app.mouse_reporting() || touch;
         if connect::server_lost() {
             break;
         }

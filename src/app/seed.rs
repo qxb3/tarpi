@@ -32,9 +32,9 @@ pub(super) struct Seed {
 impl Seed {
     /// Read the world: the active persona, preset and system prompt, the
     /// prompt history, and a writer for the chat's file.
-    pub(super) fn read(settings: &Value, chat: &ChatState, services: &Services) -> Seed {
+    pub(super) fn read(settings: &Settings, chat: &ChatState, services: &Services) -> Seed {
         let p = crate::persona::current();
-        let pi = crate::settings::PersonaInjection::from_settings(settings);
+        let pi = settings.persona();
         let (source, model, label) = backend_info(settings);
         Seed {
             user_name: p.name.clone(),
@@ -61,12 +61,12 @@ impl Seed {
     /// throwaway path (a `WriterHandle` only touches its file once something
     /// publishes to it).
     #[cfg(test)]
-    pub(super) fn in_memory(settings: &Value, services: &Services) -> Seed {
+    pub(super) fn in_memory(settings: &Settings, services: &Services) -> Seed {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let p = crate::persona::initial();
-        let pi = crate::settings::PersonaInjection::from_settings(settings);
+        let pi = settings.persona();
         let (source, model, label) = backend_info(settings);
         Seed {
             user_name: p.name.clone(),
@@ -92,7 +92,7 @@ impl App {
     /// Build the screen from an already-read seed. Nothing here touches the
     /// filesystem or the config directory.
     pub(super) fn assemble(
-        settings: Value,
+        settings: Settings,
         character: Character,
         chat: ChatState,
         gen_tx: Sender<GenMsg>,
@@ -118,13 +118,17 @@ impl App {
         let metrics = StatsState::new(services.clone());
         let backend = Backend::new(&services);
         let files = FileSnapshots::new(persona_snapshot, sysprompt_snapshot, formatting_snapshot);
-        let mut app = App {
+        let config = ConfigState::new(
             settings,
-            character,
+            files,
             user_name,
             persona_title,
             persona,
             persona_position,
+        );
+        let mut app = App {
+            config,
+            character,
             chat,
             input: Input::default(),
             scroll: 0,
@@ -139,20 +143,12 @@ impl App {
             gen_tx,
             services,
             session: Session::new(),
-            chat_rev: 0,
-            settings_rev: 0,
-            preset_rev: 0,
-            next_job_id: 0,
+            revisions: RevisionState::default(),
             chat_writer,
             effects: Vec::new(),
             inbox_tx: None,
-            dirty_rev: 0,
             should_quit: false,
-            mouse: true,
-            touch: false,
-            max_rows: 0,
-            kbd_up: false,
-            mouse_back_at: None,
+            terminal: TerminalState::default(),
             exit_to: None,
             open_api: false,
             open_formatting: false,
@@ -167,10 +163,8 @@ impl App {
             ))
             .0,
             engine_deferred: false,
-            files,
             one_shot_armed: false,
             editing: None,
-            settings_ver: 0,
             metrics,
             reveal: None,
             comp: Comp::default(),
@@ -196,7 +190,7 @@ impl App {
             .preset
             .as_ref()
             .and_then(|p| crate::preset::disk_fingerprint(&p.id));
-        app.files.set_preset_fingerprint(fp);
+        app.config.files_mut().set_preset_fingerprint(fp);
         app.update_stats();
         app
     }
@@ -225,10 +219,10 @@ mod tests {
         );
         // The defaults a fresh install would have, none of them read from
         // disk: the fallback persona, no preset, no system prompt, no history.
-        assert_eq!(a.user_name, "User");
-        assert_eq!(a.files.persona().id, "user");
+        assert_eq!(a.config.user_name(), "User");
+        assert_eq!(a.config.files().persona().id, "user");
         assert!(a.preset.is_none(), "no preset file is read");
-        assert!(a.files.sysprompt().is_none());
+        assert!(a.config.files().sysprompt().is_none());
         assert_eq!(a.hist.len(), 0);
         assert!(!a.jobs.is_generating());
         assert_eq!(a.chars_per_token, 4.0);

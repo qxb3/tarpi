@@ -5,8 +5,8 @@
 use super::*;
 
 /// `(source, model, api type for the title bar)` for the active API.
-pub(super) fn backend_info(settings: &Value) -> (String, String, String) {
-    let api = crate::settings::ApiSettings::from_settings(settings);
+pub(super) fn backend_info(settings: &Settings) -> (String, String, String) {
+    let api = settings.api();
     match api.main_api.as_str() {
         "textgenerationwebui" => {
             let label = api.textgen_type.clone();
@@ -49,8 +49,8 @@ impl App {
     /// right away (prompt token counts), not only from the next reply on.
     pub fn formatting_closed(&mut self, res: anyhow::Result<()>, rows: u16) {
         self.on_resize(rows);
-        formatting::normalize(&mut self.settings);
-        self.settings_ver += 1;
+        formatting::normalize(self.config.settings_mut().raw_mut());
+        self.config.bump_version();
         match res {
             Err(e) => self.set_status(format!("formatting: {:#}", e), true),
             Ok(()) => self.set_status("back in the chat, using your formatting".to_string(), false),
@@ -61,7 +61,7 @@ impl App {
     /// from now on (prompt token counts too), not only from the next reply.
     pub fn lore_closed(&mut self, res: anyhow::Result<()>, rows: u16) {
         self.on_resize(rows);
-        self.settings_ver += 1;
+        self.config.bump_version();
         match res {
             Err(e) => self.set_status(format!("lorebooks: {:#}", e), true),
             Ok(()) => self.set_status("back in the chat, using your lorebooks".to_string(), false),
@@ -73,10 +73,10 @@ impl App {
     pub fn set_connection(&mut self, c: Option<conn::Connection>) {
         self.backend.replace(c);
         if let Some(c) = self.backend.connection() {
-            conn::overlay(&mut self.settings, c);
+            conn::overlay(self.config.settings_mut().raw_mut(), c);
         }
-        self.backend.apply_labels(&self.settings);
-        self.settings_ver += 1;
+        self.backend.apply_labels(self.config.settings());
+        self.config.bump_version();
     }
 
     /// Re-read `api.yaml` so changes made in `/api` (even in another
@@ -109,29 +109,31 @@ impl App {
     /// files, even from another terminal) apply to the next reply.
     pub(super) async fn refresh_settings(&mut self) {
         self.reload_connection().await;
-        self.apply_settings(config::base_settings());
+        self.apply_settings(Settings::new(config::base_settings()));
     }
 
-    pub(super) fn apply_settings(&mut self, mut settings: Value) {
+    pub(super) fn apply_settings(&mut self, mut settings: Settings) {
         // Pure in-memory: persona/sysprompt come from the snapshots
         // (refreshed off-thread by `kick_file_snapshot_check`), the
         // preset is the in-memory active one. No directory scans, no
         // file reads, no hashing on the UI thread — hand edits and
         // other terminals' changes arrive via the background check
         // kicked below and apply from the next tick/reply.
-        let persona_snap = self.files.persona().clone();
-        self.files.apply_to(&mut settings);
+        let persona_snap = self.config.files().persona().clone();
+        self.config.files().apply_to(&mut settings);
         if let Some(c) = self.backend.connection() {
-            conn::overlay(&mut settings, c);
+            conn::overlay(settings.raw_mut(), c);
         }
-        self.user_name = persona_snap.name.clone();
-        self.persona_title = persona_snap.title.clone();
-        let pi = crate::settings::PersonaInjection::from_settings(&settings);
-        self.persona = pi.description;
-        self.persona_position = pi.position;
+        let pi = settings.persona();
+        self.config.set_persona(
+            &persona_snap.name,
+            &persona_snap.title,
+            &pi.description,
+            pi.position,
+        );
         self.backend.apply_labels(&settings);
-        self.settings = settings;
-        self.settings_ver += 1;
+        self.config.replace_settings(settings);
+        self.config.bump_version();
         self.kick_file_snapshot_check();
     }
 
@@ -147,15 +149,15 @@ impl App {
         let Some(inbox) = self.inbox_tx.clone() else {
             return;
         };
-        if !self.files.begin_check() {
+        if !self.config.files_mut().begin_check() {
             return;
         }
         let services = self.services.clone();
-        let persona_snap = self.files.persona().clone();
-        let sys_snap = self.files.sysprompt().cloned();
+        let persona_snap = self.config.files().persona().clone();
+        let sys_snap = self.config.files().sysprompt().cloned();
         let preset_snap = self.preset.clone();
-        let preset_fp = self.files.preset_fingerprint();
-        let formatting_snap = self.files.formatting().clone();
+        let preset_fp = self.config.files().preset_fingerprint();
+        let formatting_snap = self.config.files().formatting().clone();
         self.session.spawn(async move {
             let persona_now = services
                 .store_worker("persona")
@@ -212,11 +214,11 @@ impl App {
         &mut self,
         payload: Option<crate::services::FileSnapshots>,
     ) -> bool {
-        self.files.finish_check();
+        self.config.files_mut().finish_check();
         let Some(snap) = payload else {
             return false;
         };
-        self.files.install(
+        self.config.files_mut().install(
             snap.persona,
             snap.sysprompt,
             snap.formatting,
@@ -234,7 +236,7 @@ impl App {
         }
         // Re-apply the held settings value over the new snapshots
         // (this also kicks the confirming no-change check).
-        let settings = self.settings.clone();
+        let settings = self.config.settings().clone();
         self.apply_settings(settings);
         true
     }

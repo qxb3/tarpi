@@ -22,6 +22,22 @@ impl App {
         self.pointer.input_scroll()
     }
 
+    pub fn mouse_reporting(&self) -> bool {
+        self.terminal.mouse()
+    }
+
+    pub fn set_touch(&mut self, touch: bool) {
+        self.terminal.set_touch(touch);
+    }
+
+    pub fn set_max_rows(&mut self, rows: u16) {
+        self.terminal.set_max_rows(rows);
+    }
+
+    pub fn set_mouse_reporting(&mut self, on: bool) {
+        self.terminal.set_mouse(on);
+    }
+
     pub fn spell_enabled(&self) -> bool {
         self.spell.is_on()
     }
@@ -72,10 +88,10 @@ impl App {
 
     /// `Name (Title)` of the active persona, for the title bar.
     pub fn persona_label(&self) -> String {
-        if self.persona_title.trim().is_empty() {
-            self.user_name.clone()
+        if self.config.persona_title().trim().is_empty() {
+            self.config.user_name().to_string()
         } else {
-            format!("{} ({})", self.user_name, self.persona_title.trim())
+            format!("{} ({})", self.config.user_name(), self.config.persona_title().trim())
         }
     }
 
@@ -91,7 +107,7 @@ impl App {
         if !c.provider().is_some_and(|p| p.tokenizes(&c.resolved())) {
             return None;
         }
-        let api = crate::settings::ApiSettings::from_settings(&self.settings);
+        let api = self.config.settings().api();
         if !api.is_textgen() {
             return None;
         }
@@ -112,7 +128,7 @@ impl App {
     /// Hash of everything the prompt is built from (chat and settings).
     pub(super) fn prompt_fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
-        self.settings_ver.hash(&mut h);
+        self.config.version().hash(&mut h);
         for m in &self.chat.messages {
             chat::is_user(m).hash(&mut h);
             chat::mes(m).hash(&mut h);
@@ -128,7 +144,7 @@ impl App {
         const NO_TRIM: f32 = textgen::NO_TRIM;
         let history = self.chat.messages.as_slice();
         let note = Note::from_chat(&self.chat);
-        let config = crate::settings::PromptConfig::from_settings(&self.settings);
+        let config = self.config.settings().prompt();
         // Replies are always built by `textgen` now (the standalone
         // connection decides text vs chat messages); anything else shows
         // the bare history.
@@ -137,9 +153,9 @@ impl App {
                 textgen::build_prompt(&textgen::TgArgs {
                     config: &config,
                     ch: &self.character,
-                    user_name: &self.user_name,
-                    persona: &self.persona,
-                    persona_position: self.persona_position,
+                    user_name: self.config.user_name(),
+                    persona: self.config.persona_text(),
+                    persona_position: self.config.persona_position(),
                     note: &note,
                     history,
                     chars_per_token: NO_TRIM,
@@ -238,7 +254,7 @@ impl App {
             _ => None,
         };
         if let Some((cur, total)) = greetings {
-            let how = if self.touch {
+            let how = if self.terminal.touch() {
                 format!("tap \u{2039}{}/{}\u{203A} to switch greeting", cur + 1, total)
             } else {
                 format!("Ctrl+\u{2190}/\u{2192} switch greeting ({}/{})", cur + 1, total)
@@ -247,7 +263,7 @@ impl App {
         }
         // A summarized chat: say which branch this is and how to switch.
         if let Some((cur, total)) = self.chat.messages.first().and_then(chat::branch_pos) {
-            let how = if self.touch {
+            let how = if self.terminal.touch() {
                 format!("tap summary branch {}/{} to switch", cur + 1, total)
             } else {
                 format!("Ctrl+\u{2190}/\u{2192} switch summary branch ({}/{})", cur + 1, total)

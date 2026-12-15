@@ -56,10 +56,11 @@ impl FileSnapshots {
     }
 
     /// Write the snapshots over a fresh base settings value.
-    pub fn apply_to(&self, settings: &mut Value) {
-        crate::persona::write_fields(settings, &self.persona);
-        crate::sysprompt::write_fields(settings, &self.sysprompt);
-        self.formatting.apply(settings);
+    pub fn apply_to(&self, settings: &mut Settings) {
+        let raw = settings.raw_mut();
+        crate::persona::write_fields(raw, &self.persona);
+        crate::sysprompt::write_fields(raw, &self.sysprompt);
+        self.formatting.apply(raw);
     }
 
     /// Whether a background file check is already in flight.
@@ -95,6 +96,90 @@ impl FileSnapshots {
         self.sysprompt = sysprompt;
         self.formatting = formatting;
         self.preset_fingerprint = preset_fingerprint;
+    }
+}
+
+/// The settings blob, the on-disk file snapshots and the persona identity
+/// derived from them, together with the settings prompt-fingerprint version.
+pub struct ConfigState {
+    settings: Settings,
+    files: FileSnapshots,
+    user_name: String,
+    persona_title: String,
+    persona: String,
+    persona_position: i64,
+    version: u64,
+}
+
+impl ConfigState {
+    pub fn new(
+        settings: Settings,
+        files: FileSnapshots,
+        user_name: String,
+        persona_title: String,
+        persona: String,
+        persona_position: i64,
+    ) -> ConfigState {
+        ConfigState {
+            settings,
+            files,
+            user_name,
+            persona_title,
+            persona,
+            persona_position,
+            version: 0,
+        }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
+    }
+
+    pub fn replace_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    pub fn files(&self) -> &FileSnapshots {
+        &self.files
+    }
+
+    pub fn files_mut(&mut self) -> &mut FileSnapshots {
+        &mut self.files
+    }
+
+    pub fn user_name(&self) -> &str {
+        &self.user_name
+    }
+
+    pub fn persona_title(&self) -> &str {
+        &self.persona_title
+    }
+
+    pub fn persona_text(&self) -> &str {
+        &self.persona
+    }
+
+    pub fn persona_position(&self) -> i64 {
+        self.persona_position
+    }
+
+    pub fn set_persona(&mut self, name: &str, title: &str, description: &str, position: i64) {
+        self.user_name = name.to_string();
+        self.persona_title = title.to_string();
+        self.persona = description.to_string();
+        self.persona_position = position;
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn bump_version(&mut self) {
+        self.version += 1;
     }
 }
 
@@ -250,6 +335,141 @@ impl SpellState {
 
     pub fn rested(&self) -> bool {
         self.since.elapsed() >= SPELL_DELAY
+    }
+}
+
+
+/// Revision counters stamped onto off-thread jobs, plus the newest chat
+/// revision waiting to be flushed. Moving them together keeps a mutation
+/// point from bumping one counter but forgetting the other bookkeeping.
+pub struct RevisionState {
+    chat: u64,
+    settings: u64,
+    preset: u64,
+    next_job_id: u64,
+    dirty_chat: u64,
+}
+
+impl Default for RevisionState {
+    fn default() -> Self {
+        RevisionState {
+            chat: 0,
+            settings: 0,
+            preset: 0,
+            next_job_id: 0,
+            dirty_chat: 0,
+        }
+    }
+}
+
+impl RevisionState {
+    pub fn current(&self, session: u64, conn_rev: u64) -> Stamp {
+        Stamp {
+            session,
+            chat_rev: self.chat,
+            settings_rev: self.settings,
+            preset_rev: self.preset,
+            conn_rev,
+            job_id: self.next_job_id,
+        }
+    }
+
+    /// A fresh stamp for a job dispatched now.
+    pub fn next(&mut self, session: u64, conn_rev: u64) -> Stamp {
+        self.next_job_id += 1;
+        self.current(session, conn_rev)
+    }
+
+    pub fn bump_chat(&mut self) -> u64 {
+        self.chat += 1;
+        self.dirty_chat = self.chat;
+        self.chat
+    }
+
+    pub fn bump_settings(&mut self) {
+        self.settings += 1;
+    }
+
+    pub fn bump_preset(&mut self) {
+        self.preset += 1;
+    }
+
+    pub fn preset_rev(&self) -> u64 {
+        self.preset
+    }
+
+    pub fn dirty_chat(&self) -> u64 {
+        self.dirty_chat
+    }
+
+    pub fn clear_dirty_chat(&mut self) {
+        self.dirty_chat = 0;
+    }
+}
+
+/// Terminal capabilities and the phone keyboard/mouse handoff.
+pub struct TerminalState {
+    mouse: bool,
+    touch: bool,
+    max_rows: u16,
+    kbd_up: bool,
+    mouse_back_at: Option<Instant>,
+}
+
+impl Default for TerminalState {
+    fn default() -> Self {
+        TerminalState {
+            mouse: true,
+            touch: false,
+            max_rows: 0,
+            kbd_up: false,
+            mouse_back_at: None,
+        }
+    }
+}
+
+impl TerminalState {
+    pub fn mouse(&self) -> bool {
+        self.mouse
+    }
+
+    pub fn set_mouse(&mut self, on: bool) {
+        self.mouse = on;
+    }
+
+    pub fn touch(&self) -> bool {
+        self.touch
+    }
+
+    pub fn set_touch(&mut self, touch: bool) {
+        self.touch = touch;
+    }
+
+    pub fn set_max_rows(&mut self, rows: u16) {
+        self.max_rows = rows;
+    }
+
+    pub fn keyboard_up(&self) -> bool {
+        self.kbd_up
+    }
+
+    /// The terminal changed size: remember the tallest height and whether the
+    /// new height looks like an on-screen keyboard opening.
+    pub fn on_resize(&mut self, rows: u16) {
+        self.max_rows = self.max_rows.max(rows);
+        self.kbd_up = self.max_rows > 0 && (rows as u32) * 10 < (self.max_rows as u32) * 8;
+    }
+
+    pub fn mouse_back_at(&self) -> Option<Instant> {
+        self.mouse_back_at
+    }
+
+    pub fn set_mouse_back_at(&mut self, at: Option<Instant>) {
+        self.mouse_back_at = at;
+    }
+
+    pub fn take_mouse_back_at(&mut self) -> Option<Instant> {
+        self.mouse_back_at.take()
     }
 }
 
@@ -564,6 +784,65 @@ use crate::formatting::Formatting;
 
     fn services() -> std::sync::Arc<Services> {
         std::sync::Arc::new(Services::new().expect("client"))
+    }
+
+    #[test]
+    fn config_state_keeps_identity_and_snapshots_together() {
+        let mut c = ConfigState::new(
+            Settings::new(serde_json::json!({"main_api": "openai"})),
+            FileSnapshots::new(crate::persona::Persona::default(), None, Formatting::default()),
+            "Me".into(),
+            "Title".into(),
+            "description".into(),
+            4,
+        );
+        assert_eq!(c.settings().api().main_api, "openai");
+        assert_eq!(c.user_name(), "Me");
+        assert_eq!(c.persona_title(), "Title");
+        assert_eq!(c.persona_text(), "description");
+        assert_eq!(c.persona_position(), 4);
+        let before = c.version();
+        c.bump_version();
+        assert_eq!(c.version(), before + 1);
+        c.set_persona("You", "", "new", 0);
+        assert_eq!(c.user_name(), "You");
+        assert_eq!(c.persona_text(), "new");
+        c.files_mut().set_preset_fingerprint(Some((1, 2)));
+        assert_eq!(c.files().preset_fingerprint(), Some((1, 2)));
+    }
+
+    #[test]
+    fn revisions_bump_independently_and_carry_dirty_chat() {
+        let mut r = RevisionState::default();
+        let s0 = r.current(1, 7);
+        assert_eq!((s0.chat_rev, s0.settings_rev, s0.preset_rev, s0.conn_rev), (0, 0, 0, 7));
+        let s1 = r.next(1, 7);
+        assert_eq!(s1.job_id, 1);
+        assert_eq!(r.bump_chat(), 1);
+        assert_eq!(r.dirty_chat(), 1);
+        r.bump_settings();
+        r.bump_preset();
+        let s2 = r.current(1, 7);
+        assert_eq!((s2.chat_rev, s2.settings_rev, s2.preset_rev), (1, 1, 1));
+        assert_eq!(r.preset_rev(), 1);
+        r.clear_dirty_chat();
+        assert_eq!(r.dirty_chat(), 0);
+    }
+
+    #[test]
+    fn terminal_state_remembers_keyboard_resize() {
+        let mut t = TerminalState::default();
+        assert!(t.mouse());
+        assert!(!t.touch());
+        t.set_touch(true);
+        assert!(t.touch());
+        t.on_resize(40);
+        assert!(!t.keyboard_up());
+        t.on_resize(25);
+        assert!(t.keyboard_up(), "a much shorter terminal looks like a keyboard");
+        t.set_mouse_back_at(Some(Instant::now()));
+        assert!(t.take_mouse_back_at().is_some());
+        assert!(t.take_mouse_back_at().is_none());
     }
 
     #[test]

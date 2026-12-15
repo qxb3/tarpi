@@ -276,14 +276,14 @@ impl App {
         // message is sent, like the web UI. No stray blank space around it.
         let message = chat::tidy(&prompt::subst_card(
             &message,
-            &self.user_name,
-            &self.persona,
+            self.config.user_name(),
+            self.config.persona_text(),
             &self.character,
         ));
         self.input.clear();
         self.chat
             .messages
-            .push(chat::user_message(&self.user_name, &message));
+            .push(chat::user_message(self.config.user_name(), &message));
         self.scroll = 0;
         self.save().await;
         self.start_generation(false).await;

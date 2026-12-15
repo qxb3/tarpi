@@ -31,12 +31,16 @@
 //! * [`layout::Layout`] — what the last draw measured.
 //! * [`backend::Backend`] — the API connection, its health, revision stamp
 //!   and the labels derived from it.
+//! * [`state::ConfigState`] — the typed settings wrapper, file snapshots and
+//!   the active persona identity derived from them.
 //! * [`state::FileSnapshots`] — persona/sysprompt/formatting snapshots and
 //!   their background file check.
 //! * [`state::StatsState`] — token counter, cached prompt and status totals.
 //! * [`state::SpellState`], [`state::RenderState`], [`state::HistoryState`],
-//!   [`state::PathState`], [`state::PointerState`] — spell check/menu,
-//!   display caches, history walk, `/import` path menu, pointer bursts.
+//!   [`state::PathState`], [`state::PointerState`], [`state::RevisionState`],
+//!   [`state::TerminalState`] — spell check/menu, display caches, history
+//!   walk, `/import` path menu, pointer bursts, job revision stamps and
+//!   terminal/phone-keyboard state.
 //! * [`windows::Windows`] — every modal window, picker and pending ask.
 //!
 //! Each is a plain field of `App` so a handler still reaches it without a
@@ -101,6 +105,7 @@ use crate::prose;
 use crate::summary;
 use crate::sysprompt;
 use crate::services::{Effect, Services, Session, SnapshotData, Stamp, WriterHandle};
+use crate::settings::Settings;
 use crate::textgen;
 use crate::tokens;
 use crate::ui;
@@ -128,20 +133,16 @@ use self::jobs::Jobs;
 use self::layout::Layout;
 use self::seed::Seed;
 use self::state::{
-    FileSnapshots, HistoryState, PathState, PointerState, RenderState, SpellState, StatsState,
+    ConfigState, FileSnapshots, HistoryState, PathState, PointerState, RenderState, RevisionState,
+    SpellState, StatsState, TerminalState,
 };
 use self::types::*;
 pub use self::windows::Windows;
 
 pub struct App {
-    /// The user's full settings.json.
-    settings: Value,
+    /// Settings, file snapshots and the active persona identity.
+    pub(crate) config: ConfigState,
     pub character: Character,
-    user_name: String,
-    /// Title of the active persona (may be empty).
-    persona_title: String,
-    persona: String,
-    persona_position: i64,
     pub chat: ChatState,
     pub input: Input,
     /// Lines scrolled up from the bottom (0 = following the newest message).
@@ -176,10 +177,8 @@ pub struct App {
     /// Revision counters stamped onto off-thread jobs: bumped at
     /// the mutation points (save, apply_config, preset activation,
     /// set_connection); a job result applies only if its stamp is current.
-    pub(crate) chat_rev: u64,
-    pub(crate) settings_rev: u64,
-    pub(crate) preset_rev: u64,
-    next_job_id: u64,
+    /// Revision counters for off-thread stamps and the dirty chat revision.
+    pub(crate) revisions: RevisionState,
     /// This chat file's writer actor: saves publish snapshots to
     /// its mailbox and flush by ack, never writing on the UI task.
     chat_writer: WriterHandle,
@@ -189,21 +188,9 @@ pub struct App {
     /// The UI inbox sender, attached by `main` per round: background
     /// jobs (prompt builds, regex compiles, image decodes) report here.
     pub(crate) inbox_tx: Option<tokio::sync::mpsc::Sender<crate::services::UiMsg>>,
-    /// Newest published chat revision not yet known-acked.
-    dirty_rev: u64,
     pub should_quit: bool,
-    /// Whether the terminal reports mouse events to us (off briefly on a
-    /// phone while the keyboard opens, see `touch`).
-    pub mouse: bool,
-    /// Running on a phone: tapping the input box briefly turns mouse
-    /// reporting off so that the terminal opens the keyboard.
-    pub touch: bool,
-    /// Tallest the terminal has been (rows). The keyboard shrinks it.
-    pub max_rows: u16,
-    /// The keyboard looks open (the terminal got a lot shorter).
-    kbd_up: bool,
-    /// When to turn mouse reporting back on if no resize says the keyboard opened.
-    mouse_back_at: Option<Instant>,
+    /// Terminal mouse reporting, phone touch mode and keyboard handoff.
+    pub(crate) terminal: TerminalState,
     /// Set together with `should_quit` when a choice in the `/chats` or
     /// `/characters` window sends us to another chat.
     pub exit_to: Option<Exit>,
@@ -229,9 +216,6 @@ pub struct App {
     /// The active preset's engine has not been built yet (deferred from
     /// `App::new`; built by `refresh_regex_engine` in the background).
     pub(crate) engine_deferred: bool,
-    /// In-memory snapshots of the persona / system prompt / formatting
-    /// files and the active preset fingerprint, refreshed in the background.
-    pub(crate) files: FileSnapshots,
     /// `/one-shot` was typed once and waits for the second time.
     one_shot_armed: bool,
     /// Set by `/api`: the main loop opens the API manager in this terminal and
@@ -244,8 +228,6 @@ pub struct App {
     /// Every modal window, picker and pending ask on the chat screen.
     pub windows: Windows,
     editing: Option<Editing>,
-    /// Bumped whenever the settings are re-read (they shape the prompt).
-    settings_ver: u64,
     /// Token counter, cached prompt text and the status-row totals.
     metrics: StatsState,
     /// Message to scroll into view on the next draw.
@@ -279,22 +261,13 @@ pub struct App {
 impl App {
     /// The current revision tuple, without consuming a job id.
     pub(crate) fn current_stamp(&self) -> Stamp {
-        Stamp {
-            session: self.session.id,
-            chat_rev: self.chat_rev,
-            settings_rev: self.settings_rev,
-            preset_rev: self.preset_rev,
-            conn_rev: self.backend.rev(),
-            job_id: self.next_job_id,
-        }
+        self.revisions
+            .current(self.session.id, self.backend.rev())
     }
 
     /// A fresh stamp for a job dispatched now.
     pub(crate) fn stamp(&mut self) -> Stamp {
-        self.next_job_id += 1;
-        let mut s = self.current_stamp();
-        s.job_id = self.next_job_id;
-        s
+        self.revisions.next(self.session.id, self.backend.rev())
     }
 
     /// Whether a job dispatched with `s` may still apply its result.
@@ -308,7 +281,7 @@ impl App {
     }
 
     pub fn new(
-        mut settings: Value,
+        mut settings: serde_json::Value,
         character: Character,
         chat: ChatState,
         gen_tx: Sender<GenMsg>,
@@ -318,6 +291,7 @@ impl App {
         persona::normalize(&mut settings);
         sysprompt::normalize(&mut settings);
         formatting::normalize(&mut settings);
+        let settings = Settings::new(settings);
         let seed = Seed::read(&settings, &chat, &services);
         App::assemble(
             settings,
@@ -335,12 +309,12 @@ impl App {
     /// history are the same defaults a fresh install would produce. Nothing is
     /// read from or written to the config directory (see `seed.rs`).
     #[cfg(test)]
-    pub fn for_test(settings: Value, character: Character, chat: ChatState) -> App {
-        let mut settings = settings;
+    pub fn for_test(settings: serde_json::Value, character: Character, chat: ChatState) -> App {
+        let mut settings = Settings::new(settings);
         let p = crate::persona::initial();
-        crate::persona::write_fields(&mut settings, &p);
-        crate::sysprompt::write_fields(&mut settings, &None);
-        crate::formatting::Formatting::default().apply(&mut settings);
+        crate::persona::write_fields(settings.raw_mut(), &p);
+        crate::sysprompt::write_fields(settings.raw_mut(), &None);
+        crate::formatting::Formatting::default().apply(settings.raw_mut());
         let services = std::sync::Arc::new(Services::new().expect("an HTTP client"));
         let seed = Seed::in_memory(&settings, &services);
         let (gen_tx, _gen_rx) = tokio::sync::mpsc::channel(16);
