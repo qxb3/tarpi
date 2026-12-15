@@ -667,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn shift_enter_adds_a_new_line_while_editing_a_message() {
         let mut a = app();
-        a.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}));
+        a.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}).into());
         a.begin_edit(0);
         assert!(a.editing.is_some());
         assert_eq!(a.input.mode, Mode::Insert);
@@ -1112,7 +1112,7 @@ mod tests {
     #[tokio::test]
     async fn shift_enter_keeps_an_edit_open_in_normal_mode() {
         let mut a = app();
-        a.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}));
+        a.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}).into());
         a.begin_edit(0);
         a.input.enter_normal();
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;

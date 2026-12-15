@@ -5,7 +5,7 @@
 use super::*;
 
 /// First message for a fresh chat: `first_mes` plus alternate greetings as swipes.
-pub fn make_greeting(ch: &Character, user_name: &str, persona: &str) -> Option<Value> {
+pub fn make_greeting(ch: &Character, user_name: &str, persona: &str) -> Option<chat::Message> {
     let mut all: Vec<String> = Vec::new();
     if !ch.first_mes.trim().is_empty() {
         all.push(ch.first_mes.clone());
@@ -30,7 +30,7 @@ pub fn make_greeting(ch: &Character, user_name: &str, persona: &str) -> Option<V
 /// that really is one of the card's greetings is touched. Returns true when
 /// something was added.
 pub fn sync_greetings(
-    messages: &mut [Value],
+    messages: &mut [chat::Message],
     ch: &Character,
     user_name: &str,
     persona: &str,

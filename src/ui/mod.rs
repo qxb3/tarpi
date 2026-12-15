@@ -353,7 +353,7 @@ mod tests {
             app.chat.messages.push(chat::user_message("User", "my question"));
             app.chat
                 .messages
-                .push(json!({"mes": "first reply", "is_user": false}));
+                .push(json!({"mes": "first reply", "is_user": false}).into());
             app.jobs.set_pending(crate::app::Pending::streamed("streaming words"));
             let lines = app.build_lines(40);
             let seps = lines

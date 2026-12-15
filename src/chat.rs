@@ -3,8 +3,99 @@
 
 use crate::jv::*;
 use chrono::{SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::ops::{Deref, DerefMut};
 use uuid::Uuid;
+
+/// One message of a chat: the JSON object the web UI stores, with a type
+/// around it so [`ChatState`] says what it holds.
+///
+/// The value inside is still raw JSON on purpose: fields tarpi does not know
+/// (written by the web UI or extensions) have to survive a load / save round
+/// trip untouched. What changes is that the key names live in one place — the
+/// accessors below — instead of in every module that touches a chat, and a
+/// `Vec<Message>` cannot be filled with headers, greetings or other JSON by
+/// accident. `Message` derefs to `Value`, so the accessors that still take a
+/// `&Value` work unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Message(Value);
+
+impl Message {
+    /// Wrap a message value read from a chat file.
+    pub fn from_value(v: Value) -> Message {
+        Message(v)
+    }
+
+    /// The message as the JSON object it is stored as.
+    pub fn value(&self) -> &Value {
+        &self.0
+    }
+
+    /// The message as the JSON object it is stored as, mutably.
+    pub fn value_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+
+    /// Unwrap for storage (a chat file line).
+    pub fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+impl From<Value> for Message {
+    fn from(v: Value) -> Message {
+        Message(v)
+    }
+}
+
+impl From<Message> for Value {
+    fn from(m: Message) -> Value {
+        m.0
+    }
+}
+
+impl Deref for Message {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl DerefMut for Message {
+    fn deref_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+}
+
+/// A message compares equal to the JSON it is stored as, so tests and
+/// round-trip checks can compare against `json!({...})` directly.
+impl PartialEq<Value> for Message {
+    fn eq(&self, other: &Value) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<Message> for Value {
+    fn eq(&self, other: &Message) -> bool {
+        self == &other.0
+    }
+}
+
+/// `message["key"]`, as on the value it wraps.
+impl std::ops::Index<&str> for Message {
+    type Output = Value;
+    fn index(&self, key: &str) -> &Value {
+        &self.0[key]
+    }
+}
+
+impl std::ops::IndexMut<&str> for Message {
+    fn index_mut(&mut self, key: &str) -> &mut Value {
+        &mut self.0[key]
+    }
+}
 
 pub struct ChatState {
     pub avatar: String,
@@ -12,7 +103,7 @@ pub struct ChatState {
     /// File name without the `.jsonl` extension.
     pub file: String,
     pub header: Value,
-    pub messages: Vec<Value>,
+    pub messages: Vec<Message>,
 }
 
 pub fn now_iso() -> String {
@@ -113,10 +204,10 @@ impl ChatState {
 
     pub fn from_lines(avatar: &str, char_name: &str, file: &str, lines: Vec<Value>) -> ChatState {
         let mut header: Option<Value> = None;
-        let mut messages: Vec<Value> = Vec::new();
+        let mut messages: Vec<Message> = Vec::new();
         for (idx, v) in lines.into_iter().enumerate() {
             if v.get("mes").is_some() {
-                messages.push(v);
+                messages.push(Message(v));
             } else if idx == 0 {
                 header = Some(v);
             }
@@ -160,7 +251,7 @@ impl ChatState {
     pub fn lines(&self) -> Vec<Value> {
         let mut out = Vec::with_capacity(self.messages.len() + 1);
         out.push(self.header.clone());
-        out.extend(self.messages.iter().cloned());
+        out.extend(self.messages.iter().map(|m| m.0.clone()));
         out
     }
 
@@ -203,7 +294,7 @@ pub fn name(m: &Value) -> String {
 
 /// `(current, total)` swipe position, 0-based current. `None` when the
 /// message has no swipes.
-pub fn swipe_pos(m: &Value) -> Option<(usize, usize)> {
+pub fn swipe_pos(m: &Message) -> Option<(usize, usize)> {
     let total = m.get("swipes")?.as_array()?.len();
     if total == 0 {
         return None;
@@ -214,7 +305,7 @@ pub fn swipe_pos(m: &Value) -> Option<(usize, usize)> {
 
 // ------------------------------------------------------------- constructors
 
-pub fn user_message(name: &str, text: &str) -> Value {
+pub fn user_message(name: &str, text: &str) -> Message {
     json!({
         "name": name,
         "is_user": true,
@@ -223,6 +314,7 @@ pub fn user_message(name: &str, text: &str) -> Value {
         "mes": text,
         "extra": {},
     })
+    .into()
 }
 
 pub fn assistant_message(
@@ -231,7 +323,7 @@ pub fn assistant_message(
     model: &str,
     started: &str,
     finished: &str,
-) -> Value {
+) -> Message {
     let extra = json!({ "api": "openai", "model": model });
     json!({
         "name": name,
@@ -251,10 +343,11 @@ pub fn assistant_message(
             "extra": extra,
         }],
     })
+    .into()
 }
 
 /// First message of a new chat. Alternate greetings become swipes, like the web UI.
-pub fn greeting_message(name: &str, greetings: &[String]) -> Value {
+pub fn greeting_message(name: &str, greetings: &[String]) -> Message {
     let now = now_iso();
     let first = greetings.first().cloned().unwrap_or_default();
     let infos: Vec<Value> = greetings
@@ -279,6 +372,7 @@ pub fn greeting_message(name: &str, greetings: &[String]) -> Value {
         "swipes": greetings,
         "swipe_info": infos,
     })
+    .into()
 }
 
 // ------------------------------------------------------------------- swipes
@@ -381,7 +475,7 @@ pub fn add_swipe(m: &mut Value, text: &str, model: &str, started: &str, finished
 
 /// The reasoning stored on a message (its current swipe's `extra`), shown
 /// dimmed above the reply and never sent back as part of the text.
-pub fn reasoning_of(m: &Value) -> Option<&str> {
+pub fn reasoning_of(m: &Message) -> Option<&str> {
     m.get("extra")
         .and_then(|e| e.get("reasoning"))
         .and_then(|r| r.as_str())
@@ -454,7 +548,7 @@ pub const BRANCH_KEY: &str = "tarpi_branch";
 /// `(active, total)` branch position, 0-based active, `None` when the chat
 /// has no branches. Branch 0 is the actual conversation, every other branch a
 /// `/summarize` summary, oldest first.
-pub fn branch_pos(first: &Value) -> Option<(usize, usize)> {
+pub fn branch_pos(first: &Message) -> Option<(usize, usize)> {
     let b = first.get(BRANCH_KEY)?;
     if let Some(arr) = b.get("branches").and_then(|x| x.as_array()) {
         if arr.len() < 2 {
@@ -473,12 +567,12 @@ pub fn branch_pos(first: &Value) -> Option<(usize, usize)> {
 }
 
 /// A summary branch is showing (not the actual conversation).
-pub fn is_summary_branch(first: &Value) -> bool {
+pub fn is_summary_branch(first: &Message) -> bool {
     matches!(branch_pos(first), Some((a, _)) if a >= 1)
 }
 
 /// The active branch and the slots of all branches (the active one is `null`).
-fn take_slots(first: &Value) -> Option<(usize, Vec<Value>)> {
+fn take_slots(first: &Message) -> Option<(usize, Vec<Value>)> {
     let (active, _) = branch_pos(first)?;
     let b = first.get(BRANCH_KEY)?;
     if let Some(arr) = b.get("branches").and_then(|x| x.as_array()) {
@@ -500,7 +594,7 @@ fn strip_branch(m: &mut Value) {
 /// messages are stored in the branch they belong to and the other branch's
 /// messages are shown. Returns false (and changes nothing) for a chat without
 /// branches.
-pub fn switch_branch(messages: &mut Vec<Value>, dir: i32) -> bool {
+pub fn switch_branch(messages: &mut Vec<Message>, dir: i32) -> bool {
     let Some(first) = messages.first() else {
         return false;
     };
@@ -518,18 +612,21 @@ pub fn switch_branch(messages: &mut Vec<Value>, dir: i32) -> bool {
     }
     let mut cur_first = messages[0].clone();
     strip_branch(&mut cur_first);
-    let cur_tail: Vec<Value> = messages.drain(1..).collect();
+    let cur_tail: Vec<Message> = messages.drain(1..).collect();
     slots[active] = json!({ "first": cur_first, "tail": cur_tail });
     let slot = std::mem::replace(&mut slots[target], Value::Null);
     let mut next_first = slot.get("first").cloned().unwrap_or(Value::Null);
-    let next_tail: Vec<Value> = slot
+    let next_tail: Vec<Message> = slot
         .get("tail")
         .and_then(|t| t.as_array())
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .map(Message)
+        .collect();
     strip_branch(&mut next_first);
     next_first[BRANCH_KEY] = json!({ "active": target, "branches": slots });
-    let mut out = vec![next_first];
+    let mut out = vec![Message(next_first)];
     out.extend(next_tail);
     *messages = out;
     true
@@ -539,23 +636,26 @@ pub fn switch_branch(messages: &mut Vec<Value>, dir: i32) -> bool {
 /// first, the one after it). Returns the branch now showing and how many
 /// branches are left as `(active, total)`; with one left the chat is no
 /// longer branched. `None` (nothing changed) for a chat without branches.
-pub fn delete_branch(messages: &mut Vec<Value>) -> Option<(usize, usize)> {
+pub fn delete_branch(messages: &mut Vec<Message>) -> Option<(usize, usize)> {
     let (active, mut slots) = take_slots(messages.first()?)?;
     slots.remove(active);
     let target = active.saturating_sub(1).min(slots.len() - 1);
     let slot = std::mem::replace(&mut slots[target], Value::Null);
     let mut next_first = slot.get("first").cloned().unwrap_or(Value::Null);
-    let next_tail: Vec<Value> = slot
+    let next_tail: Vec<Message> = slot
         .get("tail")
         .and_then(|t| t.as_array())
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .map(Message)
+        .collect();
     strip_branch(&mut next_first);
     let total = slots.len();
     if total >= 2 {
         next_first[BRANCH_KEY] = json!({ "active": target, "branches": slots });
     }
-    let mut out = vec![next_first];
+    let mut out = vec![Message(next_first)];
     out.extend(next_tail);
     *messages = out;
     Some((target, total))
@@ -567,13 +667,13 @@ pub fn delete_branch(messages: &mut Vec<Value>) -> Option<(usize, usize)> {
 /// said after them) stays whole. The summary is of the branch that was
 /// showing.
 pub fn with_summary_branch(
-    messages: &[Value],
+    messages: &[Message],
     name: &str,
     summary: &str,
     model: &str,
     started: &str,
     finished: &str,
-) -> Vec<Value> {
+) -> Vec<Message> {
     let Some(first) = messages.first() else {
         return Vec::new();
     };
@@ -611,7 +711,7 @@ pub fn with_summary_branch(
     m["swipes"] = json!([summary]);
     m["swipe_info"] = json!([info]);
     m[BRANCH_KEY] = json!({ "active": new_active, "branches": slots });
-    vec![m]
+    vec![Message(m)]
 }
 
 // ------------------------------------------------------------------ editing
@@ -773,7 +873,7 @@ fn word_boundary(orig: &str, chunk: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn convo() -> Vec<Value> {
+    fn convo() -> Vec<Message> {
         vec![
             greeting_message("Sofia", &["Hello".to_string(), "Hi there".to_string()]),
             user_message("Me", "one"),

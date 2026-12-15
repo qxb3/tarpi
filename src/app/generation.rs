@@ -13,7 +13,11 @@ impl App {
         nudge: Option<String>,
         impersonate: bool,
     ) -> textgen::PromptInputs {
-        let history_all = &self.chat.messages[..history_end.min(self.chat.messages.len())];
+        let history_all: Vec<Value> = self.chat.messages
+            [..history_end.min(self.chat.messages.len())]
+            .iter()
+            .map(|m| m.value().clone())
+            .collect();
         let (history, continue_text) = match history_all.split_last() {
             Some((last, rest)) if continue_last => {
                 (rest.to_vec(), Some(chat::mes(last).to_string()))

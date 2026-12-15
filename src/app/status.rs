@@ -81,7 +81,8 @@ impl App {
     pub(super) fn full_prompt_text(&self) -> String {
         // A chars-per-token this large keeps the history trimming from cutting anything.
         const NO_TRIM: f32 = textgen::NO_TRIM;
-        let history = &self.chat.messages[..];
+        let owned: Vec<Value> = self.chat.messages.iter().map(|m| m.value().clone()).collect();
+        let history = owned.as_slice();
         let note = Note::from_chat(&self.chat);
         // Replies are always built by `textgen` now (the standalone
         // connection decides text vs chat messages); anything else shows

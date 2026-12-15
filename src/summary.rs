@@ -4,7 +4,6 @@
 
 use crate::chat;
 use crate::prompt;
-use serde_json::Value;
 
 /// Tokens the instructions and the template's own sequences take in one
 /// request (a generous estimate).
@@ -58,7 +57,7 @@ pub fn fmt_tokens(n: usize) -> String {
 /// One block of text per message, `Name: text`, with `{{user}}` / `{{char}}`
 /// filled in. On the summary branch the first message is the summary, which
 /// is what the story starts from.
-pub fn transcript(messages: &[Value], user_name: &str, char_name: &str) -> Vec<String> {
+pub fn transcript(messages: &[crate::chat::Message], user_name: &str, char_name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for m in messages {
         if chat::is_system(m) {

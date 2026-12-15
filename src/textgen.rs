@@ -3149,9 +3149,9 @@ mod tests {
 
     fn history() -> Vec<Value> {
         vec![
-            chat::user_message("Bob", "Hi"),
-            chat::assistant_message("Sofia", "Hello", "m", "t", "t"),
-            chat::user_message("Bob", "Go on"),
+            chat::user_message("Bob", "Hi").into(),
+            chat::assistant_message("Sofia", "Hello", "m", "t", "t").into(),
+            chat::user_message("Bob", "Go on").into(),
         ]
     }
 
@@ -3198,9 +3198,9 @@ mod tests {
         (0..n)
             .map(|i| {
                 if i % 2 == 0 {
-                    chat::user_message("Bob", &format!("m{}", i))
+                    chat::user_message("Bob", &format!("m{}", i)).into()
                 } else {
-                    chat::assistant_message("Sofia", &format!("m{}", i), "m", "t", "t")
+                    chat::assistant_message("Sofia", &format!("m{}", i), "m", "t", "t").into()
                 }
             })
             .collect()
@@ -3453,7 +3453,7 @@ mod tests {
             { "keys": ["dragon"], "content": "Embedded secret lore.", "position": "before_char" },
         ]);
         let story = "{{wiBefore}}|{{description}}";
-        let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
+        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let p = lore_prompt(entries, story, &h);
         assert!(p.contains("Embedded secret lore.|A baker."), "{}", p);
     }
@@ -3466,7 +3466,7 @@ mod tests {
             { "keys": ["unicorn"], "content": "Never shown." },
         ]);
         let story = "{{wiBefore}}|{{description}}|{{wiAfter}}";
-        let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
+        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let p = lore_prompt(entries, story, &h);
         assert!(p.contains("Dragons hoard gold.|A baker.|Sofia fears them."), "{}", p);
         assert!(!p.contains("Never shown."), "{}", p);
@@ -3507,7 +3507,7 @@ mod tests {
         ch.lorebook = Some(card_book);
         let settings = settings("{{wiBefore}}|{{description}}");
         let n = note("", note::IN_CHAT, 1);
-        let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
+        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let prompt_with = |standalone: Vec<crate::lorebook::Lorebook>, card_copied: bool| {
             build_prompt(&TgArgs {
                 settings: &settings,
@@ -3563,7 +3563,7 @@ mod tests {
             { "keys": ["dragon"], "content": "Card dragons hoard gold.", "position": "before_char" }] } }));
         let settings = settings("{{wiBefore}}|{{description}}");
         let n = note("", note::IN_CHAT, 1);
-        let h = vec![chat::user_message("Bob", "Tell me about the dragon")];
+        let h: Vec<Value> = vec![chat::user_message("Bob", "Tell me about the dragon").into()];
         let p = build_prompt(&TgArgs {
             settings: &settings,
             ch: &ch,
@@ -3675,10 +3675,10 @@ mod tests {
             &json!({ "character_book": { "entries": entries } }),
         );
         let s = chat_settings("{{wiBefore}}|{{description}}");
-        let h = vec![
-            chat::user_message("Bob", "Tell me about the dragon"),
-            chat::assistant_message("Sofia", "Hello", "m", "t", "t"),
-            chat::user_message("Bob", "Go on"),
+        let h: Vec<Value> = vec![
+            chat::user_message("Bob", "Tell me about the dragon").into(),
+            chat::assistant_message("Sofia", "Hello", "m", "t", "t").into(),
+            chat::user_message("Bob", "Go on").into(),
         ];
         let p = chat_prompt(&s, &ch, &h, &Note::default());
         assert_eq!(p.messages[0].content, "Dragons hoard gold.|A baker.");
@@ -3734,7 +3734,7 @@ mod tests {
 
     #[test]
     fn a_continued_reply_is_assistant_turn_then_continue_instruction() {
-        let h = vec![chat::user_message("Bob", "Hi")];
+        let h: Vec<Value> = vec![chat::user_message("Bob", "Hi").into()];
         let ch = card();
         let settings = chat_settings("{{description}}");
         let p = build_prompt(&TgArgs {
@@ -3769,7 +3769,7 @@ mod tests {
 
     #[test]
     fn a_nudge_is_the_last_system_message() {
-        let h = vec![chat::user_message("Bob", "Hi")];
+        let h: Vec<Value> = vec![chat::user_message("Bob", "Hi").into()];
         let ch = card();
         let settings = chat_settings("{{description}}");
         let p = build_prompt(&TgArgs {
@@ -3824,9 +3824,9 @@ mod tests {
 
     #[test]
     fn a_speaker_who_is_neither_side_keeps_their_name() {
-        let h = vec![
-            chat::assistant_message("The Narrator", "Once upon a time.", "m", "t", "t"),
-            chat::user_message("Bob", "Go on"),
+        let h: Vec<Value> = vec![
+            chat::assistant_message("The Narrator", "Once upon a time.", "m", "t", "t").into(),
+            chat::user_message("Bob", "Go on").into(),
         ];
         let p = chat_prompt(&chat_settings("{{description}}"), &card(), &h, &Note::default());
         assert_eq!(
@@ -3933,9 +3933,9 @@ mod tests {
         let mut h: Vec<Value> = Vec::new();
         for i in 0..1500 {
             if i % 2 == 0 {
-                h.push(chat::user_message("Bob", &format!("message-{i}")));
+                h.push(chat::user_message("Bob", &format!("message-{i}")).into());
             } else {
-                h.push(chat::assistant_message("Sofia", &format!("message-{i}"), "m", "t", "t"));
+                h.push(chat::assistant_message("Sofia", &format!("message-{i}"), "m", "t", "t").into());
             }
         }
         let t0 = std::time::Instant::now();
@@ -4171,7 +4171,7 @@ mod tests {
         let mut v = mini_voyage();
         v["continue_nudge_prompt"] = json!("[Continue it.]");
         let s = settings("{{description}}");
-        let h = vec![chat::user_message("Bob", "Hi")];
+        let h: Vec<Value> = vec![chat::user_message("Bob", "Hi").into()];
         let p = preset_build(&s, &card(), &h, &preset_of(v.clone()), Some("Hello there."));
         assert!(p.prompt.contains("[Continue it.]"), "{}", p.prompt);
         assert!(p.prompt.trim_end().ends_with("Hello there."), "{}", p.prompt);
@@ -4210,7 +4210,7 @@ mod tests {
         let p = preset_build(&s, &card(), &[], &preset, None);
         assert!(p.prompt.contains("[Start a new Chat]"), "{}", p.prompt);
         // History ending with the character (a greeting) → send_if_empty.
-        let h = vec![chat::assistant_message("Sofia", "Hello!", "m", "t", "t")];
+        let h: Vec<Value> = vec![chat::assistant_message("Sofia", "Hello!", "m", "t", "t").into()];
         let p2 = preset_build(&s, &card(), &h, &preset, None);
         assert!(p2.prompt.contains("IF_EMPTY_TEXT"), "{}", p2.prompt);
         // History ending with the user → not sent.
@@ -4351,9 +4351,9 @@ mod tests {
         let preset = preset_of(mini_voyage());
         let mut greeted = chat::assistant_message("Sofia", "Hello!", "m", "t", "t");
         chat::set_reasoning(&mut greeted, Some("SECRET_THOUGHT"));
-        let h = vec![
-            greeted,
-            chat::user_message("Bob", "Hi"),
+        let h: Vec<Value> = vec![
+            greeted.into(),
+            chat::user_message("Bob", "Hi").into(),
         ];
         for st in [&s, &chat_settings("{{description}}")] {
             let p = preset_build(st, &card(), &h, &preset, None);
