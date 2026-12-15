@@ -519,8 +519,12 @@ mod tests {
             super::super::build_request(&c, "hi", &[], &[]).unwrap()
         };
         assert_eq!(mk(Some("high")).body["reasoning_effort"], serde_json::json!("high"));
-        assert!(mk(None).body.get("reasoning_effort").is_none(), "off sends no field");
-        assert!(mk(Some("off")).body.get("reasoning_effort").is_none(), "stored off sends no field");
+        assert!(mk(None).body.get("reasoning_effort").is_none(), "unset sends no field");
+        assert_eq!(
+            mk(Some("off")).body["reasoning_effort"],
+            serde_json::json!("off"),
+            "a literal off is sent as-is (models declaring it disable thinking)"
+        );
     }
 
     #[test]

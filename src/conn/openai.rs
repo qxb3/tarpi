@@ -26,12 +26,13 @@ impl OpenAi {
     /// The reasoning-effort setting of the kinds that expose it (Chat
     /// completions and OpenRouter): a text value the `/api` screen
     /// turns into a selector over the levels the current model takes
-    /// (see `conn::efforts_for_model`). The first level is `off` (the
-    /// default, empty = not sent); Enter types a custom level when
-    /// the fetched list declares none.
+    /// (see `conn::efforts_for_model`): exactly the levels the current
+    /// model is known to take, `off` among them only when the model
+    /// declares it. Enter types a custom level when the fetched list
+    /// declares none.
     pub(crate) fn reasoning_effort_param() -> ParamDef {
         p("reasoning_effort", "Reasoning effort", G_ADV,
-          "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model takes; off (the default) sends nothing. Enter types a custom level.",
+          "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model itself declares; `off` appears only when the model offers it, and sends `off`. Unset sends nothing, so the model's own default applies. Enter types a custom level.",
           ParamKind::Text { default: "" })
     }
 
@@ -75,10 +76,12 @@ impl OpenAi {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
-        // The selector's first level is `off` (stored empty, but a
-        // hand-typed or preset-stamped "off"/"auto" means the same):
-        // not sent at all, never a literal effort value.
-        let effort = if effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("auto") {
+        // `auto` is omission, exactly as in ST presets. A literal `off`
+        // is a real level some models declare (refuseless lists it per
+        // model): sent as-is, and the server turns thinking off. Only
+        // offer it via the selector when the model declares it — a
+        // model that cannot disable reasoning rejects `off` outright.
+        let effort = if effort.eq_ignore_ascii_case("auto") {
             ""
         } else {
             effort
@@ -526,19 +529,22 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_effort_off_is_not_sent_but_levels_are() {
+    fn reasoning_effort_auto_is_omitted_but_levels_are_sent() {
         let body = |effort: &str| {
             let mut params = serde_json::Map::new();
             params.insert("model".to_string(), json!("m"));
             params.insert("reasoning_effort".to_string(), json!(effort));
             OpenAi.build_body(&params, "hi", &[])
         };
-        for off in ["", "off", "auto", "OFF"] {
+        for unset in ["", "auto", "AUTO"] {
             assert!(
-                body(off).get("reasoning_effort").is_none(),
-                "{off:?} must omit the field"
+                body(unset).get("reasoning_effort").is_none(),
+                "{unset:?} must omit the field (the model's default applies)"
             );
         }
+        // `off` is a real level some models declare: sent as-is, never
+        // silently turned into omission (which would mean the default).
+        assert_eq!(body("off")["reasoning_effort"], json!("off"));
         assert_eq!(body("high")["reasoning_effort"], json!("high"));
         assert_eq!(body("none")["reasoning_effort"], json!("none"));
     }

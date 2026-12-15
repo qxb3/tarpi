@@ -96,6 +96,14 @@ impl Provider for OpenRouter {
             // fields* `reasoning` object of your own wins over it).
             if let Some(effort) = m.remove("reasoning_effort") {
                 if !m.contains_key("reasoning") {
+                    // OpenRouter's spelling of disabled reasoning is
+                    // effort "none", not the literal "off" other
+                    // OpenAI-shaped servers declare.
+                    let effort = if effort.as_str().is_some_and(|e| e.eq_ignore_ascii_case("off")) {
+                        json!("none")
+                    } else {
+                        effort
+                    };
                     m.insert("reasoning".to_string(), json!({ "effort": effort }));
                 }
             }
@@ -239,13 +247,18 @@ mod tests {
     #[test]
     fn reasoning_effort_becomes_the_reasoning_object() {
         use super::super::Connection;
-        let mut c = Connection::new("openrouter", "x").unwrap();
-        c.url = "http://127.0.0.1:9".to_string();
-        c.set("model", serde_json::json!("some/model"));
-        c.set("reasoning_effort", serde_json::json!("high"));
-        let req = super::super::build_request(&c, "hi", &[], &[]).unwrap();
-        assert_eq!(req.body["reasoning"]["effort"], serde_json::json!("high"));
-        assert!(req.body.get("reasoning_effort").is_none(), "flat field translated away: {}", req.body);
+        let body = |effort: &str| {
+            let mut c = Connection::new("openrouter", "x").unwrap();
+            c.url = "http://127.0.0.1:9".to_string();
+            c.set("model", serde_json::json!("some/model"));
+            c.set("reasoning_effort", serde_json::json!(effort));
+            super::super::build_request(&c, "hi", &[], &[]).unwrap().body
+        };
+        let req = body("high");
+        assert_eq!(req["reasoning"]["effort"], serde_json::json!("high"));
+        assert!(req.get("reasoning_effort").is_none(), "flat field translated away: {req}");
+        // OpenRouter spells disabled reasoning "none", not "off".
+        assert_eq!(body("off")["reasoning"]["effort"], serde_json::json!("none"));
     }
 
     #[test]

@@ -367,8 +367,9 @@ pub struct ModelEntry {
 /// `supported_reasoning_efforts`, `reasoning.efforts`, nested under
 /// `capabilities`/`model_info`, or as `{"effort": …}` objects),
 /// normalised (trimmed, lowercased, de-duplicated, order kept).
-/// `auto`/`off` declarations are dropped: the selector's first level
-/// is always the off choice (empty = not sent).
+/// `auto` declarations are dropped (omission is the unset state);
+/// `off` is kept: a model declaring it really disables reasoning
+/// when sent `off`, so the selector offers exactly that level.
 pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut take = |arr: &Value| {
@@ -382,11 +383,7 @@ pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
                 });
                 if let Some(s) = raw {
                     let s = s.trim().to_lowercase();
-                    if !s.is_empty()
-                        && s != "auto"
-                        && s != "off"
-                        && !out.contains(&s)
-                    {
+                    if !s.is_empty() && s != "auto" && !out.contains(&s) {
                         out.push(s);
                     }
                 }
@@ -448,8 +445,9 @@ pub(crate) fn reasoning_of_entry(m: &Value) -> Option<bool> {
 /// Claude, the o-series). An unknown model gets no offered levels:
 /// the selector then holds just its off level plus whatever the user
 /// types manually (Enter on the row). Offering a guessed
-/// low/medium/high to a model that takes none got requests refused.
-/// (The empty off level is the caller's first row, not included here.)
+/// low/medium/high to a model that takes none got requests refused,
+/// so the selector offers these levels and no others; `off` is among
+/// them exactly when the model declares it.
 pub fn efforts_for_model(model: &str, entry: Option<&ModelEntry>) -> Vec<String> {
     if let Some(e) = entry {
         if !e.efforts.is_empty() {

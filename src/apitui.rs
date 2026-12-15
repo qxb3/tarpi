@@ -298,10 +298,20 @@ impl Tui {
                     }
                     let choices = self.effort_choices();
                     if !choices.is_empty() {
-                        let cur = cur.as_str().unwrap_or("").trim().to_string();
-                        let pos = choices.iter().position(|c| *c == cur).unwrap_or(0) as i32;
+                        let cur = self.current_effort();
                         let dir = if steps < 0.0 { -1 } else { 1 };
-                        let next = (pos + dir).rem_euclid(choices.len() as i32) as usize;
+                        let next = match choices.iter().position(|c| *c == cur) {
+                            Some(p) => (p as i32 + dir).rem_euclid(choices.len() as i32) as usize,
+                            // Unset, or a level this model does not take:
+                            // step to the nearest end of its own levels.
+                            None => {
+                                if dir > 0 {
+                                    0
+                                } else {
+                                    choices.len() - 1
+                                }
+                            }
+                        };
                         self.set_param(i, Value::String(choices[next].clone()));
                     }
                 }
@@ -310,7 +320,7 @@ impl Tui {
     }
 
     /// Home / End on a slider; on the reasoning-effort selector they go
-    /// to its first (off) / last level.
+    /// to its first / last level.
     fn to_end(&mut self, max: bool) {
         let Some((i, d)) = self.selected_def() else {
             return;
@@ -328,26 +338,21 @@ impl Tui {
         }
     }
 
-    /// The reasoning-effort levels on offer for the model in use: the
-    /// off level first (empty — not sent, shown as `off`), then what
-    /// the model is known to take (see `conn::efforts_for_model`),
-    /// then the common `low`/`medium`/`high` as steppable suggestions
-    /// (most reasoning models accept them; the selector must never
-    /// be dead for a model whose list declares nothing), and finally
-    /// the currently typed level when it is not among them (a
-    /// manually typed custom level stays steppable).
+    /// The reasoning-effort levels on offer for the model in use:
+    /// exactly what the model is known to take (see
+    /// `conn::efforts_for_model`) — `off` among them only when the
+    /// model declares it, because a model that cannot disable
+    /// reasoning rejects `off` instead of going quiet. No guessed
+    /// levels are offered. The currently typed level is appended when
+    /// it is not among them, so a manually typed custom level stays
+    /// steppable (stepping away from it is always possible); unset is
+    /// not a level, it sends nothing and the model's default applies.
     fn effort_choices(&self) -> Vec<String> {
         let model = self.current_model();
         let entry = self
             .cached_models()
             .and_then(|l| l.iter().find(|m| m.id == model));
-        let mut out = vec![String::new()];
-        out.extend(conn::efforts_for_model(&model, entry));
-        for c in ["low", "medium", "high"] {
-            if !out.iter().any(|x| x == c) {
-                out.push(c.to_string());
-            }
-        }
+        let mut out = conn::efforts_for_model(&model, entry);
         let cur = self.current_effort();
         if !cur.is_empty() && !out.contains(&cur) {
             out.push(cur);
@@ -355,29 +360,51 @@ impl Tui {
         out
     }
 
-    /// Declared/heuristic levels plus the common suggestions, WITHOUT
-    /// the typed custom level: what a model pick may clear against.
+    /// Declared/heuristic levels WITHOUT the typed custom level:
+    /// what a model pick may clear against.
     fn offered_efforts(&self, model: &str, entry: Option<&crate::conn::ModelEntry>) -> Vec<String> {
-        let mut out = conn::efforts_for_model(model, entry);
-        for c in ["low", "medium", "high"] {
-            if !out.iter().any(|x| x == c) {
-                out.push(c.to_string());
-            }
-        }
-        out
+        conn::efforts_for_model(model, entry)
     }
 
-    /// The reasoning effort currently set (empty = off/not sent; a
-    /// stored "off"/"auto" reads as off too).
+    /// The reasoning effort currently set (empty = unset, nothing
+    /// sent; a stored "auto" reads as unset too, while a literal
+    /// "off" stays `off` — it is a level of its own, sent as-is).
     fn current_effort(&self) -> String {
         let raw = match self.defs.iter().find(|d| d.key == "reasoning_effort") {
             Some(d) => self.value(d).as_str().unwrap_or("").trim().to_lowercase(),
             None => String::new(),
         };
-        if raw == "off" || raw == "auto" {
+        if raw == "auto" {
             String::new()
         } else {
             raw
+        }
+    }
+
+    /// An unset effort on a model that declares `off` becomes a stored
+    /// `off`: shown as off and meant off, but unset sends nothing and
+    /// the model's own default (often thinking) applies instead.
+    /// Called when a model is picked and before saving, the two
+    /// moments the fetched list is in hand; a model whose list was
+    /// never fetched keeps the unset state.
+    fn normalize_declared_off(&mut self) {
+        let Some(j) = self.defs.iter().position(|d| d.key == "reasoning_effort") else {
+            return;
+        };
+        if !self.current_effort().is_empty() {
+            return;
+        }
+        let model = self.current_model();
+        let entry = self
+            .cached_models()
+            .and_then(|l| l.iter().find(|m| m.id == model))
+            .cloned();
+        if self
+            .offered_efforts(&model, entry.as_ref())
+            .iter()
+            .any(|e| e == "off")
+        {
+            self.set_param(j, Value::String("off".to_string()));
         }
     }
 
@@ -650,6 +677,9 @@ impl Tui {
                 cleared = format!("; reasoning effort '{effort}' cleared ({id} does not take it)");
             }
         }
+        // Unset on a model that declares `off` becomes a stored `off`
+        // (see `normalize_declared_off`).
+        self.normalize_declared_off();
         let msg = match ctx {
             Some(n) => format!(
                 "model set to {} (context {}: press c to use it as Context size; s saves){}",
@@ -794,16 +824,17 @@ impl Tui {
                     }
                     ParamKind::Text { .. } => {
                         if d.key == "reasoning_effort" {
-                            // Manual level entry: normalized to the
-                            // off level or one lowercase token; any
-                            // other single token is stored as typed
-                            // (the server is the judge of it).
+                            // Manual level entry: normalized to unset
+                            // (empty or `auto`) or one lowercase token;
+                            // `off` stays `off` — it is a level models
+                            // declare, sent as-is. Any other single token
+                            // is stored as typed (the server judges it).
                             let v = text.trim().to_lowercase();
-                            let v = if v.is_empty() || v == "off" || v == "auto" {
+                            let v = if v.is_empty() || v == "auto" {
                                 String::new()
                             } else if v.chars().any(|c| c.is_whitespace()) {
                                 return Err(
-                                    "type one level (e.g. low), or empty for off".to_string()
+                                    "type one level (e.g. low), or empty for default".to_string()
                                 );
                             } else {
                                 v
@@ -921,6 +952,7 @@ impl Tui {
                 .map(|c| c.name.clone())
                 .unwrap_or_default();
         }
+        self.normalize_declared_off();
         match self.store.save() {
             Ok(()) => {
                 self.dirty = false;
@@ -1425,9 +1457,10 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
                     let s = d.format(&v);
                     let shown = if d.key == "reasoning_effort" {
                         // A stepped selector, shown like the lorebook
-                        // editor's: `‹ value ›`, `off` when unset (the
-                        // default level: nothing is sent).
-                        let v = if s.trim().is_empty() { "off" } else { s.trim() };
+                        // editor's: `‹ value ›`; unset reads `default`
+                        // (nothing is sent, the model's own default
+                        // applies), while a literal `off` reads `off`.
+                        let v = if s.trim().is_empty() { "default" } else { s.trim() };
                         format!("\u{2039} {} \u{203a}", v)
                     } else if s.is_empty() {
                         "(empty)".to_string()
@@ -2141,7 +2174,7 @@ mod tests {
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
         let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
         // The model's list entry declares only low/high: the selector
-        // offers those first, then the common medium suggestion.
+        // offers exactly those (no guessed suggestions appended).
         let key = t.models_key().unwrap();
         t.models = Some((
             key,
@@ -2156,6 +2189,22 @@ mod tests {
                     efforts: vec!["low".into()],
                     ..ModelEntry::default()
                 },
+                ModelEntry {
+                    id: "offmodel".into(),
+                    efforts: vec!["off".into(), "low".into(), "high".into(), "max".into()],
+                    ..ModelEntry::default()
+                },
+                ModelEntry {
+                    id: "flashmodel".into(),
+                    efforts: vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "xhigh".into(),
+                        "max".into(),
+                    ],
+                    ..ModelEntry::default()
+                },
             ],
         ));
         t.row = t
@@ -2163,7 +2212,7 @@ mod tests {
             .iter()
             .position(|r| matches!(r, Row::Param(i) if t.defs[*i].key == "reasoning_effort"))
             .unwrap();
-        assert_eq!(t.current_effort(), "", "starts at off (the default level)");
+        assert_eq!(t.current_effort(), "", "starts unset (nothing sent)");
         // Enter opens manual text input (for models whose fetched
         // entry declares no levels, a typed custom level is the way
         // to set one); typed values normalize, empty means off.
@@ -2173,21 +2222,25 @@ mod tests {
         assert_eq!(t.current_effort(), "turbo", "typed level stored (normalized)");
         assert!(t.effort_choices().contains(&"turbo".to_string()), "typed level stays steppable");
         t.commit_edit("").unwrap();
-        assert_eq!(t.current_effort(), "", "empty typed level is off");
+        assert_eq!(t.current_effort(), "", "empty typed level is unset");
         t.commit_edit("two words").unwrap_err();
         assert_eq!(t.current_effort(), "", "a multi-word level is refused, editor stays");
-        // Arrows step (and wrap) through off/low/high/medium (the
-        // declared levels first, then the common suggestion).
+        // Arrows step through exactly the declared levels: no guessed
+        // suggestions, and unset is not a level (Enter + empty returns
+        // to it). From unset, Right lands on the first declared level.
+        assert_eq!(t.effort_choices(), ["low", "high"]);
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "low");
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "high");
         t.adjust(1.0);
-        assert_eq!(t.current_effort(), "medium", "common suggestion stays steppable");
-        t.adjust(1.0);
-        assert_eq!(t.current_effort(), "", "wraps back to off");
+        assert_eq!(t.current_effort(), "low", "wraps to the first declared level");
         t.adjust(-1.0);
-        assert_eq!(t.current_effort(), "medium", "wraps back to the last level");
+        assert_eq!(t.current_effort(), "high", "wraps back to the last level");
+        t.commit_edit("").unwrap();
+        assert_eq!(t.current_effort(), "", "empty typed level is unset again");
+        t.adjust(-1.0);
+        assert_eq!(t.current_effort(), "high", "from unset, Left lands on the last declared level");
         // A typed custom level is cleared when picking a model whose
         // fetched entry declares levels that do not include it...
         t.commit_edit("turbo").unwrap();
@@ -2200,6 +2253,25 @@ mod tests {
         t.pick_model("gamma");
         assert_eq!(t.current_effort(), "turbo", "uncovered model keeps the typed level");
         assert_eq!(t.current_model(), "gamma");
+        // A model declaring `off` offers it as a real level (and picking
+        // it with an unset effort stores it, since unset would send
+        // nothing and the model's thinking default would apply)...
+        t.commit_edit("").unwrap();
+        assert_eq!(t.current_effort(), "");
+        t.pick_model("offmodel");
+        assert_eq!(t.current_effort(), "off", "declared off stored on pick");
+        assert_eq!(t.effort_choices(), ["off", "low", "high", "max"]);
+        t.adjust(1.0);
+        assert_eq!(t.current_effort(), "low");
+        t.adjust(-1.0);
+        assert_eq!(t.current_effort(), "off");
+        // ...while a model that does not declare `off` (forced thinking:
+        // the server rejects `off`) offers no off level at all, and a
+        // stored `off` is cleared on pick.
+        t.pick_model("flashmodel");
+        assert_eq!(t.current_effort(), "", "undeclared off cleared on pick");
+        assert_eq!(t.effort_choices(), ["low", "medium", "high", "xhigh", "max"]);
+        assert!(!t.effort_choices().iter().any(|c| c == "off" || c.is_empty()));
     }
 
     #[test]
