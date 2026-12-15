@@ -34,7 +34,7 @@ impl App {
                 return;
             }
         };
-        self.jobs.summary_job = Some(summary::Job {
+        self.jobs.set_summary_job(summary::Job {
             plan,
             count: blocks.len(),
             next: 0,
@@ -45,21 +45,24 @@ impl App {
 
     /// Start request `job.next` of the running `/summarize`.
     pub(super) async fn start_summary_pass(&mut self) {
-        let (part, so_far, target, pass, passes) = match self.jobs.summary_job.as_ref() {
-            Some(j) if j.next < j.plan.parts.len() => (
-                j.plan.parts[j.next].clone(),
-                j.so_far.clone(),
-                j.plan.target,
-                j.next,
-                j.plan.parts.len(),
-            ),
-            _ => {
-                self.jobs.summary_job = None;
-                return;
-            }
+        let Some((part, so_far, target, pass, passes)) =
+            self.jobs.summary_job().and_then(|j| {
+                (j.next < j.plan.parts.len()).then(|| {
+                    (
+                        j.plan.parts[j.next].clone(),
+                        j.so_far.clone(),
+                        j.plan.target,
+                        j.next,
+                        j.plan.parts.len(),
+                    )
+                })
+            })
+        else {
+            self.jobs.clear_summary_job();
+            return;
         };
         let Some(c) = self.conn.clone() else {
-            self.jobs.summary_job = None;
+            self.jobs.clear_summary_job();
             self.set_status(NO_CONNECTION, true);
             return;
         };
@@ -83,13 +86,12 @@ impl App {
         let direct = match conn::build_request(&c, &tp.prompt, &tp.messages, &tp.stop) {
             Ok(r) => r,
             Err(e) => {
-                self.jobs.summary_job = None;
+                self.jobs.clear_summary_job();
                 self.set_status(format!("{:#}", e), true);
                 return;
             }
         };
-        self.jobs.gen_id += 1;
-        let id = self.jobs.gen_id;
+        let id = self.jobs.bump_id();
         let tx = self.gen_tx.clone();
         let handle = self.session.spawn(conn::run(
             direct,
@@ -121,7 +123,7 @@ impl App {
     /// A request of `/summarize` ended: go on with the next one, or put the
     /// finished summary into the chat.
     pub(super) async fn finish_summary_pass(&mut self, p: Pending, outcome: Outcome) {
-        let Some(mut job) = self.jobs.summary_job.take() else {
+        let Some(mut job) = self.jobs.take_summary_job() else {
             return;
         };
         match outcome {
@@ -149,7 +151,7 @@ impl App {
         job.so_far = text;
         job.next += 1;
         if job.next < job.plan.parts.len() {
-            self.jobs.summary_job = Some(job);
+            self.jobs.set_summary_job(job);
             self.start_summary_pass().await;
         } else {
             self.apply_summary(job, p.started).await;

@@ -24,7 +24,7 @@ impl App {
             self.apply_prompt_view(&tp);
             return;
         }
-        self.jobs.pending_prompt_view = Some(stamp);
+        self.jobs.set_pending_view(stamp);
         self.dispatch_prompt_job(inputs, stamp);
     }
 

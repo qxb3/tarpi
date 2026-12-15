@@ -176,15 +176,7 @@ mod tests {
             "Tarpi",
             &["*waves.* \"Hello there.\"".to_string()],
         ));
-        let (tx, _rx) = tokio::sync::mpsc::channel(16);
-        App::new(
-            settings,
-            character,
-            state,
-            tx,
-            std::sync::Arc::new(crate::services::Services::new().unwrap()),
-            3.2,
-        )
+        App::for_test(settings, character, state)
     }
 
     fn screen(app: &mut App, width: u16, height: u16) -> String {

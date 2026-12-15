@@ -106,7 +106,7 @@ impl App {
         // A download that is still going has nowhere to land: forget
         // it here (the session drain at teardown cancels/aborts the
         // fetch job, and its late report finds no loop attached).
-        self.jobs.import_running = None;
+        self.jobs.end_import();
         // Flush-before-exit: the newest snapshot reaches disk (or
         // the loss is reported) before the screen goes away.
         self.flush_chat_with(Duration::from_secs(10)).await;
@@ -180,7 +180,6 @@ mod tests {
     use crate::character::Character;
 
     fn test_app() -> App {
-        let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let chat = ChatState {
             avatar: String::new(),
             char_name: String::new(),
@@ -188,14 +187,7 @@ mod tests {
             header: serde_json::json!({}),
             messages: Vec::new(),
         };
-        App::new(
-            serde_json::json!({}),
-            Character::default(),
-            chat,
-            tx,
-            std::sync::Arc::new(crate::services::Services::new().unwrap()),
-            4.0,
-        )
+        App::for_test(serde_json::json!({}), Character::default(), chat)
     }
 
     #[test]

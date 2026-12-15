@@ -2,16 +2,18 @@
 //!
 //! These slots used to be loose fields on `App`, so "a reply is running" meant
 //! "`pending` happens to be `Some`" and nothing tied the reply, its abort
-//! handle, its id and the prompt build that produced it together. They live
-//! in `Jobs` now: [`Jobs::pending`] is private and the transitions go through
-//! [`Jobs::begin`] / [`Jobs::finish`], so the invariant — a reply is running
-//! exactly while `pending` is set, and its abort handle is set and cleared
-//! with it — has one home (and one test) instead of a convention spread over
-//! every handler.
+//! handle, its id and the prompt build that produced it together.
 //!
-//! The other slots (a prompt being built, a `/prompt` view, a `/summarize`
-//! run, an `/import` fetch, the backend's token counts) are grouped here too:
-//! they are all "something is in flight", not chat state.
+//! Now every field is private and the only way in is a named transition:
+//! [`Jobs::begin`] / [`Jobs::finish`] for the reply, [`Jobs::bump_id`] for a
+//! new generation, [`Jobs::drop_prompt_jobs`] for a cancelled build,
+//! [`Jobs::take_summary_job`] and friends for `/summarize`, [`Jobs::begin_import`]
+//! / [`Jobs::end_import`] for `/import`, and [`Jobs::record_tokens`] for the
+//! backend's own count. A handler can no longer set half of an invariant by
+//! assigning one field: "a reply is running" and its abort handle move
+//! together, a cancelled generation moves the id that makes its late events
+//! stale, and a prompt that is dropped is dropped with the token that cancels
+//! its build.
 
 use std::time::Instant;
 use tokio::task::AbortHandle;
@@ -24,28 +26,30 @@ pub struct Jobs {
     /// The reply being written; the single source of "a reply is running".
     pending: Option<Pending>,
     /// The generation task's abort handle, set with `pending`.
-    pub(super) gen_handle: Option<AbortHandle>,
+    gen_handle: Option<AbortHandle>,
     /// Id of the generation, so events from an abandoned one are ignored.
-    pub(super) gen_id: u64,
+    gen_id: u64,
     /// A generation dispatched to the Prompt lane, awaiting its prompt.
-    pub(super) pending_prompt: Option<PendingGen>,
+    pending_prompt: Option<PendingGen>,
     /// A `/prompt` view dispatch awaiting its prompt.
-    pub(super) pending_prompt_view: Option<crate::services::Stamp>,
+    pending_prompt_view: Option<crate::services::Stamp>,
     /// Cancellation for the in-flight prompt build, if any.
-    pub(super) prompt_token: Option<CancellationToken>,
+    prompt_token: Option<CancellationToken>,
     /// A running `/summarize` (its passes are generated one after the other).
-    pub(super) summary_job: Option<crate::summary::Job>,
+    summary_job: Option<crate::summary::Job>,
     /// A running `/import` fetch and when it started.
-    pub(super) import_running: Option<Instant>,
+    import_running: Option<Instant>,
     /// Tokens the backend reported for the reply that just finished, until
     /// `update_stats` pins them to the chat as it is then.
-    pub(super) reported_pending: Option<usize>,
+    reported_pending: Option<usize>,
     /// `(prompt_fingerprint, tokens)`: the backend's own count, valid while
     /// the chat is exactly as it was when the reply finished.
-    pub(super) reported: Option<(u64, usize)>,
+    reported: Option<(u64, usize)>,
 }
 
 impl Jobs {
+    // ---- the reply being written -------------------------------------------
+
     /// Whether a reply is being written right now.
     pub fn is_generating(&self) -> bool {
         self.pending.is_some()
@@ -65,19 +69,46 @@ impl Jobs {
     /// handler can see one without the other.
     pub fn begin(&mut self, pending: Pending, handle: AbortHandle) {
         debug_assert!(!self.is_generating(), "a reply is already running");
-        self.set_pending(pending);
+        self.pending = Some(pending);
         self.gen_handle = Some(handle);
     }
 
-    /// Take the reply without touching its handle (a test that puts it
-    /// back, or a path that clears the handle itself).
-    pub fn take_pending(&mut self) -> Option<Pending> {
-        self.pending.take()
+    /// Take the finished reply and clear its abort handle. `None` when no
+    /// reply was running (a late event from an abandoned generation).
+    pub fn finish(&mut self) -> Option<Pending> {
+        let pending = self.pending.take();
+        self.gen_handle = None;
+        pending
+    }
+
+    /// Take the abort handle (to cancel the job), leaving the reply in place.
+    pub fn take_handle(&mut self) -> Option<AbortHandle> {
+        self.gen_handle.take()
+    }
+
+    /// The id of the current (or last) generation.
+    pub fn id(&self) -> u64 {
+        self.gen_id
+    }
+
+    /// Move to a new generation id and return it: events stamped with an
+    /// earlier id are stale from now on.
+    pub fn bump_id(&mut self) -> u64 {
+        self.gen_id += 1;
+        self.gen_id
     }
 
     /// Park a reply without a handle (tests build one directly).
+    #[cfg(test)]
     pub fn set_pending(&mut self, pending: Pending) {
         self.pending = Some(pending);
+    }
+
+    /// Take the reply being written without touching its handle (tests
+    /// mutate the reveal state and put it back with `set_pending`).
+    #[cfg(test)]
+    pub fn take_pending(&mut self) -> Option<Pending> {
+        self.pending.take()
     }
 
     /// Forget the running reply (tests build a screen mid-reply).
@@ -86,17 +117,125 @@ impl Jobs {
         self.pending = None;
     }
 
-    /// Take the finished reply and clear its abort handle. `None` when no
-    /// reply was running (a late event from an abandoned generation).
-    pub fn finish(&mut self) -> Option<Pending> {
-        let pending = self.take_pending();
-        self.gen_handle = None;
-        pending
+    // ---- a dispatch waiting for its prompt build ---------------------------
+
+    /// The generation waiting for its prompt, if any.
+    pub fn pending_prompt(&self) -> Option<&PendingGen> {
+        self.pending_prompt.as_ref()
     }
 
-    /// Take the abort handle (to cancel the job), leaving the reply in place.
-    pub fn take_handle(&mut self) -> Option<AbortHandle> {
-        self.gen_handle.take()
+    /// Remember a generation that is waiting for its prompt build.
+    pub fn set_pending_prompt(&mut self, pending: PendingGen) {
+        self.pending_prompt = Some(pending);
+    }
+
+    /// Take the waiting generation (its prompt has arrived).
+    pub fn take_pending_prompt(&mut self) -> Option<PendingGen> {
+        self.pending_prompt.take()
+    }
+
+    /// Remember a `/prompt` view that is waiting for its build.
+    pub fn set_pending_view(&mut self, stamp: crate::services::Stamp) {
+        self.pending_prompt_view = Some(stamp);
+    }
+
+    /// Take the waiting view if it belongs to `job_id`; `false` (and nothing
+    /// taken) when the build belongs to a newer dispatch.
+    pub fn take_view_for(&mut self, job_id: u64) -> bool {
+        if self.pending_prompt_view.map(|s| s.job_id) == Some(job_id) {
+            self.pending_prompt_view = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remember the cancellation token of the prompt build being dispatched.
+    pub fn set_prompt_token(&mut self, token: CancellationToken) {
+        self.prompt_token = Some(token);
+    }
+
+    /// Cancel and forget the prompt build in flight (if any).
+    pub fn cancel_prompt_build(&mut self) {
+        if let Some(token) = self.prompt_token.take() {
+            token.cancel();
+        }
+    }
+
+    /// A generation was cancelled: its prompt build is dropped with its
+    /// token, together with any dispatch waiting for that prompt.
+    pub fn drop_prompt_jobs(&mut self) {
+        self.cancel_prompt_build();
+        self.pending_prompt = None;
+        self.pending_prompt_view = None;
+    }
+
+    // ---- /summarize --------------------------------------------------------
+
+    /// The running `/summarize`, if any.
+    pub fn summary_job(&self) -> Option<&crate::summary::Job> {
+        self.summary_job.as_ref()
+    }
+
+    /// Start (or continue) a `/summarize`.
+    pub fn set_summary_job(&mut self, job: crate::summary::Job) {
+        self.summary_job = Some(job);
+    }
+
+    /// Take the running `/summarize` (a pass finished, or it was stopped).
+    pub fn take_summary_job(&mut self) -> Option<crate::summary::Job> {
+        self.summary_job.take()
+    }
+
+    /// Forget the running `/summarize` (it cannot go on).
+    pub fn clear_summary_job(&mut self) {
+        self.summary_job = None;
+    }
+
+    // ---- /import -----------------------------------------------------------
+
+    /// Whether an `/import` fetch is still running.
+    pub fn is_importing(&self) -> bool {
+        self.import_running.is_some()
+    }
+
+    /// When the running `/import` started (for the status row).
+    pub fn import_started(&self) -> Option<Instant> {
+        self.import_running
+    }
+
+    /// Mark an `/import` fetch as running.
+    pub fn begin_import(&mut self) {
+        debug_assert!(!self.is_importing(), "an import is already running");
+        self.import_running = Some(Instant::now());
+    }
+
+    /// The `/import` fetch is over (landed, failed or abandoned).
+    pub fn end_import(&mut self) {
+        self.import_running = None;
+    }
+
+    // ---- the backend's own token count ------------------------------------
+
+    /// Record the count the backend reported for the reply that just finished,
+    /// until the chat is recounted against the prompt fingerprint.
+    pub fn set_reported_pending(&mut self, tokens: usize) {
+        self.reported_pending = Some(tokens);
+    }
+
+    /// Take the reported count waiting to be pinned to the chat.
+    pub fn take_reported_pending(&mut self) -> Option<usize> {
+        self.reported_pending.take()
+    }
+
+    /// Pin a backend count to the prompt fingerprint it was reported for.
+    pub fn record_tokens(&mut self, prompt_fingerprint: u64, tokens: usize) {
+        self.reported = Some((prompt_fingerprint, tokens));
+    }
+
+    /// The backend's count for the prompt fingerprint it belongs to.
+    pub fn reported(&self) -> Option<(u64, usize)> {
+        self.reported
     }
 }
 
@@ -119,7 +258,10 @@ mod tests {
         let jobs = Jobs::default();
         assert!(!jobs.is_generating());
         assert!(jobs.pending().is_none());
-        assert!(jobs.gen_handle.as_ref().is_none());
+        assert!(jobs.gen_handle.is_none());
+        assert!(jobs.pending_prompt().is_none());
+        assert!(jobs.summary_job().is_none());
+        assert!(!jobs.is_importing());
     }
 
     #[test]
@@ -127,13 +269,13 @@ mod tests {
         let mut jobs = Jobs::default();
         jobs.begin(Pending::streamed("hello"), dummy_handle());
         assert!(jobs.is_generating());
-        assert!(jobs.gen_handle.as_ref().is_some());
+        assert!(jobs.gen_handle.is_some());
         assert_eq!(jobs.pending().unwrap().text, "hello");
 
         let done = jobs.finish().expect("the reply is there");
         assert_eq!(done.text, "hello");
         assert!(!jobs.is_generating());
-        assert!(jobs.gen_handle.as_ref().is_none(), "the handle goes with the reply");
+        assert!(jobs.gen_handle.is_none(), "the handle goes with the reply");
     }
 
     #[test]
@@ -151,7 +293,8 @@ mod tests {
         jobs.begin(Pending::streamed("second"), dummy_handle());
         // The first generation's late event calls finish; it takes the
         // second reply only because `begin` is the one place that sets it,
-        // and `spawn_generation` guards on `gen_id` before getting here.
+        // and `spawn_generation` guards on the generation id before getting
+        // here.
         assert!(jobs.finish().is_some());
         assert!(!jobs.is_generating());
     }
@@ -162,6 +305,73 @@ mod tests {
         jobs.begin(Pending::streamed("x"), dummy_handle());
         assert!(jobs.take_handle().is_some());
         assert!(jobs.is_generating(), "cancelling must not drop the reply");
-        assert!(jobs.gen_handle.as_ref().is_none());
+        assert!(jobs.gen_handle.is_none());
+    }
+
+    #[test]
+    fn bumping_the_id_makes_earlier_events_stale() {
+        let mut jobs = Jobs::default();
+        let first = jobs.bump_id();
+        assert_eq!(jobs.id(), first);
+        let second = jobs.bump_id();
+        assert!(second > first, "an id is never reused");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_view_is_taken_only_by_its_own_job() {
+        let mut jobs = Jobs::default();
+        jobs.set_pending_view(crate::services::Stamp {
+            session: 1,
+            chat_rev: 2,
+            settings_rev: 3,
+            preset_rev: 4,
+            conn_rev: 5,
+            job_id: 7,
+        });
+        assert!(!jobs.take_view_for(6), "another dispatch must not consume it");
+        assert!(jobs.take_view_for(7));
+        assert!(!jobs.take_view_for(7), "it is taken once");
+    }
+
+    #[test]
+    fn dropping_a_prompt_job_drops_the_dispatch_and_cancels_the_build() {
+        let mut jobs = Jobs::default();
+        let token = CancellationToken::new();
+        jobs.set_prompt_token(token.clone());
+        jobs.set_pending_view(crate::services::Stamp {
+            session: 1,
+            chat_rev: 2,
+            settings_rev: 3,
+            preset_rev: 4,
+            conn_rev: 5,
+            job_id: 1,
+        });
+        jobs.drop_prompt_jobs();
+        assert!(token.is_cancelled(), "the build is stopped, not leaked");
+        assert!(jobs.pending_prompt().is_none());
+        assert!(!jobs.take_view_for(1), "the waiting view is gone too");
+    }
+
+    #[test]
+    fn the_reported_count_waiting_for_the_chat_round_trip_is_taken_once() {
+        let mut jobs = Jobs::default();
+        jobs.set_reported_pending(42);
+        assert_eq!(jobs.take_reported_pending(), Some(42));
+        assert_eq!(jobs.take_reported_pending(), None);
+        jobs.record_tokens(9, 42);
+        assert_eq!(jobs.reported(), Some((9, 42)));
+    }
+
+    #[test]
+    fn an_import_runs_one_at_a_time() {
+        let mut jobs = Jobs::default();
+        assert!(jobs.import_started().is_none());
+        jobs.begin_import();
+        assert!(jobs.is_importing());
+        assert!(jobs.import_started().is_some());
+        jobs.end_import();
+        assert!(!jobs.is_importing());
+        assert!(jobs.import_started().is_none());
     }
 }

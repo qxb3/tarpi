@@ -46,7 +46,7 @@ impl App {
             return;
         };
         let services = self.services.clone();
-        self.jobs.prompt_token = Some(self.session.child());
+        self.jobs.set_prompt_token(self.session.child());
         // Wait (before taking a lane permit, so the engine build itself
         // can progress) for the engine built for this preset revision:
         // a prompt dispatched during the deferred startup compile still
@@ -117,8 +117,7 @@ impl App {
         impersonate: bool,
         box_before: String,
     ) {
-        self.jobs.gen_id += 1;
-        let id = self.jobs.gen_id;
+        let id = self.jobs.bump_id();
         let tx = self.gen_tx.clone();
         self.pending_thinking_flipped = false;
         // Session-owned (not a bare spawn): the handle only exists so
@@ -155,11 +154,11 @@ impl App {
     /// or `/prompt` view it was dispatched for (matched by job id), if
     /// its stamp is still current. Returns whether anything consumed it.
     pub(crate) fn apply_prompt_ready(&mut self, stamp: &Stamp, tp: &textgen::TgPrompt) -> bool {
-        if let Some(pg) = &self.jobs.pending_prompt {
+        if let Some(pg) = self.jobs.pending_prompt() {
             if pg.stamp.job_id != stamp.job_id {
                 return false; // superseded by a newer dispatch; keep waiting for it
             }
-            let pg = self.jobs.pending_prompt.take().expect("checked above");
+            let pg = self.jobs.take_pending_prompt().expect("checked above");
             if !self.stamp_current(stamp) {
                 self.set_status("superseded prompt dropped", false);
                 return true;
@@ -179,12 +178,7 @@ impl App {
             }
             return true;
         }
-        if self.jobs.pending_prompt_view
-            .as_ref()
-            .map(|s| s.job_id)
-            == Some(stamp.job_id)
-        {
-            self.jobs.pending_prompt_view = None;
+        if self.jobs.take_view_for(stamp.job_id) {
             if self.stamp_current(stamp) {
                 self.apply_prompt_view(tp);
             }
@@ -264,9 +258,7 @@ impl App {
     /// lands, so typing there is disabled (Esc still stops it).
     pub(crate) fn impersonating(&self) -> bool {
         self.jobs.pending().is_some_and(|p| p.impersonate)
-            || self.jobs.pending_prompt
-                .as_ref()
-                .is_some_and(|pg| pg.impersonate)
+            || self.jobs.pending_prompt().is_some_and(|pg| pg.impersonate)
     }
 
     /// Stream the revealed impersonation straight into the input box as
@@ -378,7 +370,7 @@ impl App {
         }
         let stamp = self.stamp();
         let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
-        self.jobs.pending_prompt = Some(PendingGen {
+        self.jobs.set_pending_prompt(PendingGen {
             stamp,
             conn: c,
             replace_last,
@@ -429,7 +421,7 @@ impl App {
 
     pub async fn on_gen_event(&mut self, msg: GenMsg) {
         let (id, ev) = msg;
-        if id != self.jobs.gen_id || !self.jobs.is_generating() {
+        if id != self.jobs.id() || !self.jobs.is_generating() {
             return; // stale event from a stopped generation
         }
         match ev {
@@ -456,7 +448,8 @@ impl App {
                 // reply is: that is the chat's size, as the backend counts it.
                 // (A summary pass is about other text.)
                 if self.jobs.pending().is_some_and(|p| !p.summary) {
-                    self.jobs.reported_pending = Some(u.prompt_tokens + u.completion_tokens);
+                    self.jobs
+                        .set_reported_pending(u.prompt_tokens + u.completion_tokens);
                 }
             }
             GenEvent::Done => self.end_generation(Outcome::Done).await,
@@ -487,16 +480,12 @@ impl App {
 
     pub(super) async fn cancel_generation(&mut self) {
         // A prompt build still in flight is dropped with the generation.
-        if let Some(tok) = self.jobs.prompt_token.take() {
-            tok.cancel();
-        }
-        self.jobs.pending_prompt = None;
-        self.jobs.pending_prompt_view = None;
+        self.jobs.drop_prompt_jobs();
         if let Some(h) = self.jobs.take_handle() {
             h.abort();
         }
         // Any events still in flight belong to the old id and will be ignored.
-        self.jobs.gen_id += 1;
+        self.jobs.bump_id();
         self.finish_generation(Outcome::Stopped).await;
     }
 

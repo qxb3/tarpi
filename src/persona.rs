@@ -78,6 +78,15 @@ fn slug(name: &str) -> String {
     crate::store::slug(name, "persona", 40)
 }
 
+/// What a fresh install starts with: [`current`]'s fallback when no persona
+/// file exists. Building a screen without a config directory uses this too
+/// (see `app::seed`), so it behaves like an install that has never been
+/// edited.
+#[cfg(test)]
+pub fn initial() -> Persona {
+    fallback()
+}
+
 /// What you are before any persona has been saved: shown in the list so it is
 /// never empty, written to disk only when it is edited.
 fn fallback() -> Persona {

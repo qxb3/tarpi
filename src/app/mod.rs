@@ -52,6 +52,7 @@ mod pickers;
 mod preset_ui;
 mod prompt_view;
 mod render;
+mod seed;
 mod spellcheck;
 mod status;
 mod summarize;
@@ -110,6 +111,7 @@ pub(crate) use self::types::SPELL_DELAY;
 use self::connection::backend_info;
 use self::jobs::Jobs;
 use self::layout::Layout;
+use self::seed::Seed;
 use self::types::*;
 
 pub struct App {
@@ -400,145 +402,40 @@ impl App {
         persona::normalize(&mut settings);
         sysprompt::normalize(&mut settings);
         formatting::normalize(&mut settings);
-        let (user_name, persona_title) = {
-            let p = persona::current();
-            (p.name, p.title)
-        };
-        let pi = crate::settings::PersonaInjection::from_settings(&settings);
-        let (persona, persona_position) = (pi.description, pi.position);
-        let (source, model, label) = backend_info(&settings);
-        let tokens = tokens::Counter::new(services.clone());
-        let health = Health::new_with_http(services.http.clone());
-        let chat_writer = services.writer_for(
-            &crate::chatstore::path_for(&chat.avatar, &chat.file)
-                .unwrap_or_else(|_| std::path::PathBuf::from(&chat.file)),
-        );
-        let mut app = App {
+        let seed = Seed::read(&settings, &chat, &services);
+        App::assemble(
             settings,
             character,
-            user_name,
-            persona_title,
-            persona,
-            persona_position,
             chat,
-            input: Input::default(),
-            scroll: 0,
-            jobs: Jobs::default(),
-            layout: Layout::default(),
-            status: None,
-            next_nudge: None,
-            next_impersonate: false,
-            edit_mode: false,
-            thinking_toggled: std::collections::HashSet::new(),
-            reasoning_ranges: Vec::new(),
-            pending_thinking_flipped: false,
-            pending_reasoning_range: None,
-            import_ask: None,
-            import_pending: Vec::new(),
-            exit_note: None,
             gen_tx,
             services,
-            session: Session::new(),
-            chat_rev: 0,
-            settings_rev: 0,
-            preset_rev: 0,
-            conn_rev: 0,
-            next_job_id: 0,
-            chat_writer,
-            effects: Vec::new(),
-            inbox_tx: None,
-            dirty_rev: 0,
-            should_quit: false,
-            mouse: true,
-            touch: false,
-            max_rows: 0,
-            kbd_up: false,
-            mouse_back_at: None,
-            exit_to: None,
-            open_api: false,
-            open_formatting: false,
-            open_lore: false,
-            show_help: false,
-            prompt_view: None,
-            card_modal: None,
-            image_modal: None,
-            picker: None,
-            startup_pick: false,
-            pos_edit: None,
-            lore_ask: None,
-            greet_ask: None,
-            greet_edit: None,
-            lore_pending: Vec::new(),
-            persona_edit: None,
-            sys_edit: None,
-            preset: crate::preset::current(),
-            regex_engine: std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
-            engine_watch: tokio::sync::watch::channel((
-                0,
-                std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
-            ))
-            .0,
-            engine_deferred: false,
-            preset_fingerprint: None,
-            persona_snapshot: crate::persona::current(),
-            sysprompt_snapshot: crate::sysprompt::current(),
-            formatting_snapshot: crate::formatting::Formatting::load()
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            file_check_running: false,
-            regex_cache: std::collections::HashMap::new(),
-            preset_screen: None,
-            preset_form_edit: None,
-            preset_block_edit: None,
-            note_edit: false,
-            vector_edit: false,
-            config_edit: false,
-            one_shot_armed: false,
-            editing: None,
-            tokens,
-            prompt_text: String::new(),
-            prompt_fp: None,
-            settings_ver: 0,
-            conn: None,
-            stats: ChatStats::default(),
-            stats_at: None,
-            reveal: None,
-            comp: Comp::default(),
-            hist: History::load(),
-            hist_pos: None,
-            hist_draft: String::new(),
-            command_menu: true,
-            spell: None,
-            spell_menu: None,
-            spell_key: 0,
-            spell_since: Instant::now(),
-            path_cache: crate::pathcomp::Cache::default(),
-            path_open: false,
-            input_scroll: None,
-            press: None,
-            vim: true,
-            tap_move_cursor: true,
-            tap_open_keyboard: true,
-            msg_sep: Some('\u{254C}'),
-            wheel_burst: None,
             chars_per_token,
-            model,
-            source,
-            label,
-            server: String::new(),
-            health,
-        };
-        // Defer the regex-engine compile (26-script presets take ~600 ms):
-        // the first frame must not wait for it. `main` kicks the
-        // background build right after attaching the inbox; prompt jobs
-        // wait on `engine_watch` for their revision (see generation.rs).
-        app.engine_deferred = app.preset.is_some();
-        app.preset_fingerprint = app
-            .preset
-            .as_ref()
-            .and_then(|p| crate::preset::disk_fingerprint(&p.id));
-        app.update_stats();
-        app
+            seed,
+        )
+    }
+
+    /// A screen built without a world behind it: the settings it is handed are
+    /// normalized in memory, and the active persona, preset, system prompt and
+    /// history are the same defaults a fresh install would produce. Nothing is
+    /// read from or written to the config directory (see `seed.rs`).
+    #[cfg(test)]
+    pub fn for_test(settings: Value, character: Character, chat: ChatState) -> App {
+        let mut settings = settings;
+        let p = crate::persona::initial();
+        crate::persona::write_fields(&mut settings, &p);
+        crate::sysprompt::write_fields(&mut settings, &None);
+        crate::formatting::Formatting::default().apply(&mut settings);
+        let services = std::sync::Arc::new(Services::new().expect("an HTTP client"));
+        let seed = Seed::in_memory(&settings, &services);
+        let (gen_tx, _gen_rx) = tokio::sync::mpsc::channel(16);
+        App::assemble(
+            settings,
+            character,
+            chat,
+            gen_tx,
+            services,
+            4.0,
+            seed,
+        )
     }
 }

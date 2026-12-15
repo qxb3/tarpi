@@ -416,7 +416,6 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn app() -> App {
-        let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let chat = ChatState {
             avatar: String::new(),
             char_name: String::new(),
@@ -424,14 +423,7 @@ mod tests {
             header: serde_json::json!({}),
             messages: Vec::new(),
         };
-        App::new(
-            serde_json::json!({}),
-            Character::default(),
-            chat,
-            tx,
-            std::sync::Arc::new(crate::services::Services::new().unwrap()),
-            4.0,
-        )
+        App::for_test(serde_json::json!({}), Character::default(), chat)
     }
 
     #[tokio::test]
@@ -474,7 +466,7 @@ mod tests {
         p.box_before = "my draft".to_string();
         a.jobs.set_pending(p);
         // A chunk arrives: the revealed text lands in the box live.
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Chunk("world".to_string(), 1)))
+        a.on_gen_event((a.jobs.id(), GenEvent::Chunk("world".to_string(), 1)))
             .await;
         assert_eq!(a.input.text, "hello world", "streamed straight into the box");
         assert!(a.jobs.is_generating(), "still generating");
@@ -499,7 +491,7 @@ mod tests {
         p.impersonate = true;
         p.box_before = "my draft".to_string();
         a.jobs.set_pending(p);
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Error("boom".to_string())))
+        a.on_gen_event((a.jobs.id(), GenEvent::Error("boom".to_string())))
             .await;
         assert!(!a.jobs.is_generating());
         assert_eq!(a.input.text, "my draft", "failure restores the draft");
@@ -715,7 +707,7 @@ mod tests {
         let before = a.chat.messages.len();
         // The stream is over, but two tokens are still undrawn: the reply
         // must not land whole yet.
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
         assert!(a.jobs.is_generating(), "reply finished while tokens were still undrawn");
         assert_eq!(a.chat.messages.len(), before);
         // Ticks draw the rest out; only then does the reply complete.
@@ -739,7 +731,7 @@ mod tests {
         p.impersonate = true;
         p.reveal(0, Instant::now());
         a.jobs.set_pending(p);
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
         assert!(!a.jobs.is_generating());
         assert_eq!(a.chat.messages.len(), before, "chat file content unchanged");
         assert_eq!(a.input.text, "I was just thinking that too.");
@@ -755,9 +747,9 @@ mod tests {
         let mut p = pending_with(&[("the reply", 1)]);
         p.reveal(0, Instant::now());
         a.jobs.set_pending(p);
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Reason("because reasons".into())))
+        a.on_gen_event((a.jobs.id(), GenEvent::Reason("because reasons".into())))
             .await;
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
         let last = a.chat.messages.last().expect("reply landed");
         assert_eq!(
             crate::chat::reasoning_of(last),
@@ -777,9 +769,9 @@ mod tests {
             let mut p = pending_with(&[("the reply", 1)]);
             p.reveal(0, Instant::now());
             a.jobs.set_pending(p);
-            a.on_gen_event((a.jobs.gen_id, GenEvent::Reason("because reasons".into())))
+            a.on_gen_event((a.jobs.id(), GenEvent::Reason("because reasons".into())))
                 .await;
-            a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+            a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
             let last = a.chat.messages.last().expect("reply landed");
             let stored = crate::chat::reasoning_of(last).map(str::to_string);
             if show {
@@ -1070,7 +1062,7 @@ mod tests {
         let mut p = a.jobs.take_pending().unwrap();
         p.reveal(0, Instant::now());
         a.jobs.set_pending(p);
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
         let last_idx = a.chat.messages.len() - 1;
         assert!(a.thinking_toggled.contains(&last_idx), "flip transferred");
         let text = lines_text(&a.build_lines(80));
@@ -1111,7 +1103,7 @@ mod tests {
         let mut p = pending_with(&[("hi", 1)]);
         p.reveal(0, Instant::now()); // shown, queue empty
         a.jobs.set_pending(p);
-        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
         assert!(!a.jobs.is_generating(), "nothing queued: no reason to wait");
         let last = a.chat.messages.last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hi");
@@ -1241,7 +1233,7 @@ mod tests {
         // (or start) the newer pending generation.
         let mut a = app();
         let newer = a.stamp();
-        a.jobs.pending_prompt = Some(crate::app::types::PendingGen {
+        a.jobs.set_pending_prompt(crate::app::types::PendingGen {
             stamp: newer,
             conn: crate::conn::Connection::new("llamacpp", "t").unwrap(),
             replace_last: false,
@@ -1262,7 +1254,7 @@ mod tests {
             warn: None,
         };
         assert!(!a.apply_prompt_ready(&stale, &tp), "stale job must not apply");
-        assert!(a.jobs.pending_prompt.is_some(), "the newer dispatch is still pending");
+        assert!(a.jobs.pending_prompt().is_some(), "the newer dispatch is still pending");
     }
 
     #[test]
