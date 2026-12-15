@@ -2381,8 +2381,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         a.chars_per_token
     };
     let max_prompt = max_ctx.saturating_sub(amount);
-    let pin_examples = jbool(pu, "pin_examples", false);
-    let strip_examples = jbool(pu, "strip_examples", false);
+    let pin_examples = pu_view.pin_examples;
+    let strip_examples = pu_view.strip_examples;
     let cont_text: String = a
         .continue_text
         .map(|t| subst(t, &ctx).trim_end().to_string())
