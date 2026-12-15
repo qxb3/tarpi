@@ -943,7 +943,7 @@ where
     match std::panic::AssertUnwindSafe(fut).catch_unwind().await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(format!("{e:#}")),
-        Err(p) => Err(format!("generation panicked: {}", panic_message(&p))),
+        Err(p) => Err(format!("panicked ({})", panic_message(&p))),
     }
 }
 

@@ -33,7 +33,6 @@ pub const DEPTH: u8 = 2;
 pub const DEFAULT_SCAN_DEPTH: i64 = 4;
 
 /// Largest file `/lore` imports (a book of thousands of entries is a few MB).
-const MAX_IMPORT: u64 = 64 * 1024 * 1024;
 
 // ------------------------------------------------------------------ model
 
@@ -782,36 +781,6 @@ pub(crate) fn replaces_from<'a>(books: impl Iterator<Item = &'a Book>, avatar: &
 pub struct Imported {
     pub book: Book,
     pub notes: Vec<String>,
-}
-
-/// `/lore` import: a path (`~`, quotes and `\ ` as in `/import`), or JSON
-/// text pasted as it is.
-pub fn import_text(arg: &str) -> Result<Imported> {
-    let t = arg.trim();
-    if t.is_empty() {
-        bail!("type the path of a lorebook or card file");
-    }
-    if t.starts_with('{') {
-        return parse_import(t.as_bytes(), "Imported lorebook");
-    }
-    if t.to_lowercase().starts_with("http://") || t.to_lowercase().starts_with("https://") {
-        bail!("links are not imported here: download the file, then give its path");
-    }
-    let p = crate::import::expand_path(t);
-    let meta = std::fs::metadata(&p).with_context(|| format!("{} not found", p.display()))?;
-    if !meta.is_file() {
-        bail!("{} is not a file", p.display());
-    }
-    if meta.len() > MAX_IMPORT {
-        bail!("{} is too big for a lorebook", p.display());
-    }
-    let bytes = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
-    let stem = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Imported lorebook")
-        .to_string();
-    parse_import(&bytes, &stem)
 }
 
 /// Read a lorebook out of the bytes of a file: a SillyTavern World Info file,

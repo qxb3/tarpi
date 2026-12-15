@@ -1342,6 +1342,32 @@ pub fn sc_import_png_card() {
     s.stop();
 }
 
+pub fn sc_import_lorebook() {
+    let mock = MockServer::start("llamacpp", 10);
+    let src = import_src("importlore");
+    let wi = json!({
+        "name": "Imported Lore",
+        "entries": {
+            "0": {"key": ["accordion"], "content": "LOREFACT-99: the accordion dragon honks at dawn.", "comment": "Accordion"},
+            "1": {"key": ["harbour"], "content": "LOREFACT-100: the harbour bells ring twice.", "comment": "Harbour"}
+        }
+    });
+    std::fs::write(src.join("ImportedLore.json"), serde_json::to_string(&wi).unwrap()).unwrap();
+    let (s, cfg) = launch_chat_simple("importlore", Some(&mock), "llamacpp");
+    type_line(&s, &format!("/import {}", src.join("ImportedLore.json").display()));
+    let hit = s.wait_for_any(&["Imported Lore", "lorebook"], "lorebook imported");
+    check(hit.is_some(), "/import adds a standalone lorebook");
+    let ok = wait_until(Duration::from_secs(5), || {
+        std::fs::read_dir(cfg.join("lorebooks"))
+            .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().contains("Imported") || e.file_name().to_string_lossy().contains("imported")))
+            .unwrap_or(false)
+    });
+    check(ok, "lorebook file saved");
+    type_line(&s, "/lore");
+    check(s.wait_for("Imported Lore", "lore list"), "imported lorebook listed in /lore");
+    s.stop();
+}
+
 pub fn sc_summarize_deletebranch() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["The user was tired; Mirei fed them noodles and listened.".into()]);
@@ -1654,7 +1680,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         "generation",
         &["send_persist", "swipe_flip", "regen_continue", "undo", "impersonate", "stop_generation", "generation_behind_api", "quit_mid_generation", "prompt_window", "backend_error", "no_connection"],
     ),
-    ("imports", &["import_card_tabmenu", "import_duplicate", "import_png"]),
+    ("imports", &["import_card_tabmenu", "import_duplicate", "import_png", "import_lorebook"]),
     ("sync", &["sync_migrate_conflict", "sync_live"]),
     ("audit", &["audit"]),
     ("errors", &["backend_error", "backend_unreachable", "no_connection"]),
@@ -1715,6 +1741,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("import_card_tabmenu", sc_import_card_tabmenu),
         ("import_duplicate", sc_import_duplicate_ask),
         ("import_png", sc_import_png_card),
+        ("import_lorebook", sc_import_lorebook),
         ("summarize_deletebranch", sc_summarize_deletebranch),
         ("one_shot", sc_one_shot),
         ("no_connection", sc_no_connection),

@@ -18,7 +18,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 /// What `/import` with nothing after it says.
-pub const USAGE: &str = "usage: /import <card .png or .json file, or a chub.ai / pygmalion.chat link>";
+pub const USAGE: &str =
+    "usage: /import <character card, lorebook or preset file (.png / .json), a chub.ai / pygmalion.chat link, or JSON text>";
 
 /// What the user gave us.
 #[derive(Debug, PartialEq)]
@@ -43,15 +44,6 @@ enum Kind {
     Json,
 }
 
-impl Kind {
-    fn file_type(self) -> &'static str {
-        match self {
-            Kind::Png => "png",
-            Kind::Json => "json",
-        }
-    }
-}
-
 /// A card that was read and checked, but not written to the characters folder
 /// yet: the duplicate question comes before saving.
 pub struct Ready {
@@ -60,20 +52,96 @@ pub struct Ready {
     pub name: String,
 }
 
-/// Read the card `arg` names: a card file (`.png` / `.json`), a chub.ai /
-/// pygmalion.chat character link, a direct link to a card file, or the card's
-/// JSON text. The card is checked before anything is written; saving is a
-/// separate step (`save`) so that a card whose name is taken can be confirmed
-/// first. A confirmed duplicate gets `-1`, `-2`, ... after its name (see
-/// `charstore::save`).
-pub async fn prepare(arg: &str) -> Result<Ready> {
+/// What `/import` fetched, classified: a character card (saved via
+/// [`plan`], with its lorebook asked about as before), a standalone
+/// lorebook, or an RP preset.
+pub enum Prepared {
+    Card(Ready),
+    Lorebook(LoreReady),
+    Preset(PresetReady),
+}
+
+/// A standalone lorebook's JSON text plus the stem to name it by when
+/// the file carries no name of its own.
+pub struct LoreReady {
+    pub text: String,
+    pub stem: String,
+}
+
+/// An RP preset's JSON bytes plus the stem to name it by when it
+/// carries no name of its own.
+pub struct PresetReady {
+    pub bytes: Vec<u8>,
+    pub stem: String,
+}
+
+/// Fetch and classify what `arg` names: a card, lorebook or preset
+/// file (`.png` / `.json`), a chub.ai / pygmalion.chat character
+/// link, a direct link to such a file, or JSON text itself. Nothing
+/// is written yet; saving is a separate step per kind so that a card
+/// whose name is taken can be confirmed first (`charstore::save`).
+pub async fn prepare(arg: &str) -> Result<Prepared> {
     let (bytes, file_name) = fetch(arg).await?;
-    let name = charstore::card_name(&bytes)?;
-    Ok(Ready {
-        bytes,
-        file_name,
-        name,
-    })
+    classify_bytes(bytes, file_name)
+}
+
+/// Sort fetched bytes into card, lorebook or preset by shape:
+/// PNGs must be cards; JSON is a card when it passes the card check,
+/// a preset when it carries `prompts`/`prompt_order`, and a lorebook
+/// when it carries top-level `entries` (World Info shape or a book).
+fn classify_bytes(bytes: Vec<u8>, file_name: String) -> Result<Prepared> {
+    let stem = PathBuf::from(&file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("import")
+        .to_string();
+    if bytes.starts_with(&PNG_SIG) {
+        validate(&bytes)?;
+        let name = charstore::card_name(&bytes)?;
+        return Ok(Prepared::Card(Ready {
+            bytes,
+            file_name,
+            name,
+        }));
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| anyhow!("not a PNG, and not valid JSON either ({e})"))?;
+    // A spec'd card first; then a book (top-level `entries` — which a
+    // V1 card never has, while a lorebook file often also has a
+    // `name`, so the generic name check must not win over it); then
+    // the generic card check; then a preset by its prompt shape.
+    let is_spec_card = v
+        .get("spec")
+        .and_then(|s| s.as_str())
+        .is_some_and(|s| s.starts_with("chara_card_v"));
+    if is_spec_card {
+        let name = charstore::card_name(&bytes)?;
+        return Ok(Prepared::Card(Ready {
+            bytes,
+            file_name,
+            name,
+        }));
+    }
+    if v.get("entries").is_some() {
+        return Ok(Prepared::Lorebook(LoreReady { text, stem }));
+    }
+    // Presets carry a `name` too, so their prompt shape wins over the
+    // generic V1-card name check below.
+    if v.get("prompts").is_some() || v.get("prompt_order").is_some() {
+        return Ok(Prepared::Preset(PresetReady { bytes, stem }));
+    }
+    if check_card_json(&v).is_ok() {
+        let name = charstore::card_name(&bytes)?;
+        return Ok(Prepared::Card(Ready {
+            bytes,
+            file_name,
+            name,
+        }));
+    }
+    // Nothing matched: surface the card check's specific complaint.
+    check_card_json(&v)?;
+    bail!("not a character card, lorebook or preset")
 }
 
 /// Write a card returned by [`prepare`] into the characters folder, unchanged.
@@ -181,25 +249,21 @@ pub fn plan(ready: Ready) -> Planned {
     }
 }
 
-/// The card's bytes and a file name for it, checked to be a usable card.
+/// The bytes `arg` names (file, link download, or inline JSON text)
+/// and a file name for them. Checking what they *are* is
+/// [`classify_bytes`]'s job, after the fetch.
 async fn fetch(arg: &str) -> Result<(Vec<u8>, String)> {
     match classify(arg)? {
         Source::File(path) => {
             let bytes = std::fs::read(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
-            validate(&bytes)
-                .with_context(|| format!("{} is not a usable character card", path.display()))?;
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "card".to_string());
+                .unwrap_or_else(|| "import.json".to_string());
             Ok((bytes, name))
         }
-        Source::Inline(text) => {
-            let bytes = text.into_bytes();
-            validate(&bytes).context("that JSON is not a usable character card")?;
-            Ok((bytes, "card.json".to_string()))
-        }
+        Source::Inline(text) => Ok((text.into_bytes(), "import.json".to_string())),
         Source::Url(u) => {
             let site = check_url(&u)?;
             let (bytes, name) = match site {
@@ -207,9 +271,8 @@ async fn fetch(arg: &str) -> Result<(Vec<u8>, String)> {
                 Site::Pygmalion => download_pygmalion(&u).await?,
                 Site::Direct => download_direct(&u).await?,
             };
-            let kind = validate(&bytes).context("the downloaded file is not a character card")?;
             let name = if name.is_empty() {
-                format!("card.{}", kind.file_type())
+                "import.json".to_string()
             } else {
                 name
             };
@@ -677,6 +740,41 @@ mod tests {
         );
         assert!(validate(br#"{"entries":{}}"#).is_err());
         assert!(validate(b"hello").is_err());
+    }
+
+    #[test]
+    fn fetched_bytes_classify_as_card_lorebook_or_preset() {
+        // Character card (V1 name shape and PNG).
+        assert!(matches!(
+            classify_bytes(br#"{"name":"A"}"#.to_vec(), "a.json".into()).unwrap(),
+            Prepared::Card(_)
+        ));
+        assert!(matches!(
+            classify_bytes(tiny_card_png("eyJuYW1lIjoiQSJ9"), "a.png".into()).unwrap(),
+            Prepared::Card(_)
+        ));
+        // Standalone lorebooks: ST World Info (entries object) and a
+        // book-shaped file (entries array).
+        assert!(matches!(
+            classify_bytes(br#"{"entries":{"0":{"content":"x"}}}"#.to_vec(), "wi.json".into())
+                .unwrap(),
+            Prepared::Lorebook(_)
+        ));
+        assert!(matches!(
+            classify_bytes(br#"{"name":"B","entries":[{"keys":["k"],"content":"x"}]}"#.to_vec(), "b.json".into())
+                .unwrap(),
+            Prepared::Lorebook(_)
+        ));
+        // RP preset by prompts / prompt_order.
+        assert!(matches!(
+            classify_bytes(br#"{"prompts":[{"identifier":"main"}],"prompt_order":[]}"#.to_vec(), "p.json".into())
+                .unwrap(),
+            Prepared::Preset(_)
+        ));
+        // Garbage and plain images are refused with the card check's
+        // specific reasons.
+        assert!(classify_bytes(b"hello".to_vec(), "x.json".into()).is_err());
+        assert!(classify_bytes(PNG_SIG.to_vec(), "x.png".into()).is_err());
     }
 
     #[test]

@@ -142,7 +142,10 @@ impl Counter {
                     let h = st.actor_handle.take().expect("checked above");
                     st.actor_started = false;
                     match h.now_or_never() {
-                        Some(Err(e)) => Some(format!("token actor failed: {e}")),
+                        Some(Err(e)) if !e.is_cancelled() => Some(format!(
+                            "token counter {}",
+                            crate::services::describe_join_failure(e)
+                        )),
                         _ => None,
                     }
                 } else {

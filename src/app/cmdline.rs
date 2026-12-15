@@ -229,16 +229,16 @@ impl App {
         self.editing.is_none() && self.hist_pos.is_none() && self.input.mode == Mode::Insert
     }
 
-    /// The command whose path the menu is completing (`import` or
-    /// `preset-import`), as typed in the box; `import` when neither
-    /// matches (the menu then cannot be open anyway).
+    /// The command whose path the menu is completing (`import`), as
+    /// typed in the box; `import` when it does not match (the menu
+    /// then cannot be open anyway).
     fn path_cmd(&self) -> &'static str {
         crate::pathcomp::typed_command(&self.input.text)
             .map(|(cmd, _)| cmd)
             .unwrap_or("import")
     }
 
-    /// The path menu of `/import` (and `/preset-import`), when it should
+    /// The path menu of `/import`, when it should
     /// show: Tab opened it (see `path_key`), the box is in INSERT mode and
     /// holds the command and a path (see `pathcomp::typed_arg`) that has
     /// entries. Gives the entries, the highlighted one (the top one until
@@ -287,7 +287,7 @@ impl App {
             // (filled in by Tab): that goes on to the paths.
             let cmd_menu_has_tab = match self.completion() {
                 Some((list, sel, picked)) => {
-                    !(picked && matches!(list[sel].name, "import" | "preset-import"))
+                    !(picked && list[sel].name == "import")
                 }
                 None => false,
             };

@@ -512,7 +512,10 @@ fn drain_effects(
                     let out = match timed {
                         Ok(Ok(Ok(how))) => Ok((how, n)),
                         Ok(Ok(Err(e))) => Err(e),
-                        Ok(Err(_)) => Err("clipboard job failed".to_string()),
+                        Ok(Err(e)) => Err(format!(
+                            "clipboard {}",
+                            crate::services::describe_join_failure(e)
+                        )),
                         Err(_) => {
                             // The timeout reports to the user *now*, but
                             // the blocking copy may keep running: move
@@ -685,7 +688,10 @@ async fn run_tui(
                                         .await;
                                         let out = match res {
                                             Ok(r) => r,
-                                            Err(e) => Err(format!("save job failed: {e}")),
+                                            Err(e) => Err(format!(
+                                                "formatting save {}",
+                                                crate::services::describe_join_failure(e)
+                                            )),
                                         };
                                         let _ = tx
                                             .send(crate::services::UiMsg::FormattingSaved(out))
@@ -786,6 +792,11 @@ async fn run_tui(
                         );
                         dirty = true;
                     }
+                    Some(UiMsg::LorebookImported(res)) => {
+                        app.apply_lorebook_imported(res);
+                        dirty = true;
+                        bypass = true;
+                    }
                     Some(UiMsg::PresetImported(res)) => {
                         app.apply_preset_imported(res);
                         dirty = true;
@@ -809,7 +820,7 @@ async fn run_tui(
                         }
                     }
                     Some(UiMsg::ImportPrepared(res)) => {
-                        app.apply_import_prepared(res);
+                        app.apply_import_prepared(res).await;
                         dirty = true;
                         bypass = true;
                     }

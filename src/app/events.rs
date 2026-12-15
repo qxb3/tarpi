@@ -574,18 +574,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tab_opens_the_path_menu_for_preset_import_too() {
+    async fn tab_opens_the_path_menu_for_import() {
         // A scratch folder with one preset file; Tab after
-        // `/preset-import <path>` opens the menu and fills the entry in,
-        // keeping the `/preset-import` command (not rewriting it to
-        // `/import`).
+        // `/import <path>` opens the menu and fills the entry in.
         let dir = std::env::temp_dir().join(format!("tarpi-presetpath-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("MyPreset.json"), b"{}").unwrap();
         let cleanup = CleanupRm(dir.clone());
 
         let mut a = app();
-        let typed = format!("/preset-import {}/My", dir.display());
+        let typed = format!("/import {}/My", dir.display());
         a.input.text = typed.clone();
         a.input.cursor = typed.chars().count();
         let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
@@ -593,27 +591,17 @@ mod tests {
         assert!(a.path_open);
         assert_eq!(
             a.input.text,
-            format!("/preset-import {}/MyPreset.json", dir.display())
+            format!("/import {}/MyPreset.json", dir.display())
         );
         let (list, _sel, picked) = a.path_completion().expect("menu is showing");
         assert!(picked);
         assert_eq!(list[0].name, "MyPreset.json");
 
-        // And the plain /import path still fills in as /import.
-        let mut b = app();
-        let typed = format!("/import {}/My", dir.display());
-        b.input.text = typed.clone();
-        b.input.cursor = typed.chars().count();
-        assert!(b.path_key(&tab));
-        assert_eq!(
-            b.input.text,
-            format!("/import {}/MyPreset.json", dir.display())
-        );
         drop(cleanup);
     }
 
     #[tokio::test]
-    async fn tab_through_on_key_opens_the_preset_import_path_menu() {
+    async fn tab_through_on_key_opens_the_import_path_menu() {
         // The full key pipeline (not just `path_key`): typing the command
         // and a `~/` path, then Tab, opens the menu and fills the folder.
         let Some(home) = dirs::home_dir() else {
@@ -626,12 +614,12 @@ mod tests {
         let cleanup = CleanupRm(dir.clone());
 
         let mut a = app();
-        let typed = format!("/preset-import ~/{tag}");
+        let typed = format!("/import ~/{tag}");
         a.input.text = typed.clone();
         a.input.cursor = typed.chars().count();
         a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)).await;
         assert!(a.path_open, "Tab should open the path menu: {:?}", a.input.text);
-        assert_eq!(a.input.text, format!("/preset-import ~/{tag}/"));
+        assert_eq!(a.input.text, format!("/import ~/{tag}/"));
         drop(cleanup);
     }
 

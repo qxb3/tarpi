@@ -22,7 +22,8 @@ impl App {
             self.apply_import_prepared(match res {
                 Ok(ready) => Ok(ready),
                 Err(e) => Err(format!("{:#}", e).split_whitespace().collect::<Vec<_>>().join(" ")),
-            });
+            })
+            .await;
             return;
         };
         // Session-owned fetch job (not a bare spawn): it reports over
@@ -45,15 +46,57 @@ impl App {
         });
     }
 
-    /// Apply a finished `/import` fetch (`UiMsg::ImportPrepared`).
-    pub(crate) fn apply_import_prepared(
+    /// Apply a finished `/import` fetch (`UiMsg::ImportPrepared`):
+    /// cards go through the duplicate-check plan as before, lorebooks
+    /// and presets import on their store workers.
+    pub(crate) async fn apply_import_prepared(
         &mut self,
-        res: Result<crate::import::Ready, String>,
+        res: Result<crate::import::Prepared, String>,
     ) {
         self.import_running = None;
         match res {
-            Ok(ready) => self.dispatch_import_plan(ready),
+            Ok(crate::import::Prepared::Card(ready)) => self.dispatch_import_plan(ready),
+            Ok(crate::import::Prepared::Lorebook(lore)) => {
+                self.dispatch_lorebook_import(lore.text, lore.stem)
+            }
+            Ok(crate::import::Prepared::Preset(preset)) => {
+                self.dispatch_preset_import(preset.bytes, preset.stem).await
+            }
             Err(msg) => self.set_status(format!("import failed: {}", msg), true),
+        }
+    }
+
+    /// A standalone lorebook: parse + save on the lore store worker
+    /// (name de-duplication reads the whole lorebooks folder, so it
+    /// belongs on that serialized thread), status via the inbox.
+    fn dispatch_lorebook_import(&mut self, text: String, stem: String) {
+        let Some(inbox) = self.inbox_tx.clone() else {
+            match lorebook_import_now(&text, &stem) {
+                Ok(msg) => self.set_status(msg, false),
+                Err(e) => self.set_status(e, true),
+            }
+            return;
+        };
+        self.set_status("importing lorebook\u{2026}", false);
+        let services = self.services.clone();
+        self.session.spawn(async move {
+            // lorebook_import_now's Result is the run's own Result
+            // shape (Ok = status line, Err = error text).
+            let out = services
+                .store_worker("lore")
+                .run(move || lorebook_import_now(&text, &stem))
+                .await;
+            let _ = inbox
+                .send(crate::services::UiMsg::LorebookImported(out))
+                .await;
+        });
+    }
+
+    /// Apply a finished standalone-lorebook import.
+    pub(crate) fn apply_lorebook_imported(&mut self, res: Result<String, String>) {
+        match res {
+            Ok(msg) => self.set_status(msg, false),
+            Err(e) => self.set_status(e, true),
         }
     }
 
@@ -431,6 +474,21 @@ impl App {
             }
         }
     }
+}
+
+/// Parse + save a standalone lorebook, returning the status line.
+/// Runs on the lore store worker (or inline when no loop is attached).
+fn lorebook_import_now(text: &str, stem: &str) -> Result<String, String> {
+    let imp = crate::lorestore::parse_import(text.as_bytes(), stem)
+        .map_err(|e| format!("{e:#}"))?;
+    let n = imp.book.entries.len();
+    let notes = imp.notes.clone();
+    let book = crate::lorestore::add(imp).map_err(|e| format!("{e:#}"))?;
+    let mut msg = format!("lorebook '{}' imported ({} entries)", book.name, n);
+    if !notes.is_empty() {
+        msg.push_str(&format!(" (not supported, simplified: {})", notes.join("; ")));
+    }
+    Ok(msg)
 }
 
 /// Tell `tarpi connect`, if it is running, that a card was added.

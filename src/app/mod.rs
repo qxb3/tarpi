@@ -235,10 +235,10 @@ pub struct App {
     persona_edit: Option<PersonaEdit>,
     /// Set while `card_modal` is the system prompt form.
     sys_edit: Option<SysEdit>,
-    /// The active RP preset (`/preset`), loaded at startup and on every
+    /// The active RP preset (`/presets`), loaded at startup and on every
     /// activation; `None` keeps the classic story-string prompt.
     pub preset: Option<crate::preset::Preset>,
-    /// The `/preset` blocks/variables/lint screen, if open.
+    /// The `/presets` blocks/variables/lint screen, if open.
     pub preset_screen: Option<PresetScreen>,
     /// Set while `card_modal` is the preset form: `Some(None)` = a new
     /// preset, `Some(Some(id))` = editing that preset.

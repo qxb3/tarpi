@@ -159,7 +159,7 @@ fn sc_import() {
     }
     let mock = MockServer::start("preset-llamacpp", 10);
     let (s, cfg) = launch("import", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
-    type_line(&s, &format!("/preset-import {}", voyage.display()));
+    type_line(&s, &format!("/import {}", voyage.display()));
     check(wait_for(&s, "preset added:", "import added"), "added with stem name");
     let saved = cfg.join("presets/voyage-universal-v6-0-2.json");
     check(saved.exists(), "preset file saved");
@@ -182,7 +182,7 @@ fn sc_import() {
             "7 regex scripts preserved",
         );
     }
-    type_line(&s, &format!("/preset-import {}", voyage.display()));
+    type_line(&s, &format!("/import {}", voyage.display()));
     check(wait_for(&s, "skipped", "import skipped"), "second import skipped (dedup)");
     check(!cfg.join("presets/active").exists(), "import does not activate");
     s.stop();
@@ -206,7 +206,7 @@ fn sc_picker() {
         }),
         (110, 48),
     );
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     check(wait_for(&s, "PRESETS", "preset picker"), "picker opens");
     check(wait_for(&s, "Voyage-Universal", "voyage row"), "voyage row listed");
     send(&s, "\x1b[B", 0.35);
@@ -321,7 +321,7 @@ fn sc_vars() {
         }),
         (100, 30),
     );
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     wait_for(&s, "PRESETS", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.4);
@@ -373,7 +373,7 @@ fn sc_blocks() {
         }),
         (100, 30),
     );
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     wait_for(&s, "PRESETS", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
@@ -699,7 +699,7 @@ fn sc_lint() {
         }),
         (100, 30),
     );
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     wait_for(&s, "PRESETS", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t\t\t", 0.8);
@@ -717,7 +717,7 @@ fn sc_manage() {
         Some(|cfg: &Path| write_mini_preset(cfg, true)),
         (100, 30),
     );
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     wait_for(&s, "PRESETS", "picker");
     send(&s, "d", 0.5);
     check(wait_for(&s, "Delete 'MiniVoyage'? y = yes", "delete confirm"), "delete asks first");
@@ -757,12 +757,12 @@ fn sc_manage() {
             .unwrap_or(false)
     });
     check(ok, "active pointer is the built-in none");
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     wait_for(&s, "PRESETS", "picker for import");
     send(&s, "\x1b", 0.4);
-    type_line(&s, &format!("/preset-import {}", cfg.join("presets/mini.json").display()));
+    type_line(&s, &format!("/import {}", cfg.join("presets/mini.json").display()));
     check(wait_for(&s, "skipped", "import skipped"), "import command dedups");
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     wait_for(&s, "PRESETS", "picker again");
     send(&s, "\x1b[B", 0.3);
     send(&s, "d", 0.4);
@@ -782,7 +782,7 @@ fn sc_blocksedit() {
         Some(|cfg: &Path| write_mini_preset(cfg, true)),
         (100, 30),
     );
-    type_line(&s, "/preset");
+    type_line(&s, "/presets");
     wait_for(&s, "PRESETS", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
@@ -892,13 +892,13 @@ fn sc_presetimport() {
     )
     .unwrap();
     let (s, cfg) = launch("presetimport", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
-    for ch in "/preset-import ~/tarpi-preset-live-test".chars() {
+    for ch in "/import ~/tarpi-preset-live-test".chars() {
         send(&s, &ch.to_string(), 0.03);
     }
     std::thread::sleep(Duration::from_millis(150));
     send(&s, "\t", 0.7);
     check(
-        wait_for(&s, "/preset-import ~/tarpi-preset-live-test/", "folder filled"),
+        wait_for(&s, "/import ~/tarpi-preset-live-test/", "folder filled"),
         "Tab fills the ~/ folder into the box",
     );
     send(&s, "\r", 0.7);
@@ -906,8 +906,8 @@ fn sc_presetimport() {
     send(&s, "\t", 0.7);
     let scr = screen_text(&s);
     check(
-        scr.contains("/preset-import ~/tarpi-preset-live-test/MyPreset.json"),
-        "filled path keeps ~/ and the /preset-import command",
+        scr.contains("/import ~/tarpi-preset-live-test/MyPreset.json"),
+        "filled path keeps ~/ and the /import command",
     );
     send(&s, "\r", 1.0);
     check(

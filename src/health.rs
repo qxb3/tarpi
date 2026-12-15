@@ -77,7 +77,10 @@ impl Health {
             let h = self.actor.take().expect("checked above");
             self.started.store(false, Ordering::SeqCst);
             match h.now_or_never() {
-                Some(Err(e)) => Some(format!("health probe actor failed: {e}")),
+                Some(Err(e)) if !e.is_cancelled() => Some(format!(
+                    "health probe {}",
+                    crate::services::describe_join_failure(e)
+                )),
                 _ => None,
             }
         } else {

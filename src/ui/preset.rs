@@ -1,4 +1,4 @@
-//! The `/preset` blocks / variables / lint screen: drawn here, driven from
+//! The `/presets` blocks / variables / lint screen: drawn here, driven from
 //! `app::preset_ui`.
 
 use crate::app::{PresetScreen, PresetScreenKind};

@@ -889,7 +889,7 @@ pub struct TgArgs<'a> {
     /// Whether a standalone copy of the card's own lorebook is on for this
     /// character (`lorestore::replaces_card_book`), so the card's book is left out.
     pub card_copied: bool,
-    /// The active RP preset, when one is in use (`/preset`). `None` keeps
+    /// The active RP preset, when one is in use (`/presets`). `None` keeps
     /// the classic story-string pipeline byte for byte.
     pub preset: Option<&'a crate::preset::Preset>,
     /// `/impersonate`: the model writes as the user; the preset builder

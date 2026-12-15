@@ -469,7 +469,7 @@ impl Component for PickerView<'_> {
         } else {
             let w = area.width.min(76);
             // The frame + one row per entry (+ the footer's guide lines
-            // when the window carries any, e.g. `/preset`'s extra keys),
+            // when the window carries any, e.g. `/presets`'s extra keys),
             // but never the whole screen.
             let foot_extra = if p.footer.is_empty() {
                 0

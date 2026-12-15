@@ -40,7 +40,10 @@ impl App {
             let out = match res {
                 Ok(Ok(m)) => Ok(m),
                 Ok(Err(e)) => Err(format!("{e:#}")),
-                Err(e) => Err(format!("image job failed: {e}")),
+                Err(e) => Err(format!(
+                    "image load {}",
+                    crate::services::describe_join_failure(e)
+                )),
             };
             let _ = inbox
                 .send(crate::services::UiMsg::ImageReady {

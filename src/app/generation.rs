@@ -82,7 +82,8 @@ impl App {
                 Err(e) => {
                     let _ = inbox
                         .send(crate::services::UiMsg::JobFailed(format!(
-                            "prompt build failed: {e}"
+                            "prompt build {}",
+                            crate::services::describe_join_failure(e)
                         )))
                         .await;
                 }

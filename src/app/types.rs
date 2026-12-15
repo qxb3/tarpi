@@ -183,7 +183,7 @@ pub enum PickKind {
     Presets,
 }
 
-/// Which page of the `/preset` edit session is showing: the preset form
+/// Which page of the `/presets` edit session is showing: the preset form
 /// itself, then blocks, variables and lint — pages in one tabbed window,
 /// like `/prompt`'s two pages.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,7 +217,7 @@ impl PresetScreenKind {
     }
 }
 
-/// The `/preset` tabbed edit session: the form page (its `CardModal`,
+/// The `/presets` tabbed edit session: the form page (its `CardModal`,
 /// stashed here while another page shows) and the blocks / variables /
 /// lint pages for one preset.
 pub struct PresetScreen {
@@ -271,7 +271,7 @@ pub(super) const NEW_CHAT: &str = "\u{0}new";
 /// Key of the "new persona" row of the `/persona` window.
 pub(super) const NEW_PERSONA: &str = "\u{0}new";
 
-/// Key of the "+ new preset" row of the `/preset` window. (The built-in
+/// Key of the "+ new preset" row of the `/presets` window. (The built-in
 /// `none` preset rows under its own id, `preset::NONE_ID`.)
 pub(super) const NEW_PRESET: &str = "\u{0}new_preset";
 

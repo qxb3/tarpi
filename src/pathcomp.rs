@@ -1,4 +1,4 @@
-//! Path completion for `/import` and `/preset-import`: what the menu above
+//! Path completion for `/import`: what the menu above
 //! the input box lists once Tab has opened it after the command (see
 //! `App::path_completion` and `ui::draw_path_menu`). The command that was
 //! typed is preserved when an entry is filled in.
@@ -37,8 +37,8 @@ pub struct Entry {
     pub insert: String,
 }
 
-/// The command whose path is being typed (`"import"` or
-/// `"preset-import"`, always lowercase) with the path after it, if `text`
+/// The command whose path is being typed (`"import"`, always
+/// lowercase) with the path after it, if `text`
 /// is one of those commands followed by a path: a single line that is not
 /// JSON text (`{`) and not a link. The path may be empty (just
 /// `/import ` lists the current folder).
@@ -46,9 +46,8 @@ pub fn typed_command(text: &str) -> Option<(&'static str, &str)> {
     if text.contains(['\n', '\r']) {
         return None;
     }
-    // Longest first: `/preset-import` must not be read as `/import` in a
-    // longer word, and `/importer` must not match `/import`.
-    for (cmd, name) in [("/preset-import", "preset-import"), ("/import", "import")] {
+    // `/importer` must not match `/import`.
+    for (cmd, name) in [("/import", "import")] {
         if text.len() >= cmd.len()
             && text[..cmd.len()].eq_ignore_ascii_case(cmd)
             && text[cmd.len()..].chars().next().is_some_and(char::is_whitespace)
@@ -68,7 +67,7 @@ pub fn typed_command(text: &str) -> Option<(&'static str, &str)> {
     None
 }
 
-/// The path being typed after `/import` or `/preset-import` (see
+/// The path being typed after `/import` (see
 /// [`typed_command`]).
 pub fn typed_arg(text: &str) -> Option<&str> {
     typed_command(text).map(|(_, arg)| arg)
@@ -289,21 +288,6 @@ mod tests {
         assert_eq!(typed_arg("/import HTTP://x"), None);
         assert_eq!(typed_arg("/import file:///tmp/a.png"), None);
         assert_eq!(typed_arg("/import a\nb"), None);
-    }
-
-    #[test]
-    fn preset_import_completes_like_import() {
-        assert_eq!(typed_command("/preset-import "), Some(("preset-import", "")));
-        assert_eq!(
-            typed_command("/preset-import ~/Dow"),
-            Some(("preset-import", "~/Dow"))
-        );
-        assert_eq!(typed_command("/PRESET-IMPORT   x.json"), Some(("preset-import", "x.json")));
-        assert_eq!(typed_arg("/preset-import ~/Dow"), Some("~/Dow"));
-        assert_eq!(typed_command("/preset-import"), None);
-        assert_eq!(typed_command("/preset-importer x"), None);
-        assert_eq!(typed_command("/preset https://example.com/p.json"), None);
-        assert_eq!(typed_command("/importer x"), None);
     }
 
     #[test]

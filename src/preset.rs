@@ -878,7 +878,7 @@ fn mk_lint(level: LintLevel, msg: impl Into<String>) -> Lint {
 
 /// What is wrong or notable about a preset, cheapest checks first. Pure and
 /// deterministic: the same preset gives the same list (import, activation
-/// and the `/preset` window all read it).
+/// and the `/presets` window all read it).
 pub fn lint(p: &Preset) -> Vec<Lint> {
     let mut out = Vec::new();
     if p.prompts.is_empty() {
@@ -1344,7 +1344,7 @@ static LIST_CACHE: std::sync::OnceLock<
     std::sync::Mutex<Option<(String, Vec<(String, u64, u128)>, std::sync::Arc<Vec<Preset>>)>>,
 > = std::sync::OnceLock::new();
 
-/// [`list`] with a cache: opening `/preset` repeatedly does not re-read
+/// [`list`] with a cache: opening `/presets` repeatedly does not re-read
 /// and re-parse every preset file (up to 4 MiB each) when nothing on
 /// disk changed. The fingerprint is metadata-only; a changed, added or
 /// removed file (hand edit, another terminal, a save through tarpi)
@@ -1526,44 +1526,48 @@ pub fn import(p: Preset, overwrite: bool) -> Result<Imported> {
 /// A leading `~` component is the home folder (a quoted `"~/x.json"` from
 /// a shell arrives literal; the chat box expands quotes/escapes earlier
 /// via `import::expand_path`).
-fn expand_tilde(p: &Path) -> PathBuf {
-    let mut comps = p.components();
-    if let Some(first) = comps.next() {
-        if first.as_os_str() == "~" {
-            if let Some(home) = dirs::home_dir() {
-                let mut out = home;
-                out.extend(comps);
-                return out;
-            }
-        }
-    }
-    p.to_path_buf()
-}
-
-pub fn import_file_in(dir: &Path, path: &Path, name: Option<&str>, overwrite: bool) -> Result<Imported> {
-    let path_buf = expand_tilde(path);
-    let path: &Path = &path_buf;
-    let meta = std::fs::metadata(path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    if meta.len() > MAX_PRESET_BYTES {
+/// Import preset JSON already in memory (the unified `/import`):
+/// `stem` names an unnamed preset, as the file name would.
+pub fn import_bytes_in(
+    dir: &Path,
+    bytes: &[u8],
+    stem: &str,
+    name: Option<&str>,
+    overwrite: bool,
+) -> Result<Imported> {
+    if bytes.len() as u64 > MAX_PRESET_BYTES {
         bail!(
             "{} is {} bytes (max {}); refusing to read it as a preset",
-            path.display(),
-            meta.len(),
+            stem,
+            bytes.len(),
             MAX_PRESET_BYTES
         );
     }
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("preset")
-        .to_string();
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    import_text_in(dir, &text, stem, name, overwrite)
+}
+
+/// Import preset JSON text into the configured presets folder.
+pub fn import_bytes(
+    bytes: &[u8],
+    stem: &str,
+    name: Option<&str>,
+    overwrite: bool,
+) -> Result<Imported> {
+    import_bytes_in(&default_dir()?, bytes, stem, name, overwrite)
+}
+
+fn import_text_in(
+    dir: &Path,
+    text: &str,
+    stem: &str,
+    name: Option<&str>,
+    overwrite: bool,
+) -> Result<Imported> {
     let given = name.map(|n| n.trim()).filter(|n| !n.is_empty());
     let mut p = parse_text(&text, given.unwrap_or(""))?;
     if given.is_none() && p.name == "preset" {
-        p.name = stem;
+        p.name = stem.to_string();
     }
     if p.prompts.len() > MAX_BLOCKS {
         bail!(
@@ -1573,11 +1577,6 @@ pub fn import_file_in(dir: &Path, path: &Path, name: Option<&str>, overwrite: bo
         );
     }
     import_in(dir, p, overwrite)
-}
-
-/// Import a preset file into the configured presets folder.
-pub fn import_file(path: &Path, name: Option<&str>, overwrite: bool) -> Result<Imported> {
-    import_file_in(&default_dir()?, path, name, overwrite)
 }
 
 // ------------------------------------------------------------------- samplers
@@ -2322,39 +2321,17 @@ mod tests {
     }
 
     #[test]
-    fn tilde_expands_to_home() {
-        if let Some(home) = dirs::home_dir() {
-            assert_eq!(
-                expand_tilde(Path::new("~/cards/a.json")),
-                home.join("cards/a.json")
-            );
-            assert_eq!(expand_tilde(Path::new("~")), home);
-        }
-        assert_eq!(expand_tilde(Path::new("~x/a.json")), PathBuf::from("~x/a.json"));
-        assert_eq!(expand_tilde(Path::new("/tmp/a.json")), PathBuf::from("/tmp/a.json"));
-        assert_eq!(expand_tilde(Path::new("rel/a.json")), PathBuf::from("rel/a.json"));
-    }
-
-    #[test]
     fn import_file_enforces_caps() {
         let root = scratch("cap");
         let dir = root.join("presets");
         // Too many blocks.
         let many = json!({"prompts": (0..(MAX_BLOCKS + 1)).map(|i| json!({"identifier": format!("b{i}")})).collect::<Vec<_>>()});
-        let path = root.join("many.json");
-        std::fs::write(&path, many.to_string()).unwrap();
-        assert!(import_file_in(&dir, &path, None, false).is_err());
+        assert!(import_bytes_in(&dir, many.to_string().as_bytes(), "many", None, false).is_err());
         // Broken JSON is a clean error, nothing saved.
-        let bad = root.join("bad.json");
-        std::fs::write(&bad, "{nope").unwrap();
-        assert!(import_file_in(&dir, &bad, None, false).is_err());
+        assert!(import_bytes_in(&dir, b"{nope", "bad", None, false).is_err());
         assert!(list_in(&dir).is_empty());
-        // Missing file.
-        assert!(import_file_in(&dir, &root.join("gone.json"), None, false).is_err());
         // A good file imports under its stem name.
-        let good = root.join("My Preset.json");
-        std::fs::write(&good, voyage_like().to_string()).unwrap();
-        let out = import_file_in(&dir, &good, None, false).unwrap();
+        let out = import_bytes_in(&dir, voyage_like().to_string().as_bytes(), "My Preset", None, false).unwrap();
         assert!(matches!(out, Imported::Added(_)));
         assert_eq!(load_in(&dir, out.id()).unwrap().name, "My Preset");
         let _ = std::fs::remove_dir_all(&root);

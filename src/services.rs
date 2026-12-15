@@ -252,9 +252,13 @@ pub enum UiMsg {
     /// A preset import finished off-thread: the composed status line,
     /// or the error text.
     PresetImported(Result<String, String>),
-    /// A `/import` card fetch finished: the prepared card, or the
-    /// one-line error (a panicked fetch reports "stopped").
-    ImportPrepared(Result<crate::import::Ready, String>),
+    /// A `/import` fetch finished: the classified card, lorebook or
+    /// preset, or the one-line error (a panicked fetch reports
+    /// "stopped").
+    ImportPrepared(Result<crate::import::Prepared, String>),
+    /// A standalone lorebook import finished on the lore store worker:
+    /// the composed status line, or the error text.
+    LorebookImported(Result<String, String>),
     /// An import's duplicate check (+ save when free) finished on the
     /// charstore worker; `apply_import_planned` applies it.
     ImportPlanned(crate::import::Planned),
@@ -292,6 +296,31 @@ pub enum Effect {
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
+/// Human phrasing for a joined task's failure, for status rows:
+/// never the raw `JoinError` display ("task 1415 was cancelled" /
+/// "task 1415 panicked"). Returns a verb phrase completing
+/// "<thing> {phrase}": "was cancelled", "panicked (<payload>)", or
+/// "failed".
+pub fn describe_join_failure(e: tokio::task::JoinError) -> String {
+    if e.is_cancelled() {
+        return "was cancelled".to_string();
+    }
+    if e.is_panic() {
+        let payload = e.into_panic();
+        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "internal error".to_string()
+        };
+        let msg: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+        let truncated: String = msg.chars().take(120).collect();
+        return format!("panicked ({truncated})");
+    }
+    "failed".to_string()
+}
+
 /// Per-chat-round task ownership: one cancellation token and one
 /// `JoinSet` for everything spawned for the round.
 pub struct Session {
@@ -324,11 +353,15 @@ impl Session {
     }
 
     /// Drain finished tasks without blocking; panics become messages.
+    /// Cancelled tasks are silent: cancellation is how stops/quits/
+    /// teardown abort jobs on purpose, not a failure to report.
     pub fn poll_finished(&mut self) -> Vec<String> {
         let mut errs = Vec::new();
         while let Some(res) = self.tasks.try_join_next() {
             if let Err(e) = res {
-                errs.push(format!("background job failed: {e}"));
+                if !e.is_cancelled() {
+                    errs.push(format!("background job {}", describe_join_failure(e)));
+                }
             }
         }
         errs
@@ -661,7 +694,7 @@ async fn write_snapshot_blocking(
         Ok(stat_guard(&path))
     })
     .await
-    .map_err(|e| format!("writer task failed: {e}"))?
+    .map_err(|e| format!("writer {}", describe_join_failure(e)))?
 }
 
 async fn flush_pending(
@@ -739,7 +772,7 @@ async fn writer_loop(
                         }).await;
                         let _ = reply.send(match res {
                             Ok(r) => r,
-                            Err(e) => Err(format!("writer task failed: {e}")),
+                            Err(e) => Err(format!("writer {}", describe_join_failure(e))),
                         });
                     }
                     Some(WriterCmd::Delete { reply }) => {
@@ -761,7 +794,7 @@ async fn writer_loop(
                         }
                         let _ = reply.send(match res {
                             Ok(r) => r,
-                            Err(e) => Err(format!("writer task failed: {e}")),
+                            Err(e) => Err(format!("writer {}", describe_join_failure(e))),
                         });
                     }
                 }
@@ -778,13 +811,15 @@ async fn writer_loop(
 /// (stem selection, duplicate names) and cannot be per-file snapshots.
 #[derive(Clone)]
 pub struct StoreWorker {
+    name: String,
     tx: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
 }
 
 impl StoreWorker {
-    pub fn spawn(name: &str) -> StoreWorker {
+    pub fn spawn(name: impl Into<String>) -> StoreWorker {
+        let name: String = name.into();
         let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
-        let _ = std::thread::Builder::new().name(name.to_string()).spawn(move || {
+        let _ = std::thread::Builder::new().name(name.clone()).spawn(move || {
             while let Ok(job) = rx.recv() {
                 // A panicking job must not kill the worker for the rest
                 // of the process: the caller's oneshot sees the drop and
@@ -792,7 +827,7 @@ impl StoreWorker {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
             }
         });
-        StoreWorker { tx }
+        StoreWorker { name, tx }
     }
 
     pub async fn run<T, F>(&self, op: F) -> Result<T, String>
@@ -805,8 +840,9 @@ impl StoreWorker {
             .send(Box::new(move || {
                 let _ = rtx.send(op());
             }))
-            .map_err(|_| "store worker gone".to_string())?;
-        rrx.await.map_err(|_| "store job panicked or worker died".to_string())?
+            .map_err(|_| format!("{} store is unavailable", self.name))?;
+        rrx.await
+            .map_err(|_| format!("{} store job panicked", self.name))?
     }
 }
 
@@ -941,7 +977,9 @@ impl Services {
         for h in taken {
             if h.is_finished() {
                 if let Some(Err(e)) = h.now_or_never() {
-                    errs.push(format!("background service failed: {e}"));
+                    if !e.is_cancelled() {
+                        errs.push(format!("background service {}", describe_join_failure(e)));
+                    }
                 }
             } else {
                 alive.push(h);
@@ -1415,8 +1453,33 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let errs = services.poll_service_jobs();
         assert_eq!(errs.len(), 1, "{errs:?}");
-        assert!(errs[0].contains("failed"), "{}", errs[0]);
+        assert!(errs[0].contains("panicked (boom)"), "{}", errs[0]);
+        assert!(!errs[0].contains("task "), "no raw JoinError speak: {}", errs[0]);
         assert!(services.poll_service_jobs().is_empty(), "reported once");
+    }
+
+    #[tokio::test]
+    async fn join_failures_read_human_and_cancellations_are_silent() {
+        // Cancelled: friendly verb phrase, never "task N was cancelled".
+        let h = tokio::spawn(async { std::future::pending::<()>().await });
+        h.abort();
+        let e = h.await.unwrap_err();
+        assert_eq!(describe_join_failure(e), "was cancelled");
+        // Panicked: payload is surfaced, task id is not.
+        let h = tokio::spawn(async { panic!("boom goes here") });
+        let e = h.await.unwrap_err();
+        let msg = describe_join_failure(e);
+        assert_eq!(msg, "panicked (boom goes here)");
+        assert!(!msg.contains("task"), "{msg}");
+        // Session poll: a deliberately aborted job (Esc-stop, teardown)
+        // is not reported as a failure at all.
+        let mut session = Session::new();
+        session.spawn(async {
+            std::future::pending::<()>().await;
+        });
+        session.tasks.abort_all();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(session.poll_finished().is_empty(), "cancelled jobs stay silent");
     }
 
     #[test]

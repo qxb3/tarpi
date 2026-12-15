@@ -126,7 +126,7 @@ impl App {
                     {
                         self.set_status(
                             format!(
-                                "/system is off while preset {} is on \u{2014} switch preset in /preset (none) to use it",
+                                "/system is off while preset {} is on \u{2014} switch preset in /presets (none) to use it",
                                 p.name
                             ),
                             true,
@@ -135,25 +135,9 @@ impl App {
                         self.open_sysprompt_picker().await;
                     }
                 }
-                "preset" | "presets" => {
+                "presets" => {
                     self.input.clear();
                     self.open_preset_picker().await;
-                }
-                "preset-import" => {
-                    let arg = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_string();
-                    if arg.is_empty() {
-                        self.set_input_text("/preset-import ".to_string());
-                        self.set_status(
-                            "usage: /preset-import <preset JSON file>",
-                            true,
-                        );
-                    } else {
-                        self.input.clear();
-                        self.import_preset_path(&arg).await;
-                    }
                 }
                 "edit" | "e" => {
                     self.input.clear();

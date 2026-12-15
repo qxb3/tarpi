@@ -1,4 +1,4 @@
-//! The `/preset` windows: choose an RP preset, edit it and its format
+//! The `/presets` windows: choose an RP preset, edit it and its format
 //! strings, manage its prompt blocks, flip its variables and read its
 //! lint. The block/var/lint screen itself is drawn in `ui::draw_preset_screen`.
 
@@ -6,12 +6,12 @@ use super::*;
 
 
 impl App {
-    /// `/preset`: choose, create, edit or delete an RP preset. `e` opens
+    /// `/presets`: choose, create, edit or delete an RP preset. `e` opens
     /// the tabbed edit session (form / blocks / variables / lint); a file
-    /// is imported with `/preset-import`.
+    /// is imported with `/import`.
     /// Build the preset picker rows: reads (cached) and lints every
     /// preset file. Runs on a blocking lane, never the UI thread:
-    /// opening `/preset` used to do exactly this work inline.
+    /// opening `/presets` used to do exactly this work inline.
     fn preset_picker_items() -> Vec<PickItem> {
         let active = crate::preset::active_id();
         let mut items = vec![
@@ -88,10 +88,20 @@ impl App {
                 .lanes
                 .acquire(crate::services::Lane::Scan, &services.stats)
                 .await;
-            if let Ok(items) = tokio::task::spawn_blocking(Self::preset_picker_items).await {
-                let _ = inbox
-                    .send(crate::services::UiMsg::PresetPickerReady { stamp, items })
-                    .await;
+            match tokio::task::spawn_blocking(Self::preset_picker_items).await {
+                Ok(items) => {
+                    let _ = inbox
+                        .send(crate::services::UiMsg::PresetPickerReady { stamp, items })
+                        .await;
+                }
+                Err(e) => {
+                    let _ = inbox
+                        .send(crate::services::UiMsg::JobFailed(format!(
+                            "preset list {}",
+                            crate::services::describe_join_failure(e)
+                        )))
+                        .await;
+                }
             }
         });
     }
@@ -334,7 +344,10 @@ impl App {
             .await;
         let activated = match activated {
             Ok(r) => r,
-            Err(e) => Err(anyhow::anyhow!("preset activation job failed: {e}")),
+            Err(e) => Err(anyhow::anyhow!(
+                "preset activation {}",
+                crate::services::describe_join_failure(e)
+            )),
         };
         match activated {
             Ok(p) => {
@@ -375,7 +388,7 @@ impl App {
                             Err(e) => report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}")),
                         }
                         if !map.dropped.is_empty() || !map.clamped.is_empty() {
-                            report.push_str(" (its lint tab in /preset shows what)");
+                            report.push_str(" (its lint tab in /presets shows what)");
                         }
                     } else {
                         report.push_str(" \u{b7} no connection: samplers not applied");
@@ -433,19 +446,15 @@ impl App {
         }
     }
 
-    /// `/preset-import <file>` (also the picker's `i` key).
-    pub(super) async fn import_preset_path(&mut self, arg: &str) {
-        // As typed in the box: quotes, `\ ` escapes and `~/` are the
-        // shell's job nowhere here (see `import::expand_path`).
-        let path = crate::import::expand_path(arg);
-        // The whole import (read source, write preset, reload + lint
-        // for the status line) runs on the blocking pool under a
-        // Save-lane permit in a session job — never inline here. The
-        // composed status text comes back over the inbox. No-inbox
-        // (tests) awaits the same blocking closure inline.
+    /// Import an RP preset from already-fetched bytes (the unified
+    /// `/import`): the write + reload + lint run on the blocking pool
+    /// under a Save-lane permit in a session job, and the composed
+    /// status text returns over the inbox. No-inbox (tests) awaits
+    /// the same blocking closure inline.
+    pub(super) async fn dispatch_preset_import(&mut self, bytes: Vec<u8>, stem: String) {
         let work = move || -> Result<String, String> {
-            let outcome =
-                crate::preset::import_file(&path, None, false).map_err(|e| format!("{e:#}"))?;
+            let outcome = crate::preset::import_bytes(&bytes, &stem, None, false)
+                .map_err(|e| format!("{e:#}"))?;
             let id = outcome.id().to_string();
             let (verb, name) = match &outcome {
                 persona::Imported::Added(id) => ("added", id.clone()),
@@ -461,17 +470,21 @@ impl App {
             Ok(format!(
                 "preset {verb}: {display}{}",
                 if notes > 0 {
-                    format!(" ({notes} lint note{}; l in /preset shows them)", if notes == 1 { "" } else { "s" })
+                    format!(" ({notes} lint note{}; l in /presets shows them)", if notes == 1 { "" } else { "s" })
                 } else {
                     String::new()
                 }
             ))
         };
         let Some(inbox) = self.inbox_tx.clone() else {
+            // No loop attached (tests): run the blocking closure inline.
             match tokio::task::spawn_blocking(work).await {
                 Ok(Ok(msg)) => self.set_status(msg, false),
                 Ok(Err(e)) => self.set_status(e, true),
-                Err(e) => self.set_status(format!("preset import job failed: {e}"), true),
+                Err(e) => self.set_status(
+                    format!("preset import {}", crate::services::describe_join_failure(e)),
+                    true,
+                ),
             }
             return;
         };
@@ -484,7 +497,10 @@ impl App {
                 .await;
             let out = match tokio::task::spawn_blocking(work).await {
                 Ok(r) => r,
-                Err(e) => Err(format!("preset import job failed: {e}")),
+                Err(e) => Err(format!(
+                    "preset import {}",
+                    crate::services::describe_join_failure(e)
+                )),
             };
             let _ = inbox.send(crate::services::UiMsg::PresetImported(out)).await;
         });

@@ -1,7 +1,7 @@
 //! `/lore`: a full-screen manager for lorebooks, opened from inside a chat like
 //! `/api` and `/formatting`. Three screens:
 //!
-//! - the list of books (new, import, delete, duplicate, export, on / off),
+//! - the list of books (new, delete, duplicate, export, on / off),
 //! - one book: its settings (name, who it is on for, scan depth, token
 //!   budget) and its entries,
 //! - one entry: every setting the prompt builder understands (keys, secondary
@@ -24,7 +24,6 @@ use crate::fmttui::{
 use crate::input::{Input, Mode};
 use crate::jv::*;
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
-use crate::pathcomp;
 use crate::spell::Checker;
 use crate::theme;
 use crate::ui::{place_spell_menu, screen_panel, screen_title, SpellPlace};
@@ -97,7 +96,6 @@ enum Target {
     Book(BF),
     Item(EF),
     NewBook,
-    ImportPath,
     /// `true`: as SillyTavern World Info.
     ExportPath(bool),
 }
@@ -290,8 +288,6 @@ struct Tui {
     eidx: usize,
     status: Option<(String, bool)>,
     modal: Modal,
-    /// Path completion of the import window: the listing and the current one.
-    comp: Option<(Vec<String>, usize)>,
     quit: bool,
     rows_rect: Rect,
     /// The character of the chat `/lore` was opened from.
@@ -438,7 +434,6 @@ impl Tui {
             eidx: 0,
             status: None,
             modal: Modal::None,
-            comp: None,
             quit: false,
             rows_rect: Rect::default(),
             avatar: avatar.to_string(),
@@ -981,11 +976,10 @@ impl Tui {
         // A window that starts empty (a name, a path) is for typing.
         if matches!(
             target,
-            Target::NewBook | Target::ImportPath | Target::ExportPath(_)
+            Target::NewBook | Target::ExportPath(_)
         ) {
             m.input.enter_insert();
         }
-        self.comp = None;
         if spell_target(target) {
             self.spell_names();
         }
@@ -1025,15 +1019,6 @@ impl Tui {
     }
 
 
-    fn begin_import(&mut self) {
-        self.start_edit(
-            Target::ImportPath,
-            String::new(),
-            true,
-            "Tab complete  Up/Down next  Enter import  or paste JSON",
-        );
-    }
-
     fn begin_export(&mut self, st: bool) {
         let book = match self.screen {
             Screen::Books => self.books.get(self.sels[0]).cloned(),
@@ -1062,13 +1047,6 @@ impl Tui {
     fn target_title(&self, t: Target) -> &'static str {
         match t {
             Target::NewBook => "New lorebook: name",
-            Target::ImportPath => {
-                if self.screen == Screen::Books {
-                    "Import: lorebook or card file (.json / .png)"
-                } else {
-                    "Import entries into this book: file"
-                }
-            }
             Target::ExportPath(true) => "Export as SillyTavern World Info",
             Target::ExportPath(false) => "Export as a V2 lorebook",
             Target::Book(BF::Name) => "Name",
@@ -1156,7 +1134,6 @@ impl Tui {
                 self.say("new lorebook: n adds an entry, s saves", false);
                 Ok(())
             }
-            Target::ImportPath => self.apply_import(text),
             Target::ExportPath(st) => {
                 let book = match self.screen {
                     Screen::Books => self.books.get(self.sels[0]).cloned(),
@@ -1234,70 +1211,6 @@ impl Tui {
             _ => {}
         }
         Ok(())
-    }
-
-    fn apply_import(&mut self, text: &str) -> Result<(), String> {
-        let imp = lorestore::import_text(text).map_err(|e| format!("{:#}", e))?;
-        let n = imp.book.entries.len();
-        let name = imp.book.name.clone();
-        let mut msg = String::new();
-        if !imp.notes.is_empty() {
-            msg = format!("  (not supported, simplified: {})", imp.notes.join("; "));
-        }
-        if self.screen == Screen::Books {
-            let b = lorestore::add(imp).map_err(|e| format!("{:#}", e))?;
-            self.reload();
-            self.select_book(&b.id);
-            self.say(
-                format!(
-                    "imported '{}': {} entries, off until you press a{}",
-                    name, n, msg
-                ),
-                false,
-            );
-        } else {
-            let list = imp.book.entries;
-            self.change(|b| b.entries.extend(list));
-            self.say(
-                format!("added {} entries from '{}' (s saves){}", n, name, msg),
-                false,
-            );
-        }
-        Ok(())
-    }
-
-    /// Tab in the import window: list what the typed path can continue with
-    /// and fill in the first one (Up / Down choose another, Tab goes into a
-    /// folder).
-    fn complete(&mut self, m: &mut MultiEdit) {
-        let list: Vec<String> = pathcomp::entries(&m.input.text)
-            .into_iter()
-            .map(|e| e.insert)
-            .collect();
-        if list.is_empty() {
-            self.comp = None;
-            m.note = Some(("nothing here to complete".to_string(), true));
-            return;
-        }
-        m.input.text = list[0].clone();
-        m.input.cursor = m.input.len_chars();
-        self.comp = Some((list, 0));
-    }
-
-    /// Up / Down after a Tab: another entry of the same listing.
-    fn cycle(&mut self, m: &mut MultiEdit, forward: bool) {
-        let Some((list, i)) = self.comp.take() else {
-            return;
-        };
-        let n = list.len();
-        let next = if forward {
-            (i + 1) % n
-        } else {
-            (i + n - 1) % n
-        };
-        m.input.text = list[next].clone();
-        m.input.cursor = m.input.len_chars();
-        self.comp = Some((list, next));
     }
 
     // ------------------------------------------------------ changes
@@ -1463,20 +1376,6 @@ impl Tui {
                 }
             }
         }
-        if target == Target::ImportPath && m.input.mode != Mode::Command {
-            match k.code {
-                KeyCode::Tab => {
-                    self.complete(&mut m);
-                    return Some(m);
-                }
-                KeyCode::Up | KeyCode::Down if self.comp.is_some() => {
-                    self.cycle(&mut m, k.code == KeyCode::Down);
-                    return Some(m);
-                }
-                _ => {}
-            }
-        }
-        self.comp = None;
         let number = numeric_target(target);
         match multi_edit_key(&mut m, k) {
             EditEnd::Keep => {
@@ -1620,7 +1519,6 @@ impl Tui {
                 true,
                 "Enter create  Esc cancel",
             ),
-            KeyCode::Char('i') => self.begin_import(),
             KeyCode::Char('c') => self.open_chars(),
             KeyCode::Char(' ') => self.toggle_enabled(),
             KeyCode::Char('x') => self.begin_export(false),
@@ -1643,7 +1541,6 @@ impl Tui {
             }
             KeyCode::Char('u') => self.undo_last(),
             KeyCode::Char('n') => self.new_entry(),
-            KeyCode::Char('i') => self.begin_import(),
             KeyCode::Char('x') => self.begin_export(false),
             KeyCode::Char('X') => self.begin_export(true),
             KeyCode::Enter => match self.book_row() {
@@ -2027,7 +1924,7 @@ impl Tui {
                 pair_line(bf_label(f), 18, &v, empty, selected, width)
             }
             BRow::NoEntries => Line::from(Span::styled(
-                "  (no entries: n adds one, i imports some from a file)".to_string(),
+                "  (no entries: n adds one)".to_string(),
                 Style::default().fg(theme::muted()),
             )),
             BRow::Entry(i) => {
@@ -2244,11 +2141,6 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                         Style::default().fg(theme::muted()),
                     )),
                     Line::from(Span::styled(
-                        "  i  import a SillyTavern World Info file, a V2 lorebook or a card"
-                            .to_string(),
-                        Style::default().fg(theme::muted()),
-                    )),
-                    Line::from(Span::styled(
                         "  c  copy the lorebook that is inside a character's card".to_string(),
                         Style::default().fg(theme::muted()),
                     )),
@@ -2348,8 +2240,8 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         );
     } else {
         let hints = match t.screen {
-            Screen::Books => " \u{2191}\u{2193} select  Enter open  n new  i import  c from a character  Space on/off  D copy  x/X export  d delete  q quit",
-            Screen::Book => " \u{2191}\u{2193} select  Enter edit/open  Space on/off  n new entry  i import  x/X export  d delete  u undo  s save  q back",
+            Screen::Books => " \u{2191}\u{2193} select  Enter open  n new  c from a character  Space on/off  D copy  x/X export  d delete  q quit",
+            Screen::Book => " \u{2191}\u{2193} select  Enter edit/open  Space on/off  n new entry  x/X export  d delete  u undo  s save  q back",
             Screen::Entry => " \u{2191}\u{2193} select  Enter edit  \u{2190}\u{2192} change  Tab next entry  u undo  s save  q back",
         };
         f.render_widget(
@@ -2489,7 +2381,7 @@ impl LoreScreen {
             t.say(msg, true);
         } else if t.books.is_empty() {
             t.say(
-                "no lorebooks yet: n writes one, i imports one, c copies a card's",
+                "no lorebooks yet: n writes one, c copies a card's (import one with /import)",
                 false,
             );
         }
@@ -2772,7 +2664,6 @@ mod tests {
         assert!(!spell_target(Target::Item(EF::Secondary)));
         assert!(!spell_target(Target::Item(EF::Title)));
         assert!(!spell_target(Target::Book(BF::Name)));
-        assert!(!spell_target(Target::ImportPath));
     }
 
     #[test]
