@@ -138,6 +138,11 @@ impl App {
                     }
                     return;
                 }
+                if self.scroll > 0 && self.scroll_below_area.contains(pos) {
+                    // The "↓ n lines below" indicator: straight to the bottom.
+                    self.scroll_to_bottom();
+                    return;
+                }
                 if self.card_btn.contains(pos) {
                     self.commit_edit_to_card().await;
                 } else if self.send_btn.contains(pos) {
@@ -159,6 +164,9 @@ impl App {
                     // Click inside the input box (normal or editing): move the cursor there.
                     let inner = self.input_text_area;
                     if inner.contains(pos) {
+                        // Engaging the composer goes straight back to the
+                        // newest message, like typing does.
+                        self.scroll_to_bottom();
                         let row = self.input_first_row + (m.row - inner.y) as usize;
                         let col = (m.column - inner.x) as usize;
                         if self.tap_move_cursor {

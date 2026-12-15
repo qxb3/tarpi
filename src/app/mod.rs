@@ -113,6 +113,9 @@ pub struct App {
     pub input: Input,
     /// Lines scrolled up from the bottom (0 = following the newest message).
     pub scroll: usize,
+    /// Where the status row's "↓ n lines below" indicator was drawn, for
+    /// clicks. Empty when scrolled to the bottom.
+    pub scroll_below_area: Rect,
     /// Number of chat lines at the last draw, to keep the view in place
     /// while text is added below it.
     pub last_total: usize,
@@ -468,6 +471,7 @@ impl App {
             chat,
             input: Input::default(),
             scroll: 0,
+            scroll_below_area: Rect::default(),
             last_total: 0,
             viewport_h: 20,
             status: None,

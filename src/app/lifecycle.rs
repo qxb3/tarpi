@@ -5,6 +5,12 @@
 use super::*;
 
 impl App {
+    /// Go straight back to the newest message (the "↓ n lines below"
+    /// click, or typing in the box while scrolled up).
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll = 0;
+    }
+
     pub async fn on_tick(&mut self) {
         // A throttled stream keeps being drawn between chunks.
         let tps = self.streaming_speed();

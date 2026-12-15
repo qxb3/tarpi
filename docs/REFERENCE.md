@@ -1082,7 +1082,7 @@ The count is exact when the API connection's own tokenizer (llama.cpp's `/tokeni
 | Ctrl+P | Edit the character's very last reply (opens in the input box like a click on it; Enter saves, Esc cancels). |
 | Ctrl+O | Edit your own very last message the same way. |
 | ←/→ | Previous / next swipe (→ past the last generates a new one). Only while the input box is empty and no message is being edited; with a draft in the box they move the text cursor. In a new chat, while the greeting is the only message, they switch between the card's alternate greetings instead (wrapping around). Older chats get the card's alternate greetings too. |
-| PgUp/PgDn, mouse wheel | Scroll the chat. (↑/↓ walk the history in INSERT, and move the cursor while editing or in a multi-line draft — see [Command history](#command-history).) The wheel over the text box scrolls only the box, anywhere else only the chat. Typing or moving the cursor snaps the box back to the cursor. |
+| PgUp/PgDn, mouse wheel | Scroll the chat. (↑/↓ walk the history in INSERT, and move the cursor while editing or in a multi-line draft — see [Command history](#command-history).) The wheel over the text box scrolls only the box, anywhere else only the chat. Typing or moving the cursor snaps the box back to the cursor. Click the ↓ n lines below indicator in the status row — or start typing in the box — to go straight back to the newest message. |
 | `/undo [n]` or `/u [n]` | Delete the last message, or the last `n` (`/undo 3`). Stops at the first message of a branched chat. |
 | `/new` | New chat with this character (keeps the current one). |
 | `/newchat` or `/nc` | Delete this chat and start a new one. |

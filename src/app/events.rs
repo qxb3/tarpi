@@ -35,7 +35,7 @@ impl App {
                 } else {
                     self.input.paste_text(&s);
                 }
-                self.scroll = 0;
+                self.scroll_to_bottom();
             }
             Event::Mouse(m) => self.on_mouse(m).await,
             _ => {}
@@ -235,7 +235,14 @@ impl App {
         if matches!(self.input.mode, Mode::Normal | Mode::Visual) && !ctrl && !alt {
             match k.code {
                 KeyCode::Char(c) => {
+                    let before = self.input.text.clone();
                     self.input.normal_key(c, self.input_w);
+                    // Editing (or dropping into INSERT) engages the
+                    // composer: go straight back to the newest message,
+                    // like typing does in INSERT mode.
+                    if self.input.text != before || self.input.mode == Mode::Insert {
+                        self.scroll_to_bottom();
+                    }
                     if let Some(text) = self.input.take_clipboard() {
                         self.effects.push(Effect::CopyClipboard(text));
                     }
@@ -244,7 +251,7 @@ impl App {
                 KeyCode::Enter if k.modifiers.contains(KeyModifiers::SHIFT) => {
                     // Same as in INSERT mode: the new line never sends.
                     self.input.insert_char('\n');
-                    self.scroll = 0;
+                    self.scroll_to_bottom();
                     self.input.clamp_normal();
                     return;
                 }
@@ -264,6 +271,7 @@ impl App {
                     self.quit().await;
                 } else {
                     self.input.delete();
+                    self.scroll_to_bottom();
                 }
             }
             KeyCode::Char('p') if ctrl => self.edit_last(false),
@@ -285,11 +293,13 @@ impl App {
             }
             KeyCode::Char('u') if ctrl => {
                 self.hist_pos = None;
-                self.input.clear_undoable()
+                self.input.clear_undoable();
+                self.scroll_to_bottom();
             }
             KeyCode::Char('w') if ctrl => {
                 self.hist_pos = None;
-                self.input.delete_word_back()
+                self.input.delete_word_back();
+                self.scroll_to_bottom();
             }
             // Plain Left / Right browse swipes while the box has no draft and no
             // message is being edited; otherwise they move the text cursor.
@@ -326,7 +336,7 @@ impl App {
                 if shift && !ctrl && !alt {
                     self.hist_pos = None;
                     self.input.insert_char('\n');
-                    self.scroll = 0;
+                    self.scroll_to_bottom();
                 } else {
                     self.submit().await;
                 }
@@ -337,15 +347,17 @@ impl App {
                 // next Up/Down), so no stale walk state lingers.
                 self.hist_pos = None;
                 self.input.type_char(c);
-                self.scroll = 0;
+                self.scroll_to_bottom();
             }
             KeyCode::Backspace => {
                 self.hist_pos = None;
-                self.input.backspace()
+                self.input.backspace();
+                self.scroll_to_bottom();
             }
             KeyCode::Delete => {
                 self.hist_pos = None;
-                self.input.delete()
+                self.input.delete();
+                self.scroll_to_bottom();
             }
             KeyCode::Left if alt && !ctrl => self.input.word_left(self.input_w),
             KeyCode::Right if alt && !ctrl => self.input.word_right(self.input_w),
@@ -407,6 +419,37 @@ mod tests {
             std::sync::Arc::new(crate::services::Services::new().unwrap()),
             4.0,
         )
+    }
+
+    #[tokio::test]
+    async fn typing_goes_straight_to_the_bottom() {
+        let mut a = app();
+        a.scroll = 40;
+        a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).await;
+        assert_eq!(a.input.text, "x");
+        assert_eq!(a.scroll, 0, "typing goes straight to the newest message");
+        // Backspace (editing without inserting) engages the composer too.
+        a.scroll = 40;
+        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        assert_eq!(a.scroll, 0);
+        // PageUp still scrolls up from there.
+        a.on_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE)).await;
+        assert!(a.scroll > 0, "PageUp still scrolls up");
+    }
+
+    #[tokio::test]
+    async fn clicking_lines_below_goes_straight_to_the_bottom() {
+        let mut a = app();
+        a.scroll = 25;
+        a.scroll_below_area = ratatui::layout::Rect::new(0, 23, 18, 1);
+        let ev = crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 2,
+            row: 23,
+            modifiers: KeyModifiers::NONE,
+        };
+        a.on_mouse(ev).await;
+        assert_eq!(a.scroll, 0, "clicking the indicator jumps to the bottom");
     }
 
     #[tokio::test]

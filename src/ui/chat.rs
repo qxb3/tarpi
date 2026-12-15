@@ -462,25 +462,24 @@ impl InputBox<'_> {
 /// The quiet row under the composer: the status and the chat totals on the
 /// right. A message (an error, a scroll position) takes the left end.
 pub struct StatusBar<'a> {
-    pub app: &'a App,
+    pub app: &'a mut App,
 }
 
 impl StatusBar<'_> {
     /// `Some(pos)` when the `:` command line is open: where the cursor goes.
     pub fn render(&mut self, f: &mut Frame, area: Rect) -> Option<(u16, u16)> {
         let theme = theme::current();
+        self.app.scroll_below_area = Rect::default();
         let (status, is_err) = self.app.status_line();
-        let mut status_line = status;
-        if self.app.scroll > 0 {
-            status_line = if status_line.is_empty() {
-                format!("\u{2193} {} lines below", self.app.scroll)
-            } else {
-                format!(
-                    "\u{2193} {} lines below  \u{b7}  {}",
-                    self.app.scroll, status_line
-                )
-            };
-        }
+        // The "↓ n lines below" prefix, clickable (see `on_mouse`), drawn
+        // in the same style as the rest of the status line.
+        let below = (self.app.scroll > 0)
+            .then(|| format!("\u{2193} {} lines below", self.app.scroll));
+        let status_line = match (&below, status.is_empty()) {
+            (Some(b), true) => b.clone(),
+            (Some(b), false) => format!("{b}  \u{b7}  {status}"),
+            (None, _) => status.clone(),
+        };
         // The `:` command line takes over this row while it is open.
         if self.app.input.mode == Mode::Command {
             let w = area.width as usize;
@@ -555,25 +554,29 @@ impl StatusBar<'_> {
 
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut left_w = 0usize;
+        let mut tag_w = 0usize;
         if self.app.chat.is_one_shot() {
             let tag = "ONE SHOT MODE";
-            left_w += cols_of(tag);
+            tag_w += cols_of(tag);
             spans.push(Span::styled(tag, Style::default().fg(theme.muted)));
             if !status_line.is_empty() {
                 let sep = "  \u{b7}  ";
-                left_w += cols_of(sep);
+                tag_w += cols_of(sep);
                 spans.push(Span::styled(sep, Style::default().fg(theme.muted)));
             }
         }
-        left_w += cols_of(&status_line);
-        spans.push(Span::styled(
-            status_line,
-            if is_err {
-                Style::default().fg(theme.error)
-            } else {
-                Style::default().fg(theme.muted)
-            },
-        ));
+        left_w += tag_w + cols_of(&status_line);
+        let rest_style = if is_err {
+            Style::default().fg(theme.error)
+        } else {
+            Style::default().fg(theme.muted)
+        };
+        if let Some(b) = &below {
+            let bw = (cols_of(b) as u16).min(area.width.saturating_sub(tag_w as u16));
+            self.app.scroll_below_area =
+                Rect::new(area.x + tag_w as u16, area.y, bw, area.height.min(1));
+        }
+        spans.push(Span::styled(status_line, rest_style));
         f.render_widget(Paragraph::new(Line::from(spans)), area);
 
         // The totals on the right of the same row, when there is room.
@@ -635,7 +638,9 @@ pub fn draw_chat(f: &mut Frame, app: &mut App) -> ChatAreas {
     input.render(f, chunks[2]);
     let input_cursor = input.cursor();
     let input_area = input.app.input_area;
-    let mut status = StatusBar { app: &*input.app };
+    let mut status = StatusBar {
+        app: &mut *input.app,
+    };
     let cmd_cursor = status.render(f, chunks[3]);
     ChatAreas {
         modal: modal_area(chunks[1]),

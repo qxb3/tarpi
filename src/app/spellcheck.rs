@@ -161,7 +161,7 @@ impl App {
             }
             None => {
                 put(&mut self.input);
-                self.scroll = 0;
+                self.scroll_to_bottom();
             }
         }
     }

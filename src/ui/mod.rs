@@ -481,4 +481,27 @@ mod tests {
         assert_eq!(r.x, 1, "fallback at the box's left edge");
         assert_eq!(r.y + r.height, 19, "fallback just above the box");
     }
+
+    #[test]
+    fn lines_below_indicator_records_its_place() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        for _ in 0..30 {
+            app.chat.messages.push(chat::greeting_message(
+                "Tarpi",
+                &["a bundled line of prose to scroll through".to_string()],
+            ));
+        }
+        app.scroll = 20;
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("20 lines below"), "indicator drawn");
+        let r = app.scroll_below_area;
+        assert_eq!((r.x, r.y, r.height), (0, 23, 1), "on the status row, at the left");
+        // "↓ 20 lines below" is 16 columns wide (the arrow is one column).
+        assert_eq!(r.width, 16, "covers exactly the indicator text");
+        // At the bottom there is nothing to click.
+        let mut app = sample_app();
+        screen(&mut app, 80, 24);
+        assert_eq!(app.scroll_below_area.width, 0, "no indicator, no click target");
+    }
 }
