@@ -2,9 +2,13 @@
 //! box and the text fields of the `/char` and persona windows. Misspelled
 //! words are drawn with a red underline (see `ui::input_row`).
 //!
-//! The word list (`dict/en.txt`, built by `tools/gen_dict.py` from the
-//! Hunspell en_US dictionary) is compiled into the program: lowercase words,
-//! one per line, sorted by byte value. It is never loaded or parsed: a lookup
+//! The word list (`dict/en.txt`, built by `tools/gen_dict.py`) is compiled
+//! into the program: lowercase words, one per line, sorted by byte value.
+//! It is the union of the Hunspell dictionaries for the modern English
+//! variants (American, British, Canadian, Australian and South African),
+//! the previous list kept whole, and curated modern, roleplay and regional
+//! (Indian, New Zealand, Irish, Singaporean) vocabulary, so a correct
+//! spelling in any of them passes. It is never loaded or parsed: a lookup
 //! is a binary search over the embedded text itself, so start-up costs
 //! nothing and no memory is used beyond the text. The answer for the text in
 //! the box is cached and only worked out again when the text changes.
@@ -566,6 +570,28 @@ mod tests {
     }
 
     #[test]
+    fn british_and_commonwealth_spellings_pass() {
+        assert!(bad("colour favourite centre theatre organise realise travelled cancelled behaviour honour labour neighbour flavour humour licence practise analyse programme catalogue metre litre fibre sombre cosy kerb pyjamas encyclopaedia anaemia diarrhoea").is_empty());
+        // Canadian, Australian and South African everyday words.
+        assert!(bad("loonie toonie toque cheque").is_empty());
+        assert!(bad("thongs sunnies ute arvo servo snags").is_empty());
+        assert!(bad("braai bakkie ubuntu howzit vetkoek boerewors").is_empty());
+        // The American spellings pass too: the list is a union of variants.
+        assert!(bad("color favorite center organize realize traveled").is_empty());
+    }
+
+    #[test]
+    fn modern_and_regional_words_pass() {
+        assert!(bad("livestreaming doomscrolling rizz yeet sus bussin deadass delulu situationship breadcrumbing gaslighting mansplaining chatbot llm wfh vlog influencers subreddit tiktoker nonbinary misgendered deadnaming quietquitting sidehustle airfryer mealprepped screensharing speedrunner superspreader antivaxxer passkey manhwa webtoon cottagecore").is_empty());
+        // Indian, New Zealand, Irish and Singapore English.
+        assert!(bad("prepone batchmate jugaad marae jandal chillybin craic eejit gobshite kopitiam shiok kiasu").is_empty());
+        assert!(bad("wh\u{101}nau whanau hap\u{16b} hapu").is_empty());
+        // Current chat shorthand of two or three letters.
+        assert!(bad("ai llm nft wfh btw xe ze").is_empty());
+    }
+
+
+    #[test]
     fn names_and_the_user_dictionary_count() {
         let mut c = Checker::empty();
         c.user.insert("blorp".to_string());
@@ -588,6 +614,8 @@ mod tests {
         let c = Checker::empty();
         assert_eq!(c.suggest("teh", 6).first().map(|s| s.as_str()), Some("the"));
         assert!(c.suggest("recieve", 6).contains(&"receive".to_string()));
+        assert!(c.suggest("colur", 6).contains(&"colour".to_string()));
+        assert!(c.suggest("orgnise", 6).contains(&"organise".to_string()));
         assert!(c.suggest("helo", 6).contains(&"hello".to_string()));
         assert!(c.suggest("Helo", 6).contains(&"Hello".to_string()));
         assert!(c.suggest("wnat", 6).contains(&"want".to_string()));

@@ -371,8 +371,10 @@ const TEMPLATE: &str = "\
 # Spell checking in the input box and the /char, /persona and /lore windows:
 # misspelled words get a red underline (the
 # red of your terminal's theme). Works offline with a built-in English word
-# list; your own words can go in ~/.config/tarpi/dictionary.txt (one per
-# line), and the character's and your persona's names are always accepted.
+# list covering the American, British, Canadian, Australian and South
+# African spellings, modern and roleplay vocabulary; your own words can go
+# in ~/.config/tarpi/dictionary.txt (one per line), and the character's and
+# your persona's names are always accepted.
 # Off by default.
 # spellcheck: false
 
