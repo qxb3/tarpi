@@ -123,12 +123,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         overlay_open = false;
     }
 
-    // The cursor: the `:` command line takes it, then the input box.
+    // The cursor: the `:` command line takes it, then the input box —
+    // except while an impersonation streams into the box: the model
+    // owns it then, and no cursor blinks in the incoming text.
     if !overlay_open {
         if let Some(pos) = areas.cmd_cursor {
             f.set_cursor_position(pos);
         } else if let Some(pos) = areas.input_cursor {
-            f.set_cursor_position(pos);
+            if !app.impersonating() {
+                f.set_cursor_position(pos);
+            }
         }
     }
     // The spelling menu goes over everything else.
@@ -148,7 +152,7 @@ mod tests {
     use crate::character::Character;
     use crate::chat::{self, ChatState};
     use crate::theme::{self};
-    use ratatui::backend::TestBackend;
+    use ratatui::backend::{Backend, TestBackend};
     use ratatui::Terminal;
     use serde_json::json;
     use std::sync::Mutex;
@@ -527,5 +531,36 @@ mod tests {
         app.pending = Some(impersonating());
         let text = screen(&mut app, 80, 24);
         assert!(!text.contains("IMPERSONATING"), "no tag without vim");
+    }
+
+    #[test]
+    fn no_cursor_while_impersonating() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let shown = term.backend_mut().get_cursor_position().unwrap();
+        // Move the input cursor, then impersonate: the terminal cursor
+        // must not follow it (the test backend keeps reporting the last
+        // set position, so an unchanged position means none was set).
+        app.input.text = "hello".to_string();
+        app.input.cursor = 5;
+        let mut p = crate::app::Pending::streamed("hi");
+        p.impersonate = true;
+        app.pending = Some(p);
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert_eq!(
+            term.backend_mut().get_cursor_position().unwrap(),
+            shown,
+            "no cursor set while the impersonation owns the box"
+        );
+        app.pending = None;
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert_ne!(
+            term.backend_mut().get_cursor_position().unwrap(),
+            shown,
+            "cursor follows the box again afterwards"
+        );
     }
 }
