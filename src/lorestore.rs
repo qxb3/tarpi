@@ -487,49 +487,33 @@ fn dir() -> Result<PathBuf> {
 }
 
 /// Longest file name (without `.json`) of a book.
-const MAX_ID: usize = 150;
+#[cfg(test)]
+const MAX_ID: usize = crate::store::MAX_ID;
+
+/// The lorebook folder as a generic [`crate::store::Store`]: one `<id>.json`
+/// per book, sync-friendly (path-rule) ids.
+fn lore_store(d: &Path) -> crate::store::Store {
+    crate::store::Store::new(d, "json", crate::store::Format::Json, crate::store::IdRule::Path)
+}
 
 /// Ids become file names. Any name a file in the folder (or one that arrives
 /// with a sync) can have is fine, spaces and dots included, as long as it
 /// cannot reach outside the folder or hide: no `/`, `\\` or `:`, no control
 /// characters, no leading dot.
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_ID
-        && !id.starts_with('.')
-        && !id.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    crate::store::valid_id_path(id)
 }
 
 /// A file-name friendly id made from a book's name.
 pub fn slug(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out: String = out.trim_matches('-').chars().take(40).collect();
-    let out = out.trim_matches('-').to_string();
-    if out.is_empty() {
-        "lorebook".to_string()
-    } else {
-        out
-    }
+    crate::store::slug(name, "lorebook", 40)
 }
 
 /// `base` and six random characters (`dragons-3fa9c1`). The ending keeps two
 /// devices that each make a book with the same name (see `tarpi connect`)
 /// from writing the same file.
 fn unique_id(dir: &Path, base: &str) -> String {
-    loop {
-        let rnd = uuid::Uuid::new_v4().simple().to_string();
-        let id = format!("{}-{}", base, &rnd[..6]);
-        if !dir.join(format!("{}.json", id)).exists() {
-            return id;
-        }
-    }
+    lore_store(dir).unique_random(base)
 }
 
 fn path_of(id: &str) -> Result<PathBuf> {
@@ -692,8 +676,7 @@ pub fn save(book: &mut Book) -> Result<()> {
 
 
 pub fn delete(id: &str) -> Result<()> {
-    let p = path_of(id)?;
-    std::fs::remove_file(&p).with_context(|| format!("deleting {}", p.display()))
+    lore_store(&dir()?).delete(id)
 }
 
 // ----------------------------------------------------------- for a prompt

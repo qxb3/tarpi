@@ -72,17 +72,17 @@ impl App {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 if self.show_help {
-                    self.help_scroll = if up {
-                        self.help_scroll.saturating_sub(3)
+                    self.layout.help_scroll = if up {
+                        self.layout.help_scroll.saturating_sub(3)
                     } else {
-                        self.help_scroll.saturating_add(3)
+                        self.layout.help_scroll.saturating_add(3)
                     };
                     return;
                 }
-                if self.input_area.contains(Position::new(m.column, m.row)) {
-                    let (total, visible) = self.input_rows;
+                if self.layout.input_area.contains(Position::new(m.column, m.row)) {
+                    let (total, visible) = self.layout.input_rows;
                     let max = total.saturating_sub(visible);
-                    let base = self.input_scroll.unwrap_or(self.input_first_row);
+                    let base = self.input_scroll.unwrap_or(self.layout.input_first_row);
                     let next = if up {
                         base.saturating_sub(3)
                     } else {
@@ -115,37 +115,37 @@ impl App {
                 self.press = None;
                 if self.show_help {
                     self.show_help = false;
-                    self.help_scroll = 0;
+                    self.layout.help_scroll = 0;
                     return;
                 }
                 let pos = Position::new(m.column, m.row);
-                if self.spell_menu.is_some() && self.spell_area.contains(pos) {
+                if self.spell_menu.is_some() && self.layout.spell_area.contains(pos) {
                     // A click on a suggestion puts it in.
-                    if let Some(&(_, i)) = self.spell_rows.iter().find(|(y, _)| *y == m.row) {
+                    if let Some(&(_, i)) = self.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
                         self.spell_accept(i);
                     }
                     return;
                 }
-                if self.comp_area.contains(pos) {
+                if self.layout.comp_area.contains(pos) {
                     // A click on a command of the menu fills it in.
-                    if let Some(&(_, name)) = self.comp_rows.iter().find(|(y, _)| *y == m.row) {
+                    if let Some(&(_, name)) = self.layout.comp_rows.iter().find(|(y, _)| *y == m.row) {
                         if self.accept_completion(name) {
                             self.submit().await;
                         }
-                    } else if let Some(&(_, i)) = self.path_rows.iter().find(|(y, _)| *y == m.row) {
+                    } else if let Some(&(_, i)) = self.layout.path_rows.iter().find(|(y, _)| *y == m.row) {
                         // ... and a click on a path of the `/import` menu.
                         self.accept_path(i);
                     }
                     return;
                 }
-                if self.scroll > 0 && self.scroll_below_area.contains(pos) {
+                if self.scroll > 0 && self.layout.scroll_below_area.contains(pos) {
                     // The "↓ n lines below" indicator: straight to the bottom.
                     self.scroll_to_bottom();
                     return;
                 }
-                if self.card_btn.contains(pos) {
+                if self.layout.card_btn.contains(pos) {
                     self.commit_edit_to_card().await;
-                } else if self.send_btn.contains(pos) {
+                } else if self.layout.send_btn.contains(pos) {
                     // Send / Save, or Stop while a reply is streaming.
                     if self.is_generating() {
                         if !self.stop_blocked() {
@@ -154,24 +154,24 @@ impl App {
                     } else {
                         self.submit().await;
                     }
-                } else if self.msg_area.contains(pos) {
+                } else if self.layout.msg_area.contains(pos) {
                     // Not a click yet: it may become a swipe. Decided on release.
                     self.press = Some((m.column, m.row));
-                } else if self.input_text_area.width > 0
-                    && self.input_text_area.height > 0
-                    && self.input_text_area.contains(pos)
+                } else if self.layout.input_text_area.width > 0
+                    && self.layout.input_text_area.height > 0
+                    && self.layout.input_text_area.contains(pos)
                 {
                     // Click inside the input box (normal or editing): move the cursor there.
-                    let inner = self.input_text_area;
+                    let inner = self.layout.input_text_area;
                     if inner.contains(pos) {
                         // Engaging the composer goes straight back to the
                         // newest message, like typing does.
                         self.scroll_to_bottom();
-                        let row = self.input_first_row + (m.row - inner.y) as usize;
+                        let row = self.layout.input_first_row + (m.row - inner.y) as usize;
                         let col = (m.column - inner.x) as usize;
                         if self.tap_move_cursor {
                             self.input.cursor =
-                                ui::index_at(&self.input.text, self.input_w, row, col);
+                                ui::index_at(&self.input.text, self.layout.input_w, row, col);
                             self.input.cancel_pending();
                             self.input.clamp_normal();
                         }
@@ -245,7 +245,7 @@ impl App {
     /// it for editing — but only in edit mode (`Ctrl+E` / `/edit`), so a
     /// stray click never hijacks the chat into an edit.
     pub(super) async fn tap_message(&mut self, col: u16, row: u16) {
-        let line = self.view_start + row.saturating_sub(self.msg_area.y) as usize;
+        let line = self.layout.view_start + row.saturating_sub(self.layout.msg_area.y) as usize;
         // A click on the streaming reply's thinking block folds/unfolds
         // it too (it is not in `line_map`: it lands as a message when the
         // reply finishes, carrying the flip with it).
@@ -255,8 +255,7 @@ impl App {
                 return;
             }
         }
-        let Some(&(idx, start, _)) = self
-            .line_map
+        let Some(&(idx, start, _)) = self.layout.line_map
             .iter()
             .find(|(_, s, e)| line >= *s && line < *e)
         else {
@@ -277,7 +276,7 @@ impl App {
             // The `branch n/m` counter of a summarized chat flips the branch.
             let m = &self.chat.messages[0];
             if let Some((cur, total)) = chat::branch_pos(m) {
-                let rel = col.saturating_sub(self.msg_area.x) as usize;
+                let rel = col.saturating_sub(self.layout.msg_area.x) as usize;
                 let name: String = {
                     let n = chat::name(m);
                     if n.trim().is_empty() {
@@ -299,7 +298,7 @@ impl App {
             if !chat::is_user(m) {
                 if let Some((cur, total)) = chat::swipe_pos(m) {
                     if total > 1 {
-                        let rel = col.saturating_sub(self.msg_area.x) as usize;
+                        let rel = col.saturating_sub(self.layout.msg_area.x) as usize;
                         let branch = if idx == 0 { chat::branch_pos(m) } else { None };
                         let name: String = {
                             let n = chat::name(m);

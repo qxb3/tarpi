@@ -104,7 +104,7 @@ impl Component for TitleBar<'_> {
 
 /// The chat itself: the wrapped messages, scrolled. It keeps the scroll
 /// position while text streams in below, and remembers where each message
-/// went for the mouse (`app.line_map`, `app.msg_area`).
+/// went for the mouse (`app.layout.line_map`, `app.layout.msg_area`).
 pub struct MessageView<'a> {
     pub app: &'a mut App,
 }
@@ -130,22 +130,22 @@ impl Component for MessageView<'_> {
             self.app.build_lines(msg_area.width as usize)
         };
         let h = msg_area.height as usize;
-        self.app.viewport_h = h;
+        self.app.layout.viewport_h = h;
         let total = lines.len();
         // Scrolled up while text streams in below: keep what is on screen where
         // it is (the view grows downwards) instead of letting it ride upwards.
-        if self.app.scroll > 0 && self.app.last_total > 0 && total != self.app.last_total {
-            self.app.scroll = (self.app.scroll as i64 + total as i64 - self.app.last_total as i64)
+        if self.app.scroll > 0 && self.app.layout.last_total > 0 && total != self.app.layout.last_total {
+            self.app.scroll = (self.app.scroll as i64 + total as i64 - self.app.layout.last_total as i64)
                 .max(0) as usize;
         }
-        self.app.last_total = total;
+        self.app.layout.last_total = total;
         let max_scroll = total.saturating_sub(h);
         if self.app.scroll > max_scroll {
             self.app.scroll = max_scroll;
         }
         // Bring a just-selected / just-opened message into view.
         if let Some(idx) = self.app.reveal.take() {
-            if let Some(&(_, s, e)) = self.app.line_map.iter().find(|(i, _, _)| *i == idx) {
+            if let Some(&(_, s, e)) = self.app.layout.line_map.iter().find(|(i, _, _)| *i == idx) {
                 let end_now = total - self.app.scroll;
                 let start_now = end_now.saturating_sub(h);
                 if s < start_now || e - s > h {
@@ -159,8 +159,8 @@ impl Component for MessageView<'_> {
         let start = end.saturating_sub(h);
         let visible: Vec<Line<'static>> = lines[start..end].to_vec();
         f.render_widget(Paragraph::new(visible), msg_area);
-        self.app.msg_area = msg_area;
-        self.app.view_start = start;
+        self.app.layout.msg_area = msg_area;
+        self.app.layout.view_start = start;
     }
 }
 
@@ -212,7 +212,7 @@ impl<'a> InputBox<'a> {
             BTN_W
         };
         let inner_w = width.saturating_sub(2 + btn_w).max(1) as usize;
-        app.input_w = inner_w;
+        app.layout.input_w = inner_w;
         // A `:s/pat/new` being typed shows the text as it would look afterwards.
         let live = app.input.command_live();
         let view_text: String = match live.as_ref().and_then(|l| l.text.as_deref()) {
@@ -385,7 +385,7 @@ impl Component for InputBox<'_> {
             None => 0,
         };
         self.first_row = first_row;
-        self.app.input_rows = (self.lines.len(), self.visible);
+        self.app.layout.input_rows = (self.lines.len(), self.visible);
         let text_rows = text_area.height.max(1) as usize;
         let shown: Vec<Line<'static>> = (first_row..first_row + text_rows)
             .map(|r| match (self.lines.get(r), self.starts.get(r)) {
@@ -419,8 +419,8 @@ impl Component for InputBox<'_> {
             let card_label = if self.narrow { "Card" } else { " Card save " };
             draw_flat_button(f, parts[0], card_label, self.theme.special);
             draw_flat_button(f, parts[1], self.btn_label, self.btn_color);
-            self.app.card_btn = parts[0];
-            self.app.send_btn = parts[1];
+            self.app.layout.card_btn = parts[0];
+            self.app.layout.send_btn = parts[1];
         } else if self.card_btn {
             let parts =
                 Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).split(btn_area);
@@ -431,16 +431,16 @@ impl Component for InputBox<'_> {
                 self.theme.special,
             );
             draw_button(f, parts[1], self.btn_label, self.btn_color);
-            self.app.card_btn = parts[0];
-            self.app.send_btn = parts[1];
+            self.app.layout.card_btn = parts[0];
+            self.app.layout.send_btn = parts[1];
         } else {
             draw_button(f, btn_area, self.btn_label, self.btn_color);
-            self.app.card_btn = Rect::default();
-            self.app.send_btn = btn_area;
+            self.app.layout.card_btn = Rect::default();
+            self.app.layout.send_btn = btn_area;
         }
-        self.app.input_area = input_area;
-        self.app.input_text_area = text_area;
-        self.app.input_first_row = first_row;
+        self.app.layout.input_area = input_area;
+        self.app.layout.input_text_area = text_area;
+        self.app.layout.input_first_row = first_row;
     }
 }
 
@@ -451,7 +451,7 @@ impl InputBox<'_> {
             return None;
         }
         if self.cur_row >= self.first_row && self.cur_row < self.first_row + self.visible {
-            let inner = self.app.input_text_area;
+            let inner = self.app.layout.input_text_area;
             Some((
                 inner.x + self.cur_col as u16,
                 inner.y + (self.cur_row - self.first_row) as u16,
@@ -474,7 +474,7 @@ impl StatusBar<'_> {
     /// `Some(pos)` when the `:` command line is open: where the cursor goes.
     pub fn render(&mut self, f: &mut Frame, area: Rect) -> Option<(u16, u16)> {
         let theme = theme::current();
-        self.app.scroll_below_area = Rect::default();
+        self.app.layout.scroll_below_area = Rect::default();
         let (status, is_err) = self.app.status_line();
         // The "↓ n lines below" prefix, clickable (see `on_mouse`), drawn
         // in the same style as the rest of the status line.
@@ -578,7 +578,7 @@ impl StatusBar<'_> {
         };
         if let Some(b) = &below {
             let bw = (cols_of(b) as u16).min(area.width.saturating_sub(tag_w as u16));
-            self.app.scroll_below_area =
+            self.app.layout.scroll_below_area =
                 Rect::new(area.x + tag_w as u16, area.y, bw, area.height.min(1));
         }
         spans.push(Span::styled(status_line, rest_style));
@@ -642,7 +642,7 @@ pub fn draw_chat(f: &mut Frame, app: &mut App) -> ChatAreas {
     messages.render(f, chunks[1]);
     input.render(f, chunks[2]);
     let input_cursor = input.cursor();
-    let input_area = input.app.input_area;
+    let input_area = input.app.layout.input_area;
     let mut status = StatusBar {
         app: &mut *input.app,
     };

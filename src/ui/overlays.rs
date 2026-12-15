@@ -35,9 +35,9 @@ pub struct CommandMenu<'a> {
 
 impl Component for CommandMenu<'_> {
     fn render(&mut self, f: &mut Frame, _area: Rect) {
-        self.app.comp_area = Rect::default();
-        self.app.comp_rows.clear();
-        self.app.path_rows.clear();
+        self.app.layout.comp_area = Rect::default();
+        self.app.layout.comp_rows.clear();
+        self.app.layout.path_rows.clear();
         // After `/import `, the menu lists paths instead of commands.
         if let Some((list, sel, _)) = self.app.path_completion() {
             self.draw_paths(f, &list, sel);
@@ -99,12 +99,11 @@ impl Component for CommandMenu<'_> {
                 n == sel,
                 theme,
             ));
-            self.app
-                .comp_rows
+            self.app.layout.comp_rows
                 .push((inner.y + (n - first) as u16, c.name));
         }
         f.render_widget(Paragraph::new(rows), inner);
-        self.app.comp_area = rect;
+        self.app.layout.comp_area = rect;
     }
 }
 
@@ -178,10 +177,10 @@ impl CommandMenu<'_> {
                 n == sel,
                 theme,
             ));
-            self.app.path_rows.push((inner.y + (n - first) as u16, n));
+            self.app.layout.path_rows.push((inner.y + (n - first) as u16, n));
         }
         f.render_widget(Paragraph::new(rows), inner);
-        self.app.comp_area = rect;
+        self.app.layout.comp_area = rect;
     }
 }
 
@@ -209,8 +208,8 @@ pub struct SpellMenuView<'a> {
 
 impl Component for SpellMenuView<'_> {
     fn render(&mut self, f: &mut Frame, _area: Rect) {
-        self.app.spell_area = Rect::default();
-        self.app.spell_rows.clear();
+        self.app.layout.spell_area = Rect::default();
+        self.app.layout.spell_rows.clear();
         // The cursor cell to anchor at: the focused field's in a window,
         // otherwise the chat box's.
         let in_window = self.app.card_modal.is_some();
@@ -248,8 +247,8 @@ impl Component for SpellMenuView<'_> {
             None => return,
         };
         if let Some((rect, hits)) = place_spell_menu(f, menu, place) {
-            self.app.spell_area = rect;
-            self.app.spell_rows = hits;
+            self.app.layout.spell_area = rect;
+            self.app.layout.spell_rows = hits;
         }
     }
 }
@@ -369,13 +368,13 @@ impl Component for HelpOverlay<'_> {
         // Taller than the screen: the window scrolls.
         let rows = rect.height.saturating_sub(chrome) as usize;
         let max_scroll = wrapped.len().saturating_sub(rows);
-        self.app.help_page = rows.max(1);
-        self.app.help_scroll = self.app.help_scroll.min(max_scroll);
+        self.app.layout.help_page = rows.max(1);
+        self.app.layout.help_scroll = self.app.layout.help_scroll.min(max_scroll);
         let text: Vec<Line<'static>> = wrapped.iter().map(|l| Line::from(l.clone())).collect();
         let bottom = if max_scroll > 0 {
             format!(
                 " \u{2191}/\u{2193} scroll \u{b7} any other key closes ({}/{}) ",
-                self.app.help_scroll + 1,
+                self.app.layout.help_scroll + 1,
                 max_scroll + 1
             )
         } else {
@@ -384,7 +383,7 @@ impl Component for HelpOverlay<'_> {
         let panel =
             Panel::new("help").bottom_line(Line::from(Span::styled(bottom, theme.hint_style())));
         let inner = panel.frame(f, rect, theme);
-        let popup = Paragraph::new(text).scroll((self.app.help_scroll as u16, 0));
+        let popup = Paragraph::new(text).scroll((self.app.layout.help_scroll as u16, 0));
         f.render_widget(popup, inner);
     }
 }

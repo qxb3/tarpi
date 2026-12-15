@@ -152,10 +152,9 @@ impl App {
         }
         self.user_name = persona_snap.name.clone();
         self.persona_title = persona_snap.title.clone();
-        if let Some(pu) = settings.get("power_user") {
-            self.persona = jstr(pu, "persona_description");
-            self.persona_position = ji64(pu, "persona_description_position", 0);
-        }
+        let pi = crate::settings::PersonaInjection::from_settings(&settings);
+        self.persona = pi.description;
+        self.persona_position = pi.position;
         let (source, model, label) = self.backend_labels(&settings);
         self.source = source;
         self.model = model;

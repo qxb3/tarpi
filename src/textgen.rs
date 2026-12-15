@@ -1118,6 +1118,8 @@ fn build_preset_prompt(
 ) -> TgPrompt {
     use crate::prompt::{subst_s, MacroState};
     let pu = sub(a.settings, "power_user");
+    let pu_view = crate::settings::power_user(a.settings);
+    let pi = &pu_view.persona;
     let ctx_v = sub(pu, "context");
     let sysp = sub(pu, "sysprompt");
     let user = a.user_name;
@@ -1508,8 +1510,8 @@ fn build_preset_prompt(
             let text = subst_s(a.persona, ctx, &mut snap);
             if !text.trim().is_empty() {
                 injects.push(Inject {
-                    depth: ji64(pu, "persona_description_depth", 2).max(0) as usize,
-                    role: ji64(pu, "persona_description_role", 0).clamp(0, 2) as u8,
+                    depth: pi.depth_usize(),
+                    role: pi.role_u8(),
                     text,
                 });
             }
@@ -1597,8 +1599,8 @@ fn build_preset_prompt(
     }
 
     // ---- examples, evaluated against their marker's snapshot.
-    let pin_examples = jbool(pu, "pin_examples", false);
-    let strip_examples = jbool(pu, "strip_examples", false);
+    let pin_examples = pu_view.pin_examples;
+    let strip_examples = pu_view.strip_examples;
     let example_sep_legacy = {
         let s = jstr(ctx_v, "example_separator");
         if s.is_empty() {
@@ -1962,11 +1964,7 @@ fn build_preset_prompt(
         ));
     } else if is_instruct {
         tail.push_str(&format_instruct_prompt(ins, user, chn));
-    } else if jbool(
-        ctx_v,
-        "always_force_name2",
-        jbool(pu, "always_force_name2", true),
-    ) {
+    } else if pu_view.always_force_name2 {
         if !last_piece_text.ends_with('\n') && !pieces.is_empty() {
             tail.push('\n');
         }
@@ -2108,6 +2106,8 @@ fn build_preset_prompt(
 
 pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let pu = sub(a.settings, "power_user");
+    let pu_view = crate::settings::power_user(a.settings);
+    let pi = &pu_view.persona;
     let ctx_v = sub(pu, "context");
     let ins = Instruct::from_value(sub(pu, "instruct"));
     let sysp = sub(pu, "sysprompt");
@@ -2349,8 +2349,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     }
     if persona_position == 4 && !ctx.persona.is_empty() {
         injects.push(Inject {
-            depth: ji64(pu, "persona_description_depth", 2).max(0) as usize,
-            role: ji64(pu, "persona_description_role", 0).clamp(0, 2) as u8,
+            depth: pi.depth_usize(),
+            role: pi.role_u8(),
             text: ctx.persona.clone(),
         });
     }
@@ -2523,11 +2523,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         ));
     } else if is_instruct {
         tail.push_str(&format_instruct_prompt(&ins, user, chn));
-    } else if jbool(
-        ctx_v,
-        "always_force_name2",
-        jbool(pu, "always_force_name2", true),
-    ) {
+    } else if pu_view.always_force_name2 {
         tail = if formatted.last().map(|l| l.ends_with('\n')).unwrap_or(true) {
             String::new()
         } else {

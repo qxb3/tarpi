@@ -46,7 +46,7 @@ impl App {
             return;
         };
         let services = self.services.clone();
-        self.prompt_token = Some(self.session.child());
+        self.jobs.prompt_token = Some(self.session.child());
         // Wait (before taking a lane permit, so the engine build itself
         // can progress) for the engine built for this preset revision:
         // a prompt dispatched during the deferred startup compile still
@@ -117,21 +117,21 @@ impl App {
         impersonate: bool,
         box_before: String,
     ) {
-        self.gen_id += 1;
-        let id = self.gen_id;
+        self.jobs.gen_id += 1;
+        let id = self.jobs.gen_id;
         let tx = self.gen_tx.clone();
         self.pending_thinking_flipped = false;
         // Session-owned (not a bare spawn): the handle only exists so
         // Esc can abort this one job; panics surface on the tick poll
         // and `conn::run` itself guards the streaming path.
-        self.gen_handle = Some(self.session.spawn(conn::run(
+        let handle = self.session.spawn(conn::run(
             direct,
             id,
             tx,
             self.services.http.clone(),
             Some(self.services.stats.clone()),
-        )));
-        self.pending = Some(Pending {
+        ));
+        self.jobs.begin(Pending {
             text: String::new(),
             shown: 0,
             queue: std::collections::VecDeque::new(),
@@ -146,7 +146,7 @@ impl App {
             box_before,
             reasoning: String::new(),
             end: None,
-        });
+        }, handle);
         self.scroll = 0;
         self.status = None;
     }
@@ -155,11 +155,11 @@ impl App {
     /// or `/prompt` view it was dispatched for (matched by job id), if
     /// its stamp is still current. Returns whether anything consumed it.
     pub(crate) fn apply_prompt_ready(&mut self, stamp: &Stamp, tp: &textgen::TgPrompt) -> bool {
-        if let Some(pg) = &self.pending_prompt {
+        if let Some(pg) = &self.jobs.pending_prompt {
             if pg.stamp.job_id != stamp.job_id {
                 return false; // superseded by a newer dispatch; keep waiting for it
             }
-            let pg = self.pending_prompt.take().expect("checked above");
+            let pg = self.jobs.pending_prompt.take().expect("checked above");
             if !self.stamp_current(stamp) {
                 self.set_status("superseded prompt dropped", false);
                 return true;
@@ -179,13 +179,12 @@ impl App {
             }
             return true;
         }
-        if self
-            .pending_prompt_view
+        if self.jobs.pending_prompt_view
             .as_ref()
             .map(|s| s.job_id)
             == Some(stamp.job_id)
         {
-            self.pending_prompt_view = None;
+            self.jobs.pending_prompt_view = None;
             if self.stamp_current(stamp) {
                 self.apply_prompt_view(tp);
             }
@@ -215,18 +214,11 @@ impl App {
     /// (`streaming_speed` in `/formatting`; 0 = as fast as it arrives).
     /// Display only: the received text is never held back from saving.
     pub(super) fn streaming_speed(&self) -> usize {
-        let null = Value::Null;
-        let pu = self.settings.get("power_user").unwrap_or(&null);
-        ji64(pu, "streaming_speed", 0).clamp(0, 9999) as usize
+        crate::settings::power_user(&self.settings).streaming_speed
     }
 
     pub(super) fn trims_sentences(&self) -> bool {
-        let null = Value::Null;
-        let pu = self.settings.get("power_user").unwrap_or(&null);
-        pu.get("context")
-            .map(|c| jbool(c, "trim_sentences", false))
-            .unwrap_or(false)
-            || jbool(pu, "trim_sentences", false)
+        crate::settings::power_user(&self.settings).trim_sentences
     }
 
     /// The old text plus the new chunk, or `None` when nothing was added.
@@ -271,9 +263,8 @@ impl App {
     /// its stream is running): the input box belongs to it until it
     /// lands, so typing there is disabled (Esc still stops it).
     pub(crate) fn impersonating(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.impersonate)
-            || self
-                .pending_prompt
+        self.jobs.pending().is_some_and(|p| p.impersonate)
+            || self.jobs.pending_prompt
                 .as_ref()
                 .is_some_and(|pg| pg.impersonate)
     }
@@ -284,8 +275,7 @@ impl App {
     /// `finish_generation` remains authoritative.
     pub(super) fn sync_impersonate_box(&mut self) {
         let Some(shown) = self
-            .pending
-            .as_ref()
+            .jobs.pending()
             .filter(|p| p.impersonate)
             .map(|p| p.shown_text().to_string())
         else {
@@ -388,7 +378,7 @@ impl App {
         }
         let stamp = self.stamp();
         let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
-        self.pending_prompt = Some(PendingGen {
+        self.jobs.pending_prompt = Some(PendingGen {
             stamp,
             conn: c,
             replace_last,
@@ -439,14 +429,14 @@ impl App {
 
     pub async fn on_gen_event(&mut self, msg: GenMsg) {
         let (id, ev) = msg;
-        if id != self.gen_id || self.pending.is_none() {
+        if id != self.jobs.gen_id || !self.jobs.is_generating() {
             return; // stale event from a stopped generation
         }
         match ev {
             GenEvent::Chunk(t, tokens) => {
                 let tps = self.streaming_speed();
                 let now = Instant::now();
-                if let Some(p) = self.pending.as_mut() {
+                if let Some(p) = self.jobs.pending_mut() {
                     p.push_chunk(&t, tokens);
                     if !p.summary {
                         p.reveal(tps, now);
@@ -455,7 +445,7 @@ impl App {
                 self.sync_impersonate_box();
             }
             GenEvent::Reason(t) => {
-                if let Some(p) = self.pending.as_mut() {
+                if let Some(p) = self.jobs.pending_mut() {
                     if !p.summary {
                         p.reasoning.push_str(&t);
                     }
@@ -465,8 +455,8 @@ impl App {
                 // The backend says how long the prompt was and how long the
                 // reply is: that is the chat's size, as the backend counts it.
                 // (A summary pass is about other text.)
-                if self.pending.as_ref().is_some_and(|p| !p.summary) {
-                    self.reported_pending = Some(u.prompt_tokens + u.completion_tokens);
+                if self.jobs.pending().is_some_and(|p| !p.summary) {
+                    self.jobs.reported_pending = Some(u.prompt_tokens + u.completion_tokens);
                 }
             }
             GenEvent::Done => self.end_generation(Outcome::Done).await,
@@ -484,11 +474,10 @@ impl App {
     pub(super) async fn end_generation(&mut self, outcome: Outcome) {
         let lagging = self.streaming_speed() > 0
             && self
-                .pending
-                .as_ref()
+                .jobs.pending()
                 .is_some_and(|p| !p.summary && !p.queue.is_empty());
         if lagging {
-            if let Some(p) = self.pending.as_mut() {
+            if let Some(p) = self.jobs.pending_mut() {
                 p.end = Some(outcome);
             }
             return;
@@ -498,16 +487,16 @@ impl App {
 
     pub(super) async fn cancel_generation(&mut self) {
         // A prompt build still in flight is dropped with the generation.
-        if let Some(tok) = self.prompt_token.take() {
+        if let Some(tok) = self.jobs.prompt_token.take() {
             tok.cancel();
         }
-        self.pending_prompt = None;
-        self.pending_prompt_view = None;
-        if let Some(h) = self.gen_handle.take() {
+        self.jobs.pending_prompt = None;
+        self.jobs.pending_prompt_view = None;
+        if let Some(h) = self.jobs.take_handle() {
             h.abort();
         }
         // Any events still in flight belong to the old id and will be ignored.
-        self.gen_id += 1;
+        self.jobs.gen_id += 1;
         self.finish_generation(Outcome::Stopped).await;
     }
 
@@ -537,14 +526,13 @@ impl App {
     }
 
     pub(super) async fn finish_generation(&mut self, outcome: Outcome) {
-        let Some(p) = self.pending.take() else {
+        let Some(p) = self.jobs.finish() else {
             return;
         };
         // A thinking flip made while the reply streamed applies to the
         // finished message (its index is the last message in both the
         // new-reply and continuation paths below).
         let thinking_flipped = std::mem::take(&mut self.pending_thinking_flipped);
-        self.gen_handle = None;
 
         if p.summary {
             self.finish_summary_pass(p, outcome).await;

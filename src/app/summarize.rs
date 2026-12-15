@@ -34,7 +34,7 @@ impl App {
                 return;
             }
         };
-        self.summary_job = Some(summary::Job {
+        self.jobs.summary_job = Some(summary::Job {
             plan,
             count: blocks.len(),
             next: 0,
@@ -45,7 +45,7 @@ impl App {
 
     /// Start request `job.next` of the running `/summarize`.
     pub(super) async fn start_summary_pass(&mut self) {
-        let (part, so_far, target, pass, passes) = match self.summary_job.as_ref() {
+        let (part, so_far, target, pass, passes) = match self.jobs.summary_job.as_ref() {
             Some(j) if j.next < j.plan.parts.len() => (
                 j.plan.parts[j.next].clone(),
                 j.so_far.clone(),
@@ -54,12 +54,12 @@ impl App {
                 j.plan.parts.len(),
             ),
             _ => {
-                self.summary_job = None;
+                self.jobs.summary_job = None;
                 return;
             }
         };
         let Some(c) = self.conn.clone() else {
-            self.summary_job = None;
+            self.jobs.summary_job = None;
             self.set_status(NO_CONNECTION, true);
             return;
         };
@@ -83,22 +83,22 @@ impl App {
         let direct = match conn::build_request(&c, &tp.prompt, &tp.messages, &tp.stop) {
             Ok(r) => r,
             Err(e) => {
-                self.summary_job = None;
+                self.jobs.summary_job = None;
                 self.set_status(format!("{:#}", e), true);
                 return;
             }
         };
-        self.gen_id += 1;
-        let id = self.gen_id;
+        self.jobs.gen_id += 1;
+        let id = self.jobs.gen_id;
         let tx = self.gen_tx.clone();
-        self.gen_handle = Some(self.session.spawn(conn::run(
+        let handle = self.session.spawn(conn::run(
             direct,
             id,
             tx,
             self.services.http.clone(),
             Some(self.services.stats.clone()),
-        )));
-        self.pending = Some(Pending {
+        ));
+        self.jobs.begin(Pending {
             text: String::new(),
             shown: 0,
             queue: std::collections::VecDeque::new(),
@@ -113,7 +113,7 @@ impl App {
             box_before: String::new(),
             reasoning: String::new(),
             end: None,
-        });
+        }, handle);
         self.scroll = 0;
         self.status = None;
     }
@@ -121,7 +121,7 @@ impl App {
     /// A request of `/summarize` ended: go on with the next one, or put the
     /// finished summary into the chat.
     pub(super) async fn finish_summary_pass(&mut self, p: Pending, outcome: Outcome) {
-        let Some(mut job) = self.summary_job.take() else {
+        let Some(mut job) = self.jobs.summary_job.take() else {
             return;
         };
         match outcome {
@@ -149,7 +149,7 @@ impl App {
         job.so_far = text;
         job.next += 1;
         if job.next < job.plan.parts.len() {
-            self.summary_job = Some(job);
+            self.jobs.summary_job = Some(job);
             self.start_summary_pass().await;
         } else {
             self.apply_summary(job, p.started).await;

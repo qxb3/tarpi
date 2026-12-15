@@ -11,7 +11,7 @@
 
 use crate::config;
 use crate::jv::*;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -63,43 +63,19 @@ fn dir() -> Result<PathBuf> {
     config::persona_dir().ok_or_else(|| anyhow!("no config directory on this system"))
 }
 
-/// Ids become file names, so only plain characters are allowed in them.
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 80
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+/// The persona folder as a generic [`crate::store::Store`]: one `<id>.yaml`
+/// per persona, strict file-name ids.
+fn store_in(dir: PathBuf) -> crate::store::Store {
+    crate::store::Store::new(dir, "yaml", crate::store::Format::Yaml, crate::store::IdRule::Strict)
+}
+
+fn persona_store() -> Result<crate::store::Store> {
+    Ok(store_in(dir()?))
 }
 
 /// A file-name friendly id made from a persona's name.
 fn slug(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out: String = out.trim_matches('-').chars().take(40).collect();
-    let out = out.trim_matches('-').to_string();
-    if out.is_empty() {
-        "persona".to_string()
-    } else {
-        out
-    }
-}
-
-/// `base`, or `base-2`, `base-3`, ... when that file already exists.
-fn unique_id(dir: &std::path::Path, base: &str) -> String {
-    if !dir.join(format!("{}.yaml", base)).exists() {
-        return base.to_string();
-    }
-    (2..)
-        .map(|n| format!("{}-{}", base, n))
-        .find(|id| !dir.join(format!("{}.yaml", id)).exists())
-        .unwrap()
+    crate::store::slug(name, "persona", 40)
 }
 
 /// What you are before any persona has been saved: shown in the list so it is
@@ -167,27 +143,8 @@ fn load_all() -> Vec<Persona> {
 }
 
 fn load_all_uncached(dir: &std::path::Path) -> Vec<Persona> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for e in rd.flatten() {
-        let path = e.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("yaml") {
-            continue;
-        }
-        let Some(id) = path.file_stem().and_then(|x| x.to_str()).map(str::to_string) else {
-            continue;
-        };
-        if !valid_id(&id) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(mut p) = serde_yaml::from_str::<Persona>(&text) else {
-            continue;
-        };
+    for (id, mut p) in store_in(dir.to_path_buf()).load_all::<Persona>() {
         p.id = id;
         if p.name.trim().is_empty() {
             p.name = p.id.clone();
@@ -212,7 +169,7 @@ pub fn list() -> Vec<Persona> {
 pub fn active_id() -> Option<String> {
     let text = std::fs::read_to_string(dir().ok()?.join("active")).ok()?;
     let id = text.trim().to_string();
-    if valid_id(&id) {
+    if crate::store::valid_id_strict(&id) {
         Some(id)
     } else {
         None
@@ -230,22 +187,12 @@ pub fn current() -> Persona {
         .unwrap_or_else(fallback)
 }
 
-fn write_atomic(path: &std::path::Path, text: &str) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
-}
-
 /// Write one persona file (the folder is made when needed).
 fn save(p: &Persona) -> Result<()> {
-    if !valid_id(&p.id) {
+    if !crate::store::valid_id_strict(&p.id) {
         bail!("bad persona id '{}'", p.id);
     }
-    let dir = dir()?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let text = serde_yaml::to_string(p).context("writing the persona")?;
-    write_atomic(&dir.join(format!("{}.yaml", p.id)), &text)
+    persona_store()?.save(&p.id, p)
 }
 
 /// Make `id` the active persona.
@@ -259,9 +206,7 @@ pub fn activate(id: &str) -> Result<Persona> {
 }
 
 fn set_active(id: &str) -> Result<()> {
-    let dir = dir()?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    write_atomic(&dir.join("active"), id)
+    crate::store::write_atomic(&dir()?.join("active"), id.as_bytes(), None)
 }
 
 /// Create a persona (`id` None), or change the name, title and description of
@@ -273,7 +218,7 @@ pub fn put(id: Option<&str>, name: &str, title: &str, description: &str) -> Resu
             .find(|p| p.id == id)
             .ok_or_else(|| anyhow!("no persona '{}'", id))?,
         None => Persona {
-            id: unique_id(&dir()?, &slug(name)),
+            id: persona_store()?.unique_seq(&slug(name), &[]),
             ..Persona::default()
         },
     };
@@ -330,14 +275,10 @@ pub async fn put_async(
 }
 
 fn remove_entry(id: &str) -> Result<()> {
-    if !valid_id(id) {
+    if !crate::store::valid_id_strict(id) {
         bail!("bad persona id '{}'", id);
     }
-    let path = dir()?.join(format!("{}.yaml", id));
-    if path.exists() {
-        std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
-    }
-    Ok(())
+    persona_store()?.delete(id)
 }
 
 pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
@@ -395,7 +336,7 @@ pub fn import(mut p: Persona, overwrite: bool) -> Result<Imported> {
             return Ok(Imported::Updated(p.id));
         }
     }
-    p.id = unique_id(&dir()?, &slug(&p.name));
+    p.id = persona_store()?.unique_seq(&slug(&p.name), &[]);
     save(&p)?;
     Ok(Imported::Added(p.id))
 }
@@ -491,15 +432,14 @@ pub fn st_active_id(settings: &Value) -> String {
 /// Write a persona's fields into `power_user` (what the prompt builders read).
 pub(crate) fn write_fields(settings: &mut Value, p: &Persona) {
     settings["username"] = json!(p.name);
-    if !settings.get("power_user").map(|v| v.is_object()).unwrap_or(false) {
-        settings["power_user"] = json!({});
+    crate::settings::PersonaInjection {
+        description: p.description.clone(),
+        position: p.position,
+        depth: p.depth,
+        role: p.role,
+        lorebook: p.lorebook.clone(),
     }
-    let pu = &mut settings["power_user"];
-    pu["persona_description"] = json!(p.description);
-    pu["persona_description_position"] = json!(p.position);
-    pu["persona_description_depth"] = json!(p.depth);
-    pu["persona_description_role"] = json!(p.role);
-    pu["persona_description_lorebook"] = json!(p.lorebook);
+    .write_into(settings);
 }
 
 /// Make `power_user.persona_description*` and `username` agree with the active

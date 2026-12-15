@@ -14,7 +14,7 @@ impl App {
     pub async fn on_tick(&mut self) {
         // A throttled stream keeps being drawn between chunks.
         let tps = self.streaming_speed();
-        if let Some(p) = self.pending.as_mut().filter(|p| !p.summary) {
+        if let Some(p) = self.jobs.pending_mut().filter(|p| !p.summary) {
             p.reveal(tps, Instant::now());
         }
         // An impersonation streams into the input box, not the chat:
@@ -45,11 +45,10 @@ impl App {
         // show (see `end_generation`): now that the queue has drained at
         // the set speed, complete the reply with the parked outcome.
         let drained = self
-            .pending
-            .as_ref()
+            .jobs.pending()
             .is_some_and(|p| p.end.is_some() && p.queue.is_empty());
         if drained {
-            let outcome = self.pending.as_mut().and_then(|p| p.end.take());
+            let outcome = self.jobs.pending_mut().and_then(|p| p.end.take());
             if let Some(outcome) = outcome {
                 self.finish_generation(outcome).await;
             }
@@ -107,7 +106,7 @@ impl App {
         // A download that is still going has nowhere to land: forget
         // it here (the session drain at teardown cancels/aborts the
         // fetch job, and its late report finds no loop attached).
-        self.import_running = None;
+        self.jobs.import_running = None;
         // Flush-before-exit: the newest snapshot reaches disk (or
         // the loss is reported) before the screen goes away.
         self.flush_chat_with(Duration::from_secs(10)).await;

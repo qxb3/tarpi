@@ -362,7 +362,7 @@ mod tests {
             app.chat
                 .messages
                 .push(json!({"mes": "first reply", "is_user": false}));
-            app.pending = Some(crate::app::Pending::streamed("streaming words"));
+            app.jobs.set_pending(crate::app::Pending::streamed("streaming words"));
             let lines = app.build_lines(40);
             let seps = lines
                 .iter()
@@ -444,12 +444,12 @@ mod tests {
         app.spell_menu = Some(menu());
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("tech"), "suggestions drawn");
-        let r = app.spell_area;
+        let r = app.layout.spell_area;
         assert!(r.width > 0 && r.height > 0, "menu has a place");
-        let cx = app.input_text_area.x + 9;
-        let cy = app.input_text_area.y;
+        let cx = app.layout.input_text_area.x + 9;
+        let cy = app.layout.input_text_area.y;
         assert_eq!(r.x, cx.min(80 - r.width), "left edge follows the cursor");
-        assert!(r.x > app.input_area.x + 2, "not pinned to the box's left edge");
+        assert!(r.x > app.layout.input_area.x + 2, "not pinned to the box's left edge");
         assert!(
             r.y + r.height == cy || r.y == cy + 1,
             "menu hugs the cursor's row (above it, this low on screen)"
@@ -476,7 +476,7 @@ mod tests {
                 .render(f, area);
             })
             .unwrap();
-            app.spell_area
+            app.layout.spell_area
         };
         let r = view_draw(Some((76, 20)));
         assert_eq!(r.x + r.width, 80, "clamped onto the screen");
@@ -499,14 +499,14 @@ mod tests {
         app.scroll = 20;
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("20 lines below"), "indicator drawn");
-        let r = app.scroll_below_area;
+        let r = app.layout.scroll_below_area;
         assert_eq!((r.x, r.y, r.height), (0, 23, 1), "on the status row, at the left");
         // "↓ 20 lines below" is 16 columns wide (the arrow is one column).
         assert_eq!(r.width, 16, "covers exactly the indicator text");
         // At the bottom there is nothing to click.
         let mut app = sample_app();
         screen(&mut app, 80, 24);
-        assert_eq!(app.scroll_below_area.width, 0, "no indicator, no click target");
+        assert_eq!(app.layout.scroll_below_area.width, 0, "no indicator, no click target");
     }
 
     #[test]
@@ -519,16 +519,16 @@ mod tests {
         };
         let mut app = sample_app();
         app.vim = true;
-        app.pending = Some(impersonating());
+        app.jobs.set_pending(impersonating());
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("IMPERSONATING"), "tag shows impersonating");
         assert!(!text.contains("INSERT"), "the mode underneath is hidden");
-        app.pending = None;
+        app.jobs.clear_pending();
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("INSERT"), "mode tag back once it lands");
         // With vim off there is no tag at all, impersonating or not.
         app.vim = false;
-        app.pending = Some(impersonating());
+        app.jobs.set_pending(impersonating());
         let text = screen(&mut app, 80, 24);
         assert!(!text.contains("IMPERSONATING"), "no tag without vim");
     }
@@ -548,14 +548,14 @@ mod tests {
         app.input.cursor = 5;
         let mut p = crate::app::Pending::streamed("hi");
         p.impersonate = true;
-        app.pending = Some(p);
+        app.jobs.set_pending(p);
         term.draw(|f| draw(f, &mut app)).unwrap();
         assert_eq!(
             term.backend_mut().get_cursor_position().unwrap(),
             shown,
             "no cursor set while the impersonation owns the box"
         );
-        app.pending = None;
+        app.jobs.clear_pending();
         term.draw(|f| draw(f, &mut app)).unwrap();
         assert_ne!(
             term.backend_mut().get_cursor_position().unwrap(),

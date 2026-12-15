@@ -48,41 +48,17 @@ fn path() -> Result<PathBuf> {
 
 /// Ids are short and plain.
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 80
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    crate::store::valid_id_strict(id)
 }
 
 /// An id made from a prompt's name.
 fn slug(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out: String = out.trim_matches('-').chars().take(40).collect();
-    let out = out.trim_matches('-').to_string();
-    if out.is_empty() {
-        "system-prompt".to_string()
-    } else {
-        out
-    }
+    crate::store::slug(name, "system-prompt", 40)
 }
 
 /// `base`, or `base-2`, `base-3`, ... when that id is taken.
 fn unique_id(list: &[SysPrompt], base: &str) -> String {
-    if !list.iter().any(|p| p.id == base) {
-        return base.to_string();
-    }
-    (2..)
-        .map(|n| format!("{}-{}", base, n))
-        .find(|id| !list.iter().any(|p| p.id == *id))
-        .unwrap()
+    crate::store::unique_seq(base, &[], |id| list.iter().any(|p| p.id == id))
 }
 
 /// Every prompt of the file, in file order. A missing or unreadable file, and
@@ -171,10 +147,7 @@ fn write_all(list: &[SysPrompt]) -> Result<()> {
         text.push_str(&serde_json::to_string(p).context("writing the system prompt")?);
         text.push('\n');
     }
-    let tmp = path.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, &text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    crate::store::write_atomic(&path, text.as_bytes(), None)
 }
 
 /// All system prompts, sorted by name. Empty when none are saved.

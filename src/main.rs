@@ -42,7 +42,9 @@ mod prose;
 mod regexscript;
 mod serve;
 mod services;
+mod settings;
 mod spell;
+mod store;
 mod summary;
 mod sysprompt;
 mod termcolors;
@@ -268,7 +270,7 @@ fn sort_chats_newest_first(chats: &mut [Value]) {
 /// When a chat was last used, in ms since the epoch (0.0 if unknown).
 /// `chatstore::list` fills `last_mes` with the chat file's mtime in ms.
 fn last_ms(c: &Value) -> f64 {
-    c.get("last_mes").and_then(|v| v.as_f64()).unwrap_or(0.0)
+    crate::jv::jf64(c, "last_mes", 0.0)
 }
 
 /// "5m ago" for a chat ("unknown" when its time is not known).

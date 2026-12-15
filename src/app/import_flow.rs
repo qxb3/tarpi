@@ -10,12 +10,12 @@ impl App {
     /// The card lands in the data folder, which under `tarpi connect` is the
     /// copy that the running sync uploads, so the other devices get it too.
     pub(super) async fn start_import(&mut self, arg: String) {
-        if self.import_running.is_some() {
+        if self.jobs.import_running.is_some() {
             self.set_status("an import is already running", false);
             return;
         }
         self.status = None;
-        self.import_running = Some(Instant::now());
+        self.jobs.import_running = Some(Instant::now());
         let Some(inbox) = self.inbox_tx.clone() else {
             // No loop attached (tests): fetch inline as before.
             let res = crate::import::prepare(&arg).await;
@@ -53,7 +53,7 @@ impl App {
         &mut self,
         res: Result<crate::import::Prepared, String>,
     ) {
-        self.import_running = None;
+        self.jobs.import_running = None;
         match res {
             Ok(crate::import::Prepared::Card(ready)) => self.dispatch_import_plan(ready),
             Ok(crate::import::Prepared::Lorebook(lore)) => {

@@ -21,13 +21,7 @@ impl App {
     /// (`hide_markup` in `/formatting` Display). Display only: the stored
     /// text is untouched and editing a message still shows the raw markup.
     fn hide_markup(&self) -> bool {
-        let null = Value::Null;
-        let pu = self.settings.get("power_user").unwrap_or(&null);
-        crate::jv::jbool(pu, "hide_markup", false)
-            || matches!(
-                pu.get("hide_markup").and_then(|v| v.as_str()),
-                Some(s) if matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "on" | "yes")
-            )
+        crate::settings::power_user(&self.settings).hide_markup
     }
 
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
@@ -92,14 +86,12 @@ impl App {
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
-            .pending
-            .as_ref()
+            .jobs.pending()
             .map(|p| p.replace_last)
             .unwrap_or(false);
         // While continuing, the last message is shown with the new text appended.
         let cont: Option<(String, String)> = self
-            .pending
-            .as_ref()
+            .jobs.pending()
             .and_then(|p| p.continue_from.clone().map(|o| (o, p.shown_text().to_string())));
         let editing_idx = self.editing.as_ref().map(|e| e.idx);
         let count = self.chat.messages.len();
@@ -241,8 +233,7 @@ impl App {
         // An impersonation is not shown here either: it streams into the
         // input box instead (see `sync_impersonate_box`).
         if let Some(p) = self
-            .pending
-            .as_ref()
+            .jobs.pending()
             .filter(|p| !p.summary && !p.impersonate)
         {
             if p.continue_from.is_none() {
@@ -298,7 +289,7 @@ impl App {
                 l.2 = l.2.saturating_sub(1);
             }
         }
-        self.line_map = map;
+        self.layout.line_map = map;
         out
     }
 

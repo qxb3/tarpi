@@ -48,7 +48,7 @@ impl App {
     /// Without vim mode, Up / Down move the cursor in a multi-line draft like
     /// in any text box; with one line they scroll the chat.
     pub(super) fn text_nav(&self) -> bool {
-        !self.vim && self.input_rows.0 > 1
+        !self.vim && self.layout.input_rows.0 > 1
     }
 
     pub(super) async fn on_key(&mut self, k: KeyEvent) {
@@ -146,23 +146,23 @@ impl App {
         }
         if self.show_help {
             // The help window scrolls; any other key closes it.
-            let page = self.help_page.max(1);
+            let page = self.layout.help_page.max(1);
             match k.code {
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.help_scroll = self.help_scroll.saturating_sub(1)
+                    self.layout.help_scroll = self.layout.help_scroll.saturating_sub(1)
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.help_scroll = self.help_scroll.saturating_add(1)
+                    self.layout.help_scroll = self.layout.help_scroll.saturating_add(1)
                 }
-                KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(page),
+                KeyCode::PageUp => self.layout.help_scroll = self.layout.help_scroll.saturating_sub(page),
                 KeyCode::PageDown | KeyCode::Char(' ') => {
-                    self.help_scroll = self.help_scroll.saturating_add(page)
+                    self.layout.help_scroll = self.layout.help_scroll.saturating_add(page)
                 }
-                KeyCode::Home | KeyCode::Char('g') => self.help_scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => self.help_scroll = usize::MAX,
+                KeyCode::Home | KeyCode::Char('g') => self.layout.help_scroll = 0,
+                KeyCode::End | KeyCode::Char('G') => self.layout.help_scroll = usize::MAX,
                 _ => {
                     self.show_help = false;
-                    self.help_scroll = 0;
+                    self.layout.help_scroll = 0;
                 }
             }
             return;
@@ -179,7 +179,7 @@ impl App {
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let page = self.viewport_h.saturating_sub(2).max(1);
+        let page = self.layout.viewport_h.saturating_sub(2).max(1);
 
         // COMMAND mode (`:` command line): keys edit the command, Enter runs
         // it, Esc / Backspace on an empty line leaves.
@@ -238,8 +238,8 @@ impl App {
             && matches!(k.code, KeyCode::Char('u') | KeyCode::Char('d'))
         {
             let dir = if k.code == KeyCode::Char('u') { -1 } else { 1 };
-            let half = (self.input_rows.1 / 2).max(1);
-            self.input.move_rows(dir, half, self.input_w);
+            let half = (self.layout.input_rows.1 / 2).max(1);
+            self.input.move_rows(dir, half, self.layout.input_w);
             return;
         }
 
@@ -249,7 +249,7 @@ impl App {
             match k.code {
                 KeyCode::Char(c) => {
                     let before = self.input.text.clone();
-                    self.input.normal_key(c, self.input_w);
+                    self.input.normal_key(c, self.layout.input_w);
                     // Editing (or dropping into INSERT) engages the
                     // composer: go straight back to the newest message,
                     // like typing does in INSERT mode.
@@ -372,8 +372,8 @@ impl App {
                 self.input.delete();
                 self.scroll_to_bottom();
             }
-            KeyCode::Left if alt && !ctrl => self.input.word_left(self.input_w),
-            KeyCode::Right if alt && !ctrl => self.input.word_right(self.input_w),
+            KeyCode::Left if alt && !ctrl => self.input.word_left(self.layout.input_w),
+            KeyCode::Right if alt && !ctrl => self.input.word_right(self.layout.input_w),
             KeyCode::Left => self.input.left(),
             KeyCode::Right => self.input.right(),
             KeyCode::Home => self.input.home(),
@@ -384,7 +384,7 @@ impl App {
                     || matches!(self.input.mode, Mode::Normal | Mode::Visual) =>
             {
                 self.input.cursor =
-                    ui::vertical_target(&self.input.text, self.input.cursor, self.input_w, -1);
+                    ui::vertical_target(&self.input.text, self.input.cursor, self.layout.input_w, -1);
                 self.input.clamp_normal();
             }
             KeyCode::Down
@@ -393,7 +393,7 @@ impl App {
                     || matches!(self.input.mode, Mode::Normal | Mode::Visual) =>
             {
                 self.input.cursor =
-                    ui::vertical_target(&self.input.text, self.input.cursor, self.input_w, 1);
+                    ui::vertical_target(&self.input.text, self.input.cursor, self.layout.input_w, 1);
                 self.input.clamp_normal();
             }
             // Up / Down no longer scroll the chat (PgUp / PgDn and the wheel
@@ -454,7 +454,7 @@ mod tests {
     async fn clicking_lines_below_goes_straight_to_the_bottom() {
         let mut a = app();
         a.scroll = 25;
-        a.scroll_below_area = ratatui::layout::Rect::new(0, 23, 18, 1);
+        a.layout.scroll_below_area = ratatui::layout::Rect::new(0, 23, 18, 1);
         let ev = crossterm::event::MouseEvent {
             kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
             column: 2,
@@ -472,12 +472,12 @@ mod tests {
         let mut p = pending_with(&[("hello ", 1)]);
         p.impersonate = true;
         p.box_before = "my draft".to_string();
-        a.pending = Some(p);
+        a.jobs.set_pending(p);
         // A chunk arrives: the revealed text lands in the box live.
-        a.on_gen_event((a.gen_id, GenEvent::Chunk("world".to_string(), 1)))
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Chunk("world".to_string(), 1)))
             .await;
         assert_eq!(a.input.text, "hello world", "streamed straight into the box");
-        assert!(a.pending.is_some(), "still generating");
+        assert!(a.jobs.is_generating(), "still generating");
         // Typing and paste are disabled while it processes.
         a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).await;
         assert_eq!(a.input.text, "hello world", "typing ignored while impersonating");
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(a.input.text, "hello world", "paste ignored while impersonating");
         // Esc still stops it, keeping the partial text in the box.
         a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
-        assert!(a.pending.is_none(), "Esc stopped the impersonation");
+        assert!(!a.jobs.is_generating(), "Esc stopped the impersonation");
         assert_eq!(a.input.text, "hello world", "partial impersonation kept");
     }
 
@@ -498,10 +498,10 @@ mod tests {
         let mut p = pending_with(&[("partial", 1)]);
         p.impersonate = true;
         p.box_before = "my draft".to_string();
-        a.pending = Some(p);
-        a.on_gen_event((a.gen_id, GenEvent::Error("boom".to_string())))
+        a.jobs.set_pending(p);
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Error("boom".to_string())))
             .await;
-        assert!(a.pending.is_none());
+        assert!(!a.jobs.is_generating());
         assert_eq!(a.input.text, "my draft", "failure restores the draft");
     }
 
@@ -584,7 +584,7 @@ mod tests {
         )]);
         p.continue_from = Some("*Her breath hitches. Her".to_string());
         p.shown = p.text.len();
-        a.pending = Some(p);
+        a.jobs.set_pending(p);
         // While generating, the displayed continuation is spaced and
         // auto-closed the same way.
         let lines = a.build_lines(80);
@@ -711,22 +711,22 @@ mod tests {
     async fn a_finished_stream_drains_at_streaming_speed_before_the_reply_lands() {
         let mut a = app();
         a.settings = serde_json::json!({"power_user": {"streaming_speed": 9999}});
-        a.pending = Some(pending_with(&[("hello ", 1), ("world", 1)]));
+        a.jobs.set_pending(pending_with(&[("hello ", 1), ("world", 1)]));
         let before = a.chat.messages.len();
         // The stream is over, but two tokens are still undrawn: the reply
         // must not land whole yet.
-        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
-        assert!(a.pending.is_some(), "reply finished while tokens were still undrawn");
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        assert!(a.jobs.is_generating(), "reply finished while tokens were still undrawn");
         assert_eq!(a.chat.messages.len(), before);
         // Ticks draw the rest out; only then does the reply complete.
         for _ in 0..100 {
-            if a.pending.is_none() {
+            if !a.jobs.is_generating() {
                 break;
             }
             a.on_tick().await;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(a.pending.is_none(), "drained reply never finished");
+        assert!(!a.jobs.is_generating(), "drained reply never finished");
         let last = a.chat.messages.last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hello world");
     }
@@ -738,9 +738,9 @@ mod tests {
         let mut p = pending_with(&[("I was just thinking that too.", 1)]);
         p.impersonate = true;
         p.reveal(0, Instant::now());
-        a.pending = Some(p);
-        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
-        assert!(a.pending.is_none());
+        a.jobs.set_pending(p);
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        assert!(!a.jobs.is_generating());
         assert_eq!(a.chat.messages.len(), before, "chat file content unchanged");
         assert_eq!(a.input.text, "I was just thinking that too.");
     }
@@ -754,10 +754,10 @@ mod tests {
         a.preset = Some(crate::preset::none_preset());
         let mut p = pending_with(&[("the reply", 1)]);
         p.reveal(0, Instant::now());
-        a.pending = Some(p);
-        a.on_gen_event((a.gen_id, GenEvent::Reason("because reasons".into())))
+        a.jobs.set_pending(p);
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Reason("because reasons".into())))
             .await;
-        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
         let last = a.chat.messages.last().expect("reply landed");
         assert_eq!(
             crate::chat::reasoning_of(last),
@@ -776,10 +776,10 @@ mod tests {
             a.preset = Some(preset);
             let mut p = pending_with(&[("the reply", 1)]);
             p.reveal(0, Instant::now());
-            a.pending = Some(p);
-            a.on_gen_event((a.gen_id, GenEvent::Reason("because reasons".into())))
+            a.jobs.set_pending(p);
+            a.on_gen_event((a.jobs.gen_id, GenEvent::Reason("because reasons".into())))
                 .await;
-            a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+            a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
             let last = a.chat.messages.last().expect("reply landed");
             let stored = crate::chat::reasoning_of(last).map(str::to_string);
             if show {
@@ -853,8 +853,8 @@ mod tests {
         a.chat.messages.push(chat::user_message("Boo", "first words"));
         a.chat.messages.push(chat::assistant_message("Al", "second words", "m", "t", "t"));
         a.build_lines(80);
-        a.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
-        let row_of = |a: &App| a.line_map.iter().find(|(i, _, _)| *i == 1).unwrap().1 as u16;
+        a.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let row_of = |a: &App| a.layout.line_map.iter().find(|(i, _, _)| *i == 1).unwrap().1 as u16;
 
         // A click without edit mode does not open an edit.
         a.tap_message(5, row_of(&a)).await;
@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(a.reasoning_ranges.len(), 1);
 
         // Clicking the header (tap_message) expands it.
-        a.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        a.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
         let header_row = a.reasoning_ranges[0].1 as u16;
         a.tap_message(3, header_row).await;
         let text = lines_text(&a.build_lines(80));
@@ -1052,8 +1052,8 @@ mod tests {
         });
         let mut p = pending_with(&[("the streamed reply", 1)]);
         p.reasoning = "streamed thoughts".to_string();
-        a.pending = Some(p);
-        a.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        a.jobs.set_pending(p);
+        a.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
 
         // Collapsed by default while streaming: header only.
         let text = lines_text(&a.build_lines(80));
@@ -1067,10 +1067,10 @@ mod tests {
         assert!(text.contains("streamed thoughts"), "expanded by click: {text}");
 
         // Finishing transfers the flip to the saved message.
-        let mut p = a.pending.take().unwrap();
+        let mut p = a.jobs.take_pending().unwrap();
         p.reveal(0, Instant::now());
-        a.pending = Some(p);
-        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+        a.jobs.set_pending(p);
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
         let last_idx = a.chat.messages.len() - 1;
         assert!(a.thinking_toggled.contains(&last_idx), "flip transferred");
         let text = lines_text(&a.build_lines(80));
@@ -1110,9 +1110,9 @@ mod tests {
         a.settings = serde_json::json!({"power_user": {"streaming_speed": 5}});
         let mut p = pending_with(&[("hi", 1)]);
         p.reveal(0, Instant::now()); // shown, queue empty
-        a.pending = Some(p);
-        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
-        assert!(a.pending.is_none(), "nothing queued: no reason to wait");
+        a.jobs.set_pending(p);
+        a.on_gen_event((a.jobs.gen_id, GenEvent::Done)).await;
+        assert!(!a.jobs.is_generating(), "nothing queued: no reason to wait");
         let last = a.chat.messages.last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hi");
     }
@@ -1241,7 +1241,7 @@ mod tests {
         // (or start) the newer pending generation.
         let mut a = app();
         let newer = a.stamp();
-        a.pending_prompt = Some(crate::app::types::PendingGen {
+        a.jobs.pending_prompt = Some(crate::app::types::PendingGen {
             stamp: newer,
             conn: crate::conn::Connection::new("llamacpp", "t").unwrap(),
             replace_last: false,
@@ -1262,7 +1262,7 @@ mod tests {
             warn: None,
         };
         assert!(!a.apply_prompt_ready(&stale, &tp), "stale job must not apply");
-        assert!(a.pending_prompt.is_some(), "the newer dispatch is still pending");
+        assert!(a.jobs.pending_prompt.is_some(), "the newer dispatch is still pending");
     }
 
     #[test]

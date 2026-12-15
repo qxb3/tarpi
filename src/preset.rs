@@ -1142,21 +1142,7 @@ pub fn lint_errors(lints: &[Lint]) -> usize {
 // -------------------------------------------------------------------- storage
 
 fn slug(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out: String = out.trim_matches('-').chars().take(48).collect();
-    let out = out.trim_matches('-').to_string();
-    if out.is_empty() {
-        "preset".to_string()
-    } else {
-        out
-    }
+    crate::store::slug(name, "preset", 48)
 }
 
 fn file_in(dir: &Path, id: &str) -> PathBuf {
@@ -1170,13 +1156,7 @@ fn default_dir() -> Result<PathBuf> {
 /// An id no saved preset has (or `base` itself when free). The built-in
 /// `none` id is reserved and never handed out to a file preset.
 fn unique_id(list: &[Preset], base: &str) -> String {
-    if base != NONE_ID && !list.iter().any(|p| p.id == base) {
-        return base.to_string();
-    }
-    (2..)
-        .map(|n| format!("{base}-{n}"))
-        .find(|id| !list.iter().any(|p| p.id == *id))
-        .unwrap()
+    crate::store::unique_seq(base, &[NONE_ID], |id| list.iter().any(|p| p.id == id))
 }
 
 /// Every saved preset in `dir`, sorted by name. A file that cannot be read

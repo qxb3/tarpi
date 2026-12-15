@@ -5,7 +5,7 @@ use super::*;
 
 impl App {
     pub fn is_generating(&self) -> bool {
-        self.pending.is_some()
+        self.jobs.is_generating()
     }
 
     pub fn is_editing(&self) -> bool {
@@ -127,8 +127,8 @@ impl App {
             return;
         }
         // The reply is in the chat now: the backend's count belongs to it.
-        if let Some(n) = self.reported_pending.take() {
-            self.reported = Some((self.prompt_fingerprint(), n));
+        if let Some(n) = self.jobs.reported_pending.take() {
+            self.jobs.reported = Some((self.prompt_fingerprint(), n));
             self.stats_at = None;
         }
         let fp = self.prompt_fingerprint();
@@ -140,7 +140,7 @@ impl App {
             return;
         }
         // Exactly the chat the backend counted: its own figure, as reported.
-        if let Some((rfp, n)) = self.reported {
+        if let Some((rfp, n)) = self.jobs.reported {
             if rfp == fp {
                 self.stats = ChatStats {
                     messages: self.chat.messages.len(),
@@ -173,7 +173,7 @@ impl App {
     }
 
     pub fn status_line(&self) -> (String, bool) {
-        if let Some(j) = &self.summary_job {
+        if let Some(j) = &self.jobs.summary_job {
             let n = j.plan.parts.len();
             let text = if n > 1 {
                 format!("summarizing\u{2026} part {}/{} (Esc stops)", j.next + 1, n)
@@ -182,7 +182,7 @@ impl App {
             };
             return (text, false);
         }
-        if let Some(started) = &self.import_running {
+        if let Some(started) = &self.jobs.import_running {
             return (format!("importing\u{2026} {}s", started.elapsed().as_secs()), false);
         }
         if let Some((text, is_err, when)) = &self.status {

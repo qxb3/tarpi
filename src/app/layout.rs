@@ -1,0 +1,100 @@
+//! What the last draw measured.
+//!
+//! `ui::draw` writes these; the mouse and key handlers read them to know what
+//! was where, and the renderer reads them to keep the view still while text is
+//! added below it. They are not chat state: nothing here is saved, synced or
+//! sent, and every field is overwritten on the next frame. Keeping them in one
+//! type keeps the screen's domain fields free of values that only exist
+//! between two draws.
+
+use ratatui::layout::Rect;
+
+#[derive(Debug, Clone)]
+pub struct Layout {
+    /// Where the chat's lines were drawn (clicks, wheel, swipe).
+    pub msg_area: Rect,
+    /// The "send" button, while the box shows one.
+    pub send_btn: Rect,
+    /// The extra "Card save" button, while a card greeting is edited.
+    pub card_btn: Rect,
+    /// The input box, border included.
+    pub input_area: Rect,
+    /// Where the text itself starts inside the input box.
+    pub input_text_area: Rect,
+    /// The completion menu, border included (empty when it is shut).
+    pub comp_area: Rect,
+    /// The spelling menu, border included (empty when it is shut).
+    pub spell_area: Rect,
+    /// Where the "↓ n lines below" indicator was drawn.
+    pub scroll_below_area: Rect,
+    /// `(screen row, index)` of each spelling-menu entry.
+    pub spell_rows: Vec<(u16, usize)>,
+    /// `(screen row, command)` of each completion-menu entry.
+    pub comp_rows: Vec<(u16, &'static str)>,
+    /// `(screen row, index)` of each `/import` path-menu entry.
+    pub path_rows: Vec<(u16, usize)>,
+    /// `(message index, first line, end line)` of every drawn message.
+    pub line_map: Vec<(usize, usize, usize)>,
+    /// Text rows of the chat visible at the last draw.
+    pub viewport_h: usize,
+    /// Chat lines at the last draw, to keep the view in place as text is
+    /// added below it.
+    pub last_total: usize,
+    /// First visible line of the help window (the renderer keeps it in range).
+    pub help_scroll: usize,
+    /// Text rows the help window shows (PgUp / PgDn).
+    pub help_page: usize,
+    /// `(total text rows, visible text rows)` of the input box.
+    pub input_rows: (usize, usize),
+    /// First text row the input box shows.
+    pub input_first_row: usize,
+    /// Width of the input box's text area.
+    pub input_w: usize,
+    /// First chat line drawn (the chat's scroll offset in lines).
+    pub view_start: usize,
+}
+
+impl Default for Layout {
+    /// The values a screen starts with, before the first draw: a 20-row chat,
+    /// a 60-column input box and a 10-row help page (what `App::new` used to
+    /// hard-code on its own fields).
+    fn default() -> Layout {
+        Layout {
+            msg_area: Rect::default(),
+            send_btn: Rect::default(),
+            card_btn: Rect::default(),
+            input_area: Rect::default(),
+            input_text_area: Rect::default(),
+            comp_area: Rect::default(),
+            spell_area: Rect::default(),
+            scroll_below_area: Rect::default(),
+            spell_rows: Vec::new(),
+            comp_rows: Vec::new(),
+            path_rows: Vec::new(),
+            line_map: Vec::new(),
+            viewport_h: 20,
+            last_total: 0,
+            help_scroll: 0,
+            help_page: 10,
+            input_rows: (0, 0),
+            input_first_row: 0,
+            input_w: 60,
+            view_start: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_layout_has_the_starting_sizes() {
+        let l = Layout::default();
+        assert_eq!(l.viewport_h, 20);
+        assert_eq!(l.help_page, 10);
+        assert_eq!(l.input_w, 60);
+        assert!(l.line_map.is_empty());
+        assert_eq!(l.msg_area, Rect::default());
+    }
+}

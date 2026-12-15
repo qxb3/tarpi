@@ -23,6 +23,14 @@
 //! The child modules see everything private in this file (`use super::*`),
 //! so the fields of `App` stay private to the `app` module. Methods that
 //! another module here calls are `pub(super)`.
+//!
+//! Two groups of fields are not `App` fields at all any more, because they
+//! are not chat state and have their own invariants: [`jobs::Jobs`] (the reply
+//! being written and its abort handle, the prompt builds, the summarize and
+//! import jobs) and [`layout::Layout`] (what the last draw measured). Both are
+//! plain fields of `App` (`app.jobs`, `app.layout`) so a handler still reaches
+//! them without a borrow dance, but they are one type each, with one place to
+//! change and one place to test.
 
 mod card_modal;
 mod chat_ops;
@@ -34,6 +42,8 @@ mod events;
 mod generation;
 mod greetings;
 mod import_flow;
+mod jobs;
+mod layout;
 mod lifecycle;
 mod mouse;
 mod note_config;
@@ -82,13 +92,13 @@ use crate::ui;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Position;
 use ratatui::text::Line;
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
-use tokio::{sync::mpsc::Sender, task::AbortHandle};
+use tokio::sync::mpsc::Sender;
 
 // What the rest of the program uses from `app`.
 pub use self::greetings::{make_greeting, sync_greetings};
@@ -98,6 +108,8 @@ pub use self::types::{
 pub(crate) use self::types::SPELL_DELAY;
 // For the child modules, which pick these up with `use super::*`.
 use self::connection::backend_info;
+use self::jobs::Jobs;
+use self::layout::Layout;
 use self::types::*;
 
 pub struct App {
@@ -113,16 +125,13 @@ pub struct App {
     pub input: Input,
     /// Lines scrolled up from the bottom (0 = following the newest message).
     pub scroll: usize,
-    /// Where the status row's "↓ n lines below" indicator was drawn, for
-    /// clicks. Empty when scrolled to the bottom.
-    pub scroll_below_area: Rect,
-    /// Number of chat lines at the last draw, to keep the view in place
-    /// while text is added below it.
-    pub last_total: usize,
-    pub viewport_h: usize,
+    /// In-flight work: the reply being written and its handle, prompt builds,
+    /// the summarize and import jobs (see `jobs`).
+    pub(crate) jobs: Jobs,
+    /// What the last draw measured: the areas, line map and view offsets the
+    /// mouse and key handlers hit-test against (see `layout`).
+    pub layout: Layout,
     status: Option<(String, bool, Instant)>,
-    pub(crate) pending: Option<Pending>,
-    gen_id: u64,
     /// `/regen <nudge>`: direction for the next generation only (taken by
     /// `start_generation_mode`).
     next_nudge: Option<String>,
@@ -145,22 +154,9 @@ pub struct App {
     /// `(first line, end line)` of the streaming reply's thinking block
     /// in the last drawn frame, for click-to-collapse while streaming.
     pub(crate) pending_reasoning_range: Option<(usize, usize)>,
-    /// The generation task's abort handle (session-owned; see `Session::spawn`).
-    gen_handle: Option<AbortHandle>,
-    /// Tokens the backend reported for the reply that just finished (prompt
-    /// plus reply), until `update_stats` pins them to the chat as it is then.
-    reported_pending: Option<usize>,
-    /// `(prompt_fingerprint, tokens)`: the backend's own count, valid while
-    /// the chat is exactly as it was when the reply finished.
-    reported: Option<(u64, usize)>,
-    /// A running `/summarize` (its passes are generated one after the other).
-    summary_job: Option<summary::Job>,
     /// A running `/import` fetch (a download can take a while) and when
     /// it started; the fetch itself is a session job reporting over the
     /// inbox (`UiMsg::ImportPrepared`).
-    import_running: Option<Instant>,
-    /// The question `/import` asks when the card's name is taken: import it
-    /// anyway (as `Name-1`), with its lorebook, or leave it out?
     pub import_ask: Option<ImportAsk>,
     /// Questions that came up while another window was open; asked one at a
     /// time, as soon as nothing else is in the way.
@@ -190,12 +186,6 @@ pub struct App {
     /// The UI inbox sender, attached by `main` per round: background
     /// jobs (prompt builds, regex compiles, image decodes) report here.
     pub(crate) inbox_tx: Option<tokio::sync::mpsc::Sender<crate::services::UiMsg>>,
-    /// A generation dispatched to the Prompt lane, awaiting its prompt.
-    pending_prompt: Option<PendingGen>,
-    /// A `/prompt` view dispatch awaiting its prompt.
-    pending_prompt_view: Option<crate::services::Stamp>,
-    /// Cancellation for the in-flight prompt build, if any.
-    prompt_token: Option<tokio_util::sync::CancellationToken>,
     /// Newest published chat revision not yet known-acked.
     dirty_rev: u64,
     pub should_quit: bool,
@@ -300,10 +290,6 @@ pub struct App {
     pub card_modal: Option<CardModal>,
     /// The `/char-img` window (the card picture), if open.
     pub image_modal: Option<ImageModal>,
-    /// First visible line of the help window (`ui::draw` keeps it in range).
-    pub help_scroll: usize,
-    /// Text rows the help window shows, for PgUp / PgDn (set by `ui::draw`).
-    pub help_page: usize,
     editing: Option<Editing>,
     /// Background token counter for the status row.
     tokens: tokens::Counter,
@@ -317,18 +303,6 @@ pub struct App {
     stats_at: Option<Instant>,
     /// Message to scroll into view on the next draw.
     pub reveal: Option<usize>,
-    /// `(message index, first line, end line)` of every drawn message.
-    pub line_map: Vec<(usize, usize, usize)>,
-    /// Layout facts recorded by `ui::draw`, used to hit-test mouse clicks.
-    pub msg_area: Rect,
-    pub send_btn: Rect,
-    /// The extra "Card save" button, shown while editing a card greeting.
-    pub card_btn: Rect,
-    /// The input box (with its border) and the first text row it shows.
-    pub input_area: Rect,
-    /// Where the text itself starts inside the input box (clicks and cursor).
-    pub input_text_area: Rect,
-    pub input_first_row: usize,
     comp: Comp,
     /// Everything sent or run so far, commands and messages in one list
     /// (Up walks through them).
@@ -343,20 +317,10 @@ pub struct App {
     /// Config `spellcheck`: the spell checker for the input box (`None` = off).
     pub spell: Option<crate::spell::Checker>,
     pub spell_menu: Option<SpellMenu>,
-    /// Where the spelling menu was drawn and the screen row of each entry.
-    pub spell_area: Rect,
-    pub spell_rows: Vec<(u16, usize)>,
     /// Hash of (text, cursor, mode) and since when it has been the same.
     spell_key: u64,
     spell_since: Instant,
 
-    /// Where the completion menu was drawn (with its border) and the screen
-    /// row of each command in it, to hit-test clicks. Empty when it is shut.
-    pub comp_area: Rect,
-    pub comp_rows: Vec<(u16, &'static str)>,
-    /// The same for the `/import` path menu: the screen row of each entry
-    /// and its index in the list `path_completion` gives.
-    pub path_rows: Vec<(u16, usize)>,
     /// The last folder listing of the path menu (see `pathcomp::Cache`).
     path_cache: crate::pathcomp::Cache,
     /// The path menu is open: Tab opened it after `/import ` (see
@@ -380,10 +344,6 @@ pub struct App {
     /// `None`: an empty row.
     pub msg_sep: Option<char>,
     wheel_burst: Option<WheelBurst>,
-    /// Total text rows and visible text rows of the input box at the last draw.
-    pub input_rows: (usize, usize),
-    pub view_start: usize,
-    pub input_w: usize,
     chars_per_token: f32,
     model: String,
     source: String,
@@ -444,13 +404,8 @@ impl App {
             let p = persona::current();
             (p.name, p.title)
         };
-        let (persona, persona_position) = match settings.get("power_user") {
-            Some(pu) => (
-                jstr(pu, "persona_description"),
-                ji64(pu, "persona_description_position", 0),
-            ),
-            None => (String::new(), 0),
-        };
+        let pi = crate::settings::PersonaInjection::from_settings(&settings);
+        let (persona, persona_position) = (pi.description, pi.position);
         let (source, model, label) = backend_info(&settings);
         let tokens = tokens::Counter::new(services.clone());
         let health = Health::new_with_http(services.http.clone());
@@ -468,12 +423,9 @@ impl App {
             chat,
             input: Input::default(),
             scroll: 0,
-            scroll_below_area: Rect::default(),
-            last_total: 0,
-            viewport_h: 20,
+            jobs: Jobs::default(),
+            layout: Layout::default(),
             status: None,
-            pending: None,
-            gen_id: 0,
             next_nudge: None,
             next_impersonate: false,
             edit_mode: false,
@@ -481,9 +433,6 @@ impl App {
             reasoning_ranges: Vec::new(),
             pending_thinking_flipped: false,
             pending_reasoning_range: None,
-            gen_handle: None,
-            summary_job: None,
-            import_running: None,
             import_ask: None,
             import_pending: Vec::new(),
             exit_note: None,
@@ -498,9 +447,6 @@ impl App {
             chat_writer,
             effects: Vec::new(),
             inbox_tx: None,
-            pending_prompt: None,
-            pending_prompt_view: None,
-            prompt_token: None,
             dirty_rev: 0,
             should_quit: false,
             mouse: true,
@@ -549,12 +495,8 @@ impl App {
             vector_edit: false,
             config_edit: false,
             one_shot_armed: false,
-            help_scroll: 0,
-            help_page: 10,
             editing: None,
             tokens,
-            reported_pending: None,
-            reported: None,
             prompt_text: String::new(),
             prompt_fp: None,
             settings_ver: 0,
@@ -562,12 +504,6 @@ impl App {
             stats: ChatStats::default(),
             stats_at: None,
             reveal: None,
-            line_map: Vec::new(),
-            msg_area: Rect::default(),
-            send_btn: Rect::default(),
-            card_btn: Rect::default(),
-            input_area: Rect::default(),
-            input_text_area: Rect::default(),
             comp: Comp::default(),
             hist: History::load(),
             hist_pos: None,
@@ -575,16 +511,10 @@ impl App {
             command_menu: true,
             spell: None,
             spell_menu: None,
-            spell_area: Rect::default(),
-            spell_rows: Vec::new(),
             spell_key: 0,
             spell_since: Instant::now(),
-            comp_area: Rect::default(),
-            comp_rows: Vec::new(),
-            path_rows: Vec::new(),
             path_cache: crate::pathcomp::Cache::default(),
             path_open: false,
-            input_first_row: 0,
             input_scroll: None,
             press: None,
             vim: true,
@@ -592,9 +522,6 @@ impl App {
             tap_open_keyboard: true,
             msg_sep: Some('\u{254C}'),
             wheel_burst: None,
-            input_rows: (0, 0),
-            view_start: 0,
-            input_w: 60,
             chars_per_token,
             model,
             source,

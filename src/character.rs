@@ -41,17 +41,12 @@ impl Character {
             }
         };
 
-        let alternate_greetings = data
-            .get("alternate_greetings")
-            .and_then(|a| a.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str())
-                    .filter(|x| !x.trim().is_empty())
-                    .map(|x| x.to_string())
-                    .collect::<Vec<String>>()
-            })
-            .unwrap_or_default();
+        let alternate_greetings = jarr(&data, "alternate_greetings")
+            .iter()
+            .filter_map(|x| x.as_str())
+            .filter(|x| !x.trim().is_empty())
+            .map(|x| x.to_string())
+            .collect::<Vec<String>>();
 
         let depth_prompt = data
             .get("extensions")

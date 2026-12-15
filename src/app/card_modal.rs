@@ -449,8 +449,8 @@ impl App {
                 let pos = Position::new(m.column, m.row);
                 if self.spell_menu.is_some() {
                     // A click on a suggestion puts it in; anywhere else closes the menu.
-                    if self.spell_area.contains(pos) {
-                        if let Some(&(_, i)) = self.spell_rows.iter().find(|(y, _)| *y == m.row) {
+                    if self.layout.spell_area.contains(pos) {
+                        if let Some(&(_, i)) = self.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
                             self.spell_accept(i);
                         }
                         return;

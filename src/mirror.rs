@@ -18,11 +18,11 @@
 //! `/`, and compared by a content hash (FNV-1a, 64 bit: this finds changes, it
 //! is not a security measure).
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Version of the serve / connect protocol (the `hello` request, see `wire`).
 /// 1 was HTTP; 2 is the persistent TCP link.
@@ -285,23 +285,9 @@ pub fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
 /// `mtime` (ms) is given to the new file, so "latest chat" means the same on
 /// every device.
 pub fn write_atomic(path: &Path, bytes: &[u8], mtime: Option<u64>) -> Result<()> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file")
-        .to_string();
-    let tmp = path.with_file_name(format!("{}.tmp-sync", name));
-    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    if let Some(ms) = mtime {
-        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&tmp) {
-            let _ = f.set_modified(UNIX_EPOCH + Duration::from_millis(ms));
-        }
-    }
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    // The one atomic-write implementation lives in `store`; the sync scanner
+    // keeps its own `tmp-sync` suffix so it can recognise in-flight files.
+    crate::store::write_atomic_suffixed(path, bytes, mtime, "tmp-sync")
 }
 
 /// Lists the shared files under `root`. Hashes are kept between scans, and a
