@@ -42,11 +42,12 @@ impl App {
         width: usize,
     ) -> Vec<Line<'static>> {
         let mode = self.thinking_mode();
-        let preset_shows = self
-            .preset
-            .as_ref()
-            .map(|p| p.show_thoughts)
-            .unwrap_or(false);
+        // The built-in `none` preset is the classic prompt, not a
+        // thoughts veto: provider reasoning shows per thinking-display.
+        let preset_shows = match &self.preset {
+            Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
+            _ => true,
+        };
         if mode == "hidden" || !preset_shows || reasoning.trim().is_empty() {
             return Vec::new();
         }

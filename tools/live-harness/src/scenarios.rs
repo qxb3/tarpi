@@ -299,8 +299,11 @@ pub fn sc_backend_chat() {
     let last = last_assistant(&cfg, "Mirei", "Mirei01");
     check(jstr(&last, "mes") == "Chat completion reply.", &format!("reply text clean of reasoning ({})", jstr(&last, "mes")));
     check(
-        !last.to_string().contains("secret reasoning"),
-        "reasoning not persisted without a thoughts-showing preset",
+        last.pointer("/extra/reasoning")
+            .and_then(|v| v.as_str())
+            .map(|r| r.contains("secret reasoning"))
+            .unwrap_or(false),
+        "provider reasoning stored even without a preset (shown per thinking-display)",
     );
     s.stop();
 }

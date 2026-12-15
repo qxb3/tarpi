@@ -330,9 +330,12 @@ impl Tui {
 
     /// The reasoning-effort levels on offer for the model in use: the
     /// off level first (empty — not sent, shown as `off`), then what
-    /// the model is known to take (see `conn::efforts_for_model`), and
-    /// finally the currently typed level when it is not among them
-    /// (a manually typed custom level stays steppable).
+    /// the model is known to take (see `conn::efforts_for_model`),
+    /// then the common `low`/`medium`/`high` as steppable suggestions
+    /// (most reasoning models accept them; the selector must never
+    /// be dead for a model whose list declares nothing), and finally
+    /// the currently typed level when it is not among them (a
+    /// manually typed custom level stays steppable).
     fn effort_choices(&self) -> Vec<String> {
         let model = self.current_model();
         let entry = self
@@ -340,6 +343,11 @@ impl Tui {
             .and_then(|l| l.iter().find(|m| m.id == model));
         let mut out = vec![String::new()];
         out.extend(conn::efforts_for_model(&model, entry));
+        for c in ["low", "medium", "high"] {
+            if !out.iter().any(|x| x == c) {
+                out.push(c.to_string());
+            }
+        }
         let cur = self.current_effort();
         if !cur.is_empty() && !out.contains(&cur) {
             out.push(cur);
@@ -347,12 +355,29 @@ impl Tui {
         out
     }
 
+    /// Declared/heuristic levels plus the common suggestions, WITHOUT
+    /// the typed custom level: what a model pick may clear against.
+    fn offered_efforts(&self, model: &str, entry: Option<&crate::conn::ModelEntry>) -> Vec<String> {
+        let mut out = conn::efforts_for_model(model, entry);
+        for c in ["low", "medium", "high"] {
+            if !out.iter().any(|x| x == c) {
+                out.push(c.to_string());
+            }
+        }
+        out
+    }
+
     /// The reasoning effort currently set (empty = off/not sent; a
     /// stored "off"/"auto" reads as off too).
     fn current_effort(&self) -> String {
-        match self.defs.iter().find(|d| d.key == "reasoning_effort") {
-            Some(d) => self.value(d).as_str().unwrap_or("").trim().to_string(),
+        let raw = match self.defs.iter().find(|d| d.key == "reasoning_effort") {
+            Some(d) => self.value(d).as_str().unwrap_or("").trim().to_lowercase(),
             None => String::new(),
+        };
+        if raw == "off" || raw == "auto" {
+            String::new()
+        } else {
+            raw
         }
     }
 
@@ -605,14 +630,20 @@ impl Tui {
         let ctx = entry.as_ref().and_then(|m| m.context);
         // The effort selector is dynamic: a level this model does not
         // take is cleared (back to off) rather than sent and refused —
-        // but only when the fetched list actually knows this model.
-        // For a model the list does not cover, a manually typed level
-        // is the user's call and stays.
+        // but only when the fetched list actually knows this model
+        // (it declares levels, or explicitly says no reasoning). For
+        // a model the list does not cover, a manually typed or
+        // stepped level is the user's call and stays.
         let mut cleared = String::new();
         let effort = self.current_effort();
+        let knows_model = entry
+            .as_ref()
+            .is_some_and(|e| !e.efforts.is_empty() || e.reasoning.is_some());
+        let no_reasoning = entry.as_ref().and_then(|e| e.reasoning) == Some(false);
         if !effort.is_empty()
             && entry.is_some()
-            && !conn::efforts_for_model(id, entry.as_ref()).contains(&effort)
+            && knows_model
+            && (no_reasoning || !self.offered_efforts(id, entry.as_ref()).contains(&effort))
         {
             if let Some(j) = self.defs.iter().position(|d| d.key == "reasoning_effort") {
                 self.set_param(j, Value::String(String::new()));
@@ -1243,6 +1274,9 @@ impl Tui {
                                         }
                                     }
                                     ParamKind::Toggle { .. } => self.adjust(1.0),
+                                    ParamKind::Text { .. } if d.key == "reasoning_effort" => {
+                                        self.adjust(1.0)
+                                    }
                                     _ => {}
                                 }
                             }
@@ -2107,7 +2141,7 @@ mod tests {
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
         let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
         // The model's list entry declares only low/high: the selector
-        // (off, low, high) follows it, not a guessed default three.
+        // offers those first, then the common medium suggestion.
         let key = t.models_key().unwrap();
         t.models = Some((
             key,
@@ -2142,19 +2176,30 @@ mod tests {
         assert_eq!(t.current_effort(), "", "empty typed level is off");
         t.commit_edit("two words").unwrap_err();
         assert_eq!(t.current_effort(), "", "a multi-word level is refused, editor stays");
-        // Arrows step (and wrap) through off/low/high.
+        // Arrows step (and wrap) through off/low/high/medium (the
+        // declared levels first, then the common suggestion).
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "low");
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "high");
         t.adjust(1.0);
+        assert_eq!(t.current_effort(), "medium", "common suggestion stays steppable");
+        t.adjust(1.0);
         assert_eq!(t.current_effort(), "", "wraps back to off");
         t.adjust(-1.0);
-        assert_eq!(t.current_effort(), "high", "wraps back to the last level");
-        // Picking a model that does not take the level clears it.
+        assert_eq!(t.current_effort(), "medium", "wraps back to the last level");
+        // A typed custom level is cleared when picking a model whose
+        // fetched entry declares levels that do not include it...
+        t.commit_edit("turbo").unwrap();
+        assert_eq!(t.current_effort(), "turbo");
         t.pick_model("mystery");
-        assert_eq!(t.current_effort(), "", "incompatible effort cleared");
+        assert_eq!(t.current_effort(), "", "incompatible typed effort cleared");
         assert_eq!(t.current_model(), "mystery");
+        // ...but kept when the list does not cover the picked model.
+        t.commit_edit("turbo").unwrap();
+        t.pick_model("gamma");
+        assert_eq!(t.current_effort(), "turbo", "uncovered model keeps the typed level");
+        assert_eq!(t.current_model(), "gamma");
     }
 
     #[test]

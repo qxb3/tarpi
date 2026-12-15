@@ -550,6 +550,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reasoning_is_stored_under_the_none_preset() {
+        // The built-in `none` preset is the classic prompt: it must
+        // not veto provider-reported reasoning the way a file preset
+        // with show_thoughts=false does.
+        let mut a = app();
+        a.preset = Some(crate::preset::none_preset());
+        let mut p = pending_with(&[("the reply", 1)]);
+        p.reveal(0, Instant::now());
+        a.pending = Some(p);
+        a.on_gen_event((a.gen_id, GenEvent::Reason("because reasons".into())))
+            .await;
+        a.on_gen_event((a.gen_id, GenEvent::Done)).await;
+        let last = a.chat.messages.last().expect("reply landed");
+        assert_eq!(
+            crate::chat::reasoning_of(last),
+            Some("because reasons"),
+            "none preset keeps provider reasoning"
+        );
+    }
+
+    #[tokio::test]
     async fn reasoning_is_stored_only_when_the_preset_shows_thoughts() {
         for show in [true, false] {
             let mut a = app();

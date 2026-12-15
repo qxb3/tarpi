@@ -1233,8 +1233,11 @@ async fn run_inner(
                                 }
                             }
                         }
+                        // Provider-reported reasoning is always
+                        // surfaced (the app decides storage/display);
+                        // only <think>-tag splitting above is preset-gated.
                         Piece::Reason(r) => {
-                            if req.extract_think && !r.is_empty() {
+                            if !r.is_empty() {
                                 sink.push(GenEvent::Reason(r)).await;
                             }
                         }
@@ -1290,8 +1293,11 @@ async fn run_inner(
                                 }
                             }
                         }
+                        // Provider-reported reasoning is always
+                        // surfaced (the app decides storage/display);
+                        // only <think>-tag splitting above is preset-gated.
                         Piece::Reason(r) => {
-                            if req.extract_think && !r.is_empty() {
+                            if !r.is_empty() {
                                 sink.push(GenEvent::Reason(r)).await;
                             }
                         }

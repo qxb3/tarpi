@@ -507,6 +507,23 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_effort_reaches_the_wire_body() {
+        use super::super::Connection;
+        let mk = |effort: Option<&str>| {
+            let mut c = Connection::new("chat", "x").unwrap();
+            c.url = "http://127.0.0.1:9".to_string();
+            c.set("model", serde_json::json!("some-model"));
+            if let Some(e) = effort {
+                c.set("reasoning_effort", serde_json::json!(e));
+            }
+            super::super::build_request(&c, "hi", &[], &[]).unwrap()
+        };
+        assert_eq!(mk(Some("high")).body["reasoning_effort"], serde_json::json!("high"));
+        assert!(mk(None).body.get("reasoning_effort").is_none(), "off sends no field");
+        assert!(mk(Some("off")).body.get("reasoning_effort").is_none(), "stored off sends no field");
+    }
+
+    #[test]
     fn effort_levels_follow_the_model() {
         use super::super::{efforts_for_model, ModelEntry};
         // Declared levels win over heuristics.

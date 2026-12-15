@@ -237,6 +237,18 @@ fn price_of(pricing: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn reasoning_effort_becomes_the_reasoning_object() {
+        use super::super::Connection;
+        let mut c = Connection::new("openrouter", "x").unwrap();
+        c.url = "http://127.0.0.1:9".to_string();
+        c.set("model", serde_json::json!("some/model"));
+        c.set("reasoning_effort", serde_json::json!("high"));
+        let req = super::super::build_request(&c, "hi", &[], &[]).unwrap();
+        assert_eq!(req.body["reasoning"]["effort"], serde_json::json!("high"));
+        assert!(req.body.get("reasoning_effort").is_none(), "flat field translated away: {}", req.body);
+    }
+
+    #[test]
     fn usage_is_read_in_either_spelling() {
         let a = OpenRouter
             .usage_in(&json!({"usage": {"prompt_tokens": 10, "completion_tokens": 3}}))

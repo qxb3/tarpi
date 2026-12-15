@@ -239,10 +239,17 @@ impl App {
         Some(out)
     }
 
-    /// Whether reasoning is kept and shown: only under an RP preset that
-    /// shows thoughts (`show_thoughts`).
+    /// Whether reasoning is kept and shown: under a file RP preset,
+    /// its `show_thoughts`; with no preset — or the built-in `none`
+    /// preset, which is the classic prompt in preset clothing —
+    /// provider-reported reasoning is kept and shown per the
+    /// thinking-display setting (it must not vanish just because no
+    /// file preset is active).
     pub(super) fn show_reasoning(&self) -> bool {
-        self.preset.as_ref().map(|p| p.show_thoughts).unwrap_or(false)
+        match &self.preset {
+            Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
+            _ => true,
+        }
     }
 
     /// `/impersonate`: write the user's next message for them (into the
