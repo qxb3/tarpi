@@ -136,6 +136,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         app,
         input_area: areas.input_area,
         top: areas.menu_top,
+        input_cursor: areas.input_cursor,
     }
     .render(f, area);
 }
@@ -415,5 +416,69 @@ mod tests {
             g.window.x + g.window.width - 1,
             "save card at the panel's right edge"
         );
+    }
+
+    #[test]
+    fn spell_menu_sits_at_the_chat_cursor() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let menu = || {
+            crate::app::SpellMenu {
+                range: (6, 9),
+                word: "teh".to_string(),
+                sugg: vec!["the".to_string(), "tech".to_string()],
+                sel: 0,
+            }
+        };
+        // Through the whole draw: the menu follows the cursor in the box,
+        // instead of sitting at the box's left edge like the command menu.
+        let mut app = sample_app();
+        app.input.text = "hello teh world".to_string();
+        app.input.cursor = 9;
+        // One frame to settle: drawing notes the text/cursor key, and a
+        // change would close the menu (as typing would).
+        screen(&mut app, 80, 24);
+        app.spell_menu = Some(menu());
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("tech"), "suggestions drawn");
+        let r = app.spell_area;
+        assert!(r.width > 0 && r.height > 0, "menu has a place");
+        let cx = app.input_text_area.x + 9;
+        let cy = app.input_text_area.y;
+        assert_eq!(r.x, cx.min(80 - r.width), "left edge follows the cursor");
+        assert!(r.x > app.input_area.x + 2, "not pinned to the box's left edge");
+        assert!(
+            r.y + r.height == cy || r.y == cy + 1,
+            "menu hugs the cursor's row (above it, this low on screen)"
+        );
+
+        // Directly at the view: a cursor at the right edge clamps the menu
+        // onto the screen, and no cursor on screen falls back to above the
+        // box.
+        use ratatui::layout::Rect;
+        let view_draw = |input_cursor| {
+            let mut app = sample_app();
+            app.spell_menu = Some(menu());
+            let backend = TestBackend::new(80, 24);
+            let mut term = Terminal::new(backend).unwrap();
+            let area = Rect::new(0, 0, 80, 24);
+            let input_area = Rect::new(1, 19, 60, 4);
+            term.draw(|f| {
+                SpellMenuView {
+                    app: &mut app,
+                    input_area,
+                    top: 1,
+                    input_cursor,
+                }
+                .render(f, area);
+            })
+            .unwrap();
+            app.spell_area
+        };
+        let r = view_draw(Some((76, 20)));
+        assert_eq!(r.x + r.width, 80, "clamped onto the screen");
+        assert!(r.x < 76 && r.y + r.height == 20, "above the cursor row");
+        let r = view_draw(None);
+        assert_eq!(r.x, 1, "fallback at the box's left edge");
+        assert_eq!(r.y + r.height, 19, "fallback just above the box");
     }
 }

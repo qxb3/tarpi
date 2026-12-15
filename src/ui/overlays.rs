@@ -188,33 +188,46 @@ impl CommandMenu<'_> {
 /// Where the spelling menu goes.
 #[derive(Clone, Copy)]
 pub enum SpellPlace {
-    /// Next to the text cursor, at this screen cell (the windows).
+    /// Next to the text cursor, at this screen cell.
     At(u16, u16),
-    /// Just above the input box (the chat).
+    /// Just above the input box: only the fallback for the chat when the
+    /// cursor itself is scrolled out of view.
     Above { input_area: Rect, top: u16 },
 }
 
 /// The spelling menu: suggestions for the misspelled word the cursor is in.
-/// In the chat it is drawn like the command menu, just above the input box;
-/// in the `/char` and persona windows it sits at the text cursor.
+/// It sits at the text cursor, in the chat as in the `/char` and persona
+/// windows (above or below the cursor's row, as the room allows), instead
+/// of at a fixed spot like the command menu.
 pub struct SpellMenuView<'a> {
     pub app: &'a mut App,
     pub input_area: Rect,
     pub top: u16,
+    /// The chat input box's text cursor, when it is on screen.
+    pub input_cursor: Option<(u16, u16)>,
 }
 
 impl Component for SpellMenuView<'_> {
     fn render(&mut self, f: &mut Frame, _area: Rect) {
         self.app.spell_area = Rect::default();
         self.app.spell_rows.clear();
-        let anchor = self.app.card_modal.as_ref().map(|m| m.cursor_xy);
+        // The cursor cell to anchor at: the focused field's in a window,
+        // otherwise the chat box's.
+        let in_window = self.app.card_modal.is_some();
+        let at = match self.app.card_modal.as_ref() {
+            Some(m) => m.cursor_xy,
+            None => self.input_cursor,
+        };
         // The `/command` menu takes the place when it is showing.
-        if anchor.is_none()
+        if !in_window
             && (self.app.completion().is_some() || self.app.path_completion().is_some())
         {
             return;
         }
-        if matches!(anchor, Some(None))
+        // In a window with no cursor on screen (a picker is open, or the
+        // cursor scrolled away) the menu hides; in the chat it falls back
+        // to above the box below.
+        if (in_window && at.is_none())
             || self.app.show_help
             || self.app.prompt_view.is_some()
             || self.app.image_modal.is_some()
@@ -223,9 +236,9 @@ impl Component for SpellMenuView<'_> {
         {
             return;
         }
-        let place = match anchor {
-            Some(Some((cx, cy))) => SpellPlace::At(cx, cy),
-            _ => SpellPlace::Above {
+        let place = match at {
+            Some((cx, cy)) => SpellPlace::At(cx, cy),
+            None => SpellPlace::Above {
                 input_area: self.input_area,
                 top: self.top,
             },
