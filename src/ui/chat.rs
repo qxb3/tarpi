@@ -319,6 +319,11 @@ impl<'a> InputBox<'a> {
 
     /// The mode tag shown at the bottom-left of the boxed field, with its colour.
     fn mode_tag(&self) -> (&'static str, ratatui::style::Color) {
+        // While an impersonation streams into the box it owns it,
+        // whatever vim mode the box is in underneath.
+        if self.app.impersonating() {
+            return (" IMPERSONATING ", self.theme.warning);
+        }
         match self.app.input.mode {
             Mode::Insert => (" INSERT ", self.theme.success),
             Mode::Normal => (" NORMAL ", self.theme.special),

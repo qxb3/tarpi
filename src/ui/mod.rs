@@ -504,4 +504,28 @@ mod tests {
         screen(&mut app, 80, 24);
         assert_eq!(app.scroll_below_area.width, 0, "no indicator, no click target");
     }
+
+    #[test]
+    fn impersonating_replaces_the_mode_tag_when_vim_is_on() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let impersonating = || {
+            let mut p = crate::app::Pending::streamed("hi");
+            p.impersonate = true;
+            p
+        };
+        let mut app = sample_app();
+        app.vim = true;
+        app.pending = Some(impersonating());
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("IMPERSONATING"), "tag shows impersonating");
+        assert!(!text.contains("INSERT"), "the mode underneath is hidden");
+        app.pending = None;
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("INSERT"), "mode tag back once it lands");
+        // With vim off there is no tag at all, impersonating or not.
+        app.vim = false;
+        app.pending = Some(impersonating());
+        let text = screen(&mut app, 80, 24);
+        assert!(!text.contains("IMPERSONATING"), "no tag without vim");
+    }
 }
