@@ -235,6 +235,18 @@ impl App {
         if chunk.trim().is_empty() {
             return None;
         }
+        // A model that echoes the original anyway (asked to continue with
+        // the partial in context, it simply repeats it): drop the
+        // repeated original so the join does not duplicate it. A chunk
+        // that is only the repetition adds nothing.
+        let repeated = orig.trim();
+        let chunk = match chunk.trim_start().strip_prefix(repeated) {
+            Some(rest) => rest.to_string(),
+            None => chunk,
+        };
+        if chunk.trim().is_empty() {
+            return None;
+        }
         let mut out = chat::join_continuation(orig, &chunk);
         if jstr(&self.settings, "main_api") == "textgenerationwebui" && self.trims_sentences() {
             out = textgen::trim_to_end_sentence(&out);
@@ -409,18 +421,17 @@ impl App {
             );
             return;
         }
-        // Take off the markers the TUI added when the reply finished, so the
-        // continuation can carry on inside them.
-        if let Some((idx, closer)) = self.auto_closed.take() {
-            let last = self.chat.messages.len() - 1;
-            if idx == last {
-                if let Some(m) = self.chat.messages.get_mut(last) {
-                    let text = chat::mes(m).to_string();
-                    if let Some(stripped) = text.strip_suffix(closer.as_str()) {
-                        let stripped = stripped.to_string();
-                        chat::set_text(m, &stripped);
-                    }
-                }
+        // Closers are display-only now, so a stored reply ends as the
+        // model left it (open markers and all) and needs no unwinding.
+        // Legacy chats saved by older builds carry a closer tarpi itself
+        // appended at finish: take that off so the continuation carries
+        // on inside the prose instead of after a synthetic closer the
+        // model never wrote.
+        if let Some(m) = self.chat.messages.last_mut() {
+            let text = chat::mes(m).to_string();
+            let stripped = prose::strip_added_closer(&text).to_string();
+            if stripped.len() != text.len() {
+                chat::set_text(m, &stripped);
             }
         }
         self.start_generation_mode(false, true, false).await;
@@ -597,11 +608,11 @@ impl App {
                     }
                 },
                 Some(new_text) => {
+                    // Stored exactly as joined: any closer the model
+                    // still owes is display-only (see `close_for_display`
+                    // while streaming), never appended here to be sent
+                    // back on the next prompt or continuation.
                     let finished = chat::now_iso();
-                    let (new_text, closer) = prose::close_final(&new_text);
-                    if !closer.is_empty() {
-                        self.auto_closed = Some((self.chat.messages.len().saturating_sub(1), closer));
-                    }
                     if let Some(m) = self.chat.messages.last_mut() {
                         chat::set_text(m, &new_text);
                         chat::touch_finished(m, &finished);
@@ -637,9 +648,11 @@ impl App {
             return;
         }
 
+        // Stored exactly as cleaned: markers still open are closed for
+        // display only (colours while streaming), never appended here —
+        // a synthetic closer in the saved text would be sent back to
+        // the model as if it wrote it.
         let text = self.clean_reply(&p.text);
-        // Close markers the model left open (`*narration`, `"speech`).
-        let (text, closer) = prose::close_final(&text);
 
         if text.is_empty() {
             match outcome {
@@ -675,11 +688,6 @@ impl App {
             ));
         }
 
-        self.auto_closed = if closer.is_empty() {
-            None
-        } else {
-            Some((self.chat.messages.len().saturating_sub(1), closer))
-        };
         self.attach_reasoning(&p.reasoning);
         self.transfer_thinking_flip(thinking_flipped);
 

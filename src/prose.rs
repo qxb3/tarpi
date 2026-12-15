@@ -213,6 +213,11 @@ pub fn close_for_display(text: &str) -> String {
 
 /// A finished reply with its open markers closed, plus the closer that was
 /// added (empty when the text was already balanced).
+///
+/// Display-adjacent only: finish paths no longer append this to saved
+/// messages (a synthetic closer in the stored text gets sent back to the
+/// model on the next prompt/continue, mid-sentence). It survives to
+/// recognise such closers in legacy chats (`strip_added_closer`).
 pub fn close_final(text: &str) -> (String, String) {
     match close(text) {
         Some(done) => done,
@@ -220,9 +225,57 @@ pub fn close_final(text: &str) -> (String, String) {
     }
 }
 
+/// `text` with a trailing closer removed when closing the remainder would
+/// add exactly that closer back — the shape of a closer an earlier build
+/// appended at finish (or a real one the model wrote last; the two are
+/// indistinguishable, and reopening on continue is the lesser evil:
+/// sending a synthetic closer back makes the model continue *after* a
+/// quote it never closed). Unchanged when nothing matches.
+pub fn strip_added_closer(text: &str) -> &str {
+    let trimmed = text.trim_end();
+    let ends: Vec<usize> = trimmed.char_indices().map(|(i, _)| i).collect();
+    for take in (1..=3usize).rev() {
+        if ends.len() < take {
+            continue;
+        }
+        let cut = ends[ends.len() - take];
+        let suffix = &trimmed[cut..];
+        if !suffix
+            .chars()
+            .all(|c| matches!(c, '"' | '\u{201d}' | '*' | '`'))
+        {
+            continue;
+        }
+        if close_final(&trimmed[..cut]).1 == suffix {
+            return &trimmed[..cut];
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_an_added_closer_for_continue() {
+        // The shape an older build saved: opener in the text, synthetic
+        // closer at the end. Continuing must reopen it, not send the
+        // synthetic closer back mid-sentence.
+        assert_eq!(
+            strip_added_closer("\"I'll do anything you\""),
+            "\"I'll do anything you"
+        );
+        assert_eq!(
+            strip_added_closer("*Her nails scrape his shoulder, leaving crescents in the fabric.*"),
+            "*Her nails scrape his shoulder, leaving crescents in the fabric."
+        );
+        assert_eq!(strip_added_closer("**bold**"), "**bold");
+        // Nothing trailing, or nothing added back: unchanged.
+        assert_eq!(strip_added_closer("hello"), "hello");
+        assert_eq!(strip_added_closer("*hi"), "*hi");
+        assert_eq!(strip_added_closer("2 * 3"), "2 * 3");
+    }
 
     #[test]
     fn closes_open_italic() {
@@ -238,6 +291,20 @@ mod tests {
     fn model_closer_replaces_ours() {
         assert_eq!(close_for_display("*hi"), "*hi*");
         assert_eq!(close_for_display("*hi*"), "*hi*");
+    }
+
+    #[test]
+    fn closes_continued_quote_and_italic() {
+        // A continued reply (opener from the original, closer stripped
+        // before continuing) closes again at finish and while streaming.
+        assert_eq!(
+            close_for_display("\"You'd feel it. Everything. How soft my Her forehead drops heavily against his, her hair spilling around them both like a curtain drawn shut."),
+            "\"You'd feel it. Everything. How soft my Her forehead drops heavily against his, her hair spilling around them both like a curtain drawn shut.\""
+        );
+        assert_eq!(
+            close_final("*Her breath hitches. Her nails scrape his shoulder, leaving crescents in the fabric.").0,
+            "*Her breath hitches. Her nails scrape his shoulder, leaving crescents in the fabric.*"
+        );
     }
 
     #[test]

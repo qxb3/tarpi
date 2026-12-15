@@ -122,7 +122,6 @@ impl App {
         };
         self.edit_mode = false;
         let new_text = chat::tidy(&self.input.text);
-        self.auto_closed = None;
         self.restore_draft(e.draft);
         let changed = match self.chat.messages.get_mut(e.idx) {
             Some(m) if chat::mes(m) != new_text => {

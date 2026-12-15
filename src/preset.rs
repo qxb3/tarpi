@@ -32,7 +32,7 @@ pub const MAX_SCRIPTS: usize = 64;
 
 /// ST's own defaults for the prompt strings a preset may leave out.
 pub const DEFAULT_CONTINUE_NUDGE: &str =
-    "[Continue your last message without repeating its original content.]";
+    "[Continue your last message seamlessly from exactly where it stopped \u{2014} same sentence, same speaker, same point of view, without repeating its original content. Do not start a new sentence unless the last one was already complete. Output only the continuation.]";
 pub const DEFAULT_NEW_CHAT: &str = "[Start a new Chat]";
 pub const DEFAULT_NEW_EXAMPLE: &str = "[Example Chat]";
 /// Id of the built-in default preset: `none`, tarpi's classic prompt as a

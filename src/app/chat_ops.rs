@@ -81,7 +81,6 @@ impl App {
         let n = count.min(available);
         let keep = self.chat.messages.len() - n;
         self.chat.messages.truncate(keep);
-        self.auto_closed = None;
         self.scroll = 0;
         self.save().await;
         let msg = if n == 1 {
@@ -114,7 +113,6 @@ impl App {
         }
         self.chat = state;
         self.bind_chat_writer();
-        self.auto_closed = None;
         self.scroll = 0;
         self.save().await;
         self.set_status(format!("started new chat: {}", self.chat.file), false);
@@ -180,7 +178,6 @@ impl App {
         let Some((now, left)) = chat::delete_branch(&mut self.chat.messages) else {
             return;
         };
-        self.auto_closed = None;
         self.scroll = 0;
         self.reveal = Some(0);
         let msg = if left >= 2 {
@@ -232,7 +229,6 @@ impl App {
             self.set_status("no summary branches yet: /summarize makes one", false);
             return;
         }
-        self.auto_closed = None;
         self.scroll = 0;
         self.reveal = Some(0);
         if let Some((cur, total)) = self.chat.messages.first().and_then(chat::branch_pos) {
@@ -252,7 +248,6 @@ impl App {
         if self.is_generating() || self.editing.is_some() {
             return;
         }
-        self.auto_closed = None;
         let Some(last) = self.chat.messages.last() else {
             return;
         };
@@ -276,7 +271,6 @@ impl App {
         if self.is_generating() || self.editing.is_some() {
             return;
         }
-        self.auto_closed = None;
         let len = self.chat.messages.len();
         let Some(m) = self.chat.messages.last_mut() else {
             return;

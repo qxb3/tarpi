@@ -505,6 +505,105 @@ mod tests {
         assert_eq!(a.input.text, "my draft", "failure restores the draft");
     }
 
+    #[test]
+    fn a_repeated_original_is_not_duplicated_by_continue() {
+        let a = app();
+        // The model echoed the original, then continued: strip the echo.
+        assert_eq!(
+            a.clean_continuation("Hello there.", "Hello there. How are you?")
+                .as_deref(),
+            Some("Hello there. How are you?")
+        );
+        // Echo only: nothing added.
+        assert_eq!(a.clean_continuation("Hello there.", "Hello there."), None);
+        // A plain continuation joins as before.
+        assert_eq!(
+            a.clean_continuation("Hello there.", "How are you?").as_deref(),
+            Some("Hello there. How are you?")
+        );
+        // Cut at a word boundary: a space, not welded words (`myHer`).
+        assert_eq!(
+            a.clean_continuation("How soft my", "Her forehead drops heavily against his")
+                .as_deref(),
+            Some("How soft my Her forehead drops heavily against his")
+        );
+        // Cut mid-word: no space.
+        assert_eq!(
+            a.clean_continuation("the letter insi", "de was dated").as_deref(),
+            Some("the letter inside was dated")
+        );
+        assert_eq!(
+            a.clean_continuation("the cat", "s are asleep").as_deref(),
+            Some("the cats are asleep")
+        );
+        // Continuation opening with a quote (or a number) after a whole
+        // word: spaced, not welded (`shifts"-I'll`).
+        assert_eq!(
+            a.clean_continuation("*A gasp as he shifts", "\"-I'll take you anywhere.")
+                .as_deref(),
+            Some("*A gasp as he shifts \"-I'll take you anywhere.")
+        );
+        assert_eq!(
+            a.clean_continuation("born in", "2007, in the spring").as_deref(),
+            Some("born in 2007, in the spring")
+        );
+        // The reported weld: a following word after a complete word.
+        assert_eq!(
+            a.clean_continuation(
+                "*Her breath hitches. Her",
+                "nails scrape his shoulder, leaving crescents in the fabric."
+            )
+            .as_deref(),
+            Some("*Her breath hitches. Her nails scrape his shoulder, leaving crescents in the fabric.")
+        );
+        // The model restarts from the original (opener restated):
+        // the echo is dropped at the join, not duplicated.
+        assert_eq!(
+            a.clean_continuation(
+                "*Her hands slide from his",
+                "*Her hands slide from his shoulders down his arms,"
+            )
+            .as_deref(),
+            Some("*Her hands slide from his shoulders down his arms,")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_continuation_joins_at_a_word_boundary_and_auto_closes() {
+        let mut a = app();
+        a.chat.messages.push(chat::assistant_message(
+            "Sofia",
+            "*Her breath hitches. Her*",
+            "m",
+            "t0",
+            "t1",
+        ));
+        let mut p = pending_with(&[(
+            "nails scrape his shoulder, leaving crescents in the fabric.",
+            1,
+        )]);
+        p.continue_from = Some("*Her breath hitches. Her".to_string());
+        p.shown = p.text.len();
+        a.pending = Some(p);
+        // While generating, the displayed continuation is spaced and
+        // auto-closed the same way.
+        let lines = a.build_lines(80);
+        let shown: String = lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect();
+        assert!(shown.contains("Her nails scrape"), "display joins at the word boundary: {shown:.100}");
+        // (The display's auto-closer is consumed as the italic delimiter
+        // by styling, so it never appears as a literal span; the finish
+        // assert below pins the saved text, closer included.)
+        a.finish_generation(Outcome::Done).await;
+        assert_eq!(
+            chat::mes(a.chat.messages.last().unwrap()),
+            "*Her breath hitches. Her nails scrape his shoulder, leaving crescents in the fabric.",
+            "spaced at the word boundary; no synthetic closer stored (display-only)"
+        );
+    }
+
     #[tokio::test]
     async fn shift_enter_adds_a_new_line_in_insert_mode() {
         let mut a = app();

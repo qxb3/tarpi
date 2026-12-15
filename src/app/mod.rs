@@ -315,9 +315,6 @@ pub struct App {
     /// Message and token totals shown right of the status line (see `update_stats`).
     pub stats: ChatStats,
     stats_at: Option<Instant>,
-    /// `(message index, closer)`: markers the TUI itself added to the end of
-    /// a finished reply, so that Ctrl+K can take them off again.
-    auto_closed: Option<(usize, String)>,
     /// Message to scroll into view on the next draw.
     pub reveal: Option<usize>,
     /// `(message index, first line, end line)` of every drawn message.
@@ -564,7 +561,6 @@ impl App {
             conn: None,
             stats: ChatStats::default(),
             stats_at: None,
-            auto_closed: None,
             reveal: None,
             line_map: Vec::new(),
             msg_area: Rect::default(),

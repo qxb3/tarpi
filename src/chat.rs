@@ -650,12 +650,64 @@ pub fn touch_finished(m: &mut Value, finished: &str) {
     }
 }
 
-/// Glue a continuation onto the text it continues. A space is added only
-/// when the old text ended a sentence/quote/emphasis and the new text starts
-/// right against it; a reply cut off mid-word is joined as is.
+/// Glue a continuation onto the text it continues. A space is added when
+/// the old text ended a sentence/quote/emphasis and the new text starts
+/// right against it, or when the cut fell at a word boundary — both sides
+/// complete dictionary words (`…soft my` + `Her forehead…` joins with a
+/// space, not `myHer`). A reply cut off mid-word (`…letter insi` + `de`)
+/// is joined as is.
+/// Drop a repeated-overlap prefix from a continuation chunk: when the
+/// model restarts from somewhere inside the original instead of carrying
+/// on after it, the chunk begins with a suffix of `orig` (`…slide from
+/// his` + `*Her hands slide from his shoulders…` — even with the opener
+/// restated). The longest such overlap at a word boundary, at least two
+/// words of it, is stripped; a single repeated word is left alone.
+pub fn strip_overlap<'a>(orig: &str, chunk: &'a str) -> &'a str {
+    const MIN_OVERLAP: usize = 8;
+    // Only the tail of a long original can plausibly be echoed back.
+    let tail_start = {
+        let mut i = orig.len().saturating_sub(2000);
+        while i < orig.len() && !orig.is_char_boundary(i) {
+            i += 1;
+        }
+        i
+    };
+    // Word-start positions in the tail, earliest (longest overlap) first.
+    let starts: Vec<usize> = orig[tail_start..]
+        .char_indices()
+        .filter(|&(off, c)| {
+            let pos = tail_start + off;
+            c.is_alphabetic()
+                && (pos == 0
+                    || orig[..pos]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|p| p.is_whitespace() || matches!(p, '"' | '*' | '\u{201c}' | '(')))
+        })
+        .map(|(off, _)| tail_start + off)
+        .collect();
+    // Try the chunk as-is, then with a restated opener (`*`/`"`) skipped.
+    let mut effs: Vec<&str> = vec![chunk];
+    if let Some(rest) = chunk.strip_prefix(['*', '"', '\u{201c}']) {
+        effs.push(rest);
+    }
+    for eff in effs {
+        for &pos in &starts {
+            let cand = &orig[pos..];
+            if cand.len() < MIN_OVERLAP || !cand.contains(' ') {
+                continue;
+            }
+            if let Some(rest) = eff.strip_prefix(cand) {
+                return rest;
+            }
+        }
+    }
+    chunk
+}
+
 pub fn join_continuation(orig: &str, chunk: &str) -> String {
-    let chunk = chunk.trim_end();
-    let needs_space = match (orig.chars().last(), chunk.chars().next()) {
+    let chunk = strip_overlap(orig, chunk.trim_end());
+    let punct_space = match (orig.chars().last(), chunk.chars().next()) {
         (Some(a), Some(b)) => {
             matches!(
                 a,
@@ -668,11 +720,53 @@ pub fn join_continuation(orig: &str, chunk: &str) -> String {
         }
         _ => false,
     };
-    if needs_space {
+    if punct_space || word_boundary(orig, chunk) {
         format!("{} {}", orig, chunk)
     } else {
         format!("{}{}", orig, chunk)
     }
+}
+
+/// Did the cut between `orig` and `chunk` fall at a word boundary? The
+/// trailing word of the old text is a complete dictionary word, and the
+/// new text starts a fresh word, a number, or an opening quote/emphasis
+/// mark (`…shifts` + `"-I'll…` needs its space; `…cat` + `s are…` must
+/// not get one). A mid-word cut fails the first check (the fragment is
+/// not a word), a cut after a whole word whose continuation is a suffix
+/// fails the second (`cat` + `s`, where `s` is no word).
+fn word_boundary(orig: &str, chunk: &str) -> bool {
+    let (Some(last), Some(first)) = (orig.chars().last(), chunk.chars().next()) else {
+        return false;
+    };
+    if !last.is_alphabetic() {
+        return false;
+    }
+    let last_word: String = orig
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphabetic())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>()
+        .to_lowercase();
+    if !crate::spell::is_dictionary_word(&last_word) {
+        return false;
+    }
+    if first.is_ascii_digit() || matches!(first, '"' | '\u{201c}' | '*' | '\u{2018}') {
+        // A number, or an opener (quote/emphasis) starting fresh speech
+        // or narration right after a complete word: space before it.
+        return true;
+    }
+    if !first.is_alphabetic() {
+        return false;
+    }
+    let first_word: String = chunk
+        .chars()
+        .take_while(|c| c.is_alphabetic())
+        .collect::<String>()
+        .to_lowercase();
+    crate::spell::is_dictionary_word(&first_word)
 }
 
 #[cfg(test)]
@@ -686,6 +780,40 @@ mod tests {
             assistant_message("Sofia", "two", "m", "t0", "t1"),
             user_message("Me", "three"),
         ]
+    }
+
+    #[test]
+    fn join_continuation_strips_a_repeated_overlap() {
+        // The model restarts from the original (opener restated or not)
+        // instead of carrying on: the echo is dropped, on the display
+        // path and at finish alike (both go through here).
+        assert_eq!(
+            join_continuation(
+                "*Her hands slide from his",
+                "*Her hands slide from his shoulders down his arms,"
+            ),
+            "*Her hands slide from his shoulders down his arms,"
+        );
+        assert_eq!(
+            join_continuation(
+                "Her hands slide from his",
+                "*Her hands slide from his shoulders down his arms,"
+            ),
+            "Her hands slide from his shoulders down his arms,"
+        );
+        // A repeated last sentence, not the whole original.
+        assert_eq!(
+            join_continuation(
+                "She pauses. Her hands slide from his",
+                "Her hands slide from his shoulders down his arms,"
+            ),
+            "She pauses. Her hands slide from his shoulders down his arms,"
+        );
+        // No echo: joined as before.
+        assert_eq!(
+            join_continuation("the letter insi", "de was dated"),
+            "the letter inside was dated"
+        );
     }
 
     #[test]

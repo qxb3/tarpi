@@ -1548,13 +1548,23 @@ fn build_preset_prompt(
 
     // ---- continue nudge and the one-reply direction, as final segments.
     let cont_present = a.continue_text.is_some();
+    // On a chat request without preset prefill the nudge goes in as the
+    // final user message after the partial assistant turn (below),
+    // not as a system segment: hosted gateways that drop a trailing
+    // assistant prefill keep this shape in context. Text requests keep
+    // the segment, where it lands before the continued text in the tail.
+    let mut cont_nudge_text = String::new();
     if cont_present && !preset.continue_prefill {
         let nraw = preset
             .continue_nudge_prompt
             .replace("{{lastChatMessage}}", &ctx.last_message);
         let text = subst_s(&nraw, ctx, &mut state);
         if !text.trim().is_empty() {
-            segs.push(Seg::Fixed(sys_hmsg(text)));
+            if chat {
+                cont_nudge_text = text;
+            } else {
+                segs.push(Seg::Fixed(sys_hmsg(text)));
+            }
         }
     }
     if let Some(n) = a.nudge {
@@ -1755,6 +1765,16 @@ fn build_preset_prompt(
         }
         if !cont_text.trim().is_empty() {
             chunks.push(Chunk::Fixed(chat_msg("assistant", cont_text.trim_end())));
+            if chat && cont_present && !preset.continue_prefill {
+                // No native prefill: the continue instruction as the
+                // final user message (see `build_chat_messages`).
+                let nudge = if cont_nudge_text.trim().is_empty() {
+                    DEFAULT_CONTINUE_NUDGE
+                } else {
+                    cont_nudge_text.trim()
+                };
+                chunks.push(Chunk::Fixed(chat_msg("user", nudge)));
+            }
         }
 
         let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
@@ -2783,6 +2803,11 @@ fn hmsg_to_chat(m: &HMsg, user: &str, ch: &str, names_behavior: i64) -> Option<C
     Some(chat_msg(m.role, &content))
 }
 
+/// The built-in continue instruction for chat-completion requests: the
+/// final user message after the partial assistant turn (see
+/// `build_chat_messages`).
+const DEFAULT_CONTINUE_NUDGE: &str = "[Continue your last message seamlessly from exactly where it stopped \u{2014} same sentence, same speaker, same point of view, without repeating its original content. Do not start a new sentence unless the last one was already complete. Output only the continuation.]";
+
 /// The messages of a chat-completion request, built from the same parts as the
 /// text prompt: the story string (system prompt, card, persona, lorebooks,
 /// Note anchors) as the system message, the example dialogue as turns, then
@@ -2828,9 +2853,14 @@ fn build_chat_messages(
     }
     let cont = continue_text.trim_end();
     if !cont.is_empty() {
-        // The reply being continued is the last assistant turn, so the model
-        // carries on from it instead of starting it over.
+        // The reply being continued is an assistant turn, and the final
+        // user message asks for its continuation, output only. A trailing
+        // assistant turn alone (native prefill) is dropped or ignored by
+        // many hosted chat gateways — refuseless/GLM among them, verified
+        // live: the model restarted the reply from scratch — while this
+        // shape is kept in context everywhere and still continues it.
         hist.push(chat_msg("assistant", cont));
+        hist.push(chat_msg("user", DEFAULT_CONTINUE_NUDGE));
     }
 
     // ---- budget: examples go first (unless pinned), then the oldest messages
@@ -3707,7 +3737,7 @@ mod tests {
     }
 
     #[test]
-    fn a_continued_reply_is_the_last_assistant_turn() {
+    fn a_continued_reply_is_assistant_turn_then_continue_instruction() {
         let h = vec![chat::user_message("Bob", "Hi")];
         let ch = card();
         let settings = chat_settings("{{description}}");
@@ -3728,8 +3758,17 @@ mod tests {
             impersonate: false,
             regex_engine: None,
         });
-        assert_eq!(p.messages.last().unwrap().role, "assistant");
-        assert_eq!(p.messages.last().unwrap().content, "Hello there.");
+        // Hosted chat gateways drop a trailing assistant prefill, so the
+        // continuation is asked for in a final user message instead.
+        let n = p.messages.len();
+        assert_eq!(p.messages[n - 2].role, "assistant");
+        assert_eq!(p.messages[n - 2].content, "Hello there.");
+        assert_eq!(p.messages[n - 1].role, "user");
+        assert!(
+            p.messages[n - 1].content.contains("without repeating"),
+            "{}",
+            p.messages[n - 1].content
+        );
     }
 
     #[test]
@@ -4144,14 +4183,24 @@ mod tests {
         v["continue_prefill"] = json!(true);
         let p2 = preset_build(&s, &card(), &h, &preset_of(v), Some("Hello there."));
         assert!(!p2.prompt.contains("[Continue it.]"), "{}", p2.prompt);
-        // Chat path: nudge system message before the continued assistant turn.
+        // Chat path without prefill: the partial is an assistant turn and
+        // the preset's nudge is the final user message asking for its
+        // continuation (hosted gateways drop a trailing assistant prefill).
         let cs = chat_settings("{{description}}");
         let mut v2 = mini_voyage();
         v2["continue_nudge_prompt"] = json!("[Continue it.]");
         let pc = preset_build(&cs, &card(), &h, &preset_of(v2), Some("Hello there."));
         let r = roles(&pc);
-        assert_eq!(r[r.len() - 2], ("system", "[Continue it.]"));
+        assert_eq!(r[r.len() - 2], ("assistant", "Hello there."));
+        assert_eq!(r[r.len() - 1], ("user", "[Continue it.]"));
+        // Chat path with prefill on: native trailing assistant turn, no nudge.
+        let mut v3 = mini_voyage();
+        v3["continue_nudge_prompt"] = json!("[Continue it.]");
+        v3["continue_prefill"] = json!(true);
+        let pc = preset_build(&cs, &card(), &h, &preset_of(v3), Some("Hello there."));
+        let r = roles(&pc);
         assert_eq!(r[r.len() - 1], ("assistant", "Hello there."));
+        assert!(!r.iter().any(|(_, c)| *c == "[Continue it.]"));
     }
 
     #[test]

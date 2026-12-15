@@ -167,9 +167,8 @@ impl App {
         if let Some(rest) = out.strip_prefix("SUMMARY:") {
             out = rest.trim_start().to_string();
         }
-        let out = textgen::trim_to_end_sentence(&out);
-        let (out, _) = prose::close_final(&out);
-        out
+        // No synthetic closers in stored text (display-only, as for replies).
+        textgen::trim_to_end_sentence(&out)
     }
 
     /// Put the finished summary into the chat as its summary branch (see `summarize`).
@@ -210,7 +209,6 @@ impl App {
             &started,
             &finished,
         );
-        self.auto_closed = None;
         self.scroll = 0;
         self.reveal = Some(0);
         self.save().await;

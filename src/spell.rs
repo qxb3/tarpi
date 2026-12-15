@@ -32,7 +32,6 @@
 //! allowed after any known word, and stretched words (`sooo`, `heyyy`) pass
 //! when a shorter spelling is a word.
 
-#[cfg(test)]
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -64,13 +63,20 @@ fn listed_words(word: &str) -> bool {
     !word.is_empty() && word_index().contains(word)
 }
 
+/// Is `word` (lowercase) in the built-in list, by binary search (no index
+/// build): for one-off questions outside the spell checker itself.
+pub(crate) fn is_dictionary_word(word: &str) -> bool {
+    listed(WORDS, word)
+}
+
 /// Is `word` (lowercase) one of the lines of `data`, which is sorted by byte
 /// value? Binary search over the text: the region `lo..hi` always starts at a
 /// line start and ends at a line start (or at the end of the text). The
-/// reference implementation: tests use it, and the production lookups above
-/// go through the hash index instead.
-#[cfg(test)]
-fn listed(data: &str, word: &str) -> bool {
+/// spell checker's own lookups go through the hash index above; this stays
+/// for the tests and for one-shot questions like the continue glue in
+/// `chat::join_continuation`, where building the index just to ask once
+/// would cost more than the search.
+pub(crate) fn listed(data: &str, word: &str) -> bool {
     let d = data.as_bytes();
     let w = word.as_bytes();
     if w.is_empty() {
