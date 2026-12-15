@@ -5,6 +5,11 @@ edition = "2021"
 description = "Roleplay from the command line."
 license = "MIT"
 
+[workspace]
+members = [".", "tools/live-harness"]
+default-members = ["."]
+resolver = "2"
+
 [dependencies]
 anyhow = "1"
 chrono = "0.4"

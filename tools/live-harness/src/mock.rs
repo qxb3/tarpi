@@ -1,0 +1,536 @@
+//! Recording mock backends, ported from both Python harnesses
+//! (core `BackendMock` kinds + the preset suite's LlamaMock/ChatMock).
+//! One std-only HTTP server: JSON routes, SSE/NDJSON streaming with
+//! per-piece delay or hold-until-release, scripted reply/reason
+//! queues, request recording.
+
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Clone)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub headers: HashMap<String, String>,
+    pub body: Value,
+}
+
+struct State {
+    last_gen_body: Mutex<Value>,
+    st_preset: Mutex<Value>,
+    requests: Mutex<Vec<Request>>,
+    scripted: Mutex<VecDeque<String>>,
+    reasons: Mutex<VecDeque<String>>,
+    delay_ms: Mutex<u64>,
+    error: AtomicBool,
+    hold: AtomicBool,
+    release: AtomicBool,
+}
+
+pub struct MockServer {
+    kind: String,
+    port: u16,
+    state: Arc<State>,
+}
+
+fn pieces(text: &str, n: usize) -> Vec<String> {
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    text.chars()
+        .collect::<Vec<_>>()
+        .chunks(n)
+        .map(|c| c.iter().collect())
+        .filter(|s: &String| !s.is_empty())
+        .collect()
+}
+
+impl MockServer {
+    /// kind: "llamacpp" | "ollama" | "chat" | "openai" | "openrouter"
+    /// (core behaviours) or "preset-llamacpp" | "preset-chat"
+    /// (preset-suite behaviours).
+    pub fn start(kind: &str, delay_ms: u64) -> Arc<MockServer> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = Arc::new(MockServer {
+            kind: kind.to_string(),
+            port,
+            state: Arc::new(State {
+                last_gen_body: Mutex::new(Value::Null),
+                st_preset: Mutex::new(Value::Null),
+                requests: Mutex::new(Vec::new()),
+                scripted: Mutex::new(VecDeque::new()),
+                reasons: Mutex::new(VecDeque::new()),
+                delay_ms: Mutex::new(delay_ms),
+                error: AtomicBool::new(false),
+                hold: AtomicBool::new(false),
+                release: AtomicBool::new(false),
+            }),
+        });
+        let accept_srv = srv.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(stream) = conn else { continue };
+                let s = accept_srv.clone();
+                std::thread::spawn(move || s.handle(stream));
+            }
+        });
+        srv
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+    pub fn set_st_preset(&self, v: Value) {
+        *self.state.st_preset.lock().unwrap() = v;
+    }
+    pub fn set_scripted(&self, v: Vec<String>) {
+        *self.state.scripted.lock().unwrap() = v.into_iter().collect();
+    }
+    pub fn set_reasons(&self, v: Vec<String>) {
+        *self.state.reasons.lock().unwrap() = v.into_iter().collect();
+    }
+    pub fn set_error(&self, on: bool) {
+        self.state.error.store(on, Ordering::SeqCst);
+    }
+    pub fn set_hold(&self, on: bool) {
+        self.state.hold.store(on, Ordering::SeqCst);
+    }
+    pub fn release(&self) {
+        self.state.release.store(true, Ordering::SeqCst);
+    }
+    pub fn requests(&self) -> Vec<Request> {
+        self.state.requests.lock().unwrap().clone()
+    }
+    pub fn paths(&self) -> Vec<String> {
+        self.requests().iter().map(|r| r.path.clone()).collect()
+    }
+    pub fn gen_bodies(&self, path: &str) -> Vec<Value> {
+        self.requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == path)
+            .map(|r| r.body)
+            .collect()
+    }
+    pub fn last_body(&self) -> Value {
+        self.state.last_gen_body.lock().unwrap().clone()
+    }
+
+    fn reply(&self) -> String {
+        self.state
+            .scripted
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| format!("Mock {} reply.", self.kind.trim_start_matches("preset-")))
+    }
+    fn reason(&self) -> String {
+        self.state.reasons.lock().unwrap().pop_front().unwrap_or_default()
+    }
+    fn delay(&self) -> u64 {
+        *self.state.delay_ms.lock().unwrap()
+    }
+
+    fn norm(path: &str) -> String {
+        let p = path.split('?').next().unwrap_or(path);
+        p.to_string()
+    }
+
+    fn handle(&self, mut stream: TcpStream) {
+        let _ = stream.set_nodelay(true);
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        // Read headers.
+        let header_end = loop {
+            if let Some(pos) = find(&buf, b"\r\n\r\n") {
+                break pos + 4;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+            if buf.len() > 1 << 20 {
+                return;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = head.lines();
+        let req_line = lines.next().unwrap_or("").to_string();
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_string();
+        let raw_path = parts.next().unwrap_or("/").to_string();
+        let mut headers: HashMap<String, String> = HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(
+                    k.trim().to_lowercase(),
+                    v.trim().to_string(),
+                );
+            }
+        }
+        let clen: usize = headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let mut body_bytes = buf[header_end..].to_vec();
+        while body_bytes.len() < clen {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => body_bytes.extend_from_slice(&chunk[..n]),
+            }
+        }
+        body_bytes.truncate(clen);
+        let body: Value = serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
+        let path = Self::norm(&raw_path);
+        let path = if self.kind == "openrouter" && path.starts_with("/api/v1/") {
+            path["/api".len()..].to_string()
+        } else {
+            path
+        };
+        if method == "POST" && path != "/tokenize" {
+            *self.state.last_gen_body.lock().unwrap() = body.clone();
+        }
+        self.state.requests.lock().unwrap().push(Request {
+            method: method.clone(),
+            path: path.clone(),
+            headers,
+            body: body.clone(),
+        });
+
+        if method == "GET" {
+            self.handle_get(&mut stream, &path);
+        } else {
+            self.handle_post(&mut stream, &path, &body);
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    fn send_json(&self, stream: &mut TcpStream, code: u16, obj: &Value) {
+        let data = serde_json::to_string(obj).unwrap();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            data.len(),
+            data
+        );
+        let _ = stream.flush();
+    }
+
+    fn pace(&self, stream: &mut TcpStream) {
+        if self.state.hold.load(Ordering::SeqCst) {
+            // Stream hangs until released (bounded at 60 s like Python).
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while std::time::Instant::now() < deadline
+                && !self.state.release.load(Ordering::SeqCst)
+            {
+                std::thread::sleep(Duration::from_millis(10));
+                let _ = stream.peek(&mut [0u8; 1]); // early exit is fine; writes will fail later
+            }
+        } else if self.delay() > 0 {
+            std::thread::sleep(Duration::from_millis(self.delay()));
+        }
+    }
+
+    fn send_sse(&self, stream: &mut TcpStream, lines: &[String]) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+        );
+        for line in lines {
+            if write!(stream, "data: {line}\n\n").is_err() {
+                return;
+            }
+            let _ = stream.flush();
+            self.pace(stream);
+        }
+    }
+
+    fn handle_get(&self, stream: &mut TcpStream, path: &str) {
+        match self.kind.as_str() {
+            "st" => match path {
+                "/csrf-token" => self.send_json(stream, 200, &json!({"token": "test-token"})),
+                "/api/presets/openai" => self.send_json(stream, 200, &json!(["VoyageMini"])),
+                "/api/presets/openai/VoyageMini" => {
+                    let v = self.state.st_preset.lock().unwrap().clone();
+                    self.send_json(stream, 200, &v);
+                }
+                _ => self.send_json(stream, 404, &json!({})),
+            },
+            "preset-llamacpp" => {
+                self.send_json(
+                    stream,
+                    200,
+                    &json!({"model_alias": "mock-llama", "default_generation_settings": {"n_ctx": 32768}}),
+                );
+            }
+            "preset-chat" => {
+                self.send_json(
+                    stream,
+                    200,
+                    &json!({"data": [
+                        {"id": "mock-model", "max_model_len": 131072},
+                        {"id": "alpha-7b", "context_length": 8192},
+                        {"id": "beta-chat", "max_model_len": 32768, "reasoning_efforts": ["low", "medium", "high"]},
+                        {"id": "gamma"},
+                    ]}),
+                );
+            }
+            _ => match path {
+                "/props" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"model_alias": "mock-llama", "default_generation_settings": {"n_ctx": 32768}}),
+                ),
+                "/health" => self.send_json(stream, 200, &json!({})),
+                "/v1/key" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"data": {"usage": 0, "is_free_tier": true}}),
+                ),
+                "/v1/models" => {
+                    if self.kind == "openrouter" {
+                        self.send_json(
+                            stream,
+                            200,
+                            &json!({"data": [
+                                {"id": "mock-or/model", "name": "Mock OR Model", "context_length": 65536,
+                                 "architecture": {"output_modalities": ["text"]},
+                                 "pricing": {"prompt": "0.00000015", "completion": "0.0000006"}},
+                                {"id": "mock-or/image", "architecture": {"output_modalities": ["image"]}},
+                            ]}),
+                        );
+                    } else {
+                        self.send_json(
+                            stream,
+                            200,
+                            &json!({"data": [
+                                {"id": "mock-model", "context_length": 131072, "max_model_len": 131072},
+                                {"id": "mock-text", "context_length": 8192},
+                            ]}),
+                        );
+                    }
+                }
+                "/api/ps" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"models": [{"name": "mock-ollama:latest"}]}),
+                ),
+                "/api/tags" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"models": [{"name": "mock-ollama:latest", "size": 1234}]}),
+                ),
+                _ => self.send_json(stream, 404, &json!({"error": "nope"})),
+            },
+        }
+    }
+
+    fn handle_post(&self, stream: &mut TcpStream, path: &str, body: &Value) {
+        match self.kind.as_str() {
+            "st" => match path {
+                "/api/settings/get" => {
+                    let preset = self.state.st_preset.lock().unwrap().clone();
+                    let settings = json!({
+                        "oai_settings": preset,
+                        "preset_settings_openai": "VoyageMini",
+                        "power_user": {},
+                    });
+                    self.send_json(
+                        stream,
+                        200,
+                        &json!({"settings": serde_json::to_string(&settings).unwrap(), "sysprompt": []}),
+                    );
+                }
+                "/api/characters/all" => self.send_json(stream, 200, &json!([])),
+                "/api/characters/chats" => self.send_json(stream, 200, &json!({})),
+                _ => self.send_json(stream, 404, &json!({})),
+            },
+            "preset-llamacpp" => {
+                if path == "/tokenize" {
+                    self.send_json(stream, 200, &json!({"tokens": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}));
+                    return;
+                }
+                if path != "/completion" {
+                    self.send_json(stream, 404, &json!({"error": "nope"}));
+                    return;
+                }
+                let reply = self.reply();
+                if body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true) {
+                    let mut lines: Vec<String> = pieces(&reply, 7)
+                        .iter()
+                        .map(|pc| json!({"content": pc, "stop": false}).to_string())
+                        .collect();
+                    lines.push(r#"{"content":"","stop":true}"#.to_string());
+                    self.send_sse(stream, &lines);
+                } else {
+                    self.send_json(stream, 200, &json!({"content": reply, "stop": true}));
+                }
+            }
+            "preset-chat" => {
+                if path != "/v1/chat/completions" {
+                    self.send_json(stream, 404, &json!({"error": "nope"}));
+                    return;
+                }
+                let reply = self.reply();
+                let reason = self.reason();
+                let mut lines: Vec<String> = Vec::new();
+                for pc in pieces(&reason, 5) {
+                    if reason.is_empty() {
+                        break;
+                    }
+                    lines.push(
+                        json!({"choices": [{"delta": {"reasoning_content": pc}, "finish_reason": null}]})
+                            .to_string(),
+                    );
+                }
+                for pc in pieces(&reply, 7) {
+                    lines.push(
+                        json!({"choices": [{"delta": {"content": pc}, "finish_reason": null}]})
+                            .to_string(),
+                    );
+                }
+                lines.push(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#.to_string());
+                lines.push(r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string());
+                lines.push("[DONE]".to_string());
+                self.send_sse(stream, &lines);
+            }
+            _ => {
+                if path == "/tokenize" {
+                    self.send_json(
+                        stream,
+                        200,
+                        &json!({"tokens": (0..42).collect::<Vec<_>>() }),
+                    );
+                    return;
+                }
+                if self.state.error.load(Ordering::SeqCst) {
+                    self.send_json(stream, 500, &json!({"error": "mock boom 500"}));
+                    return;
+                }
+                let reply = self.reply();
+                let stream_flag = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
+                match self.kind.as_str() {
+                    "ollama" => self.ollama(stream, &reply, stream_flag),
+                    "chat" => self.chat(stream, &reply, stream_flag),
+                    "llamacpp" => {
+                        if stream_flag {
+                            let mut lines: Vec<String> = pieces(&reply, 5)
+                                .iter()
+                                .map(|pc| json!({"content": pc, "stop": false}).to_string())
+                                .collect();
+                            lines.push(
+                                json!({"content": "", "stop": true, "timings": {"prompt_n": 11, "predicted_n": 7}})
+                                    .to_string(),
+                            );
+                            self.send_sse(stream, &lines);
+                        } else {
+                            self.send_json(
+                                stream,
+                                200,
+                                &json!({"content": reply, "stop": true, "timings": {"prompt_n": 11, "predicted_n": 7}}),
+                            );
+                        }
+                    }
+                    _ => {
+                        if stream_flag {
+                            let mut lines: Vec<String> = pieces(&reply, 5)
+                                .iter()
+                                .map(|pc| {
+                                    json!({"choices": [{"text": pc, "finish_reason": null}]}).to_string()
+                                })
+                                .collect();
+                            lines.push(
+                                json!({"choices": [{"text": "", "finish_reason": "stop"}]}).to_string(),
+                            );
+                            lines.push(
+                                json!({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}})
+                                    .to_string(),
+                            );
+                            lines.push("[DONE]".to_string());
+                            self.send_sse(stream, &lines);
+                        } else {
+                            self.send_json(
+                                stream,
+                                200,
+                                &json!({"choices": [{"text": reply, "finish_reason": "stop"}],
+                                       "usage": {"prompt_tokens": 11, "completion_tokens": 7}}),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn chat(&self, stream: &mut TcpStream, reply: &str, stream_flag: bool) {
+        let reason = self.reason();
+        if !stream_flag {
+            let mut msg = json!({"role": "assistant", "content": reply});
+            if !reason.is_empty() {
+                msg["reasoning_content"] = json!(reason);
+            }
+            self.send_json(
+                stream,
+                200,
+                &json!({"choices": [{"message": msg, "finish_reason": "stop"}],
+                       "usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
+            );
+            return;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        if !reason.is_empty() {
+            for pc in pieces(&reason, 4) {
+                lines.push(
+                    json!({"choices": [{"delta": {"reasoning_content": pc}, "finish_reason": null}]})
+                        .to_string(),
+                );
+            }
+        }
+        for pc in pieces(reply, 5) {
+            lines.push(
+                json!({"choices": [{"delta": {"content": pc}, "finish_reason": null}]}).to_string(),
+            );
+        }
+        lines.push(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#.to_string());
+        lines.push(r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string());
+        lines.push("[DONE]".to_string());
+        self.send_sse(stream, &lines);
+    }
+
+    fn ollama(&self, stream: &mut TcpStream, reply: &str, stream_flag: bool) {
+        if !stream_flag {
+            self.send_json(
+                stream,
+                200,
+                &json!({"response": reply, "done": true, "prompt_eval_count": 9, "eval_count": 4}),
+            );
+            return;
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
+        );
+        for pc in pieces(reply, 5) {
+            if write!(stream, "{}\n", json!({"response": pc, "done": false})).is_err() {
+                return;
+            }
+            let _ = stream.flush();
+            self.pace(stream);
+        }
+        let _ = write!(
+            stream,
+            "{}\n",
+            json!({"response": "", "done": true, "done_reason": "stop", "prompt_eval_count": 9, "eval_count": 4})
+        );
+        let _ = stream.flush();
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}

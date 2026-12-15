@@ -1,0 +1,16 @@
+[package]
+name = "live-harness"
+version = "0.1.0"
+edition = "2021"
+description = "Live PTY harness for tarpi (scenarios driving target/debug/tarpi)"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde_json = "1"
+unicode-width = "0.2"
+
+[[bin]]
+name = "live-harness"
+path = "src/main.rs"

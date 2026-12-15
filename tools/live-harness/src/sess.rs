@@ -1,0 +1,460 @@
+//! One tarpi process on a pty, with its own screen emulator and a
+//! timestamped frame history for interaction timings. Ported from
+//! `full_harness.Sess`, with much smaller default settles: waits poll
+//! the screen every few ms instead of sleeping fixed intervals.
+
+use crate::ctx::{check_extra, record_timing};
+use crate::screen::Screen;
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::io::FromRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub struct Sess {
+    screen: Arc<Mutex<Screen>>,
+    history: Arc<Mutex<VecDeque<(Instant, String)>>>,
+    master: i32,
+    proc: Mutex<Option<Child>>,
+    pending_t0: Mutex<Option<Instant>>,
+}
+
+fn key_bytes(name: &str) -> String {
+    if let Some(rest) = name.strip_prefix("Ctrl+") {
+        if rest.chars().count() == 1 {
+            let c = rest.chars().next().unwrap().to_ascii_uppercase();
+            return ((c as u32 & 0x1f) as u8 as char).to_string();
+        }
+    }
+    match name {
+        "Enter" => "\r",
+        "Esc" | "Escape" => "\x1b",
+        "Tab" => "\t",
+        "Backspace" => "\x7f",
+        "Space" => " ",
+        "Up" => "\x1b[A",
+        "Down" => "\x1b[B",
+        "Right" => "\x1b[C",
+        "Left" => "\x1b[D",
+        "Home" => "\x1b[H",
+        "End" => "\x1b[F",
+        "PageUp" => "\x1b[5~",
+        "PageDown" => "\x1b[6~",
+        "F1" => "\x1bOP",
+        "F2" => "\x1bOQ",
+        "F3" => "\x1bOR",
+        "F4" => "\x1bOS",
+        "F5" => "\x1b[15~",
+        "F6" => "\x1b[17~",
+        "F7" => "\x1b[18~",
+        "F8" => "\x1b[19~",
+        "F9" => "\x1b[20~",
+        "F10" => "\x1b[21~",
+        other => return other.to_string(),
+    }
+    .to_string()
+}
+
+impl Sess {
+    pub fn start(xdg: &Path, args: &[&str], size: (usize, usize)) -> Sess {
+        let (cols, rows) = size;
+        let mut master: libc::c_int = -1;
+        let mut slave: libc::c_int = -1;
+        let ws = libc::winsize {
+            ws_row: rows as u16,
+            ws_col: cols as u16,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &ws,
+            )
+        };
+        assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
+        let screen = Arc::new(Mutex::new(Screen::new(cols, rows)));
+        let history: Arc<Mutex<VecDeque<(Instant, String)>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(6000)));
+        let mut cmd = Command::new(crate::fixture::binary());
+        cmd.args(args)
+            .current_dir(crate::fixture::root())
+            .env("XDG_CONFIG_HOME", xdg)
+            .env("TERM", "xterm-256color")
+            .env("COLORTERM", "truecolor")
+            .env("LANG", "C.UTF-8")
+            .env("TARPI_IMAGE", "blocks")
+            .env_remove("KITTY_WINDOW_ID")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdin(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
+            .stdout(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
+            .stderr(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
+            ;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let proc = cmd.spawn().expect("spawn tarpi on pty");
+        unsafe { libc::close(slave) };
+        let reader_screen = screen.clone();
+        let reader_history = history.clone();
+        std::thread::spawn(move || {
+            // The master fd is shared with the Sess (writes); dup it for reads.
+            let read_fd = unsafe { libc::dup(master) };
+            let mut file = unsafe { File::from_raw_fd(read_fd) };
+            let mut buf = [0u8; 65536];
+            let mut carry: Vec<u8> = Vec::new();
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => {
+                        carry.extend_from_slice(&buf[..n]);
+                        let text = decode_incremental(&mut carry);
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let mut scr = reader_screen.lock().unwrap();
+                        scr.feed(&text);
+                        let snap = scr.text();
+                        drop(scr);
+                        let mut hist = reader_history.lock().unwrap();
+                        if hist.len() >= 6000 {
+                            hist.pop_front();
+                        }
+                        hist.push_back((Instant::now(), snap));
+                    }
+                }
+            }
+        });
+        Sess {
+            screen,
+            history,
+            master,
+            proc: Mutex::new(Some(proc)),
+            pending_t0: Mutex::new(None),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.screen.lock().unwrap().text()
+    }
+
+    pub fn styled_cells(&self) -> Vec<(String, String)> {
+        self.screen.lock().unwrap().styled_cells()
+    }
+
+    pub fn send(&self, data: &str) {
+        self.send_settle(data, Duration::from_millis(15));
+    }
+
+    pub fn send_settle(&self, data: &str, settle: Duration) {
+        *self.pending_t0.lock().unwrap() = Some(Instant::now());
+        if self.master >= 0 {
+            let bytes = data.as_bytes();
+            let mut off = 0;
+            while off < bytes.len() {
+                let n = unsafe {
+                    libc::write(
+                        self.master,
+                        bytes[off..].as_ptr() as *const libc::c_void,
+                        bytes.len() - off,
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+                off += n as usize;
+            }
+        }
+        if settle > Duration::ZERO {
+            std::thread::sleep(settle);
+        }
+    }
+
+    fn record_wait(&self, needle: &str, label: &str) {
+        let t0 = self.pending_t0.lock().unwrap().take();
+        let Some(t0) = t0 else { return };
+        let hist = self.history.lock().unwrap();
+        for (ts, text) in hist.iter() {
+            if *ts >= t0 && text.contains(needle) {
+                let owned_label;
+                let label = if label.is_empty() {
+                    owned_label = format!("screen shows {needle:?}");
+                    &owned_label
+                } else {
+                    label
+                };
+                record_timing(
+                    label,
+                    ts.duration_since(t0).as_secs_f64(),
+                    "interaction",
+                );
+                return;
+            }
+        }
+    }
+
+    pub fn key(&self, name: &str) {
+        self.send(&key_bytes(name));
+    }
+
+    pub fn paste(&self, text: &str) {
+        self.send_settle(&format!("\x1b[200~{text}\x1b[201~"), Duration::from_millis(80));
+    }
+
+    pub fn wheel(&self, down: bool, col: u16, row: u16, times: usize) {
+        let btn = if down { 65 } else { 64 };
+        for _ in 0..times {
+            self.send_settle(&format!("\x1b[<{btn};{col};{row}M"), Duration::from_millis(30));
+        }
+    }
+
+    pub fn resize(&self, cols: usize, rows: usize) {
+        *self.pending_t0.lock().unwrap() = Some(Instant::now());
+        let ws = libc::winsize {
+            ws_row: rows as u16,
+            ws_col: cols as u16,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        unsafe {
+            libc::ioctl(
+                self.master,
+                libc::TIOCSWINSZ,
+                &ws as *const libc::winsize,
+            );
+        }
+        *self.screen.lock().unwrap() = Screen::new(cols, rows);
+        if let Some(pid) = self.proc.lock().unwrap().as_ref().map(|p| p.id()) {
+            unsafe {
+                libc::killpg(pid as i32, libc::SIGWINCH);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    pub fn alive(&self) -> bool {
+        let mut slot = self.proc.lock().unwrap();
+        match slot.as_mut() {
+            Some(p) => matches!(p.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    pub fn wait_exit(&self, timeout: Duration) -> Option<i32> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let mut slot = self.proc.lock().unwrap();
+                match slot.as_mut()?.try_wait() {
+                    Ok(Some(status)) => return status.code(),
+                    Ok(None) => {}
+                    Err(_) => return None,
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn wait_for(&self, needle: &str, label: &str) -> bool {
+        self.wait_for_timeout(needle, Duration::from_secs(15), label, true)
+    }
+
+    pub fn wait_for_timeout(
+        &self,
+        needle: &str,
+        timeout: Duration,
+        label: &str,
+        record: bool,
+    ) -> bool {
+        let needles: Vec<&str> = if needle == "SEND" {
+            vec!["SEND", "INSERT", "NORMAL"]
+        } else {
+            vec![needle]
+        };
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let t = self.text();
+            if let Some(hit) = needles.iter().find(|n| t.contains(**n)) {
+                self.record_wait(hit, label);
+                return true;
+            }
+            if !self.alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if record {
+            let text = self.text();
+            let tail: Vec<&str> = text.lines().rev().take(20).collect();
+            let mut tail: Vec<&str> = tail.into_iter().rev().collect();
+            tail.insert(0, "");
+            check_extra(
+                false,
+                &format!("wait for {}", if label.is_empty() { needle } else { label }),
+                &tail.join("\n"),
+            );
+        }
+        false
+    }
+
+    pub fn wait_for_any(&self, needles: &[&str], label: &str) -> Option<String> {
+        self.wait_for_any_timeout(needles, Duration::from_secs(15), label)
+    }
+
+    pub fn wait_for_any_timeout(
+        &self,
+        needles: &[&str],
+        timeout: Duration,
+        label: &str,
+    ) -> Option<String> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let t = self.text();
+            for n in needles {
+                if t.contains(n) {
+                    self.record_wait(n, label);
+                    return Some(n.to_string());
+                }
+            }
+            if !self.alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let text = self.text();
+        let tail: Vec<&str> = text.lines().rev().take(20).collect();
+        let mut tail: Vec<&str> = tail.into_iter().rev().collect();
+        tail.insert(0, "");
+        check_extra(
+            false,
+            &format!("wait for {label}"),
+            &tail.join("\n"),
+        );
+        None
+    }
+
+    pub fn wait_splash_timeout(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let t = self.text();
+            for n in ["INSERT", "SEND", "NORMAL"] {
+                if t.contains(n) {
+                    self.record_wait(n, "launch -> first frame");
+                    return true;
+                }
+            }
+            if !self.alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    pub fn wait_splash(&self) -> bool {
+        // Poll the three mode markers without recording a timing of
+        // their own (launch timing is recorded by the caller path in
+        // Python via wait_for_any's label; keep the same label).
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let t = self.text();
+            for n in ["INSERT", "SEND", "NORMAL"] {
+                if t.contains(n) {
+                    self.record_wait(n, "launch -> first frame");
+                    return true;
+                }
+            }
+            if !self.alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    pub fn stop(&self) {
+        let mut slot = self.proc.lock().unwrap();
+        let Some(proc) = slot.as_mut() else { return };
+        if matches!(proc.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let pid = proc.id() as i32;
+        unsafe {
+            libc::killpg(pid, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match proc.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = proc.kill();
+                        let _ = proc.wait();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+}
+
+/// Decode as much valid UTF-8 as possible, carrying an incomplete
+/// trailing sequence over to the next chunk.
+fn decode_incremental(carry: &mut Vec<u8>) -> String {
+    match std::str::from_utf8(carry) {
+        Ok(s) => {
+            let out = s.to_string();
+            carry.clear();
+            out
+        }
+        Err(e) => {
+            let valid = e.valid_up_to();
+            let out = String::from_utf8_lossy(&carry[..valid]).into_owned();
+            match e.error_len() {
+                Some(len) => {
+                    // Replace the invalid sequence, keep the rest to reprocess.
+                    let rest: Vec<u8> = carry[valid + len..].to_vec();
+                    *carry = rest;
+                    format!("{out}\u{fffd}")
+                }
+                None => {
+                    // Incomplete at end: keep the tail for next time.
+                    let rest: Vec<u8> = carry[valid..].to_vec();
+                    *carry = rest;
+                    out
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Sess {
+    fn drop(&mut self) {
+        self.stop();
+        if self.master >= 0 {
+            unsafe {
+                libc::close(self.master);
+            }
+            self.master = -1;
+        }
+    }
+}
