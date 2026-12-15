@@ -115,6 +115,7 @@ impl App {
         reset: bool,
         continue_from: Option<String>,
         impersonate: bool,
+        box_before: String,
     ) {
         self.gen_id += 1;
         let id = self.gen_id;
@@ -142,6 +143,7 @@ impl App {
             continue_from,
             summary: false,
             impersonate,
+            box_before,
             reasoning: String::new(),
             end: None,
         });
@@ -170,6 +172,7 @@ impl App {
                         pg.reset,
                         pg.continue_from,
                         pg.impersonate,
+                        pg.box_before,
                     );
                 }
                 Err(e) => self.set_status(format!("{e:#}"), true),
@@ -252,6 +255,40 @@ impl App {
         }
     }
 
+    /// An impersonation is in flight (its prompt is still building, or
+    /// its stream is running): the input box belongs to it until it
+    /// lands, so typing there is disabled (Esc still stops it).
+    pub(crate) fn impersonating(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.impersonate)
+            || self
+                .pending_prompt
+                .as_ref()
+                .is_some_and(|pg| pg.impersonate)
+    }
+
+    /// Stream the revealed impersonation straight into the input box as
+    /// it arrives (scrubbed, with the `Name:` prefix the model may add
+    /// stripped, cursor at the end). The final clean in
+    /// `finish_generation` remains authoritative.
+    pub(super) fn sync_impersonate_box(&mut self) {
+        let Some(shown) = self
+            .pending
+            .as_ref()
+            .filter(|p| p.impersonate)
+            .map(|p| p.shown_text().to_string())
+        else {
+            return;
+        };
+        let mut text = crate::leakguard::scrub(&shown);
+        let user_prefix = format!("{}:", self.user_name);
+        if let Some(rest) = text.strip_prefix(&user_prefix) {
+            text = rest.trim_start().to_string();
+        }
+        self.input.clear();
+        self.input.insert_str(&text);
+        self.input.enter_insert();
+    }
+
     /// `/impersonate`: write the user's next message for them (into the
     /// input box, never into the chat). The prompt comes from the active
     /// preset when it carries one, else the built-in default — no preset
@@ -302,6 +339,14 @@ impl App {
         } else {
             None
         };
+        // `/impersonate` streams into the box live from here on; remember
+        // what was in it so a failed or empty impersonation can put the
+        // draft back untouched.
+        let box_before = if impersonate {
+            self.input.text.clone()
+        } else {
+            String::new()
+        };
         // Replies come only from the standalone connection (`/api`).
         let Some(c) = self.conn.clone() else {
             self.set_status(NO_CONNECTION, true);
@@ -317,9 +362,14 @@ impl App {
             let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
             let tp = textgen::build_prompt_owned(&inputs);
             match self.direct_from_prompt(&c, &tp) {
-                Ok(direct) => {
-                    self.spawn_generation(direct, replace_last, reset, continue_from, impersonate)
-                }
+                Ok(direct) => self.spawn_generation(
+                    direct,
+                    replace_last,
+                    reset,
+                    continue_from,
+                    impersonate,
+                    box_before,
+                ),
                 Err(e) => self.set_status(format!("{e:#}"), true),
             }
             return;
@@ -333,6 +383,7 @@ impl App {
             reset,
             continue_from,
             impersonate,
+            box_before,
         });
         self.dispatch_prompt_job(inputs, stamp);
     }
@@ -390,6 +441,7 @@ impl App {
                         p.reveal(tps, now);
                     }
                 }
+                self.sync_impersonate_box();
             }
             GenEvent::Reason(t) => {
                 if let Some(p) = self.pending.as_mut() {
@@ -489,13 +541,20 @@ impl App {
         }
 
         if p.impersonate {
-            // The user's would-be message: into the input box for editing,
-            // never into the chat (and never saved).
+            // The user's would-be message: streamed into the input box
+            // live (see `sync_impersonate_box`), never into the chat (and
+            // never saved). What lands here is the final clean of the
+            // whole text; a failure or an empty return puts back the
+            // draft that was in the box when impersonation was asked for.
             let mut text = self.clean_reply(&p.text);
             let user_prefix = format!("{}:", self.user_name);
             if let Some(rest) = text.strip_prefix(&user_prefix) {
                 text = rest.trim_start().to_string();
             }
+            let restore = |this: &mut Self| {
+                this.input.clear();
+                this.input.insert_str(&p.box_before);
+            };
             match outcome {
                 Outcome::Done if !text.is_empty() => {
                     self.input.clear();
@@ -507,6 +566,7 @@ impl App {
                     );
                 }
                 Outcome::Done => {
+                    restore(self);
                     self.set_status("the model returned an empty impersonation", true)
                 }
                 Outcome::Stopped if !text.is_empty() => {
@@ -515,8 +575,12 @@ impl App {
                     self.input.enter_insert();
                     self.set_status("stopped (partial impersonation in the box)", false);
                 }
-                Outcome::Stopped => self.set_status("stopped", false),
+                Outcome::Stopped => {
+                    restore(self);
+                    self.set_status("stopped", false);
+                }
                 Outcome::Failed(e) => {
+                    restore(self);
                     self.set_status(format!("generation failed: {}", e), true)
                 }
             }

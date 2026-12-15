@@ -238,7 +238,13 @@ impl App {
         let mut last_in_map = true;
         // A summary is not shown while it is written: it appears whole, as the
         // summary branch, when it is finished (the status row says it is working).
-        if let Some(p) = self.pending.as_ref().filter(|p| !p.summary) {
+        // An impersonation is not shown here either: it streams into the
+        // input box instead (see `sync_impersonate_box`).
+        if let Some(p) = self
+            .pending
+            .as_ref()
+            .filter(|p| !p.summary && !p.impersonate)
+        {
             if p.continue_from.is_none() {
                 last_in_map = false;
                 // Only the revealed part is drawn; `p.text` holds the rest

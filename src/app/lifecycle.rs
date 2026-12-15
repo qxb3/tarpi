@@ -17,6 +17,9 @@ impl App {
         if let Some(p) = self.pending.as_mut().filter(|p| !p.summary) {
             p.reveal(tps, Instant::now());
         }
+        // An impersonation streams into the input box, not the chat:
+        // keep the box showing whatever has been revealed by now.
+        self.sync_impersonate_box();
         if let Some(panic) = self.health.tick(self.conn.as_ref(), self.is_generating()) {
             self.note_job_failed(panic);
         }

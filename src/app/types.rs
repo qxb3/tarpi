@@ -18,6 +18,9 @@ pub struct PendingGen {
     pub reset: bool,
     pub continue_from: Option<String>,
     pub impersonate: bool,
+    /// `/impersonate`: the input box as it was when asked for, restored
+    /// if the impersonation fails or comes back empty.
+    pub box_before: String,
 }
 
 /// A reply that is currently streaming in.
@@ -54,8 +57,11 @@ pub struct Pending {
     /// handled by `finish_summary_pass`.
     pub summary: bool,
     /// `/impersonate`: the text is the user's next message, written for
-    /// them; it lands in the input box and never in the chat.
+    /// them; it streams into the input box live and never into the chat.
     pub impersonate: bool,
+    /// `/impersonate`: the input box as it was when asked for, restored
+    /// if the impersonation fails or comes back empty.
+    pub box_before: String,
     /// Reasoning received so far, kept apart from `text` (see
     /// `gen::GenEvent::Reason`); stored on the finished message when the
     /// preset shows thoughts.
@@ -84,6 +90,7 @@ impl Pending {
             continue_from: None,
             summary: false,
             impersonate: false,
+            box_before: String::new(),
             reasoning: String::new(),
             end: None,
         }
@@ -394,6 +401,7 @@ mod tests {
             continue_from: None,
             summary: false,
             impersonate: false,
+            box_before: String::new(),
             reasoning: String::new(),
             end: None,
         }

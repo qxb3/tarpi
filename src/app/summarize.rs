@@ -110,6 +110,7 @@ impl App {
             continue_from: None,
             summary: true,
             impersonate: false,
+            box_before: String::new(),
             reasoning: String::new(),
             end: None,
         });

@@ -28,6 +28,9 @@ impl App {
                 {
                     return;
                 }
+                if self.impersonating() {
+                    return;
+                }
                 self.input_scroll = None;
                 self.hist_pos = None;
                 if self.input.mode == Mode::Command {
@@ -162,6 +165,16 @@ impl App {
                     self.help_scroll = 0;
                 }
             }
+            return;
+        }
+        // While an impersonation streams into the box, the box is the
+        // model's: editing keys do nothing (the next chunk would
+        // overwrite them anyway). Esc (stop, keeping the partial text)
+        // and Ctrl+C (quit) still get through below.
+        if self.impersonating()
+            && k.code != KeyCode::Esc
+            && !(k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c'))
+        {
             return;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -453,6 +466,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn impersonation_streams_into_the_box_and_typing_is_disabled() {
+        let mut a = app();
+        a.input.insert_str("my draft");
+        let mut p = pending_with(&[("hello ", 1)]);
+        p.impersonate = true;
+        p.box_before = "my draft".to_string();
+        a.pending = Some(p);
+        // A chunk arrives: the revealed text lands in the box live.
+        a.on_gen_event((a.gen_id, GenEvent::Chunk("world".to_string(), 1)))
+            .await;
+        assert_eq!(a.input.text, "hello world", "streamed straight into the box");
+        assert!(a.pending.is_some(), "still generating");
+        // Typing and paste are disabled while it processes.
+        a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).await;
+        assert_eq!(a.input.text, "hello world", "typing ignored while impersonating");
+        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        assert_eq!(a.input.text, "hello world");
+        a.on_event(crossterm::event::Event::Paste("!".to_string())).await;
+        assert_eq!(a.input.text, "hello world", "paste ignored while impersonating");
+        // Esc still stops it, keeping the partial text in the box.
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
+        assert!(a.pending.is_none(), "Esc stopped the impersonation");
+        assert_eq!(a.input.text, "hello world", "partial impersonation kept");
+    }
+
+    #[tokio::test]
+    async fn a_failed_impersonation_puts_the_draft_back() {
+        let mut a = app();
+        a.input.insert_str("my draft");
+        let mut p = pending_with(&[("partial", 1)]);
+        p.impersonate = true;
+        p.box_before = "my draft".to_string();
+        a.pending = Some(p);
+        a.on_gen_event((a.gen_id, GenEvent::Error("boom".to_string())))
+            .await;
+        assert!(a.pending.is_none());
+        assert_eq!(a.input.text, "my draft", "failure restores the draft");
+    }
+
+    #[tokio::test]
     async fn shift_enter_adds_a_new_line_in_insert_mode() {
         let mut a = app();
         a.input.insert_str("ab");
@@ -545,6 +598,7 @@ mod tests {
             continue_from: None,
             summary: false,
             impersonate: false,
+            box_before: String::new(),
             reasoning: String::new(),
             end: None,
         };
@@ -1095,6 +1149,7 @@ mod tests {
             reset: false,
             continue_from: None,
             impersonate: false,
+            box_before: String::new(),
         });
         let stale = Stamp { job_id: newer.job_id - 1, ..newer };
         let tp = crate::textgen::TgPrompt {
