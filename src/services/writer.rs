@@ -249,6 +249,19 @@ impl WriterHandle {
     ///   this is NOT data loss — callers must not roll back on it.
     pub async fn flush(&self, rev: u64, timeout: Duration) -> Result<(), FlushError> {
         self.ensure_spawned();
+        // Subscribe before touching the mailbox or clearing an old error:
+        // a retry kicked below can finish (and record its outcome) before
+        // this task gets to the polling loop.
+        let mut ack = self.inner.ack_tx.subscribe();
+        let mut err = self.inner.err_tx.subscribe();
+        // A previous attempt's error for this rev is stale the moment we
+        // kick a retry: clear it so the loop below only reports a failure
+        // produced by *this* flush's attempts. Clear before the kick, not
+        // after, so the retry's outcome cannot be wiped out right after
+        // the writer records it.
+        if matches!(err.borrow().clone(), Some((r, _)) if r == rev) {
+            let _ = self.inner.err_tx.send_replace(None);
+        }
         // Kick a retry: republishing the current snapshot wakes the
         // writer loop even if its last attempt failed earlier.
         {
@@ -256,14 +269,6 @@ impl WriterHandle {
             if cur.rev == rev {
                 let _ = self.inner.mailbox_tx.send_replace(cur);
             }
-        }
-        let mut ack = self.inner.ack_tx.subscribe();
-        let mut err = self.inner.err_tx.subscribe();
-        // A previous attempt's error for this rev is stale the moment we
-        // kick a retry: clear it so the loop below only reports a
-        // failure produced by *this* flush's attempts.
-        if matches!(err.borrow().clone(), Some((r, _)) if r == rev) {
-            let _ = self.inner.err_tx.send_replace(None);
         }
         let deadline = Instant::now() + timeout;
         loop {
