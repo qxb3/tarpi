@@ -236,7 +236,7 @@ pub enum PresetScreenKind {
 
 impl PresetScreenKind {
     /// Title labels of the edit session's pages, in tab order.
-    pub const TABS: [&'static str; 4] = ["1 preset", "2 blocks", "3 variables", "4 lint"];
+    pub const TABS: [&'static str; 4] = ["1 preset", "2 blocks", "3 preset vars", "4 lint"];
 
     pub fn tab_index(self) -> usize {
         match self {

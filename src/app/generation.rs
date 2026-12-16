@@ -50,6 +50,9 @@ impl App {
             preset: self.chat_session.preset.clone(),
             impersonate,
             regex_engine: Some(self.chat_session.regex_engine.clone()),
+            local_variables: self.chat_session.chat.header().variables(),
+            global_variables: self.runtime.config.global_variables().to_vec(),
+            dry_run: false,
         }
     }
 
@@ -106,6 +109,32 @@ impl App {
         });
     }
 
+    /// Persist ST-style local/global variables assigned during a preset
+    /// prompt build (`setvar`, `$var = ...`): local into chat metadata,
+    /// global into `global-variables.json`. `/prompt` inspection does not
+    /// persist while a generation does.
+    fn apply_prompt_variables(&mut self, tp: &textgen::TgPrompt) {
+        let current_local = self.chat_session.chat.header().variables();
+        if tp.local_variables != current_local {
+            self.chat_session
+                .chat
+                .header_mut()
+                .set_variables(&tp.local_variables);
+            self.mark_dirty();
+        }
+        let current_global = self.runtime.config.global_variables().to_vec();
+        if tp.global_variables != current_global {
+            self.runtime.config.set_global_variables(tp.global_variables.clone());
+            let root = self.runtime.services.root();
+            if let Some(path) = crate::config::global_variables_path_in(&root) {
+                let bytes = crate::config::global_variables_json(&tp.global_variables).into_bytes();
+                // Serialize through the per-file writer actor (atomic writes,
+                // no fixed temp-name race and no blocking I/O on the app task).
+                self.runtime.services.writer_for(&path).publish_bytes_auto(bytes);
+            }
+        }
+    }
+
     /// Build the wire request from an already-built prompt.
     fn direct_from_prompt(
         &self,
@@ -113,6 +142,11 @@ impl App {
         tp: &textgen::TgPrompt,
     ) -> anyhow::Result<conn::DirectRequest> {
         let mut req = conn::build_request(c, &tp.prompt, &tp.messages, &tp.stop)?;
+        if let Some(obj) = req.body.as_object_mut() {
+            for (k, v) in &tp.extra_fields {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
         req.guard = tp.guard.clone();
         // Reasoning is only pulled apart under an RP preset (which also
         // decides whether thoughts are shown); without one, `<think>`
@@ -178,6 +212,7 @@ impl App {
                 self.set_status("superseded prompt dropped", false);
                 return true;
             }
+            self.apply_prompt_variables(tp);
             match self.direct_from_prompt(&pg.conn, tp) {
                 Ok(direct) => {
                     self.spawn_generation(
@@ -207,6 +242,7 @@ impl App {
         // The stream is guarded already; this makes sure no control token is
         // ever saved in a message, whatever way the text got here.
         let mut out = chat::tidy(&crate::leakguard::scrub(text));
+        out = self.apply_stored_regex(&out, false, false);
         if self.runtime.config.api().is_textgen() {
             let name_prefix = format!("{}:", self.chat_session.character.name);
             if let Some(rest) = out.strip_prefix(name_prefix.as_str()) {
@@ -248,6 +284,17 @@ impl App {
         if chunk.trim().is_empty() {
             return None;
         }
+        // ST's continue_postfix applies to continuation output only when the
+        // continued message does not already end in a space (never to the
+        // message sent to the model as prompt).
+        let with_postfix;
+        let orig = match self.chat_session.preset.as_ref() {
+            Some(p) if !orig.ends_with(' ') && !p.continue_postfix.is_empty() => {
+                with_postfix = format!("{}{}", orig, p.continue_postfix);
+                with_postfix.as_str()
+            }
+            _ => orig,
+        };
         let mut out = chat::join_continuation(orig, &chunk);
         if self.runtime.config.api().is_textgen() && self.trims_sentences()
         {

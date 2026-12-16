@@ -137,7 +137,7 @@ pub fn draw_preset_screen(
     let right_text = match screen.kind {
         PresetScreenKind::Form => String::new(),
         PresetScreenKind::Blocks => format!("{} blocks ", rows.len()),
-        PresetScreenKind::Vars => format!("{} variables ", rows.len()),
+        PresetScreenKind::Vars => format!("{} preset-text variables ", rows.len()),
         PresetScreenKind::Lint if lint_count > 0 => format!("{lint_count} lint "),
         PresetScreenKind::Lint => String::new(),
     };
@@ -192,7 +192,7 @@ pub fn draw_preset_screen(
             match screen.kind {
                 PresetScreenKind::Form => "the preset form",
                 PresetScreenKind::Blocks => "no blocks match",
-                PresetScreenKind::Vars => "this preset sets no variables",
+                PresetScreenKind::Vars => "this preset text sets no variables",
                 PresetScreenKind::Lint => "nothing to report",
             },
             Style::default().fg(theme.muted),

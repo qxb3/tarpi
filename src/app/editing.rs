@@ -123,6 +123,14 @@ impl App {
         };
         self.chat_session.edit_mode = false;
         let new_text = chat::tidy(&self.chat_session.input.text);
+        let is_user = self
+            .chat_session
+            .chat
+            .messages()
+            .get(e.idx)
+            .map(chat::is_user)
+            .unwrap_or(false);
+        let new_text = self.apply_stored_regex(&new_text, is_user, true);
         self.restore_draft(e.draft);
         let changed = match self.chat_session.chat.message_mut(e.idx) {
             Some(m) if chat::mes(m) != new_text => {

@@ -187,6 +187,61 @@ impl ChatMetadata {
             .insert(key.to_string(), json!(value));
     }
 
+    /// ST-style local variables (`chat_metadata.variables`), ordered by key.
+    pub fn variables(&self) -> Vec<(String, String)> {
+        let Some(vars) = self
+            .meta()
+            .and_then(|m| m.get("variables"))
+            .and_then(|v| v.as_object())
+        else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| {
+                let s = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                (k.clone(), s)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Replace `chat_metadata.variables` (empty removes the field). Existing
+    /// non-string JSON values whose string form is unchanged are preserved
+    /// (imported chats may carry numbers/arrays/objects).
+    pub fn set_variables(&mut self, vars: &[(String, String)]) {
+        if vars.is_empty() {
+            self.ensure_metadata().remove("variables");
+            return;
+        }
+        let existing = self
+            .meta()
+            .and_then(|m| m.get("variables"))
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let mut map = Map::new();
+        for (k, v) in vars {
+            if let Some(old) = existing.get(k) {
+                let old_str = match old {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                if old_str == *v {
+                    map.insert(k.clone(), old.clone());
+                    continue;
+                }
+            }
+            map.insert(k.clone(), json!(v));
+        }
+        self.ensure_metadata()
+            .insert("variables".to_string(), Value::Object(map));
+    }
+
     pub fn is_one_shot(&self) -> bool {
         self.get_bool("tarpi_one_shot", false)
     }
@@ -1255,4 +1310,48 @@ mod tests {
         c.set_messages(Vec::new());
         assert!(c.messages().is_empty());
     }
+
+    #[test]
+    fn chat_metadata_variables_round_trip() {
+        let mut m = ChatMetadata::new();
+        m.set_variables(&[("b".into(), "2".into()), ("a".into(), "1".into())]);
+        assert_eq!(
+            m.variables(),
+            vec![("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())]
+        );
+        let v = m.to_value();
+        assert_eq!(v["chat_metadata"]["variables"]["a"], json!("1"));
+        m.set_variables(&[]);
+        assert!(m.variables().is_empty());
+        assert!(m.to_value()["chat_metadata"].get("variables").is_none());
+    }
+
+
+    #[test]
+    fn set_variables_preserves_imported_non_string_values() {
+        let mut m = ChatMetadata::new();
+        m.ensure_metadata().insert(
+            "variables".into(),
+            json!({"arr": [1, 2], "num": 5, "txt": "old"}),
+        );
+        let vars = m.variables();
+        assert_eq!(
+            vars,
+            vec![
+                ("arr".to_string(), "[1,2]".to_string()),
+                ("num".to_string(), "5".to_string()),
+                ("txt".to_string(), "old".to_string()),
+            ]
+        );
+        m.set_variables(&vars);
+        let v = m.to_value();
+        assert_eq!(v["chat_metadata"]["variables"]["arr"], json!([1, 2]));
+        assert_eq!(v["chat_metadata"]["variables"]["num"], json!(5));
+        // Changed values become strings again.
+        let changed = vec![("num".to_string(), "6".to_string())];
+        m.set_variables(&changed);
+        assert_eq!(m.to_value()["chat_metadata"]["variables"]["num"], json!("6"));
+        assert!(m.to_value()["chat_metadata"]["variables"].get("arr").is_none());
+    }
+
 }

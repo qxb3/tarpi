@@ -1,10 +1,10 @@
 use super::POST_MESSAGES;
 use crate::character::Character;
 use crate::chat;
-use crate::note::{self};
-use crate::prompt::{subst, ChatMsg, Ctx};
+use crate::note;
+use crate::preset::{PromptBlock, MAX_INJECTION_DEPTH};
+use crate::prompt::{strip_unknown_macros, subst, subst_s, ChatMsg, Ctx, MacroState};
 use crate::settings::SysPromptSettings;
-use std::collections::HashSet;
 #[allow(unused_imports)]
 use super::template::*;
 #[allow(unused_imports)]
@@ -15,14 +15,166 @@ use super::classic::*;
 use super::chat_format::*;
 #[allow(unused_imports)]
 use super::summary::*;
-/// The prompt under an active RP preset: blocks emitted in the preset's
-/// order (markers expand to the pieces the classic builder computes —
-/// card fields, lore, examples, history — each substituted with the live
-/// macro state at its position), then fed through the same formatting,
-/// budgeting and stop-string machinery as the classic path. Depth blocks
-/// join the history with the usual injections (Author's Note, lore at
-/// depth, …), evaluated against a snapshot so their assignments cannot
-/// rewrite the instructions.
+
+fn sys_hmsg(text: String) -> HMsg {
+    HMsg {
+        name: None,
+        is_user: false,
+        narrator: true,
+        role: "system",
+        mes: text,
+        injected: false,
+        force_avatar: false,
+    }
+}
+
+fn role_hmsg(role: &str, text: String, user: &str, chn: &str) -> HMsg {
+    match role {
+        "user" => HMsg {
+            name: Some(user.to_string()),
+            is_user: true,
+            narrator: false,
+            role: "user",
+            mes: text,
+            injected: false,
+            force_avatar: false,
+        },
+        "assistant" => HMsg {
+            name: Some(chn.to_string()),
+            is_user: false,
+            narrator: false,
+            role: "assistant",
+            mes: text,
+            injected: false,
+            force_avatar: false,
+        },
+        _ => sys_hmsg(text),
+    }
+}
+
+/// `subst_s` plus stripping any unresolved/unknown macro syntax so it never
+/// reaches the model literally.
+fn subst_clean(text: &str, ctx: &Ctx, state: &mut MacroState) -> String {
+    strip_unknown_macros(&subst_s(text, ctx, state))
+}
+
+fn role_name(n: u8) -> &'static str {
+    match n {
+        1 => "user",
+        2 => "assistant",
+        _ => "system",
+    }
+}
+
+/// ST `formatWorldInfo` / `stringFormat`: replace every `{0}` with the
+/// value; a non-empty format without `{0}` stays as written (the value is
+/// ignored). An empty format returns the value as-is.
+fn format_world_info(fmt: &str, value: &str) -> String {
+    if fmt.trim().is_empty() {
+        return value.to_string();
+    }
+    let chars: Vec<char> = fmt.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '{' {
+            let mut j = i + 1;
+            let mut num = String::new();
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                num.push(chars[j]);
+                j += 1;
+            }
+            if !num.is_empty() && j < chars.len() && chars[j] == '}' {
+                if num.parse::<u64>() == Ok(0) {
+                    out.push_str(value);
+                } else {
+                    out.extend(&chars[i..=j]);
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn emit_block(
+    segs: &mut Vec<Seg>,
+    depth_blocks: &mut Vec<Inject>,
+    seq: &mut usize,
+    block: &PromptBlock,
+    text: String,
+    user: &str,
+    chn: &str,
+) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if block.injection_position == 1 {
+        depth_blocks.push(Inject {
+            depth: block.injection_depth.clamp(0, MAX_INJECTION_DEPTH as i64) as usize,
+            role: role_num(&block.role),
+            text,
+            order: block.injection_order,
+            extension: false,
+        });
+        *seq += 1;
+        false
+    } else {
+        segs.push(Seg::Fixed(role_hmsg(&block.role, text, user, chn)));
+        *seq += 1;
+        true
+    }
+}
+
+enum Seg {
+    Fixed(HMsg),
+    Examples,
+    History,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_examples(
+    state: &mut MacroState,
+    ctx: &Ctx,
+    ch: &Character,
+    chat: bool,
+    strip_examples: bool,
+    is_instruct: bool,
+    ins: &Instruct,
+    example_sep_legacy: &str,
+    user: &str,
+    chn: &str,
+    preset: &crate::preset::Preset,
+) -> (Vec<String>, Vec<Vec<ChatMsg>>) {
+    if strip_examples {
+        return (Vec::new(), Vec::new());
+    }
+    let mes = subst_clean(&ch.mes_example, ctx, state);
+    if chat {
+        let marker = subst_clean(&preset.new_example_chat_prompt, ctx, state);
+        (Vec::new(), st_example_blocks(&mes, user, chn, &marker))
+    } else {
+        let parsed = parse_mes_examples(&mes, is_instruct, example_sep_legacy);
+        let text_ex = if is_instruct {
+            format_instruct_examples(ins, &parsed, example_sep_legacy, user, chn)
+        } else {
+            parsed
+        };
+        (text_ex, Vec::new())
+    }
+}
+
+/// The prompt under an active RP preset, aligned with SillyTavern's Chat
+/// Completion pipeline (`preparePromptsForChatCompletion`,
+/// `populateChatCompletion`, `populateChatHistory`,
+/// `populateDialogueExamples`, `squashSystemMessages`): ordered prompt
+/// blocks and markers with card overrides, ST example message shape,
+/// ST-style names behavior/history, depth injection order groups, control
+/// prompts, budgeting and stop strings. The classic text-completion path is
+/// still built from the same segments when the connection is not a chat kind.
 #[allow(clippy::too_many_lines)]
 pub(super) fn build_preset_prompt(
     a: &TgArgs,
@@ -33,7 +185,6 @@ pub(super) fn build_preset_prompt(
     chat: bool,
     is_instruct: bool,
 ) -> TgPrompt {
-    use crate::prompt::{subst_s, MacroState};
     let cfg = a.config;
     let pu_view = &cfg.power;
     let pi = &pu_view.persona;
@@ -44,10 +195,19 @@ pub(super) fn build_preset_prompt(
     let prefer_char_prompt = pu_view.prefer_character_prompt;
     let prefer_char_jb = pu_view.prefer_character_jailbreak;
     let sys_enabled = sysp.enabled;
+    let is_none_preset = preset.id == crate::preset::NONE_ID;
+    let gen_type = if a.continue_text.is_some() {
+        "continue"
+    } else if a.impersonate {
+        "impersonate"
+    } else {
+        "normal"
+    };
+    let claude_like = cfg.api.model.to_lowercase().contains("claude")
+        || cfg.api.server_url.to_lowercase().contains("anthropic");
 
-    // The tarpi system prompt / post-history as the classic builder
-    // computes them, but substituted with the preset's live state. Used
-    // only to fill an empty `main` / `jailbreak` block (decision D1).
+    // The tarpi system prompt / post-history used only by the built-in
+    // `none` preset (tarpi's classic prompt in preset clothing).
     fn legacy_piece(
         state: &mut MacroState,
         ctx: &Ctx,
@@ -72,47 +232,9 @@ pub(super) fn build_preset_prompt(
         };
         let mut c2 = ctx_clone(ctx);
         c2.original = chosen.clone();
-        subst_s(&chosen, &c2, state)
+        subst_clean(&chosen, &c2, state)
     }
 
-    fn sys_hmsg(text: String) -> HMsg {
-        HMsg {
-            name: None,
-            is_user: false,
-            narrator: true,
-            role: "system",
-            mes: text,
-        }
-    }
-    fn role_hmsg(role: &str, text: String, user: &str, chn: &str) -> HMsg {
-        match role {
-            "user" => HMsg {
-                name: Some(user.to_string()),
-                is_user: true,
-                narrator: false,
-                role: "user",
-                mes: text,
-            },
-            "assistant" => HMsg {
-                name: Some(chn.to_string()),
-                is_user: false,
-                narrator: false,
-                role: "assistant",
-                mes: text,
-            },
-            _ => sys_hmsg(text),
-        }
-    }
-
-    enum Seg {
-        Fixed(HMsg),
-        Examples,
-        History,
-    }
-
-    // Compile the preset's scripts only when the caller did not hand us
-    // an engine: building one here recompiled every script (hundreds of
-    // ms for script-heavy presets) on every single prompt build.
     let owned_engine;
     let engine = if let Some(e) = a.regex_engine {
         e
@@ -132,121 +254,118 @@ pub(super) fn build_preset_prompt(
         String::new()
     };
 
-    let mut state = MacroState::new();
+    let mut state = MacroState::from_lists(&a.local_variables, &a.global_variables);
     let mut segs: Vec<Seg> = Vec::new();
-    let mut depth_blocks: Vec<(i64, usize, Inject)> = Vec::new();
+    let mut depth_blocks: Vec<Inject> = Vec::new();
     let mut seq = 0usize;
-    let mut history_snapshot: Option<MacroState> = None;
-    let mut example_snapshot: Option<MacroState> = None;
-    let mut main_at: Option<usize> = None;
     let mut seen_history = false;
-
-    let push_wi = |segs: &mut Vec<Seg>, state: &mut MacroState, raws: &[String], fmt: &str| {
-        let mut seen: Vec<String> = Vec::new();
-        let mut parts: Vec<String> = Vec::new();
-        for raw in raws {
-            let text = engine
-                .apply_prompt(&subst_s(raw, ctx, state), 4, None)
-                .trim()
-                .to_string();
-            if text.is_empty() || seen.contains(&text) {
-                continue;
-            }
-            seen.push(text.clone());
-            parts.push(text);
-        }
-        if parts.is_empty() {
-            return;
-        }
-        let joined = parts.join("\n");
-        let text = if fmt.contains("{0}") {
-            fmt.replace("{0}", &joined)
-        } else if !fmt.trim().is_empty() {
-            format!("{fmt}\n{joined}")
-        } else {
-            joined
-        };
-        if !text.trim().is_empty() {
-            segs.push(Seg::Fixed(sys_hmsg(text)));
-        }
-    };
+    let mut main_anchor: Option<usize> = None;
+    let mut main_pushed = false;
+    let mut main_abs: Option<(String, usize, i64, bool)> = None;
+    let mut main_depth_pos: Option<usize> = None;
 
     for (block, enabled) in preset.ordered_blocks() {
-        if !enabled || !block.injection_trigger.is_empty() {
-            continue;
-        }
         let id = block.identifier.as_str();
-        let is_marker = block.marker
-            || matches!(
-                id,
-                "main"
-                    | "jailbreak"
-                    | "worldInfoBefore"
-                    | "worldInfoAfter"
-                    | "charDescription"
-                    | "charPersonality"
-                    | "scenario"
-                    | "personaDescription"
-                    | "dialogueExamples"
-                    | "chatHistory"
-            );
-        if !is_marker && block.injection_position == 1 {
-            let text = subst_s(&block.content, ctx, &mut state);
-            if !text.trim().is_empty() {
-                depth_blocks.push((
-                    block.injection_order,
-                    seq,
-                    Inject {
-                        depth: block.injection_depth.max(0) as usize,
-                        role: role_num(&block.role),
-                        text,
-                    },
-                ));
-                seq += 1;
-            }
+        let trigger_ok = block.injection_trigger.is_empty()
+            || block.injection_trigger.iter().any(|t| t == gen_type);
+        if id == "main" {
+            main_anchor = Some(segs.len());
+        }
+        if !enabled || !trigger_ok {
             continue;
         }
         match id {
             "main" => {
-                let mut text = subst_s(&block.content, ctx, &mut state);
-                if text.trim().is_empty() {
-                    text = legacy_piece(
-                        &mut state,
-                        ctx,
-                        ch,
-                        sysp,
-                        sys_enabled,
-                        prefer_char_prompt,
-                        false,
-                    );
+                let original = subst_clean(&block.content, ctx, &mut state);
+                let text = if is_none_preset {
+                    if original.trim().is_empty() {
+                        legacy_piece(
+                            &mut state,
+                            ctx,
+                            ch,
+                            sysp,
+                            sys_enabled,
+                            prefer_char_prompt,
+                            false,
+                        )
+                    } else {
+                        original
+                    }
+                } else if prefer_char_prompt
+                    && !ch.system_prompt.trim().is_empty()
+                    && !block.forbid_overrides
+                {
+                    let mut c2 = ctx_clone(ctx);
+                    c2.original = original;
+                    subst_clean(&ch.system_prompt, &c2, &mut state)
+                } else {
+                    original
+                };
+                let before = segs.len();
+                let before_depth = depth_blocks.len();
+                if block.injection_position == 1 {
+                    main_depth_pos = Some(before_depth);
                 }
-                if !text.trim().is_empty() {
-                    main_at = Some(segs.len());
-                    segs.push(Seg::Fixed(role_hmsg(&block.role, text, user, chn)));
+                emit_block(
+                    &mut segs,
+                    &mut depth_blocks,
+                    &mut seq,
+                    block,
+                    text,
+                    user,
+                    chn,
+                );
+                if segs.len() > before {
+                    main_pushed = true;
+                }
+                if block.injection_position == 1 {
+                    main_abs = Some((
+                        block.role.clone(),
+                        block.injection_depth.clamp(0, MAX_INJECTION_DEPTH as i64) as usize,
+                        block.injection_order,
+                        depth_blocks.len() > before_depth,
+                    ));
                 }
             }
             "jailbreak" => {
-                let mut text = subst_s(&block.content, ctx, &mut state);
-                if text.trim().is_empty() {
-                    text = legacy_piece(
-                        &mut state,
-                        ctx,
-                        ch,
-                        sysp,
-                        sys_enabled,
-                        prefer_char_jb,
-                        true,
-                    );
-                }
-                if !text.trim().is_empty() {
-                    segs.push(Seg::Fixed(role_hmsg(&block.role, text, user, chn)));
-                }
+                let original = subst_clean(&block.content, ctx, &mut state);
+                let text = if is_none_preset {
+                    if original.trim().is_empty() {
+                        legacy_piece(
+                            &mut state,
+                            ctx,
+                            ch,
+                            sysp,
+                            sys_enabled,
+                            prefer_char_jb,
+                            true,
+                        )
+                    } else {
+                        original
+                    }
+                } else if prefer_char_jb
+                    && !ch.post_history_instructions.trim().is_empty()
+                    && !block.forbid_overrides
+                {
+                    let mut c2 = ctx_clone(ctx);
+                    c2.original = original;
+                    subst_clean(&ch.post_history_instructions, &c2, &mut state)
+                } else {
+                    original
+                };
+                emit_block(
+                    &mut segs,
+                    &mut depth_blocks,
+                    &mut seq,
+                    block,
+                    text,
+                    user,
+                    chn,
+                );
             }
             "charDescription" => {
-                let text = subst_s(&ch.description, ctx, &mut state);
-                if !text.trim().is_empty() {
-                    segs.push(Seg::Fixed(sys_hmsg(text)));
-                }
+                let text = subst_clean(&ch.description, ctx, &mut state);
+                emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
             }
             "charPersonality" | "scenario" => {
                 let (raw, fmt) = if id == "charPersonality" {
@@ -254,7 +373,7 @@ pub(super) fn build_preset_prompt(
                 } else {
                     (&ch.scenario, &preset.scenario_format)
                 };
-                let evald = subst_s(raw, ctx, &mut state);
+                let evald = subst_clean(raw, ctx, &mut state);
                 if !evald.trim().is_empty() {
                     let text = if fmt.trim().is_empty() {
                         evald
@@ -265,32 +384,51 @@ pub(super) fn build_preset_prompt(
                         } else {
                             c2.scenario = evald;
                         }
-                        subst_s(fmt, &c2, &mut state)
+                        subst_clean(fmt, &c2, &mut state)
                     };
-                    if !text.trim().is_empty() {
-                        segs.push(Seg::Fixed(sys_hmsg(text)));
-                    }
+                    emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
                 }
             }
             "personaDescription" => {
                 if a.persona_position == 0 {
-                    let text = subst_s(a.persona, ctx, &mut state);
-                    if !text.trim().is_empty() {
-                        segs.push(Seg::Fixed(sys_hmsg(text)));
-                    }
+                    let text = subst_clean(a.persona, ctx, &mut state);
+                    emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
                 }
             }
-            "worldInfoBefore" => push_wi(&mut segs, &mut state, &wi_before_raw, &preset.wi_format),
-            "worldInfoAfter" => push_wi(&mut segs, &mut state, &wi_after_raw, &preset.wi_format),
-            "dialogueExamples" => {
-                if example_snapshot.is_none() {
-                    example_snapshot = Some(state.snapshot());
+            "worldInfoBefore" | "worldInfoAfter" => {
+                let raws = if id == "worldInfoBefore" {
+                    &wi_before_raw
+                } else {
+                    &wi_after_raw
+                };
+                let mut seen: Vec<String> = Vec::new();
+                let mut parts: Vec<String> = Vec::new();
+                for raw in raws {
+                    let evaluated = subst_clean(raw, ctx, &mut state);
+                    let text = engine
+                        .apply_prompt_state(&evaluated, 5, None, ctx, &mut state)
+                        .trim()
+                        .to_string();
+                    if text.is_empty() || seen.contains(&text) {
+                        continue;
+                    }
+                    seen.push(text.clone());
+                    parts.push(text);
                 }
-                segs.push(Seg::Examples);
+                if !parts.is_empty() {
+                    let joined = parts.join("\n");
+                    let formatted = format_world_info(&preset.wi_format, &joined);
+                    let text = subst_clean(&formatted, ctx, &mut state);
+                    emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
+                }
+            }
+            "dialogueExamples" => {
+                if block.injection_position != 1 {
+                    segs.push(Seg::Examples);
+                }
             }
             "chatHistory" => {
-                if !seen_history {
-                    history_snapshot = Some(state.snapshot());
+                if !seen_history && block.injection_position != 1 {
                     seen_history = true;
                     segs.push(Seg::History);
                 }
@@ -299,42 +437,49 @@ pub(super) fn build_preset_prompt(
                 if block.marker {
                     continue;
                 }
-                let text = subst_s(&block.content, ctx, &mut state);
-                if !text.trim().is_empty() {
-                    segs.push(Seg::Fixed(role_hmsg(&block.role, text, user, chn)));
-                }
+                let text = subst_clean(&block.content, ctx, &mut state);
+                emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
             }
         }
     }
-    if !seen_history {
-        history_snapshot = Some(state.snapshot());
-        segs.push(Seg::History);
-    }
-    let hist_snapshot = history_snapshot.unwrap_or_default();
 
-    // The Author's Note in its prompt positions has no marker in a preset:
-    // before = very first segment, in-prompt = right after `main`.
-    let note_full = {
-        let mut snap = hist_snapshot.clone();
-        let note_eval = subst_s(&note_raw, ctx, &mut snap);
-        let persona_eval = subst_s(a.persona, ctx, &mut snap);
-        note::compose(&note_eval, &persona_eval, a.persona_position)
+    // ---- examples: ST Chat Completion shape (system heading + system
+    // example_user/example_assistant messages). Evaluate them in ST budget
+    // order: examples before history when pinned, after when not pinned.
+    let pin_examples = pu_view.pin_examples;
+    let strip_examples = pu_view.strip_examples;
+    let example_sep_legacy = {
+        let s = &ctx_t.example_separator;
+        if s.is_empty() {
+            String::new()
+        } else {
+            subst(s, ctx)
+        }
     };
-    if !note_full.trim().is_empty() {
-        match a.note.position {
-            note::BEFORE_PROMPT => segs.insert(0, Seg::Fixed(sys_hmsg(note_full.clone()))),
-            note::IN_PROMPT => {
-                let at = main_at.map(|i| i + 1).unwrap_or_else(|| {
-                    segs.iter().position(|s| matches!(s, Seg::History)).unwrap_or(segs.len())
-                });
-                segs.insert(at, Seg::Fixed(sys_hmsg(note_full.clone())));
-            }
-            _ => {}
-        }
+    let mut final_state = state.snapshot();
+    let mut text_examples: Vec<String> = Vec::new();
+    let mut chat_example_blocks: Vec<Vec<ChatMsg>> = Vec::new();
+    if pin_examples {
+        let (te, cb) = eval_examples(
+            &mut final_state,
+            ctx,
+            ch,
+            chat,
+            strip_examples,
+            is_instruct,
+            ins,
+            &example_sep_legacy,
+            user,
+            chn,
+            preset,
+        );
+        text_examples = te;
+        chat_example_blocks = cb;
     }
 
-    // ---- history (snapshot state: reads allowed, assignments discarded)
-    let mut hs = hist_snapshot.clone();
+    // ---- history (ST substitutes chat prompts with chat macros; history's
+    // own assignments persist into the saved variable maps).
+    let mut history_state = final_state.snapshot();
     let mut hist_msgs: Vec<HMsg> = Vec::new();
     let hist_total = a.history.iter().filter(|m| !chat::is_system(m)).count();
     let mut hist_idx = 0usize;
@@ -348,28 +493,53 @@ pub(super) fn build_preset_prompt(
         let nm = chat::name(m);
         let name = if nm.is_empty() {
             if is_user {
-                None
+                Some(user.to_string())
             } else {
                 Some(chn.to_string())
             }
         } else {
             Some(nm)
         };
-        let evaluated = subst_s(chat::mes(m), ctx, &mut hs);
-        let mes = engine.apply_prompt(
+        let evaluated = subst_clean(chat::mes(m), ctx, &mut history_state);
+        let mes = engine.apply_prompt_state(
             &evaluated,
             if is_user { 1 } else { 2 },
             Some(depth_from_end),
+            ctx,
+            &mut history_state,
         );
+        let force_avatar = m
+            .get("force_avatar")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         hist_msgs.push(HMsg {
             name,
             is_user,
             narrator: false,
             role: if is_user { "user" } else { "assistant" },
             mes,
+            injected: false,
+            force_avatar,
         });
     }
-    let hist_was_empty = hist_msgs.is_empty();
+    final_state.replace_maps_with(&history_state);
+    if !pin_examples {
+        let (te, cb) = eval_examples(
+            &mut final_state,
+            ctx,
+            ch,
+            chat,
+            strip_examples,
+            is_instruct,
+            ins,
+            &example_sep_legacy,
+            user,
+            chn,
+            preset,
+        );
+        text_examples = te;
+        chat_example_blocks = cb;
+    }
     if !preset.send_if_empty.trim().is_empty()
         && a.continue_text.is_none()
         && a.nudge.is_none()
@@ -380,10 +550,13 @@ pub(super) fn build_preset_prompt(
             .map(|m| !chat::is_user(m))
             .unwrap_or(false)
     {
-        let text = engine.apply_prompt(
-            &subst_s(&preset.send_if_empty, ctx, &mut hs),
+        let mut snap = state.snapshot();
+        let text = engine.apply_prompt_state(
+            &subst_clean(&preset.send_if_empty, ctx, &mut snap),
             1,
             Some(0),
+            ctx,
+            &mut snap,
         );
         if !text.trim().is_empty() {
             hist_msgs.push(HMsg {
@@ -392,58 +565,76 @@ pub(super) fn build_preset_prompt(
                 narrator: false,
                 role: "user",
                 mes: text,
+                injected: true,
+                force_avatar: false,
             });
         }
     }
-    if hist_was_empty && !preset.new_chat_prompt.trim().is_empty() {
-        // Inserted right before the history segment.
-        let text = subst_s(&preset.new_chat_prompt, ctx, &mut state);
-        if !text.trim().is_empty() {
-            let at = segs
-                .iter()
-                .position(|s| matches!(s, Seg::History))
-                .unwrap_or(segs.len());
-            segs.insert(at, Seg::Fixed(sys_hmsg(text)));
-        }
-    }
 
-    // ---- depth injections from every source, all snapshot-substituted.
-    let mut injects: Vec<Inject> = Vec::new();
-    depth_blocks.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)));
-    injects.extend(depth_blocks.into_iter().map(|(_, _, i)| i));
+    // ST inserts new_chat_prompt at the start of chatHistory on every
+    // request (not only when history is empty); it is exempt from squashing.
+    let new_chat_text = if seen_history && !preset.new_chat_prompt.trim().is_empty() {
+        let mut snap = state.snapshot();
+        let text = subst_clean(&preset.new_chat_prompt, ctx, &mut snap);
+        if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    } else {
+        None
+    };
+
+    // ---- Author's Note (fixed before/in prompt segment or depth injection)
+    let note_full = {
+        let mut snap = state.snapshot();
+        let note_eval = subst_clean(&note_raw, ctx, &mut snap);
+        let persona_eval = subst_clean(a.persona, ctx, &mut snap);
+        note::compose(&note_eval, &persona_eval, a.persona_position)
+    };
+
+    // ---- depth injections from every source (extension prompts order 100).
+    let mut injects: Vec<Inject> = std::mem::take(&mut depth_blocks);
     {
-        let mut snap = hist_snapshot.clone();
+        let mut snap = state.snapshot();
         if let Some(dp) = &ch.depth_prompt {
-            let text = subst_s(&dp.prompt, ctx, &mut snap);
+            let text = subst_clean(&dp.prompt, ctx, &mut snap);
             if !text.trim().is_empty() {
                 injects.push(Inject {
-                    depth: dp.depth,
+                    depth: dp.depth.min(MAX_INJECTION_DEPTH),
                     role: role_num(&dp.role),
                     text,
+                    order: 100,
+                    extension: true,
                 });
             }
         }
         if a.persona_position == 4 && !a.persona.trim().is_empty() {
-            let text = subst_s(a.persona, ctx, &mut snap);
+            let text = subst_clean(a.persona, ctx, &mut snap);
             if !text.trim().is_empty() {
                 injects.push(Inject {
-                    depth: pi.depth_usize(),
+                    depth: pi.depth_usize().min(MAX_INJECTION_DEPTH),
                     role: pi.role_u8(),
                     text,
+                    order: 100,
+                    extension: true,
                 });
             }
         }
         if a.note.position == note::IN_CHAT && !note_full.trim().is_empty() {
             injects.push(Inject {
-                depth: a.note.depth,
+                depth: a.note.depth.min(MAX_INJECTION_DEPTH),
                 role: a.note.role,
                 text: note_full.clone(),
+                order: 100,
+                extension: true,
             });
         }
         let mut seen_depth: Vec<(usize, u8, String)> = Vec::new();
         for (d, r, raw) in &lore_depth_raw {
+            let eval = subst_clean(raw, ctx, &mut snap);
             let text = engine
-                .apply_prompt(&subst_s(raw, ctx, &mut snap), 4, None)
+                .apply_prompt_state(&eval, 5, Some(*d), ctx, &mut snap)
                 .trim()
                 .to_string();
             if text.is_empty() || seen_depth.contains(&(*d, *r, text.clone())) {
@@ -451,156 +642,232 @@ pub(super) fn build_preset_prompt(
             }
             seen_depth.push((*d, *r, text.clone()));
             injects.push(Inject {
-                depth: *d,
+                depth: (*d).min(MAX_INJECTION_DEPTH),
                 role: *r,
                 text,
+                order: 100,
+                extension: true,
             });
         }
         if let Some((depth, role, raw)) = vector_memory_raw(a) {
-            let text = subst_s(&raw, ctx, &mut snap);
+            let text = subst_clean(&raw, ctx, &mut snap);
             if !text.trim().is_empty() {
-                injects.push(Inject { depth, role, text });
+                injects.push(Inject {
+                    depth: depth.min(MAX_INJECTION_DEPTH),
+                    role,
+                    text,
+                    order: 100,
+                    extension: true,
+                });
             }
         }
     }
-    inject_into_chat(&mut hist_msgs, &injects, user, chn);
-
-    // ---- continue nudge and the one-reply direction, as final segments.
-    let cont_present = a.continue_text.is_some();
-    // On a chat request without preset prefill the nudge goes in as the
-    // final user message after the partial assistant turn (below),
-    // not as a system segment: hosted gateways that drop a trailing
-    // assistant prefill keep this shape in context. Text requests keep
-    // the segment, where it lands before the continued text in the tail.
-    let mut cont_nudge_text = String::new();
-    if cont_present && !preset.continue_prefill {
-        let nraw = preset
-            .continue_nudge_prompt
-            .replace("{{lastChatMessage}}", &ctx.last_message);
-        let text = subst_s(&nraw, ctx, &mut state);
-        if !text.trim().is_empty() {
-            if chat {
-                cont_nudge_text = text;
+    // Put BEFORE_PROMPT / IN_PROMPT Author's Note relative to main. When
+    // main is an absolute/depth prompt, ST copies main's role/depth/order and
+    // inserts the note next to main in the absolute prompt list.
+    if !note_full.trim().is_empty()
+        && matches!(a.note.position, note::BEFORE_PROMPT | note::IN_PROMPT)
+    {
+        if let Some((role, depth, order, emitted)) = main_abs.clone() {
+            let pos = main_depth_pos.unwrap_or(injects.len());
+            let at = if a.note.position == note::BEFORE_PROMPT {
+                pos
             } else {
-                segs.push(Seg::Fixed(sys_hmsg(text)));
+                pos + usize::from(emitted)
+            };
+            let at = at.min(injects.len());
+            injects.insert(
+                at,
+                Inject {
+                    depth,
+                    role: role_num(&role),
+                    text: note_full.clone(),
+                    order,
+                    extension: false,
+                },
+            );
+        } else {
+            let role = role_name(a.note.role);
+            let h = role_hmsg(role, note_full.clone(), user, chn);
+            match a.note.position {
+                note::BEFORE_PROMPT => {
+                    let at = main_anchor.unwrap_or(0).min(segs.len());
+                    segs.insert(at, Seg::Fixed(h));
+                }
+                note::IN_PROMPT => {
+                    let at = match main_anchor {
+                        Some(i) => i + usize::from(main_pushed),
+                        None => segs
+                            .iter()
+                            .position(|s| matches!(s, Seg::History))
+                            .unwrap_or(segs.len()),
+                    };
+                    segs.insert(at.min(segs.len()), Seg::Fixed(h));
+                }
+                _ => {}
             }
         }
     }
-    if let Some(n) = a.nudge {
-        let mut snap = hist_snapshot.clone();
-        let n = subst_s(n, ctx, &mut snap).trim().to_string();
-        if !n.is_empty() {
-            segs.push(Seg::Fixed(sys_hmsg(format!(
-                "[Direction for {}'s next reply: {}]",
-                chn, n
-            ))));
+    if seen_history {
+        inject_into_chat(&mut hist_msgs, &injects, user, chn);
+    }
+
+    // ---- continue / impersonation / prefill / nudge control prompts.
+    let cont_present = a.continue_text.is_some();
+    let cont_text: String = match a.continue_text {
+        Some(t) => {
+            let mut snap = state.snapshot();
+            subst_clean(t, ctx, &mut snap)
+        }
+        None => String::new(),
+    };
+    let cycle_last_message = if !cont_text.ends_with(' ') && !preset.continue_postfix.is_empty() {
+        format!("{}{}", cont_text, preset.continue_postfix)
+    } else {
+        cont_text.clone()
+    };
+    let mut extra_fields: Vec<(String, serde_json::Value)> = Vec::new();
+    let mut tail_fixed: Vec<HMsg> = Vec::new();
+    if cont_present && !cont_text.trim().is_empty() {
+        if chat {
+            if preset.continue_prefill {
+                let mut content = cont_text.clone();
+                if claude_like {
+                    let mut snap = state.snapshot();
+                    let p = subst_clean(&preset.assistant_prefill, ctx, &mut snap);
+                    if !p.is_empty() {
+                        content = format!("{}\n\n{}", p, cont_text);
+                    }
+                }
+                tail_fixed.push(role_hmsg("assistant", content, user, chn));
+            } else {
+                tail_fixed.push(role_hmsg("assistant", cont_text.clone(), user, chn));
+                let nraw = preset
+                    .continue_nudge_prompt
+                    .replace("{{lastChatMessage}}", cycle_last_message.trim());
+                let mut snap = state.snapshot();
+                let text = subst_clean(&nraw, ctx, &mut snap);
+                if !text.trim().is_empty() {
+                    tail_fixed.push(sys_hmsg(text));
+                }
+            }
+        } else if !preset.continue_prefill {
+            let nraw = preset
+                .continue_nudge_prompt
+                .replace("{{lastChatMessage}}", cycle_last_message.trim());
+            let mut snap = state.snapshot();
+            let text = subst_clean(&nraw, ctx, &mut snap);
+            if !text.trim().is_empty() {
+                tail_fixed.push(sys_hmsg(text));
+            }
         }
     }
-    // `/impersonate`: the final segment is the preset's impersonation
-    // prompt — a user message on a chat request, a system segment before
-    // the user cue on a text prompt.
     if a.impersonate {
         let raw = if preset.impersonation_prompt.trim().is_empty() {
             crate::preset::DEFAULT_IMPERSONATION_PROMPT
         } else {
             &preset.impersonation_prompt
         };
-        let text = subst_s(raw, ctx, &mut state);
+        let mut snap = state.snapshot();
+        let text = subst_clean(raw, ctx, &mut snap);
         if !text.trim().is_empty() {
-            if chat {
-                segs.push(Seg::Fixed(role_hmsg("user", text, user, chn)));
-            } else {
-                segs.push(Seg::Fixed(sys_hmsg(text)));
+            tail_fixed.push(sys_hmsg(text));
+        }
+    }
+    if let Some(n) = a.nudge {
+        let mut snap = state.snapshot();
+        let n = subst_clean(n, ctx, &mut snap).trim().to_string();
+        if !n.is_empty() {
+            tail_fixed.push(sys_hmsg(format!(
+                "[Direction for {}'s next reply: {}]",
+                chn, n
+            )));
+        }
+    }
+    let prefill_text: String = if cont_present || a.impersonate {
+        String::new()
+    } else {
+        let mut snap = state.snapshot();
+        subst_clean(&preset.assistant_prefill, ctx, &mut snap)
+    };
+    if chat {
+        if a.impersonate {
+            if claude_like {
+                let mut snap = state.snapshot();
+                let p = subst_clean(&preset.assistant_impersonation, ctx, &mut snap);
+                if !p.is_empty() {
+                    extra_fields.push((
+                        "assistant_prefill".to_string(),
+                        serde_json::Value::String(p),
+                    ));
+                }
             }
+        } else if !cont_present && claude_like && !prefill_text.is_empty() {
+            extra_fields.push((
+                "assistant_prefill".to_string(),
+                serde_json::Value::String(prefill_text.clone()),
+            ));
         }
     }
 
-    // ---- examples, evaluated against their marker's snapshot.
-    let pin_examples = pu_view.pin_examples;
-    let strip_examples = pu_view.strip_examples;
-    let example_sep_legacy = {
-        let s = &ctx_t.example_separator;
-        if s.is_empty() {
-            String::new()
-        } else {
-            subst(s, ctx)
+    let final_local = final_state.values();
+    let final_global = final_state.global_values();
+    let mut all_warnings = state.warnings.clone();
+    for w in &final_state.warnings {
+        if !all_warnings.contains(w) {
+            all_warnings.push(w.clone());
         }
-    };
-    let (text_examples, chat_example_blocks) = if strip_examples {
-        (Vec::new(), Vec::new())
+    }
+    let macro_warn = if all_warnings.is_empty() {
+        None
     } else {
-        let mut snap = example_snapshot
-            .clone()
-            .unwrap_or_else(|| hist_snapshot.clone());
-        let mes = subst_s(&ch.mes_example, ctx, &mut snap);
-        let marker_text = subst_s(&preset.new_example_chat_prompt, ctx, &mut snap);
-        let sep = if !marker_text.trim().is_empty() {
-            marker_text
-        } else {
-            example_sep_legacy.clone()
-        };
-        let parsed = parse_mes_examples(&mes, is_instruct, &sep);
-        let text_ex = if is_instruct {
-            format_instruct_examples(ins, &parsed, &sep, user, chn)
-        } else {
-            parsed.clone()
-        };
-        let chat_blocks = example_turn_blocks(&parsed, &sep, user, chn);
-        (text_ex, chat_blocks)
+        Some(all_warnings.join("; "))
     };
 
-    // ---- shared budget inputs
-    let max_ctx = cfg.api.context_window();
-    let amount = cfg.api.reply_budget();
+    // ---- budget inputs: ST presets carry openai_max_context /
+    // openai_max_tokens; fall back to the connection's limits when absent.
+    let max_ctx = preset
+        .field_f64("openai_max_context")
+        .filter(|v| *v >= 1.0)
+        .map(|v| v as usize)
+        .unwrap_or_else(|| cfg.api.context_window());
+    let amount = preset
+        .field_f64("openai_max_tokens")
+        .filter(|v| *v >= 1.0)
+        .map(|v| v as usize)
+        .unwrap_or_else(|| cfg.api.reply_budget());
     let budget_cpt = if a.chars_per_token < 1.0 {
         3.2
     } else {
         a.chars_per_token
     };
     let max_prompt = max_ctx.saturating_sub(amount);
-    let cont_text: String = match a.continue_text {
-        Some(t) => {
-            let mut snap = hist_snapshot.clone();
-            let base = subst_s(t, ctx, &mut snap).trim_end().to_string();
-            if base.is_empty() {
-                base
-            } else {
-                format!("{base}{}", preset.continue_postfix)
-            }
-        }
-        None => String::new(),
-    };
-    let prefill_text: String = if cont_present || a.impersonate {
-        String::new()
-    } else {
-        let mut snap = state.clone();
-        
-        subst_s(&preset.assistant_prefill, ctx, &mut snap)
-    };
-    let macro_warn = if state.warnings.is_empty() {
-        None
-    } else {
-        Some(state.warnings.join("; "))
-    };
 
-    // Stop strings and the leak guard are shared with the classic path.
     let finish = |prompt: String,
                   messages: Vec<ChatMsg>,
                   split: usize,
                   view: usize,
                   hidden: usize,
-                  warn: Option<String>|
+                  warn: Option<String>,
+                  extra_fields: Vec<(String, serde_json::Value)>|
      -> TgPrompt {
         let mut stop: Vec<String> = Vec::new();
-        if ctx_t.names_as_stop_strings {
-            stop.push(format!("\n{}:", user));
-        }
-        if !chat {
+        if chat {
+            // ST Chat Completion uses only getCustomStoppingStrings()
+            // (OpenAI caps at 4; Claude-style endpoints have no cap).
+            stop.extend(custom_stop_strings(pu_view, ctx));
+            if !claude_like {
+                stop.truncate(4);
+            }
+        } else {
+            if ctx_t.names_as_stop_strings {
+                stop.push(format!("\n{}:", user));
+            }
             stop.extend(instruct_stop_strings(ins, ctx_t, user, chn));
-        }
-        stop.extend(custom_stop_strings(pu_view, ctx));
-        if pu_view.single_line {
-            stop.insert(0, "\n".to_string());
+            stop.extend(custom_stop_strings(pu_view, ctx));
+            if pu_view.single_line {
+                stop.insert(0, "\n".to_string());
+            }
         }
         let mut uniq: Vec<String> = Vec::new();
         for s in stop {
@@ -617,6 +884,9 @@ pub(super) fn build_preset_prompt(
             } else {
                 guard_markers(ins, user, chn)
             },
+            local_variables: final_local.clone(),
+            global_variables: final_global.clone(),
+            extra_fields,
             split,
             view,
             hidden,
@@ -625,157 +895,190 @@ pub(super) fn build_preset_prompt(
     };
 
     if chat {
-        // ---- chat-completion assembly: chunks in segment order.
         enum Chunk {
-            Fixed(ChatMsg),
-            Examples(usize), // index into chat_example_blocks
-            History,
+            Fixed(ChatMsg, bool, bool), // message, squash-exempt, is-history
+            Examples(usize),
+            History(Vec<ChatMsg>),
         }
         let mut chunks: Vec<Chunk> = Vec::new();
         let mut hist_chat: Vec<ChatMsg> = Vec::new();
-        let mut ex_idx = 0usize;
-        let squash = preset.squash_system_messages;
-        let mut last_fixed_system = false;
-        let push_fixed = |chunks: &mut Vec<Chunk>, cm: ChatMsg, last_fixed_system: &mut bool| {
-            if squash && cm.role == "system" && *last_fixed_system {
-                if let Some(Chunk::Fixed(prev)) = chunks.last_mut() {
-                    prev.content.push('\n');
-                    prev.content.push_str(&cm.content);
-                    return;
-                }
-            }
-            *last_fixed_system = cm.role == "system";
-            chunks.push(Chunk::Fixed(cm));
-        };
-        for seg in &segs {
-            match seg {
-                Seg::Fixed(h) => {
-                    if let Some(cm) = hmsg_to_chat(h, user, chn, preset.names_behavior) {
-                        push_fixed(&mut chunks, cm, &mut last_fixed_system);
-                    }
-                }
-                Seg::Examples => {
-                    last_fixed_system = false;
-                    if ex_idx < chat_example_blocks.len() {
-                        // One Examples chunk per block keeps trimming whole.
-                        for _ in &chat_example_blocks {
-                            chunks.push(Chunk::Examples(ex_idx));
-                            ex_idx += 1;
-                        }
-                    }
-                }
-                Seg::History => {
-                    last_fixed_system = false;
-                    chunks.push(Chunk::History);
-                }
-            }
-        }
         for m in &hist_msgs {
-            if let Some(cm) = hmsg_to_chat(m, user, chn, preset.names_behavior) {
+            let cm = if m.injected {
+                fixed_to_chat(m)
+            } else {
+                history_to_chat(m, user, chn, preset.names_behavior)
+            };
+            if let Some(cm) = cm {
                 hist_chat.push(cm);
             }
         }
-        if !prefill_text.trim().is_empty() {
-            push_fixed(
-                &mut chunks,
-                chat_msg("assistant", prefill_text.trim_end()),
-                &mut last_fixed_system,
-            );
+        for seg in &segs {
+            match seg {
+                Seg::Fixed(h) => {
+                    if let Some(cm) = fixed_to_chat(h) {
+                        chunks.push(Chunk::Fixed(cm, false, false));
+                    }
+                }
+                Seg::Examples => {
+                    for i in 0..chat_example_blocks.len() {
+                        chunks.push(Chunk::Examples(i));
+                    }
+                }
+                Seg::History => {
+                    if let Some(nc) = &new_chat_text {
+                        chunks.push(Chunk::Fixed(chat_msg("system", nc), true, true));
+                    }
+                    chunks.push(Chunk::History(hist_chat.clone()));
+                }
+            }
         }
-        if !cont_text.trim().is_empty() {
-            chunks.push(Chunk::Fixed(chat_msg("assistant", cont_text.trim_end())));
-            if chat && cont_present && !preset.continue_prefill {
-                // No native prefill: the continue instruction as the
-                // final user message (see `build_chat_messages`).
-                let nudge = if cont_nudge_text.trim().is_empty() {
-                    DEFAULT_CONTINUE_NUDGE
-                } else {
-                    cont_nudge_text.trim()
-                };
-                chunks.push(Chunk::Fixed(chat_msg("user", nudge)));
+        for h in &tail_fixed {
+            if let Some(cm) = fixed_to_chat(h) {
+                chunks.push(Chunk::Fixed(cm, false, false));
             }
         }
 
         let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
-        // Linear trimming (was O(n^2): the old loop re-summed every
-        // chunk and the whole history suffix on each one-message drop).
-        // Per-message/per-block char counts are precomputed once and the
-        // running total is decremented per drop — integer-identical to
-        // re-summing, so the kept history is exactly the same.
         let ex_chars: Vec<usize> = chat_example_blocks
             .iter()
             .map(|b| b.iter().map(chars).sum())
             .collect();
         let hist_chars: Vec<usize> = hist_chat.iter().map(chars).collect();
-        let mut total: usize = chunks
+        let fixed_chars: usize = chunks
             .iter()
-            .map(|c| match c {
-                Chunk::Fixed(m) => chars(m),
-                Chunk::Examples(i) => ex_chars.get(*i).copied().unwrap_or(0),
-                Chunk::History => hist_chars.iter().sum(),
+            .filter_map(|c| match c {
+                Chunk::Fixed(m, _, _) => Some(chars(m)),
+                _ => None,
             })
             .sum();
-        let mut dropped_ex: HashSet<usize> = HashSet::new();
+        let budget = max_prompt as f32 * budget_cpt;
+
+        let mut ex_kept = ex_chars.len();
+        let mut ex_chars_kept: usize = ex_chars.iter().sum();
         let mut hist_from = 0usize;
-        let mut warn = None;
-        loop {
-            if (total as f32) <= max_prompt as f32 * budget_cpt {
-                break;
+        let mut hist_chars_kept: usize = hist_chars.iter().sum();
+        if pin_examples {
+            // Examples are added before history: reserve them first, then
+            // fit the newest history suffix into what remains.
+            while (fixed_chars + ex_chars_kept) as f32 > budget && ex_kept > 0 {
+                ex_kept -= 1;
+                ex_chars_kept -= ex_chars[ex_kept];
             }
-            if !pin_examples {
-                // Drop the last remaining example block.
-                let victim = chunks.iter().rev().find_map(|c| match c {
-                    Chunk::Examples(i) if !dropped_ex.contains(i) => Some(*i),
-                    _ => None,
-                });
-                if let Some(i) = victim {
-                    total -= ex_chars.get(i).copied().unwrap_or(0);
-                    dropped_ex.insert(i);
-                    continue;
-                }
-            }
-            if hist_from + 1 < hist_chat.len() {
-                total -= hist_chars[hist_from];
+            while (fixed_chars + ex_chars_kept + hist_chars_kept) as f32 > budget
+                && hist_from < hist_chat.len()
+            {
+                hist_chars_kept -= hist_chars[hist_from];
                 hist_from += 1;
-                continue;
             }
-            warn = Some(
+        } else {
+            // History is added first: trim the oldest history to fit the
+            // budget, then let examples use the leftover space.
+            while (fixed_chars + hist_chars_kept) as f32 > budget
+                && hist_from < hist_chat.len()
+            {
+                hist_chars_kept -= hist_chars[hist_from];
+                hist_from += 1;
+            }
+            while (fixed_chars + hist_chars_kept + ex_chars_kept) as f32 > budget
+                && ex_kept > 0
+            {
+                ex_kept -= 1;
+                ex_chars_kept -= ex_chars[ex_kept];
+            }
+        }
+        let warn = if (fixed_chars as f32) > budget {
+            Some(
                 "the preset's own blocks fill the context: older chat was cut to fit"
                     .to_string(),
-            );
-            break;
-        }
-        let mut messages: Vec<ChatMsg> = Vec::new();
-        let mut history_start = usize::MAX;
+            )
+        } else {
+            None
+        };
+
+        let mut out_msgs: Vec<(ChatMsg, bool, bool)> = Vec::new();
+        let mut history_fallback: Option<usize> = None;
         for c in &chunks {
             match c {
-                Chunk::Fixed(m) => messages.push(m.clone()),
+                Chunk::Fixed(m, exempt, is_hist) => {
+                    out_msgs.push((m.clone(), *exempt, *is_hist));
+                }
                 Chunk::Examples(i) => {
-                    if !dropped_ex.contains(i) {
+                    if *i < ex_kept {
                         if let Some(b) = chat_example_blocks.get(*i) {
-                            messages.extend(b.iter().cloned());
+                            for m in b {
+                                // The heading message (`newChat`) is exempt;
+                                // example turns have a name and never squash.
+                                let exempt = m.name.is_none();
+                                out_msgs.push((m.clone(), exempt, false));
+                            }
                         }
                     }
                 }
-                Chunk::History => {
-                    if history_start == usize::MAX {
-                        history_start = messages.len();
+                Chunk::History(hist) => {
+                    if history_fallback.is_none() {
+                        history_fallback = Some(out_msgs.len());
                     }
-                    messages.extend(hist_chat.iter().skip(hist_from).cloned());
+                    for m in hist.iter().skip(hist_from) {
+                        out_msgs.push((m.clone(), false, true));
+                    }
                 }
             }
         }
-        if history_start == usize::MAX {
-            history_start = messages.len();
+
+        // ST squashSystemMessages: flattened final message list, no-name
+        // system messages only, excluding newMainChat/newChat/groupNudge,
+        // dropping empty system messages; only on live (non-dry-run) builds.
+        let mut orig_indexes: Vec<usize> = (0..out_msgs.len()).collect();
+        if preset.squash_system_messages && !a.dry_run {
+            let mut squashed: Vec<(ChatMsg, bool, bool, usize)> = Vec::new();
+            let mut last_squashable = false;
+            for ((m, exempt, is_hist), orig_idx) in out_msgs.into_iter().zip(std::mem::take(&mut orig_indexes)) {
+                if m.role == "system" && m.content.is_empty() {
+                    continue;
+                }
+                let should_squash =
+                    m.role == "system" && m.name.is_none() && !exempt;
+                if should_squash && last_squashable {
+                    if let Some((prev, _, _, _)) = squashed.last_mut() {
+                        prev.content.push('\n');
+                        prev.content.push_str(&m.content);
+                    }
+                } else {
+                    last_squashable = should_squash;
+                    squashed.push((m, exempt, is_hist, orig_idx));
+                }
+            }
+            let before = squashed.len();
+            let _ = before;
+            out_msgs = Vec::new();
+            let mut new_idx = 0usize;
+            for (m, exempt, is_hist, orig_idx) in squashed {
+                out_msgs.push((m, exempt, is_hist));
+                orig_indexes.push(orig_idx);
+                new_idx += 1;
+            }
+            let _ = new_idx;
         }
+        let history_start = out_msgs
+            .iter()
+            .position(|(_, _, h)| *h)
+            .unwrap_or_else(|| {
+                let anchor = history_fallback.unwrap_or(orig_indexes.len());
+                orig_indexes.iter().position(|i| *i >= anchor).unwrap_or(out_msgs.len())
+            });
+        let messages: Vec<ChatMsg> = out_msgs.into_iter().map(|(m, _, _)| m).collect();
         if let Some(w) = engine.poll_big_input_warning() {
-            warn = Some(match warn {
+            // surface once via the warn line
+            let warn = Some(match warn {
                 Some(prev) => format!("{prev}; {w}"),
                 None => w,
             });
+            let (prompt, split, view, hidden) =
+                render_chat_messages(&messages, history_start);
+            return finish(prompt, messages, split, view, hidden, warn, extra_fields);
         }
         let (prompt, split, view, hidden) = render_chat_messages(&messages, history_start);
-        return finish(prompt, messages, split, view, hidden, warn);
+        return finish(prompt, messages, split, view, hidden, warn, extra_fields);
     }
 
     // ---- text-completion assembly.
@@ -788,41 +1091,23 @@ pub(super) fn build_preset_prompt(
     let mut flat: Vec<(PieceKind, HMsg)> = Vec::new();
     for seg in &segs {
         match seg {
-            Seg::Fixed(h) => flat.push((
-                PieceKind::Fixed,
-                HMsg {
-                    name: h.name.clone(),
-                    is_user: h.is_user,
-                    narrator: h.narrator,
-                    role: h.role,
-                    mes: h.mes.clone(),
-                },
-            )),
+            Seg::Fixed(h) => flat.push((PieceKind::Fixed, h.clone())),
             Seg::Examples => flat.push((
                 PieceKind::Examples,
-                HMsg {
-                    name: None,
-                    is_user: false,
-                    narrator: true,
-                    role: "system",
-                    mes: String::new(),
-                },
+                sys_hmsg(String::new()),
             )),
             Seg::History => {
+                if let Some(nc) = &new_chat_text {
+                    flat.push((PieceKind::Fixed, sys_hmsg(nc.clone())));
+                }
                 for h in &hist_msgs {
-                    flat.push((
-                        PieceKind::Hist,
-                        HMsg {
-                            name: h.name.clone(),
-                            is_user: h.is_user,
-                            narrator: h.narrator,
-                            role: h.role,
-                            mes: h.mes.clone(),
-                        },
-                    ));
+                    flat.push((PieceKind::Hist, h.clone()));
                 }
             }
         }
+    }
+    for h in &tail_fixed {
+        flat.push((PieceKind::Fixed, h.clone()));
     }
     let last_user_idx = flat.iter().rposition(|(_, m)| m.is_user);
     let mut pieces: Vec<(PieceKind, String)> = Vec::new();
@@ -850,7 +1135,6 @@ pub(super) fn build_preset_prompt(
         msg_pos += 1;
         pieces.push((*kind, text.replace('\r', "")));
     }
-    // The formatting chat-start line rides right before the history.
     let chat_start = {
         let s = &ctx_t.chat_start;
         if s.is_empty() {
@@ -866,11 +1150,9 @@ pub(super) fn build_preset_prompt(
             .unwrap_or(pieces.len());
         pieces.insert(at, (PieceKind::Fixed, chat_start));
     }
-    // Cue for the character (the classic tail logic).
     let mut tail = String::new();
     let last_piece_text = pieces.last().map(|(_, t)| t.clone()).unwrap_or_default();
     if a.impersonate {
-        // The cue is the user's turn, not the character's.
         tail.push_str(&user_cue_tail(
             ins,
             user,
@@ -892,13 +1174,11 @@ pub(super) fn build_preset_prompt(
             chop_one_newline(last);
         }
     }
-    // Examples ride as one droppable piece holding every block.
     let ex_total: usize = text_examples.iter().map(|e| e.chars().count()).sum();
-    let ex_piece_at = pieces.iter().position(|(k, _)| *k == PieceKind::Examples);
     let clen = |s: &str| s.chars().count();
     let fixed_chars: usize = pieces
         .iter()
-        .filter(|(k, _)| *k != PieceKind::Hist)
+        .filter(|(k, _)| *k != PieceKind::Hist && *k != PieceKind::Examples)
         .map(|(_, t)| clen(t))
         .sum::<usize>()
         + clen(&tail)
@@ -910,33 +1190,42 @@ pub(super) fn build_preset_prompt(
         .filter(|(k, _)| *k == PieceKind::Hist)
         .map(|(_, t)| clen(t))
         .collect();
+    let budget_chars = max_prompt as f32 * budget_cpt;
     let mut ex_kept = text_examples.len();
     let mut ex_kept_chars = ex_total;
     let mut hist_from = 0usize;
     let mut hist_kept_chars: usize = hist_lens.iter().sum();
-    let mut warn = None;
-    loop {
-        let total = fixed_chars + ex_kept_chars + hist_kept_chars;
-        let tokens = ((total as f32) / budget_cpt).ceil() as usize;
-        if tokens <= max_prompt {
-            break;
-        }
-        if !pin_examples && ex_kept > 0 {
+    if pin_examples {
+        while (fixed_chars + ex_kept_chars) as f32 > budget_chars && ex_kept > 0 {
             ex_kept -= 1;
             ex_kept_chars -= text_examples[ex_kept].chars().count();
-            continue;
         }
-        if hist_from + 1 < hist_lens.len() {
+        while (fixed_chars + ex_kept_chars + hist_kept_chars) as f32 > budget_chars
+            && hist_from < hist_lens.len()
+        {
             hist_kept_chars -= hist_lens[hist_from];
             hist_from += 1;
-            continue;
         }
-        warn = Some(
-            "the preset's own blocks fill the context: older chat was cut to fit".to_string(),
-        );
-        break;
+    } else {
+        while (fixed_chars + hist_kept_chars) as f32 > budget_chars
+            && hist_from < hist_lens.len()
+        {
+            hist_kept_chars -= hist_lens[hist_from];
+            hist_from += 1;
+        }
+        while (fixed_chars + hist_kept_chars + ex_kept_chars) as f32 > budget_chars
+            && ex_kept > 0
+        {
+            ex_kept -= 1;
+            ex_kept_chars -= text_examples[ex_kept].chars().count();
+        }
     }
-    let _ = ex_piece_at;
+    let warn = if (fixed_chars as f32) > budget_chars {
+        Some("the preset's own blocks fill the context: older chat was cut to fit".to_string())
+    } else {
+        None
+    };
+
     let mut prompt = String::new();
     let mut split = prompt.len();
     let mut view = prompt.len();
@@ -1001,9 +1290,6 @@ pub(super) fn build_preset_prompt(
     };
     let raw_prompt = prompt.clone();
     let prompt = tidy(&raw_prompt);
-    // Offsets were measured pre-tidy; recompute them on the tidy text by
-    // re-running the same seam trick as the classic path when collapsing
-    // changed anything, else they already line up.
     let (split, view) = if collapse {
         let seam = |off: usize| -> usize {
             let pre = tidy(&raw_prompt[..off.min(raw_prompt.len())]);
@@ -1018,6 +1304,5 @@ pub(super) fn build_preset_prompt(
     } else {
         (split, view.max(split))
     };
-    finish(prompt, Vec::new(), split, view, hidden, warn)
+    finish(prompt, Vec::new(), split, view, hidden, warn, extra_fields)
 }
-

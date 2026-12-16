@@ -93,6 +93,45 @@ impl App {
 
     /// Whether preset display transforms render natively (`native`) or
     /// the model's raw text is shown (`raw`, `/formatting` Display).
+    /// Macro context for regex scripts (ST `substituteParams` inside a
+    /// regex find/replace uses the current chat's card/persona values).
+    fn regex_macro_ctx(&self) -> prompt::Ctx {
+        let ch = &self.chat_session.character;
+        let mut ctx = prompt::Ctx {
+            user: self.runtime.config.user_name().to_string(),
+            char_name: ch.name.clone(),
+            ..Default::default()
+        };
+        ctx.description = prompt::subst(&ch.description, &ctx).trim().to_string();
+        ctx.personality = prompt::subst(&ch.personality, &ctx).trim().to_string();
+        ctx.scenario = prompt::subst(&ch.scenario, &ctx).trim().to_string();
+        ctx.persona = prompt::subst(self.runtime.config.persona_text(), &ctx).trim().to_string();
+        ctx
+    }
+
+    /// Plain regex scripts (neither markdownOnly nor promptOnly) run on
+    /// stored content: on send, on a finished reply, and on edit (honoring
+    /// `runOnEdit`).
+    pub(super) fn apply_stored_regex(&self, text: &str, is_user: bool, is_edit: bool) -> String {
+        if self.chat_session.regex_engine.is_empty() {
+            return text.to_string();
+        }
+        let placement = if is_user { 1 } else { 2 };
+        let ctx = self.regex_macro_ctx();
+        let mut macro_state = prompt::MacroState::from_lists(
+            &self.chat_session.chat.header().variables(),
+            self.runtime.config.global_variables(),
+        );
+        self.chat_session.regex_engine.apply_stored_state(
+            text,
+            placement,
+            None,
+            is_edit,
+            &ctx,
+            &mut macro_state,
+        )
+    }
+
     pub(super) fn preset_display_native(&self) -> bool {
         self.runtime.config.power_user().preset_display != "raw"
     }
@@ -122,9 +161,21 @@ impl App {
             return hit;
         }
         let placement = if is_user { 1 } else { 2 };
+        let ctx = self.regex_macro_ctx();
+        let mut macro_state = prompt::MacroState::from_lists(
+            &self.chat_session.chat.header().variables(),
+            self.runtime.config.global_variables(),
+        );
         let transformed = self
-            .chat_session.regex_engine
-            .apply_display(&text, placement, Some(depth_from_end));
+            .chat_session
+            .regex_engine
+            .apply_display_state(
+                &text,
+                placement,
+                Some(depth_from_end),
+                &ctx,
+                &mut macro_state,
+            );
         render.cache_regex(key, transformed.clone());
         transformed
     }

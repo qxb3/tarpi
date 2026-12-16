@@ -590,6 +590,71 @@ impl StorageRoot {
     }
 }
 
+
+/// `global-variables.json` under the shared data root: ST-style global
+/// variables (`extension_settings.variables.global`) persisted across chats.
+pub fn global_variables_path_in(root: &StorageRoot) -> Option<PathBuf> {
+    root.data_root().map(|d| d.join("global-variables.json"))
+}
+
+pub fn load_global_variables_in(root: &StorageRoot) -> Vec<(String, String)> {
+    let Some(path) = global_variables_path_in(root) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = map
+        .into_iter()
+        .map(|(k, v)| {
+            let s = match v {
+                serde_json::Value::String(s) => s,
+                other => other.to_string(),
+            };
+            (k, s)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Serialized global-variable JSON (for writer-actor publishes too).
+pub fn global_variables_json(vars: &[(String, String)]) -> String {
+    let mut map = serde_json::Map::new();
+    for (k, v) in vars {
+        map.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".into())
+        + "\n"
+}
+
+#[allow(dead_code)]
+pub fn save_global_variables_in(root: &StorageRoot, vars: &[(String, String)]) -> Result<()> {
+    let Some(path) = global_variables_path_in(root) else {
+        return Ok(());
+    };
+    if vars.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = global_variables_json(vars);
+    // Unique temp name: concurrent processes/prompts must not overwrite each
+    // other's staging file before rename.
+    let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, text)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 /// The process-level root read by the sync compatibility wrappers and the
 /// binary entry point. Services/App carry their own clone for async paths.
 pub fn storage_root() -> StorageRoot {

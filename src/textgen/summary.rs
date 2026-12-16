@@ -53,6 +53,9 @@ pub fn build_summary_prompt(cfg: &PromptConfig, user: &str, ch: &str, body: &str
         messages,
         stop: uniq,
         guard: Vec::new(),
+        local_variables: Vec::new(),
+        global_variables: Vec::new(),
+        extra_fields: Vec::new(),
         split: 0,
         view: 0,
         hidden: 0,
@@ -73,6 +76,13 @@ pub(super) fn ctx_clone(c: &Ctx) -> Ctx {
         last_user_message: c.last_user_message.clone(),
         last_char_message: c.last_char_message.clone(),
         original: c.original.clone(),
+        char_prompt: c.char_prompt.clone(),
+        char_instruction: c.char_instruction.clone(),
+        char_depth_prompt: c.char_depth_prompt.clone(),
+        creator_notes: c.creator_notes.clone(),
+        char_version: c.char_version.clone(),
+        first_message: c.first_message.clone(),
+        alternate_greetings: c.alternate_greetings.clone(),
     }
 }
 

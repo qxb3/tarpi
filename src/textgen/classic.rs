@@ -52,6 +52,12 @@ pub struct TgArgs<'a> {
     /// The active preset's compiled regex scripts (prompt-side transforms
     /// in the preset builder). `None` compiles from the preset per build.
     pub regex_engine: Option<&'a crate::regexscript::RegexEngine>,
+    /// Persisted ST-style local/global variables seeded into the macro state.
+    pub local_variables: Vec<(String, String)>,
+    pub global_variables: Vec<(String, String)>,
+    /// True for `/prompt`/token inspection: ST does not squash system
+    /// messages or otherwise mutate the live request shape on a dry run.
+    pub dry_run: bool,
 }
 
 pub struct TgPrompt {
@@ -69,6 +75,13 @@ pub struct TgPrompt {
     /// server: the reply is cut here if the model writes it anyway. See
     /// [`crate::leakguard`].
     pub guard: Vec<String>,
+    /// Local/global variable maps after macro evaluation (persist them after
+    /// a generation so `setvar` survives across prompts like ST).
+    pub local_variables: Vec<(String, String)>,
+    pub global_variables: Vec<(String, String)>,
+    /// Model request fields produced by the preset builder (for example
+    /// Claude's `assistant_prefill`); merged into the wire body by the app.
+    pub extra_fields: Vec<(String, serde_json::Value)>,
     /// Byte offset in `prompt` where its messages start: before it is the
     /// pre-prompt (system prompt, card, examples; no messages) of the
     /// `/prompt` window. `0` when not worked out.
@@ -106,6 +119,9 @@ pub struct PromptInputs {
     pub preset: Option<crate::preset::Preset>,
     pub impersonate: bool,
     pub regex_engine: Option<std::sync::Arc<crate::regexscript::RegexEngine>>,
+    pub local_variables: Vec<(String, String)>,
+    pub global_variables: Vec<(String, String)>,
+    pub dry_run: bool,
 }
 
 /// [`build_prompt`] over owned inputs (same logic, owned args).
@@ -126,6 +142,9 @@ pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
         preset: inputs.preset.as_ref(),
         impersonate: inputs.impersonate,
         regex_engine: inputs.regex_engine.as_deref(),
+        local_variables: inputs.local_variables.clone(),
+        global_variables: inputs.global_variables.clone(),
+        dry_run: inputs.dry_run,
     })
 }
 
@@ -292,6 +311,29 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             ctx.last_char_message = text;
         }
     }
+    // Character-card/context macros (ST charPrompt, charInstruction,
+    // charDepthPrompt, firstMessage/greeting, ...).
+    ctx.char_prompt = if pu_view.prefer_character_prompt {
+        subst(&ch.system_prompt, &ctx).trim().to_string()
+    } else {
+        String::new()
+    };
+    ctx.char_instruction = if pu_view.prefer_character_jailbreak {
+        subst(&ch.post_history_instructions, &ctx).trim().to_string()
+    } else {
+        String::new()
+    };
+    ctx.char_depth_prompt = ch
+        .depth_prompt
+        .as_ref()
+        .map(|d| subst(&d.prompt, &ctx).trim().to_string())
+        .unwrap_or_default();
+    ctx.first_message = subst(&ch.first_mes, &ctx).trim().to_string();
+    ctx.alternate_greetings = ch
+        .alternate_greetings
+        .iter()
+        .map(|g| subst(g, &ctx).trim().to_string())
+        .collect();
 
     // ---- an RP preset owns the prompt's shape from here on.
     if let Some(preset) = a.preset {
@@ -390,7 +432,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             match place {
                 0 => sink_before.push(text),
                 1 => sink_after.push(text),
-                _ => sink_depth.push(Inject { depth, role, text }),
+                _ => sink_depth.push(Inject { depth, role, text, order: 100, extension: true }),
             }
         };
         for raw in &wi_before_raw {
@@ -482,6 +524,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             depth: ctx_t.story_depth(),
             role: ctx_t.story_role(),
             text: std::mem::take(&mut combined_story),
+            order: 100,
+            extension: true,
         });
     }
     if let Some(dp) = &ch.depth_prompt {
@@ -491,6 +535,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
                 depth: dp.depth,
                 role: role_num(&dp.role),
                 text,
+                order: 100,
+                extension: true,
             });
         }
     }
@@ -499,6 +545,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             depth: pi.depth_usize(),
             role: pi.role_u8(),
             text: ctx.persona.clone(),
+            order: 100,
+            extension: true,
         });
     }
     if a.note.position == note::IN_CHAT && !note_full.is_empty() {
@@ -506,6 +554,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             depth: a.note.depth,
             role: a.note.role,
             text: note_full.clone(),
+            order: 100,
+            extension: true,
         });
     }
     injects.extend(lore_injects);
@@ -515,7 +565,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     if let Some((depth, role, raw)) = vector_memory_raw(a) {
         let text = subst(&raw, &ctx);
         if !text.trim().is_empty() {
-            injects.push(Inject { depth, role, text });
+            injects.push(Inject { depth, role, text, order: 100, extension: true });
         }
     }
 
@@ -532,7 +582,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let strip_examples = pu_view.strip_examples;
     let cont_text: String = a
         .continue_text
-        .map(|t| subst(t, &ctx).trim_end().to_string())
+        .map(|t| subst(t, &ctx))
         .unwrap_or_default();
 
     // ---- history
@@ -552,12 +602,18 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         } else {
             Some(nm)
         };
+        let force_avatar = m
+            .get("force_avatar")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         msgs.push(HMsg {
             name,
             is_user,
             narrator: false,
             role: if is_user { "user" } else { "assistant" },
             mes: subst(chat::mes(m), &ctx),
+            injected: false,
+            force_avatar,
         });
     }
     inject_into_chat(&mut msgs, &injects, user, chn);
@@ -570,6 +626,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             narrator: false,
             role: "system",
             mes: post_history,
+            injected: false,
+            force_avatar: false,
         });
     }
     if let Some(n) = a.nudge {
@@ -581,6 +639,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
                 narrator: true,
                 role: "system",
                 mes: format!("[Direction for {}'s next reply: {}]", chn, n),
+                injected: false,
+                force_avatar: false,
             });
         }
     }
@@ -598,6 +658,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
                     narrator: false,
                     role: "user",
                     mes: text,
+                    injected: false,
+                    force_avatar: false,
                 });
             } else {
                 msgs.push(HMsg {
@@ -606,6 +668,8 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
                     narrator: true,
                     role: "system",
                     mes: text,
+                    injected: false,
+                    force_avatar: false,
                 });
             }
         }
@@ -615,8 +679,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let (chat_messages, chat_history_start) = if chat {
         build_chat_messages(
             &chat_story,
-            &examples_raw,
-            &example_sep,
+            &ctx.mes_examples,
             template_uses_examples(&template),
             &msgs,
             user,
@@ -701,23 +764,27 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let mut start = 0usize;
     let mut ex_sum: usize = ex_chars.iter().sum();
     let mut msg_sum: usize = msg_chars.iter().sum();
-    loop {
-        let total = fixed_chars + ex_sum + msg_sum;
-        let tokens = ((total as f32) / budget_chars_per_tok).ceil() as usize;
-        if tokens <= max_prompt {
-            break;
-        }
-        if !pin_examples && ex_n > 0 {
+    let fits = |total: usize| {
+        ((total as f32) / budget_chars_per_tok).ceil() as usize <= max_prompt
+    };
+    if pin_examples {
+        while !fits(fixed_chars + ex_sum) && ex_n > 0 {
             ex_n -= 1;
             ex_sum -= ex_chars[ex_n];
-            continue;
         }
-        if start + 1 < formatted.len() {
+        while !fits(fixed_chars + ex_sum + msg_sum) && start < formatted.len() {
             msg_sum -= msg_chars[start];
             start += 1;
-            continue;
         }
-        break;
+    } else {
+        while !fits(fixed_chars + msg_sum) && start < formatted.len() {
+            msg_sum -= msg_chars[start];
+            start += 1;
+        }
+        while !fits(fixed_chars + msg_sum + ex_sum) && ex_n > 0 {
+            ex_n -= 1;
+            ex_sum -= ex_chars[ex_n];
+        }
     }
 
     let mut prompt = String::new();
@@ -776,20 +843,26 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let split = seam(&first_raw);
     let view = seam(&view_raw).max(split);
 
-    // ---- stop strings (getStoppingStrings for Text Completion)
+    // ---- stop strings (ST getStoppingStrings: Chat Completion uses only
+    // custom stops, capped at OpenAI's 4 unless Claude-like; Text Completion
+    // also adds names/instruct/single-line stops).
     let mut stop: Vec<String> = Vec::new();
-    if ctx_t.names_as_stop_strings {
-        stop.push(format!("\n{}:", user));
-        stop.push(format!("\n{}:", user));
-    }
-    // A chat request holds no instruct sequences: the server writes the
-    // model's own template around the messages, so its markers are not stops.
-    if !chat {
+    if chat {
+        stop.extend(custom_stop_strings(pu_view, &ctx));
+        let claude_like = cfg.api.model.to_lowercase().contains("claude")
+            || cfg.api.server_url.to_lowercase().contains("anthropic");
+        if !claude_like {
+            stop.truncate(4);
+        }
+    } else {
+        if ctx_t.names_as_stop_strings {
+            stop.push(format!("\n{}:", user));
+        }
         stop.extend(instruct_stop_strings(&ins, ctx_t, user, chn));
-    }
-    stop.extend(custom_stop_strings(pu_view, &ctx));
-    if pu_view.single_line {
-        stop.insert(0, "\n".to_string());
+        stop.extend(custom_stop_strings(pu_view, &ctx));
+        if pu_view.single_line {
+            stop.insert(0, "\n".to_string());
+        }
     }
     let mut uniq: Vec<String> = Vec::new();
     for s in stop {
@@ -818,6 +891,9 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         } else {
             guard_markers(&ins, user, chn)
         },
+        local_variables: Vec::new(),
+        global_variables: Vec::new(),
+        extra_fields: Vec::new(),
         split,
         view,
         hidden,

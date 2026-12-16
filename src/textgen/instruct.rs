@@ -545,6 +545,7 @@ pub(super) fn format_instruct_examples(
 
 // ------------------------------------------------------------ chat building
 
+#[derive(Clone)]
 pub(super) struct HMsg {
     pub(super) name: Option<String>,
     pub(super) is_user: bool,
@@ -554,50 +555,98 @@ pub(super) struct HMsg {
     /// and `narrator`; a chat request has to say it out loud.)
     pub(super) role: &'static str,
     pub(super) mes: String,
+    /// A depth injection (not a chat-history turn: no names_behavior).
+    pub(super) injected: bool,
+    /// ST chat message `force_avatar`: a send-as speaker in DEFAULT mode.
+    pub(super) force_avatar: bool,
 }
 
 pub(super) struct Inject {
     pub(super) depth: usize,
     pub(super) role: u8, // 0 system, 1 user, 2 assistant
     pub(super) text: String,
+    /// ST `injection_order`: groups at the same depth are emitted highest
+    /// order first; extension prompts use 100.
+    pub(super) order: i64,
+    /// An extension prompt (note/lore/persona/depth/vector): ST trims it
+    /// separately from preset prompt blocks before joining.
+    pub(super) extension: bool,
 }
 
-/// Port of `doChatInject`: insert depth-based prompts into the history.
+/// Port of ST's `populationInjectionPrompts`: insert depth-based prompts
+/// into the history. At each depth, prompts are grouped by `injection_order`
+/// (higher first), then by role (system, user, assistant); each
+/// `(order, role)` group is one separate message.
 pub(super) fn inject_into_chat(msgs: &mut Vec<HMsg>, injects: &[Inject], user: &str, ch: &str) {
     if injects.is_empty() {
         return;
     }
-    let max_depth = injects.iter().map(|i| i.depth).max().unwrap_or(0);
+    let cap = crate::preset::MAX_INJECTION_DEPTH;
+    let msg_len = msgs.len();
+    let eff_depth = |i: &Inject| i.depth.min(cap).min(msg_len);
+    let max_depth = injects.iter().map(eff_depth).max().unwrap_or(0);
     msgs.reverse(); // newest first
     let mut total_inserted = 0usize;
     for depth in 0..=max_depth {
-        let mut role_msgs: Vec<HMsg> = Vec::new();
-        for role in 0u8..3 {
-            let text: String = injects
-                .iter()
-                .filter(|i| i.depth == depth && i.role == role)
-                .map(|i| i.text.as_str())
-                .collect::<Vec<&str>>()
-                .join("\n");
-            let text = text.trim_start().to_string();
-            if text.is_empty() {
-                continue;
+        let at_depth: Vec<&Inject> = injects
+            .iter()
+            .filter(|i| eff_depth(i) == depth && !i.text.trim().is_empty())
+            .collect();
+        if at_depth.is_empty() {
+            continue;
+        }
+        let mut orders: Vec<i64> = Vec::new();
+        for i in &at_depth {
+            if !orders.contains(&i.order) {
+                orders.push(i.order);
             }
-            role_msgs.push(HMsg {
-                name: match role {
-                    1 => Some(user.to_string()),
-                    2 => Some(ch.to_string()),
-                    _ => None,
-                },
-                is_user: role == 1,
-                narrator: role == 0,
-                role: match role {
-                    1 => "user",
-                    2 => "assistant",
-                    _ => "system",
-                },
-                mes: text,
-            });
+        }
+        orders.sort_by(|a, b| b.cmp(a)); // high priority first
+        let mut role_msgs: Vec<HMsg> = Vec::new();
+        for order in orders {
+            for role in 0u8..3 {
+                let join_parts = |extension: bool| -> String {
+                    at_depth
+                        .iter()
+                        .filter(|i| i.order == order && i.role == role && i.extension == extension)
+                        .map(|i| i.text.as_str())
+                        .collect::<Vec<&str>>()
+                        .join("\n")
+                        .trim()
+                        .to_string()
+                };
+                let mut parts: Vec<String> = Vec::new();
+                for extension in [false, true] {
+                    let p = join_parts(extension);
+                    if !p.is_empty() {
+                        parts.push(p);
+                    }
+                }
+                if parts.is_empty() {
+                    continue;
+                }
+                let text = parts.join("\n");
+                if text.is_empty() {
+                    continue;
+                }
+                role_msgs.push(HMsg {
+                    name: match role {
+                        1 => Some(user.to_string()),
+                        2 => Some(ch.to_string()),
+                        _ => None,
+                    },
+                    is_user: role == 1,
+                    narrator: role == 0,
+                    role: match role {
+                        1 => "user",
+                        2 => "assistant",
+                        _ => "system",
+                    },
+                    mes: text,
+                    injected: true,
+                    force_avatar: false,
+                });
+            }
         }
         if role_msgs.is_empty() {
             continue;

@@ -16,6 +16,7 @@
 //! the prose renderer applies.
 
 use crate::preset::{RegexScript, MAX_SCRIPTS};
+use crate::prompt::{subst_s, subst_s_with_post, Ctx, MacroState};
 use ratatui::style::Color;
 
 /// Caps: a hostile or broken preset
@@ -170,6 +171,47 @@ fn max_quantifier_bound(pattern: &str) -> u32 {
 /// compiled size anyway.
 const MAX_QUANTIFIER_BOUND: u32 = 8192;
 
+fn compile_pattern(pattern: &str, flags: Flags) -> Result<Compiled, String> {
+    // Modest size caps: a pattern with huge bounded repetitions
+    // ([\s\S]{0,30000}? and friends, common in tracker scripts) otherwise
+    // spends ~0.5s determinizing before the default 10MB cap refuses it
+    // — several such scripts made one preset take ~4s just to compile.
+    // Hitting the cap sooner refuses them in milliseconds; patterns that
+    // fit under the cap compile exactly as before.
+    let linear = regex::RegexBuilder::new(pattern)
+        .case_insensitive(flags.case_i)
+        .multi_line(flags.multi)
+        .dot_matches_new_line(flags.dotall)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 19)
+        .build();
+    match linear {
+        Ok(re) => Ok(Compiled::Linear(re)),
+        Err(linear_err) => {
+            let mut pat = String::new();
+            let mut pre = String::new();
+            if flags.case_i {
+                pre.push('i');
+            }
+            if flags.multi {
+                pre.push('m');
+            }
+            if flags.dotall {
+                pre.push('s');
+            }
+            if !pre.is_empty() {
+                pat.push_str("(?");
+                pat.push_str(&pre);
+                pat.push(')');
+            }
+            pat.push_str(pattern);
+            fancy_regex::Regex::new(&pat)
+                .map(Compiled::Fancy)
+                .map_err(|_| format!("{linear_err}"))
+        }
+    }
+}
+
 fn compile_one(def: &RegexScript) -> Result<Script, String> {
     if def.find_regex.chars().count() > MAX_PATTERN_CHARS {
         return Err(format!(
@@ -184,75 +226,44 @@ fn compile_one(def: &RegexScript) -> Result<Script, String> {
             "pattern too large (quantifier bound {bound} > {MAX_QUANTIFIER_BOUND})"
         ));
     }
-    let js_pattern = pattern.clone();
-    // Modest size caps: a pattern with huge bounded repetitions
-    // ([\s\S]{0,30000}? and friends, common in tracker scripts) otherwise
-    // spends ~0.5s determinizing before the default 10MB cap refuses it
-    // — several such scripts made one preset take ~4s just to compile.
-    // Hitting the cap sooner refuses them in milliseconds; patterns that
-    // fit under the cap compile exactly as before.
-    let linear = regex::RegexBuilder::new(&pattern)
-        .case_insensitive(flags.case_i)
-        .multi_line(flags.multi)
-        .dot_matches_new_line(flags.dotall)
-        .size_limit(1 << 20)
-        .dfa_size_limit(1 << 19)
-        .build();
-    match linear {
-        Ok(re) => Ok(Script {
-            def: def.clone(),
-            flags,
-            kind: Compiled::Linear(re),
-            fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
-            big_input_warned: std::sync::atomic::AtomicBool::new(false),
-        }),
-        Err(linear_err) => match fancy_regex::Regex::new(&js_pattern) {
-            Ok(re) => {
-                // `fancy-regex` has no flags builder of its own in this
-                // API shape for i/m/s the way regex does; inline them.
-                let mut pat = String::new();
-                let mut pre = String::new();
-                if flags.case_i {
-                    pre.push('i');
-                }
-                if flags.multi {
-                    pre.push('m');
-                }
-                if flags.dotall {
-                    pre.push('s');
-                }
-                if !pre.is_empty() {
-                    pat.push_str("(?");
-                    pat.push_str(&pre);
-                    pat.push(')');
-                }
-                pat.push_str(&js_pattern);
-                let re2 = if pat == js_pattern {
-                    re
-                } else {
-                    fancy_regex::Regex::new(&pat).map_err(|e| format!("{e}"))?
-                };
-                Ok(Script {
-                    def: def.clone(),
-                    flags,
-                    kind: Compiled::Fancy(re2),
-                    fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
-            big_input_warned: std::sync::atomic::AtomicBool::new(false),
-                })
+    let kind = compile_pattern(&pattern, flags)?;
+    Ok(Script {
+        def: def.clone(),
+        flags,
+        kind,
+        fancy_timeouts: std::sync::atomic::AtomicUsize::new(0),
+        big_input_warned: std::sync::atomic::AtomicBool::new(false),
+    })
+}
+
+fn escape_regex_macro(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0b}' => out.push_str("\\v"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\0' => out.push_str("\\0"),
+            '.' | '^' | '$' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '\\' | '/' | '|'
+            | '(' | ')' => {
+                out.push('\\');
+                out.push(c);
             }
-            Err(_) => Err(format!("{linear_err}")),
-        },
+            _ => out.push(c),
+        }
     }
+    out
 }
 
 /// Expand an ST replacement template against one match's captures.
-fn filter_trim(s: &str, trim_strings: &[String]) -> String {
-    // ST `filterString`: remove every occurrence of each trim string
-    // from a substituted group text. (Trim strings are not
-    // macro-substituted here: the engine has no char/user context;
-    // a trim string containing macros simply never matches.)
+fn filter_trim(s: &str, trim_strings: &[String], ctx: &Ctx, state: &mut MacroState) -> String {
+    // ST `filterString`: macros in each trim string are substituted, then
+    // every occurrence is removed from the substituted group text.
     let mut out = s.to_string();
     for t in trim_strings {
+        let t = subst_s(t, ctx, state);
         if !t.is_empty() {
             out = out.replace(t.as_str(), "");
         }
@@ -273,6 +284,8 @@ fn expand_replacement(
     groups: &[Option<String>],
     named: &[(String, String)],
     trim_strings: &[String],
+    ctx: &Ctx,
+    state: &mut MacroState,
 ) -> String {
     // ST preprocesses the replacement string: {{match}} -> $0.
     let mut templ = String::with_capacity(template.len());
@@ -316,7 +329,7 @@ fn expand_replacement(
                 groups.get(n - 1).and_then(|g| g.as_deref())
             };
             if let Some(p) = piece {
-                out.push_str(&filter_trim(p, trim_strings));
+                out.push_str(&filter_trim(p, trim_strings, ctx, state));
             }
             i = j;
             continue;
@@ -325,7 +338,7 @@ fn expand_replacement(
             if let Some(end) = chars[i + 2..].iter().position(|&c| c == '>') {
                 let name: String = chars[i + 2..i + 2 + end].iter().collect();
                 if let Some((_, v)) = named.iter().find(|(k, _)| k == &name) {
-                    out.push_str(&filter_trim(v, trim_strings));
+                    out.push_str(&filter_trim(v, trim_strings, ctx, state));
                 }
                 i += 2 + end + 1;
                 continue;
@@ -335,7 +348,8 @@ fn expand_replacement(
         out.push('$');
         i += 1;
     }
-    out
+    // ST substitutes macros in the replacement after group expansion.
+    subst_s(&out, ctx, state)
 }
 
 impl RegexEngine {
@@ -384,23 +398,64 @@ impl RegexEngine {
     }
 
     fn depth_ok(def: &RegexScript, depth_from_end: Option<usize>) -> bool {
+        // ST checks min/maxDepth only when `depth` is a number; a null
+        // depth (World Info before/after, non-chat contexts) runs as-is.
         let Some(d) = depth_from_end else {
-            return def.min_depth.is_none() && def.max_depth.is_none();
+            return true;
         };
         let d = d as i64;
-        def.min_depth.map(|m| d >= m).unwrap_or(true)
-            && def.max_depth.map(|m| d <= m).unwrap_or(true)
+        let min_ok = match def.min_depth {
+            Some(m) if m >= -1 => d >= m,
+            _ => true,
+        };
+        let max_ok = match def.max_depth {
+            Some(m) if m >= 0 => d <= m,
+            _ => true,
+        };
+        min_ok && max_ok
     }
 
-    fn apply_one(&self, s: &Script, text: &str) -> String {
+    fn effective_kind(
+        &self,
+        s: &Script,
+        ctx: &Ctx,
+        state: &mut MacroState,
+    ) -> Option<(Compiled, Flags)> {
+        if s.def.substitute_regex == 0 {
+            let kind = match &s.kind {
+                Compiled::Linear(re) => Compiled::Linear(re.clone()),
+                Compiled::Fancy(re) => Compiled::Fancy(re.clone()),
+            };
+            return Some((kind, s.flags));
+        }
+        let raw = match s.def.substitute_regex {
+            1 => subst_s(&s.def.find_regex, ctx, state),
+            2 => subst_s_with_post(&s.def.find_regex, ctx, state, &escape_regex_macro),
+            _ => s.def.find_regex.clone(),
+        };
+        if raw.chars().count() > MAX_PATTERN_CHARS {
+            return None;
+        }
+        let (pattern, flags) = parse_js_literal(&raw).ok()?;
+        if max_quantifier_bound(&pattern) > MAX_QUANTIFIER_BOUND {
+            return None;
+        }
+        let kind = compile_pattern(&pattern, flags).ok()?;
+        Some((kind, flags))
+    }
+
+    fn apply_one(&self, s: &Script, text: &str, ctx: &Ctx, state: &mut MacroState) -> String {
         if text.chars().count() > MAX_INPUT_CHARS {
             s.big_input_warned
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             return text.to_string();
         }
+        let Some((kind, flags)) = self.effective_kind(s, ctx, state) else {
+            return text.to_string();
+        };
         let text = text.to_string();
         let template = s.def.replace_string.clone();
-        match &s.kind {
+        match &kind {
             Compiled::Linear(re) => {
                 let mut out = String::new();
                 let mut last = 0usize;
@@ -424,9 +479,11 @@ impl RegexEngine {
                         &groups,
                         &named,
                         &s.def.trim_strings,
+                        ctx,
+                        state,
                     ));
                     last = m.end();
-                    if !s.flags.global {
+                    if !flags.global {
                         break;
                     }
                 }
@@ -447,8 +504,10 @@ impl RegexEngine {
                     re.clone(),
                     text.clone(),
                     template.clone(),
-                    s.flags.global,
+                    flags.global,
                     s.def.trim_strings.clone(),
+                    ctx.clone(),
+                    state.clone(),
                 ) {
                     Some(v) => v,
                     None => {
@@ -478,32 +537,132 @@ impl RegexEngine {
         None
     }
 
+    /// Display transforms: only `markdownOnly` scripts (ST calls
+    /// `getRegexedString(..., { isMarkdown: true })`).
+    #[allow(dead_code)]
     pub fn apply_display(&self, text: &str, placement: i64, depth_from_end: Option<usize>) -> String {
+        self.apply_display_with(text, placement, depth_from_end, &Ctx::default())
+    }
+
+    pub fn apply_display_with(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+        ctx: &Ctx,
+    ) -> String {
+        let mut state = MacroState::new();
+        self.apply_display_state(text, placement, depth_from_end, ctx, &mut state)
+    }
+
+    pub fn apply_display_state(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+        ctx: &Ctx,
+        state: &mut MacroState,
+    ) -> String {
         let mut out = text.to_string();
         for s in &self.scripts {
-            if s.def.prompt_only {
+            if !s.def.markdown_only {
                 continue;
             }
             if !s.def.placement.contains(&placement) || !Self::depth_ok(&s.def, depth_from_end) {
                 continue;
             }
-            out = self.apply_one(s, &out);
+            out = self.apply_one(s, &out, ctx, state);
         }
         out
     }
 
-    /// Prompt transforms (`promptOnly`, or neither flag) for one prompt
-    /// text of the given placement (1 user, 2 AI, 4 world info).
+    /// Prompt transforms: only `promptOnly` scripts (ST calls
+    /// `getRegexedString(..., { isPrompt: true })`). Placement 1 user,
+    /// 2 AI, 5 world info, 6 reasoning.
+    #[allow(dead_code)]
     pub fn apply_prompt(&self, text: &str, placement: i64, depth_from_end: Option<usize>) -> String {
+        self.apply_prompt_with(text, placement, depth_from_end, &Ctx::default())
+    }
+
+    pub fn apply_prompt_with(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+        ctx: &Ctx,
+    ) -> String {
+        let mut state = MacroState::new();
+        self.apply_prompt_state(text, placement, depth_from_end, ctx, &mut state)
+    }
+
+    pub fn apply_prompt_state(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+        ctx: &Ctx,
+        state: &mut MacroState,
+    ) -> String {
         let mut out = text.to_string();
         for s in &self.scripts {
-            if s.def.markdown_only && !s.def.prompt_only {
+            if !s.def.prompt_only {
                 continue;
             }
             if !s.def.placement.contains(&placement) || !Self::depth_ok(&s.def, depth_from_end) {
                 continue;
             }
-            out = self.apply_one(s, &out);
+            out = self.apply_one(s, &out, ctx, state);
+        }
+        out
+    }
+
+    /// Stored-content transforms: scripts with neither `markdownOnly` nor
+    /// `promptOnly` (ST runs these on send/edit/generation, outside display
+    /// and prompt rendering). `is_edit` enforces `runOnEdit`.
+    #[allow(dead_code)]
+    pub fn apply_stored(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+        is_edit: bool,
+    ) -> String {
+        self.apply_stored_with(text, placement, depth_from_end, is_edit, &Ctx::default())
+    }
+
+    pub fn apply_stored_with(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+        is_edit: bool,
+        ctx: &Ctx,
+    ) -> String {
+        let mut state = MacroState::new();
+        self.apply_stored_state(text, placement, depth_from_end, is_edit, ctx, &mut state)
+    }
+
+    pub fn apply_stored_state(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+        is_edit: bool,
+        ctx: &Ctx,
+        state: &mut MacroState,
+    ) -> String {
+        let mut out = text.to_string();
+        for s in &self.scripts {
+            if s.def.markdown_only || s.def.prompt_only {
+                continue;
+            }
+            if is_edit && !s.def.run_on_edit {
+                continue;
+            }
+            if !s.def.placement.contains(&placement) || !Self::depth_ok(&s.def, depth_from_end) {
+                continue;
+            }
+            out = self.apply_one(s, &out, ctx, state);
         }
         out
     }
@@ -516,6 +675,8 @@ struct FancyJob {
     template: String,
     global: bool,
     trim_strings: Vec<String>,
+    ctx: Ctx,
+    state: MacroState,
     reply: std::sync::mpsc::Sender<String>,
 }
 
@@ -533,6 +694,8 @@ fn fancy_via_pool(
     template: String,
     global: bool,
     trim_strings: Vec<String>,
+    ctx: Ctx,
+    state: MacroState,
 ) -> Option<String> {
     let tx = FANCY_POOL.get_or_init(|| {
         // Bounded queue: a full pool refuses fast (counted as a miss by
@@ -553,7 +716,8 @@ fn fancy_via_pool(
                     // panic the reply sender drops and the caller counts
                     // a timeout miss (the circuit breaker then applies).
                     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        fancy_replace_all(&job.re, &job.text, &job.template, job.global, &job.trim_strings)
+                        let mut job_state = job.state.clone();
+                        fancy_replace_all(&job.re, &job.text, &job.template, job.global, &job.trim_strings, &job.ctx, &mut job_state)
                     }));
                     if let Ok(out) = out {
                         let _ = job.reply.send(out);
@@ -569,13 +733,23 @@ fn fancy_via_pool(
         template,
         global,
         trim_strings,
+        ctx,
+        state,
         reply: reply_tx,
     })
     .ok()?;
     reply_rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)).ok()
 }
 
-fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global: bool, trim_strings: &[String]) -> String {
+fn fancy_replace_all(
+    re: &fancy_regex::Regex,
+    text: &str,
+    template: &str,
+    global: bool,
+    trim_strings: &[String],
+    ctx: &Ctx,
+    state: &mut MacroState,
+) -> String {
     let mut out = String::new();
     let mut last = 0usize;
     let mut count = 0usize;
@@ -604,6 +778,8 @@ fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global
             &groups,
             &named,
             trim_strings,
+            ctx,
+            state,
         ));
         last = m.end();
         count += 1;
@@ -986,8 +1162,9 @@ mod tests {
         assert_eq!(e.apply_display("x", 2, Some(2)), "y");
         assert_eq!(e.apply_display("x", 2, Some(1)), "x");
         assert_eq!(e.apply_display("x", 2, Some(4)), "x");
-        // No depth given: depth-limited scripts do not run.
-        assert_eq!(e.apply_display("x", 2, None), "x");
+        // ST: depth limits are checked only when depth is a number; null
+        // depth (World Info before/after, non-chat context) runs the script.
+        assert_eq!(e.apply_display("x", 2, None), "y");
     }
 
     #[test]
@@ -1050,7 +1227,7 @@ mod tests {
         // The pool runs a normal fancy job.
         let re = fancy_regex::Regex::new(r"(\w+)@(\w+)").unwrap();
         assert_eq!(
-            fancy_via_pool(re, "a@b".to_string(), "$2@$1".to_string(), false, Vec::new()).as_deref(),
+            fancy_via_pool(re, "a@b".to_string(), "$2@$1".to_string(), false, Vec::new(), Ctx::default(), MacroState::new()).as_deref(),
             Some("b@a")
         );
         // With the breaker tripped (3 deadline misses), the script is
@@ -1187,5 +1364,118 @@ mod tests {
         // Ordinary bounds still compile.
         assert!(compile_one(&script("ok", r"/a{0,2000}?b/g", "")).is_ok());
     }
-}
 
+    #[test]
+    fn st_regex_selection_and_run_on_edit() {
+        let mut both = script("both", "/x/", "y");
+        both.markdown_only = true;
+        both.prompt_only = true;
+        let mut plain = script("plain", "/x/", "z");
+        plain.markdown_only = false;
+        plain.prompt_only = false;
+        plain.run_on_edit = false;
+        let mut edit_only = script("editonly", "/x/", "w");
+        edit_only.markdown_only = false;
+        edit_only.prompt_only = false;
+        edit_only.run_on_edit = true;
+        let e = RegexEngine::from_scripts(&[both, edit_only, plain]);
+        // Both flags: runs in display and prompt contexts.
+        assert_eq!(e.apply_display("x", 2, Some(0)), "y");
+        assert_eq!(e.apply_prompt("x", 2, Some(0)), "y");
+        // Plain scripts never run in display/prompt rendering, only on stored
+        // content; runOnEdit gates edits.
+        assert_eq!(e.apply_stored("x", 2, None, false), "w");
+        assert_eq!(e.apply_stored("x", 2, None, true), "w");
+        let mut e2 = RegexEngine::from_scripts(&[script("plain", "/x/", "z")]);
+        if let Some(s) = e2.scripts.first_mut() {
+            s.def.markdown_only = false;
+            s.def.prompt_only = false;
+        }
+        assert_eq!(e2.apply_display("x", 2, Some(0)), "x");
+        assert_eq!(e2.apply_prompt("x", 2, Some(0)), "x");
+        assert_eq!(e2.apply_stored("x", 2, None, true), "x");
+        assert_eq!(e2.apply_stored("x", 2, None, false), "z");
+    }
+
+    #[test]
+    fn regex_macros_in_find_replace_and_trim_strings() {
+        let c = Ctx {
+            user: "Bo".into(),
+            char_name: "Al".into(),
+            description: "a+b".into(),
+            ..Default::default()
+        };
+        let mut s = script("m", "/{{user}}-{{char}}/", "<$0>");
+        s.markdown_only = true;
+        s.prompt_only = false;
+        s.substitute_regex = 1;
+        s.trim_strings = vec!["{{char}}".into()];
+        let e = RegexEngine::from_scripts(&[s]);
+        // Find raw macro expands to user/char; trimStrings macros are
+        // substituted before removing from the matched group.
+        assert_eq!(e.apply_display_with("hi Bo-Al!", 2, Some(0), &c), "hi <Bo->!");
+        // Replacement macros are expanded after group substitution.
+        let mut r = script("r", "/Bo/", "[{{char}}]");
+        r.markdown_only = true;
+        r.prompt_only = false;
+        let er = RegexEngine::from_scripts(&[r]);
+        assert_eq!(er.apply_display_with("hi Bo!", 2, Some(0), &c), "hi [Al]!");
+        // Escaped mode escapes regex metacharacters substituted from macros.
+        let mut esc = script("esc", "/{{description}}/", "X");
+        esc.markdown_only = true;
+        esc.prompt_only = false;
+        esc.substitute_regex = 2;
+        let e2 = RegexEngine::from_scripts(&[esc]);
+        assert_eq!(e2.apply_display_with("a+b a+b", 2, Some(0), &c), "X a+b");
+        // substituteRegex=2 escaping + in description should not act as a regex quantifier.
+        assert_eq!(e2.apply_display_with("aab", 2, Some(0), &c), "aab");
+        // Fancy path also expands replacement macros.
+        let mut f = script("f", "/(?<!x)({{user}})/g", "[{{char}}]");
+        f.markdown_only = true;
+        f.prompt_only = false;
+        f.substitute_regex = 1;
+        let e3 = RegexEngine::from_scripts(&[f]);
+        assert_eq!(e3.apply_display_with("y Bo Bo", 2, Some(0), &c), "y [Al] [Al]");
+    }
+
+    #[test]
+    fn world_info_placement_is_five() {
+        let mut s = script("wi", "/dragon/g", "wyrm");
+        s.placement = vec![5];
+        s.markdown_only = false;
+        s.prompt_only = true;
+        let e = RegexEngine::from_scripts(&[s]);
+        assert_eq!(e.apply_prompt("a dragon", 5, None), "a wyrm");
+        assert_eq!(e.apply_prompt("a dragon", 4, None), "a dragon");
+    }
+
+
+    #[test]
+    fn dynamic_substitute_regex_flags_and_variable_macros() {
+        let c = Ctx {
+            user: "Bo".into(),
+            char_name: "Al".into(),
+            description: "/x/g".into(),
+            ..Default::default()
+        };
+        // substituteRegex RAW expands the whole findRegex (including flags).
+        let mut s = script("dyn", "{{description}}", "Y");
+        s.markdown_only = true;
+        s.prompt_only = false;
+        s.substitute_regex = 1;
+        let e = RegexEngine::from_scripts(&[s]);
+        assert_eq!(e.apply_display_with("xxx", 2, Some(0), &c), "YYY");
+        // Replacement and trimStrings expand stateful macros (getvar/if).
+        let mut v = script("var", "/a/", "{{if .on}}ON{{else}}OFF{{/if}}-{{getvar::v}}");
+        v.markdown_only = false;
+        v.prompt_only = true;
+        v.trim_strings = vec!["{{getvar::trim}}".into()];
+        let e = RegexEngine::from_scripts(&[v]);
+        let mut state = MacroState::from_lists(
+            &[("on".into(), "1".into()), ("v".into(), "V".into()), ("trim".into(), "x".into())],
+            &[],
+        );
+        assert_eq!(e.apply_prompt_state("xax", 2, Some(0), &c, &mut state), "xON-Vx");
+    }
+
+}

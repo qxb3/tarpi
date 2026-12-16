@@ -274,6 +274,9 @@ impl App {
         // are filled in), for Up / Down in the box.
         self.chat_session.hist.add(&text);
         let message = text;
+        // ST applies plain regex scripts to stored user input before macro
+        // substitution, then fills card macros.
+        let message = self.apply_stored_regex(&message, true, false);
         // Macros ({{user}}, {{char}}, {{roll:1d6}}, ...) are filled in when the
         // message is sent, like the web UI. No stray blank space around it.
         let message = chat::tidy(&prompt::subst_card(

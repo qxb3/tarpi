@@ -117,6 +117,7 @@ pub struct ConfigState {
     persona_title: String,
     persona: String,
     persona_position: i64,
+    global_variables: Vec<(String, String)>,
     version: u64,
 }
 
@@ -136,8 +137,17 @@ impl ConfigState {
             persona_title,
             persona,
             persona_position,
+            global_variables: Vec::new(),
             version: 0,
         }
+    }
+
+    pub fn set_global_variables(&mut self, vars: Vec<(String, String)>) {
+        self.global_variables = vars;
+    }
+
+    pub fn global_variables(&self) -> &[(String, String)] {
+        &self.global_variables
     }
 
     pub fn prompt(&self) -> &crate::settings::PromptConfig {

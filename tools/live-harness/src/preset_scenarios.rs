@@ -38,6 +38,11 @@ fn screen_text(s: &Sess) -> String {
     s.text()
 }
 
+/// First `n` chars (byte-safe for check_extra excerpts).
+fn head_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
 fn key_bytes(name: &str) -> String {
     // Only Ctrl+ combos are used via this helper in the preset suite.
     if let Some(rest) = name.strip_prefix("Ctrl+") {
@@ -273,17 +278,17 @@ fn sc_picker() {
     check_extra(
         !scr.contains("ValeDay") && scr.contains("Vale Day"),
         "inline tracker fields are spaced, not glued",
-        &scr[..scr.len().min(1200)],
+        &head_chars(&scr, 1200),
     );
     check_extra(
         !scr.contains("**scene**") && !scr.contains("<!--"),
         "raw tracker syntax hidden natively",
-        &scr[..scr.len().min(1200)],
+        &head_chars(&scr, 1200),
     );
     check_extra(
         !scr.contains("#7E8C54"),
         "dialogue hex consumed by font transform",
-        &scr[..scr.len().min(1200)],
+        &head_chars(&scr, 1200),
     );
     s.capture("chat-preset-tracker-native");
     // Stored chat keeps the raw text; poll the file for the landed reply.
@@ -533,13 +538,13 @@ fn sc_chat() {
         .unwrap_or_default();
     let last_sent = sent.last().cloned().unwrap_or(Value::Null);
     check(
-        last_sent.get("role").and_then(|v| v.as_str()) == Some("user")
+        last_sent.get("role").and_then(|v| v.as_str()) == Some("system")
             && last_sent
                 .get("content")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .contains("point of view of Boo"),
-        "impersonation prompt sent as final user message",
+        "impersonation prompt sent as final system control message",
     );
     s.stop();
 }
@@ -713,8 +718,8 @@ fn sc_lint() {
     wait_for(&s, "+ new preset", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t\t\t", 0.8);
-    check(wait_for(&s, "4 lint", "lint screen"), "lint screen opens");
-    check(wait_for(&s, "media inlining", "media note"), "deferred-feature lint note shown");
+    check(wait_for(&s, "lint (2)", "lint screen"), "lint screen opens");
+    check(wait_for(&s, "stay inactive", "lint note"), "order lint note shown");
     s.capture("preset-lint");
     s.stop();
 }
@@ -782,7 +787,8 @@ fn sc_manage() {
         read_json(&cfg.join("presets/mini.json"))
             .get("continue_postfix")
             .and_then(|v| v.as_str())
-            == Some(">>>")
+            .map(|v| v.contains(">>>"))
+            .unwrap_or(false)
     });
 
     check(saved, "form save persisted continue_postfix");

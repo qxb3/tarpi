@@ -80,9 +80,11 @@ enum PresetField {
     NamesBehavior,
     SquashSystemMessages,
     ContinuePrefill,
+    AssistantImpersonation,
+    ShowThoughts,
 }
 
-const PRESET_FIELDS: [PresetField; 15] = [
+const PRESET_FIELDS: [PresetField; 17] = [
     PresetField::Name,
     PresetField::ApplySamplers,
     PresetField::WiFormat,
@@ -98,6 +100,8 @@ const PRESET_FIELDS: [PresetField; 15] = [
     PresetField::NamesBehavior,
     PresetField::SquashSystemMessages,
     PresetField::ContinuePrefill,
+    PresetField::AssistantImpersonation,
+    PresetField::ShowThoughts,
 ];
 
 const PRESET_LABEL_W: usize = 34;
@@ -121,6 +125,8 @@ impl PresetField {
             PresetField::NamesBehavior => "Names in chat messages",
             PresetField::SquashSystemMessages => "Squash system messages",
             PresetField::ContinuePrefill => "Continue prefill",
+            PresetField::AssistantImpersonation => "Assistant impersonation",
+            PresetField::ShowThoughts => "Show thoughts (reasoning)",
         }
     }
 
@@ -131,6 +137,7 @@ impl PresetField {
                 | PresetField::NamesBehavior
                 | PresetField::SquashSystemMessages
                 | PresetField::ContinuePrefill
+                | PresetField::ShowThoughts
         )
     }
 
@@ -161,6 +168,10 @@ impl PresetField {
             PresetField::ContinuePrefill => {
                 if p.continue_prefill { "on" } else { "off" }.to_string()
             }
+            PresetField::AssistantImpersonation => norm_text(&p.assistant_impersonation),
+            PresetField::ShowThoughts => {
+                if p.show_thoughts { "on" } else { "off" }.to_string()
+            }
         }
     }
 
@@ -182,15 +193,21 @@ impl PresetField {
                 ON_OFF,
                 if p.continue_prefill { "on" } else { "off" },
             )),
+            PresetField::ShowThoughts => arrows(&choice_word(
+                ON_OFF,
+                if p.show_thoughts { "on" } else { "off" },
+            )),
             _ => inline_preview(&self.raw(p)),
         }
     }
 
     fn set(self, p: &mut preset::Preset, text: &str) -> Result<(), String> {
-        let t = text.trim().to_string();
+        // Preserve text exactly: continue_postfix " " / "\n" and prompt
+        // whitespace are meaningful (ST values are not trimmed).
+        let t = text.to_string();
         match self {
             PresetField::Name => p.set_name(t),
-            PresetField::ApplySamplers => p.apply_samplers = t == "on",
+            PresetField::ApplySamplers => p.apply_samplers = t.trim() == "on",
             PresetField::WiFormat => p.wi_format = t,
             PresetField::ScenarioFormat => p.scenario_format = t,
             PresetField::PersonalityFormat => p.personality_format = t,
@@ -202,15 +219,18 @@ impl PresetField {
             PresetField::AssistantPrefill => p.assistant_prefill = t,
             PresetField::SendIfEmpty => p.send_if_empty = t,
             PresetField::NamesBehavior => {
-                if !matches!(t.as_str(), "0" | "1" | "2") {
+                let v = t.trim();
+                if !matches!(v, "-1" | "0" | "1" | "2") {
                     return Err(format!(
-                        "names in chat messages must be 0, 1 or 2 (not '{t}')"
+                        "names in chat messages must be -1, 0, 1 or 2 (not '{v}')"
                     ));
                 }
-                p.names_behavior = t.parse().unwrap_or(0);
+                p.names_behavior = v.parse().unwrap_or(0);
             }
-            PresetField::SquashSystemMessages => p.squash_system_messages = t == "on",
-            PresetField::ContinuePrefill => p.continue_prefill = t == "on",
+            PresetField::SquashSystemMessages => p.squash_system_messages = t.trim() == "on",
+            PresetField::ContinuePrefill => p.continue_prefill = t.trim() == "on",
+            PresetField::AssistantImpersonation => p.assistant_impersonation = t,
+            PresetField::ShowThoughts => p.show_thoughts = t.trim() == "on",
         }
         Ok(())
     }
@@ -222,7 +242,10 @@ impl PresetField {
                 true
             }
             PresetField::NamesBehavior => {
-                p.names_behavior = (p.names_behavior + dir.signum()).rem_euclid(3);
+                let cur = p.names_behavior.clamp(-1, 2);
+                let idx = (cur + 1) as i64; // -1..=2 -> 0..=3
+                let next = (idx + dir.signum()).rem_euclid(4) - 1;
+                p.names_behavior = next;
                 true
             }
             PresetField::SquashSystemMessages => {
@@ -231,6 +254,10 @@ impl PresetField {
             }
             PresetField::ContinuePrefill => {
                 p.continue_prefill = !p.continue_prefill;
+                true
+            }
+            PresetField::ShowThoughts => {
+                p.show_thoughts = !p.show_thoughts;
                 true
             }
             _ => false,
@@ -329,14 +356,14 @@ impl BlockField {
     fn set(self, b: &mut preset::PromptBlock, text: &str) -> Result<(), String> {
         match self {
             BlockField::Name => b.name = text.trim().to_string(),
-            BlockField::Content => b.content = text.trim().to_string(),
+            BlockField::Content => b.content = text.to_string(),
             BlockField::Depth => {
                 let t = text.trim();
                 if !t.is_empty() {
                     let n: i64 = t
                         .parse()
                         .map_err(|_| format!("depth is not a number: '{t}'"))?;
-                    b.injection_depth = n.max(0);
+                    b.injection_depth = n.clamp(0, preset::MAX_INJECTION_DEPTH as i64);
                 }
             }
             BlockField::Order => {
@@ -1344,10 +1371,10 @@ impl PresetsScreen {
             Some(p) => match p.block_mut(&be.identifier) {
                 Some(block) => {
                     block.name = be.draft.name.trim().to_string();
-                    block.content = be.draft.content.trim().to_string();
+                    block.content = be.draft.content.clone();
                     block.role = role;
                     block.injection_position = if be.draft.injection_position == 1 { 1 } else { 0 };
-                    block.injection_depth = be.draft.injection_depth.max(0);
+                    block.injection_depth = be.draft.injection_depth.clamp(0, preset::MAX_INJECTION_DEPTH as i64);
                     block.injection_order = be.draft.injection_order;
                     true
                 }
@@ -1431,7 +1458,16 @@ impl PresetsScreen {
             let Some(block) = p.block(identifier) else {
                 return;
             };
-            if block.marker {
+            let edit_allowed = matches!(
+                identifier,
+                "charDescription"
+                    | "charPersonality"
+                    | "scenario"
+                    | "personaDescription"
+                    | "worldInfoBefore"
+                    | "worldInfoAfter"
+            ) || !block.marker;
+            if !edit_allowed {
                 edit.note = Some((
                     "a marker: filled from the card, persona and chat".to_string(),
                     false,
@@ -1650,17 +1686,15 @@ impl PresetsScreen {
                     }
                     KeyCode::Char('d') if !ctrl && !alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
-                            let is_marker = screen
+                            let is_system = screen
                                 .preset
                                 .as_ref()
                                 .and_then(|p| p.block(&id))
-                                .map(|b| {
-                                    b.marker || preset::PromptBlock::is_marker_name(&id)
-                                })
-                                .unwrap_or(false);
-                            if is_marker {
+                                .map(|b| b.system_prompt)
+                                .unwrap_or(true);
+                            if is_system {
                                 screen.note = Some((
-                                    "markers cannot be deleted".to_string(),
+                                    "system prompts cannot be deleted".to_string(),
                                     true,
                                 ));
                             } else {
@@ -2014,5 +2048,62 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
             )),
             footer,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn form_fields_preserve_whitespace_and_accept_st_values() {
+        let mut p = preset::Preset::default();
+        PresetField::ContinuePostfix.set(&mut p, " ").unwrap();
+        assert_eq!(p.continue_postfix, " ");
+        PresetField::ContinuePostfix.set(&mut p, "\n\n").unwrap();
+        assert_eq!(p.continue_postfix, "\n\n");
+        PresetField::ImpersonationPrompt.set(&mut p, " lead ").unwrap();
+        assert_eq!(p.impersonation_prompt, " lead ");
+        PresetField::AssistantImpersonation.set(&mut p, " ai ").unwrap();
+        assert_eq!(p.assistant_impersonation, " ai ");
+
+        // names_behavior accepts ST's NONE (-1) as well as 0/1/2 and steps
+        // through all four values.
+        for v in ["-1", "0", "1", "2"] {
+            PresetField::NamesBehavior.set(&mut p, v).unwrap();
+            assert_eq!(p.names_behavior.to_string(), v);
+        }
+        assert!(PresetField::NamesBehavior.set(&mut p, "3").is_err());
+        p.names_behavior = -1;
+        assert!(PresetField::NamesBehavior.step(&mut p, 1));
+        assert_eq!(p.names_behavior, 0);
+        assert!(PresetField::NamesBehavior.step(&mut p, -1));
+        assert_eq!(p.names_behavior, -1);
+
+        // show_thoughts is exposed and toggles.
+        assert!(PRESET_FIELDS.contains(&PresetField::ShowThoughts));
+        assert!(PRESET_FIELDS.contains(&PresetField::AssistantImpersonation));
+        p.show_thoughts = true;
+        assert!(PresetField::ShowThoughts.step(&mut p, 1));
+        assert!(!p.show_thoughts);
+        PresetField::ShowThoughts.set(&mut p, "on").unwrap();
+        assert!(p.show_thoughts);
+    }
+
+    #[test]
+    fn block_content_whitespace_and_depth_cap() {
+        let mut b = preset::PromptBlock::default();
+        BlockField::Content.set(&mut b, "  keep\n\n").unwrap();
+        assert_eq!(b.content, "  keep\n\n");
+        BlockField::Depth.set(&mut b, "999999").unwrap();
+        assert_eq!(b.injection_depth, preset::MAX_INJECTION_DEPTH as i64);
+        BlockField::Depth.set(&mut b, "-5").unwrap();
+        assert_eq!(b.injection_depth, 0);
+        assert!(BlockField::Depth.set(&mut b, "nope").is_err());
+    }
+
+    #[test]
+    fn vars_tab_is_labelled_as_preset_text_variables() {
+        assert!(PresetScreenKind::TABS[2].contains("preset vars"));
     }
 }

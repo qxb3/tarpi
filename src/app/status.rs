@@ -161,6 +161,9 @@ impl App {
                     preset: self.chat_session.preset.as_ref(),
                     impersonate: false,
                     regex_engine: Some(&self.chat_session.regex_engine),
+                    local_variables: self.chat_session.chat.header().variables(),
+                    global_variables: self.runtime.config.global_variables().to_vec(),
+                    dry_run: true,
                 })
                 .prompt
             }

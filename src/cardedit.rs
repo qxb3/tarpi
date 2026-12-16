@@ -59,10 +59,12 @@ pub const ROLES: &[(&str, &str)] = &[
 
 /// The on / off row of the `/memory` form.
 pub const ON_OFF: &[(&str, &str)] = &[("off", "Off"), ("on", "On")];
-/// `names_behavior`: 0 = no names (classic), 1 = the `name` field,
-/// 2 = a `Name:` prefix on every turn (see textgen's hmsg_to_chat).
+/// `names_behavior`: -1 = none (never add names), 0 = default (prefix
+/// non-self speakers), 1 = the `name` field (completion), 2 = a `Name:`
+/// prefix on every turn (content). Mirrors SillyTavern's enum.
 pub const NAMES_BEHAVIOR: &[(&str, &str)] = &[
-    ("0", "Off (classic)"),
+    ("-1", "None"),
+    ("0", "Default"),
     ("1", "Name field"),
     ("2", "Prefix names"),
 ];

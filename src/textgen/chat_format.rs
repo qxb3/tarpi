@@ -33,6 +33,7 @@ pub(super) fn chat_msg(role: &str, content: &str) -> ChatMsg {
 /// turn per speaker; lines before the first named turn are narration and
 /// become the block's system message. Blocks stay non-empty here; callers
 /// budget by dropping whole blocks.
+#[allow(dead_code)]
 pub(super) fn example_turn_blocks(
     examples: &[String],
     example_sep: &str,
@@ -92,49 +93,188 @@ pub(super) fn example_turn_blocks(
     ex_blocks
 }
 
-/// One history-shaped message as a chat message, or `None` when it is blank.
-/// `names_behavior` is the preset's: 0 = no names (the classic builder's
-/// behaviour, including keeping a third speaker's name in front of their
-/// words so the role alone does not misattribute them), 1 = the `name`
-/// field for the user/character, 2 = a `Name:` prefix on every turn.
-pub(super) fn hmsg_to_chat(m: &HMsg, user: &str, ch: &str, names_behavior: i64) -> Option<ChatMsg> {
-    let content = m.mes.trim_end();
-    if content.trim().is_empty() {
+/// ST's `sanitizeName` (OpenAI's `name` field only takes
+/// `[a-zA-Z0-9_]{1,64}`).
+pub(super) fn sanitize_name(name: &str) -> String {
+    // ST replace(/[^a-zA-Z0-9_]/g, '_').substring(0, 64) counts UTF-16
+    // code units; non-ASCII units become '_' so the result is ASCII.
+    name.encode_utf16()
+        .take(64)
+        .map(|u| {
+            let c = char::from_u32(u as u32).unwrap_or('_');
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// A fixed prompt block or depth injection as a chat message. ST does not
+/// apply `names_behavior` or trailing-whitespace trimming to these.
+pub(super) fn fixed_to_chat(m: &HMsg) -> Option<ChatMsg> {
+    if m.mes.is_empty() {
         return None;
     }
-    let name = m.name.as_deref().unwrap_or("");
-    let third_party = m.role != "system" && !name.is_empty() && name != user && name != ch;
-    if m.role != "system" && !name.is_empty() && names_behavior == 2 {
-        return Some(chat_msg(m.role, &format!("{}: {}", name, content)));
+    let mut msg = chat_msg(m.role, &m.mes);
+    // Fixed blocks never get names_behavior, but an explicit name (narrator
+    // etc.) is not set by ST either; keep it empty.
+    msg.name = None;
+    Some(msg)
+}
+
+/// One history message as a chat message. `names_behavior` follows ST's
+/// `character_names_behavior`: -1 NONE, 0 DEFAULT, 1 COMPLETION (`name`
+/// field), 2 CONTENT (`Name:` prefix).
+pub(super) fn history_to_chat(
+    m: &HMsg,
+    user: &str,
+    ch: &str,
+    names_behavior: i64,
+) -> Option<ChatMsg> {
+    let content = &m.mes;
+    if content.is_empty() {
+        return None;
     }
-    if m.role != "system"
-        && !name.is_empty()
-        && names_behavior == 1
-        && (name == user || name == ch)
-    {
-        return Some(ChatMsg {
-            role: m.role.to_string(),
-            content: content.to_string(),
-            name: Some(name.to_string()),
-        });
-    }
-    // A speaker who is neither the user nor the character (a narrator in
-    // an imported chat, a renamed card) would be misattributed to one of
-    // them by the role alone: keep their name in front of their words.
-    // (The `name` field is not used instead: the OpenAI API only allows
-    // [A-Za-z0-9_-] there, and names with spaces would be refused.)
-    let content = if third_party {
-        format!("{}: {}", name, content)
+    let raw_name = m.name.as_deref().unwrap_or("");
+    let display_name = if !raw_name.is_empty() {
+        raw_name
+    } else if m.is_user {
+        user
+    } else if m.role == "assistant" {
+        ch
     } else {
-        content.to_string()
+        ""
     };
-    Some(chat_msg(m.role, &content))
+    match names_behavior {
+        -1 => Some(chat_msg(m.role, content)),
+        2 => {
+            if m.role != "system" && !display_name.is_empty() {
+                Some(chat_msg(m.role, &format!("{}: {}", display_name, content)))
+            } else {
+                Some(chat_msg(m.role, content))
+            }
+        }
+        1 => {
+            let mut msg = chat_msg(m.role, content);
+            if !display_name.is_empty() {
+                msg.name = Some(sanitize_name(display_name));
+            }
+            Some(msg)
+        }
+        0 => {
+            // DEFAULT: ST only prefixes in groups (not supported) or for a
+            // force_avatar/send-as speaker whose name differs from the user.
+            let send_as = m.role != "system"
+                && m.force_avatar
+                && !display_name.is_empty()
+                && display_name != user;
+            let content = if send_as {
+                format!("{}: {}", display_name, content)
+            } else {
+                content.clone()
+            };
+            Some(chat_msg(m.role, &content))
+        }
+        _ => Some(chat_msg(m.role, content)),
+    }
+}
+
+/// Back-compat wrapper used by the classic chat builder.
+pub(super) fn hmsg_to_chat(m: &HMsg, user: &str, ch: &str, names_behavior: i64) -> Option<ChatMsg> {
+    history_to_chat(m, user, ch, names_behavior)
+}
+
+/// ST's `setOpenAIMessageExamples`: split the card's examples on `<START>`,
+/// parse each block with `parseExampleIntoIndividual`, and build system
+/// messages named `example_user` / `example_assistant`, each block preceded
+/// by a `new_example_chat_prompt` system message.
+pub(super) fn st_example_blocks(
+    raw_examples: &str,
+    user: &str,
+    ch: &str,
+    heading: &str,
+) -> Vec<Vec<ChatMsg>> {
+    let raw = raw_examples.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("<START>") {
+        return Vec::new();
+    }
+    let text = if raw.to_ascii_lowercase().starts_with("<start>") {
+        raw.to_string()
+    } else {
+        format!("<START>\n{}", raw)
+    };
+    let lower = text.to_ascii_lowercase();
+    let starts: Vec<usize> = lower.match_indices("<start>").map(|(i, _)| i).collect();
+    let mut blocks: Vec<String> = Vec::new();
+    for (n, &start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(text.len());
+        let block = text[start + 7..end].trim();
+        blocks.push(format!("<START>\n{}\n", block));
+    }
+    let mut out: Vec<Vec<ChatMsg>> = Vec::new();
+    for item in blocks {
+        let replaced = crate::textgen::replace_ci(&item, "<START>", "{Example Dialogue:}").replace('\r', "");
+        let mut result: Vec<ChatMsg> = Vec::new();
+        let mut cur: Vec<&str> = Vec::new();
+        let mut in_user = false;
+        let mut in_bot = false;
+        let user_prefix = format!("{}:", user);
+        let bot_prefix = format!("{}:", ch);
+        let add = |name_prefix: &str,
+                   content_lines: &mut Vec<&str>,
+                   role_name: &str,
+                   result: &mut Vec<ChatMsg>| {
+            let joined = content_lines.join("\n").replacen(name_prefix, "", 1);
+            let content = joined.trim().to_string();
+            if !content.is_empty() {
+                result.push(ChatMsg {
+                    role: "system".to_string(),
+                    content,
+                    name: Some(role_name.to_string()),
+                });
+            }
+            content_lines.clear();
+        };
+        let lines: Vec<&str> = replaced.split('\n').collect();
+        for &cur_str in lines.iter().skip(1) {
+            if cur_str.starts_with(&user_prefix) {
+                in_user = true;
+                if in_bot {
+                    add(&bot_prefix, &mut cur, "example_assistant", &mut result);
+                }
+                in_bot = false;
+            } else if cur_str.starts_with(&bot_prefix) {
+                in_bot = true;
+                if in_user {
+                    add(&user_prefix, &mut cur, "example_user", &mut result);
+                }
+                in_user = false;
+            }
+            cur.push(cur_str);
+        }
+        if in_user {
+            add(&user_prefix, &mut cur, "example_user", &mut result);
+        } else if in_bot {
+            add(&bot_prefix, &mut cur, "example_assistant", &mut result);
+        }
+        let mut msgs: Vec<ChatMsg> = Vec::new();
+        if !heading.is_empty() {
+            msgs.push(chat_msg("system", heading));
+        }
+        msgs.extend(result);
+        if !msgs.is_empty() {
+            out.push(msgs);
+        }
+    }
+    out
 }
 
 /// The built-in continue instruction for chat-completion requests: the
 /// final user message after the partial assistant turn (see
 /// `build_chat_messages`).
-pub(super) const DEFAULT_CONTINUE_NUDGE: &str = "[Continue your last message seamlessly from exactly where it stopped \u{2014} same sentence, same speaker, same point of view, without repeating its original content. Do not start a new sentence unless the last one was already complete. Output only the continuation.]";
+pub(super) const DEFAULT_CONTINUE_NUDGE: &str = crate::preset::DEFAULT_CONTINUE_NUDGE;
 
 /// The messages of a chat-completion request, built from the same parts as the
 /// text prompt: the story string (system prompt, card, persona, lorebooks,
@@ -145,8 +285,7 @@ pub(super) const DEFAULT_CONTINUE_NUDGE: &str = "[Continue your last message sea
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_chat_messages(
     story: &str,
-    examples: &[String],
-    example_sep: &str,
+    raw_examples: &str,
     examples_in_story: bool,
     msgs: &[HMsg],
     user: &str,
@@ -163,14 +302,16 @@ pub(super) fn build_chat_messages(
         head.push(chat_msg("system", system));
     }
 
-    // Example dialogue: a `Name: text` block becomes one turn per speaker. A
-    // template that already puts {{mesExamples}} in the story string keeps
-    // them there (sending them twice would be wrong, and confusing). Blocks
-    // stay together: trimming drops whole blocks, never half an exchange
-    // (which would leave a dangling question as the last example turn).
+    // ST Chat Completion examples: system messages named example_user /
+    // example_assistant, each block preceded by [Example Chat].
     let mut ex_blocks: Vec<Vec<ChatMsg>> = Vec::new();
     if !strip_examples && !examples_in_story {
-        ex_blocks = example_turn_blocks(examples, example_sep, user, ch);
+        ex_blocks = st_example_blocks(
+            raw_examples,
+            user,
+            ch,
+            crate::preset::DEFAULT_NEW_EXAMPLE,
+        );
     }
 
     let mut hist: Vec<ChatMsg> = Vec::new();
@@ -179,19 +320,13 @@ pub(super) fn build_chat_messages(
             hist.push(cm);
         }
     }
-    let cont = continue_text.trim_end();
-    if !cont.is_empty() {
-        // The reply being continued is an assistant turn, and the final
-        // user message asks for its continuation, output only. A trailing
-        // assistant turn alone (native prefill) is dropped or ignored by
-        // many hosted chat gateways — refuseless/GLM among them, verified
-        // live: the model restarted the reply from scratch — while this
-        // shape is kept in context everywhere and still continues it.
-        hist.push(chat_msg("assistant", cont));
-        hist.push(chat_msg("user", DEFAULT_CONTINUE_NUDGE));
+    if !continue_text.is_empty() {
+        hist.push(chat_msg("assistant", continue_text));
+        hist.push(chat_msg("system", DEFAULT_CONTINUE_NUDGE));
     }
 
-    // ---- budget: examples go first (unless pinned), then the oldest messages
+    // ST budget priority: pinned examples are added first, otherwise
+    // history is added first and examples take whatever room is left.
     let cpt = if chars_per_token < 1.0 {
         3.2
     } else {
@@ -199,32 +334,35 @@ pub(super) fn build_chat_messages(
     };
     let budget = max_prompt as f32 * cpt;
     let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
-    let mut ex_blocks_n = ex_blocks.len();
+    let fixed_chars: usize = head.iter().map(chars).sum();
+    let ex_chars: Vec<usize> = ex_blocks.iter().map(|b| b.iter().map(chars).sum()).collect();
+    let hist_chars: Vec<usize> = hist.iter().map(chars).collect();
+    let mut ex_n = ex_blocks.len();
+    let mut ex_sum: usize = ex_chars.iter().sum();
     let mut start = 0usize;
-    loop {
-        let total: usize = head
-            .iter()
-            .chain(ex_blocks[..ex_blocks_n].iter().flatten())
-            .chain(hist[start..].iter())
-            .map(chars)
-            .sum();
-        if total as f32 <= budget {
-            break;
+    let mut hist_sum: usize = hist_chars.iter().sum();
+    if pin_examples {
+        while (fixed_chars + ex_sum) as f32 > budget && ex_n > 0 {
+            ex_n -= 1;
+            ex_sum -= ex_chars[ex_n];
         }
-        if !pin_examples && ex_blocks_n > 0 {
-            ex_blocks_n -= 1;
-            continue;
-        }
-        // Never drop the last message: a request needs something to answer.
-        if start + 1 < hist.len() {
+        while (fixed_chars + ex_sum + hist_sum) as f32 > budget && start < hist_chars.len() {
+            hist_sum -= hist_chars[start];
             start += 1;
-            continue;
         }
-        break;
+    } else {
+        while (fixed_chars + hist_sum) as f32 > budget && start < hist_chars.len() {
+            hist_sum -= hist_chars[start];
+            start += 1;
+        }
+        while (fixed_chars + hist_sum + ex_sum) as f32 > budget && ex_n > 0 {
+            ex_n -= 1;
+            ex_sum -= ex_chars[ex_n];
+        }
     }
 
     let mut out = head;
-    for block in ex_blocks.into_iter().take(ex_blocks_n) {
+    for block in ex_blocks.into_iter().take(ex_n) {
         out.extend(block);
     }
     let history_start = out.len();

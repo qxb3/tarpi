@@ -537,6 +537,10 @@ pub struct Connection {
     /// hand in `/api`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset_stamp: String,
+    /// Stable id of the preset whose samplers were last applied (so a
+    /// renamed preset can still be resolved when clearing them).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset_id: String,
 }
 
 impl Connection {
@@ -550,6 +554,7 @@ impl Connection {
             api_key: String::new(),
             params: Map::new(),
             preset_stamp: String::new(),
+            preset_id: String::new(),
         })
     }
 

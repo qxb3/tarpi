@@ -30,10 +30,12 @@ pub const MAX_BLOCKS: usize = 512;
 /// Most regex scripts a preset may carry (also the compile cap in
 /// `regexscript`).
 pub const MAX_SCRIPTS: usize = 64;
+/// ST `MAX_INJECTION_DEPTH`: upper bound for a block depth injection.
+pub const MAX_INJECTION_DEPTH: usize = 10000;
 
 /// ST's own defaults for the prompt strings a preset may leave out.
 pub const DEFAULT_CONTINUE_NUDGE: &str =
-    "[Continue your last message seamlessly from exactly where it stopped \u{2014} same sentence, same speaker, same point of view, without repeating its original content. Do not start a new sentence unless the last one was already complete. Output only the continuation.]";
+    "[Continue your last message without repeating its original content.]";
 pub const DEFAULT_NEW_CHAT: &str = "[Start a new Chat]";
 pub const DEFAULT_NEW_EXAMPLE: &str = "[Example Chat]";
 /// Id of the built-in default preset: `none`, tarpi's classic prompt as a
@@ -49,12 +51,13 @@ pub const NONE_ID: &str = "none";
 /// and stores no reasoning, like the classic prompt.
 fn starter_blocks() -> Vec<PromptBlock> {
     fn marker(identifier: &str, name: &str) -> PromptBlock {
+        let editable_system = matches!(identifier, "main" | "jailbreak");
         PromptBlock {
             identifier: identifier.to_string(),
             name: name.to_string(),
             role: "system".to_string(),
-            marker: true,
-            system_prompt: identifier == "main",
+            marker: !editable_system,
+            system_prompt: true,
             ..Default::default()
         }
     }
@@ -73,6 +76,98 @@ fn starter_blocks() -> Vec<PromptBlock> {
     .iter()
     .map(|(id, name)| marker(id, name))
     .collect()
+}
+
+
+/// SillyTavern's stock system prompts (`chatCompletionDefaultPrompts`).
+/// Added when a preset file leaves them out (ST's
+/// `checkForMissingPrompts` / empty-prompts fallback).
+fn default_chat_prompts() -> Vec<PromptBlock> {
+    let b = |identifier: &str, name: &str, content: &str, marker: bool, system_prompt: bool| PromptBlock {
+        identifier: identifier.to_string(),
+        name: name.to_string(),
+        role: "system".to_string(),
+        content: content.to_string(),
+        marker,
+        system_prompt,
+        ..Default::default()
+    };
+    vec![
+        b(
+            "main",
+            "Main Prompt",
+            "Write {{char}}'s next reply in a fictional chat between {{charIfNotGroup}} and {{user}}.",
+            false,
+            true,
+        ),
+        b("nsfw", "Auxiliary Prompt", "", false, true),
+        b("dialogueExamples", "Chat Examples", "", true, true),
+        b("jailbreak", "Post-History Instructions", "", false, true),
+        b("chatHistory", "Chat History", "", true, true),
+        b("worldInfoAfter", "World Info (after)", "", true, true),
+        b("worldInfoBefore", "World Info (before)", "", true, true),
+        b(
+            "enhanceDefinitions",
+            "Enhance Definitions",
+            "If you have more knowledge of {{char}}, add to the character's lore and personality to enhance them but keep the Character Sheet's definitions absolute.",
+            false,
+            true,
+        ),
+        b("charDescription", "Char Description", "", true, true),
+        b("charPersonality", "Char Personality", "", true, true),
+        b("scenario", "Scenario", "", true, true),
+        b("personaDescription", "Persona Description", "", true, true),
+    ]
+}
+
+/// SillyTavern's default global prompt order (`promptManagerDefaultPromptOrder`).
+fn default_prompt_order() -> Vec<OrderEntry> {
+    [
+        ("main", true),
+        ("worldInfoBefore", true),
+        ("personaDescription", true),
+        ("charDescription", true),
+        ("charPersonality", true),
+        ("scenario", true),
+        ("enhanceDefinitions", false),
+        ("nsfw", true),
+        ("worldInfoAfter", true),
+        ("dialogueExamples", true),
+        ("chatHistory", true),
+        ("jailbreak", true),
+    ]
+    .iter()
+    .map(|(identifier, enabled)| OrderEntry {
+        identifier: (*identifier).to_string(),
+        enabled: *enabled,
+    })
+    .collect()
+}
+
+fn sanitize_defaults(prompts: &mut Vec<PromptBlock>, prompt_order: &mut Vec<OrderGroup>) {
+    let has_global = prompt_order
+        .iter()
+        .any(|g| g.character_id == 100001 && !g.order.is_empty());
+    if !has_global {
+        let order = default_prompt_order();
+        if let Some(g) = prompt_order.iter_mut().find(|g| g.character_id == 100001) {
+            g.order = order;
+        } else {
+            prompt_order.push(OrderGroup {
+                character_id: 100001,
+                order,
+            });
+        }
+    }
+    if prompts.is_empty() {
+        *prompts = default_chat_prompts();
+    } else {
+        for d in default_chat_prompts() {
+            if !prompts.iter().any(|p| p.identifier == d.identifier) {
+                prompts.push(d);
+            }
+        }
+    }
 }
 
 pub fn none_preset() -> Preset {
@@ -139,7 +234,7 @@ pub fn none_preset_in(dir: &Path) -> Preset {
 
 /// The impersonation prompt `/impersonate` falls back to when the active
 /// preset carries none (or none is active).
-pub const DEFAULT_IMPERSONATION_PROMPT: &str = "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Write 1 reply only. Don't write as {{char}} or system. Don't describe actions of {{char}}.]";
+pub const DEFAULT_IMPERSONATION_PROMPT: &str = "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]";
 
 // --------------------------------------------------------------------- types
 
@@ -252,11 +347,17 @@ pub struct RegexScript {
     pub find_regex: String,
     pub replace_string: String,
     pub trim_strings: Vec<String>,
-    /// ST placements: 1 user messages, 2 AI messages, 4 world info.
+    /// ST placements: 1 user messages, 2 AI messages, 5 world info
+    /// (4 is legacy `sendAs`, 6 reasoning).
     pub placement: Vec<i64>,
     pub disabled: bool,
     pub markdown_only: bool,
     pub prompt_only: bool,
+    /// ST `runOnEdit`: run this script when a message is edited. Default
+    /// false, like ST.
+    pub run_on_edit: bool,
+    /// ST `substituteRegex`: 0 none, 1 raw macros, 2 escaped macros.
+    pub substitute_regex: i64,
     pub min_depth: Option<i64>,
     pub max_depth: Option<i64>,
     extra: Map<String, Value>,
@@ -285,6 +386,8 @@ impl RegexScript {
         m.insert("disabled".into(), json!(self.disabled));
         m.insert("markdownOnly".into(), json!(self.markdown_only));
         m.insert("promptOnly".into(), json!(self.prompt_only));
+        m.insert("runOnEdit".into(), json!(self.run_on_edit));
+        m.insert("substituteRegex".into(), json!(self.substitute_regex));
         if let Some(v) = self.min_depth {
             m.insert("minDepth".into(), json!(v));
         }
@@ -312,6 +415,7 @@ pub struct Preset {
     pub continue_postfix: String,
     pub send_if_empty: String,
     pub assistant_prefill: String,
+    pub assistant_impersonation: String,
     pub impersonation_prompt: String,
     // ---- behaviour switches
     /// 0 none, 1 `name` field, 2 `Name:` prefix (chat path only).
@@ -339,15 +443,16 @@ impl Default for Preset {
             name: String::new(),
             prompts: Vec::new(),
             prompt_order: Vec::new(),
-            wi_format: String::new(),
-            scenario_format: String::new(),
-            personality_format: String::new(),
+            wi_format: "{0}".to_string(),
+            scenario_format: "{{scenario}}".to_string(),
+            personality_format: "{{personality}}".to_string(),
             new_chat_prompt: DEFAULT_NEW_CHAT.to_string(),
             new_example_chat_prompt: DEFAULT_NEW_EXAMPLE.to_string(),
             continue_nudge_prompt: DEFAULT_CONTINUE_NUDGE.to_string(),
-            continue_postfix: String::new(),
+            continue_postfix: " ".to_string(),
             send_if_empty: String::new(),
             assistant_prefill: String::new(),
+            assistant_impersonation: String::new(),
             impersonation_prompt: String::new(),
             names_behavior: 0,
             continue_prefill: false,
@@ -402,6 +507,7 @@ const KNOWN_TOP: &[&str] = &[
     "continue_postfix",
     "send_if_empty",
     "assistant_prefill",
+    "assistant_impersonation",
     "impersonation_prompt",
     "names_behavior",
     "continue_prefill",
@@ -436,6 +542,8 @@ const SCRIPT_KNOWN: &[&str] = &[
     "disabled",
     "markdownOnly",
     "promptOnly",
+    "runOnEdit",
+    "substituteRegex",
     "minDepth",
     "maxDepth",
 ];
@@ -482,7 +590,8 @@ fn parse_block(v: &Value) -> PromptBlock {
         content: jstr(v, "content"),
         marker: jbool(v, "marker", false),
         injection_position: ji64(v, "injection_position", 0),
-        injection_depth: ji64(v, "injection_depth", 4),
+        injection_depth: ji64(v, "injection_depth", 4)
+            .clamp(0, MAX_INJECTION_DEPTH as i64),
         injection_order: ji64(v, "injection_order", 100),
         injection_trigger: str_list(v.get("injection_trigger")),
         forbid_overrides: jbool(v, "forbid_overrides", false),
@@ -512,6 +621,11 @@ fn parse_script(v: &Value) -> RegexScript {
         disabled: jbool(v, "disabled", false),
         markdown_only: jbool(v, "markdownOnly", false),
         prompt_only: jbool(v, "promptOnly", false),
+        run_on_edit: jbool(v, "runOnEdit", false),
+        substitute_regex: {
+            let n = ji64(v, "substituteRegex", 0);
+            if (0..=2).contains(&n) { n } else { 0 }
+        },
         min_depth: depth("minDepth"),
         max_depth: depth("maxDepth"),
         extra: extras_of(v, SCRIPT_KNOWN),
@@ -566,12 +680,12 @@ impl Preset {
         } else {
             "preset".to_string()
         };
-        let prompts: Vec<PromptBlock> = v
+        let mut prompts: Vec<PromptBlock> = v
             .get("prompts")
             .and_then(|p| p.as_array())
             .map(|a| a.iter().filter(|x| x.is_object()).map(parse_block).collect())
             .unwrap_or_default();
-        let prompt_order: Vec<OrderGroup> = v
+        let mut prompt_order: Vec<OrderGroup> = v
             .get("prompt_order")
             .and_then(|p| p.as_array())
             .map(|groups| {
@@ -597,6 +711,7 @@ impl Preset {
                     .collect()
             })
             .unwrap_or_default();
+        sanitize_defaults(&mut prompts, &mut prompt_order);
         let ext = v.get("extensions").cloned().unwrap_or(Value::Null);
         let regex_scripts: Vec<RegexScript> = ext
             .get("regex_scripts")
@@ -619,18 +734,19 @@ impl Preset {
             name,
             prompts,
             prompt_order,
-            wi_format: opt_str("wi_format", ""),
-            scenario_format: opt_str("scenario_format", ""),
-            personality_format: opt_str("personality_format", ""),
+            wi_format: opt_str("wi_format", "{0}"),
+            scenario_format: opt_str("scenario_format", "{{scenario}}"),
+            personality_format: opt_str("personality_format", "{{personality}}"),
             new_chat_prompt: opt_str("new_chat_prompt", DEFAULT_NEW_CHAT),
             new_example_chat_prompt: opt_str("new_example_chat_prompt", DEFAULT_NEW_EXAMPLE),
             continue_nudge_prompt: opt_str(
                 "continue_nudge_prompt",
                 DEFAULT_CONTINUE_NUDGE,
             ),
-            continue_postfix: opt_str("continue_postfix", ""),
+            continue_postfix: opt_str("continue_postfix", " "),
             send_if_empty: opt_str("send_if_empty", ""),
             assistant_prefill: opt_str("assistant_prefill", ""),
+            assistant_impersonation: opt_str("assistant_impersonation", ""),
             impersonation_prompt: opt_str("impersonation_prompt", ""),
             names_behavior: ji64(v, "names_behavior", 0),
             continue_prefill: jbool(v, "continue_prefill", false),
@@ -687,6 +803,7 @@ impl Preset {
         put(&mut m, "continue_postfix", &self.continue_postfix);
         put(&mut m, "send_if_empty", &self.send_if_empty);
         put(&mut m, "assistant_prefill", &self.assistant_prefill);
+        put(&mut m, "assistant_impersonation", &self.assistant_impersonation);
         put(&mut m, "impersonation_prompt", &self.impersonation_prompt);
         m.insert("names_behavior".into(), json!(self.names_behavior));
         m.insert("continue_prefill".into(), json!(self.continue_prefill));
@@ -724,7 +841,25 @@ impl Preset {
     /// the order are inactive and do not appear.
     pub fn ordered_blocks(&self) -> Vec<(&PromptBlock, bool)> {
         let Some(group) = self.chosen_order() else {
-            return self.prompts.iter().map(|b| (b, true)).collect();
+            // ST's sanitizeServiceSettings fills the missing global order with
+            // its default order (and adds the missing default prompts).
+            let fallback = default_prompt_order();
+            let mut out = Vec::new();
+            let mut seen: HashSet<&str> = HashSet::new();
+            for e in &fallback {
+                if !seen.insert(e.identifier.as_str()) {
+                    continue;
+                }
+                if let Some(b) = self.block(&e.identifier) {
+                    out.push((b, e.enabled));
+                }
+            }
+            for b in &self.prompts {
+                if seen.insert(b.identifier.as_str()) {
+                    out.push((b, true));
+                }
+            }
+            return out;
         };
         let mut out = Vec::new();
         let mut seen: HashSet<&str> = HashSet::new();
@@ -763,14 +898,20 @@ impl Preset {
     /// the preset carries none.
     fn ensure_group(&mut self) -> &mut OrderGroup {
         if self.prompt_order.is_empty() {
-            let order = self
-                .prompts
-                .iter()
-                .map(|b| OrderEntry {
-                    identifier: b.identifier.clone(),
-                    enabled: true,
-                })
+            let mut seen = HashSet::new();
+            let mut order: Vec<OrderEntry> = default_prompt_order()
+                .into_iter()
+                .filter(|e| self.block(&e.identifier).is_some())
+                .filter(|e| seen.insert(e.identifier.clone()))
                 .collect();
+            for b in &self.prompts {
+                if seen.insert(b.identifier.clone()) {
+                    order.push(OrderEntry {
+                        identifier: b.identifier.clone(),
+                        enabled: true,
+                    });
+                }
+            }
             self.prompt_order.push(OrderGroup {
                 character_id: 100001,
                 order,
@@ -828,6 +969,7 @@ impl Preset {
                 role.to_string()
             },
             content: content.to_string(),
+            system_prompt: false,
             ..PromptBlock::default()
         });
         self.ensure_group().order.push(OrderEntry {
@@ -843,7 +985,9 @@ impl Preset {
         let Some(pos) = self.prompts.iter().position(|b| b.identifier == identifier) else {
             return false;
         };
-        if self.prompts[pos].marker || PromptBlock::is_marker_name(identifier) {
+        // ST's isPromptDeletionAllowed: only a user prompt
+        // (`system_prompt === false`) may be deleted.
+        if self.prompts[pos].system_prompt {
             return false;
         }
         self.prompts.remove(pos);
@@ -861,7 +1005,10 @@ impl Preset {
         let mut state = crate::prompt::MacroState::new();
         let ctx = crate::prompt::Ctx::default();
         for (block, enabled) in self.ordered_blocks() {
-            if !enabled || !block.injection_trigger.is_empty() {
+            if !enabled
+                || (!block.injection_trigger.is_empty()
+                    && !block.injection_trigger.iter().any(|t| t == "normal"))
+            {
                 continue;
             }
             let _ = crate::prompt::subst_s(&block.content, &ctx, &mut state);
@@ -1096,7 +1243,7 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
     } else if !p.prompts.is_empty() {
         out.push(mk_lint(
             LintLevel::Note,
-            "no prompt_order in the file: blocks run in file order",
+            "no prompt_order in the file: using SillyTavern's default order",
         ));
     }
     // Markers with content are ignored by ST semantics.
@@ -1117,7 +1264,14 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
             ));
         }
     }
-    flag(p, &mut out, "media_inlining", "media inlining");
+    // `media_inlining` defaults to true in ST presets (including the stock
+    // Default), so warning on it is noise; tarpi does not inline media.
+    if p.field("max_context_unlocked") == Some(&json!(true)) {
+        out.push(mk_lint(
+            LintLevel::Note,
+            "max_context_unlocked is a UI-only ST switch: the connection's context size is used",
+        ));
+    }
     flag(p, &mut out, "function_calling", "function calling");
     flag(p, &mut out, "enable_web_search", "web search");
     flag(p, &mut out, "request_images", "image requests");
@@ -1130,12 +1284,16 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
             ));
         }
     }
-    if !p.field_str("new_group_chat_prompt").unwrap_or("").trim().is_empty()
-        || !jstr(&Value::Object(p.extra.clone()), "group_nudge_prompt").trim().is_empty()
+    let group_prompt = p.field_str("new_group_chat_prompt").unwrap_or("").trim();
+    let group_nudge = p.field_str("group_nudge_prompt").unwrap_or("").trim();
+    let default_group_prompt = "[Start a new group chat. Group members: {{group}}]";
+    let default_group_nudge = "[Write the next reply only as {{char}}.]";
+    if (!group_prompt.is_empty() && group_prompt != default_group_prompt)
+        || (!group_nudge.is_empty() && group_nudge != default_group_nudge)
     {
         out.push(mk_lint(
             LintLevel::Warn,
-            "group-chat prompts are present; group chats are not supported yet",
+            "custom group-chat prompts are present; group chats are not supported yet",
         ));
     }
     out
@@ -1176,7 +1334,10 @@ pub fn lint_full(p: &Preset, provider: Option<&dyn crate::conn::Provider>) -> Ve
     let mut state = crate::prompt::MacroState::new();
     let mut residue: Vec<String> = Vec::new();
     for (block, enabled) in p.ordered_blocks() {
-        if !enabled {
+        if !enabled
+            || (!block.injection_trigger.is_empty()
+                && !block.injection_trigger.iter().any(|t| t == "normal"))
+        {
             continue;
         }
         let text = crate::prompt::subst_s(&block.content, &ctx, &mut state);
@@ -1201,22 +1362,6 @@ pub fn lint_full(p: &Preset, provider: Option<&dyn crate::conn::Provider>) -> Ve
     let engine = crate::regexscript::RegexEngine::from_scripts(&p.regex_scripts);
     for e in &engine.errors {
         out.push(mk_lint(LintLevel::Warn, e.clone()));
-    }
-    let triggered: Vec<&str> = p
-        .prompts
-        .iter()
-        .filter(|b| !b.injection_trigger.is_empty())
-        .map(|b| b.name.as_str())
-        .collect();
-    if !triggered.is_empty() {
-        out.push(mk_lint(
-            LintLevel::Note,
-            format!(
-                "{} block(s) carry injection triggers (not supported yet, skipped): {}",
-                triggered.len(),
-                triggered.iter().take(4).copied().collect::<Vec<_>>().join(", ")
-            ),
-        ));
     }
     out
 }
@@ -1700,6 +1845,11 @@ pub fn apply_to_connection(p: &Preset, conn: &mut crate::conn::Connection) -> Sa
         }
     }
     conn.preset_stamp = p.name.clone();
+    conn.preset_id = if p.id.trim().is_empty() {
+        p.name.clone()
+    } else {
+        p.id.clone()
+    };
     map
 }
 
@@ -1719,8 +1869,16 @@ const KNOWN_SAMPLER_KEYS: &[&str] = &[
     "seed",
     "max_context",
     "max_tokens",
+    "n_predict",
+    "num_predict",
+    "stream",
     "reasoning_effort",
+    "verbosity",
+    "logit_bias",
 ];
+
+/// Extra-body keys a preset application may have merged.
+const KNOWN_EXTRA_KEYS: &[&str] = &["reasoning_effort", "verbosity", "logit_bias"];
 
 /// Remove the sampler keys a previous preset stamped onto `conn`
 /// (item 2: switching presets must not leave the old preset's samplers
@@ -1743,7 +1901,21 @@ pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str)
         conn.preset_stamp.clear();
         return;
     };
-    let old = list().into_iter().find(|p| p.name == old_name);
+    // Resolve by ID first (preset names can change after application), then
+    // fall back to a display-name match for older api.yaml stamps.
+    let all = list();
+    let old = if conn.preset_id.trim().is_empty() {
+        None
+    } else {
+        all.iter()
+            .find(|p| p.id == conn.preset_id)
+            .cloned()
+    }
+    .or_else(|| {
+        all.iter()
+            .find(|p| p.id == old_name || p.name == old_name)
+            .cloned()
+    });
     let (keys, extra_keys): (Vec<String>, Vec<String>) = match &old {
         Some(p) => {
             let m = sampler_map(p, provider);
@@ -1752,7 +1924,10 @@ pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str)
                 m.extra_fields.iter().map(|(k, _)| k.clone()).collect(),
             )
         }
-        None => (KNOWN_SAMPLER_KEYS.iter().map(|s| s.to_string()).collect(), Vec::new()),
+        None => (
+            KNOWN_SAMPLER_KEYS.iter().map(|s| s.to_string()).collect(),
+            KNOWN_EXTRA_KEYS.iter().map(|s| s.to_string()).collect(),
+        ),
     };
     for k in &keys {
         conn.params.remove(k);
@@ -1774,6 +1949,7 @@ pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str)
             }
         }
     conn.preset_stamp.clear();
+    conn.preset_id.clear();
 }
 
 #[cfg(test)]
@@ -1822,11 +1998,12 @@ mod tests {
     fn parses_voyage_shape_and_prefers_the_global_order() {
         let p = Preset::from_value(&voyage_like(), "Voyage");
         assert_eq!(p.name, "Voyage");
-        assert_eq!(p.prompts.len(), 4);
+        // ST's sanitizeServiceSettings adds the missing default system prompts.
+        assert_eq!(p.prompts.len(), 15, "4 in file + 11 missing ST defaults");
         // 100001 wins over 100000; prompts[].enabled=false does not disable.
         let blocks = p.ordered_blocks();
         let names: Vec<&str> = blocks.iter().map(|(b, _)| b.identifier.as_str()).collect();
-        assert_eq!(names, ["rule-a", "rule-b", "main"]);
+        assert_eq!(&names[..3], ["rule-a", "rule-b", "main"]);
         assert!(blocks[0].1);
         assert!(!blocks[1].1);
         assert_eq!(p.field_f64("temperature"), Some(1.0));
@@ -1968,7 +2145,7 @@ mod tests {
             "prompt_order": "nope"
         });
         let p = Preset::from_value(&v, "T");
-        assert_eq!(p.prompts.len(), 2);
+        assert_eq!(p.prompts.len(), 14, "2 in file + 12 missing ST defaults");
         assert_eq!(p.prompts[0].content, "");
         assert_eq!(p.prompts[0].injection_depth, 4);
         assert_eq!(p.prompts[1].role, "system");
@@ -1993,9 +2170,11 @@ mod tests {
         assert!(joined.contains("ghost"), "{joined}");
         // enabled-flag disagreement (the order wins).
         assert!(joined.contains("the order wins"), "{joined}");
-        // Deferred media inlining named; bias "Default (none)" stays quiet.
-        assert!(joined.contains("media inlining"), "{joined}");
+        // Stock defaults (media_inlining true) stay quiet; bias "Default (none)"
+        // stays quiet too.
+        assert!(!joined.contains("media inlining"), "{joined}");
         assert!(!joined.contains("logit bias"), "{joined}");
+        assert!(!joined.contains("group-chat"), "{joined}");
         // No errors in the fixture.
         assert_eq!(lint_errors(&lints), 0);
     }
@@ -2291,6 +2470,152 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+
+    #[test]
+    fn st_defaults_are_used_for_missing_fields() {
+        let p = Preset::from_value(&json!({"prompts": []}), "");
+        assert_eq!(p.wi_format, "{0}");
+        assert_eq!(p.scenario_format, "{{scenario}}");
+        assert_eq!(p.personality_format, "{{personality}}");
+        assert_eq!(p.continue_nudge_prompt, "[Continue your last message without repeating its original content.]");
+        assert_eq!(p.continue_postfix, " ");
+        assert_eq!(p.assistant_impersonation, "");
+        assert_eq!(p.impersonation_prompt, "");
+        assert_eq!(DEFAULT_IMPERSONATION_PROMPT, "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]");
+        // Empty prompts get ST's default prompt set; missing order gets its
+        // default order (and missing default prompts are added).
+        assert_eq!(p.prompts.len(), 12);
+        let ids: Vec<&str> = p.ordered_blocks().iter().map(|(b, _)| b.identifier.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "main",
+                "worldInfoBefore",
+                "personaDescription",
+                "charDescription",
+                "charPersonality",
+                "scenario",
+                "enhanceDefinitions",
+                "nsfw",
+                "worldInfoAfter",
+                "dialogueExamples",
+                "chatHistory",
+                "jailbreak"
+            ]
+        );
+        let v = json!({"assistant_impersonation": "IMP", "prompts": []});
+        let p = Preset::from_value(&v, "T");
+        assert_eq!(p.assistant_impersonation, "IMP");
+        assert_eq!(p.to_value()["assistant_impersonation"], json!("IMP"));
+        // Regex script fields parsed/preserved.
+        let p = Preset::from_value(&json!({
+            "extensions": {"regex_scripts": [{
+                "id": "r", "scriptName": "R", "findRegex": "/x/", "replaceString": "y",
+                "runOnEdit": true, "substituteRegex": 2
+            }]}
+        }), "T");
+        assert!(p.regex_scripts[0].run_on_edit);
+        assert_eq!(p.regex_scripts[0].substitute_regex, 2);
+        let back = Preset::from_value(&p.to_value(), "T");
+        assert!(back.regex_scripts[0].run_on_edit);
+        assert_eq!(back.regex_scripts[0].substitute_regex, 2);
+    }
+
+    #[test]
+    fn missing_prompt_order_uses_st_default_order_and_adds_defaults() {
+        let v = json!({
+            "prompts": [
+                {"identifier": "custom", "name": "Custom", "role": "system", "content": "X", "system_prompt": false}
+            ]
+        });
+        let p = Preset::from_value(&v, "T");
+        assert!(p.prompts.iter().any(|b| b.identifier == "custom"));
+        assert!(p.prompts.iter().any(|b| b.identifier == "main"));
+        let ids: Vec<&str> = p.ordered_blocks().iter().map(|(b, _)| b.identifier.as_str()).collect();
+        assert!(ids.contains(&"main"));
+        assert!(!ids.contains(&"custom"), "custom prompt not in default order stays inactive");
+        assert!(p.chosen_order().is_some());
+        let joined = lint(&p).iter().map(|l| l.msg.clone()).collect::<Vec<_>>().join("\n");
+        assert!(!joined.contains("no prompt_order"), "{joined}");
+    }
+
+    #[test]
+    fn starter_main_and_jailbreak_are_editable_system_prompts() {
+        for p in [Preset::starter(), none_preset()] {
+            for id in ["main", "jailbreak"] {
+                let b = p.block(id).unwrap();
+                assert!(!b.marker, "{id} must be editable (ST marker:false)");
+                assert!(b.system_prompt);
+            }
+            for id in ["worldInfoBefore", "charDescription", "chatHistory"] {
+                assert!(p.block(id).unwrap().marker);
+            }
+        }
+    }
+
+    #[test]
+    fn system_prompts_cannot_be_deleted_but_user_blocks_can() {
+        let mut p = Preset::starter();
+        assert!(!p.delete_block("main"));
+        assert!(!p.delete_block("chatHistory"));
+        let custom_sys = p.add_block("Sys", "text", "system");
+        p.block_mut(&custom_sys).unwrap().system_prompt = true;
+        assert!(!p.delete_block(&custom_sys));
+        p.block_mut(&custom_sys).unwrap().system_prompt = false;
+        assert!(p.delete_block(&custom_sys));
+    }
+
+    #[test]
+    fn lint_stock_defaults_are_quiet_for_media_groups_and_extra_fields() {
+        let mut v = json!({
+            "prompts": [],
+            "media_inlining": true,
+            "new_group_chat_prompt": "[Start a new group chat. Group members: {{group}}]",
+            "group_nudge_prompt": "[Write the next reply only as {{char}}.]",
+            "bias_preset_selected": "Default (none)",
+            "prompt_order": []
+        });
+        let p = Preset::from_value(&v, "Stock");
+        let joined = lint(&p).iter().map(|l| l.msg.clone()).collect::<Vec<_>>().join("\n");
+        assert!(!joined.contains("media inlining"), "{joined}");
+        assert!(!joined.contains("group-chat"), "{joined}");
+        assert!(!joined.contains("logit bias"), "{joined}");
+        // Custom group prompt still warns; max_context_unlocked is documented.
+        v["group_nudge_prompt"] = json!("[Custom group nudge]");
+        v["max_context_unlocked"] = json!(true);
+        let p = Preset::from_value(&v, "Stock");
+        let joined = lint(&p).iter().map(|l| l.msg.clone()).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("group-chat"), "{joined}");
+        assert!(joined.contains("max_context_unlocked"), "{joined}");
+    }
+
+    #[test]
+    fn clear_preset_samplers_fallback_clears_all_preset_owned_keys() {
+        let mut c = crate::conn::Connection::new("openai", "x").unwrap();
+        for (k, v) in [
+            ("temperature", json!(1.2)),
+            ("stream", json!(true)),
+            ("n_predict", json!(123)),
+            ("max_tokens", json!(123)),
+            ("reasoning_effort", json!("high")),
+            ("verbosity", json!("high")),
+            ("extra_body", json!("{\"reasoning_effort\":\"high\",\"keep\":1}")),
+        ] {
+            c.set(k, v);
+        }
+        c.preset_stamp = "Gone".into();
+        c.preset_id = "gone-id".into();
+        clear_preset_samplers(&mut c, "Gone");
+        for k in ["temperature", "stream", "n_predict", "max_tokens", "reasoning_effort", "verbosity"] {
+            assert!(!c.params.contains_key(k), "{k} should be cleared: {:?}", c.params);
+        }
+        let extra = c.params.get("extra_body").and_then(|v| v.as_str()).unwrap();
+        let extra: Value = serde_json::from_str(extra).unwrap();
+        assert!(extra.get("reasoning_effort").is_none());
+        assert_eq!(extra["keep"], json!(1));
+        assert!(c.preset_stamp.is_empty() && c.preset_id.is_empty());
+    }
 
 #[cfg(test)]
 mod contract_tests {

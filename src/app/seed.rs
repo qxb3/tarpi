@@ -54,6 +54,7 @@ pub(super) struct Seed {
     pub formatting_snapshot: Formatting,
     pub runtime: crate::settings::PromptConfig,
     pub hist: History,
+    pub global_variables: Vec<(String, String)>,
     pub chat_writer: WriterHandle,
     pub model: String,
     pub source: String,
@@ -93,6 +94,7 @@ impl Seed {
             formatting_snapshot: formatting,
             runtime,
             hist: History::load_in(&root),
+            global_variables: crate::config::load_global_variables_in(&root),
             chat_writer: services.writer_for(
                 &crate::chatstore::path_for_in(&root, chat.avatar(), chat.file())
                     .unwrap_or_else(|_| std::path::PathBuf::from(chat.file())),
@@ -130,6 +132,7 @@ impl Seed {
             formatting_snapshot: formatting,
             runtime,
             hist: History::at(None),
+            global_variables: Vec::new(),
             chat_writer: services.writer_for(
                 &std::env::temp_dir().join(format!("tarpi-test-chat-{n}.jsonl")),
             ),
@@ -162,6 +165,7 @@ impl App {
             formatting_snapshot,
             runtime,
             hist,
+            global_variables,
             chat_writer,
             model,
             source,
@@ -170,7 +174,7 @@ impl App {
         let metrics = StatsState::new(services.clone());
         let backend = Backend::new(&services);
         let files = FileSnapshots::new(persona_snapshot, sysprompt_snapshot, formatting_snapshot);
-        let config = ConfigState::new(
+        let mut config = ConfigState::new(
             runtime,
             files,
             user_name,
@@ -178,6 +182,7 @@ impl App {
             persona,
             persona_position,
         );
+        config.set_global_variables(global_variables);
         let mut app = App {
             chat_session: ChatSession {
                 character,

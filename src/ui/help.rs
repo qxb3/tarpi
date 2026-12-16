@@ -88,7 +88,7 @@ pub const SECTIONS: &[HelpSection] = &[
             entry!("/import <card>", "add a character card, lorebook or preset: file, link or JSON"),
             entry!("/persona", "choose who you are in the chat; p sets its prompt position"),
             entry!("/system", "choose, create (+), edit (e) or delete (d) the system prompt"),
-            entry!("/presets", "choose or edit RP presets (form, blocks, variables, lint)"),
+            entry!("/presets", "choose or edit RP presets (form, blocks, preset-text variables, lint)"),
             entry!("/new-greeting (/ng)", "add an alternate greeting and edit it"),
             entry!("/del-greeting (/dg)", "delete the greeting that is showing (asks first)"),
         ],
