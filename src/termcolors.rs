@@ -414,8 +414,16 @@ pub fn detect() {
     let _ = PALETTE.set(p);
 }
 
+/// The detected terminal palette, or the light/dark guess when detection
+/// has not run yet. Reading the fallback must not store it in `PALETTE`:
+/// callers (e.g. `App::new`) may ask for a theme before `detect()` runs,
+/// and doing so must not stop `detect()` from publishing the real colours.
+fn stored_or_guess(slot: &OnceLock<Palette>) -> Palette {
+    slot.get().copied().unwrap_or_else(|| guess(colorfgbg_is_light()))
+}
+
 pub fn palette() -> Palette {
-    *PALETTE.get_or_init(|| guess(colorfgbg_is_light()))
+    stored_or_guess(&PALETTE)
 }
 
 #[cfg(test)]
@@ -505,5 +513,21 @@ mod tests {
             guess(false).prose_color(false, true, false),
             Some(Color::Yellow)
         );
+    }
+
+    #[test]
+    fn reading_before_detect_does_not_freeze_the_fallback_palette() {
+        // App::new builds its theme before setup_terminal asks the terminal
+        // for its colours. That early read must leave the slot empty so
+        // detect() can publish the real palette (and prose colours follow).
+        let slot: OnceLock<Palette> = OnceLock::new();
+        let _fallback = stored_or_guess(&slot);
+        assert!(slot.get().is_none(), "fallback was stored as if detected");
+        let real = from_reply(
+            "\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:0000/0000/0000\x07\x1b]4;3;rgb:ffff/ffff/0000\x07",
+        );
+        slot.set(real).unwrap();
+        assert_eq!(stored_or_guess(&slot), real);
+        assert!(real.yellow_real);
     }
 }

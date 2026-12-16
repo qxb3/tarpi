@@ -1393,6 +1393,10 @@ async fn main() -> Result<()> {
             app.open_startup_picker().await;
         }
         let mut term = setup_terminal(mouse_on)?;
+        // setup_terminal runs the terminal colour probe. App::new built its
+        // theme before that, from the light/dark fallback; rebuild it now so
+        // every screen slot and prose colour uses the detected palette.
+        app.ui.theme = crate::theme::Theme::default_theme();
         // The crossterm forwarder owns the EventStream for the round and
         // feeds terminal events into the inbox. Start it only after the
         // terminal setup: setup reads the terminal's colour replies itself.
