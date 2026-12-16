@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 711 unit tests and 69 live harness scenarios pass.
+- **Verification:** 713 unit tests and 69 live harness scenarios pass.
 
 ## Remaining architecture findings
 
@@ -230,13 +230,13 @@ lists where the distinction matters.
 - [x] Add unknown-field preservation tests across settings, cards and chat metadata
 
 ### Finding 2 — Explicit modal priority and window stack
-- [ ] Define an explicit `WindowStack` / `ActiveModal` priority source of truth
-- [ ] Route key, mouse, render and deferred-ask gating through that single stack
-- [ ] Remove duplicate priority lists from `events.rs`, `mouse.rs`, `ui/mod.rs` and
+- [x] Define an explicit `WindowStack` / `ActiveModal` priority source of truth
+- [x] Route key, mouse, render and deferred-ask gating through that single stack
+- [x] Remove duplicate priority lists from `events.rs`, `mouse.rs`, `ui/mod.rs` and
       `Windows::any_open`
-- [ ] Give each window explicit key/mouse/render/draw-area behavior (trait or enum dispatch)
-- [ ] Derive `any_open` from the stack instead of maintaining a separate condition list
-- [ ] Add tests covering modal priority and precedence between windows
+- [x] Give each window explicit key/mouse/render/draw-area behavior (trait or enum dispatch)
+- [x] Derive `any_open` from the stack instead of maintaining a separate condition list
+- [x] Add tests covering modal priority and precedence between windows
 
 ### Finding 3 — Split App state and make rendering pure
 - [ ] Split `App` into `ChatSession`, `UiState` and `Runtime` (or equivalent focused sub-structs)

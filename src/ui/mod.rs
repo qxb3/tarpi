@@ -47,7 +47,7 @@ use self::widgets::Component;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::app::App;
+use crate::app::{ActiveModal, App};
 
 /// Draw one frame of the chat screen: the chat and its status row, the menus
 /// that open above the input box, then whichever window is open on top of it.
@@ -58,11 +58,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Paragraph::new("too small"), area);
         return;
     }
+    let active = app.windows.active_modal();
     // Start-up (see `App::startup_pick`): the character window is the whole
     // screen; no title bar, chat or input box around it.
-    if app.startup_pick {
+    if app.startup_pick && active == Some(ActiveModal::Picker) {
+        let rect = ActiveModal::Picker.rect(area, area, true);
         if let Some((_, p)) = app.windows.picker_mut() {
-            draw_picker(f, area, p, true);
+            draw_picker(f, rect, p, true);
             return;
         }
     }
@@ -76,51 +78,77 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     .render(f, area);
 
-    // ---- windows (help, /char, /chars, /chats, /persona, /char-img)
+    // ---- windows: one dispatch, same priority as key and mouse handling
     let modal = areas.modal;
-    let mut overlay_open = true;
-    if app.windows.show_help() {
-        HelpOverlay { app, area: modal }.render(f, modal);
-    } else if let Some(a) = app.windows.import_ask_mut() {
-        ImportAskView { ask: a }.render(f, modal);
-    } else if let Some(a) = app.windows.greet_ask_mut() {
-        GreetAskView { ask: a }.render(f, modal);
-    } else if let Some(g) = app.windows.greet_edit_mut() {
-        GreetEditView { edit: g }.render(f, modal);
-    } else if let Some(a) = app.windows.lore_ask_mut() {
-        LoreAskView { ask: a }.render(f, modal);
-    } else if let Some(v) = app.windows.prompt_view_mut() {
-        PromptOverlay { view: v }.render(f, modal);
-    } else if let Some(m) = app.windows.image_modal_mut() {
-        ImageModalView { m }.render(f, modal);
-    } else if app.windows.card_modal().is_some() {
-        app.spell_names();
-        app.spell_touch();
-        let rested = app.spell_rested();
-        // The `/config` window (YAML) is never spell checked.
-        let no_spell = app.windows.config_edit();
-        let (card, sp) = app.card_modal_and_spell_mut(no_spell);
-        if let Some(m) = card {
-            draw_card_modal(f, modal, m, sp, rested);
+    let overlay_open = active.is_some();
+    match active {
+        Some(ActiveModal::ShowHelp) => HelpOverlay { app, area: modal }.render(f, modal),
+        Some(ActiveModal::ImportAsk) => {
+            if let Some(a) = app.windows.import_ask_mut() {
+                ImportAskView { ask: a }.render(f, modal);
+            }
         }
-    } else if app.windows.preset_screen().is_some() {
-        // Borrowed, not cloned per frame: the screen resolves its own
-        // snapshot presets first (see draw_preset_screen).
-        let fallback = app.preset.as_ref();
-        let provider = app.api_provider();
-        if let Some(screen) = app.windows.preset_screen_mut() {
-            preset::draw_preset_screen(f, modal, screen, fallback, provider);
+        Some(ActiveModal::GreetAsk) => {
+            if let Some(a) = app.windows.greet_ask_mut() {
+                GreetAskView { ask: a }.render(f, modal);
+            }
         }
-    } else if let Some(e) = app.windows.pos_edit_mut() {
-        PosEditView { edit: e }.render(f, modal);
-    } else if let Some((_, p)) = app.windows.picker_mut() {
-        PickerView {
-            picker: p,
-            full: false,
+        Some(ActiveModal::GreetEdit) => {
+            if let Some(g) = app.windows.greet_edit_mut() {
+                GreetEditView { edit: g }.render(f, modal);
+            }
         }
-        .render(f, modal);
-    } else {
-        overlay_open = false;
+        Some(ActiveModal::LoreAsk) => {
+            if let Some(a) = app.windows.lore_ask_mut() {
+                LoreAskView { ask: a }.render(f, modal);
+            }
+        }
+        Some(ActiveModal::PromptView) => {
+            if let Some(v) = app.windows.prompt_view_mut() {
+                PromptOverlay { view: v }.render(f, modal);
+            }
+        }
+        Some(ActiveModal::ImageModal) => {
+            if let Some(m) = app.windows.image_modal_mut() {
+                ImageModalView { m }.render(f, modal);
+            }
+        }
+        Some(ActiveModal::CardModal) => {
+            app.spell_names();
+            app.spell_touch();
+            let rested = app.spell_rested();
+            // The `/config` window (YAML) is never spell checked.
+            let no_spell = app.windows.config_edit();
+            let (card, sp) = app.card_modal_and_spell_mut(no_spell);
+            if let Some(m) = card {
+                draw_card_modal(f, modal, m, sp, rested);
+            }
+        }
+        Some(ActiveModal::PresetScreen) => {
+            // Borrowed, not cloned per frame: the screen resolves its own
+            // snapshot presets first (see draw_preset_screen).
+            let fallback = app.preset.as_ref();
+            let provider = app.api_provider();
+            if let Some(screen) = app.windows.preset_screen_mut() {
+                preset::draw_preset_screen(f, modal, screen, fallback, provider);
+            }
+        }
+        Some(ActiveModal::PosEdit) => {
+            if let Some(e) = app.windows.pos_edit_mut() {
+                PosEditView { edit: e }.render(f, modal);
+            }
+        }
+        Some(ActiveModal::Picker) => {
+            let rect = ActiveModal::Picker.rect(modal, area, app.startup_pick);
+            if let Some((_, p)) = app.windows.picker_mut() {
+                PickerView {
+                    picker: p,
+                    full: app.startup_pick,
+                }
+                .render(f, rect);
+            }
+        }
+        None => {}
     }
 
     // The cursor: the `:` command line takes it, then the input box —

@@ -137,7 +137,7 @@ use self::state::{
     SpellState, StatsState, TerminalState,
 };
 use self::types::*;
-pub use self::windows::Windows;
+pub use self::windows::{ActiveModal, PasteRoute, Windows};
 
 pub struct App {
     /// Settings, file snapshots and the active persona identity.

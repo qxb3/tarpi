@@ -9,6 +9,59 @@
 
 use super::*;
 
+/// Which modal window is on top, in one priority order shared by key
+/// handling, mouse routing, rendering and the deferred-ask gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveModal {
+    ImportAsk,
+    LoreAsk,
+    GreetAsk,
+    GreetEdit,
+    ImageModal,
+    CardModal,
+    PosEdit,
+    PresetScreen,
+    Picker,
+    PromptView,
+    ShowHelp,
+}
+
+/// What a paste event should do while `modal` is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteRoute {
+    CardModal,
+    GreetEdit,
+    Swallow,
+    Input,
+}
+
+impl ActiveModal {
+    pub fn paste_route(self) -> PasteRoute {
+        match self {
+            ActiveModal::CardModal => PasteRoute::CardModal,
+            ActiveModal::GreetEdit => PasteRoute::GreetEdit,
+            ActiveModal::ImageModal
+            | ActiveModal::PosEdit
+            | ActiveModal::PromptView
+            | ActiveModal::ShowHelp => PasteRoute::Input,
+            ActiveModal::ImportAsk
+            | ActiveModal::LoreAsk
+            | ActiveModal::GreetAsk
+            | ActiveModal::PresetScreen
+            | ActiveModal::Picker => PasteRoute::Swallow,
+        }
+    }
+
+    /// The area this window draws into: the modal area, or the whole screen
+    /// for the start-up character picker.
+    pub fn rect(self, modal: ratatui::layout::Rect, screen: ratatui::layout::Rect, startup_pick: bool) -> ratatui::layout::Rect {
+        match self {
+            ActiveModal::Picker if startup_pick => screen,
+            _ => modal,
+        }
+    }
+}
+
 pub struct Windows {
     import_ask: Option<ImportAsk>,
     import_pending: Vec<ImportAsk>,
@@ -135,9 +188,6 @@ impl Windows {
         }
     }
 
-    pub fn greet_ask(&self) -> Option<&GreetAsk> {
-        self.greet_ask.as_ref()
-    }
     pub fn greet_ask_mut(&mut self) -> Option<&mut GreetAsk> {
         self.greet_ask.as_mut()
     }
@@ -269,19 +319,127 @@ impl Windows {
         self.show_help = on;
     }
 
-    /// Any window except the one named is open. Used to defer the pending
-    /// import/lorebook asks until nothing else is in the way.
+    /// The window on top, or `None` when the chat screen has the input.
+    /// This is the single priority order: every dispatcher asks here.
+    pub fn active_modal(&self) -> Option<ActiveModal> {
+        if self.import_ask.is_some() {
+            Some(ActiveModal::ImportAsk)
+        } else if self.lore_ask.is_some() {
+            Some(ActiveModal::LoreAsk)
+        } else if self.greet_ask.is_some() {
+            Some(ActiveModal::GreetAsk)
+        } else if self.greet_edit.is_some() {
+            Some(ActiveModal::GreetEdit)
+        } else if self.image_modal.is_some() {
+            Some(ActiveModal::ImageModal)
+        } else if self.card_modal.is_some() {
+            Some(ActiveModal::CardModal)
+        } else if self.pos_edit.is_some() {
+            Some(ActiveModal::PosEdit)
+        } else if self.preset_screen.is_some() {
+            Some(ActiveModal::PresetScreen)
+        } else if self.picker.is_some() {
+            Some(ActiveModal::Picker)
+        } else if self.prompt_view.is_some() {
+            Some(ActiveModal::PromptView)
+        } else if self.show_help {
+            Some(ActiveModal::ShowHelp)
+        } else {
+            None
+        }
+    }
+
+    /// Any window open? Derived from [`Windows::active_modal`], used to defer
+    /// the pending import/lorebook asks until nothing else is in the way.
     pub fn any_open(&self) -> bool {
-        self.card_modal.is_some()
-            || self.image_modal.is_some()
-            || self.import_ask.is_some()
-            || self.picker.is_some()
-            || self.pos_edit.is_some()
-            || self.preset_screen.is_some()
-            || self.prompt_view.is_some()
-            || self.lore_ask.is_some()
-            || self.greet_ask.is_some()
-            || self.greet_edit.is_some()
-            || self.show_help
+        self.active_modal().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prompt_view() -> PromptView {
+        PromptView {
+            texts: [String::new(), String::new()],
+            tab: 0,
+            title: String::new(),
+            scroll: 0,
+            page: 10,
+            wrapped: Vec::new(),
+            wrapped_w: 0,
+        }
+    }
+
+    fn picker() -> (PickKind, Picker) {
+        (
+            PickKind::Chats,
+            Picker::new("chats", Vec::new()),
+        )
+    }
+
+    #[test]
+    fn active_modal_follows_one_priority_order() {
+        let mut w = Windows::default();
+        assert_eq!(w.active_modal(), None);
+        assert!(!w.any_open());
+
+        w.set_show_help(true);
+        assert_eq!(w.active_modal(), Some(ActiveModal::ShowHelp));
+        w.set_prompt_view(Some(prompt_view()));
+        assert_eq!(
+            w.active_modal(),
+            Some(ActiveModal::PromptView),
+            "the prompt window sits above help"
+        );
+        w.set_picker(Some(picker()));
+        assert_eq!(
+            w.active_modal(),
+            Some(ActiveModal::Picker),
+            "a picker sits above the prompt window"
+        );
+        w.set_preset_screen(Some(PresetScreen::new(PresetScreenKind::Lint)));
+        assert_eq!(
+            w.active_modal(),
+            Some(ActiveModal::PresetScreen),
+            "the preset screen sits above a picker"
+        );
+        w.set_pos_edit(Some(PosEdit::new(
+            "p".into(),
+            "P".into(),
+            0,
+            2,
+            0,
+        )));
+        assert_eq!(w.active_modal(), Some(ActiveModal::PosEdit));
+        let mut input = Input::default();
+        input.insert_str("x");
+        w.set_card_modal(Some(CardModal::new(&Character::default(), &input)));
+        assert_eq!(
+            w.active_modal(),
+            Some(ActiveModal::CardModal),
+            "the form card on top of the preset screen wins mouse and keys"
+        );
+        w.set_greet_ask(Some(GreetAsk::new("first message".into())));
+        assert_eq!(
+            w.active_modal(),
+            Some(ActiveModal::GreetAsk),
+            "a question dialog is above the card modal"
+        );
+        assert!(w.any_open(), "any_open is derived from the active stack");
+    }
+
+    #[test]
+    fn paste_route_follows_the_active_modal() {
+        assert_eq!(ActiveModal::CardModal.paste_route(), PasteRoute::CardModal);
+        assert_eq!(ActiveModal::GreetEdit.paste_route(), PasteRoute::GreetEdit);
+        assert_eq!(ActiveModal::Picker.paste_route(), PasteRoute::Swallow);
+        assert_eq!(ActiveModal::PromptView.paste_route(), PasteRoute::Input);
+        let mut w = Windows::default();
+        w.set_show_help(true);
+        w.set_prompt_view(Some(prompt_view()));
+        let modal = w.active_modal().unwrap();
+        assert_eq!(modal.paste_route(), PasteRoute::Input);
     }
 }

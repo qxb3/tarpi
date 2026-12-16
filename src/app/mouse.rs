@@ -5,68 +5,8 @@ use super::*;
 
 impl App {
     pub(super) async fn on_mouse(&mut self, m: MouseEvent) {
-        // The preset edit session's form page is a card modal on top of the
-        // tabbed screen: give it the mouse first (clicks, wheel scrolling),
-        // just as key handling does. The other pages ignore mouse events.
-        if self.windows.card_modal().is_some() {
-            self.on_card_mouse(m).await;
-            return;
-        }
-        if self.windows.preset_screen().is_some() {
-            return;
-        }
-        if let Some(a) = self.windows.import_ask_mut() {
-            let act = a.on_mouse(m);
-            self.import_ask_action(act);
-            return;
-        }
-        if let Some(a) = self.windows.lore_ask_mut() {
-            let act = a.on_mouse(m);
-            self.lore_ask_action(act);
-            return;
-        }
-        if let Some(a) = self.windows.greet_ask_mut() {
-            let act = a.on_mouse(m);
-            self.greet_ask_action(act).await;
-            return;
-        }
-        if let Some(g) = self.windows.greet_edit_mut() {
-            let act = g.on_mouse(m);
-            self.greet_edit_action(act).await;
-            return;
-        }
-        if self.windows.image_modal().is_some() {
-            if matches!(m.kind, MouseEventKind::Down(_)) {
-                self.windows.set_image_modal(None);
-            }
-            return;
-        }
-        if let Some(e) = self.windows.pos_edit_mut() {
-            let act = e.on_mouse(m);
-            self.pos_action(act).await;
-            return;
-        }
-        if let Some((_, p)) = self.windows.picker_mut() {
-            let act = p.on_mouse(m);
-            self.picker_action(act).await;
-            return;
-        }
-        if self.windows.prompt_view().is_some() {
-            // The wheel scrolls the prompt; a click closes it.
-            match m.kind {
-                MouseEventKind::ScrollUp => {
-                    if let Some(v) = self.windows.prompt_view_mut() {
-                        v.scroll = v.scroll.saturating_sub(3);
-                    }
-                }
-                MouseEventKind::ScrollDown => {
-                    if let Some(v) = self.windows.prompt_view_mut() {
-                        v.scroll = v.scroll.saturating_add(3);
-                    }
-                }
-                MouseEventKind::Down(MouseButton::Left) => self.windows.set_prompt_view(None),
-                _ => {}
-            }
+        if let Some(modal) = self.windows.active_modal() {
+            self.on_modal_mouse(modal, m).await;
             return;
         }
         match m.kind {
@@ -74,14 +14,6 @@ impl App {
             // when it is over the box, the chat everywhere else.
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
-                if self.windows.show_help() {
-                    self.layout.help_scroll = if up {
-                        self.layout.help_scroll.saturating_sub(3)
-                    } else {
-                        self.layout.help_scroll.saturating_add(3)
-                    };
-                    return;
-                }
                 if self.layout.input_area.contains(Position::new(m.column, m.row)) {
                     let (total, visible) = self.layout.input_rows;
                     let max = total.saturating_sub(visible);
@@ -116,11 +48,6 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pointer.clear_press();
-                if self.windows.show_help() {
-                    self.windows.set_show_help(false);
-                    self.layout.help_scroll = 0;
-                    return;
-                }
                 let pos = Position::new(m.column, m.row);
                 if self.spell.has_menu() && self.layout.spell_area.contains(pos) {
                     // A click on a suggestion puts it in.
@@ -193,6 +120,94 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Mouse handling for the window on top (selected once by
+    /// [`Windows::active_modal`]).
+    async fn on_modal_mouse(&mut self, modal: ActiveModal, m: MouseEvent) {
+        match modal {
+            ActiveModal::CardModal => self.on_card_mouse(m).await,
+            ActiveModal::PresetScreen => {
+                // The tabbed preset screen pages other than the form card
+                // ignore mouse events.
+            }
+            ActiveModal::ImportAsk => {
+                if let Some(a) = self.windows.import_ask_mut() {
+                    let act = a.on_mouse(m);
+                    self.import_ask_action(act);
+                }
+            }
+            ActiveModal::LoreAsk => {
+                if let Some(a) = self.windows.lore_ask_mut() {
+                    let act = a.on_mouse(m);
+                    self.lore_ask_action(act);
+                }
+            }
+            ActiveModal::GreetAsk => {
+                if let Some(a) = self.windows.greet_ask_mut() {
+                    let act = a.on_mouse(m);
+                    self.greet_ask_action(act).await;
+                }
+            }
+            ActiveModal::GreetEdit => {
+                if let Some(g) = self.windows.greet_edit_mut() {
+                    let act = g.on_mouse(m);
+                    self.greet_edit_action(act).await;
+                }
+            }
+            ActiveModal::ImageModal => {
+                if matches!(m.kind, MouseEventKind::Down(_)) {
+                    self.windows.set_image_modal(None);
+                }
+            }
+            ActiveModal::PosEdit => {
+                if let Some(e) = self.windows.pos_edit_mut() {
+                    let act = e.on_mouse(m);
+                    self.pos_action(act).await;
+                }
+            }
+            ActiveModal::Picker => {
+                if let Some((_, p)) = self.windows.picker_mut() {
+                    let act = p.on_mouse(m);
+                    self.picker_action(act).await;
+                }
+            }
+            ActiveModal::PromptView => {
+                // The wheel scrolls the prompt; a click closes it.
+                match m.kind {
+                    MouseEventKind::ScrollUp => {
+                        if let Some(v) = self.windows.prompt_view_mut() {
+                            v.scroll = v.scroll.saturating_sub(3);
+                        }
+                    }
+                    MouseEventKind::ScrollDown => {
+                        if let Some(v) = self.windows.prompt_view_mut() {
+                            v.scroll = v.scroll.saturating_add(3);
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        self.windows.set_prompt_view(None)
+                    }
+                    _ => {}
+                }
+            }
+            ActiveModal::ShowHelp => {
+                // The wheel scrolls the help; a click closes it.
+                match m.kind {
+                    MouseEventKind::ScrollUp => {
+                        self.layout.help_scroll = self.layout.help_scroll.saturating_sub(3)
+                    }
+                    MouseEventKind::ScrollDown => {
+                        self.layout.help_scroll = self.layout.help_scroll.saturating_add(3)
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        self.windows.set_show_help(false);
+                        self.layout.help_scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 

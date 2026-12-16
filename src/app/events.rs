@@ -8,25 +8,25 @@ impl App {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Paste(s) => {
-                if let Some(c) = self.windows.card_modal_mut() {
-                    c.paste(&s);
-                    c.follow = true;
-                    return;
-                }
-                if let Some(g) = self.windows.greet_edit_mut() {
-                    let text = s.replace("\r\n", "\n").replace('\r', "\n");
-                    g.edit.input.paste_text(&text);
-                    return;
-                }
-                if self.windows.picker().is_some()
-                    || self.windows.pos_edit().is_some()
-                    || self.windows.preset_screen().is_some()
-                    || self.windows.prompt_view().is_some()
-                    || self.windows.import_ask().is_some()
-                    || self.windows.lore_ask().is_some()
-                    || self.windows.greet_ask().is_some()
-                {
-                    return;
+                if let Some(modal) = self.windows.active_modal() {
+                    match modal.paste_route() {
+                        PasteRoute::CardModal => {
+                            if let Some(c) = self.windows.card_modal_mut() {
+                                c.paste(&s);
+                                c.follow = true;
+                            }
+                            return;
+                        }
+                        PasteRoute::GreetEdit => {
+                            if let Some(g) = self.windows.greet_edit_mut() {
+                                let text = s.replace("\r\n", "\n").replace('\r', "\n");
+                                g.edit.input.paste_text(&text);
+                            }
+                            return;
+                        }
+                        PasteRoute::Swallow => return,
+                        PasteRoute::Input => {}
+                    }
                 }
                 if self.impersonating() {
                     return;
@@ -51,6 +51,125 @@ impl App {
         !self.vim && self.layout.input_rows.0 > 1
     }
 
+    /// Key handling for the window on top (selected once by
+    /// [`Windows::active_modal`]).
+    async fn on_modal_key(&mut self, modal: ActiveModal, k: KeyEvent) {
+        match modal {
+            ActiveModal::ImportAsk => {
+                if let Some(a) = self.windows.import_ask_mut() {
+                    let act = a.handle_key(k);
+                    self.import_ask_action(act);
+                }
+            }
+            ActiveModal::LoreAsk => {
+                if let Some(a) = self.windows.lore_ask_mut() {
+                    let act = a.handle_key(k);
+                    self.lore_ask_action(act);
+                }
+            }
+            ActiveModal::GreetAsk => {
+                if let Some(a) = self.windows.greet_ask_mut() {
+                    let act = a.handle_key(k);
+                    self.greet_ask_action(act).await;
+                }
+            }
+            ActiveModal::GreetEdit => {
+                if let Some(g) = self.windows.greet_edit_mut() {
+                    let act = g.handle_key(k);
+                    self.greet_edit_action(act).await;
+                }
+            }
+            ActiveModal::ImageModal => {
+                // Any key closes the picture.
+                self.windows.set_image_modal(None);
+            }
+            ActiveModal::CardModal => {
+                // The tabbed preset edit: Tab / Shift+Tab switch pages from
+                // the form page too (like `/prompt`), in every mode and on
+                // every row — except where Tab is spoken for: a spelling
+                // menu, a `:` command line, or the block form on top. The
+                // page numbers (1–4) switch here only in NORMAL mode, never
+                // while typing (INSERT gets the digits as text).
+                let on_form_tab = self.windows.preset_block_edit().is_none()
+                    && self
+                        .windows
+                        .preset_screen()
+                        .is_some_and(|s| s.kind == PresetScreenKind::Form);
+                if on_form_tab && !self.spell.has_menu() {
+                    let command_mode = self
+                        .windows
+                        .card_modal()
+                        .map_or(true, |c| c.input.mode == Mode::Command);
+                    let normal_mode = self
+                        .windows
+                        .card_modal()
+                        .is_some_and(|c| c.input.mode == Mode::Normal);
+                    let go: Option<usize> = match k.code {
+                        KeyCode::Tab if !command_mode => Some(1),
+                        KeyCode::BackTab if !command_mode => Some(3),
+                        KeyCode::Char(c @ '1'..='4') if normal_mode => {
+                            Some(c as usize - '1' as usize)
+                        }
+                        _ => None,
+                    };
+                    if let Some(idx) = go {
+                        if !k.modifiers.contains(KeyModifiers::CONTROL)
+                            && !k.modifiers.contains(KeyModifiers::ALT)
+                        {
+                            // From the form page (index 0): Tab goes to the
+                            // next page, BackTab wraps to the last.
+                            self.switch_preset_tab(idx).await;
+                            return;
+                        }
+                    }
+                }
+                self.on_card_key(k).await;
+            }
+            ActiveModal::PosEdit => {
+                if let Some(e) = self.windows.pos_edit_mut() {
+                    let act = e.handle_key(k);
+                    self.pos_action(act).await;
+                }
+            }
+            ActiveModal::PresetScreen => {
+                self.preset_screen_key(k).await;
+            }
+            ActiveModal::Picker => {
+                if let Some((_, p)) = self.windows.picker_mut() {
+                    let act = p.handle_key(k);
+                    self.picker_action(act).await;
+                }
+            }
+            ActiveModal::PromptView => {
+                self.prompt_key(k);
+            }
+            ActiveModal::ShowHelp => {
+                // The help window scrolls; any other key closes it.
+                let page = self.layout.help_page.max(1);
+                match k.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.layout.help_scroll = self.layout.help_scroll.saturating_sub(1)
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.layout.help_scroll = self.layout.help_scroll.saturating_add(1)
+                    }
+                    KeyCode::PageUp => {
+                        self.layout.help_scroll = self.layout.help_scroll.saturating_sub(page)
+                    }
+                    KeyCode::PageDown | KeyCode::Char(' ') => {
+                        self.layout.help_scroll = self.layout.help_scroll.saturating_add(page)
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => self.layout.help_scroll = 0,
+                    KeyCode::End | KeyCode::Char('G') => self.layout.help_scroll = usize::MAX,
+                    _ => {
+                        self.windows.set_show_help(false);
+                        self.layout.help_scroll = 0;
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) async fn on_key(&mut self, k: KeyEvent) {
         // Typing or moving the cursor brings the box back to the cursor.
         self.pointer.clear_input_scroll();
@@ -58,113 +177,8 @@ impl App {
         if self.path.is_open() && crate::pathcomp::typed_arg(&self.input.text).is_none() {
             self.path.set_open(false);
         }
-        if let Some(a) = self.windows.import_ask_mut() {
-            let act = a.handle_key(k);
-            self.import_ask_action(act);
-            return;
-        }
-        if let Some(a) = self.windows.lore_ask_mut() {
-            let act = a.handle_key(k);
-            self.lore_ask_action(act);
-            return;
-        }
-        if let Some(a) = self.windows.greet_ask_mut() {
-            let act = a.handle_key(k);
-            self.greet_ask_action(act).await;
-            return;
-        }
-        if let Some(g) = self.windows.greet_edit_mut() {
-            let act = g.handle_key(k);
-            self.greet_edit_action(act).await;
-            return;
-        }
-        if self.windows.image_modal().is_some() {
-            // Any key closes the picture.
-            self.windows.set_image_modal(None);
-            return;
-        }
-        if self.windows.card_modal().is_some() {
-            // The tabbed preset edit: Tab / Shift+Tab switch pages from
-            // the form page too (like `/prompt`), in every mode and on
-            // every row — except where Tab is spoken for: a spelling
-            // menu, a `:` command line, or the block form on top. The
-            // page numbers (1–4) switch here only in NORMAL mode, never
-            // while typing (INSERT gets the digits as text).
-            let on_form_tab = self.windows.preset_block_edit().is_none()
-                && self
-                    .windows
-                    .preset_screen()
-                    .is_some_and(|s| s.kind == PresetScreenKind::Form);
-            if on_form_tab && !self.spell.has_menu() {
-                let command_mode = self
-                    .windows
-                    .card_modal()
-                    .map_or(true, |c| c.input.mode == Mode::Command);
-                let normal_mode = self
-                    .windows
-                    .card_modal()
-                    .is_some_and(|c| c.input.mode == Mode::Normal);
-                let go: Option<usize> = match k.code {
-                    KeyCode::Tab if !command_mode => Some(1),
-                    KeyCode::BackTab if !command_mode => Some(3),
-                    KeyCode::Char(c @ '1'..='4') if normal_mode => {
-                        Some(c as usize - '1' as usize)
-                    }
-                    _ => None,
-                };
-                if let Some(idx) = go {
-                    if !k.modifiers.contains(KeyModifiers::CONTROL)
-                        && !k.modifiers.contains(KeyModifiers::ALT)
-                    {
-                        // From the form page (index 0): Tab goes to the
-                        // next page, BackTab wraps to the last.
-                        self.switch_preset_tab(idx).await;
-                        return;
-                    }
-                }
-            }
-            self.on_card_key(k).await;
-            return;
-        }
-        if let Some(e) = self.windows.pos_edit_mut() {
-            let act = e.handle_key(k);
-            self.pos_action(act).await;
-            return;
-        }
-        if self.windows.preset_screen().is_some() {
-            self.preset_screen_key(k).await;
-            return;
-        }
-        if let Some((_, p)) = self.windows.picker_mut() {
-            let act = p.handle_key(k);
-            self.picker_action(act).await;
-            return;
-        }
-        if self.windows.prompt_view().is_some() {
-            self.prompt_key(k);
-            return;
-        }
-        if self.windows.show_help() {
-            // The help window scrolls; any other key closes it.
-            let page = self.layout.help_page.max(1);
-            match k.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.layout.help_scroll = self.layout.help_scroll.saturating_sub(1)
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.layout.help_scroll = self.layout.help_scroll.saturating_add(1)
-                }
-                KeyCode::PageUp => self.layout.help_scroll = self.layout.help_scroll.saturating_sub(page),
-                KeyCode::PageDown | KeyCode::Char(' ') => {
-                    self.layout.help_scroll = self.layout.help_scroll.saturating_add(page)
-                }
-                KeyCode::Home | KeyCode::Char('g') => self.layout.help_scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => self.layout.help_scroll = usize::MAX,
-                _ => {
-                    self.windows.set_show_help(false);
-                    self.layout.help_scroll = 0;
-                }
-            }
+        if let Some(modal) = self.windows.active_modal() {
+            self.on_modal_key(modal, k).await;
             return;
         }
         // While an impersonation streams into the box, the box is the

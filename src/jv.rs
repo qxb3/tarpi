@@ -49,15 +49,6 @@ pub fn jlenient_bool(v: &Value, key: &str, default: bool) -> bool {
     }
 }
 
-/// A number as `f64` (integers included), or `default`.
-pub fn jf64(v: &Value, key: &str, default: f64) -> f64 {
-    match v.get(key) {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(default),
-        Some(Value::String(s)) => s.trim().parse().unwrap_or(default),
-        _ => default,
-    }
-}
-
 // ------------------------------------------------------------------- writes
 
 /// `v` as an object, replacing a non-object (and a null) with `{}`; returns it
@@ -90,8 +81,6 @@ mod tests {
         assert_eq!(jstr(&v, "n"), "");
         assert_eq!(ji64(&v, "n", 0), 3);
         assert_eq!(ji64(&v, "missing", 7), 7);
-        assert_eq!(jf64(&v, "f", 0.0), 1.5);
-        assert_eq!(jf64(&v, "n", 0.0), 3.0);
         assert!(jbool(&v, "b", false));
     }
 
