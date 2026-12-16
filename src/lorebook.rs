@@ -240,7 +240,7 @@ impl Lorebook {
         let mut on: Vec<&Entry> = self.entries.iter().filter(|e| e.fires(&text, &lower)).collect();
         let budget = if self.token_budget > 0 { self.token_budget } else { room };
         if budget > 0 {
-            on.sort_by(|a, b| b.order.cmp(&a.order));
+            on.sort_by_key(|e| std::cmp::Reverse(e.order));
             let mut used = 0usize;
             let mut kept = Vec::new();
             for e in on {

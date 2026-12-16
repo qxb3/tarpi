@@ -383,10 +383,10 @@ fn obj_bracket(ch: &[char], cur: usize, o: char, cl: char, around: bool) -> Opti
     };
     let mut depth = 0usize;
     let mut end = None;
-    for k in start + 1..len {
-        if ch[k] == o {
+    for (k, &c) in ch.iter().enumerate().skip(start + 1) {
+        if c == o {
             depth += 1;
-        } else if ch[k] == cl {
+        } else if c == cl {
             if depth == 0 {
                 end = Some(k);
                 break;
@@ -1069,14 +1069,11 @@ impl Input {
                 insert_pair(self, &c.to_string(), close);
                 true
             }
-            ')' | ']' | '}' => {
-                if next == Some(c) {
+            ')' | ']' | '}'
+                if next == Some(c) => {
                     self.cursor += 1;
                     true
-                } else {
-                    false
                 }
-            }
             '"' | '\'' | '*' | '`' => {
                 // `` ` `` right after a backtick is a longer run (``` ``code`` ```):
                 // leave it single.

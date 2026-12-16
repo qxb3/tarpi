@@ -86,7 +86,7 @@ fn rand_below(n: usize) -> usize {
 fn roll_dice(formula: &str) -> Option<String> {
     let f: String = formula.chars().filter(|c| !c.is_whitespace()).collect();
     let f = f.to_lowercase();
-    let (body, modifier) = match f.find(|c| c == '+' || c == '-') {
+    let (body, modifier) = match f.find(['+', '-']) {
         Some(i) if i > 0 => (&f[..i], f[i..].parse::<i64>().ok()?),
         _ => (f.as_str(), 0),
     };
@@ -583,11 +583,11 @@ pub fn only_assignments(content: &str) -> bool {
         };
         let inner = &t[2..2 + end];
         let it = inner.trim();
-        if it.starts_with("//") {
-            saw = true;
-        } else if matches!(parse_dot_macro(it), Some((_, Some(_)))) {
-            saw = true;
-        } else if it.eq_ignore_ascii_case("trim") || it.eq_ignore_ascii_case("noop") {
+        if it.starts_with("//")
+            || matches!(parse_dot_macro(it), Some((_, Some(_))))
+            || it.eq_ignore_ascii_case("trim")
+            || it.eq_ignore_ascii_case("noop")
+        {
             // `{{trim}}` and friends: harmless filler.
             saw = true;
         } else {

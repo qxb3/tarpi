@@ -22,6 +22,7 @@
 //!
 //! **Async store I/O contract.** Every off-thread write picks one of three
 //! lanes, by ownership:
+//!
 //! * [`crate::services::WriterHandle`] — one serialized actor per file path.
 //!   Whole-file saves publish a snapshot and wait for its acknowledgement
 //!   (`write_bytes_and_flush` / `write_snapshot_and_flush`); the actor keeps
@@ -36,6 +37,7 @@
 //!   [`StorageError`], never as flattened strings.
 //! * `spawn_blocking` on a [`crate::services::Lane`] — read-only listing,
 //!   parsing, probing or import preparation that does not own a file write.
+//!
 //! All three return at the app boundary through `anyhow`, while the typed
 //! storage error remains inspectable inside. Every atomic replacement takes
 //! the process-wide write lock, so a `WriterHandle` and a `StoreWorker` that

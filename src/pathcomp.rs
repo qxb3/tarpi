@@ -128,9 +128,9 @@ fn dir_path(p: &Parsed) -> PathBuf {
     if raw.is_empty() {
         return PathBuf::from(".");
     }
-    if raw.starts_with("~/") {
+    if let Some(rest) = raw.strip_prefix("~/") {
         if let Some(home) = dirs::home_dir() {
-            return home.join(raw[2..].trim_start_matches('/'));
+            return home.join(rest.trim_start_matches('/'));
         }
     }
     PathBuf::from(raw)
@@ -191,7 +191,7 @@ pub fn entries(arg: &str) -> Vec<Entry> {
             continue;
         };
         let is_dir = meta.is_dir();
-        if !is_dir && !(meta.is_file() && is_card(&name)) {
+        if !is_dir && (!meta.is_file() || !is_card(&name)) {
             continue;
         }
         out.push(Entry {

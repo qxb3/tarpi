@@ -27,7 +27,7 @@ fn mk_style(
     let mut style = Style::default();
     // Narration is always bold, also when it sits inside speech. Speech is
     // not bold, also when it sits inside narration.
-    if italic && !(quote && !quote_outer) {
+    if italic && (!quote || quote_outer) {
         style = style.add_modifier(Modifier::BOLD);
     }
     if let Some(c) = theme.prose_color(italic, quote, quote_outer) {

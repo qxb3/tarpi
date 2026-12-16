@@ -1516,11 +1516,10 @@ impl Tui {
             KeyCode::Char('x') => self.begin_export(false),
             KeyCode::Char('X') => self.begin_export(true),
             KeyCode::Char('D') => self.duplicate_book(),
-            KeyCode::Char('d') | KeyCode::Delete => {
-                if !self.books.is_empty() {
+            KeyCode::Char('d') | KeyCode::Delete
+                if !self.books.is_empty() => {
                     self.modal = Modal::Confirm(Confirm::DeleteBook);
                 }
-            }
             _ => {}
         }
     }

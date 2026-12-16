@@ -162,7 +162,7 @@ pub fn input_row(
     // primary colour, so they stand out from the text they sit in.
     let macro_style = theme.macro_style();
     let style_at = |i: usize| -> Style {
-        if sel.map_or(false, |(s, e)| i >= s && i < e) {
+        if sel.is_some_and(|(s, e)| i >= s && i < e) {
             sel_style
         } else if found.iter().any(|&(s, e)| i >= s && i < e) {
             find_style
@@ -221,8 +221,8 @@ pub fn comment_row(
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut buf = String::new();
     let mut cur = base;
-    let mut idx = start;
-    for c in row.chars() {
+    for (offset, c) in row.chars().enumerate() {
+        let idx = start + offset;
         let inside = comment.iter().any(|&(s, e)| idx >= s && idx < e);
         let macro_inside = macros.iter().any(|&(s, e)| idx >= s && idx < e);
         let st = if inside {
@@ -237,7 +237,6 @@ pub fn comment_row(
         }
         cur = st;
         buf.push(c);
-        idx += 1;
     }
     if !buf.is_empty() {
         spans.push(Span::styled(buf, cur));

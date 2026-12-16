@@ -411,7 +411,7 @@ impl ChatState {
                 header = Some(ChatMetadata::from_value(v));
             }
         }
-        let mut header = header.unwrap_or_else(ChatMetadata::new);
+        let mut header = header.unwrap_or_default();
         header.ensure_metadata();
         ChatState {
             avatar: avatar.to_string(),

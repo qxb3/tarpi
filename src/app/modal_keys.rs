@@ -52,7 +52,7 @@ impl App {
                     let command_mode = self
                         .ui.windows
                         .card_modal()
-                        .map_or(true, |c| c.input.mode == Mode::Command);
+                        .is_none_or(|c| c.input.mode == Mode::Command);
                     let normal_mode = self
                         .ui.windows
                         .card_modal()

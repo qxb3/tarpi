@@ -126,7 +126,7 @@ impl App {
     /// in-place chat replacement such as `/new`).
     pub(crate) fn bind_chat_writer(&mut self) {
         self.runtime.chat_writer = self.runtime.services.writer_for(
-            &crate::chatstore::path_for(&self.chat_session.chat.avatar(), &self.chat_session.chat.file())
+            &crate::chatstore::path_for(self.chat_session.chat.avatar(), self.chat_session.chat.file())
                 .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat_session.chat.file())),
         );
         self.runtime.revisions.clear_dirty_chat();

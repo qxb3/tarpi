@@ -84,7 +84,7 @@ impl Note {
     /// Is the note sent with this reply? `user_messages` is how many messages
     /// of yours the prompt holds.
     pub fn due(&self, user_messages: usize) -> bool {
-        self.interval > 0 && user_messages % self.interval == 0
+        self.interval > 0 && user_messages.is_multiple_of(self.interval)
     }
 }
 

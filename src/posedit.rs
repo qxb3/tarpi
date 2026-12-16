@@ -221,11 +221,10 @@ impl PosEdit {
                 self.depth = 0;
                 self.fresh = true;
             }
-            KeyCode::Char(c) if c.is_ascii_digit() && !ctrl && !alt => {
-                if self.sel == Row::Depth {
+            KeyCode::Char(c) if c.is_ascii_digit() && !ctrl && !alt
+                && self.sel == Row::Depth => {
                     self.digit(c);
                 }
-            }
             KeyCode::Backspace if self.sel == Row::Depth => {
                 self.depth /= 10;
                 self.fresh = false;

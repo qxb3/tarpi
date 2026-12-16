@@ -201,7 +201,7 @@ impl App {
         let mut gone: Vec<String> = Vec::new();
         if let Ok(chats) = chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
             let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
-            let mut backups = chat::backups_of(&self.chat_session.chat.file(), &ids);
+            let mut backups = chat::backups_of(self.chat_session.chat.file(), &ids);
             if left >= 2 {
                 backups = backups.into_iter().last().into_iter().collect();
             }

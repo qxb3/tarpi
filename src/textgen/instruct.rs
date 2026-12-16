@@ -101,6 +101,7 @@ pub(super) fn expand_seq(ins: &Instruct, text: &str, user: &str, ch: &str, name:
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn format_instruct_chat(
     ins: &Instruct,
     user: &str,

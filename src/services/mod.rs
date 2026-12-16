@@ -19,13 +19,13 @@
 //! round teardown can cancel and drain deterministically.
 
 mod lanes;
-mod services;
+mod runtime;
 mod stats;
 mod worker;
 mod writer;
 
 pub use self::lanes::Lane;
-pub use self::services::{
+pub use self::runtime::{
     describe_join_failure, Effect, FileSnapshots, Services, Session, Stamp, UiMsg,
 };
 pub use self::stats::Stats;
@@ -37,7 +37,7 @@ pub use self::writer::{
 #[cfg(test)]
 mod tests {
     use super::lanes::Lanes;
-    use super::services::ModelCache;
+    use super::runtime::ModelCache;
     use crate::conn::{Connection, ModelEntry};
     use std::path::PathBuf;
     use std::sync::Arc;

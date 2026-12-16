@@ -57,7 +57,7 @@ impl App {
         }
         for p in crate::preset::list_cached_in(root).iter() {
             let enabled = p.ordered_blocks().iter().filter(|(_, e)| *e).count();
-            let errors = crate::preset::lint_errors(&crate::preset::lint(&p));
+            let errors = crate::preset::lint_errors(&crate::preset::lint(p));
             items.push(PickItem {
                 label: p.name.clone(),
                 detail: format!(

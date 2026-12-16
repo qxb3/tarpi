@@ -253,7 +253,7 @@ impl StatsState {
 
     /// Whether the recount interval elapsed (or no count ran yet).
     pub fn recount_due(&self, interval: Duration) -> bool {
-        self.stats_at.map_or(true, |t| t.elapsed() >= interval)
+        self.stats_at.is_none_or(|t| t.elapsed() >= interval)
     }
 
     pub fn exact_recent(&self) -> bool {
@@ -371,6 +371,7 @@ impl SpellState {
 /// Revision counters stamped onto off-thread jobs, plus the newest chat
 /// revision waiting to be flushed. Moving them together keeps a mutation
 /// point from bumping one counter but forgetting the other bookkeeping.
+#[derive(Default)]
 pub struct RevisionState {
     chat: u64,
     settings: u64,
@@ -379,17 +380,6 @@ pub struct RevisionState {
     dirty_chat: u64,
 }
 
-impl Default for RevisionState {
-    fn default() -> Self {
-        RevisionState {
-            chat: 0,
-            settings: 0,
-            preset: 0,
-            next_job_id: 0,
-            dirty_chat: 0,
-        }
-    }
-}
 
 impl RevisionState {
     pub fn current(&self, session: u64, conn_rev: u64) -> Stamp {
@@ -504,6 +494,7 @@ impl TerminalState {
 
 /// Display-only render state: thinking-block flips, recorded line ranges and
 /// the preset display-transform cache. Nothing here is saved or sent.
+#[derive(Default)]
 pub struct RenderState {
     thinking_toggled: std::collections::HashSet<usize>,
     reasoning_ranges: Vec<(usize, usize, usize)>,
@@ -515,17 +506,6 @@ pub struct RenderState {
     >,
 }
 
-impl Default for RenderState {
-    fn default() -> Self {
-        RenderState {
-            thinking_toggled: std::collections::HashSet::new(),
-            reasoning_ranges: Vec::new(),
-            pending_thinking_flipped: false,
-            pending_reasoning_range: None,
-            regex_cache: std::collections::HashMap::new(),
-        }
-    }
-}
 
 impl RenderState {
     pub fn is_toggled(&self, idx: usize) -> bool {
@@ -625,21 +605,13 @@ impl RenderState {
 /// Transient pointer state: manual input-box scrolling, the pending left
 /// button press that may turn into a swipe or a tap, and the phone wheel
 /// burst detector.
+#[derive(Default)]
 pub struct PointerState {
     input_scroll: Option<usize>,
     press: Option<(u16, u16)>,
     wheel_burst: Option<WheelBurst>,
 }
 
-impl Default for PointerState {
-    fn default() -> Self {
-        PointerState {
-            input_scroll: None,
-            press: None,
-            wheel_burst: None,
-        }
-    }
-}
 
 impl PointerState {
     pub fn input_scroll(&self) -> Option<usize> {
@@ -778,19 +750,12 @@ impl HistoryState {
 
 /// The `/import` path-completion menu: its folder-listing cache and whether
 /// Tab opened the menu.
+#[derive(Default)]
 pub struct PathState {
     cache: crate::pathcomp::Cache,
     open: bool,
 }
 
-impl Default for PathState {
-    fn default() -> Self {
-        PathState {
-            cache: crate::pathcomp::Cache::default(),
-            open: false,
-        }
-    }
-}
 
 impl PathState {
     pub fn is_open(&self) -> bool {

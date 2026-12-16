@@ -74,6 +74,7 @@ impl ActiveModal {
     }
 }
 
+#[derive(Default)]
 pub struct Windows {
     import_ask: Option<ImportAsk>,
     import_pending: Vec<ImportAsk>,
@@ -97,32 +98,6 @@ pub struct Windows {
     show_help: bool,
 }
 
-impl Default for Windows {
-    fn default() -> Self {
-        Windows {
-            import_ask: None,
-            import_pending: Vec::new(),
-            picker: None,
-            pos_edit: None,
-            lore_ask: None,
-            greet_ask: None,
-            greet_edit: None,
-            lore_pending: Vec::new(),
-            persona_edit: None,
-            sys_edit: None,
-            preset_screen: None,
-            preset_form_edit: None,
-            preset_block_edit: None,
-            note_edit: false,
-            vector_edit: false,
-            config_edit: false,
-            prompt_view: None,
-            card_modal: None,
-            image_modal: None,
-            show_help: false,
-        }
-    }
-}
 
 impl Windows {
     pub fn import_ask(&self) -> Option<&ImportAsk> {

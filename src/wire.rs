@@ -641,7 +641,7 @@ impl Tx {
                 p.push(kind);
                 p.extend_from_slice(payload);
                 if !seal.seal(&mut p) {
-                    return Err(std::io::Error::new(std::io::ErrorKind::Other, "encryption failed"));
+                    return Err(std::io::Error::other("encryption failed"));
                 }
                 let mut v = Vec::with_capacity(4 + p.len());
                 v.extend_from_slice(&(p.len() as u32).to_be_bytes());
@@ -767,7 +767,7 @@ impl Rx {
                     return None;
                 }
                 let len = u32::from_be_bytes(h) as usize;
-                if len < 1 + TAG || len > 1 + CHUNK + TAG {
+                if !(1 + TAG..=1 + CHUNK + TAG).contains(&len) {
                     return None;
                 }
                 let mut sealed = vec![0u8; len];

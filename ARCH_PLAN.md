@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 735 unit tests and 69 live harness scenarios pass.
+- **Verification:** 735 unit tests and 69 live harness scenarios pass (335 harness checks).
 
 ## Remaining architecture findings
 
@@ -299,7 +299,7 @@ lists where the distinction matters.
 - [x] Add tests for worker failure propagation and cancellation
 
 ### Finding 9 — Testing and tooling cleanup
-- [ ] Standardize harness `wait_until_file` / `wait_for_state` helpers and remove fixed-settle
+- [x] Standardize harness `wait_until_file` / `wait_for_state` helpers and remove fixed-settle
       timing assumptions in scenarios
-- [ ] Add error-propagation tests for async store facades
-- [ ] Clean up `cargo clippy --all-targets` warnings to zero
+- [x] Add error-propagation tests for async store facades
+- [x] Clean up `cargo clippy --all-targets` warnings to zero

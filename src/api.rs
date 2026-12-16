@@ -272,6 +272,16 @@ fn url_encode(s: &str) -> String {
     out
 }
 
+pub fn short(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let cut: String = s.chars().take(max).collect();
+        format!("{}…", cut)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,15 +320,5 @@ mod tests {
         assert_eq!(url_encode("Voyage Universal"), "Voyage%20Universal");
         assert_eq!(url_encode("a/b?c"), "a%2Fb%3Fc");
         assert_eq!(url_encode("plain-1.2"), "plain-1.2");
-    }
-}
-
-pub fn short(s: &str, max: usize) -> String {
-    let s = s.trim();
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let cut: String = s.chars().take(max).collect();
-        format!("{}…", cut)
     }
 }

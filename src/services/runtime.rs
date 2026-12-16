@@ -49,6 +49,7 @@ impl Stamp {
 /// Everything that can arrive on the one UI inbox: generation events,
 /// terminal events from the crossterm forwarder, and stamped results
 /// from lane/worker jobs.
+#[allow(clippy::large_enum_variant)]
 pub enum UiMsg {
     Gen(GenMsg),
     /// A terminal event from the crossterm forwarder task.
@@ -328,7 +329,7 @@ impl Services {
     pub fn store_worker(&self, key: &'static str) -> StoreWorker {
         let mut map = self.store_workers.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(key.to_string())
-            .or_insert_with(|| StoreWorker::spawn(&format!("tarpi-{key}")))
+            .or_insert_with(|| StoreWorker::spawn(format!("tarpi-{key}")))
             .clone()
     }
 

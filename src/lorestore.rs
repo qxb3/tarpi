@@ -34,8 +34,7 @@ pub const DEPTH: u8 = 2;
 
 pub const DEFAULT_SCAN_DEPTH: i64 = 4;
 
-/// Largest file `/lore` imports (a book of thousands of entries is a few MB).
-
+// Largest file `/lore` imports (a book of thousands of entries is a few MB).
 // ------------------------------------------------------------------ model
 
 /// One entry of a book.

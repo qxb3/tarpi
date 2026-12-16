@@ -465,7 +465,7 @@ impl CardModal {
     /// arrow-key choices (their text is parsed, not written).
     fn can_comment(&self, i: usize) -> bool {
         self.comments
-            && self.fields.get(i).map_or(false, |f| f.key != "name")
+            && self.fields.get(i).is_some_and(|f| f.key != "name")
             && self.pick_of(i).is_none()
     }
 

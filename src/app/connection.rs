@@ -200,7 +200,7 @@ impl App {
                 || sys_now != sys_snap
                 || formatting_now != formatting_snap
                 || preset_now.is_some();
-            let payload = changed.then(|| crate::services::FileSnapshots {
+            let payload = changed.then_some(crate::services::FileSnapshots {
                 persona: persona_now,
                 sysprompt: sys_now,
                 preset: preset_now,

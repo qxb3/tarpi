@@ -509,11 +509,10 @@ impl Tui {
             KeyCode::Right | KeyCode::Char('l') => self.adjust(1),
             // Space flips a switch (e.g. Hide HTML/Markdown), like Enter
             // and the arrows; on a text or choice row it does nothing.
-            KeyCode::Char(' ') if !ctrl => {
-                if self.field().is_some_and(|fd| fd.kind == Kind::Toggle) {
+            KeyCode::Char(' ') if !ctrl
+                && self.field().is_some_and(|fd| fd.kind == Kind::Toggle) => {
                     self.adjust(1);
                 }
-            }
             KeyCode::Home => {
                 self.row = 1;
                 self.follow = true;
@@ -981,7 +980,7 @@ pub(crate) fn draw_multi_marked(
             let mut cur = Style::default();
             for (j, c) in lines[r].chars().enumerate() {
                 let i = starts[r] + j;
-                let st = if sel.map_or(false, |(a, b)| i >= a && i < b) {
+                let st = if sel.is_some_and(|(a, b)| i >= a && i < b) {
                     hi
                 } else if marks.iter().any(|&(a, b)| i >= a && i < b) {
                     wrong
@@ -1043,7 +1042,7 @@ pub(crate) fn draw_multi_marked(
         f.render_widget(Paragraph::new(shown).block(block), rect);
     let (ox, oy) = (1, 1);
     if command {
-        let col = ox as usize + dwidth(&m.input.command_text().to_string());
+        let col = ox as usize + dwidth(m.input.command_text());
         f.set_cursor_position((
             rect.x + col.min(rect.width.saturating_sub(1) as usize) as u16,
             rect.y + oy + rows as u16,

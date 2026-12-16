@@ -138,10 +138,9 @@ pub const POST_MESSAGES: usize = 20;
 /// is the caller's job (the classic builder substitutes with the plain
 /// context; an RP preset substitutes at the marker's position with its
 /// variable state). Budgeting here matches the classic builder exactly.
-pub(super) fn lore_raw_entries(
-    a: &TgArgs,
-    ch: &Character,
-) -> (Vec<String>, Vec<String>, Vec<(usize, u8, String)>) {
+pub(super) type LoreParts = (Vec<String>, Vec<String>, Vec<(usize, u8, String)>);
+
+pub(super) fn lore_raw_entries(a: &TgArgs, ch: &Character) -> LoreParts {
     let mut before: Vec<String> = Vec::new();
     let mut after: Vec<String> = Vec::new();
     let mut depth: Vec<(usize, u8, String)> = Vec::new();
@@ -233,7 +232,7 @@ pub(super) fn vector_memory_raw(a: &TgArgs) -> Option<(usize, u8, String)> {
         .rev()
         .filter(|m| !chat::is_system(m))
         .take(2)
-        .map(|m| chat::mes(m))
+        .map(chat::mes)
         .collect();
     if let Some(t) = a.continue_text {
         query.push(t);

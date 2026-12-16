@@ -300,7 +300,7 @@ impl LeakGuard {
             let ends_token = self.held[b..]
                 .chars()
                 .next()
-                .map_or(true, |c| c == '\n' || c == '\r' || is_open(c) || is_close(c));
+                .is_none_or(|c| c == '\n' || c == '\r' || is_open(c) || is_close(c));
             if !ends_token {
                 if let Token::Partial(i, true) = token_at(&self.held[..b]) {
                     best = Some(i);
@@ -334,7 +334,7 @@ impl LeakGuard {
         }
         // The same brackets are held back with it (see `find_match`), so the
         // result does not depend on where the stream was cut.
-        if self.held[tail..].chars().next().map_or(false, is_open) {
+        if self.held[tail..].chars().next().is_some_and(is_open) {
             tail = back_over(&self.held, tail);
         }
         // The white space in front of it goes with it: a cut trims it. A

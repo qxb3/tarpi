@@ -255,7 +255,7 @@ impl<'a> InputBox<'a> {
 
         let selection = app.chat_session.input.selection();
         let found: Vec<(usize, usize)> = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
-        let replaced = live.as_ref().map_or(false, |l| l.text.is_some());
+        let replaced = live.as_ref().is_some_and(|l| l.text.is_some());
         // Spell check only the plain text, not a `:s` preview being typed.
         let misspelled = if live.is_none() {
             app.spell_marks(&view_text)

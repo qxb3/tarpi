@@ -199,7 +199,7 @@ fn read_path(path: &Path) -> Result<Vec<Value>> {
 fn write(path: &Path, lines: &[Value]) -> Result<()> {
     let text = lines
         .iter()
-        .map(|l| serde_json::to_string(l))
+        .map(serde_json::to_string)
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("writing the chat")?
         .join("\n");

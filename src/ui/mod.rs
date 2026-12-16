@@ -392,7 +392,8 @@ mod tests {
     #[test]
     fn separator_applies_to_a_streaming_reply() {
         let _guard = THEME_LOCK.lock().unwrap();
-        for expected in [3] {
+        {
+            let expected = 3;
             let mut app = sample_app();
             app.chat_session.msg_sep = Some('\u{254c}');
             app.chat_session.chat.push_message(chat::user_message("User", "my question"));

@@ -149,7 +149,7 @@ impl App {
         match config.api.main_api.as_str() {
             "textgenerationwebui" => {
                 textgen::build_prompt(&textgen::TgArgs {
-                    config: &config,
+                    config,
                     ch: &self.chat_session.character,
                     user_name: self.runtime.config.user_name(),
                     persona: self.runtime.config.persona_text(),
@@ -175,7 +175,7 @@ impl App {
             }
             _ => history
                 .iter()
-                .map(|m| chat::mes(m))
+                .map(chat::mes)
                 .collect::<Vec<_>>()
                 .join("\n"),
         }

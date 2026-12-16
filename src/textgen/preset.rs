@@ -541,7 +541,7 @@ pub(super) fn build_preset_prompt(
         };
         let parsed = parse_mes_examples(&mes, is_instruct, &sep);
         let text_ex = if is_instruct {
-            format_instruct_examples(&ins, &parsed, &sep, user, chn)
+            format_instruct_examples(ins, &parsed, &sep, user, chn)
         } else {
             parsed.clone()
         };
@@ -574,8 +574,8 @@ pub(super) fn build_preset_prompt(
         String::new()
     } else {
         let mut snap = state.clone();
-        let t = subst_s(&preset.assistant_prefill, ctx, &mut snap);
-        t
+        
+        subst_s(&preset.assistant_prefill, ctx, &mut snap)
     };
     let macro_warn = if state.warnings.is_empty() {
         None

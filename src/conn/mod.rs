@@ -745,7 +745,7 @@ pub fn for_summary(c: &Connection, max_tokens: usize) -> Connection {
         Some(p) => p.params().iter().map(|d| d.key).collect(),
         None => Vec::new(),
     };
-    let has = |k: &str| keys.iter().any(|x| *x == k);
+    let has = |k: &str| keys.contains(&k);
     let mut set: Vec<(&str, Value)> = vec![
         ("n_predict", json!(max_tokens as i64)),
         ("max_tokens", json!(max_tokens as i64)),
@@ -1225,21 +1225,19 @@ async fn run_inner(
                             }
                             for o in outs {
                                 match o {
-                                    Piece::Text(t) => {
+                                    Piece::Text(t)
                                         if !t.is_empty()
                                             && send_guarded(&mut sink, &mut guard, &t, &mut held_tokens).await
-                                        {
+                                        => {
                                             // The model began writing a turn marker: the reply
                                             // ends here. Returning drops the connection, which
                                             // tells the server to stop generating.
                                             return Ok(());
                                         }
-                                    }
-                                    Piece::Reason(r) => {
-                                        if req.extract_think && !r.is_empty() {
+                                    Piece::Reason(r)
+                                        if req.extract_think && !r.is_empty() => {
                                             sink.push(GenEvent::Reason(r)).await;
                                         }
-                                    }
                                     _ => {}
                                 }
                             }
@@ -1288,18 +1286,16 @@ async fn run_inner(
                             }
                             for o in outs {
                                 match o {
-                                    Piece::Text(t) => {
+                                    Piece::Text(t)
                                         if !t.is_empty()
                                             && send_guarded(&mut sink, &mut guard, &t, &mut held_tokens).await
-                                        {
+                                        => {
                                             return Ok(());
                                         }
-                                    }
-                                    Piece::Reason(r) => {
-                                        if req.extract_think && !r.is_empty() {
+                                    Piece::Reason(r)
+                                        if req.extract_think && !r.is_empty() => {
                                             sink.push(GenEvent::Reason(r)).await;
                                         }
-                                    }
                                     _ => {}
                                 }
                             }
@@ -1307,11 +1303,10 @@ async fn run_inner(
                         // Provider-reported reasoning is always
                         // surfaced (the app decides storage/display);
                         // only <think>-tag splitting above is preset-gated.
-                        Piece::Reason(r) => {
-                            if !r.is_empty() {
+                        Piece::Reason(r)
+                            if !r.is_empty() => {
                                 sink.push(GenEvent::Reason(r)).await;
                             }
-                        }
                         Piece::Error(e) => bail!("{}", e),
                         _ => {}
                     }
@@ -1336,11 +1331,10 @@ async fn run_inner(
                         held_tokens = 0;
                     }
                 }
-                Piece::Reason(r) => {
-                    if !r.is_empty() {
+                Piece::Reason(r)
+                    if !r.is_empty() => {
                         sink.push(GenEvent::Reason(r)).await;
                     }
-                }
                 _ => {}
             }
         }

@@ -297,7 +297,7 @@ impl App {
             }
         }
         // A row of choices (`/note`, `/memory`): arrows change it, nothing is typed.
-        if self.ui.windows.card_modal().map_or(false, |c| c.pick_of(c.focus).is_some()) {
+        if self.ui.windows.card_modal().is_some_and(|c| c.pick_of(c.focus).is_some()) {
             self.on_pick_key(k).await;
             return;
         }
@@ -402,12 +402,11 @@ impl App {
                             c.down();
                         }
                     }
-                    KeyCode::Tab if tab_spaces && !ctrl && !alt => {
-                        if mode == Mode::Insert {
+                    KeyCode::Tab if tab_spaces && !ctrl && !alt
+                        && mode == Mode::Insert => {
                             c.input.insert_char(' ');
                             c.input.insert_char(' ');
                         }
-                    }
                     KeyCode::Char('a') if ctrl => c.input.home(),
                     KeyCode::Char('e') if ctrl => c.input.end(),
                     KeyCode::Char('w') if ctrl => c.input.delete_word_back(),

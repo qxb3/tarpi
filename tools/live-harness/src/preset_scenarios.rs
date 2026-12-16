@@ -6,7 +6,7 @@
 use crate::ctx::{check, check_extra};
 use crate::fixture;
 use crate::mock::MockServer;
-use crate::scenarios::wait_until;
+use crate::scenarios::{wait_for_state, wait_until};
 use crate::sess::Sess;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -511,7 +511,6 @@ fn sc_chat() {
         wait_for(&s, "I should definitely answer that", "impersonation arrives"),
         "impersonation arrives in the box",
     );
-    std::thread::sleep(Duration::from_millis(150));
     check(chat_lines(&cfg).len() == before, "chat file untouched by impersonate");
     check(
         screen_text(&s).contains("I should definitely answer that"),
@@ -885,7 +884,10 @@ fn sc_raw() {
     );
     type_line(&s, "hello there");
     check(wait_for(&s, "Evening, traveler", "reply lands"), "reply lands");
-    std::thread::sleep(Duration::from_millis(150));
+    wait_for_state(&s, Duration::from_secs(5), || {
+        let scr = screen_text(&s);
+        scr.contains("<!--") && scr.contains("region: Vale")
+    });
     let scr = screen_text(&s);
     check(
         scr.contains("<!--") && scr.contains("region: Vale"),
@@ -912,7 +914,9 @@ fn sc_presetimport() {
     for ch in "/import ~/tarpi-preset-live-test".chars() {
         send(&s, &ch.to_string(), 0.03);
     }
-    std::thread::sleep(Duration::from_millis(150));
+    wait_for_state(&s, Duration::from_secs(2), || {
+        screen_text(&s).contains("/import ~/tarpi-preset-live-test")
+    });
     send(&s, "\t", 0.7);
     check(
         wait_for(&s, "/import ~/tarpi-preset-live-test/", "folder filled"),
@@ -975,7 +979,11 @@ fn sc_editmode() {
     let mock = MockServer::start("preset-llamacpp", 10);
     let (s, cfg) = launch("editmode", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
     check(click_screen_row(&s, "i did forget to eat", 5), "clicked the last message");
-    std::thread::sleep(Duration::from_millis(150));
+    let changed = wait_until(Duration::from_millis(200), || {
+        let scr = screen_text(&s);
+        scr.contains("edit mode") || input_box_text(&scr).contains("i did forget to eat")
+    });
+    check(!changed, "a plain click changes neither mode nor the box");
     let scr = screen_text(&s);
     check(!scr.contains("edit mode"), "click alone does not enter edit mode");
     check(
@@ -985,7 +993,10 @@ fn sc_editmode() {
     send(&s, "\x05", 0.6);
     check(wait_for(&s, "edit mode", "edit mode on"), "Ctrl+E turns edit mode on");
     check(click_screen_row(&s, "i did forget to eat", 5), "clicked again in edit mode");
-    std::thread::sleep(Duration::from_millis(150));
+    let loaded = wait_for_state(&s, Duration::from_secs(5), || {
+        input_box_text(&screen_text(&s)).contains("i did forget to eat")
+    });
+    check(loaded, "message loaded into the box for editing");
     let scr = screen_text(&s);
     check(
         input_box_text(&scr).contains("i did forget to eat"),
@@ -1038,7 +1049,6 @@ fn sc_thinkstream() {
         "click expands it mid-stream",
     );
     check(wait_for(&s, "Slow hello", "reply completes"), "reply completes");
-    std::thread::sleep(Duration::from_millis(200));
     check(screen_text(&s).contains("pondering slowly"), "expanded state sticks after landing");
     let ok = wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)

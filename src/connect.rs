@@ -239,10 +239,10 @@ fn migrate_order(mut entries: Vec<Entry>) -> Vec<Entry> {
     entries
 }
 
-/// Telling the server's log what this device just did ("opened chat
-/// Sofia03 with Sofia") is `Services::report` now (no global
-/// static; the sink is installed by `connect::run` and cleared when the
-/// session finishes). Lines arrive in the order they were reported.
+// Telling the server's log what this device just did ("opened chat
+// Sofia03 with Sofia") is `Services::report` now (no global
+// static; the sink is installed by `connect::run` and cleared when the
+// session finishes). Lines arrive in the order they were reported.
 
 /// How long one request may wait for its answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -409,7 +409,7 @@ impl Rpc {
 /// read now counts as changed.
 fn copy_unchanged(path: &std::path::Path, scanned: Option<&str>) -> bool {
     match std::fs::read(path) {
-        Ok(bytes) => scanned.map_or(false, |h| h == hash_bytes(&bytes)),
+        Ok(bytes) => scanned.is_some_and(|h| h == hash_bytes(&bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => scanned.is_none(),
         Err(_) => false,
     }

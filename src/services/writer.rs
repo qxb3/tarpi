@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use super::lanes::{Lane, Lanes};
-use super::services::describe_join_failure;
+use super::runtime::describe_join_failure;
 use super::stats::Stats;
 
 /// What a snapshot write does: raw bytes, or a store-specific
@@ -92,6 +92,11 @@ fn guard_changed(path: &Path, expected: Option<(i64, u64)>) -> bool {
     }
 }
 
+type WriterRxSlot = (
+    tokio::sync::mpsc::Receiver<WriterCmd>,
+    watch::Receiver<Arc<Snapshot>>,
+);
+
 pub(super) struct WriterInner {
     pub(super) path: PathBuf,
     cmds_tx: tokio::sync::mpsc::Sender<WriterCmd>,
@@ -100,10 +105,7 @@ pub(super) struct WriterInner {
     err_tx: watch::Sender<Option<(u64, crate::store::StorageError)>>,
     spawned: AtomicBool,
     rev_counter: AtomicU64,
-    rx_slot: StdMutex<Option<(
-        tokio::sync::mpsc::Receiver<WriterCmd>,
-        watch::Receiver<Arc<Snapshot>>,
-    )>>,
+    rx_slot: StdMutex<Option<WriterRxSlot>>,
     lanes: Lanes,
     stats: Arc<Stats>,
     task_handles: Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>,
@@ -348,6 +350,7 @@ async fn write_snapshot_blocking(
     })?
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn flush_pending(
     path: &Path,
     mailbox: &mut watch::Receiver<Arc<Snapshot>>,
@@ -394,6 +397,7 @@ async fn flush_pending(
     acked
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn writer_loop(
     path: PathBuf,
     mut cmds: tokio::sync::mpsc::Receiver<WriterCmd>,

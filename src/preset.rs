@@ -994,11 +994,10 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut dupes: Vec<String> = Vec::new();
     for b in &p.prompts {
-        if !b.identifier.is_empty() && !seen.insert(b.identifier.as_str()) {
-            if !dupes.contains(&b.identifier) {
+        if !b.identifier.is_empty() && !seen.insert(b.identifier.as_str())
+            && !dupes.contains(&b.identifier) {
                 dupes.push(b.identifier.clone());
             }
-        }
     }
     for d in &dupes {
         out.push(mk_lint(
@@ -1521,7 +1520,7 @@ fn import_text_in(
     overwrite: bool,
 ) -> Result<Imported> {
     let given = name.map(|n| n.trim()).filter(|n| !n.is_empty());
-    let mut p = parse_text(&text, given.unwrap_or(""))?;
+    let mut p = parse_text(text, given.unwrap_or(""))?;
     if given.is_none() && p.name == "preset" {
         p.name = stem.to_string();
     }
@@ -1758,8 +1757,8 @@ pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str)
     for k in &keys {
         conn.params.remove(k);
     }
-    if !extra_keys.is_empty() {
-        if provider.params().iter().any(|d| d.key == "extra_body") {
+    if !extra_keys.is_empty()
+        && provider.params().iter().any(|d| d.key == "extra_body") {
             let defs = provider.params();
             let def = defs.iter().find(|d| d.key == "extra_body").unwrap();
             let existing = crate::conn::text_of(&crate::conn::value_of(&conn.params, def));
@@ -1774,7 +1773,6 @@ pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str)
                 }
             }
         }
-    }
     conn.preset_stamp.clear();
 }
 
@@ -1829,8 +1827,8 @@ mod tests {
         let blocks = p.ordered_blocks();
         let names: Vec<&str> = blocks.iter().map(|(b, _)| b.identifier.as_str()).collect();
         assert_eq!(names, ["rule-a", "rule-b", "main"]);
-        assert_eq!(blocks[0].1, true);
-        assert_eq!(blocks[1].1, false);
+        assert!(blocks[0].1);
+        assert!(!blocks[1].1);
         assert_eq!(p.field_f64("temperature"), Some(1.0));
         assert_eq!(p.field_f64("top_k"), Some(64.0));
         assert_eq!(p.regex_scripts.len(), 1);
@@ -2050,7 +2048,7 @@ mod tests {
     fn block_order_operations() {
         let mut p = Preset::from_value(&voyage_like(), "Voyage");
         p.set_block_enabled("rule-b", true);
-        assert_eq!(p.ordered_blocks()[1].1, true);
+        assert!(p.ordered_blocks()[1].1);
         assert!(p.move_block("rule-b", -1));
         assert_eq!(p.ordered_blocks()[0].0.identifier, "rule-b");
         assert!(!p.move_block("rule-b", -1));
@@ -2301,9 +2299,8 @@ mod contract_tests {
     #[test]
     fn preset_store_meets_the_store_contract() {
         let dir = std::env::temp_dir().join(format!("tarpi-contract-preset-{}", uuid::Uuid::new_v4()));
-        let mut p = Preset::default();
+        let mut p = Preset::from_value(&json!({"name": "Contract"}), "Contract");
         p.id = "contract".into();
-        p.name = "Contract".into();
         crate::store::contract::store_contract(
             &dir,
             "json",

@@ -479,7 +479,7 @@ impl Provider for Ollama {
             .and_then(|m| m.as_array())
             .map(|l| l.iter().filter(|m| m.get("expires_at").is_some()).collect())
             .unwrap_or_default();
-        fn name_of<'a>(m: &'a Value) -> &'a str {
+        fn name_of(m: &Value) -> &str {
             m.get("name")
                 .or_else(|| m.get("model"))
                 .and_then(|s| s.as_str())

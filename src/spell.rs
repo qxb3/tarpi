@@ -559,7 +559,7 @@ impl Checker {
             }
         }
         ranked.sort();
-        let upper = word.chars().next().map_or(false, |c| c.is_uppercase());
+        let upper = word.chars().next().is_some_and(|c| c.is_uppercase());
         ranked
             .into_iter()
             .take(max)

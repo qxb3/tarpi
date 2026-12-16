@@ -165,7 +165,7 @@ impl Provider for OpenRouter {
             |m| {
                 m.pointer("/architecture/output_modalities")
                     .and_then(|o| o.as_array())
-                    .map_or(true, |outs| outs.iter().any(|x| x.as_str() == Some("text")))
+                    .is_none_or(|outs| outs.iter().any(|x| x.as_str() == Some("text")))
             },
             |m| {
                 m.get("context_length")

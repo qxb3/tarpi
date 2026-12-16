@@ -436,6 +436,7 @@ fn restore_terminal() {
 /// behind them. Screen state stays encapsulated in the screen structs;
 /// `App` (the chat) is untouched by a screen except through its
 /// `*_closed` application points.
+#[allow(clippy::large_enum_variant)]
 enum Screen {
     Chat,
     Api(crate::apitui::ApiScreen),

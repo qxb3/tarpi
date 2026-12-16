@@ -82,7 +82,7 @@ impl App {
     /// `/chats`: open, create or delete a chat of this character.
     pub(super) async fn open_chats_picker(&mut self) {
         let stamp = self.stamp();
-        let mut chats = match chatstore::list_async(&self.runtime.services, &self.chat_session.chat.avatar()).await {
+        let mut chats = match chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
             Ok(c) => c,
             Err(e) => {
                 self.set_status(format!("{:#}", e), true);
@@ -326,7 +326,7 @@ impl App {
                 true,
             )
         } else {
-            match chatstore::delete_async(&self.runtime.services, &self.chat_session.chat.avatar(), key).await {
+            match chatstore::delete_async(&self.runtime.services, self.chat_session.chat.avatar(), key).await {
                 Ok(()) => {
                     if let Some((_, p)) = self.ui.windows.picker_mut() {
                         p.remove(key);

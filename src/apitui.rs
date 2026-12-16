@@ -322,7 +322,7 @@ impl Tui {
 
     /// Home / End on a slider; on the reasoning-effort selector they go
     /// to its first / last level.
-    fn to_end(&mut self, max: bool) {
+    fn go_end(&mut self, max: bool) {
         let Some((i, d)) = self.selected_def() else {
             return;
         };
@@ -703,15 +703,14 @@ impl Tui {
         match m.kind {
             MouseEventKind::ScrollUp => sel = sel.saturating_sub(3),
             MouseEventKind::ScrollDown => sel = (sel + 3).min(last),
-            MouseEventKind::Down(MouseButton::Left) => {
-                if self.pick_rect.contains(Position::new(m.column, m.row)) {
+            MouseEventKind::Down(MouseButton::Left)
+                if self.pick_rect.contains(Position::new(m.column, m.row)) => {
                     let idx = self.pick_top + (m.row - self.pick_rect.y) as usize;
                     if let Some(id) = ids.get(idx) {
                         keep = false;
                         self.pick_model(id);
                     }
                 }
-            }
             _ => {}
         }
         if keep {
@@ -1006,17 +1005,15 @@ impl Tui {
                         buf.insert(cur, c);
                         cur += 1;
                     }
-                    KeyCode::Backspace => {
-                        if cur > 0 {
+                    KeyCode::Backspace
+                        if cur > 0 => {
                             buf.remove(cur - 1);
                             cur -= 1;
                         }
-                    }
-                    KeyCode::Delete => {
-                        if cur < buf.len() {
+                    KeyCode::Delete
+                        if cur < buf.len() => {
                             buf.remove(cur);
                         }
-                    }
                     KeyCode::Left => cur = cur.saturating_sub(1),
                     KeyCode::Right => cur = (cur + 1).min(buf.len()),
                     KeyCode::Home => cur = 0,
@@ -1152,21 +1149,18 @@ impl Tui {
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.try_quit(),
             KeyCode::Char('s') => self.save(),
-            KeyCode::Tab | KeyCode::BackTab => {
-                if self.list_rect.width > 0 {
+            KeyCode::Tab | KeyCode::BackTab
+                if self.list_rect.width > 0 => {
                     self.focus_list = !self.focus_list;
                 }
-            }
-            KeyCode::Char('[') => {
-                if self.cur > 0 {
+            KeyCode::Char('[')
+                if self.cur > 0 => {
                     self.select_conn(self.cur - 1);
                 }
-            }
-            KeyCode::Char(']') => {
-                if self.cur + 1 < self.store.connections.len() {
+            KeyCode::Char(']')
+                if self.cur + 1 < self.store.connections.len() => {
                     self.select_conn(self.cur + 1);
                 }
-            }
             KeyCode::Char('n') => self.new_connection(),
             KeyCode::Char('d') if self.conn().is_some() => {
                 self.modal = Modal::Confirm(Confirm::Delete)
@@ -1214,14 +1208,14 @@ impl Tui {
             KeyCode::Char('H') if !self.focus_list => self.adjust(-10.0),
             KeyCode::Char('L') if !self.focus_list => self.adjust(10.0),
             KeyCode::Home => match self.selected_def() {
-                Some(_) => self.to_end(false),
+                Some(_) => self.go_end(false),
                 None => {
                     self.row = if self.rows.len() > 1 { 1 } else { 0 };
                     self.follow = true;
                 }
             },
             KeyCode::End => match self.selected_def() {
-                Some(_) => self.to_end(true),
+                Some(_) => self.go_end(true),
                 None => {
                     self.row = self.rows.len().saturating_sub(1);
                     self.follow = true;
@@ -1293,15 +1287,14 @@ impl Tui {
                             self.follow = true;
                             if let Some((_, d)) = self.selected_def() {
                                 match d.kind {
-                                    ParamKind::Slider { .. } => {
+                                    ParamKind::Slider { .. }
                                         if self.track_w > 0
                                             && m.column >= self.track_x
                                             && m.column < self.track_x + self.track_w
-                                        {
+                                        => {
                                             self.drag = true;
                                             self.set_from_x(m.column);
                                         }
-                                    }
                                     ParamKind::Toggle { .. } => self.adjust(1.0),
                                     ParamKind::Text { .. } if d.key == "reasoning_effort" => {
                                         self.adjust(1.0)
@@ -1313,11 +1306,10 @@ impl Tui {
                     }
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if self.drag {
+            MouseEventKind::Drag(MouseButton::Left)
+                if self.drag => {
                     self.set_from_x(m.column);
                 }
-            }
             MouseEventKind::Up(MouseButton::Left) => self.drag = false,
             _ => {}
         }
@@ -1436,7 +1428,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
                     } else {
                         0.0
                     };
-                    (d.format(&v), Some(f.max(0.0).min(1.0)))
+                    (d.format(&v), Some(f.clamp(0.0, 1.0)))
                 }
                 ParamKind::Toggle { .. } => {
                     let on = v.as_bool().unwrap_or(false);

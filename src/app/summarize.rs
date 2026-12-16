@@ -249,7 +249,7 @@ impl App {
     /// Save the chat as it is now under a new name (`<chat>_before-summary`,
     /// then `...2`, `...3`), and return that name.
     pub(super) async fn backup_chat(&self) -> anyhow::Result<String> {
-        let existing: Vec<String> = chatstore::list_async(&self.runtime.services, &self.chat_session.chat.avatar()).await?
+        let existing: Vec<String> = chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await?
             .iter()
             .map(|c| c.file_id.clone())
             .collect();
@@ -260,7 +260,7 @@ impl App {
             name = format!("{}{}", base, n);
             n += 1;
         }
-        chatstore::save_async(&self.runtime.services, &self.chat_session.chat.avatar(), &name, &self.chat_session.chat.copy_lines()).await?;
+        chatstore::save_async(&self.runtime.services, self.chat_session.chat.avatar(), &name, &self.chat_session.chat.copy_lines()).await?;
         Ok(name)
     }
 }

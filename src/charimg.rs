@@ -283,7 +283,7 @@ fn sixel(img: &RgbImage) -> Vec<u8> {
                     out.extend(format!("!{}", n).into_bytes());
                     out.push(ch);
                 } else {
-                    out.extend(std::iter::repeat(ch).take(n));
+                    out.extend(std::iter::repeat_n(ch, n));
                 }
                 i += n;
             }

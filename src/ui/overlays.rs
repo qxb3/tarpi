@@ -1021,7 +1021,7 @@ pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRen
             let mut cur = Style::default();
             for (j, c) in lines[r].chars().enumerate() {
                 let i = starts[r] + j;
-                let st = if sel.map_or(false, |(a, b)| i >= a && i < b) {
+                let st = if sel.is_some_and(|(a, b)| i >= a && i < b) {
                     hi
                 } else if macros.iter().any(|&(a, b)| i >= a && i < b) {
                     macro_style

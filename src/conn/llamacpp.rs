@@ -314,7 +314,7 @@ impl Provider for LlamaCpp {
                 }
                 "samplers" => {
                     let list: Vec<String> = text_of(&v)
-                        .split(|c| c == ';' || c == ',')
+                        .split([';', ','])
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .collect();

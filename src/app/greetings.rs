@@ -91,41 +91,6 @@ pub fn sync_greetings(
     true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn card(first: &str, alts: &[&str]) -> Character {
-        Character {
-            name: "Al".into(),
-            first_mes: first.into(),
-            alternate_greetings: alts.iter().map(|s| s.to_string()).collect(),
-            ..Character::default()
-        }
-    }
-
-    #[test]
-    fn a_comment_is_not_part_of_a_greeting() {
-        let ch = card("Hello. // a note", &["Alt /* another */ there"]);
-        let msg = make_greeting(&ch, "U", "").unwrap();
-        let text = chat::mes(&msg).to_string();
-        assert!(text.contains("Hello."));
-        assert!(!text.contains("a note"));
-        let swipes = msg.get("swipes").and_then(|s| s.as_array()).unwrap();
-        let all: String = swipes
-            .iter()
-            .filter_map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!all.contains("another"));
-    }
-
-    #[test]
-    fn a_comment_only_greeting_is_no_greeting() {
-        assert!(make_greeting(&card("// note only", &[]), "U", "").is_none());
-    }
-}
-
 impl App {
     /// Which card greeting message `idx` shows: only the very first chat
     /// message can be one. The text it shows is matched against the card's
@@ -324,7 +289,7 @@ impl App {
                 match self.write_greeting_to_card(GreetingSlot::New, &text).await {
                     Ok(()) => {
                         if let Some(m) = self.chat_session.chat.first_message_mut() {
-                            chat::add_greeting_swipes(m, &[text.clone()]);
+                            chat::add_greeting_swipes(m, std::slice::from_ref(&text));
                             let new_idx =
                                 m["swipes"].as_array().map(|a| a.len()).unwrap_or(1) - 1;
                             chat::set_swipe(m, new_idx);
@@ -469,5 +434,40 @@ impl App {
             GreetingSlot::New => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(first: &str, alts: &[&str]) -> Character {
+        Character {
+            name: "Al".into(),
+            first_mes: first.into(),
+            alternate_greetings: alts.iter().map(|s| s.to_string()).collect(),
+            ..Character::default()
+        }
+    }
+
+    #[test]
+    fn a_comment_is_not_part_of_a_greeting() {
+        let ch = card("Hello. // a note", &["Alt /* another */ there"]);
+        let msg = make_greeting(&ch, "U", "").unwrap();
+        let text = chat::mes(&msg).to_string();
+        assert!(text.contains("Hello."));
+        assert!(!text.contains("a note"));
+        let swipes = msg.get("swipes").and_then(|s| s.as_array()).unwrap();
+        let all: String = swipes
+            .iter()
+            .filter_map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!all.contains("another"));
+    }
+
+    #[test]
+    fn a_comment_only_greeting_is_no_greeting() {
+        assert!(make_greeting(&card("// note only", &[]), "U", "").is_none());
     }
 }

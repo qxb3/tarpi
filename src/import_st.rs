@@ -257,30 +257,27 @@ pub async fn run() -> Result<()> {
         .await;
         // The chats of every character that is here now (also one that was
         // already here), unless a chat of that name exists locally.
-        if !matches!(result, Err(_)) && !avatar.is_empty() {
-            match api.chats(&avatar).await {
-                Ok(chats) => {
-                    for ch in &chats {
-                        let file = crate::chat::file_id(ch);
-                        let one = async {
-                            let lines = api.load_chat(&avatar, &name, &file).await?;
-                            if lines.is_empty() {
-                                anyhow::bail!("empty chat");
-                            }
-                            chatstore::import_async(&services, &avatar, &file, lines, cli.overwrite).await
+        if result.is_ok() && !avatar.is_empty() {
+            if let Ok(chats) = api.chats(&avatar).await {
+                for ch in &chats {
+                    let file = crate::chat::file_id(ch);
+                    let one = async {
+                        let lines = api.load_chat(&avatar, &name, &file).await?;
+                        if lines.is_empty() {
+                            anyhow::bail!("empty chat");
                         }
-                        .await;
-                        match one {
-                            Ok(true) => chats_added += 1,
-                            Ok(false) => chats_skipped += 1,
-                            Err(e) => {
-                                chats_failed += 1;
-                                println!("  chat failed  {} / {}: {:#}", name, file, e);
-                            }
+                        chatstore::import_async(&services, &avatar, &file, lines, cli.overwrite).await
+                    }
+                    .await;
+                    match one {
+                        Ok(true) => chats_added += 1,
+                        Ok(false) => chats_skipped += 1,
+                        Err(e) => {
+                            chats_failed += 1;
+                            println!("  chat failed  {} / {}: {:#}", name, file, e);
                         }
                     }
                 }
-                Err(_) => {}
             }
         }
         match result {

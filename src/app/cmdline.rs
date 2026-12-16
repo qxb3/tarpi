@@ -395,7 +395,7 @@ impl App {
         let args = cmds::COMMANDS
             .iter()
             .find(|c| c.name == name)
-            .map_or(true, |c| c.args);
+            .is_none_or(|c| c.args);
         self.set_input_text(if args {
             format!("/{} ", name)
         } else {

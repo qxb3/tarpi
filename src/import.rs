@@ -550,7 +550,7 @@ async fn download_direct(url: &str) -> Result<(Vec<u8>, String)> {
         bail!("{} is too large for a character card", url);
     }
     if !bytes.starts_with(&PNG_SIG) {
-        let t = bytes.iter().skip_while(|b| b.is_ascii_whitespace()).next();
+        let t = bytes.iter().find(|b| !b.is_ascii_whitespace());
         if t != Some(&b'{') {
             bail!(
                 "the link did not return a PNG or JSON card: got {} ({} bytes, {}). \

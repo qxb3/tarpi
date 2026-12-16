@@ -68,19 +68,12 @@ pub(crate) struct Flags {
 }
 
 /// A preset's compiled regex scripts (errors kept as notes, never fatal).
+#[derive(Default)]
 pub struct RegexEngine {
     scripts: Vec<Script>,
     pub errors: Vec<String>,
 }
 
-impl Default for RegexEngine {
-    fn default() -> RegexEngine {
-        RegexEngine {
-            scripts: Vec::new(),
-            errors: Vec::new(),
-        }
-    }
-}
 
 /// Parse an ST `findRegex` value: a `/pattern/flags` literal, or a bare
 /// pattern with no flags (Voyage's tracker-end script is written bare).
@@ -410,12 +403,10 @@ impl RegexEngine {
             Compiled::Linear(re) => {
                 let mut out = String::new();
                 let mut last = 0usize;
-                let mut count = 0usize;
-                for cap in re.captures_iter(&text) {
+                for (count, cap) in re.captures_iter(&text).enumerate() {
                     if count >= MAX_REPLACEMENTS {
                         break;
                     }
-                    count += 1;
                     let m = cap.get(0).unwrap();
                     out.push_str(&text[last..m.start()]);
                     let groups: Vec<Option<String>> = (1..cap.len())
@@ -580,10 +571,7 @@ fn fancy_via_pool(
         reply: reply_tx,
     })
     .ok()?;
-    match reply_rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)) {
-        Ok(v) => Some(v),
-        Err(_) => None,
-    }
+    reply_rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)).ok()
 }
 
 fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global: bool, trim_strings: &[String]) -> String {
@@ -721,8 +709,8 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
         i += rel + 1;
         after_tag = true;
         match name.as_str() {
-            "style" | "script" => {
-                if !closing {
+            "style" | "script"
+                if !closing => {
                     // Skip to the matching close tag.
                     let closer = format!("</{name}>");
                     let rest: String = chars[i..].iter().collect();
@@ -733,14 +721,11 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
                         None => break,
                     }
                 }
-            }
             "font" => {
                 if closing {
                     if let Some((color, start)) = font_stack.pop() {
-                        if let Some(color) = color {
-                            if pos > start {
-                                ranges.push((start, pos, TextRangeKind::Fg(color)));
-                            }
+                        if let (Some(color), true) = (color, pos > start) {
+                            ranges.push((start, pos, TextRangeKind::Fg(color)));
                         }
                     }
                 } else {

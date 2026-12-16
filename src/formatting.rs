@@ -1481,7 +1481,7 @@ mod tests {
     #[test]
     fn a_broken_story_string_is_reported_but_accepted() {
         let st = field("story_string");
-        assert!(warnings(st, &st.default_value().as_str().unwrap()).is_empty());
+        assert!(warnings(st, st.default_value().as_str().unwrap()).is_empty());
         assert_eq!(warnings(st, "{{#if description}}x").len(), 1);
         assert!(warnings(field("chat_start"), "{{#if x}}").is_empty());
         assert!(validate(st, "{{#if description}}x").is_ok());

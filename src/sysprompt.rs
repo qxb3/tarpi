@@ -160,7 +160,7 @@ pub fn current() -> Option<SysPrompt> {
     current_in(&config::storage_root())
 }
 
-fn activate_in(store: &LineStore<SysPrompt>, id: &str, all: &mut Vec<SysPrompt>) -> Result<SysPrompt> {
+fn activate_in(store: &LineStore<SysPrompt>, id: &str, all: &mut [SysPrompt]) -> Result<SysPrompt> {
     if !all.iter().any(|p| p.id == id) {
         bail!("no system prompt '{}'", id);
     }
@@ -438,7 +438,7 @@ mod tests {
         a.id = "a".to_string();
         let mut a2 = p("A", "y");
         a2.id = "a-2".to_string();
-        let list = vec![a, a2];
+        let list = [a, a2];
         let uniq = |base: &str| {
             crate::store::unique_seq(base, &[], |id| list.iter().any(|p| p.id == id))
         };

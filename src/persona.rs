@@ -490,9 +490,11 @@ mod contract_tests {
     #[test]
     fn persona_store_meets_the_store_contract() {
         let dir = std::env::temp_dir().join(format!("tarpi-contract-persona-{}", uuid::Uuid::new_v4()));
-        let mut p = Persona::default();
-        p.id = "contract".into();
-        p.name = "Contract".into();
+        let p = Persona {
+            id: "contract".into(),
+            name: "Contract".into(),
+            ..Default::default()
+        };
         crate::store::contract::store_contract(
             &dir,
             "yaml",

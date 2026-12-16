@@ -116,6 +116,21 @@ pub fn wait_until<F: FnMut() -> bool>(timeout: Duration, mut f: F) -> bool {
     }
 }
 
+/// Wait until `path` exists (file-save assertions use this instead of fixed sleeps).
+pub fn wait_until_file(path: impl AsRef<Path>, timeout: Duration) -> bool {
+    let path = path.as_ref().to_path_buf();
+    wait_until(timeout, || path.exists())
+}
+
+/// Wait until a screen-state predicate holds while the session stays alive.
+pub fn wait_for_state<F: FnMut() -> bool>(
+    s: &Sess,
+    timeout: Duration,
+    mut state: F,
+) -> bool {
+    wait_until(timeout, || s.alive() && state())
+}
+
 fn paths(srv: &MockServer) -> Vec<String> {
     srv.paths()
 }
@@ -353,11 +368,12 @@ pub fn sc_backend_error_recovery() {
     type_line(&s, "this will fail");
     let hit = s.wait_for_any(&["mock boom", "500", "error"], "error surfaces");
     check(hit.is_some(), "backend 500 surfaces on screen");
-    std::thread::sleep(Duration::from_millis(300));
-    check(
-        chat_msgs(&cfg, "Mirei", "Mirei01").iter().all(|m| jstr(m, "mes") != "Mock llamacpp reply."),
-        "no bogus assistant message from failed generation",
-    );
+    let bogus = wait_until(Duration::from_millis(300), || {
+        chat_msgs(&cfg, "Mirei", "Mirei01")
+            .iter()
+            .any(|m| jstr(m, "mes") == "Mock llamacpp reply.")
+    });
+    check(!bogus, "no bogus assistant message from failed generation");
     mock.set_error(false);
     mock.set_scripted(vec!["Recovered reply.".into()]);
     type_line(&s, "try again");
@@ -488,7 +504,6 @@ pub fn sc_impersonate() {
     let before = chat_msgs(&cfg, "Mirei", "Mirei01").len();
     type_line(&s, "/impersonate");
     check(s.wait_for("As if I would say that", "impersonation"), "impersonated text lands in the box");
-    std::thread::sleep(Duration::from_millis(200));
     check(chat_msgs(&cfg, "Mirei", "Mirei01").len() == before, "chat file untouched by impersonate");
     check(s.text().contains("As if I would say that"), "impersonation visible in the input box");
     s.stop();
@@ -504,7 +519,8 @@ pub fn sc_stop_generation() {
     check(hit.is_some(), "streaming starts (reveal throttle shows the first pieces)");
     s.key("Esc");
     check(s.alive(), "tarpi alive after Esc-stop");
-    std::thread::sleep(Duration::from_millis(400));
+    wait_until_file(cfg.join("chats/Mirei/Mirei01.jsonl"), Duration::from_secs(5));
+    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("SEND"));
     let msgs = chat_msgs(&cfg, "Mirei", "Mirei01");
     check(!msgs.is_empty(), "chat file still valid jsonl after stop");
     mock.set_hold(false);
@@ -592,7 +608,9 @@ pub fn sc_input_paste_vim_substitute() {
     for _ in 0..24 {
         s.key("Backspace");
     }
-    std::thread::sleep(Duration::from_millis(150));
+    wait_for_state(&s, Duration::from_secs(2), || {
+        !s.text().contains("alpha line") && !s.text().contains("beta line")
+    });
     s.send_settle("qq", Duration::from_millis(80));
     check(s.wait_for("NORMAL", "normal mode"), "qq switches to NORMAL mode");
     s.send_settle("o", Duration::from_millis(60));
@@ -705,7 +723,9 @@ pub fn sc_help_and_quit_paths() {
     for _ in 0..12 {
         s.key("Backspace");
     }
-    std::thread::sleep(Duration::from_millis(100));
+    wait_for_state(&s, Duration::from_secs(2), || {
+        !s.text().contains("draftkept")
+    });
     type_line(&s, "/quit");
     check(s.wait_exit(Duration::from_secs(5)) == Some(0), "/quit exits 0");
     s.stop();
@@ -724,9 +744,7 @@ pub fn sc_new_chat_command() {
     let (s, cfg) = launch_chat_simple("newcmd", Some(&mock), "llamacpp");
     type_line(&s, "/new");
     check(s.wait_for("SEND", "new chat"), "/new opens a fresh chat");
-    let ok = wait_until(Duration::from_secs(5), || {
-        cfg.join("chats/Mirei/Mirei02.jsonl").exists()
-    });
+    let ok = wait_until_file(cfg.join("chats/Mirei/Mirei02.jsonl"), Duration::from_secs(5));
     check(ok, "/new created Mirei02");
     let msgs = chat_msgs(&cfg, "Mirei", "Mirei02");
     check(msgs.len() >= 2, &format!("new chat seeded with greeting ({})", msgs.len()));
@@ -926,7 +944,9 @@ pub fn sc_note() {
     for ch in "NOTETEXT-123 remember the pickles".chars() {
         s.send_settle(&ch.to_string(), Duration::from_millis(5));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    wait_for_state(&s, Duration::from_secs(2), || {
+        s.text().contains("NOTETEXT-123")
+    });
     s.key("Ctrl+S");
     let hit = s.wait_for_any(&["author's note saved", "saved"], "note saved");
     check(hit.is_some(), "note save reports success");
@@ -1074,12 +1094,12 @@ pub fn sc_api_manager() {
 pub fn sc_formatting_manager() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["After formatting reply.".into()]);
-    let (s, _cfg) = launch_chat_simple("fmtmgr", Some(&mock), "llamacpp");
+    let (s, cfg) = launch_chat_simple("fmtmgr", Some(&mock), "llamacpp");
     type_line(&s, "/formatting");
     let hit = s.wait_for_any(&["Story", "Instruct", "template", "Context"], "/formatting opens");
     check(hit.is_some(), "/formatting manager opens");
     s.send_settle("s", Duration::from_millis(150));
-    std::thread::sleep(Duration::from_millis(150));
+    wait_until_file(cfg.join("formatting.yaml"), Duration::from_secs(5));
     s.key("q");
     check(s.wait_for("SEND", "back"), "leaving /formatting returns to chat");
     type_line(&s, "back again");
@@ -1220,7 +1240,10 @@ pub fn sc_import_card_tabmenu() {
     for ch in format!("/import {}", src.display()).chars() {
         s.send_settle(&ch.to_string(), Duration::from_millis(8));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    let src_name = src.file_name().unwrap().to_string_lossy().into_owned();
+    wait_for_state(&s, Duration::from_secs(2), || {
+        s.text().contains(&src_name)
+    });
     s.key("Tab");
     s.key("Enter");
     check(s.wait_for("Newchar.json", "menu file"), "path menu lists the card file");
@@ -1228,7 +1251,7 @@ pub fn sc_import_card_tabmenu() {
     s.key("Enter");
     let hit = s.wait_for_any(&["imported", "Newchar"], "imported");
     check(hit.is_some(), "card imported via Tab menu");
-    let ok = wait_until(Duration::from_secs(5), || cfg.join("characters/Newchar.json").exists());
+    let ok = wait_until_file(cfg.join("characters/Newchar.json"), Duration::from_secs(5));
     check(ok, "imported card file saved");
     type_line(&s, "/chars");
     check(s.wait_for("Newchar", "chars list"), "imported character appears in /chars");
@@ -1345,7 +1368,7 @@ pub fn sc_import_png_card() {
     type_line(&s, &format!("/import {}", src.join("Pixel.png").display()));
     let hit = s.wait_for_any_timeout(&["imported", "Pixel"], Duration::from_secs(15), "png imported");
     check(hit.is_some(), "PNG card imports");
-    let ok = wait_until(Duration::from_secs(5), || cfg.join("characters/Pixel.png").exists());
+    let ok = wait_until_file(cfg.join("characters/Pixel.png"), Duration::from_secs(5));
     check(ok, "PNG card saved as .png avatar");
     s.stop();
 }
@@ -1392,9 +1415,10 @@ pub fn sc_summarize_deletebranch() {
     type_line(&s, "/summarize");
     let hit = s.wait_for_any_timeout(&["summary branch", "summarized"], Duration::from_secs(40), "summary done");
     check(hit.is_some(), "/summarize completes and reports the branch");
-    let ok = wait_until(Duration::from_secs(5), || {
-        cfg.join("chats/Mirei/Mirei01_before-summary.jsonl").exists()
-    });
+    let ok = wait_until_file(
+        cfg.join("chats/Mirei/Mirei01_before-summary.jsonl"),
+        Duration::from_secs(5),
+    );
     check(ok, "pre-summary backup copy kept");
     let msgs: Vec<Value> = chat_msgs(&cfg, "Mirei", "Mirei01")
         .into_iter()
@@ -1406,7 +1430,6 @@ pub fn sc_summarize_deletebranch() {
         "summary is the showing branch",
     );
     type_line(&s, "/deletebranch");
-    std::thread::sleep(Duration::from_millis(300));
     let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Mirei", "Mirei01").len() > 10);
     check(ok, "/deletebranch restores the full conversation");
     s.stop();
@@ -1421,17 +1444,16 @@ pub fn sc_one_shot() {
     type_line(&s, "/one-shot");
     let hit = s.wait_for_any(&["now one-shot", "one-shot"], "locked");
     check(hit.is_some(), "second /one-shot locks the chat");
-    std::thread::sleep(Duration::from_millis(200));
-    let meta = header(&cfg, "Mirei", "Mirei01")
-        .get("chat_metadata")
-        .cloned()
-        .unwrap_or(Value::Null);
-    check(meta.get("tarpi_one_shot") == Some(&json!(true)), "lock persisted in chat metadata");
+    let locked = wait_until(Duration::from_secs(5), || {
+        header(&cfg, "Mirei", "Mirei01")
+            .pointer("/chat_metadata/tarpi_one_shot")
+            == Some(&json!(true))
+    });
+    check(locked, "lock persisted in chat metadata");
     let n = chat_msgs(&cfg, "Mirei", "Mirei01").len();
     type_line(&s, "/undo");
     let hit = s.wait_for_any(&["one-shot"], "undo blocked");
     check(hit.is_some(), "/undo blocked with explanation");
-    std::thread::sleep(Duration::from_millis(150));
     check(chat_msgs(&cfg, "Mirei", "Mirei01").len() == n, "locked chat unchanged by /undo");
     s.stop();
 }
@@ -1517,10 +1539,10 @@ fn serve_setup(tag: &str, mock: &Arc<MockServer>) -> ServeSetup {
         if !token.lock().unwrap().is_empty() {
             break;
         }
+        wait_until(Duration::from_millis(50), || lines.lock().unwrap().contains("[no token]"));
         if lines.lock().unwrap().contains("[no token]") {
             break;
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
     let token_str = token.lock().unwrap().clone();
     ServeSetup {
@@ -1603,7 +1625,7 @@ pub fn sc_sync_live_connect() {
     let s = Sess::start(&client_xdg, &args, (100, 30));
     let hit = s.wait_for_any_timeout(&["Mirei", "SEND"], Duration::from_secs(25), "connected chat");
     check(hit.is_some(), "connect opens the synced chat screen");
-    std::thread::sleep(Duration::from_millis(300));
+    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("SEND"));
     s.key("Enter");
     s.wait_splash();
     type_line(&s, "hello across the wire");
