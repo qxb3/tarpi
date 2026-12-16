@@ -735,16 +735,33 @@ fn sc_manage() {
         "empty name refused, editor stays open",
     );
     send(&s, "MiniVoyage", 0.4);
-    for _ in 0..8 {
-        send(&s, "\x1b[B", 0.12);
+    // Click the Continue postfix field rather than counting Down presses:
+    // the long default Continue prompt wraps over several rows, so a fixed
+    // count lands inside it when the field width changes.
+    let mut field_row = None;
+    for _ in 0..20 {
+        let text = screen_text(&s);
+        if let Some(r) = text.lines().position(|l| l.contains("Continue postfix")) {
+            field_row = Some(r);
+            break;
+        }
+        s.wheel(true, 50, 15, 1);
+    }
+    check(field_row.is_some(), "continue postfix field visible");
+    if let Some(r) = field_row {
+        let y = r as u16 + 1;
+        s.send_settle(&format!("\x1b[<0;20;{y}M"), Duration::from_millis(60));
+        s.send_settle(&format!("\x1b[<0;20;{y}m"), Duration::from_millis(60));
     }
     send(&s, ">>>", 0.3);
     send(&s, &key_bytes("Ctrl+S"), 0.7);
-    let data = read_json(&cfg.join("presets/mini.json"));
-    check(
-        data.get("continue_postfix").and_then(|v| v.as_str()) == Some(">>>"),
-        "form save persisted continue_postfix",
-    );
+    let saved = wait_until(Duration::from_secs(5), || {
+        read_json(&cfg.join("presets/mini.json"))
+            .get("continue_postfix")
+            .and_then(|v| v.as_str())
+            == Some(">>>")
+    });
+    check(saved, "form save persisted continue_postfix");
     send(&s, "\x1b", 0.4);
     send(&s, "\x1b", 0.6);
     check(wait_for(&s, "PRESETS", "back to picker"), "form closes back to picker");
@@ -1052,12 +1069,17 @@ fn sc_apimodel() {
     send(&s, "\r", 0.8);
     check(wait_for(&s, "model set to beta-chat", "beta picked"), "beta-chat picked");
     send(&s, "s", 0.8);
-    check(
-        std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default().contains("beta-chat"),
-        "picked model saved to api.yaml",
-    );
+    let saved = wait_until(Duration::from_secs(5), || {
+        std::fs::read_to_string(cfg.join("api.yaml"))
+            .unwrap_or_default()
+            .contains("beta-chat")
+    });
+    check(saved, "picked model saved to api.yaml");
     send(&s, "\x1b[B", 0.4);
-    check(wait_for(&s, "‹ off ›", "effort off"), "effort defaults to off");
+    check(
+        wait_for(&s, "‹ default ›", "effort default"),
+        "effort defaults to unset (shown as default)",
+    );
     send(&s, "\x1b[C", 0.4);
     check(wait_for(&s, "‹ low ›", "effort low"), "effort steps to low");
     send(&s, "\x1b[C", 0.4);
@@ -1071,11 +1093,11 @@ fn sc_apimodel() {
     check(wait_for(&s, "‹ high ›", "effort high"), "effort steps back to high");
     send(&s, "\x1b[D\x1b[D", 0.3);
     send(&s, "s", 0.8);
-    let saved_yaml = std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default();
-    check(
-        saved_yaml.contains("reasoning_effort") && saved_yaml.contains("low"),
-        "effort saved to api.yaml",
-    );
+    let saved_yaml = wait_until(Duration::from_secs(5), || {
+        let y = std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default();
+        y.contains("reasoning_effort") && y.contains("low")
+    });
+    check(saved_yaml, "effort saved to api.yaml");
     goto_model_row(&s);
     send(&s, "\r", 0.8);
     check(wait_for(&s, "alpha-7b", "model list again"), "list loads again");
@@ -1083,10 +1105,12 @@ fn sc_apimodel() {
     send(&s, "\r", 0.8);
     check(wait_for(&s, "model set to typed-9", "typed picked"), "typed model picked");
     send(&s, "s", 0.8);
-    check(
-        std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default().contains("typed-9"),
-        "typed model saved to api.yaml",
-    );
+    let saved = wait_until(Duration::from_secs(5), || {
+        std::fs::read_to_string(cfg.join("api.yaml"))
+            .unwrap_or_default()
+            .contains("typed-9")
+    });
+    check(saved, "typed model saved to api.yaml");
     send(&s, "q", 0.5);
     s.stop();
 }

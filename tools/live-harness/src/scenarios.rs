@@ -362,7 +362,12 @@ pub fn sc_backend_error_recovery() {
     mock.set_scripted(vec!["Recovered reply.".into()]);
     type_line(&s, "try again");
     check(s.wait_for("Recovered reply", "recovery"), "generation works again after the error");
-    check(jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Recovered reply.", "recovery reply persisted");
+    // The reply streams onto the screen before the writer actor has acked
+    // the save; wait for the persisted chat line, like the other scenarios.
+    let persisted = wait_until(Duration::from_secs(5), || {
+        jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Recovered reply."
+    });
+    check(persisted, "recovery reply persisted");
     check(before.is_some(), "fixture intact");
     s.stop();
 }

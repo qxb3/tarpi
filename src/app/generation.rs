@@ -493,12 +493,10 @@ impl App {
     }
 
     /// Attach this reply's reasoning to the last message (the current
-    /// swipe), per the preset's `show_thoughts`. Without a preset,
-    /// reasoning is never extracted, so nothing is touched.
+    /// swipe), per the preset's `show_thoughts` (or, with no preset / the
+    /// built-in none preset, per thinking-display: provider reasoning is
+    /// kept and the renderer decides whether to show it).
     fn attach_reasoning(&mut self, reasoning: &str) {
-        if self.preset.is_none() {
-            return;
-        }
         let value = if self.show_reasoning() && !reasoning.trim().is_empty() {
             Some(reasoning)
         } else {

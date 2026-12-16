@@ -738,6 +738,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reasoning_is_stored_without_a_preset() {
+        // Provider-reported reasoning must not vanish just because no RP
+        // preset is active: the renderer decides whether to show it.
+        let mut a = app();
+        assert!(a.preset.is_none(), "no preset active");
+        let mut p = pending_with(&[("the reply", 1)]);
+        p.reveal(0, Instant::now());
+        a.jobs.set_pending(p);
+        a.on_gen_event((a.jobs.id(), GenEvent::Reason("because reasons".into())))
+            .await;
+        a.on_gen_event((a.jobs.id(), GenEvent::Done)).await;
+        let last = a.chat.messages.last().expect("reply landed");
+        assert_eq!(
+            crate::chat::reasoning_of(last),
+            Some("because reasons"),
+            "no preset keeps provider reasoning"
+        );
+    }
+
+    #[tokio::test]
     async fn reasoning_is_stored_under_the_none_preset() {
         // The built-in `none` preset is the classic prompt: it must
         // not veto provider-reported reasoning the way a file preset

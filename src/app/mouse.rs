@@ -5,6 +5,13 @@ use super::*;
 
 impl App {
     pub(super) async fn on_mouse(&mut self, m: MouseEvent) {
+        // The preset edit session's form page is a card modal on top of the
+        // tabbed screen: give it the mouse first (clicks, wheel scrolling),
+        // just as key handling does. The other pages ignore mouse events.
+        if self.windows.card_modal().is_some() {
+            self.on_card_mouse(m).await;
+            return;
+        }
         if self.windows.preset_screen().is_some() {
             return;
         }
@@ -32,10 +39,6 @@ impl App {
             if matches!(m.kind, MouseEventKind::Down(_)) {
                 self.windows.set_image_modal(None);
             }
-            return;
-        }
-        if self.windows.card_modal().is_some() {
-            self.on_card_mouse(m).await;
             return;
         }
         if let Some(e) = self.windows.pos_edit_mut() {
