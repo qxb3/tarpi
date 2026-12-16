@@ -3,7 +3,7 @@
 //! `/chats`, `/persona`), the position window, the import and greeting
 //! questions, and the card picture.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -657,47 +657,10 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
 
 // -------------------------------------------------------------- pickers
 
-/// The choose-one window of `/characters`, `/chats` and `/persona`: the
-/// entries, with the keys on the bottom edge.
-/// `full`: the window fills `area` (the start-up character window) instead of
-/// being a centred box, and Esc quits instead of cancelling.
-pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerRender {
+/// The hint / question / note line at the bottom of a picker.
+fn picker_bottom_line(p: &Picker, full: bool) -> Line<'static> {
     let theme = theme::current();
-    let vis = p.visible();
-    let mut out = PickerRender {
-        window: p.window,
-        rows: p.rows,
-        page: p.page,
-        sel: p.sel,
-        first: p.first,
-    };
-    let w = if full { area.width } else { area.width.min(76) };
-    // Guide lines wrap to the window width so the first-run help is readable
-    // instead of cut off at the edge; height accounts for the wrapped rows.
-    let inner_w = (w as usize).saturating_sub(2).max(1);
-    let foot_lines: Vec<String> = p
-        .footer
-        .iter()
-        .flat_map(|t| wrap_rows(&format!(" {t}"), inner_w))
-        .collect();
-    let rect = if full {
-        area
-    } else {
-        let foot_extra = if foot_lines.is_empty() {
-            0
-        } else {
-            foot_lines.len() as u16 + 1
-        };
-        let want = vis.len().max(1) as u16 + theme.window_chrome(true, true) + foot_extra;
-        let h = want
-            .min(area.height.saturating_sub(2))
-            .max(3)
-            .min(area.height);
-        centered(area, w, h)
-    };
-    f.render_widget(Clear, rect);
-
-    let bottom: Line<'static> = if let Some(key) = &p.confirm {
+    if let Some(key) = &p.confirm {
         let shown = p
             .items
             .iter()
@@ -745,39 +708,20 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
             ),
             theme.hint_style(),
         ))
-    };
-    let panel = Panel::new(p.title.clone()).bottom_line(bottom);
-    let inner = panel.frame(f, rect, theme);
-    if inner.height < 1 || inner.width < 4 {
-        return out;
     }
+}
 
-    // Guide lines at the bottom, only when the list still has room above them.
-    let foot_n = foot_lines.len() as u16;
-    let (list, foot) =
-        if foot_n > 0 && inner.height >= foot_n + 1 + vis.len().max(1) as u16 {
-            let lh = inner.height - foot_n - 1;
-            (
-                Rect::new(inner.x, inner.y, inner.width, lh),
-                Some(Rect::new(inner.x, inner.y + lh + 1, inner.width, foot_n)),
-            )
-        } else {
-            (inner, None)
-        };
-    if let Some(fr) = foot {
-        let lines: Vec<Line<'static>> = foot_lines
-            .iter()
-            .map(|t| {
-                Line::from(Span::styled(
-                    fit_cols(t, fr.width as usize),
-                    Style::default().fg(theme.warning),
-                ))
-            })
-            .collect();
-        f.render_widget(Paragraph::new(lines), fr);
-    }
+/// Draw the entries into `list`, keep the selection in view, and fill in the
+/// measured geometry of the picker.
+fn draw_picker_rows(
+    f: &mut Frame,
+    list: Rect,
+    p: &Picker,
+    vis: &[usize],
+    out: &mut PickerRender,
+) {
+    let theme = theme::current();
     let rows_n = list.height as usize;
-    out.window = rect;
     out.rows = list;
     out.page = rows_n.max(1);
 
@@ -834,6 +778,219 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
         ]));
     }
     f.render_widget(Paragraph::new(lines), list);
+}
+
+/// The start-up character screen: no border, the TARPI mark centred in the
+/// middle of the screen (`ta` and `i` muted, `rp` bright), a gap under it,
+/// and the character list below. Esc quits instead of cancelling.
+fn draw_startup_picker(f: &mut Frame, area: Rect, p: &Picker) -> PickerRender {
+    let theme = theme::current();
+    let vis = p.visible();
+    let mut out = PickerRender {
+        window: area,
+        rows: Rect::default(),
+        page: 1,
+        sel: p.sel,
+        first: p.first,
+    };
+    f.render_widget(Clear, area);
+    if area.width == 0 || area.height == 0 {
+        return out;
+    }
+
+    // The 21-column mark, as three lines: left `ta`, middle `rp`, right `i`.
+    const BANNER_W: u16 = 21;
+    const BANNER_H: u16 = 3;
+    const BANNER_ROWS: [[&str; 3]; 3] = [
+        [" █   ▀▀▀█", "█▀▀▀ █▀▀█", "▀"],
+        ["▀█▀  █▀▀█", "█    █  █", "█"],
+        [" ▀▀  ▀▀▀▀", "▀    █▀▀▀", "▀"],
+    ];
+
+    // First-run guide lines and the bottom hint share the bottom edge; only
+    // keep the guide when there is still room for the mark and the list.
+    let guide_w = (area.width as usize).saturating_sub(4).max(1);
+    let mut foot_lines: Vec<String> = p
+        .footer
+        .iter()
+        .flat_map(|t| wrap_rows(t, guide_w))
+        .collect();
+    if !foot_lines.is_empty() {
+        let reserved = 1 + foot_lines.len() as u16 + 1;
+        if area.height.saturating_sub(reserved) < BANNER_H + 1 + 1 {
+            foot_lines.clear();
+        }
+    }
+    let hint_y = area.y + area.height - 1;
+    let foot_n = foot_lines.len() as u16;
+    let guide_y = hint_y.saturating_sub(foot_n);
+    let footer_top = if foot_n > 0 {
+        guide_y.saturating_sub(1)
+    } else {
+        hint_y
+    };
+    let content_h = footer_top.saturating_sub(area.y).max(1);
+
+    let gap = if content_h > BANNER_H + 2 { 2 } else { 1 };
+    let show_banner = content_h > BANNER_H + gap;
+    let banner_h = if show_banner { BANNER_H } else { 0 };
+    let max_list = content_h
+        .saturating_sub(banner_h + if show_banner { gap } else { 0 })
+        .max(1) as usize;
+    let list_rows = vis.len().max(1).min(max_list);
+    let list_h = list_rows as u16;
+
+    // Centre the mark vertically; if a long list needs the room, lift the
+    // mark only as far as it must so every visible row still fits.
+    let banner_y = if show_banner {
+        let centered = area.y + content_h.saturating_sub(banner_h) / 2;
+        let max_top = area.y + content_h.saturating_sub(banner_h + gap + list_h);
+        centered.min(max_top).max(area.y)
+    } else {
+        area.y + content_h.saturating_sub(list_h) / 2
+    };
+    let list_y = banner_y + banner_h + if show_banner { gap } else { 0 };
+
+    if show_banner {
+        let muted = Style::default().fg(theme.muted);
+        let bright = Style::default()
+            .fg(theme.fg)
+            .add_modifier(Modifier::BOLD);
+        let lines: Vec<Line<'static>> = BANNER_ROWS
+            .iter()
+            .map(|row| {
+                Line::from(vec![
+                    Span::styled(row[0].to_string(), muted),
+                    Span::raw(" "),
+                    Span::styled(row[1].to_string(), bright),
+                    Span::raw(" "),
+                    Span::styled(row[2].to_string(), muted),
+                ])
+            })
+            .collect();
+        let banner_x = area.x + area.width.saturating_sub(BANNER_W) / 2;
+        let banner_rect = Rect::new(
+            banner_x,
+            banner_y,
+            BANNER_W.min(area.width),
+            BANNER_H.min(content_h),
+        );
+        f.render_widget(Paragraph::new(lines), banner_rect);
+    }
+
+    // The list is a centred column at least as wide as the mark, widening for
+    // long names and kept within the screen.
+    let max_line_w = vis
+        .iter()
+        .map(|&idx| {
+            let it = &p.items[idx];
+            let star = if it.current { "* " } else { "" };
+            cols_of(&format!("{} {}{}", cursor(true), star, it.label))
+        })
+        .max()
+        .unwrap_or(0);
+    let base_w = if show_banner { BANNER_W as usize } else { 0 };
+    let list_w = (max_line_w + 2)
+        .max(base_w)
+        .min(area.width as usize)
+        .max(1) as u16;
+    let list_x = area.x + area.width.saturating_sub(list_w) / 2;
+    let list = Rect::new(list_x, list_y, list_w, list_h);
+    draw_picker_rows(f, list, p, &vis, &mut out);
+
+    if foot_n > 0 {
+        let lines: Vec<Line<'static>> = foot_lines
+            .iter()
+            .map(|t| {
+                Line::from(Span::styled(
+                    fit_cols(t, area.width as usize),
+                    Style::default().fg(theme.warning),
+                ))
+            })
+            .collect();
+        let rect = Rect::new(area.x, guide_y, area.width, foot_n);
+        f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), rect);
+    }
+    let bottom = picker_bottom_line(p, true);
+    f.render_widget(
+        Paragraph::new(bottom).alignment(Alignment::Center),
+        Rect::new(area.x, hint_y, area.width, 1),
+    );
+    out
+}
+
+/// The choose-one window of `/characters`, `/chats` and `/persona`: the
+/// entries, with the keys on the bottom edge.
+/// `full`: the start-up character screen (no border, the mark above the
+/// list) instead of a centred box, and Esc quits instead of cancelling.
+pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerRender {
+    if full {
+        return draw_startup_picker(f, area, p);
+    }
+    let theme = theme::current();
+    let vis = p.visible();
+    let mut out = PickerRender {
+        window: p.window,
+        rows: p.rows,
+        page: p.page,
+        sel: p.sel,
+        first: p.first,
+    };
+    let w = area.width.min(76);
+    // Guide lines wrap to the window width so the first-run help is readable
+    // instead of cut off at the edge; height accounts for the wrapped rows.
+    let inner_w = (w as usize).saturating_sub(2).max(1);
+    let foot_lines: Vec<String> = p
+        .footer
+        .iter()
+        .flat_map(|t| wrap_rows(&format!(" {t}"), inner_w))
+        .collect();
+    let foot_extra = if foot_lines.is_empty() {
+        0
+    } else {
+        foot_lines.len() as u16 + 1
+    };
+    let want = vis.len().max(1) as u16 + theme.window_chrome(true, true) + foot_extra;
+    let h = want
+        .min(area.height.saturating_sub(2))
+        .max(3)
+        .min(area.height);
+    let rect = centered(area, w, h);
+    f.render_widget(Clear, rect);
+
+    let bottom = picker_bottom_line(p, false);
+    let panel = Panel::new(p.title.clone()).bottom_line(bottom);
+    let inner = panel.frame(f, rect, theme);
+    out.window = rect;
+    if inner.height < 1 || inner.width < 4 {
+        return out;
+    }
+
+    // Guide lines at the bottom, only when the list still has room above them.
+    let foot_n = foot_lines.len() as u16;
+    let (list, foot) =
+        if foot_n > 0 && inner.height >= foot_n + 1 + vis.len().max(1) as u16 {
+            let lh = inner.height - foot_n - 1;
+            (
+                Rect::new(inner.x, inner.y, inner.width, lh),
+                Some(Rect::new(inner.x, inner.y + lh + 1, inner.width, foot_n)),
+            )
+        } else {
+            (inner, None)
+        };
+    if let Some(fr) = foot {
+        let lines: Vec<Line<'static>> = foot_lines
+            .iter()
+            .map(|t| {
+                Line::from(Span::styled(
+                    fit_cols(t, fr.width as usize),
+                    Style::default().fg(theme.warning),
+                ))
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), fr);
+    }
+    draw_picker_rows(f, list, p, &vis, &mut out);
     out
 }
 

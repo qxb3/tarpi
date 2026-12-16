@@ -695,6 +695,45 @@ mod tests {
         assert!(!m.hits.is_empty());
     }
     #[test]
+    fn startup_character_screen_is_borderless_with_the_mark_above_the_list() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        let item = |key: &str, label: &str| crate::picker::Item {
+            key: key.to_string(),
+            label: label.to_string(),
+            detail: String::new(),
+            current: false,
+            deletable: true,
+            editable: false,
+        };
+        let mut p = crate::picker::Picker::new(
+            "choose a character",
+            vec![item("Tarpi.png", "Tarpi"), item("Sofia.png", "Sofia")],
+        );
+        p.footer = vec!["First time here? Press Enter on Tarpi to start chatting.".to_string()];
+        app.ui.startup_pick = true;
+        app.ui.windows.set_picker(Some((crate::app::PickKind::Characters, p)));
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("█▀▀▀ █▀▀█"), "mark shown: {text}");
+        assert!(text.contains("Tarpi"), "list shown: {text}");
+        assert!(text.contains("Sofia"), "list shown: {text}");
+        assert!(text.contains("First time here?"), "guide shown: {text}");
+        for border in ['┌', '┐', '└', '┘', '│', '─'] {
+            assert!(!text.contains(border), "border {border} not drawn: {text}");
+        }
+        assert!(!text.contains("choose a character"), "no border title: {text}");
+        let rows: Vec<&str> = text.lines().collect();
+        let mark_y = rows
+            .iter()
+            .position(|r| r.contains("█▀▀▀ █▀▀█"))
+            .expect("mark row");
+        let list_y = rows.iter().position(|r| r.contains("Tarpi")).expect("list row");
+        assert_eq!(list_y, mark_y + 3 + 2, "two blank rows between mark and list");
+        assert!(rows[mark_y + 3].trim().is_empty(), "space under the mark");
+        assert!(rows[mark_y + 4].trim().is_empty(), "space under the mark");
+    }
+
+    #[test]
     fn help_is_searchable_with_recent_commands_first() {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();

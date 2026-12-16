@@ -103,6 +103,10 @@ struct Tui {
     models: Option<(String, Vec<ModelEntry>)>,
     models_loading: bool,
     models_err: Option<String>,
+    /// Left/Right presses on the reasoning-effort selector made before the
+    /// model list arrived (its levels come from the list): replayed when
+    /// the list lands so the first presses are not dropped.
+    pending_effort_steps: i32,
     mtx: Sender<ModelsMsg>,
     /// Shared services: the one HTTP client and the single-flight model
     /// cache (keyed by `conn_rev`).
@@ -150,6 +154,7 @@ impl Tui {
             models: None,
             models_loading: false,
             models_err: None,
+            pending_effort_steps: 0,
             mtx,
             services,
             conn_rev,
@@ -211,11 +216,13 @@ impl Tui {
         self.testing = false;
         self.models_loading = false;
         self.models_err = None;
+        self.pending_effort_steps = 0;
         self.row = 1;
         self.scroll = 0;
         self.follow = true;
         self.rebuild();
         self.test();
+        self.prefetch_models();
     }
 
     fn move_row(&mut self, dir: i32) {
@@ -295,32 +302,72 @@ impl Tui {
                 // the model list first if it has not loaded yet, so the
                 // levels come from the server's own answer when it has one.
                 if d.key == "reasoning_effort" {
-                    if self.cached_models().is_none()
-                        && self.model_source().is_some()
-                        && !self.models_loading
-                    {
-                        self.load_models();
-                    }
-                    let choices = self.effort_choices();
-                    if !choices.is_empty() {
-                        let cur = self.current_effort();
-                        let dir = if steps < 0.0 { -1 } else { 1 };
-                        let next = match choices.iter().position(|c| *c == cur) {
-                            Some(p) => (p as i32 + dir).rem_euclid(choices.len() as i32) as usize,
-                            // Unset, or a level this model does not take:
-                            // step to the nearest end of its own levels.
-                            None => {
-                                if dir > 0 {
-                                    0
-                                } else {
-                                    choices.len() - 1
-                                }
-                            }
-                        };
-                        self.set_param(i, Value::String(choices[next].clone()));
-                    }
+                    self.adjust_effort(i, steps);
                 }
             }
+        }
+    }
+
+    /// Step the reasoning-effort selector through the levels the current
+    /// model takes. The levels usually come from the fetched model list;
+    /// while that list is still on its way a step cannot be applied yet,
+    /// so remember it and replay it in `on_models` instead of dropping it.
+    fn adjust_effort(&mut self, i: usize, steps: f64) {
+        let awaiting_list = self.cached_models().is_none() && self.model_source().is_some();
+        if awaiting_list {
+            self.prefetch_models();
+        }
+        let choices = self.effort_choices();
+        let dir = if steps < 0.0 { -1 } else { 1 };
+        if awaiting_list && choices.len() <= 1 {
+            // Nothing but the current level (or nothing at all) on hand:
+            // the fetched list is what says which levels exist. Keep the
+            // press for when it arrives.
+            self.pending_effort_steps += dir;
+            return;
+        }
+        if choices.is_empty() {
+            return;
+        }
+        let cur = self.current_effort();
+        let next = match choices.iter().position(|c| *c == cur) {
+            Some(p) => (p as i32 + dir).rem_euclid(choices.len() as i32) as usize,
+            // Unset, or a level this model does not take:
+            // step to the nearest end of its own levels.
+            None => {
+                if dir > 0 {
+                    0
+                } else {
+                    choices.len() - 1
+                }
+            }
+        };
+        self.set_param(i, Value::String(choices[next].clone()));
+    }
+
+    /// Replay reasoning-effort steps made while the model list was loading.
+    fn replay_pending_effort(&mut self) {
+        let pending = std::mem::take(&mut self.pending_effort_steps);
+        if pending == 0 {
+            return;
+        }
+        let Some(i) = self.defs.iter().position(|d| d.key == "reasoning_effort") else {
+            return;
+        };
+        let dir = if pending < 0 { -1.0 } else { 1.0 };
+        for _ in 0..pending.unsigned_abs() {
+            self.adjust_effort(i, dir);
+        }
+    }
+
+    /// Start fetching the selected connection's model list when its kind
+    /// has one and the list is not in hand yet (one fetch at a time).
+    fn prefetch_models(&mut self) {
+        if self.model_source().is_some()
+            && self.cached_models().is_none()
+            && !self.models_loading
+        {
+            self.load_models();
         }
     }
 
@@ -335,6 +382,7 @@ impl Tui {
             return;
         }
         if d.key == "reasoning_effort" {
+            self.prefetch_models();
             let choices = self.effort_choices();
             if !choices.is_empty() {
                 let v = if max { choices[choices.len() - 1].clone() } else { choices[0].clone() };
@@ -627,20 +675,20 @@ impl Tui {
                     if let (Some(p), Modal::PickModel { sel, .. }) = (pos, &mut self.modal) {
                         *sel = p;
                     }
+                    self.replay_pending_effort();
                 }
             }
             Err(e) => {
                 if current {
                     self.models_err = Some(e);
+                    self.pending_effort_steps = 0;
                 }
             }
         }
     }
 
     fn open_model_picker(&mut self) {
-        if self.cached_models().is_none() {
-            self.load_models();
-        }
+        self.prefetch_models();
         let filter: Vec<char> = Vec::new();
         let sel = self.model_pos(&filter);
         self.modal = Modal::PickModel { filter, sel };
@@ -937,9 +985,11 @@ impl Tui {
         self.info = None;
         self.testing = false;
         self.row = 1;
+        self.pending_effort_steps = 0;
         self.rebuild();
         self.say(format!("deleted '{}' (press s to save)", gone.name), false);
         self.test();
+        self.prefetch_models();
     }
 
     fn save(&mut self) {
@@ -1992,6 +2042,7 @@ impl ApiScreen {
             );
         }
         tui.test();
+        tui.prefetch_models();
         Ok(ApiScreen {
             t: tui,
             rx: Some(rx),
@@ -2241,6 +2292,62 @@ mod tests {
         assert_eq!(t.current_effort(), "", "undeclared off cleared on pick");
         assert_eq!(t.effort_choices(), ["low", "medium", "high", "xhigh", "max"]);
         assert!(!t.effort_choices().iter().any(|c| c == "off" || c.is_empty()));
+    }
+
+    #[test]
+    fn effort_steps_before_the_model_list_arrives_are_replayed() {
+        let mut c = conn::Connection::new("chat", "x").unwrap();
+        c.set("model", serde_json::json!("test-model"));
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        t.row = t
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Param(i) if t.defs[*i].key == "reasoning_effort"))
+            .unwrap();
+        let eidx = t.defs.iter().position(|d| d.key == "reasoning_effort").unwrap();
+        // Pretend the fetch is already in flight: no model list yet, so
+        // the selector knows only the unset/default level (or the stored
+        // one below); presses must wait for the list, not be dropped.
+        t.models_loading = true;
+        assert_eq!(t.current_effort(), "");
+        t.adjust(1.0);
+        t.adjust(1.0);
+        t.adjust(1.0);
+        assert_eq!(t.current_effort(), "", "presses wait for the model list");
+        let key = t.models_key().unwrap();
+        let listed = || {
+            vec![ModelEntry {
+                id: "test-model".into(),
+                efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..ModelEntry::default()
+            }]
+        };
+        t.on_models(key.clone(), Ok(listed()));
+        assert_eq!(t.current_effort(), "high", "all queued presses replayed");
+        // A stored level is the only choice while the list is missing;
+        // the first press must still move once the list lands.
+        t.models = None;
+        t.models_loading = true;
+        t.set_param(eidx, Value::String("low".into()));
+        t.adjust(1.0);
+        assert_eq!(t.current_effort(), "low");
+        t.on_models(key.clone(), Ok(listed()));
+        assert_eq!(t.current_effort(), "medium", "first press moves off the stored level");
+        // A failed fetch drops the queued press instead of replaying it
+        // against some later list.
+        t.models = None;
+        t.models_loading = true;
+        t.set_param(eidx, Value::String(String::new()));
+        t.adjust(-1.0);
+        t.on_models(key, Err("offline".into()));
+        assert_eq!(t.pending_effort_steps, 0);
+        assert_eq!(t.current_effort(), "");
     }
 
     #[test]
