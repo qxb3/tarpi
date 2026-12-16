@@ -1,7 +1,6 @@
 //! The `/char` card window and the `/char-img` picture window.
 
 use super::App;
-use super::CardModal;
 use super::Effect;
 use super::ImageModal;
 use super::KeyCode;
@@ -67,42 +66,10 @@ impl App {
         });
     }
 
-    /// `/character`: open the card of this character as an editable form.
-    pub(super) async fn open_card_modal(&mut self) {
-        // Read the card fresh: it may have been edited since the chat opened.
-        let avatar = self.chat_session.character.avatar.clone();
-        let shown = match charstore::get_async(&self.runtime.services, &avatar).await {
-            Ok(card) => {
-                let mut ch = card.into_character();
-                if ch.avatar.trim().is_empty() {
-                    ch.avatar = avatar;
-                }
-                ch
-            }
-            Err(_) => self.chat_session.character.clone(),
-        };
-        self.ui.windows.set_card_modal(Some(CardModal::new(&shown, &self.chat_session.input)));
-    }
 
     pub(super) async fn cancel_card_modal(&mut self) {
         let dirty = self.ui.windows.card_modal().map(|m| m.dirty()).unwrap_or(false);
         self.ui.windows.set_card_modal(None);
-        if self.ui.windows.take_preset_block_edit().is_some() {
-            // Back to the block manager (still open underneath).
-            if dirty {
-                self.set_status("preset block: changes discarded", false);
-            }
-            return;
-        }
-        if self.ui.windows.take_preset_form_edit().is_some() {
-            // Back to the preset window (the tabbed edit session ends).
-            self.ui.windows.set_preset_screen(None);
-            self.open_preset_picker().await;
-            if dirty {
-                self.set_status("preset: changes discarded", false);
-            }
-            return;
-        }
         if self.ui.windows.take_persona_edit().is_some() {
             // Back to the persona window.
             self.open_persona_picker().await;
@@ -149,14 +116,6 @@ impl App {
     /// (Ctrl+S, `:w`, Save) unless `close` is set (`:wq`). On a failure it
     /// stays open either way (what was already written counts as saved).
     pub(super) async fn save_card_modal(&mut self, close: bool) {
-        if self.ui.windows.preset_block_edit().is_some() {
-            self.save_preset_block_form(close).await;
-            return;
-        }
-        if self.ui.windows.preset_form_edit().is_some() {
-            self.save_preset_form(close).await;
-            return;
-        }
         if self.ui.windows.persona_edit().is_some() {
             self.save_persona_form(close).await;
             return;

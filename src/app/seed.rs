@@ -237,6 +237,13 @@ impl App {
                 open_api: false,
                 open_formatting: false,
                 open_lore: false,
+                open_presets: false,
+                open_char: false,
+                open_persona: false,
+                open_system: false,
+                open_note: false,
+                open_memory: false,
+                open_config: false,
             },
         };
         app.runtime.backend.set_labels(source, model, label);

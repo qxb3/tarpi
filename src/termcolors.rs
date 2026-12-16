@@ -45,6 +45,11 @@ const CODE_BG_SHIFT: f32 = 0.05;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub fg: Rgb,
+    /// The foreground/background were reported by the terminal (text
+    /// colours / blends may use their RGB values); otherwise the screens
+    /// fall back to the terminal's own default and ANSI colour names.
+    pub fg_real: bool,
+    pub bg_real: bool,
     pub bg: Rgb,
     pub yellow: Rgb,
     /// `yellow` was reported by the terminal. When it was not, plain speech
@@ -91,8 +96,12 @@ impl Palette {
     }
 
     /// Background of `` `code` ``: the terminal's background 5% lighter, or
-    /// 5% darker on a light theme.
+    /// 5% darker on a light theme. Without a reported background, keep the
+    /// terminal's own default rather than guessing an RGB shade.
     pub fn code_bg(&self) -> Color {
+        if !self.bg_real {
+            return Color::Reset;
+        }
         let target = if luminance(self.bg) > 128.0 {
             (0, 0, 0)
         } else {
@@ -105,25 +114,32 @@ impl Palette {
     /// terminal's own default colour). `quote_outer` tells which of the two
     /// was opened first when both are active.
     pub fn prose_color(&self, italic: bool, quote: bool, quote_outer: bool) -> Option<Color> {
-        match (italic, quote) {
-            (false, false) => None,
-            (true, false) => Some(rgb(self.narration())),
-            (false, true) => Some(if self.yellow_real {
+        let speech = || {
+            if self.yellow_real {
                 rgb(self.yellow)
             } else {
                 Color::Yellow
+            }
+        };
+        match (italic, quote) {
+            (false, false) => None,
+            (true, false) => Some(if self.fg_real && self.bg_real {
+                rgb(self.narration())
+            } else {
+                // No reported fg/bg to blend: use the terminal's own quiet
+                // ANSI colour instead of a guessed RGB grey.
+                Color::DarkGray
             }),
+            (false, true) => Some(speech()),
             (true, true) => {
-                if quote_outer {
+                if quote_outer && self.yellow_real && self.fg_real {
                     // Narration inside speech: a lighter shade of the speech colour.
                     Some(rgb(mix(self.yellow, self.fg, NARRATION_IN_QUOTE_LIFT)))
+                } else if quote_outer {
+                    Some(speech())
                 } else {
                     // Speech inside narration: the plain speech colour.
-                    Some(if self.yellow_real {
-                        rgb(self.yellow)
-                    } else {
-                        Color::Yellow
-                    })
+                    Some(speech())
                 }
             }
         }
@@ -157,6 +173,29 @@ impl Palette {
             _ => (self.cyan, self.cyan_real),
         }
     }
+
+    /// Whether the terminal actually reported this ANSI palette entry.
+    pub fn ansi_real(&self, idx: u8) -> bool {
+        self.ansi_pair(idx).1
+    }
+
+    /// The terminal's colour for an ANSI entry: its reported RGB when the
+    /// terminal answered, else the named ANSI colour so the terminal's own
+    /// palette entry is used directly.
+    pub fn ansi_color(&self, idx: u8) -> Color {
+        if self.ansi_pair(idx).1 {
+            rgb(self.ansi_rgb(idx))
+        } else {
+            match idx {
+                1 => Color::Red,
+                2 => Color::Green,
+                3 => Color::Yellow,
+                4 => Color::Blue,
+                5 => Color::Magenta,
+                _ => Color::Cyan,
+            }
+        }
+    }
 }
 
 /// Guesses when the terminal does not answer.
@@ -164,6 +203,8 @@ fn guess(light: bool) -> Palette {
     if light {
         Palette {
             fg: (0, 0, 0),
+            fg_real: false,
+            bg_real: false,
             bg: (255, 255, 255),
             yellow: (153, 153, 0),
             yellow_real: false,
@@ -181,6 +222,8 @@ fn guess(light: bool) -> Palette {
     } else {
         Palette {
             fg: (229, 229, 229),
+            fg_real: false,
+            bg_real: false,
             bg: (0, 0, 0),
             yellow: (205, 205, 0),
             yellow_real: false,
@@ -248,6 +291,8 @@ fn from_reply(reply: &str) -> Palette {
     let base = guess(light);
     let mut p = Palette {
         fg: fg.unwrap_or(base.fg),
+        fg_real: fg.is_some(),
+        bg_real: bg.is_some(),
         bg: bg.unwrap_or(base.bg),
         yellow: yellow.unwrap_or(base.yellow),
         yellow_real: yellow.is_some(),
@@ -267,6 +312,8 @@ fn from_reply(reply: &str) -> Palette {
     if p.fg == p.bg {
         p.fg = base.fg;
         p.bg = base.bg;
+        p.fg_real = false;
+        p.bg_real = false;
     }
     p
 }
@@ -334,6 +381,21 @@ fn ask_terminal() -> Option<String> {
     None
 }
 
+
+/// Whether the terminal can display truecolour RGB values. When it cannot,
+/// only the terminal's own ANSI palette entries are used (so its theme is
+/// respected and nothing is approximated into a fixed RGB shade).
+fn truecolor_supported() -> bool {
+    let has = |name: &str, needles: &[&str]| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.to_lowercase())
+            .is_some_and(|v| needles.iter().any(|n| v.contains(n)))
+    };
+    has("COLORTERM", &["truecolor", "24bit"])
+        || has("TERM", &["truecolor", "24bit", "direct", "kitty", "wezterm", "foot", "alacritty", "ghostty"])
+        || std::env::var_os("WT_SESSION").is_some()
+}
 static PALETTE: OnceLock<Palette> = OnceLock::new();
 
 /// Ask the terminal for its colours. Call once, in raw mode, before the
@@ -346,8 +408,8 @@ pub fn detect() {
         return;
     }
     let p = match ask_terminal() {
-        Some(reply) => from_reply(&reply),
-        None => guess(colorfgbg_is_light()),
+        Some(reply) if truecolor_supported() => from_reply(&reply),
+        _ => guess(colorfgbg_is_light()),
     };
     let _ = PALETTE.set(p);
 }
@@ -427,6 +489,14 @@ mod tests {
     #[test]
     fn plain_text_keeps_terminal_default() {
         assert_eq!(guess(false).prose_color(false, false, false), None);
+    }
+
+    #[test]
+    fn unreported_terminal_gets_no_guessed_rgb_prose() {
+        let p = guess(false);
+        assert_eq!(p.prose_color(true, false, false), Some(Color::DarkGray));
+        assert_eq!(p.code_bg(), Color::Reset);
+        assert_eq!(p.prose_color(false, true, false), Some(Color::Yellow));
     }
 
     #[test]

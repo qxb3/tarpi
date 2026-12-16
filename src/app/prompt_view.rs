@@ -76,7 +76,7 @@ impl App {
             );
         }
         let mut title = format!(
-            " \u{b7} {} characters \u{b7} ~{} tokens ",
+            " \u{b7} {} chars \u{b7} ~{} tokens ",
             chars,
             summary::fmt_tokens(tokens)
         );

@@ -7,7 +7,7 @@ use super::chat;
 use super::prompt;
 use super::prose;
 use super::ui;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::Span;
 
 impl App {
@@ -57,14 +57,9 @@ impl App {
             None => default_expanded ^ render.pending_flipped(),
         };
         let theme = crate::theme::current();
-        let style = Style::default()
-            .fg(theme.muted)
-            .add_modifier(Modifier::DIM);
-        let header = if expanded {
-            "thinking\u{2026} \u{25be}"
-        } else {
-            "thinking\u{2026} \u{25b8}"
-        };
+        let style = Style::default().fg(theme.muted);
+        let rule_style = Style::default().fg(theme.faint);
+        let header = if expanded { "  \u{25be} thinking" } else { "  \u{25b8} thinking" };
         let mut out: Vec<Line<'static>> =
             vec![Line::from(Span::styled(header.to_string(), style))];
         if !expanded {
@@ -77,10 +72,13 @@ impl App {
         } else {
             reasoning
         };
-        let w = width.saturating_sub(2).max(8);
+        let w = width.saturating_sub(4).max(8);
         for para in reasoning.lines() {
             for row in ui::wrap_rows(if para.is_empty() { " " } else { para }, w) {
-                out.push(Line::from(Span::styled(format!("  {row}"), style)));
+                out.push(Line::from(vec![
+                    Span::styled("  \u{2502} ", rule_style),
+                    Span::styled(row, style),
+                ]));
             }
         }
         out
@@ -166,7 +164,12 @@ impl App {
                 continue;
             }
             let is_user = chat::is_user(m);
-            let swipe = if is_user { None } else { chat::swipe_pos(m) };
+            // Swipe metadata is only useful on the active (last) reply.
+            let swipe = if is_user || idx + 1 != count {
+                None
+            } else {
+                chat::swipe_pos(m)
+            };
             let continuing = idx + 1 == count && cont.is_some();
             let my_display = ns_counter;
             ns_counter += 1;
@@ -381,13 +384,6 @@ impl App {
                     v.wrapped_w = r.wrapped_w;
                     v.page = r.page;
                     v.scroll = r.scroll;
-                }
-            }
-            ModalRender::Preset(r) => {
-                if let Some(s) = self.ui.windows.preset_screen_mut() {
-                    s.page = r.page;
-                    s.sel = r.sel;
-                    s.scroll = r.scroll;
                 }
             }
             ModalRender::PosEdit(r) => {

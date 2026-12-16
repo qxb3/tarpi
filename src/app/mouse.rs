@@ -138,10 +138,6 @@ impl App {
     async fn on_modal_mouse(&mut self, modal: ActiveModal, m: MouseEvent) {
         match modal {
             ActiveModal::CardModal => self.on_card_mouse(m).await,
-            ActiveModal::PresetScreen => {
-                // The tabbed preset screen pages other than the form card
-                // ignore mouse events.
-            }
             ActiveModal::ImportAsk => {
                 if let Some(a) = self.ui.windows.import_ask_mut() {
                     let act = a.on_mouse(m);
@@ -213,6 +209,7 @@ impl App {
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
                         self.ui.windows.set_show_help(false);
+                        self.ui.windows.help_clear();
                         self.ui.layout.help_scroll = 0;
                     }
                     _ => {}
@@ -272,7 +269,7 @@ impl App {
             // The `branch n/m` counter of a summarized chat flips the branch.
             let m = &self.chat_session.chat.messages()[0];
             if let Some((cur, total)) = chat::branch_pos(m) {
-                let rel = col.saturating_sub(self.ui.layout.msg_area.x) as usize;
+                let rel = col.saturating_sub(self.ui.layout.msg_text_x) as usize;
                 let name: String = {
                     let n = chat::name(m);
                     if n.trim().is_empty() {
@@ -294,7 +291,7 @@ impl App {
             if !chat::is_user(m) {
                 if let Some((cur, total)) = chat::swipe_pos(m) {
                     if total > 1 {
-                        let rel = col.saturating_sub(self.ui.layout.msg_area.x) as usize;
+                        let rel = col.saturating_sub(self.ui.layout.msg_text_x) as usize;
                         let branch = if idx == 0 { chat::branch_pos(m) } else { None };
                         let name: String = {
                             let n = chat::name(m);

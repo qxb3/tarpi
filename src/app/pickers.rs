@@ -8,7 +8,6 @@ use super::KeyEvent;
 use super::KeyModifiers;
 use super::NEW_CHAT;
 use super::NEW_PERSONA;
-use super::NEW_PRESET;
 use super::NEW_SYSPROMPT;
 use super::PickAction;
 use super::PickItem;
@@ -161,13 +160,6 @@ impl App {
                             self.switch_sysprompt(&key).await;
                         }
                     }
-                    PickKind::Presets => {
-                        if key == NEW_PRESET {
-                            self.open_preset_form(None).await;
-                        } else {
-                            self.activate_preset(&key).await;
-                        }
-                    }
                     PickKind::Chats => {
                         if key == NEW_CHAT {
                             self.leave(Exit::NewChat).await;
@@ -180,7 +172,6 @@ impl App {
             PickAction::Delete(key) => match kind {
                 PickKind::Personas => self.persona_delete(&key).await,
                 PickKind::SysPrompts => self.sysprompt_delete(&key).await,
-                PickKind::Presets => self.preset_delete(&key).await,
                 PickKind::Characters => self.character_delete(&key).await,
                 _ => self.picker_delete(&key).await,
             },
@@ -197,9 +188,6 @@ impl App {
                 } else if kind == PickKind::SysPrompts {
                     self.ui.windows.set_picker(None);
                     self.open_sysprompt_form(Some(key)).await;
-                } else if kind == PickKind::Presets {
-                    self.ui.windows.set_picker(None);
-                    self.open_preset_edit(key).await;
                 }
             }
         }

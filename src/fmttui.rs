@@ -409,20 +409,32 @@ impl Tui {
             return Vec::new();
         }
         let v = self.fmt.get(fd);
-        let chars: Vec<char> = formatting::esc(v.as_str().unwrap_or("")).chars().collect();
-        if chars.is_empty() {
+        let raw = v.as_str().unwrap_or("");
+        // The story string preview keeps its real line breaks (the editor
+        // does too); one-line values show typed line breaks as `\n`.
+        let text = if fd.key == "story_string" {
+            raw.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            formatting::esc(raw)
+        };
+        if text.trim().is_empty() {
             return Vec::new();
         }
-        let rows = wrap_rows(&chars, width.max(1));
-        // One row is what the setting's own line already shows.
-        if rows.len() <= 1 && dwidth(&chars.iter().collect::<String>()) + 30 <= width {
-            return Vec::new();
-        }
-        let mut out: Vec<String> = rows
-            .iter()
-            .take(max)
-            .map(|(a, b)| chars[*a..*b].iter().collect())
+        let rows: Vec<String> = text
+            .lines()
+            .flat_map(|line| {
+                let chars: Vec<char> = line.chars().collect();
+                wrap_rows(&chars, width.max(1))
+                    .into_iter()
+                    .map(|(a, b)| chars[a..b].iter().collect::<String>())
+                    .collect::<Vec<_>>()
+            })
             .collect();
+        // One short row is what the setting's own line already shows.
+        if rows.len() <= 1 && fd.key != "story_string" && rows.first().map_or(0, |r| dwidth(r)) + 30 <= width {
+            return Vec::new();
+        }
+        let mut out: Vec<String> = rows.iter().take(max).cloned().collect();
         if rows.len() > max {
             if let Some(last) = out.last_mut() {
                 *last = clip(&format!("{}\u{2026}", last), width);
@@ -818,9 +830,9 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
     match t.rows[idx] {
         Row::Blank => Line::from(""),
         Row::Header(h) => Line::from(Span::styled(
-            format!(" {}", h),
+            h.to_string(),
             Style::default()
-                .fg(theme::accent())
+                .fg(theme::muted())
                 .add_modifier(Modifier::BOLD),
         )),
         Row::Field(i) => {
@@ -855,24 +867,49 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                         }
                     }
                 }
-                _ => {
+                Kind::Choice(_) => {
                     let s = formatting::esc(v.as_str().unwrap_or(""));
-                    if s.is_empty() {
-                        ("(empty)".to_string(), true)
+                    let empty = s.is_empty();
+                    (if empty { "(empty)".to_string() } else { s }, empty)
+                }
+                Kind::Text => {
+                    let raw = v.as_str().unwrap_or("");
+                    if fd.key == "story_string" {
+                        // Do not dump the raw template into the list column:
+                        // show its size and let the detail pane preview it.
+                        let lines = raw.lines().count().max(1);
+                        let chars = raw.chars().count();
+                        let what = if raw.trim().is_empty() {
+                            "(empty)".to_string()
+                        } else {
+                            format!("{lines} lines \u{b7} {chars} chars \u{b7} preview below")
+                        };
+                        (what, raw.trim().is_empty())
                     } else {
-                        (s, false)
+                        let s = formatting::esc(raw);
+                        if s.is_empty() {
+                            ("(empty)".to_string(), true)
+                        } else if s.contains("\\n") {
+                            let first = s.split("\\n").next().unwrap_or("").trim();
+                            (format!("{first} \u{2026}"), false)
+                        } else {
+                            (s, false)
+                        }
                     }
                 }
             };
-            let label = format!("  {:<w$} ", clip(fd.label, label_w), w = label_w);
-            let value = clip(&text, width.saturating_sub(label_w + 3));
-            if idx == t.row {
-                let line = format!("{}{}", label, value);
-                let pad = " ".repeat(width.saturating_sub(dwidth(&line)));
-                Line::from(Span::styled(
-                    format!("{}{}", line, pad),
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent()),
-                ))
+            let selected = idx == t.row;
+            let marker = if selected { "\u{203a}" } else { " " };
+            let label = format!("{marker} {:<w$} ", clip(fd.label, label_w), w = label_w);
+            let value = clip(&text, width.saturating_sub(label_w + 4));
+            if selected {
+                let lstyle = Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD);
+                Line::from(vec![
+                    Span::styled(label, lstyle),
+                    Span::styled(value, lstyle),
+                ])
             } else {
                 let vs = if empty {
                     Style::default().fg(theme::muted())
@@ -899,11 +936,8 @@ pub(crate) fn mode_tag(input: &Input) -> Span<'static> {
             }
         }
     };
-    // Tags sit on the border, filled like the chat box's tag.
-    let style = Style::default()
-        .fg(theme::badge_fg())
-        .bg(color)
-        .add_modifier(Modifier::BOLD);
+    // Quiet mode tag: its role colour in bold, no filled block.
+    let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     Span::styled(tag, style)
 }
 
@@ -931,6 +965,7 @@ pub(crate) fn draw_multi_marked(
     marks: &[(usize, usize)],
 ) -> (Option<(u16, u16)>, Rect) {
     let theme = theme::current();
+    crate::ui::modal_backdrop(f, f.area());
     let w = if m.single {
         area.width.saturating_sub(4).clamp(20, 64)
     } else {
@@ -957,7 +992,7 @@ pub(crate) fn draw_multi_marked(
     }
     m.scroll = m.scroll.min(lines.len().saturating_sub(1));
     let sel = m.input.selection();
-    let hi = Style::default().fg(theme::badge_fg()).bg(theme::accent());
+    let hi = theme::current().highlight();
     let red = crate::termcolors::palette().red_color();
     let wrong = Style::default()
         .add_modifier(Modifier::UNDERLINED)
@@ -1076,25 +1111,57 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     };
     let chunks = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(detail_h as u16),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .split(area);
 
-    // ---- title
-    let mut title = vec![ui::screen_title(theme::current(), "Formatting")];
+    // ---- quiet header: title + current-preset status, no box
+    let mut title = vec![Span::styled(
+        " Formatting",
+        Style::default().fg(theme::fg()).add_modifier(Modifier::BOLD),
+    )];
     if t.dirty() {
         title.push(Span::styled(
-            "  unsaved changes",
+            "  \u{b7} unsaved",
             Style::default().fg(theme::warning()),
         ));
     }
-    f.render_widget(Paragraph::new(Line::from(title)), chunks[0]);
+    // Current-preset status is plain text in the header, not a filled chip.
+    let cur_preset = |sec: Sec| {
+        formatting::presets(sec)
+            .into_iter()
+            .find(|p| t.fmt.preset_is_current(p))
+            .map(|p| p.name)
+    };
+    let mut tags: Vec<String> = Vec::new();
+    if let Some(name) = cur_preset(Sec::Context) {
+        tags.push(format!("context: {name}"));
+    }
+    if let Some(name) = cur_preset(Sec::Instruct) {
+        tags.push(format!("instruct: {name}"));
+    }
+    let right = if tags.is_empty() {
+        None
+    } else {
+        Some(Span::styled(
+            format!("{} ", tags.join(" \u{b7} ")),
+            Style::default().fg(theme::muted()),
+        ))
+    };
+    ui::render_status_line(f, chunks[0], title, right);
 
-    // ---- settings
-    let inner = ui::screen_panel(f, chunks[1], "Settings", true);
+    // ---- settings: plain grouped rows, no frame
+    let inner = Rect::new(
+        chunks[2].x + 1,
+        chunks[2].y,
+        chunks[2].width.saturating_sub(2),
+        chunks[2].height,
+    );
     t.rows_rect = inner;
 
     let h = inner.height as usize;
@@ -1127,7 +1194,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 ))
             })
             .collect();
-        f.render_widget(Paragraph::new(lines), chunks[2]);
+        f.render_widget(Paragraph::new(lines), chunks[3]);
     }
 
     // ---- help line
@@ -1137,11 +1204,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             format!(" {}", clip(help, area.width.saturating_sub(2) as usize)),
             Style::default().fg(theme::muted()),
         )),
-        chunks[3],
+        chunks[5],
     );
 
     // ---- footer: question, message or key hints
-    let footer = chunks[4];
+    let footer = chunks[6];
     if let Modal::Confirm(what) = &t.modal {
         let q = match what {
             Confirm::Quit => " Save changes? [y] save and quit  [n] discard  [any] cancel",
@@ -1190,6 +1257,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::Presets(sec, sel) = &t.modal {
         let list = formatting::presets(*sec);
         let rect = centered(area, 70, list.len() as u16 + 4);
+        ui::modal_backdrop(f, area);
         let inner = ui::screen_panel(f, rect, &format!("{} presets", sec.title()), true);
         let inner_w = inner.width as usize;
         // The list scrolls when the window is shorter than it.
@@ -1202,20 +1270,22 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .take(vis)
             .map(|(i, p)| {
                 let style = if i == *sel {
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
-                // `*` marks the preset that is in use.
-                let mark = if t.fmt.preset_is_current(p) { "*" } else { " " };
+                let marker = if i == *sel { "\u{203a}" } else { " " };
+                let star = if t.fmt.preset_is_current(p) { "* " } else { "" };
                 Line::from(Span::styled(
-                    clip(&format!(" {}{:<14} {}", mark, p.name, p.help), inner_w),
+                    clip(&format!("{marker} {}{:<14} {}", star, p.name, p.help), inner_w),
                     style,
                 ))
             })
             .collect();
         let note = match sec {
-            Sec::Context => " Enter apply  Esc cancel  * = in use  (only the story string, separator and chat start change)",
+            Sec::Context => " Enter apply  Esc cancel  * = in use  (story string, separator and chat start change)",
             _ => " Enter apply  Esc cancel  * = in use  (the story string is kept)",
         };
         lines.push(Line::from(Span::styled(
@@ -1596,11 +1666,11 @@ mod tests {
         for mode in [Mode::Insert, Mode::Normal, Mode::Command] {
             i.mode = mode;
             let tag = mode_tag(&i);
-            let bg = tag.style.bg.expect("the tag sits on a colour");
-            assert_ne!(bg, crate::theme::badge_fg());
-            assert_eq!(tag.style.fg, Some(crate::theme::badge_fg()));
-            assert!(!seen.contains(&bg), "two modes share a colour");
-            seen.push(bg);
+            assert!(tag.style.bg.is_none(), "quiet tags have no filled block");
+            let fg = tag.style.fg.expect("the tag has a role colour");
+            assert_ne!(fg, crate::theme::fg());
+            assert!(!seen.contains(&fg), "two modes share a colour");
+            seen.push(fg);
         }
     }
 

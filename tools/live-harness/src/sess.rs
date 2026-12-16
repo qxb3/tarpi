@@ -32,7 +32,8 @@ fn key_bytes(name: &str) -> String {
     }
     match name {
         "Enter" => "\r",
-        "Esc" | "Escape" => "\x1b",
+        // CSI-u Esc avoids the lone-ESC escape-sequence ambiguity in crossterm.
+        "Esc" | "Escape" => "\x1b[27u",
         "Tab" => "\t",
         "BackTab" => "\x1b[Z",
         "Backspace" => "\x7f",
@@ -126,6 +127,24 @@ impl Sess {
                         if text.is_empty() {
                             continue;
                         }
+                        let replies = crate::screenshot::terminal_replies(&text);
+                        if !replies.is_empty() {
+                            let bytes = replies.as_bytes();
+                            let mut off = 0;
+                            while off < bytes.len() {
+                                let n = unsafe {
+                                    libc::write(
+                                        master,
+                                        bytes[off..].as_ptr() as *const libc::c_void,
+                                        bytes.len() - off,
+                                    )
+                                };
+                                if n <= 0 {
+                                    break;
+                                }
+                                off += n as usize;
+                            }
+                        }
                         let mut scr = reader_screen.lock().unwrap();
                         scr.feed(&text);
                         let snap = scr.text();
@@ -154,6 +173,16 @@ impl Sess {
 
     pub fn styled_cells(&self) -> Vec<(String, String)> {
         self.screen.lock().unwrap().styled_cells()
+    }
+
+    /// Save the current terminal screen when `--screenshots DIR` is active.
+    pub fn capture(&self, name: &str) {
+        if !crate::screenshot::enabled() {
+            return;
+        }
+        let snap = self.screen.lock().unwrap().snapshot();
+        let scenario = crate::ctx::current_name();
+        crate::screenshot::capture(&scenario, name, &snap);
     }
 
     pub fn send(&self, data: &str) {

@@ -83,10 +83,6 @@ pub enum UiMsg {
     /// A lorebook copy (lore-ask Yes) finished on the charstore worker.
     LoreCopyDone(crate::loreask::LoreCopyOutcome),
     /// The preset picker rows finished loading/linting on the Scan lane.
-    PresetPickerReady {
-        stamp: Stamp,
-        items: Vec<crate::picker::Item>,
-    },
     /// A preset import finished off-thread: the composed status line,
     /// or the error text.
     PresetImported(Result<String, String>),

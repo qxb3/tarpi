@@ -35,10 +35,11 @@ pub use self::card::draw_card_modal;
 pub use self::chat::draw_chat;
 pub use self::editor::{index_at, layout_input, vertical_target};
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
+pub use self::preset::draw_preset_screen;
 pub use self::prose::{branch_zone, message_lines_colored, strip_markup, swipe_zone};
 pub use self::frame::*;
-pub use self::text::{macro_ranges, term_cols, wrap_rows};
-pub use self::widgets::{screen_panel, screen_title};
+pub use self::text::{fit_cols, macro_ranges, term_cols, wrap_rows};
+pub use self::widgets::{modal_backdrop, render_line, render_status_line, screen_panel};
 
 use self::overlays::{
     draw_greet_ask, draw_greet_edit, draw_image_modal, draw_import_ask, draw_lore_ask,
@@ -90,11 +91,36 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
     // ---- windows: one dispatch, same priority as key and mouse handling
     let modal = areas.modal;
     let overlay_open = active.is_some();
+    // A modal blocks the whole screen behind it with a terminal-derived
+    // wash: chat, transcript and composer never peek around its edges.
+    if overlay_open {
+        modal_backdrop(f, area);
+    }
     match active {
         Some(ActiveModal::ShowHelp) => {
+            // Recent commands come from the input history (newest first).
+            let mut recent: Vec<String> = Vec::new();
+            for i in (0..app.chat_session.hist.len()).rev() {
+                if let Some(entry) = app.chat_session.hist.get(i) {
+                    if let Some(rest) = entry.trim().strip_prefix('/') {
+                        let name = rest.split_whitespace().next().unwrap_or("");
+                        if !name.is_empty()
+                            && !recent.iter().any(|r| r == name)
+                        {
+                            recent.push(name.to_string());
+                        }
+                    }
+                }
+                if recent.len() >= 5 {
+                    break;
+                }
+            }
+            let query = app.ui.windows.help_query().to_string();
             HelpOverlay {
                 area: modal,
                 layout: &mut frame.layout,
+                query: &query,
+                recent: &recent,
             }
             .render(f, modal)
         }
@@ -135,17 +161,6 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
             let rested = app.spell_rested();
             if let Some(m) = app.ui.windows.card_modal() {
                 frame.modal = ModalRender::Card(draw_card_modal(f, modal, m, sp, rested));
-            }
-        }
-        Some(ActiveModal::PresetScreen) => {
-            // Borrowed, not cloned per frame: the screen resolves its own
-            // snapshot presets first (see draw_preset_screen).
-            let fallback = app.chat_session.preset.as_ref();
-            let provider = app.api_provider();
-            if let Some(screen) = app.ui.windows.preset_screen() {
-                frame.modal = ModalRender::Preset(preset::draw_preset_screen(
-                    f, modal, screen, fallback, provider,
-                ));
             }
         }
         Some(ActiveModal::PosEdit) => {
@@ -363,7 +378,7 @@ mod tests {
             // The windows over the chat draw with the same theme, and none
             // of them panics at this size either.
             app.ui.windows.set_show_help(true);
-            assert!(screen(&mut app, 80, 24).contains("HELP"));
+            assert!(screen(&mut app, 80, 24).contains("Help"));
             app.ui.windows.set_show_help(false);
             app.ui.windows.set_picker(Some((
                 crate::app::PickKind::Chats,
@@ -384,16 +399,12 @@ mod tests {
         }
     }
 
-    /// The separator also applies around a reply that is still streaming,
-    /// in both themes — but only *before* it (between the previous message
-    /// and the streaming one, where it stays after the reply lands), never
-    /// under it: no end separator shows while streaming, exactly as none
-    /// shows under the last saved message.
+    /// The quiet transcript never draws the configured separator glyph;
+    /// blank rows space saved messages and a streaming reply alike.
     #[test]
-    fn separator_applies_to_a_streaming_reply() {
+    fn quiet_transcript_ignores_the_configured_separator() {
         let _guard = THEME_LOCK.lock().unwrap();
         {
-            let expected = 3;
             let mut app = sample_app();
             app.chat_session.msg_sep = Some('\u{254c}');
             app.chat_session.chat.push_message(chat::user_message("User", "my question"));
@@ -402,24 +413,25 @@ mod tests {
                 .push_message(json!({"mes": "first reply", "is_user": false}));
             app.runtime.jobs.set_pending(crate::app::Pending::streamed("streaming words"));
             let lines = app.build_lines(40);
-            let seps = lines
-                .iter()
-                .filter(|l| l.spans.iter().any(|s| s.content.contains('\u{254c}')))
-                .count();
             let dump: Vec<String> = lines
                 .iter()
                 .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
                 .collect();
-            assert_eq!(seps, expected, "separator rows:\n{}", dump.join("\n"));
+            assert!(
+                !dump.iter().any(|l| l.contains('\u{254c}')),
+                "separator glyph drawn:\n{}",
+                dump.join("\n")
+            );
             let streaming_at = dump
                 .iter()
                 .position(|l| l.contains("streaming words"))
                 .expect("streaming row");
             assert!(
-                !dump[streaming_at + 1..].iter().any(|l| l.contains('\u{254c}')),
-                "no separator under the streaming reply:\n{}",
+                dump.iter().filter(|l| l.is_empty()).count() >= 2,
+                "blank rows space the messages:\n{}",
                 dump.join("\n")
             );
+            assert!(streaming_at > 0);
         }
     }
 
@@ -682,4 +694,30 @@ mod tests {
         assert!(m.text_w > 0);
         assert!(!m.hits.is_empty());
     }
+    #[test]
+    fn help_is_searchable_with_recent_commands_first() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        app.chat_session.hist.add("/api");
+        app.ui.windows.set_show_help(true);
+        let text = screen(&mut app, 100, 30);
+        assert!(text.contains("Help"), "help title: {text}");
+        assert!(text.contains("Recent"), "recent section: {text}");
+        assert!(text.contains("type to search"), "search prompt shown");
+        assert!(text.contains("Ctrl+K"), "reference entries shown");
+        // Typing filters the reference to matching rows, keeping the query.
+        for c in "spell".chars() {
+            app.ui.windows.help_push(c);
+        }
+        let filtered = screen(&mut app, 100, 30);
+        assert!(filtered.contains("spell"), "query visible: {filtered}");
+        assert!(filtered.contains("suggestions"), "matching entry shown: {filtered}");
+        assert!(!filtered.contains("Ctrl+K"), "non-matching entry hidden: {filtered}");
+        // Clearing the query restores the full reference.
+        app.ui.windows.help_clear();
+        let full = screen(&mut app, 100, 30);
+        assert!(full.contains("Ctrl+K"), "full reference back: {full}");
+        app.ui.windows.set_show_help(false);
+    }
+
 }

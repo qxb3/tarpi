@@ -137,4 +137,13 @@ pub struct Runtime {
     pub open_formatting: bool,
     /// Set by `/lore`: open the lorebook manager after this screen.
     pub open_lore: bool,
+    /// Set by `/presets`: open the preset manager after this screen.
+    pub open_presets: bool,
+    /// Set by `/char`, `/persona`, `/system`, `/note`, `/memory`, `/config`.
+    pub open_char: bool,
+    pub open_persona: bool,
+    pub open_system: bool,
+    pub open_note: bool,
+    pub open_memory: bool,
+    pub open_config: bool,
 }

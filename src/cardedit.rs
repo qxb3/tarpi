@@ -109,9 +109,6 @@ pub struct CardModal {
     /// Show `//` and `/* */` notes in gray (the `/char` window). They stay in
     /// the card but are cut from the prompt (`prompt::strip_card_comments`).
     pub comments: bool,
-    /// Page tabs in the title (`(labels, current)`), drawn like `/prompt`'s:
-    /// only the preset form in its tabbed edit session carries any.
-    pub tabs: Option<(Vec<&'static str>, usize)>,
 }
 
 fn norm(s: &str) -> String {
@@ -265,103 +262,6 @@ impl CardModal {
         m
     }
 
-    /// The form of an RP preset: its name, whether activating it writes its
-    /// sampler fields into the active connection, and the format strings.
-    pub fn preset_form(p: &crate::preset::Preset, cfg: &Input) -> CardModal {
-        let field = |key: &'static str, label: &str, text: &str| {
-            let t = norm(text);
-            CardField {
-                key,
-                label: label.to_string(),
-                orig: t.clone(),
-                text: t,
-                editable: true,
-                alt: false,
-            }
-        };
-        let fields = vec![
-            field("name", "Name", &p.name),
-            field(
-                "apply_samplers",
-                "Apply samplers on activation",
-                if p.apply_samplers { "on" } else { "off" },
-            ),
-            field("wi_format", "World-info format ({0} = entries)", &p.wi_format),
-            field("scenario_format", "Scenario format", &p.scenario_format),
-            field("personality_format", "Personality format", &p.personality_format),
-            field("new_chat_prompt", "New-chat prompt", &p.new_chat_prompt),
-            field("new_example_chat_prompt", "New-example prompt", &p.new_example_chat_prompt),
-            field("continue_nudge_prompt", "Continue prompt", &p.continue_nudge_prompt),
-            field("continue_postfix", "Continue postfix", &p.continue_postfix),
-            field("impersonation_prompt", "Impersonation prompt", &p.impersonation_prompt),
-            field("assistant_prefill", "Assistant prefill", &p.assistant_prefill),
-            field("send_if_empty", "Send if empty", &p.send_if_empty),
-            field(
-                "names_behavior",
-                "Names in chat messages",
-                &p.names_behavior.to_string(),
-            ),
-            field(
-                "squash_system_messages",
-                "Squash system messages",
-                if p.squash_system_messages { "on" } else { "off" },
-            ),
-            field(
-                "continue_prefill",
-                "Continue prefill",
-                if p.continue_prefill { "on" } else { "off" },
-            ),
-        ];
-        let mut m = CardModal::from_fields(fields, cfg);
-        m.picks = vec![
-            (1, Pick::Words(ON_OFF)),
-            (12, Pick::Words(NAMES_BEHAVIOR)),
-            (13, Pick::Words(ON_OFF)),
-            (14, Pick::Words(ON_OFF)),
-        ];
-        m.title = "preset".to_string();
-        m
-    }
-
-    /// The form of one preset prompt block.
-    pub fn preset_block(b: &crate::preset::PromptBlock, cfg: &Input) -> CardModal {
-        fn field(key: &'static str, label: &str, text: String) -> CardField {
-            CardField {
-                key,
-                label: label.to_string(),
-                orig: text.clone(),
-                text,
-                editable: true,
-                alt: false,
-            }
-        }
-        let fields = vec![
-            field("name", "Name", norm(&b.name)),
-            field("content", "Content", norm(&b.content)),
-            field("role", "Role", b.role.clone()),
-            field(
-                "position",
-                "Position",
-                if b.injection_position == 1 {
-                    "depth".to_string()
-                } else {
-                    "order".to_string()
-                },
-            ),
-            field("depth", "Depth", b.injection_depth.max(0).to_string()),
-            field("order", "Injection order", b.injection_order.to_string()),
-        ];
-        let mut m = CardModal::from_fields(fields, cfg);
-        m.picks = vec![
-            (2, Pick::Words(ROLES)),
-            (3, Pick::Words(&[("order", "In order"), ("depth", "At depth")])),
-            (4, Pick::Number(note::MAX_DEPTH)),
-            (5, Pick::Number(9999)),
-        ];
-        m.title = "preset block".to_string();
-        m
-    }
-
     /// The form of the chat's Author's Note: the text to type, then rows that
     /// say where and how often it is sent, changed with the arrow keys (depth
     /// and role are always shown; they only matter for the chat position).
@@ -434,27 +334,6 @@ impl CardModal {
         m
     }
 
-    /// The `/config` window: `config.yaml` as one editable field. It opens in
-    /// NORMAL mode when vim modes are on (see the `vim:` config), so the file
-    /// can be read and moved around in with the usual motions.
-    pub fn config(text: &str, cfg: &Input) -> CardModal {
-        let t = norm(text);
-        let fields = vec![CardField {
-            key: "config",
-            label: "config.yaml".to_string(),
-            orig: t.clone(),
-            text: t,
-            editable: true,
-            alt: false,
-        }];
-        let mut m = CardModal::from_fields(fields, cfg);
-        m.title = "config".to_string();
-        // It is YAML: no auto-closing of quotes and brackets.
-        m.input.set_autopair(false);
-        m.input.enter_normal();
-        m
-    }
-
     /// How the field at `i` is changed, when it is a row of arrow-key choices.
     pub fn pick_of(&self, i: usize) -> Option<Pick> {
         self.picks.iter().find(|(f, _)| *f == i).map(|(_, p)| *p)
@@ -503,6 +382,30 @@ impl CardModal {
             self.input.text = t;
             self.input.cursor = 0;
         }
+    }
+
+    /// Change pick row `i` by `d` steps (the full-screen form keeps its own selection).
+    pub fn step_pick_at(&mut self, i: usize, d: i64) {
+        let old = self.focus;
+        self.focus = i;
+        self.step_pick(d);
+        self.focus = old;
+    }
+
+    /// Type a digit into number row `i`.
+    pub fn pick_digit_at(&mut self, i: usize, c: char) {
+        let old = self.focus;
+        self.focus = i;
+        self.pick_digit(c);
+        self.focus = old;
+    }
+
+    /// Backspace in number row `i`.
+    pub fn pick_backspace_at(&mut self, i: usize) {
+        let old = self.focus;
+        self.focus = i;
+        self.pick_backspace();
+        self.focus = old;
     }
 
     /// Change the focused pick row by `d` steps (words wrap around, numbers
@@ -570,11 +473,6 @@ impl CardModal {
     }
 
     /// The text of the field with this key, trimmed.
-    /// Show page tabs in the title, `current` highlighted (see `tabs`).
-    pub fn set_tabs(&mut self, labels: Vec<&'static str>, current: usize) {
-        self.tabs = Some((labels, current));
-    }
-
     pub fn value(&self, key: &str) -> String {
         self.fields
             .iter()
@@ -612,7 +510,6 @@ impl CardModal {
             picks: Vec::new(),
             fresh: true,
             comments: false,
-            tabs: None,
         }
     }
 

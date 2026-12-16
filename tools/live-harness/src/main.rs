@@ -3,11 +3,13 @@ mod fixture;
 mod mock;
 mod preset_scenarios;
 mod scenarios;
+mod ui_scenarios;
 mod sess;
 mod screen;
+mod screenshot;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -22,6 +24,7 @@ pub struct Cli {
     pub list: bool,
     pub no_build: bool,
     pub jobs: usize,
+    pub screenshots: Option<PathBuf>,
 }
 
 fn parse_args() -> Cli {
@@ -33,6 +36,7 @@ fn parse_args() -> Cli {
         list: false,
         no_build: false,
         jobs: 0,
+        screenshots: None,
     };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(arg) = it.next() {
@@ -43,6 +47,10 @@ fn parse_args() -> Cli {
             "--list" => cli.list = true,
             "--no-build" => cli.no_build = true,
             "--jobs" => cli.jobs = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--screenshots" => cli.screenshots = it.next().map(PathBuf::from),
+            other if other.starts_with("--screenshots=") => {
+                cli.screenshots = Some(PathBuf::from(&other["--screenshots=".len()..]))
+            }
             other if other.starts_with("--jobs=") => {
                 cli.jobs = other["--jobs=".len()..].parse().unwrap_or(0)
             }
@@ -209,9 +217,15 @@ fn main() {
         eprintln!("  [panic] {info}");
     }));
     let cli = parse_args();
+    let shot_dir = cli
+        .screenshots
+        .clone()
+        .or_else(|| std::env::var_os("TARPI_SCREENSHOTS").map(PathBuf::from));
+    screenshot::configure(shot_dir);
     let mut registry: Vec<(&'static str, ScenarioFn)> = Vec::new();
     if cli.suite == "core" || cli.suite == "all" {
         registry.extend(scenarios::core_registry());
+        registry.extend(ui_scenarios::registry());
     }
     if cli.suite == "presets" || cli.suite == "all" {
         registry.extend(preset_scenarios::registry());
@@ -361,6 +375,16 @@ fn main() {
                 }
             }
             println!();
+        }
+    }
+    if let Some(index) = screenshot::write_index() {
+        if let Some(dir) = screenshot::dir() {
+            println!(
+                "screenshots: {} saved to {} (index: {})",
+                screenshot::count(),
+                dir.display(),
+                index.display()
+            );
         }
     }
     println!(

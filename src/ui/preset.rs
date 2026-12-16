@@ -1,7 +1,10 @@
-//! The `/presets` blocks / variables / lint screen: drawn here, driven from
-//! `app::preset_ui`.
+//! The `/presets` form / blocks / variables / lint screen: a quiet full-screen
+//! shell (header, tabs, content, one footer line) drawn here, driven from
+//! `presetstui`.
 
 use super::frame::PresetRender;
+use super::text::{fit_cols, scroll_indicator};
+use super::widgets::render_status_line;
 use crate::app::{PresetScreen, PresetScreenKind};
 use crate::conn::Provider;
 use crate::preset::PromptBlock;
@@ -10,33 +13,42 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
-use super::widgets::Panel;
-
 fn clip(s: &str, width: usize) -> String {
-    super::text::fit_cols(s, width)
+    fit_cols(s, width)
 }
 
 /// One screen row's text (before selection styling).
-fn row_text(screen: &PresetScreen, preset: &crate::preset::Preset, provider: Option<&dyn Provider>) -> Vec<String> {
+fn row_text(
+    screen: &PresetScreen,
+    preset: &crate::preset::Preset,
+    provider: Option<&dyn Provider>,
+    form_rows: &[String],
+) -> Vec<String> {
     match screen.kind {
-        PresetScreenKind::Form => Vec::new(),
+        PresetScreenKind::Form => form_rows.to_vec(),
         PresetScreenKind::Blocks => {
             let filter = screen.filter.to_lowercase();
             let format_row = |b: &PromptBlock, on: bool| {
-                let mark = if on { "\u{2713}" } else { "\u{b7}" };
+                // Clean ASCII checkbox; role is a plain word (never an icon).
+                let mark = if on { "[x]" } else { "[ ]" };
                 let badge = if b.marker || PromptBlock::is_marker_name(&b.identifier) {
-                    " marker"
+                    " (marker)"
                 } else if b.injection_position == 1 {
-                    " depth"
+                    " (depth)"
                 } else {
                     ""
                 };
                 let name = if b.name.is_empty() { b.identifier.as_str() } else { &b.name };
-                format!("{mark} {name}{badge} \u{b7} {}", b.role)
+                let role = if b.role.trim().is_empty() {
+                    "no role"
+                } else {
+                    b.role.trim()
+                };
+                format!("{mark} {name}{badge}  {role}")
             };
             let matches = |b: &PromptBlock| {
                 filter.is_empty()
@@ -79,6 +91,7 @@ pub fn draw_preset_screen(
     screen: &PresetScreen,
     fallback: Option<&crate::preset::Preset>,
     provider: Option<&dyn Provider>,
+    form_rows: &[String],
 ) -> PresetRender {
     // Borrow, don't clone: the screen's snapshot when present (viewing
     // without activating), else the active preset as fallback.
@@ -87,38 +100,79 @@ pub fn draw_preset_screen(
             page: screen.page,
             sel: screen.sel,
             scroll: screen.scroll,
+            rows_rect: Rect::default(),
         };
     };
     let theme = theme::current();
-    // The edit session's pages as tabs in the title, like `/prompt`'s:
-    // the showing page is highlighted.
-    let on = theme.menu_selected();
-    let mut title_spans: Vec<Span<'static>> = vec![Span::raw(" PRESET ")];
+    if area.width < 12 || area.height < 5 {
+        return PresetRender {
+            page: screen.page.max(1),
+            sel: screen.sel,
+            scroll: screen.scroll,
+            rows_rect: Rect::default(),
+        };
+    }
+    let rows = row_text(screen, preset, provider, form_rows);
+    let lint_count = if screen.kind == PresetScreenKind::Lint {
+        crate::preset::lint_full(preset, provider).len()
+    } else {
+        0
+    };
+    let header = Rect::new(area.x, area.y, area.width, 1);
+    let shown_name = if preset.name.trim().is_empty() {
+        "(new preset)"
+    } else {
+        preset.name.as_str()
+    };
+    let title = vec![
+        Span::styled(
+            " Presets",
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" / {shown_name}"),
+            Style::default().fg(theme.muted),
+        ),
+    ];
+    let right_text = match screen.kind {
+        PresetScreenKind::Form => String::new(),
+        PresetScreenKind::Blocks => format!("{} blocks ", rows.len()),
+        PresetScreenKind::Vars => format!("{} variables ", rows.len()),
+        PresetScreenKind::Lint if lint_count > 0 => format!("{lint_count} lint "),
+        PresetScreenKind::Lint => String::new(),
+    };
+    let right = (!right_text.is_empty())
+        .then(|| Span::styled(right_text, Style::default().fg(theme.muted)));
+    render_status_line(f, header, title, right);
+
+    // Tabs on their own row, plain labels, the current page bold accent.
+    let tabs_area = Rect::new(area.x, area.y + 1, area.width, 1);
+    let mut tab_spans: Vec<Span<'static>> = vec![Span::raw(" ")];
     for (i, label) in PresetScreenKind::TABS.iter().enumerate() {
         if i > 0 {
-            title_spans.push(Span::raw(" "));
+            tab_spans.push(Span::raw("   "));
         }
-        let style = if i == screen.kind.tab_index() {
-            on
-        } else {
+        let active = i == screen.kind.tab_index();
+        let style = if active {
             Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted)
         };
-        title_spans.push(Span::styled(
-            format!(" {} ", label.to_uppercase()),
-            style,
-        ));
+        let mark = if active { "\u{203a} " } else { "  " };
+        let mut text = format!("{mark}{label}");
+        if i == PresetScreenKind::Lint.tab_index() && lint_count > 0 {
+            text.push_str(&format!(" ({lint_count})"));
+        }
+        tab_spans.push(Span::styled(text, style));
     }
-    title_spans.push(Span::raw(format!(
-        " \u{b7} {} ",
-        preset.name.to_uppercase()
-    )));
-    f.render_widget(Clear, area);
-    let panel = Panel::plain().title_line(Line::from(title_spans));
-    let inner = panel.frame(f, area, theme);
-    let rows = row_text(screen, preset, provider);
-    let height = inner.height as usize;
-    let footer_rows = 2usize;
-    let avail = height.saturating_sub(footer_rows).max(1);
+    f.render_widget(Paragraph::new(Line::from(tab_spans)), tabs_area);
+
+    // Content: header, tabs, one blank row, rows, one footer row.
+    let content_y = area.y + 3;
+    let footer_y = area.y + area.height - 1;
+    let avail = footer_y.saturating_sub(content_y) as usize;
     let mut sel = screen.sel;
     let mut scroll = screen.scroll;
     if sel >= rows.len() && !rows.is_empty() {
@@ -127,10 +181,11 @@ pub fn draw_preset_screen(
     if sel < scroll {
         scroll = sel;
     }
-    if sel >= scroll + avail {
+    if sel >= scroll + avail && avail > 0 {
         scroll = sel + 1 - avail;
     }
-    let width = inner.width.saturating_sub(2) as usize;
+    scroll = scroll.min(rows.len().saturating_sub(avail));
+    let width = area.width.saturating_sub(2) as usize;
     let mut lines: Vec<Line> = Vec::new();
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -144,47 +199,65 @@ pub fn draw_preset_screen(
         )));
     }
     for (i, row) in rows.iter().enumerate().skip(scroll).take(avail) {
-        let text = clip(row, width);
+        let marker = if i == sel { "\u{203a} " } else { "  " };
+        let text = clip(&format!("{marker}{row}"), width);
         let style = if i == sel {
             Style::default()
                 .fg(theme.accent)
-                .add_modifier(Modifier::REVERSED)
+                .add_modifier(Modifier::BOLD)
+        } else if screen.kind == PresetScreenKind::Lint && row.starts_with("error:") {
+            Style::default().fg(theme.error)
+        } else if screen.kind == PresetScreenKind::Lint && row.starts_with("warning:") {
+            Style::default().fg(theme.warning)
         } else {
             Style::default().fg(theme.fg)
         };
         lines.push(Line::from(Span::styled(text, style)));
     }
-    // Pad to the footer position.
-    while lines.len() < avail {
-        lines.push(Line::from(""));
-    }
-    let footer: String = if let Some(id) = &screen.confirm_delete {
-        format!("delete block {id}? press y to confirm, any other key cancels")
+    let content_area = Rect::new(area.x + 1, content_y, width as u16, avail as u16);
+    f.render_widget(Paragraph::new(lines), content_area);
+
+    let footer = Rect::new(area.x, footer_y, area.width, 1);
+    let (footer_span, footer_style) = if let Some(id) = &screen.confirm_delete {
+        (
+            format!(" delete block {id}? press y to confirm, any other key cancels"),
+            Style::default().fg(theme.warning),
+        )
     } else if screen.filtering {
-        format!("filter: {}_  (Enter/Esc done)", screen.filter)
+        (
+            format!(" filter: {}_  (Enter/Esc done)", screen.filter),
+            Style::default().fg(theme.muted),
+        )
     } else if let Some((msg, err)) = &screen.note {
-        let _ = err;
-        msg.clone()
+        (
+            format!(" {msg}"),
+            Style::default()
+                .fg(if *err { theme.error } else { theme.success }),
+        )
     } else {
-        match screen.kind {
-            PresetScreenKind::Form => "Tab page \u{b7} Esc back".to_string(),
+        let text = match screen.kind {
+            PresetScreenKind::Form => {
+                " \u{2191}\u{2193} select \u{b7} Enter edit/change \u{b7} \u{2190}\u{2192} change \u{b7} Tab page \u{b7} Ctrl+S save \u{b7} q back"
+            }
             PresetScreenKind::Blocks => {
-                "Space on/off \u{b7} Enter edit \u{b7} Ctrl+\u{2191}\u{2193} move \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} Tab page \u{b7} Esc form".to_string()
+                " \u{2191}\u{2193} move \u{b7} Space on/off \u{b7} Enter edit \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} Tab page \u{b7} Esc back"
             }
             PresetScreenKind::Vars => {
-                "Space/Enter flips the selected variable \u{b7} Tab page \u{b7} Esc form".to_string()
+                " \u{2191}\u{2193} move \u{b7} Enter/Space flip \u{b7} Tab page \u{b7} Esc back"
             }
-            PresetScreenKind::Lint => "Tab page \u{b7} Esc form".to_string(),
-        }
+            PresetScreenKind::Lint => " \u{2191}\u{2193} move \u{b7} Tab page \u{b7} Esc back",
+        };
+        (text.to_string(), Style::default().fg(theme.muted))
     };
-    lines.push(Line::from(Span::styled(
-        clip(&footer, width.max(1)),
-        Style::default().fg(theme.muted),
-    )));
-    f.render_widget(Paragraph::new(lines), inner);
+    let left = vec![Span::styled(clip(&footer_span, area.width as usize), footer_style)];
+    let right = scroll_indicator(scroll, avail.max(1), rows.len())
+        .map(|s| Span::styled(format!("{s} "), Style::default().fg(theme.muted)));
+    render_status_line(f, footer, left, right);
+
     PresetRender {
-        page: avail,
+        page: avail.max(1),
         sel,
         scroll,
+        rows_rect: content_area,
     }
 }

@@ -7,19 +7,21 @@ use super::NO_CONNECTION;
 use super::conn;
 use super::formatting;
 
-/// `(source, model, api type for the title bar)` for the active API.
+/// `(source, model, label for the title bar)` for the active API. The title
+/// bar shows the configured model name when there is one, whatever the API
+/// type; otherwise it falls back to the API type.
 pub(super) fn backend_info(api: &crate::settings::ApiSettings) -> (String, String, String) {
-    match api.main_api.as_str() {
-        "textgenerationwebui" => {
-            let label = api.textgen_type.clone();
-            (api.textgen_type.clone(), String::new(), label)
-        }
-        other => (
-            other.to_string(),
-            String::new(),
-            format!("{} (unsupported)", other),
-        ),
-    }
+    let (source, fallback) = match api.main_api.as_str() {
+        "textgenerationwebui" => (api.textgen_type.clone(), api.textgen_type.clone()),
+        other => (other.to_string(), format!("{} (unsupported)", other)),
+    };
+    let model = api.model.trim().to_string();
+    let label = if model.is_empty() {
+        fallback
+    } else {
+        model.clone()
+    };
+    (source, model, label)
 }
 
 impl App {
@@ -72,6 +74,122 @@ impl App {
         match res {
             Err(e) => self.set_status(format!("lorebooks: {:#}", e), true),
             Ok(()) => self.set_status("back in the chat, using your lorebooks".to_string(), false),
+        }
+    }
+
+    /// The preset manager (`/presets`) was closed: apply any activation or
+    /// edits to the active preset from the next reply on.
+    pub async fn presets_closed(
+        &mut self,
+        res: anyhow::Result<crate::presetstui::PresetExit>,
+        rows: u16,
+    ) {
+        self.on_resize(rows);
+        match res {
+            Ok(exit) => {
+                if let Some(id) = exit.activated {
+                    self.activate_preset(&id).await;
+                    return;
+                }
+                if exit.edited_active {
+                    let root = self.runtime.services.root();
+                    if let Some(dir) = root.presets_dir() {
+                        self.chat_session.preset = crate::preset::current_in(&dir);
+                    }
+                    if let Some(p) = self.chat_session.preset.as_ref() {
+                        self.runtime
+                            .config
+                            .files_mut()
+                            .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
+                    }
+                    self.refresh_regex_engine();
+                    self.bump_prompt_version();
+                    self.runtime.config.bump_version();
+                }
+                if let Some((msg, err)) = exit.note {
+                    self.set_status(msg, err);
+                }
+            }
+            Err(e) => self.set_status(format!("presets: {:#}", e), true),
+        }
+    }
+
+    /// The `/char` screen closed: apply whatever fields were saved to the card
+    /// held in memory and report the screen's last message.
+    pub fn char_closed(&mut self, exit: crate::edittui::CharExit, rows: u16) {
+        self.on_resize(rows);
+        for (key, value) in &exit.saved {
+            self.apply_card_field(key, value);
+        }
+        if let Some((msg, err)) = exit.note {
+            self.set_status(msg, err);
+        } else if exit.discarded {
+            self.set_status("character card: changes discarded", false);
+        }
+    }
+
+    /// The `/persona` or `/system` manager closed: use any saved or activated
+    /// persona/system prompt from the next reply on.
+    pub fn pick_closed(
+        &mut self,
+        scope: crate::edittui::PickScope,
+        exit: crate::edittui::PickExit,
+        rows: u16,
+    ) {
+        self.on_resize(rows);
+        if exit.changed {
+            self.apply_runtime();
+        }
+        if let Some((msg, err)) = exit.note {
+            self.set_status(msg, err);
+        } else if exit.discarded {
+            let what = match scope {
+                crate::edittui::PickScope::Persona => "persona",
+                crate::edittui::PickScope::System => "system prompt",
+            };
+            self.set_status(format!("{}: changes discarded", what), false);
+        }
+    }
+
+    /// The Author's Note screen closed: store what was saved in the chat file
+    /// and use it from the next reply on.
+    pub async fn note_closed(&mut self, exit: crate::edittui::NoteExit, rows: u16) {
+        self.on_resize(rows);
+        if let Some(n) = exit.saved {
+            n.store(&mut self.chat_session.chat);
+            self.save().await;
+            self.runtime.config.bump_version();
+        }
+        if let Some((msg, err)) = exit.note {
+            self.set_status(msg, err);
+        } else if exit.discarded {
+            self.set_status("author's note: changes discarded", false);
+        }
+    }
+
+    /// The vector memory screen closed: apply any saved settings.
+    pub fn memory_closed(&mut self, exit: crate::edittui::MemoryExit, rows: u16) {
+        self.on_resize(rows);
+        if exit.changed {
+            self.runtime.config.bump_version();
+        }
+        if let Some((msg, err)) = exit.note {
+            self.set_status(msg, err);
+        } else if exit.discarded {
+            self.set_status("vector memory: changes discarded", false);
+        }
+    }
+
+    /// The `/config` screen closed: apply any saved configuration right away.
+    pub fn config_closed(&mut self, exit: crate::edittui::ConfigExit, rows: u16) {
+        self.on_resize(rows);
+        if let Some(cfg) = exit.cfg {
+            self.apply_config(&cfg);
+        }
+        if let Some((msg, err)) = exit.note {
+            self.set_status(msg, err);
+        } else if exit.discarded {
+            self.set_status("config: changes discarded", false);
         }
     }
 

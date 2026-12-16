@@ -1,7 +1,7 @@
 //! Key routing for the top modal window (the window is chosen once by
 //! `Windows::active_modal`).
 
-use super::{ActiveModal, App, KeyCode, KeyEvent, KeyModifiers, Mode, PresetScreenKind};
+use super::{ActiveModal, App, KeyCode, KeyEvent, KeyModifiers};
 
 impl App {
     /// Key handling for the window on top (selected once by
@@ -37,45 +37,6 @@ impl App {
                 self.ui.windows.set_image_modal(None);
             }
             ActiveModal::CardModal => {
-                // The tabbed preset edit: Tab / Shift+Tab switch pages from
-                // the form page too (like `/prompt`), in every mode and on
-                // every row — except where Tab is spoken for: a spelling
-                // menu, a `:` command line, or the block form on top. The
-                // page numbers (1–4) switch here only in NORMAL mode, never
-                // while typing (INSERT gets the digits as text).
-                let on_form_tab = self.ui.windows.preset_block_edit().is_none()
-                    && self
-                        .ui.windows
-                        .preset_screen()
-                        .is_some_and(|s| s.kind == PresetScreenKind::Form);
-                if on_form_tab && !self.ui.spell.has_menu() {
-                    let command_mode = self
-                        .ui.windows
-                        .card_modal()
-                        .is_none_or(|c| c.input.mode == Mode::Command);
-                    let normal_mode = self
-                        .ui.windows
-                        .card_modal()
-                        .is_some_and(|c| c.input.mode == Mode::Normal);
-                    let go: Option<usize> = match k.code {
-                        KeyCode::Tab if !command_mode => Some(1),
-                        KeyCode::BackTab if !command_mode => Some(3),
-                        KeyCode::Char(c @ '1'..='4') if normal_mode => {
-                            Some(c as usize - '1' as usize)
-                        }
-                        _ => None,
-                    };
-                    if let Some(idx) = go {
-                        if !k.modifiers.contains(KeyModifiers::CONTROL)
-                            && !k.modifiers.contains(KeyModifiers::ALT)
-                        {
-                            // From the form page (index 0): Tab goes to the
-                            // next page, BackTab wraps to the last.
-                            self.switch_preset_tab(idx).await;
-                            return;
-                        }
-                    }
-                }
                 self.on_card_key(k).await;
             }
             ActiveModal::PosEdit => {
@@ -83,9 +44,6 @@ impl App {
                     let act = e.handle_key(k);
                     self.pos_action(act).await;
                 }
-            }
-            ActiveModal::PresetScreen => {
-                self.preset_screen_key(k).await;
             }
             ActiveModal::Picker => {
                 if let Some((_, p)) = self.ui.windows.picker_mut() {
@@ -97,27 +55,56 @@ impl App {
                 self.prompt_key(k);
             }
             ActiveModal::ShowHelp => {
-                // The help window scrolls; any other key closes it.
+                // Searchable reference: typing filters, arrows/wheel scroll,
+                // Esc clears a search first and then closes the overlay.
+                let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                let alt = k.modifiers.contains(KeyModifiers::ALT);
                 let page = self.ui.layout.help_page.max(1);
                 match k.code {
-                    KeyCode::Up | KeyCode::Char('k') => {
+                    KeyCode::Esc => {
+                        if !self.ui.windows.help_query().is_empty() {
+                            self.ui.windows.help_clear();
+                            self.ui.layout.help_scroll = 0;
+                        } else {
+                            self.ui.windows.set_show_help(false);
+                            self.ui.layout.help_scroll = 0;
+                        }
+                    }
+                    KeyCode::Char('c') if ctrl => {
+                        self.ui.windows.set_show_help(false);
+                        self.ui.layout.help_scroll = 0;
+                    }
+                    KeyCode::F(1) => {
+                        self.ui.windows.set_show_help(false);
+                        self.ui.layout.help_scroll = 0;
+                    }
+                    KeyCode::Up => {
                         self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_sub(1)
                     }
-                    KeyCode::Down | KeyCode::Char('j') => {
+                    KeyCode::Down => {
                         self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(1)
                     }
                     KeyCode::PageUp => {
                         self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_sub(page)
                     }
-                    KeyCode::PageDown | KeyCode::Char(' ') => {
+                    KeyCode::PageDown => {
                         self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(page)
                     }
-                    KeyCode::Home | KeyCode::Char('g') => self.ui.layout.help_scroll = 0,
-                    KeyCode::End | KeyCode::Char('G') => self.ui.layout.help_scroll = usize::MAX,
-                    _ => {
-                        self.ui.windows.set_show_help(false);
+                    KeyCode::Home => self.ui.layout.help_scroll = 0,
+                    KeyCode::End => self.ui.layout.help_scroll = usize::MAX,
+                    KeyCode::Backspace if !ctrl && !alt => {
+                        self.ui.windows.help_backspace();
                         self.ui.layout.help_scroll = 0;
                     }
+                    KeyCode::Char('u') if ctrl => {
+                        self.ui.windows.help_clear();
+                        self.ui.layout.help_scroll = 0;
+                    }
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        self.ui.windows.help_push(c);
+                        self.ui.layout.help_scroll = 0;
+                    }
+                    _ => {}
                 }
             }
         }

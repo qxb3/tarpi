@@ -17,7 +17,7 @@ use crossterm::event::{
 };
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
     Frame,
@@ -37,6 +37,7 @@ type ModelsMsg = (String, std::result::Result<Vec<ModelEntry>, String>);
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
     Header(&'static str),
+    Blank,
     Name,
     Url,
     Key,
@@ -188,12 +189,15 @@ impl Tui {
             for (i, d) in self.defs.iter().enumerate() {
                 if d.group != group {
                     group = d.group;
+                    self.rows.push(Row::Blank);
                     self.rows.push(Row::Header(d.group));
                 }
                 self.rows.push(Row::Param(i));
             }
         }
-        if self.row >= self.rows.len() || matches!(self.rows.get(self.row), Some(Row::Header(_))) {
+        if self.row >= self.rows.len()
+            || matches!(self.rows.get(self.row), Some(Row::Header(_)) | Some(Row::Blank) | None)
+        {
             self.row = if self.rows.len() > 1 { 1 } else { 0 };
         }
     }
@@ -222,7 +226,7 @@ impl Tui {
             if r < 0 || r >= n {
                 return;
             }
-            if !matches!(self.rows[r as usize], Row::Header(_)) {
+            if !matches!(self.rows[r as usize], Row::Header(_) | Row::Blank) {
                 self.row = r as usize;
                 self.follow = true;
                 return;
@@ -725,13 +729,13 @@ impl Tui {
             return;
         };
         let (title, text) = match row {
-            Row::Header(_) => return,
+            Row::Header(_) | Row::Blank => return,
             Row::Name => (
                 "Name".to_string(),
                 self.conn().map(|c| c.name.clone()).unwrap_or_default(),
             ),
             Row::Url => (
-                "Server address".to_string(),
+                "Address".to_string(),
                 self.conn().map(|c| c.url.clone()).unwrap_or_default(),
             ),
             Row::Key => (
@@ -770,7 +774,7 @@ impl Tui {
             return Ok(());
         };
         match row {
-            Row::Header(_) => {}
+            Row::Header(_) | Row::Blank => {}
             Row::Name => {
                 let n = text.trim().to_string();
                 if n.is_empty() {
@@ -1281,7 +1285,7 @@ impl Tui {
                     let r = self.scroll + (m.row - self.rows_rect.y) as usize;
                     let hit = self.rows.get(r).copied();
                     match hit {
-                        Some(Row::Header(_)) | None => {}
+                        Some(Row::Header(_)) | Some(Row::Blank) | None => {}
                         Some(_) => {
                             self.row = r;
                             self.follow = true;
@@ -1330,12 +1334,6 @@ fn clip(s: &str, w: usize) -> String {
     out
 }
 
-fn host_of(url: &str) -> String {
-    let u = url.trim();
-    let u = u.split_once("://").map(|(_, r)| r).unwrap_or(u);
-    u.split('/').next().unwrap_or("").to_string()
-}
-
 /// The models whose id or name has every word of `filter` (any case).
 fn filter_models<'a>(list: &'a [ModelEntry], filter: &str) -> Vec<&'a ModelEntry> {
     let words: Vec<String> = filter
@@ -1368,20 +1366,23 @@ struct Cols {
     track: usize,
 }
 
-fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
+fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
     let Some(row) = t.rows.get(idx).copied() else {
         return Line::from("");
     };
+    if let Row::Blank = row {
+        return Line::from("");
+    }
     if let Row::Header(g) = row {
         return Line::from(Span::styled(
-            format!(" {}", g),
+            g.to_string(),
             Style::default()
-                .fg(theme::warning())
+                .fg(theme::muted())
                 .add_modifier(Modifier::BOLD),
         ));
     }
     let selected = idx == t.row && !t.focus_list;
-    let marker = if selected { "\u{25b8} " } else { "  " };
+    let marker = if selected { "\u{203a} " } else { "  " };
     let label_style = if selected {
         Style::default()
             .fg(theme::accent())
@@ -1390,7 +1391,6 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
         Style::default()
     };
     let c = t.conn();
-    let rest = width.saturating_sub(2 + cols.label + 1);
 
     let (label, value, changed, track): (String, String, bool, Option<f64>) = match row {
         Row::Name => (
@@ -1400,7 +1400,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
             None,
         ),
         Row::Url => (
-            "Server address".to_string(),
+            "Address".to_string(),
             c.map(|c| c.url.clone()).unwrap_or_default(),
             false,
             None,
@@ -1408,7 +1408,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
         Row::Key => {
             let k = c.map(|c| c.api_key.clone()).unwrap_or_default();
             let shown = if k.is_empty() {
-                "(none)".to_string()
+                "(not set)".to_string()
             } else {
                 "*".repeat(k.chars().count().min(16))
             };
@@ -1432,14 +1432,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
                 }
                 ParamKind::Toggle { .. } => {
                     let on = v.as_bool().unwrap_or(false);
-                    (
-                        if on {
-                            "[x] on".to_string()
-                        } else {
-                            "[ ] off".to_string()
-                        },
-                        None,
-                    )
+                    (if on { "[x]".to_string() } else { "[ ]".to_string() }, None)
                 }
                 ParamKind::Number { .. } => (d.format(&v), None),
                 ParamKind::Text { .. } => {
@@ -1461,8 +1454,8 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
             };
             (d.label.to_string(), shown, changed, frac)
         }
-        // Headers are drawn above and never get here.
-        Row::Header(_) => return Line::from(""),
+        // Headers and blank spacer rows never get here.
+        Row::Header(_) | Row::Blank => return Line::from(""),
     };
 
     let value_style = if changed {
@@ -1480,51 +1473,40 @@ fn row_line(t: &Tui, idx: usize, width: usize, cols: &Cols) -> Line<'static> {
     ];
     match track {
         Some(frac) if cols.track > 0 => {
+            // Like the mock: value column first, then the quiet thin track.
+            spans.push(Span::styled(
+                format!("{:>w$}", clip(&value, cols.value), w = cols.value),
+                value_style,
+            ));
+            spans.push(Span::raw(" "));
             let n = cols.track;
             let knob = ((frac * (n - 1) as f64).round() as usize).min(n - 1);
             spans.push(Span::styled(
-                "\u{2501}".repeat(knob),
+                "\u{2500}".repeat(knob),
                 Style::default().fg(theme::accent()),
             ));
             spans.push(Span::styled(
                 "\u{25cf}",
                 Style::default()
-                    .fg(Color::White)
+                    .fg(theme::accent())
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
                 "\u{2500}".repeat(n - 1 - knob),
                 Style::default().fg(theme::muted()),
             ));
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(
-                format!("{:>w$}", clip(&value, cols.value), w = cols.value),
-                value_style,
-            ));
         }
         _ => {
-            let dim = value == "(empty)" || value == "(none)";
+            let dim = value == "(empty)" || value == "(none)" || value == "(not set)";
             let style = if dim {
                 Style::default().fg(theme::muted())
             } else {
                 value_style
             };
-            spans.push(Span::styled(clip(&value, rest), style));
+            spans.push(Span::styled(clip(&value, cols.value + cols.track + 2), style));
         }
     }
     Line::from(spans)
-}
-
-fn help_for(t: &Tui) -> String {
-    match t.rows.get(t.row) {
-        Some(Row::Name) => "Name of this connection (used in api.yaml).".to_string(),
-        Some(Row::Url) => "Address of the server, e.g. http://127.0.0.1:8080".to_string(),
-        Some(Row::Key) => {
-            "Bearer token: needed by hosted services (OpenRouter) and servers run with --api-key. Empty = none.".to_string()
-        }
-        Some(Row::Param(i)) => t.defs.get(*i).map(|d| d.help.to_string()).unwrap_or_default(),
-        _ => String::new(),
-    }
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -1545,140 +1527,146 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         return;
     }
     let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(1), // header
+        Constraint::Length(1), // breathing room under the header
+        Constraint::Min(3),    // body
+        Constraint::Length(1), // breathing room above the footer
+        Constraint::Length(1), // footer
     ])
     .split(area);
 
-    // ---- title
-    let mut title = vec![crate::ui::screen_title(theme::current(), "API settings")];
+    // ---- quiet header: screen name + connection on the left, health and
+    // backend/model details on the right.
+    let mut title: Vec<Span> = vec![Span::styled(
+        " API",
+        Style::default().fg(theme::fg()).add_modifier(Modifier::BOLD),
+    )];
+    if let Some(c) = t.conn() {
+        title.push(Span::styled(
+            format!("  {}", c.name),
+            Style::default().fg(theme::fg()),
+        ));
+    }
     if t.dirty {
         title.push(Span::styled(
-            "  unsaved changes",
+            "  \u{b7} unsaved",
             Style::default().fg(theme::warning()),
         ));
     }
-    f.render_widget(Paragraph::new(Line::from(title)), chunks[0]);
-
-    // ---- connection status line
     let mut info: Vec<Span> = Vec::new();
     match t.conn() {
         None => info.push(Span::styled(
-            " no connections yet: press n to add one",
+            "no connections yet: press n to add one ",
             Style::default().fg(theme::muted()),
         )),
-        Some(c) => {
-            let label = c.provider().map(|p| p.label()).unwrap_or("?");
-            info.push(Span::raw(format!(" {} @ {}  ", label, host_of(&c.url))));
+        Some(_) => {
             if t.testing {
                 info.push(Span::styled(
-                    "testing\u{2026}",
+                    "\u{25cf} testing\u{2026} ",
                     Style::default().fg(theme::warning()),
                 ));
             } else {
                 match &t.info {
                     None => info.push(Span::styled(
-                        "not tested (t)",
+                        "\u{25cf} not tested (t) ",
                         Style::default().fg(theme::muted()),
                     )),
-                    Some(Ok(i)) => {
-                        let mut s = "\u{25cf} connected".to_string();
-                        if !i.model.is_empty() {
-                            s.push_str(&format!(" \u{b7} {}", i.model));
-                        }
-                        if let Some(n) = i.n_ctx {
-                            s.push_str(&format!(" \u{b7} ctx {}", n));
-                        }
-                        info.push(Span::styled(s, Style::default().fg(theme::success())));
+                    Some(Ok(_)) => {
+                        info.push(Span::styled(
+                            "\u{25cf} connected ",
+                            Style::default().fg(theme::success()),
+                        ));
                     }
                     Some(Err(e)) => info.push(Span::styled(
-                        format!(
-                            "\u{25cf} {}",
-                            clip(e, area.width.saturating_sub(24) as usize)
-                        ),
+                        format!("\u{25cf} {} ", clip(e, 48)),
                         Style::default().fg(theme::error()),
                     )),
                 }
             }
-            if t.store.active == c.name {
-                info.push(Span::styled(
-                    "  \u{2605} used for chats",
-                    Style::default().fg(theme::warning()),
-                ));
-            }
         }
     }
-    f.render_widget(Paragraph::new(Line::from(info)), chunks[1]);
+    crate::ui::render_line(f, chunks[0], title, info);
 
-    // ---- body: connection list (when wide enough) + settings
+    // ---- body: connection list (when wide enough) + settings, no boxes:
+    // plain sections aligned in two columns.
     let body = chunks[2];
-    let (list_area, set_area) = if body.width >= 65 {
-        // A one-column gutter between the two panels.
+    let row_body = Rect::new(
+        body.x + 1,
+        body.y,
+        body.width.saturating_sub(2),
+        body.height,
+    );
+    let (list_area, set_area) = if row_body.width >= 65 {
         let parts = Layout::horizontal([
-            Constraint::Length(24),
-            Constraint::Length(1),
+            Constraint::Length(22),
+            Constraint::Length(2),
             Constraint::Min(30),
         ])
-        .split(body);
+        .split(row_body);
         (Some(parts[0]), parts[2])
     } else {
-        (None, body)
+        (None, row_body)
     };
 
     t.list_rect = list_area.unwrap_or_default();
     if let Some(la) = list_area {
-        let inner = crate::ui::screen_panel(f, la, "Connections", t.focus_list);
-        let w = inner.width as usize;
-        let mut lines: Vec<Line> = Vec::new();
+        let w = la.width as usize;
+        let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+            "Connections",
+            Style::default()
+                .fg(theme::muted())
+                .add_modifier(Modifier::BOLD),
+        ))];
         for (i, c) in t.store.connections.iter().enumerate() {
-            let star = if c.name == t.store.active {
-                "\u{2605} "
-            } else {
-                "  "
-            };
-            let text = format!("{}{}", star, clip(&c.name, w.saturating_sub(4)));
-            let style = if i == t.cur {
-                if t.focus_list {
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
-                } else {
+            let selected = i == t.cur;
+            let active = c.name == t.store.active;
+            // Active connection: a leading `*`; selection on the focused
+            // pane uses the single `›` marker or bold accent.
+            let (marker, marker_style) = if active {
+                ("* ", Style::default().fg(theme::success()))
+            } else if selected && t.focus_list {
+                (
+                    "\u{203a} ",
                     Style::default()
                         .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                }
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default()
+                ("  ", Style::default())
             };
-            lines.push(Line::from(Span::styled(text, style)));
+            let name = clip(&c.name, w.saturating_sub(2));
+            let style = if selected && t.focus_list {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else if active {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::fg())
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker, marker_style),
+                Span::styled(name, style),
+            ]));
         }
         lines.push(Line::from(Span::styled(
-            "  + new (n)",
+            "  + new",
             Style::default().fg(theme::muted()),
         )));
-        f.render_widget(Paragraph::new(lines), inner);
+        f.render_widget(Paragraph::new(lines), la);
     }
 
-    let heading = match t.conn() {
-        Some(c) => {
-            let base = if c.preset_stamp.is_empty() {
-                c.name.clone()
-            } else {
-                format!("{} \u{b7} samplers by preset {}", c.name, c.preset_stamp)
-            };
-            clip(&base, set_area.width.saturating_sub(6) as usize)
-        }
-        None => "Settings".to_string(),
-    };
-    let inner = crate::ui::screen_panel(f, set_area, &heading, !t.focus_list);
+    let inner = set_area;
     t.rows_rect = inner;
 
     let h = inner.height as usize;
     let w = inner.width as usize;
     let mut first = t.row;
-    // Keep the heading of the group in view too.
-    if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_))) {
+    // Keep the heading (and its blank spacer) of the group in view too.
+    if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_) | Row::Blank)) {
+        first -= 1;
+    }
+    if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_) | Row::Blank)) {
         first -= 1;
     }
     keep_row_visible(t.follow, &mut t.scroll, t.row, first, t.rows.len(), h);
@@ -1689,29 +1677,19 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         (w / 2).saturating_sub(2).max(8)
     };
     let value_w = 8;
-    let track_w = w.saturating_sub(2 + label_w + 1 + 1 + value_w);
+    let track_w = w.saturating_sub(2 + label_w + 1 + value_w + 1);
     let track_w = if track_w >= 6 { track_w } else { 0 };
     let cols = Cols {
         label: label_w,
         value: value_w,
         track: track_w,
     };
-    t.track_x = inner.x + (2 + label_w + 1) as u16;
+    t.track_x = inner.x + (2 + label_w + 1 + value_w + 1) as u16;
     t.track_w = track_w as u16;
 
     let end = (t.scroll + h).min(t.rows.len());
     let lines: Vec<Line> = (t.scroll..end).map(|i| row_line(t, i, w, &cols)).collect();
     f.render_widget(Paragraph::new(lines), inner);
-
-    // ---- help line
-    let help = help_for(t);
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" {}", clip(&help, area.width.saturating_sub(2) as usize)),
-            Style::default().fg(theme::muted()),
-        )),
-        chunks[3],
-    );
 
     // ---- footer: editor, question, message or key hints
     let footer = chunks[4];
@@ -1721,8 +1699,8 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             let head = format!(" {}: ", title);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled(head.clone(), Style::default().fg(theme::accent())),
-                    Span::raw(text),
+                    Span::styled(head.clone(), Style::default().fg(theme::muted())),
+                    Span::styled(text, Style::default().fg(theme::fg())),
                 ])),
                 footer,
             );
@@ -1763,7 +1741,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     footer,
                 );
             } else {
-                let hints = " \u{2191}\u{2193} select  \u{2190}\u{2192} adjust (Shift \u{d7}10)  Enter type value  r reset  p presets  t test  a use  n new  d delete  s save  q quit";
+                let hints = " \u{2191}\u{2193} move \u{b7} \u{2190}\u{2192} adjust \u{b7} Enter edit \u{b7} t test \u{b7} a use \u{b7} n new \u{b7} s save \u{b7} q close";
                 f.render_widget(
                     Paragraph::new(Span::styled(
                         clip(hints, area.width as usize),
@@ -1779,16 +1757,20 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::PickPreset(sel) = &t.modal {
         let presets = t.presets();
         let rect = centered(area, 62, presets.len() as u16 + 4);
+        crate::ui::modal_backdrop(f, area);
         let inner = crate::ui::screen_panel(f, rect, "Presets (sampler settings)", true);
         let inner_w = inner.width as usize;
         let lines: Vec<Line> = presets
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let mark = if t.preset_is_current(p) { "*" } else { " " };
-                let text = format!(" {}{:<9} {}", mark, p.name, p.help);
+                let marker = if i == *sel { "\u{203a}" } else { " " };
+                let star = if t.preset_is_current(p) { "* " } else { "" };
+                let text = format!("{marker} {}{:<9} {}", star, p.name, p.help);
                 let style = if i == *sel {
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
@@ -1811,6 +1793,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     };
     if let Some((filter_s, sel)) = picking {
         let rect = centered(area, 100, area.height.saturating_sub(2));
+        crate::ui::modal_backdrop(f, area);
         let inner = crate::ui::screen_panel(f, rect, "Pick a model", true);
         let parts = Layout::vertical([
             Constraint::Length(1),
@@ -1867,19 +1850,18 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 let right_w = right.chars().count();
                 let show_right = right_w > 0 && w > right_w + 14;
                 let left_w = if show_right { w - right_w - 2 } else { w };
-                let mark = if m.id == current { "*" } else { " " };
-                let left = clip(&format!(" {}{}", mark, m.id), left_w);
+                let marker = if i == sel { "\u{203a}" } else { " " };
+                let star = if m.id == current { "* " } else { "" };
+                let left = clip(&format!("{marker} {}{}", star, m.id), left_w);
                 let left = format!("{:<lw$}", left, lw = left_w);
                 let base = if i == sel {
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
-                let dim = if i == sel {
-                    base
-                } else {
-                    Style::default().fg(theme::muted())
-                };
+                let dim = Style::default().fg(theme::muted());
                 let mut spans = vec![Span::styled(left, base)];
                 if show_right {
                     spans.push(Span::styled("  ", base));
@@ -1946,17 +1928,23 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::PickKind(sel) = &t.modal {
         let kinds = conn::providers();
         let rect = centered(area, 34, kinds.len() as u16 + 4);
+        crate::ui::modal_backdrop(f, area);
         let inner = crate::ui::screen_panel(f, rect, "New connection: kind", true);
         let lines: Vec<Line> = kinds
             .iter()
             .enumerate()
             .map(|(i, p)| {
                 let style = if i == *sel {
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
-                Line::from(Span::styled(format!(" {} ", p.label()), style))
+                Line::from(Span::styled(
+                    format!("{} {}", if i == *sel { "\u{203a}" } else { " " }, p.label()),
+                    style,
+                ))
             })
             .collect();
         f.render_widget(Paragraph::new(lines), inner);

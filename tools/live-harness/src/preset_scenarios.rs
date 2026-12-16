@@ -207,8 +207,9 @@ fn sc_picker() {
         (110, 48),
     );
     type_line(&s, "/presets");
-    check(wait_for(&s, "PRESETS", "preset picker"), "picker opens");
+    check(wait_for(&s, "+ new preset", "preset picker"), "picker opens");
     check(wait_for(&s, "Voyage-Universal", "voyage row"), "voyage row listed");
+    s.capture("picker-presets");
     send(&s, "\x1b[B", 0.35);
     send(&s, "\r", 0.8);
     check(
@@ -230,6 +231,7 @@ fn sc_picker() {
     check(api_text.contains("n_predict: 16384"), "max tokens applied (cap raised)");
     type_line(&s, "/prompt");
     check(wait_for(&s, "preset Voyage-Universal", "prompt title"), "/prompt names the preset");
+    s.capture("prompt-preset");
     send(&s, "\x1b", 0.5);
     mock.set_scripted(vec![TRACKER_REPLY.to_string()]);
     type_line(&s, "hello there");
@@ -283,6 +285,7 @@ fn sc_picker() {
         "dialogue hex consumed by font transform",
         &scr[..scr.len().min(1200)],
     );
+    s.capture("chat-preset-tracker-native");
     // Stored chat keeps the raw text; poll the file for the landed reply.
     wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)
@@ -322,18 +325,18 @@ fn sc_vars() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "PRESETS", "picker");
+    wait_for(&s, "+ new preset", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.4);
     send(&s, "\t", 0.4);
     check(wait_for(&s, "setting_tracker_scene = 1", "scene var on"), "scene tracker starts on");
+    s.capture("preset-variables");
     send(&s, "\x1b[B", 0.3);
     send(&s, "\r", 0.6);
     check(wait_for(&s, "setting_tracker_scene = 0", "scene var off"), "scene tracker flipped off");
     send(&s, "q", 0.4);
-    send(&s, "\x1b", 0.35);
     send(&s, "3", 0.4);
-    check(wait_for(&s, "setting_tracker_scene = 0", "vars via digit"), "digit 3 in NORMAL switches pages");
+    check(wait_for(&s, "setting_tracker_scene = 0", "vars via digit"), "digit 3 switches pages");
     send(&s, "\x1b", 0.4);
     send(&s, "\x1b", 0.5);
     send(&s, "\x1b", 0.4);
@@ -374,11 +377,12 @@ fn sc_blocks() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "PRESETS", "picker");
+    wait_for(&s, "+ new preset", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
-    check(wait_for(&s, "2 BLOCKS", "blocks screen"), "blocks screen opens");
+    check(wait_for(&s, "2 blocks", "blocks screen"), "blocks screen opens");
     check(wait_for(&s, "Point of View", "top blocks"), "top blocks listed");
+    s.capture("preset-blocks");
     send(&s, "/", 0.3);
     send(&s, "reply structure", 0.4);
     check(
@@ -394,6 +398,7 @@ fn sc_blocks() {
     let scr = screen_text(&s);
     check(scr.contains("output scene sheet"), "filter narrows to scene blocks");
     check(!scr.to_lowercase().contains("adult content"), "filter hides unrelated blocks");
+    s.capture("preset-blocks-filtered");
     send(&s, "\x1b", 0.3);
     send(&s, "k", 0.2);
     send(&s, " ", 0.5);
@@ -468,6 +473,8 @@ fn sc_chat() {
     check(wait_for(&s, "Hello from the chat mock", "chat reply"), "chat reply lands");
     check(wait_for(&s, "thinking", "reasoning shown"), "reasoning shown dimmed");
     check(!screen_text(&s).contains("pondering the rain"), "thinking starts collapsed (default)");
+    wait_for_state(&s, Duration::from_secs(5), || screen_text(&s).contains("Send"));
+    s.capture("chat-thinking-collapsed");
     for (row_i, line) in screen_text(&s).lines().enumerate() {
         if line.contains("thinking") {
             send(&s, &format!("\x1b[<0;3;{}M", row_i + 1), 0.3);
@@ -476,6 +483,7 @@ fn sc_chat() {
         }
     }
     check(wait_for(&s, "pondering the rain", "thinking expanded"), "clicking the header expands it");
+    s.capture("chat-thinking-expanded");
     wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)
             .last()
@@ -516,6 +524,7 @@ fn sc_chat() {
         screen_text(&s).contains("I should definitely answer that"),
         "impersonation visible on screen",
     );
+    s.capture("chat-impersonation-preset");
     let sent = mock
         .last_body()
         .get("messages")
@@ -547,6 +556,8 @@ fn sc_think() {
     );
     type_line(&s, "hi");
     check(wait_for(&s, "Visible answer here", "visible reply"), "visible reply shown");
+    wait_for_state(&s, Duration::from_secs(5), || screen_text(&s).contains("Send"));
+    s.capture("chat-think-stripped");
     wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)
             .last()
@@ -699,11 +710,12 @@ fn sc_lint() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "PRESETS", "picker");
+    wait_for(&s, "+ new preset", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t\t\t", 0.8);
-    check(wait_for(&s, "4 LINT", "lint screen"), "lint screen opens");
+    check(wait_for(&s, "4 lint", "lint screen"), "lint screen opens");
     check(wait_for(&s, "media inlining", "media note"), "deferred-feature lint note shown");
+    s.capture("preset-lint");
     s.stop();
 }
 
@@ -717,26 +729,34 @@ fn sc_manage() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "PRESETS", "picker");
+    wait_for(&s, "+ new preset", "picker");
     send(&s, "d", 0.5);
     check(wait_for(&s, "Delete 'MiniVoyage'? y = yes", "delete confirm"), "delete asks first");
+    s.capture("picker-presets-delete-confirm");
     send(&s, "y", 0.5);
     check(wait_for(&s, "in use", "delete refused"), "deleting active preset refused with note");
-    send(&s, "e", 0.6);
+    s.capture("picker-presets-in-use-note");    send(&s, "e", 0.6);
     check(wait_for(&s, "Apply samplers on activation", "preset form"), "preset form opens");
-    send(&s, &key_bytes("Ctrl+E"), 0.3);
+    s.capture("form-preset");
+    // The form page lists the fields like `/lore`; Enter opens the Name
+    // text window (one line: Enter accepts).
+    send(&s, "\r", 0.35);
+    check(screen_text(&s).contains("Enter accept"), "name editor opens");
+    // The shared text editor opens in NORMAL mode when vim modes are on.
     for _ in 0..12 {
-        send(&s, "\x7f", 0.08);
+        send(&s, "x", 0.08);
     }
+    send(&s, "\r", 0.3);
     send(&s, &key_bytes("Ctrl+S"), 0.6);
     check(
         wait_for(&s, "give the preset a name", "name validation"),
         "empty name refused, editor stays open",
     );
+    s.capture("form-preset-validation");
+    send(&s, "\r", 0.3);
     send(&s, "MiniVoyage", 0.4);
-    // Click the Continue postfix field rather than counting Down presses:
-    // the long default Continue prompt wraps over several rows, so a fixed
-    // count lands inside it when the field width changes.
+    send(&s, "\r", 0.3);
+    // Click the Continue postfix field rather than counting Down presses.
     let mut field_row = None;
     for _ in 0..20 {
         let text = screen_text(&s);
@@ -752,7 +772,11 @@ fn sc_manage() {
         s.send_settle(&format!("\x1b[<0;20;{y}M"), Duration::from_millis(60));
         s.send_settle(&format!("\x1b[<0;20;{y}m"), Duration::from_millis(60));
     }
+    send(&s, "\r", 0.3);
+    check(screen_text(&s).contains("Ctrl+S accept"), "continue postfix editor opens");
+    send(&s, "i", 0.2);
     send(&s, ">>>", 0.3);
+    send(&s, &key_bytes("Ctrl+S"), 0.4);
     send(&s, &key_bytes("Ctrl+S"), 0.7);
     let saved = wait_until(Duration::from_secs(5), || {
         read_json(&cfg.join("presets/mini.json"))
@@ -760,10 +784,10 @@ fn sc_manage() {
             .and_then(|v| v.as_str())
             == Some(">>>")
     });
+
     check(saved, "form save persisted continue_postfix");
-    send(&s, "\x1b", 0.4);
-    send(&s, "\x1b", 0.6);
-    check(wait_for(&s, "PRESETS", "back to picker"), "form closes back to picker");
+    send(&s, "\x1b", 0.5);
+    check(wait_for(&s, "+ new preset", "back to picker"), "form closes back to picker");
     send(&s, "\x1b[A", 0.3);
     send(&s, "\r", 0.7);
     check(wait_for(&s, "preset none on", "none activated"), "none row activates the built-in preset");
@@ -774,12 +798,12 @@ fn sc_manage() {
     });
     check(ok, "active pointer is the built-in none");
     type_line(&s, "/presets");
-    wait_for(&s, "PRESETS", "picker for import");
+    wait_for(&s, "+ new preset", "picker for import");
     send(&s, "\x1b", 0.4);
     type_line(&s, &format!("/import {}", cfg.join("presets/mini.json").display()));
     check(wait_for(&s, "skipped", "import skipped"), "import command dedups");
     type_line(&s, "/presets");
-    wait_for(&s, "PRESETS", "picker again");
+    wait_for(&s, "+ new preset", "picker again");
     send(&s, "\x1b[B", 0.3);
     send(&s, "d", 0.4);
     send(&s, "y", 0.7);
@@ -799,31 +823,49 @@ fn sc_blocksedit() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "PRESETS", "picker");
+    wait_for(&s, "+ new preset", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
-    check(wait_for(&s, "2 BLOCKS", "blocks screen"), "blocks screen opens");
+    check(wait_for(&s, "2 blocks", "blocks screen"), "blocks screen opens");
     send(&s, "\r", 0.6);
-    check(wait_for(&s, "PRESET BLOCK", "block form"), "block form opens");
-    send(&s, "\x1b", 0.35);
+    check(wait_for(&s, "preset block", "block form"), "block page opens");
+    s.capture("form-preset-block");
     send(&s, "\x1b", 0.5);
-    check(wait_for(&s, "2 BLOCKS", "back to blocks"), "cancel returns to blocks");
+    check(wait_for(&s, "2 blocks", "back to blocks"), "cancel returns to blocks");
     send(&s, "a", 0.6);
-    check(wait_for(&s, "PRESET BLOCK", "new block form"), "add opens the block form");
+    check(wait_for(&s, "preset block", "new block form"), "add opens the block page");
     send(&s, "\x1b[B", 0.3);
+    send(&s, "\r", 0.3);
+    check(screen_text(&s).contains("Ctrl+S accept"), "block content editor opens");
+    send(&s, "i", 0.2);
     send(&s, "BE CALM NOW", 0.4);
+    s.capture("form-preset-block-new");
+    send(&s, &key_bytes("Ctrl+S"), 0.4);
     send(&s, &key_bytes("Ctrl+S"), 0.7);
-    send(&s, "\x1b", 0.35);
     send(&s, "\x1b", 0.5);
-    check(wait_for(&s, "2 BLOCKS", "blocks after add"), "back to blocks after save");
+    check(wait_for(&s, "2 blocks", "blocks after add"), "back to blocks after save");
+    let data = read_json(&cfg.join("presets/mini.json"));
+    check(
+        data.get("prompts")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter().any(|b| {
+                    b.get("name").and_then(|v| v.as_str()) == Some("New rule")
+                        && b.get("content").and_then(|v| v.as_str()) == Some("BE CALM NOW")
+                })
+            })
+            .unwrap_or(false),
+        "new block content persisted",
+    );
     send(&s, "/", 0.3);
     send(&s, "New rule", 0.4);
     check(wait_for(&s, "New rule", "new block listed"), "new block listed");
     send(&s, "\r", 0.3);
     send(&s, "\x1b[1;5A", 0.4);
-    check(screen_text(&s).contains("2 BLOCKS"), "reorder keeps the screen sane");
+    check(screen_text(&s).contains("2 blocks"), "reorder keeps the screen sane");
     send(&s, "d", 0.5);
     check(wait_for(&s, "delete block", "delete confirm"), "delete asks first");
+    s.capture("preset-block-delete-confirm");
     send(&s, "y", 0.6);
     check(wait_for(&s, "no blocks match", "block gone"), "block deleted under the filter");
     let data = read_json(&cfg.join("presets/mini.json"));
@@ -894,6 +936,7 @@ fn sc_raw() {
         "raw mode shows the tracker syntax",
     );
     check(scr.contains("#7E8C54"), "raw mode shows the dialogue hex");
+    s.capture("chat-preset-raw");
     s.stop();
 }
 
@@ -924,6 +967,7 @@ fn sc_presetimport() {
     );
     send(&s, "\r", 0.7);
     check(wait_for(&s, "MyPreset.json", "file listed"), "menu lists the preset file inside");
+    s.capture("menu-import-path-preset");
     send(&s, "\t", 0.7);
     let scr = screen_text(&s);
     check(
@@ -992,11 +1036,13 @@ fn sc_editmode() {
     );
     send(&s, "\x05", 0.6);
     check(wait_for(&s, "edit mode", "edit mode on"), "Ctrl+E turns edit mode on");
+    s.capture("chat-edit-mode-active");
     check(click_screen_row(&s, "i did forget to eat", 5), "clicked again in edit mode");
     let loaded = wait_for_state(&s, Duration::from_secs(5), || {
         input_box_text(&screen_text(&s)).contains("i did forget to eat")
     });
     check(loaded, "message loaded into the box for editing");
+    s.capture("chat-editing-message-preset");
     let scr = screen_text(&s);
     check(
         input_box_text(&scr).contains("i did forget to eat"),
@@ -1037,6 +1083,7 @@ fn sc_thinkstream() {
     type_line(&s, "hi there");
     check(wait_for(&s, "thinking", "thinking header mid-stream"), "thinking header appears while streaming");
     check(!screen_text(&s).contains("pondering slowly"), "collapsed by default mid-stream");
+    s.capture("chat-thinking-streaming");
     for (row_i, line) in screen_text(&s).lines().enumerate() {
         if line.contains("thinking") {
             send(&s, &format!("\x1b[<0;3;{}M", row_i + 1), 0.25);
@@ -1048,8 +1095,11 @@ fn sc_thinkstream() {
         s.wait_for_timeout("pondering slowly", Duration::from_secs(10), "expanded mid-stream", true),
         "click expands it mid-stream",
     );
+    s.capture("chat-thinking-streaming-expanded");
     check(wait_for(&s, "Slow hello", "reply completes"), "reply completes");
     check(screen_text(&s).contains("pondering slowly"), "expanded state sticks after landing");
+    wait_for_state(&s, Duration::from_secs(5), || screen_text(&s).contains("Send"));
+    s.capture("chat-thinking-expanded-final");
     let ok = wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)
             .last()
@@ -1070,12 +1120,14 @@ fn sc_apimodel() {
         send(s, "\x1b[A\x1b[A\x1b[A", 0.4);
     }
     type_line(&s, "/api");
-    check(wait_for(&s, "Model", "api screen"), "api screen opens, Model row listed");
+    check(wait_for(&s, "Connections", "api screen"), "api screen opens");
     goto_model_row(&s);
     send(&s, "\r", 0.8);
     check(wait_for(&s, "alpha-7b", "model list"), "server model list loads");
+    s.capture("manager-api-model-picker");
     send(&s, "beta", 0.4);
     check(wait_for(&s, "beta-chat", "beta match"), "filter narrows to beta-chat");
+    s.capture("manager-api-model-picker-filtered");
     send(&s, "\r", 0.8);
     check(wait_for(&s, "model set to beta-chat", "beta picked"), "beta-chat picked");
     send(&s, "s", 0.8);

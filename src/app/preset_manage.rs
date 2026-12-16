@@ -1,44 +1,8 @@
-//! Preset management workflows: deleting a preset and importing a preset file
-//! off the UI task.
+//! Preset management workflows: importing a preset file off the UI task.
 
 use super::{App, persona};
 
 impl App {
-    pub(super) async fn preset_delete(&mut self, id: &str) {
-        if id == crate::preset::NONE_ID {
-            if let Some((_, p)) = self.ui.windows.picker_mut() {
-                p.note = Some((
-                    "the built-in none preset cannot be deleted".to_string(),
-                    true,
-                ));
-            }
-            return;
-        }
-        if self.runtime.services.root().presets_dir().and_then(|d| crate::preset::active_id_in(&d)).as_deref() == Some(id) {
-            if let Some((_, p)) = self.ui.windows.picker_mut() {
-                p.note = Some((
-                    "that preset is in use \u{2014} switch to another one (or none) first"
-                        .to_string(),
-                    true,
-                ));
-            }
-            return;
-        }
-        match crate::preset::remove_async(&self.runtime.services, id).await {
-            Ok(()) => {
-                if let Some((_, p)) = self.ui.windows.picker_mut() {
-                    p.remove(id);
-                    p.note = Some((format!("deleted preset {id}"), false));
-                }
-            }
-            Err(e) => {
-                if let Some((_, p)) = self.ui.windows.picker_mut() {
-                    p.note = Some((format!("{:#}", e), true));
-                }
-            }
-        }
-    }
-
     /// Import an RP preset from already-fetched bytes (the unified
     /// `/import`): the write + reload + lint run on the blocking pool
     /// under a Save-lane permit in a session job, and the composed

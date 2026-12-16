@@ -83,12 +83,12 @@ impl Backend {
         &self.source
     }
 
-    #[cfg(test)]
     pub fn label(&self) -> &str {
         &self.label
     }
 
     /// The title-bar connection label (`type@host:port`, or `no API connection`).
+    #[allow(dead_code)]
     pub fn model_label(&self) -> String {
         if self.server.is_empty() {
             self.label.clone()
@@ -171,5 +171,25 @@ mod tests {
         assert_eq!(b.model(), "");
         assert!(b.model_label().starts_with("llamacpp@"));
         assert!(!b.is_down(), "fresh health is not down after reset");
+    }
+
+    #[test]
+    fn title_label_shows_the_model_name_for_any_api_type() {
+        let services = Services::new().unwrap();
+        let mut b = Backend::new(&services);
+        let mut c = conn::Connection::new("chat", "online").unwrap();
+        c.set("model", serde_json::json!("gpt-4o-mini"));
+        b.replace(Some(c));
+        let api = crate::settings::ApiSettings::from_connection(b.connection());
+        b.apply_labels(&api);
+        assert_eq!(b.model(), "gpt-4o-mini");
+        assert_eq!(b.label(), "gpt-4o-mini");
+
+        let mut c = conn::Connection::new("openrouter", "online").unwrap();
+        c.set("model", serde_json::json!("meta-llama/llama-3.3-70b-instruct"));
+        b.replace(Some(c));
+        let api = crate::settings::ApiSettings::from_connection(b.connection());
+        b.apply_labels(&api);
+        assert_eq!(b.label(), "meta-llama/llama-3.3-70b-instruct");
     }
 }

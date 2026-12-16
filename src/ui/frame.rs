@@ -35,7 +35,6 @@ pub enum ModalRender {
     Card(CardRender),
     Picker(PickerRender),
     Prompt(PromptRender),
-    Preset(PresetRender),
     PosEdit(PosEditRender),
     ImportAsk(AskRender),
     LoreAsk(AskRender),
@@ -78,6 +77,7 @@ pub struct PresetRender {
     pub page: usize,
     pub sel: usize,
     pub scroll: usize,
+    pub rows_rect: Rect,
 }
 
 #[derive(Debug, Clone, Default)]

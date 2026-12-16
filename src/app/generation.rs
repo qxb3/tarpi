@@ -576,7 +576,7 @@ impl App {
                 }
                 Outcome::Failed(e) => {
                     restore(self);
-                    self.set_status(format!("generation failed: {}", e), true)
+                    self.set_status(format!("generation failed: {} \u{b7} check /api or try again", e), true)
                 }
             }
             return;
@@ -588,7 +588,7 @@ impl App {
                     Outcome::Done => self.set_status("the model had nothing to add", true),
                     Outcome::Stopped => self.set_status("stopped", false),
                     Outcome::Failed(e) => {
-                        self.set_status(format!("generation failed: {}", e), true)
+                        self.set_status(format!("generation failed: {} \u{b7} check /api or try again", e), true)
                     }
                 },
                 Some(new_text) => {
@@ -621,7 +621,7 @@ impl App {
                             self.set_status("stopped (partial continuation kept)", false)
                         }
                         Outcome::Failed(e) => self.set_status(
-                            format!("interrupted: {} (partial continuation kept)", e),
+                            format!("interrupted: {} (partial continuation kept) \u{b7} check /api", e),
                             true,
                         ),
                     }
@@ -641,7 +641,7 @@ impl App {
             match outcome {
                 Outcome::Done => self.set_status("the model returned an empty reply", true),
                 Outcome::Stopped => self.set_status("stopped", false),
-                Outcome::Failed(e) => self.set_status(format!("generation failed: {}", e), true),
+                Outcome::Failed(e) => self.set_status(format!("generation failed: {} \u{b7} check /api or try again", e), true),
             }
             return;
         }
@@ -677,7 +677,7 @@ impl App {
             Outcome::Done => {}
             Outcome::Stopped => self.set_status("stopped (partial reply kept)", false),
             Outcome::Failed(e) => {
-                self.set_status(format!("interrupted: {} (partial reply kept)", e), true)
+                self.set_status(format!("interrupted: {} (partial reply kept) \u{b7} check /api", e), true)
             }
         }
         self.save().await;

@@ -3,7 +3,7 @@
 //! the rows of the list menus.
 
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
@@ -17,6 +17,26 @@ pub trait Component {
     fn render(&mut self, f: &mut Frame, area: Rect);
 }
 
+
+/// Full-screen modal wash: clear the whole screen and tint it with the
+/// terminal-derived surface so nothing behind the modal (chat, transcript,
+/// composer or manager) can show through. When the terminal did not report
+/// its background, clearing to the terminal's own default is the wash.
+pub fn modal_backdrop(f: &mut Frame, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let theme = theme::current();
+    f.render_widget(Clear, area);
+    if theme.surface != Color::Reset {
+        let row = Line::from(" ".repeat(area.width as usize));
+        let rows: Vec<Line<'static>> = (0..area.height).map(|_| row.clone()).collect();
+        f.render_widget(
+            Paragraph::new(rows).style(Style::default().bg(theme.surface)),
+            area,
+        );
+    }
+}
 /// A window: a plain border all the way around in the accent colour, with
 /// the title on its top edge and the hints on its bottom edge.
 pub struct Panel {
@@ -28,7 +48,7 @@ impl Panel {
     /// A panel with a title on its top edge.
     pub fn new(title: impl Into<String>) -> Panel {
         Panel {
-            title: Some(Line::from(format!(" {} ", title.into().to_uppercase()))),
+            title: Some(Line::from(format!(" {} ", title.into()))),
             bottom: None,
         }
     }
@@ -59,9 +79,7 @@ impl Panel {
         let mut block = Block::default()
             .borders(Borders::ALL)
             .border_type(theme.border)
-            .border_style(
-                Style::default().fg(theme.window_border(true).fg.unwrap_or(theme.accent)),
-            );
+            .border_style(theme.window_border(true));
         if let Some(t) = &self.title {
             block = block.title(t.clone());
         }
@@ -76,16 +94,6 @@ impl Panel {
     }
 }
 
-/// The name of one of the separate screens (`/api`, `/formatting`, `/lore`)
-/// on its first row: a filled badge.
-pub fn screen_title(theme: Theme, name: &str) -> Span<'static> {
-    let name = name.to_uppercase();
-    Span::styled(
-        format!(" {name} "),
-        Style::default().fg(theme.badge_fg).bg(theme.badge_bg),
-    )
-}
-
 /// A window of one of the separate screens: a box with its title on the
 /// border. Returns the room for the content.
 pub fn screen_panel(
@@ -95,15 +103,10 @@ pub fn screen_panel(
     focused: bool,
 ) -> Rect {
     let theme = theme::current();
-    let title = title.to_uppercase();
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_type(theme.border)
-        .border_style(Style::default().fg(if focused {
-            theme.accent
-        } else {
-            theme.muted
-        }));
+        .border_style(theme.window_border(focused));
     if !title.is_empty() {
         block = block.title(format!(" {title} "));
     }
@@ -111,53 +114,6 @@ pub fn screen_panel(
     f.render_widget(Clear, area);
     f.render_widget(block, area);
     inner
-}
-
-/// A one-row button: the label centred on a coloured background.
-pub fn draw_flat_button(f: &mut Frame, area: Rect, label: &str, color: ratatui::style::Color) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let theme = theme::current();
-    let text = if cols_of(label) <= area.width as usize {
-        format!("{:^1$}", label, area.width as usize)
-    } else {
-        fit_cols(label, area.width as usize)
-    };
-    f.render_widget(
-        Paragraph::new(text).style(theme.button_style(color)),
-        Rect::new(area.x, area.y, area.width, 1),
-    );
-}
-
-/// A bordered button with its label centred, or a flat one-line button
-/// when the area is too short for a border.
-pub fn draw_button(f: &mut Frame, area: Rect, label: &str, color: ratatui::style::Color) {
-    let theme = theme::current();
-    if area.height < 3 {
-        let y = area.y + area.height.saturating_sub(1) / 2;
-        draw_flat_button(f, Rect::new(area.x, y, area.width, 1), label, color);
-        return;
-    }
-    let rows = area.height.saturating_sub(2) as usize;
-    let lines: Vec<Line<'static>> = (0..rows)
-        .map(|r| {
-            if r == rows / 2 {
-                Line::from(Span::styled(label.to_string(), theme.button_style(color)))
-            } else {
-                Line::from("")
-            }
-        })
-        .collect();
-    f.render_widget(
-        Paragraph::new(lines).alignment(Alignment::Center).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(theme.border)
-                .border_style(Style::default().fg(color)),
-        ),
-        area,
-    );
 }
 
 /// Draw one entry of a list menu: the label in its column, the hint after it,
@@ -172,32 +128,28 @@ pub fn menu_line(
     selected: bool,
     theme: Theme,
 ) -> Line<'static> {
-    let (name_style, hint_style) = if selected {
-        let s = theme.menu_selected();
-        (s, s)
+    // One quiet selection language everywhere: a `›` marker and accent/bold
+    // label; no filled row. Hints and details stay muted.
+    let marker = selection_marker(selected);
+    let name_style = if selected {
+        theme.menu_selected()
+    } else if color == theme.accent {
+        Style::default().fg(theme.fg)
     } else {
-        (Style::default().fg(color), Style::default().fg(theme.muted))
+        Style::default().fg(color)
     };
-    let name_txt = fit_cols(&format!(" {label}"), inner_w);
+    let hint_style = Style::default().fg(theme.muted);
+    let name_txt = fit_cols(&format!("{marker} {label}"), inner_w);
     let left = cols_of(&name_txt);
     // Pad the label column so the hints line up.
-    let pad = (1 + label_w + 2).saturating_sub(left);
+    let pad = (2 + label_w + 2).saturating_sub(left);
     let hint_room = inner_w.saturating_sub(left + pad);
     let hint_txt = fit_cols(hint, hint_room);
-    let used = left + pad + cols_of(&hint_txt);
-    let mut spans = vec![
+    Line::from(vec![
         Span::styled(name_txt, name_style),
-        Span::styled(
-            " ".repeat(pad.min(inner_w.saturating_sub(left))),
-            hint_style,
-        ),
+        Span::styled(" ".repeat(pad.min(inner_w.saturating_sub(left))), hint_style),
         Span::styled(hint_txt, hint_style),
-    ];
-    if selected && used < inner_w {
-        // The highlight runs to the right edge.
-        spans.push(Span::styled(" ".repeat(inner_w - used), hint_style));
-    }
-    Line::from(spans)
+    ])
 }
 
 /// A row of dialog buttons: `(label, selected)` pairs, centred in `inner`, on
@@ -218,9 +170,9 @@ pub fn dialog_buttons(f: &mut Frame, inner: Rect, labels: &[(&str, bool)]) -> Ve
             x += 2;
         }
         let style = if *on {
-            theme.highlight()
+            theme.menu_selected()
         } else {
-            Style::default()
+            Style::default().fg(theme.muted)
         };
         spans.push(Span::styled((*label).to_string(), style));
         rects.push(Rect::new(x, y, cols_of(label) as u16, 1).intersection(inner));
@@ -235,9 +187,45 @@ pub fn dialog_buttons(f: &mut Frame, inner: Rect, labels: &[(&str, bool)]) -> Ve
 
 /// The selection arrow before a list entry.
 pub fn cursor(selected: bool) -> &'static str {
+    selection_marker(selected)
+}
+
+/// The single list selection marker.
+pub fn selection_marker(selected: bool) -> &'static str {
     if selected {
-        "\u{25b8}"
+        "\u{203a}"
     } else {
         " "
     }
+}
+
+/// Shared status/footer line: left text, optional right-aligned note.
+/// Returns the columns taken by the left spans (for mouse hit zones).
+pub fn render_status_line(
+    f: &mut Frame,
+    area: Rect,
+    left: Vec<Span<'static>>,
+    right: Option<Span<'static>>,
+) -> usize {
+    render_line(f, area, left, right.into_iter().collect())
+}
+
+/// A quiet one-row bar: left-aligned spans and right-aligned spans, with the
+/// right side shown only when it fits without overlapping the left.
+pub fn render_line(
+    f: &mut Frame,
+    area: Rect,
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+) -> usize {
+    let left_w: usize = left.iter().map(|s| cols_of(&s.content)).sum();
+    f.render_widget(Paragraph::new(Line::from(left)), area);
+    let rw: usize = right.iter().map(|s| cols_of(&s.content)).sum();
+    if rw > 0 && left_w + 3 + rw <= area.width as usize {
+        f.render_widget(
+            Paragraph::new(Line::from(right)).alignment(Alignment::Right),
+            area,
+        );
+    }
+    left_w
 }

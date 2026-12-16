@@ -79,18 +79,9 @@ impl App {
         self.runtime.backend.connection().and_then(|c| c.provider())
     }
 
-    /// `api@host:port`: the type and address of the API connection.
-    pub fn model_label(&self) -> String {
-        self.runtime.backend.model_label()
-    }
-
-    /// `Name (Title)` of the active persona, for the title bar.
-    pub fn persona_label(&self) -> String {
-        if self.runtime.config.persona_title().trim().is_empty() {
-            self.runtime.config.user_name().to_string()
-        } else {
-            format!("{} ({})", self.runtime.config.user_name(), self.runtime.config.persona_title().trim())
-        }
+    /// Just the backend kind (`llamacpp`, `openai`, ...) for the quiet header.
+    pub fn backend_label(&self) -> String {
+        self.runtime.backend.label().to_string()
     }
 
     pub(super) fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {

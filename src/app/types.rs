@@ -221,7 +221,6 @@ pub enum PickKind {
     Chats,
     Personas,
     SysPrompts,
-    Presets,
 }
 
 /// Which page of the `/presets` edit session is showing: the preset form
@@ -258,21 +257,17 @@ impl PresetScreenKind {
     }
 }
 
-/// The `/presets` tabbed edit session: the form page (its `CardModal`,
-/// stashed here while another page shows) and the blocks / variables /
-/// lint pages for one preset.
+/// The `/presets` tabbed edit session: the preset form, blocks, variables
+/// and lint pages for one preset, edited full-screen like `/lore`.
 pub struct PresetScreen {
     pub(crate) kind: PresetScreenKind,
     /// The preset being edited (`preset::NONE_ID` for the built-in).
     pub(crate) preset_id: Option<String>,
-    /// Snapshot of the preset being edited, for the Blocks/Var/Lint
-    /// pages: viewing a preset never activates it (no sampler apply, no
-    /// `api.yaml` write, no active-preset switch) — edits save to this
-    /// preset's own file via `save_screen_preset`.
+    /// Working copy of the preset being edited, for every page: viewing a
+    /// preset never activates it (no sampler apply, no `api.yaml` write, no
+    /// active-preset switch) — edits save to this preset's own file via
+    /// `save_screen_preset`.
     pub(crate) preset: Option<crate::preset::Preset>,
-    /// The form page's modal, kept while a blocks/vars/lint page shows
-    /// so unsaved form edits survive a trip to another tab.
-    pub(crate) form: Option<crate::cardedit::CardModal>,
     /// Selected row within the kind's visible rows.
     pub(crate) sel: usize,
     pub(crate) scroll: usize,
@@ -294,7 +289,6 @@ impl PresetScreen {
             kind,
             preset_id: None,
             preset: None,
-            form: None,
             sel: 0,
             scroll: 0,
             page: 10,
@@ -311,10 +305,6 @@ pub(super) const NEW_CHAT: &str = "\u{0}new";
 
 /// Key of the "new persona" row of the `/persona` window.
 pub(super) const NEW_PERSONA: &str = "\u{0}new";
-
-/// Key of the "+ new preset" row of the `/presets` window. (The built-in
-/// `none` preset rows under its own id, `preset::NONE_ID`.)
-pub(super) const NEW_PRESET: &str = "\u{0}new_preset";
 
 /// Key of the "new system prompt" row of the `/system` window.
 pub(super) const NEW_SYSPROMPT: &str = "\u{0}new";

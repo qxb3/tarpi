@@ -765,22 +765,22 @@ mod tests {
         a.chat_session.preset = Some(p);
         a.chat_session.input.insert_str("/system");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.ui.windows.picker().is_none(), "/system must not open under a preset");
+        assert!(!a.runtime.open_system, "/system must not open under a preset");
         let (msg, err) = a.status_line();
         assert!(err && msg.contains("MiniVoyage"), "refusal names the preset: {msg:?}");
 
         a.chat_session.preset = None;
         a.chat_session.input.insert_str("/system");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.ui.windows.picker().is_some(), "/system opens again with no preset on");
-        a.ui.windows.set_picker(None);
+        assert!(a.runtime.open_system, "/system opens again with no preset on");
+        a.runtime.open_system = false;
 
         // The built-in none preset does not disable it either: its empty
         // `main` block is what `/system` fills.
         a.chat_session.preset = Some(crate::preset::none_preset());
         a.chat_session.input.insert_str("/system");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.ui.windows.picker().is_some(), "/system opens under the built-in none");
+        assert!(a.runtime.open_system, "/system opens under the built-in none");
     }
 
     #[tokio::test]

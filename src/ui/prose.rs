@@ -5,7 +5,6 @@
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthChar;
 
 use super::text::{char_width, cols_of};
 use crate::theme::{self, Theme};
@@ -342,18 +341,18 @@ fn branch_text(cur: usize, total: usize) -> String {
     format!("summary branch {}/{total}", cur + 1)
 }
 
-/// Columns the name badge (` {name} `) takes in a header row.
+/// Columns the coloured name takes in a header row.
 fn name_span_width(name: &str) -> usize {
-    cols_of(name) + 2
+    cols_of(name)
 }
 
 /// Columns (relative to the message area) that count as a tap on the
 /// branch counter in the first message's header row, with two columns each
 /// side like `swipe_zone`. The counter sits right after the name badge.
 pub fn branch_zone(name: &str, cur: usize, total: usize) -> (usize, usize) {
-    let start: usize = name_span_width(name);
+    let start: usize = name_span_width(name) + 2;
     let counter = branch_text(cur, total).chars().count();
-    (start.saturating_sub(2), start + counter + 2)
+    (start, start + counter + 2)
 }
 
 /// Columns (relative to the message area) that count as a tap on the
@@ -369,11 +368,11 @@ pub fn swipe_zone(
     let counter = format!("\u{2039}{}/{}\u{203A}", cur + 1, total)
         .chars()
         .count();
-    let mut start = name_span_width(name);
+    let mut start = name_span_width(name) + 2;
     if let Some((bc, bt)) = branch {
         start += branch_text(bc, bt).chars().count() + 2;
     }
-    (start.saturating_sub(2), start + counter + 2)
+    (start, start + counter + 2)
 }
 
 /// Render one chat message: the wrapped body, and the row that separates
@@ -804,29 +803,23 @@ fn message_lines_inner(
     branch: Option<(usize, usize)>,
     streaming: bool,
     _highlight: bool,
-    sep: Option<char>,
+    _sep: Option<char>,
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize) {
     let theme = theme::current();
     let dim = theme.muted_style();
-    // The name header: every message carries its speaker's badge — the
-    // persona's on yours, the character's on a reply, with its swipe /
-    // branch counters beside it when it has any. A blank line under the
-    // header sets it off from what follows (thinking or body). Nothing
-    // marks a stream in progress: the reply just grows.
+    // Quiet role language: the speaker's name in the terminal's role colour
+    // (blue for the user, green for the character), bold; no badge blocks.
     let mut out: Vec<Line<'static>> = Vec::new();
     {
+        let role = if is_user { theme.user } else { theme.character };
         let mut header: Vec<Span<'static>> = vec![Span::styled(
-            format!(" {name} "),
-            Style::default()
-                .fg(theme.badge_fg)
-                .bg(theme.badge_bg)
-                .add_modifier(Modifier::BOLD),
+            name.to_string(),
+            Style::default().fg(role).add_modifier(Modifier::BOLD),
         )];
         if !is_user {
             if let Some((cur, total)) = branch {
-                // Quiet metadata, like the swipe counter beside it.
                 header.push(Span::styled(
                     format!("  {}", branch_text(cur, total)),
                     Style::default().fg(theme.muted),
@@ -835,28 +828,23 @@ fn message_lines_inner(
             if let Some((cur, total)) = swipe {
                 if total > 1 {
                     header.push(Span::styled(
-                        format!("  \u{2039}{}/{}\u{203A}", cur + 1, total),
-                        dim,
+                        format!("  \u{2039}{}/{}\u{203a}", cur + 1, total),
+                        Style::default().fg(theme.muted),
                     ));
                 }
             }
         }
-        if !header.is_empty() {
-            out.push(Line::from(header));
-            // A blank line under the name/counters, so the block below it
-            // (thinking or body) does not crowd the header.
-            out.push(Line::from(""));
-        }
+        out.push(Line::from(header));
     }
     let header_len = out.len();
-    let body_w = width;
-    let mut body: Vec<Line<'static>> = mid.to_vec();
-    if !mid.is_empty() {
-        // A blank line under the thinking block, before the body.
-        body.push(Line::from(""));
-    }
+    let body_w = width.saturating_sub(2).max(1);
+    let mut body: Vec<Line<'static>> = Vec::new();
+    body.extend(mid.iter().cloned());
     if text.is_empty() && !streaming {
-        body.push(Line::from(Span::styled("(empty message)".to_string(), dim)));
+        body.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("(empty message)".to_string(), dim),
+        ]));
     } else {
         let mut paras = style_text(text);
         if !colors.is_empty() {
@@ -864,24 +852,15 @@ fn message_lines_inner(
         }
         for para in &paras {
             for wrapped in wrap_styled(para, body_w) {
-                body.push(chars_to_line(&wrapped));
+                let mut line = chars_to_line(&wrapped);
+                line.spans.insert(0, Span::raw("  "));
+                body.push(line);
             }
         }
     }
     out.extend(body);
-    // The row under this message: the configured separator line when the
-    // caller passed one (every message), else a blank row.
-    out.push(match sep {
-        Some(c) => {
-            // A wide character takes two columns: fewer of them fill the row.
-            let cols = c.width().unwrap_or(1).max(1);
-            Line::from(Span::styled(
-                c.to_string().repeat((width.max(1) / cols).max(1)),
-                Style::default().fg(theme.faint),
-            ))
-        }
-        _ => Line::from(""),
-    });
+    // One blank row between messages (never a drawn separator rule).
+    out.push(Line::from(""));
     (out, header_len)
 }
 
@@ -889,77 +868,66 @@ fn message_lines_inner(
 mod separator_tests {
     use super::*;
 
-    fn last(sep: Option<char>, width: usize) -> String {
-        let lines = message_lines(false, "Tarpi", "hi", width, None, None, false, false, sep);
-        lines
-            .last()
-            .unwrap()
-            .spans
-            .iter()
-            .map(|s| s.content.to_string())
-            .collect()
+    fn row_text(l: &Line<'static>) -> String {
+        l.spans.iter().map(|s| s.content.to_string()).collect()
     }
 
     #[test]
-    fn the_row_under_a_message_is_the_chosen_character_or_empty() {
-        assert_eq!(last(Some('\u{254C}'), 5), "\u{254C}".repeat(5));
-        assert_eq!(last(Some('='), 3), "===");
-        assert_eq!(last(None, 5), "");
-        // A message is the same height either way.
-        let a = message_lines(false, "Tarpi", "hi", 5, None, None, false, false, Some('-'));
-        let b = message_lines(false, "Tarpi", "hi", 5, None, None, false, false, None);
-        assert_eq!(a.len(), b.len());
+    fn messages_end_with_a_quiet_blank_row_not_a_rule() {
+        // The configured message separator is no longer drawn: blank rows
+        // carry the spacing in the quiet transcript.
+        for sep in [Some('\u{254c}'), Some('='), None] {
+            let lines = message_lines(false, "Tarpi", "hi", 20, None, None, false, false, sep);
+            let rows: Vec<String> = lines.iter().map(row_text).collect();
+            assert_eq!(rows[0], "Tarpi", "header: {rows:?}");
+            assert_eq!(rows[1], "  hi", "body aligned under a two-cell gutter: {rows:?}");
+            assert_eq!(rows.last().unwrap(), "", "trailing blank row: {rows:?}");
+            assert!(!rows.iter().any(|r| r.contains('\u{254c}') || r.contains('=')));
+        }
     }
 
     #[test]
-    fn a_wide_character_fills_the_row_without_overflowing() {
-        // two columns each: five fit in ten, and four in nine
-        assert_eq!(last(Some('\u{ff5c}'), 10).chars().count(), 5);
-        assert_eq!(last(Some('\u{ff5c}'), 9).chars().count(), 4);
+    fn a_wide_character_stays_inside_the_measure() {
+        let lines = message_lines(false, "Tarpi", "\u{ff5c}\u{ff5c}hi", 8, None, None, false, false, None);
+        for line in &lines {
+            let text = row_text(line);
+            assert!(cols_of(&text) <= 8, "row overflows the measure: {text:?}");
+        }
     }
 
     #[test]
-    fn the_swipe_counter_sits_after_the_name_badge() {
-        // The name badge (" Tarpi ", 7 columns) comes first, then the
-        // counter's two-space prefix, then the glyphs — with two columns
-        // of tap room either side.
+    fn the_swipe_counter_sits_after_the_coloured_name() {
+        // The name comes first (no badge padding), then the counter with a
+        // two-space prefix and two columns of tap room either side.
         let (s, e) = swipe_zone("Tarpi", 0, 3, None);
-        assert_eq!((s, e), (5, 14));
-        // With a branch counter between the name and the swipe counter,
-        // both shift right by its width ("summary branch 1/2" plus its
-        // two-space prefix).
+        assert_eq!((s, e), (7, 14));
         let (s, e) = swipe_zone("Tarpi", 0, 3, Some((0, 2)));
-        assert_eq!(s, 25);
-        assert_eq!(e, s + 2 + 5 + 2);
-        // The branch counter itself sits right after the badge.
+        assert_eq!((s, e), (27, 34));
         let (s, e) = branch_zone("Tarpi", 0, 2);
-        assert_eq!((s, e), (5, 7 + 18 + 2));
+        assert_eq!((s, e), (7, 7 + 18 + 2));
     }
 
     #[test]
-    fn the_name_badge_shows_always_and_beside_the_swipe_counter() {
+    fn the_name_is_plain_coloured_text_and_stays_beside_the_swipe_counter() {
         let lines = message_lines(false, "Mirei", "hello there", 40, Some((0, 2)), None, false, false, None);
         let text: String = lines
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains(" Mirei "), "name badge beside the counter: {text:?}");
+        assert!(text.contains("Mirei"), "name present: {text:?}");
+        assert!(!text.contains(" Mirei "), "no badge padding: {text:?}");
         assert!(text.contains("\u{2039}1/2\u{203a}"), "counter present: {text:?}");
         assert!(text.find("Mirei").unwrap() < text.find("\u{2039}").unwrap(), "name before counter: {text:?}");
-        // No counter (a plain reply, the second and later ones included):
-        // the badge still heads the message, with its blank line.
         let lines = message_lines(false, "Mirei", "hello there", 40, None, None, false, false, None);
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(rows[0], " Mirei ", "badge without a counter: {rows:?}");
-        assert_eq!(rows[1], "", "blank line below the badge: {rows:?}");
-        assert_eq!(rows[2], "hello there");
-        assert_eq!(lines.len(), 4, "header + blank + body + separator: {rows:?}");
+        assert_eq!(rows[0], "Mirei", "header without a counter: {rows:?}");
+        assert_eq!(rows[1], "  hello there", "body follows the header directly: {rows:?}");
+        assert_eq!(lines.len(), 3, "header + body + blank row: {rows:?}");
     }
 
     #[test]
     fn a_streaming_message_has_no_ellipsis_row() {
-        // Nothing marks a stream in progress: the reply just grows.
         let lines = message_lines(false, "Tarpi", "hi there", 40, None, None, true, false, None);
         let text: String = lines
             .iter()
@@ -967,38 +935,32 @@ mod separator_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!text.contains('\u{2026}'), "ellipsis shown: {text:?}");
-        assert_eq!(lines.len(), 4, "badge + blank + body + separator: {text:?}");
+        assert_eq!(lines.len(), 3, "header + body + blank row: {text:?}");
     }
 
     #[test]
-    fn every_message_heads_with_its_speakers_badge() {
-        // Both sides: a plain message heads with its speaker's badge and
-        // the blank line under it — not only the first (greeting) card,
-        // whose swipe counter used to be the only way a badge showed.
+    fn every_message_heads_with_its_speakers_coloured_name() {
+        let theme = theme::current();
         let lines = message_lines(false, "Tarpi", "hello there", 40, None, None, false, false, None);
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(rows[0], " Tarpi ", "character badge header: {rows:?}");
-        assert_eq!(rows[1], "", "blank line below the character badge: {rows:?}");
-        assert_eq!(rows[2], "hello there");
-        assert_eq!(lines.len(), 4, "header + blank + body + separator: {rows:?}");
+        assert_eq!(rows[0], "Tarpi", "character name header: {rows:?}");
+        assert_eq!(rows[1], "  hello there");
+        assert_eq!(lines.len(), 3, "header + body + blank: {rows:?}");
+        let head = &lines[0].spans[0];
+        assert_eq!(head.style.fg, Some(theme.character));
+        assert!(head.style.add_modifier.contains(Modifier::BOLD));
 
         let lines = message_lines(true, "Boo", "hello there", 40, None, None, false, false, None);
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(rows[0], " Boo ", "persona badge header: {rows:?}");
-        assert_eq!(rows[1], "", "blank line below the persona badge: {rows:?}");
-        assert_eq!(rows[2], "hello there", "body under the blank: {rows:?}");
-        assert_eq!(lines.len(), 4, "header + blank + body + separator: {rows:?}");
-    }
-
-    fn row_text(l: &Line<'static>) -> String {
-        l.spans.iter().map(|s| s.content.to_string()).collect()
+        assert_eq!(rows[0], "Boo", "persona name header: {rows:?}");
+        assert_eq!(rows[1], "  hello there");
+        assert_eq!(lines.len(), 3, "header + body + blank: {rows:?}");
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme.user));
     }
 
     #[test]
-    fn a_blank_line_sits_below_the_name_header_and_below_thinking() {
-        // Name badge + counter, a blank line, the thinking block, a blank
-        // line, then the body — so neither crowds the rows above it.
-        let mid = vec![Line::from("thinking\u{2026}"), Line::from("  a thought")];
+    fn thinking_sits_between_the_name_and_the_body_without_extra_blank_rows() {
+        let mid = vec![Line::from("  \u{25b8} thinking"), Line::from("  \u{2502} a thought")];
         let (lines, header_len) = message_lines_colored(
             false,
             "Mirei",
@@ -1013,37 +975,12 @@ mod separator_tests {
             &mid,
         );
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert!(rows[0].contains(" Mirei "), "header row first: {rows:?}");
-        assert_eq!(rows[1], "", "blank line below the header: {rows:?}");
-        assert_eq!(rows[2], "thinking\u{2026}", "thinking after the blank: {rows:?}");
-        assert_eq!(rows[3], "  a thought");
-        assert_eq!(rows[4], "", "blank line below the thinking: {rows:?}");
-        assert_eq!(rows[5], "hello there", "body last: {rows:?}");
-        // header_len still points at the first thinking row, which is
-        // where clicks on the thinking block are matched.
-        assert_eq!(header_len, 2);
-        // No counter: the badge alone still heads the message (header +
-        // blank), and thinking still gets its blank line below it.
-        let (lines, header_len) = message_lines_colored(
-            false,
-            "Mirei",
-            "hello there",
-            40,
-            None,
-            None,
-            false,
-            false,
-            None,
-            &[],
-            &mid,
-        );
-        let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(header_len, 2);
-        assert_eq!(rows[0], " Mirei ", "badge first: {rows:?}");
-        assert_eq!(rows[1], "", "blank line below the badge: {rows:?}");
-        assert_eq!(rows[2], "thinking\u{2026}", "thinking after the blank: {rows:?}");
-        assert_eq!(rows[4], "", "blank line below the thinking: {rows:?}");
-        assert_eq!(rows[5], "hello there");
+        assert_eq!(rows[0], "Mirei  \u{2039}1/2\u{203a}", "header first: {rows:?}");
+        assert_eq!(rows[1], "  \u{25b8} thinking", "thinking follows: {rows:?}");
+        assert_eq!(rows[2], "  \u{2502} a thought");
+        assert_eq!(rows[3], "  hello there", "body last: {rows:?}");
+        assert_eq!(rows.last().unwrap(), "", "blank row between messages: {rows:?}");
+        assert_eq!(header_len, 1, "header_len points at the thinking rows");
     }
 
     #[test]

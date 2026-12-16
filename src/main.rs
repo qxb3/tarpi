@@ -2,6 +2,7 @@ mod api;
 mod apitui;
 mod app;
 mod cardedit;
+mod edittui;
 mod character;
 mod charimg;
 mod charstore;
@@ -37,6 +38,7 @@ mod persona;
 mod picker;
 mod posedit;
 mod preset;
+mod presetstui;
 mod prompt;
 mod prose;
 mod regexscript;
@@ -442,6 +444,12 @@ enum Screen {
     Api(crate::apitui::ApiScreen),
     Formatting(crate::fmttui::FmtScreen),
     Lore(crate::loretui::LoreScreen),
+    Presets(crate::presetstui::PresetsScreen),
+    Char(crate::edittui::CharScreen),
+    Pick(crate::edittui::PickScreen),
+    Note(crate::edittui::NoteScreen),
+    Memory(crate::edittui::MemoryScreen),
+    Config(crate::edittui::ConfigScreen),
 }
 
 /// Own the terminal event stream and forward events into the UI inbox:
@@ -546,6 +554,12 @@ async fn run_tui(
         Api,
         Formatting,
         Lore,
+        Presets(crate::presetstui::PresetExit),
+        Char(crate::edittui::CharExit),
+        Pick(crate::edittui::PickExit, crate::edittui::PickScope),
+        Note(crate::edittui::NoteExit),
+        Memory(crate::edittui::MemoryExit),
+        Config(crate::edittui::ConfigExit),
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     // A stall must not produce a burst of back-to-back ticks trying to
@@ -590,6 +604,24 @@ async fn run_tui(
                     term.draw(|f| s.draw(f))?;
                 }
                 Screen::Lore(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Presets(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Char(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Pick(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Note(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Memory(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Config(s) => {
                     term.draw(|f| s.draw(f))?;
                 }
             }
@@ -704,6 +736,55 @@ async fn run_tui(
                                     closed = Some(Closed::Lore);
                                 }
                             }
+                            Screen::Presets(s) => {
+                                if let Some(text) = s.on_event(ev).await {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.is_done() {
+                                    closed = Some(Closed::Presets(s.exit()));
+                                }
+                            }
+                            Screen::Char(s) => {
+                                if let Some(text) = s.on_event(ev).await {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.is_done() {
+                                    closed = Some(Closed::Char(s.exit()));
+                                }
+                            }
+                            Screen::Pick(s) => {
+                                if let Some(text) = s.on_event(ev).await {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.is_done() {
+                                    let scope = s.scope();
+                                    closed = Some(Closed::Pick(s.exit(), scope));
+                                }
+                            }
+                            Screen::Note(s) => {
+                                if let Some(text) = s.on_event(ev).await {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.is_done() {
+                                    closed = Some(Closed::Note(s.exit()));
+                                }
+                            }
+                            Screen::Memory(s) => {
+                                if let Some(text) = s.on_event(ev).await {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.is_done() {
+                                    closed = Some(Closed::Memory(s.exit()));
+                                }
+                            }
+                            Screen::Config(s) => {
+                                if let Some(text) = s.on_event(ev).await {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.is_done() {
+                                    closed = Some(Closed::Config(s.exit()));
+                                }
+                            }
                         }
                         if let Some(kind) = closed {
                             if let Some(tok) = screen_token.take() {
@@ -721,6 +802,14 @@ async fn run_tui(
                                 Closed::Api => app.api_closed(Ok(()), rows).await,
                                 Closed::Formatting => app.formatting_closed(Ok(()), rows),
                                 Closed::Lore => app.lore_closed(Ok(()), rows),
+                                Closed::Presets(exit) => {
+                                    app.presets_closed(Ok(exit), rows).await
+                                }
+                                Closed::Char(exit) => app.char_closed(exit, rows),
+                                Closed::Pick(exit, scope) => app.pick_closed(scope, exit, rows),
+                                Closed::Note(exit) => app.note_closed(exit, rows).await,
+                                Closed::Memory(exit) => app.memory_closed(exit, rows),
+                                Closed::Config(exit) => app.config_closed(exit, rows),
                             }
                             // Do not fire the ticks that piled up while a manager was open.
                             tick.reset();
@@ -797,12 +886,6 @@ async fn run_tui(
                         app.apply_preset_imported(res);
                         dirty = true;
                         bypass = true;
-                    }
-                    Some(UiMsg::PresetPickerReady { stamp, items }) => {
-                        if app.apply_preset_picker_ready(stamp, items) {
-                            dirty = true;
-                            bypass = true;
-                        }
                     }
                     Some(UiMsg::LoreCopyDone(outcome)) => {
                         app.apply_lore_copy_done(outcome);
@@ -910,6 +993,140 @@ async fn run_tui(
                 &avatar,
                 &name,
                 spellcheck,
+            ));
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
+        }
+        if app.runtime.open_presets {
+            app.runtime.open_presets = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            screen_token = Some(app.runtime.session.child());
+            let provider = app.api_provider();
+            screen = Screen::Presets(crate::presetstui::PresetsScreen::new(
+                app.runtime.services.clone(),
+                &app.chat_session.input,
+                provider,
+            ));
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
+        }
+        if app.runtime.open_char {
+            app.runtime.open_char = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let avatar = app.chat_session.character.avatar.clone();
+            let fallback = app.chat_session.character.clone();
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Char(
+                crate::edittui::CharScreen::new(
+                    app.runtime.services.clone(),
+                    &cfg,
+                    &avatar,
+                    &fallback,
+                )
+                .await,
+            );
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
+        }
+        if app.runtime.open_persona {
+            app.runtime.open_persona = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Pick(
+                crate::edittui::PickScreen::new(
+                    app.runtime.services.clone(),
+                    &cfg,
+                    crate::edittui::PickScope::Persona,
+                )
+                .await,
+            );
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
+        }
+        if app.runtime.open_system {
+            app.runtime.open_system = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Pick(
+                crate::edittui::PickScreen::new(
+                    app.runtime.services.clone(),
+                    &cfg,
+                    crate::edittui::PickScope::System,
+                )
+                .await,
+            );
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
+        }
+        if app.runtime.open_note {
+            app.runtime.open_note = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            let n = crate::note::Note::from_chat(&app.chat_session.chat);
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Note(crate::edittui::NoteScreen::new(&cfg, &n));
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
+        }
+        if app.runtime.open_memory {
+            app.runtime.open_memory = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Memory(crate::edittui::MemoryScreen::new(
+                app.runtime.services.clone(),
+                &cfg,
+            ));
+            dirty = true;
+            bypass = true;
+            drain_effects(app, term, inbox_tx);
+        }
+        if app.runtime.open_config {
+            app.runtime.open_config = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            let text = crate::config::read_text_async(&app.runtime.services).await;
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Config(crate::edittui::ConfigScreen::new(
+                app.runtime.services.clone(),
+                &text,
+                &cfg,
             ));
             dirty = true;
             bypass = true;
@@ -1160,12 +1377,6 @@ async fn main() -> Result<()> {
                 }
             });
         }
-        // The crossterm forwarder: owns the EventStream for the
-        // round and feeds terminal events into the same inbox.
-        {
-            let tok = app.runtime.session.child();
-            app.runtime.session.spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
-        }
         if (created_new && !startup) || synced {
             app.save().await;
         }
@@ -1182,6 +1393,13 @@ async fn main() -> Result<()> {
             app.open_startup_picker().await;
         }
         let mut term = setup_terminal(mouse_on)?;
+        // The crossterm forwarder owns the EventStream for the round and
+        // feeds terminal events into the inbox. Start it only after the
+        // terminal setup: setup reads the terminal's colour replies itself.
+        {
+            let tok = app.runtime.session.child();
+            app.runtime.session.spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
+        }
         let result = run_tui(&mut term, &mut app, &mut inbox_rx, &inbox_tx).await;
         app.flush_chat_with(Duration::from_secs(10)).await;
         let unflushed = services.flush_all_writers(Duration::from_secs(10)).await;

@@ -67,63 +67,6 @@ pub fn wrap_rows(line: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Word-wrap one help line to `w` columns; continuation rows are indented.
-pub fn wrap_help(line: &str, w: usize) -> Vec<String> {
-    let w = w.max(1);
-    if cols_of(line) <= w {
-        return vec![line.to_string()];
-    }
-    let base: usize = if w >= 40 { 17 } else { 2 };
-    let indent = base.min(w / 2);
-    let pad = " ".repeat(indent);
-    let mut rows: Vec<String> = Vec::new();
-    // Keep the line's own leading spaces on its first row.
-    let lead = line.len() - line.trim_start().len();
-    let mut cur = " ".repeat(lead.min(w / 2));
-    for tok in line.trim_start().split(' ') {
-        if tok.is_empty() && cur.is_empty() {
-            continue;
-        }
-        let mut tok: String = tok.to_string();
-        loop {
-            let used = cols_of(&cur);
-            let tl = cols_of(&tok);
-            let sep = if cur.is_empty() || cur.trim().is_empty() {
-                0
-            } else {
-                1
-            };
-            if used + sep + tl <= w {
-                if sep == 1 {
-                    cur.push(' ');
-                }
-                cur.push_str(&tok);
-                break;
-            }
-            if !cur.trim().is_empty() {
-                rows.push(cur.clone());
-                cur = pad.clone();
-                continue;
-            }
-            // A single word longer than the row: cut it.
-            let room = w.saturating_sub(used).max(1);
-            let head: String = tok.chars().take(room).collect();
-            let rest: String = tok.chars().skip(room).collect();
-            cur.push_str(&head);
-            rows.push(cur.clone());
-            cur = pad.clone();
-            tok = rest;
-            if tok.is_empty() {
-                break;
-            }
-        }
-    }
-    if !cur.trim().is_empty() || rows.is_empty() {
-        rows.push(cur);
-    }
-    rows
-}
-
 /// Char ranges of `{{...}}` template macros (`{{char}}`, `{{user}}`,
 /// `{{roll:1d6}}`, ...), the braces included. A macro ends at its `}}` or at
 /// the end of its line; an unclosed `{{` is left as plain text.
@@ -163,6 +106,16 @@ pub fn group_digits(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// The visible page counter for a scrolling view, or `None` when everything
+/// fits (so no counter is shown). `scroll` is zero-based.
+pub fn scroll_indicator(scroll: usize, rows: usize, total: usize) -> Option<String> {
+    let max = total.saturating_sub(rows);
+    if max == 0 {
+        return None;
+    }
+    Some(format!("{}/{}", scroll.min(max) + 1, max + 1))
 }
 
 /// A `w` by `h` box in the middle of `area` (never larger than it).

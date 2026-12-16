@@ -9,9 +9,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-use super::help::HELP;
-use super::text::{centered, cols_of, fit_cols, wrap_help, wrap_rows};
-use super::widgets::{cursor, dialog_buttons, menu_line, Panel};
+use super::help::SECTIONS;
+use super::text::{centered, cols_of, fit_cols, scroll_indicator, wrap_rows};
+use super::widgets::{cursor, dialog_buttons, menu_line, render_status_line, Panel};
 use super::frame::{AskRender, GreetEditRender, ImageRender, PickerRender, PosEditRender, PromptRender};
 use crate::app::{App, Layout as AppLayout, PromptView};
 use crate::charimg::ImageModal;
@@ -36,6 +36,19 @@ pub struct CommandMenu<'a> {
 }
 
 impl CommandMenu<'_> {
+    /// Section a command belongs to in the grouped `/` menu (contiguous in
+    /// the command table, so headers only appear where a group changes).
+    fn command_section(name: &str) -> &'static str {
+        match name {
+            "help" => "Help",
+            "chats" | "char" | "chars" | "char-img" | "import" | "persona" | "system"
+            | "presets" => "Characters",
+            "impersonate" | "edit" | "prompt" => "Writing",
+            "note" | "memory" | "api" | "formatting" | "lore" | "config" => "Tools",
+            _ => "Chat",
+        }
+    }
+
     pub fn render(&mut self, f: &mut Frame, _area: Rect) {
         self.layout.comp_area = Rect::default();
         self.layout.comp_rows.clear();
@@ -49,15 +62,12 @@ impl CommandMenu<'_> {
             return;
         };
         let theme = theme::current();
-        // Room for the frame (and the scroll counter) plus one entry.
+        // Room for the frame plus a few entries.
         let avail = self.input_area.y.saturating_sub(self.top) as usize;
         let rows = avail.saturating_sub(theme.window_chrome(false, true) as usize);
         if rows < 1 || self.input_area.width < 8 {
             return;
         }
-        let shown = list.len().min(8).min(rows);
-        // Keep the highlighted entry in view, at the bottom edge once it scrolls.
-        let first = if sel >= shown { sel + 1 - shown } else { 0 };
         let label = |c: &crate::cmds::Cmd| -> String {
             if c.alias.is_empty() {
                 format!("/{}", c.name)
@@ -68,17 +78,49 @@ impl CommandMenu<'_> {
         let label_w = list.iter().map(|c| cols_of(&label(c))).max().unwrap_or(0);
         let desc_w = list.iter().map(|c| cols_of(c.desc)).max().unwrap_or(0);
         let want = 1 + label_w + 2 + desc_w + 1;
-        // A border costs two columns; a filled panel pads its content in two.
         let pad = 2;
         let w = (want as u16 + pad).min(self.input_area.width).max(4);
         let iw = (w - pad) as usize;
-        let overflow = list.len() > shown;
-        let h = shown as u16 + theme.window_chrome(false, overflow);
-        let indent = 0;
+        // Grouped section headers only when the list is long enough to need
+        // them; a filtered short list stays a flat, quiet list.
+        let grouped = list.len() >= 12;
+        enum MenuRow {
+            Header(&'static str),
+            Entry(usize),
+        }
+        let mut menu: Vec<MenuRow> = Vec::new();
+        if grouped {
+            let mut last = "";
+            for (n, c) in list.iter().enumerate() {
+                let sec = Self::command_section(c.name);
+                if sec != last {
+                    menu.push(MenuRow::Header(sec));
+                    last = sec;
+                }
+                menu.push(MenuRow::Entry(n));
+            }
+        } else {
+            menu.extend((0..list.len()).map(MenuRow::Entry));
+        }
+        let sel_line = menu
+            .iter()
+            .position(|r| matches!(r, MenuRow::Entry(n) if *n == sel))
+            .unwrap_or(0);
+        let capacity = rows.min(12);
+        let overflow = menu.len() > capacity;
+        let shown_lines = menu.len().min(capacity);
+        let mut first = 0usize;
+        if overflow {
+            if sel_line >= capacity {
+                first = sel_line + 1 - capacity;
+            }
+            first = first.min(menu.len().saturating_sub(capacity));
+        }
+        let h = shown_lines as u16 + theme.window_chrome(false, overflow);
         let rect = Rect::new(
-            self.input_area.x + indent,
+            self.input_area.x,
             self.input_area.y - h,
-            w.min(self.input_area.width.saturating_sub(indent * 2)),
+            w.min(self.input_area.width),
             h,
         );
 
@@ -90,21 +132,34 @@ impl CommandMenu<'_> {
             )));
         }
         let inner = panel.frame(f, rect, theme);
-        let mut rows: Vec<Line<'static>> = Vec::new();
-        for (n, c) in list.iter().enumerate().skip(first).take(shown) {
-            rows.push(menu_line(
-                &label(c),
-                c.desc,
-                theme.accent,
-                label_w,
-                iw,
-                n == sel,
-                theme,
-            ));
-            self.layout.comp_rows
-                .push((inner.y + (n - first) as u16, c.name));
+        let mut out_rows: Vec<Line<'static>> = Vec::new();
+        for (line_i, row) in menu.iter().enumerate().skip(first).take(shown_lines) {
+            let y = inner.y + (line_i - first) as u16;
+            match row {
+                MenuRow::Header(title) => {
+                    out_rows.push(Line::from(Span::styled(
+                        fit_cols(&format!("  {}", title.to_uppercase()), iw),
+                        Style::default()
+                            .fg(theme.muted)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                }
+                MenuRow::Entry(n) => {
+                    let c = list[*n];
+                    out_rows.push(menu_line(
+                        &label(c),
+                        c.desc,
+                        theme.fg,
+                        label_w,
+                        iw,
+                        *n == sel,
+                        theme,
+                    ));
+                    self.layout.comp_rows.push((y, c.name));
+                }
+            }
         }
-        f.render_widget(Paragraph::new(rows), inner);
+        f.render_widget(Paragraph::new(out_rows), inner);
         self.layout.comp_area = rect;
     }
 }
@@ -352,59 +407,180 @@ pub fn place_spell_menu(
 
 // --------------------------------------------------------------- help
 
-/// The help screen (`F1` / `/help`): the whole key and command list, wrapped
-/// to the window and scrolling when it is taller than the screen.
+/// A searchable shortcut/command reference (`F1` / `/help`): sections stay
+/// grouped, typing filters every entry, recent commands appear first, and the
+/// full reference remains scrollable.
 pub struct HelpOverlay<'a> {
     pub area: Rect,
     pub layout: &'a mut AppLayout,
+    pub query: &'a str,
+    pub recent: &'a [String],
+}
+
+struct HelpRow {
+    key: &'static str,
+    desc: &'static str,
 }
 
 impl HelpOverlay<'_> {
+    fn matches(query: &str, key: &str, desc: &str, section: &str) -> bool {
+        if query.trim().is_empty() {
+            return true;
+        }
+        let hay = format!("{key} {desc} {section}").to_lowercase();
+        query
+            .split_whitespace()
+            .all(|w| hay.contains(&w.to_lowercase()))
+    }
+
+    fn wrap_entry(key: &str, desc: &str, width: usize, theme: crate::theme::Theme) -> Vec<Line<'static>> {
+        let key_w = 20.min(width.saturating_sub(8)).max(4);
+        let indent = format!(" {:<kw$} ", key, kw = key_w);
+        let lead = cols_of(&indent);
+        let desc_w = width.saturating_sub(lead).max(1);
+        let rows = wrap_rows(desc, desc_w);
+        let mut out = Vec::new();
+        for (i, row) in rows.into_iter().enumerate() {
+            if i == 0 {
+                out.push(Line::from(vec![
+                    Span::styled(indent.clone(), theme.menu_selected()),
+                    Span::raw(row),
+                ]));
+            } else {
+                out.push(Line::from(format!("{}{}", " ".repeat(lead), row)));
+            }
+        }
+        out
+    }
+
     pub fn render(&mut self, f: &mut Frame, _area: Rect) {
         let theme = theme::current();
-        // Narrow screens: the window takes the full width and long lines wrap.
-        let w = 62u16.min(self.area.width);
-        let pad = 2;
-        let iw = (w as usize).saturating_sub(pad);
-        let wrapped: Vec<String> = HELP.iter().flat_map(|l| wrap_help(l, iw)).collect();
-        let chrome = theme.window_chrome(true, true);
-        let hh = (wrapped.len() as u16 + chrome).min(self.area.height);
-        let rect = centered(self.area, w, hh);
-        f.render_widget(Clear, rect);
-        // Taller than the screen: the window scrolls.
-        let rows = rect.height.saturating_sub(chrome) as usize;
-        let max_scroll = wrapped.len().saturating_sub(rows);
-        self.layout.help_page = rows.max(1);
+        let area = self.area;
+        if area.width < 12 || area.height < 5 {
+            return;
+        }
+        let query = self.query;
+        let mut sections: Vec<(&'static str, Vec<HelpRow>)> = Vec::new();
+        if query.trim().is_empty() && !self.recent.is_empty() {
+            let mut rows: Vec<HelpRow> = Vec::new();
+            for name in self.recent {
+                'search: for sec in SECTIONS {
+                    for e in sec.entries {
+                        let key = e.key.trim_start_matches('/');
+                        let head = key.split_whitespace().next().unwrap_or("");
+                        if head == name {
+                            rows.push(HelpRow { key: e.key, desc: e.desc });
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            if !rows.is_empty() {
+                sections.push(("Recent", rows));
+            }
+        }
+        for sec in SECTIONS {
+            let rows: Vec<HelpRow> = sec
+                .entries
+                .iter()
+                .filter(|e| Self::matches(query, e.key, e.desc, sec.title))
+                .map(|e| HelpRow { key: e.key, desc: e.desc })
+                .collect();
+            if !rows.is_empty() {
+                sections.push((sec.title, rows));
+            }
+        }
+
+        let iw = area.width.saturating_sub(2) as usize;
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        if sections.is_empty() {
+            lines.push(Line::from(Span::styled(
+                " no matches: press Backspace or Esc to clear the search",
+                theme.muted_style(),
+            )));
+        }
+        for (title, rows) in &sections {
+            lines.push(Line::from(Span::styled(
+                format!(" {}", title),
+                Style::default().fg(theme.muted).add_modifier(Modifier::BOLD),
+            )));
+            for row in rows {
+                lines.extend(Self::wrap_entry(row.key, row.desc, iw, theme));
+            }
+        }
+
+        // Quiet full-screen shell: header, search line, grouped results and
+        // one footer hint row.
+        let header = Rect::new(area.x, area.y, area.width, 1);
+        let title = Span::styled(
+            " Help",
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        );
+        let hint = Span::styled(
+            "type to search \u{b7} Esc close ",
+            Style::default().fg(theme.muted),
+        );
+        render_status_line(f, header, vec![title], Some(hint));
+
+        let search_area = Rect::new(area.x, area.y + 1, area.width, 1);
+        let mut search_spans = vec![Span::styled(
+            " Search  ",
+            Style::default().fg(theme.muted).add_modifier(Modifier::BOLD),
+        )];
+        if !query.is_empty() {
+            search_spans.push(Span::raw(query.to_string()));
+        }
+        search_spans.push(Span::styled(
+            "\u{258c}",
+            Style::default().fg(theme.accent).add_modifier(Modifier::BOLD),
+        ));
+        f.render_widget(Paragraph::new(Line::from(search_spans)), search_area);
+
+        let content_y = area.y + 3;
+        let footer_y = area.y + area.height - 1;
+        let content_rows = footer_y.saturating_sub(content_y) as usize;
+        let total = lines.len();
+        let max_scroll = total.saturating_sub(content_rows);
+        self.layout.help_page = content_rows.max(1);
         self.layout.help_scroll = self.layout.help_scroll.min(max_scroll);
-        let text: Vec<Line<'static>> = wrapped.iter().map(|l| Line::from(l.clone())).collect();
-        let bottom = if max_scroll > 0 {
-            format!(
-                " \u{2191}/\u{2193} scroll \u{b7} any other key closes ({}/{}) ",
-                self.layout.help_scroll + 1,
-                max_scroll + 1
-            )
-        } else {
-            " any key closes ".to_string()
-        };
-        let panel =
-            Panel::new("help").bottom_line(Line::from(Span::styled(bottom, theme.hint_style())));
-        let inner = panel.frame(f, rect, theme);
-        let popup = Paragraph::new(text).scroll((self.layout.help_scroll as u16, 0));
-        f.render_widget(popup, inner);
+        let scroll = self.layout.help_scroll;
+        let content_area = Rect::new(area.x + 1, content_y, iw as u16, content_rows as u16);
+        let visible: Vec<Line<'static>> = lines
+            .into_iter()
+            .skip(scroll)
+            .take(content_rows)
+            .collect();
+        f.render_widget(Paragraph::new(visible), content_area);
+
+        let footer = Rect::new(area.x, footer_y, area.width, 1);
+        let left = vec![Span::styled(
+            " \u{2191}\u{2193} scroll \u{b7} Esc close",
+            Style::default().fg(theme.muted),
+        )];
+        let right = scroll_indicator(scroll, content_rows.max(1), total)
+            .map(|s| Span::styled(format!("{s} "), Style::default().fg(theme.muted)));
+        render_status_line(f, footer, left, right);
     }
 }
 
 // ------------------------------------------------------------- /prompt
 
-/// The `/prompt` window: the whole prompt, scrollable, over the full area.
+/// The `/prompt` window: a quiet full-screen viewer with tabs and wrapped
+/// prose, the way the prompt is actually sent.
 pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender {
     let theme = theme::current();
-    f.render_widget(Clear, area);
-    let pad = 2;
-    let iw = (area.width as usize).saturating_sub(pad).max(1);
-    let rows = (area.height as usize)
-        .saturating_sub(theme.window_chrome(true, true) as usize)
-        .max(1);
+    if area.width < 12 || area.height < 5 {
+        return PromptRender {
+            wrapped: view.wrapped.clone(),
+            wrapped_w: view.wrapped_w,
+            page: view.page.max(1),
+            scroll: view.scroll,
+        };
+    }
+    let iw = (area.width as usize).saturating_sub(2).max(1);
+    let rows = (area.height as usize).saturating_sub(3).max(1);
+    let total = view.texts[view.tab.min(1)].split('\n').count();
+    let _ = total;
     let (wrapped, wrapped_w) = if view.wrapped_w != iw || view.wrapped.is_empty() {
         let mut lines: Vec<String> = Vec::new();
         for l in view.texts[view.tab.min(1)].split('\n') {
@@ -416,42 +592,61 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
     };
     let max_scroll = wrapped.len().saturating_sub(rows);
     let scroll = view.scroll.min(max_scroll);
+
+    // Header: title, quiet tabs with marker, right-aligned size metadata.
+    let header = Rect::new(area.x, area.y, area.width, 1);
+    let on = theme.menu_selected();
+    let tab_style = |i: usize| {
+        if view.tab == i {
+            on
+        } else {
+            Style::default().fg(theme.muted)
+        }
+    };
+    let mark = |i: usize| if view.tab == i { "\u{203a} " } else { "  " };
+    let left = vec![
+        Span::styled(
+            " Prompt",
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(format!("{}pre-prompt", mark(0)), tab_style(0)),
+        Span::raw("   "),
+        Span::styled(format!("{}post-prompt", mark(1)), tab_style(1)),
+    ];
+    let stats = view
+        .title
+        .trim()
+        .trim_start_matches('\u{b7}')
+        .trim()
+        .to_string();
+    let right = (!stats.is_empty()).then(|| {
+        Span::styled(format!("{stats} "), Style::default().fg(theme.muted))
+    });
+    render_status_line(f, header, left, right);
+
+    let content_area = Rect::new(
+        area.x + 1,
+        area.y + 2,
+        iw as u16,
+        rows as u16,
+    );
     let shown: Vec<Line<'static>> = wrapped
         .iter()
         .skip(scroll)
         .take(rows)
         .map(|l| Line::from(l.clone()))
         .collect();
-    let bottom = if max_scroll > 0 {
-        format!(
-            " \u{2191}/\u{2193} PgUp/PgDn scroll \u{b7} Tab page \u{b7} Esc closes ({}/{}) ",
-            scroll + 1,
-            max_scroll + 1
-        )
-    } else {
-        " Tab page \u{b7} Esc closes ".to_string()
-    };
-    // The two pages as tabs in the title; the one showing is highlighted.
-    let on = theme.menu_selected();
-    let tab_style = |i: usize| {
-        if view.tab == i {
-            on
-        } else {
-            Style::default()
-        }
-    };
-    let title = Line::from(vec![
-        Span::raw(" prompt "),
-        Span::styled(" 1 pre-prompt ", tab_style(0)),
-        Span::raw(" "),
-        Span::styled(" 2 post-prompt ", tab_style(1)),
-        Span::raw(view.title.clone()),
-    ]);
-    let panel = Panel::plain()
-        .title_line(title)
-        .bottom_line(Line::from(Span::styled(bottom, theme.hint_style())));
-    let inner = panel.frame(f, area, theme);
-    f.render_widget(Paragraph::new(shown), inner);
+    f.render_widget(Paragraph::new(shown), content_area);
+
+    let footer = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+    let left = vec![Span::styled(
+        " Tab page \u{b7} \u{2191}\u{2193} scroll \u{b7} Esc close",
+        Style::default().fg(theme.muted),
+    )];
+    let right = scroll_indicator(scroll, rows, wrapped.len())
+        .map(|s| Span::styled(format!("{s} "), Style::default().fg(theme.muted)));
+    render_status_line(f, footer, left, right);
     PromptRender {
         wrapped,
         wrapped_w,
@@ -476,17 +671,22 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
         sel: p.sel,
         first: p.first,
     };
+    let w = if full { area.width } else { area.width.min(76) };
+    // Guide lines wrap to the window width so the first-run help is readable
+    // instead of cut off at the edge; height accounts for the wrapped rows.
+    let inner_w = (w as usize).saturating_sub(2).max(1);
+    let foot_lines: Vec<String> = p
+        .footer
+        .iter()
+        .flat_map(|t| wrap_rows(&format!(" {t}"), inner_w))
+        .collect();
     let rect = if full {
         area
     } else {
-        let w = area.width.min(76);
-        // The frame + one row per entry (+ the footer's guide lines
-        // when the window carries any, e.g. `/presets`'s extra keys),
-        // but never the whole screen.
-        let foot_extra = if p.footer.is_empty() {
+        let foot_extra = if foot_lines.is_empty() {
             0
         } else {
-            p.footer.len() as u16 + 1
+            foot_lines.len() as u16 + 1
         };
         let want = vis.len().max(1) as u16 + theme.window_chrome(true, true) + foot_extra;
         let h = want
@@ -553,7 +753,7 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
     }
 
     // Guide lines at the bottom, only when the list still has room above them.
-    let foot_n = p.footer.len() as u16;
+    let foot_n = foot_lines.len() as u16;
     let (list, foot) =
         if foot_n > 0 && inner.height >= foot_n + 1 + vis.len().max(1) as u16 {
             let lh = inner.height - foot_n - 1;
@@ -565,13 +765,11 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
             (inner, None)
         };
     if let Some(fr) = foot {
-        let cols = fr.width as usize;
-        let lines: Vec<Line<'static>> = p
-            .footer
+        let lines: Vec<Line<'static>> = foot_lines
             .iter()
             .map(|t| {
                 Line::from(Span::styled(
-                    fit_cols(&format!(" {t}"), cols),
+                    fit_cols(t, fr.width as usize),
                     Style::default().fg(theme.warning),
                 ))
             })
@@ -611,10 +809,8 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
     for (i, &idx) in vis.iter().enumerate().skip(first).take(rows_n) {
         let it = &p.items[idx];
         let selected = i == sel;
-        let mut left = format!("{} {}", cursor(selected), it.label);
-        if it.current {
-            left.push_str(" (current)");
-        }
+        let star = if it.current { "* " } else { "" };
+        let left = format!("{} {}{}", cursor(selected), star, it.label);
         let left = fit_cols(&left, cols);
         let used = cols_of(&left);
         let detail = if !it.detail.is_empty() && used + 4 < cols {
@@ -622,17 +818,19 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
         } else {
             String::new()
         };
-        let pad = " ".repeat(cols.saturating_sub(used + cols_of(&detail)));
-        let (base, dim) = if selected {
-            let s = theme.highlight();
-            (s, s)
+        // One quiet selection language: `›` marker + accent/bold label,
+        // quiet muted detail; no full-width reverse fill.
+        let base = if selected {
+            theme.menu_selected()
         } else {
-            (Style::default(), Style::default().fg(theme.muted))
+            Style::default()
         };
+        let dim = Style::default().fg(theme.muted);
+        let pad = " ".repeat(cols.saturating_sub(used + cols_of(&detail)));
         lines.push(Line::from(vec![
             Span::styled(left, base),
             Span::styled(detail, dim),
-            Span::styled(pad, base),
+            Span::raw(pad),
         ]));
     }
     f.render_widget(Paragraph::new(lines), list);
@@ -695,16 +893,12 @@ pub fn draw_pos_edit(f: &mut Frame, area: Rect, e: &PosEdit) -> PosEditRender {
                 ),
                 cols,
             );
-            let pad = " ".repeat(cols.saturating_sub(cols_of(&text)));
             let style = if selected {
-                theme.highlight()
+                theme.menu_selected()
             } else {
                 Style::default()
             };
-            lines.push(Line::from(vec![
-                Span::styled(text, style),
-                Span::styled(pad, style),
-            ]));
+            lines.push(Line::from(Span::styled(text, style)));
         }
         // An empty row, then what the chosen position does.
         if inner.height as usize > lines.len() + 1 {
@@ -975,9 +1169,9 @@ pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRen
     let sw = cols_of(save_label) as u16;
     let btn_style = |on: bool| {
         if on {
-            theme.highlight()
+            theme.menu_selected()
         } else {
-            Style::default()
+            theme.secondary_button()
         }
     };
     if inner.width > cw + sw {
@@ -1008,7 +1202,7 @@ pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRen
     }
     scroll = scroll.min(lines.len().saturating_sub(1));
     let sel = e.edit.input.selection();
-    let hi = Style::default().fg(theme.badge_fg).bg(theme.accent);
+    let hi = theme.highlight();
     let macros = crate::ui::macro_ranges(&e.edit.input.text.chars().collect::<Vec<_>>());
     let macro_style = theme.macro_style();
     let mut shown: Vec<Line<'static>> = Vec::new();

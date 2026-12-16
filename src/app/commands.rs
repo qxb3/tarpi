@@ -80,7 +80,7 @@ impl App {
                 }
                 "character" | "char" => {
                     self.chat_session.input.clear();
-                    self.open_card_modal().await;
+                    self.runtime.open_char = true;
                 }
                 "char-img" | "charimg" => {
                     self.chat_session.input.clear();
@@ -108,7 +108,7 @@ impl App {
                 }
                 "persona" | "personas" | "me" => {
                     self.chat_session.input.clear();
-                    self.open_persona_picker().await;
+                    self.runtime.open_persona = true;
                 }
                 "prompt" => {
                     self.chat_session.input.clear();
@@ -134,12 +134,12 @@ impl App {
                             true,
                         );
                     } else {
-                        self.open_sysprompt_picker().await;
+                        self.runtime.open_system = true;
                     }
                 }
                 "presets" => {
                     self.chat_session.input.clear();
-                    self.open_preset_picker().await;
+                    self.runtime.open_presets = true;
                 }
                 "edit" | "e" => {
                     self.chat_session.input.clear();
@@ -154,15 +154,15 @@ impl App {
                 }
                 "note" | "an" | "authors-note" | "author" => {
                     self.chat_session.input.clear();
-                    self.open_note().await;
+                    self.runtime.open_note = true;
                 }
                 "memory" => {
                     self.chat_session.input.clear();
-                    self.open_vector().await;
+                    self.runtime.open_memory = true;
                 }
                 "config" | "settings" => {
                     self.chat_session.input.clear();
-                    self.open_config().await;
+                    self.runtime.open_config = true;
                 }
                 "one-shot" | "oneshot" => {
                     self.chat_session.input.clear();

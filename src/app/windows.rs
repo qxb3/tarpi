@@ -1,7 +1,7 @@
 //! The chat screen's open windows and pending questions.
 //!
-//! Every modal (`/char`, `/note`, `/config`, `/prompt`, `/presets`, the
-//! pickers and the yes/no asks) used to be its own loose `Option` field on
+//! Every modal (`/char`, `/note`, `/config`, `/prompt`, the pickers and the
+//! yes/no asks) used to be its own loose `Option` field on
 //! `App`, so the twenty sibling modules could open, replace or forget any of
 //! them at will. They live in `Windows` now, behind named accessors; the
 //! "which window is on top" checks (`other_window_open`) and the ask queues
@@ -17,7 +17,6 @@ use super::PersonaEdit;
 use super::PickKind;
 use super::Picker;
 use super::PosEdit;
-use super::PresetScreen;
 use super::PromptView;
 use super::SysEdit;
 
@@ -32,7 +31,6 @@ pub enum ActiveModal {
     ImageModal,
     CardModal,
     PosEdit,
-    PresetScreen,
     Picker,
     PromptView,
     ShowHelp,
@@ -59,7 +57,6 @@ impl ActiveModal {
             ActiveModal::ImportAsk
             | ActiveModal::LoreAsk
             | ActiveModal::GreetAsk
-            | ActiveModal::PresetScreen
             | ActiveModal::Picker => PasteRoute::Swallow,
         }
     }
@@ -86,9 +83,6 @@ pub struct Windows {
     lore_pending: Vec<LoreAsk>,
     persona_edit: Option<PersonaEdit>,
     sys_edit: Option<SysEdit>,
-    preset_screen: Option<PresetScreen>,
-    preset_form_edit: Option<Option<String>>,
-    preset_block_edit: Option<String>,
     note_edit: bool,
     vector_edit: bool,
     config_edit: bool,
@@ -96,6 +90,8 @@ pub struct Windows {
     card_modal: Option<CardModal>,
     image_modal: Option<ImageModal>,
     show_help: bool,
+    /// Filter typed into the searchable help overlay.
+    help_query: String,
 }
 
 
@@ -221,36 +217,6 @@ impl Windows {
         self.sys_edit.take()
     }
 
-    pub fn preset_screen(&self) -> Option<&PresetScreen> {
-        self.preset_screen.as_ref()
-    }
-    pub fn preset_screen_mut(&mut self) -> Option<&mut PresetScreen> {
-        self.preset_screen.as_mut()
-    }
-    pub fn set_preset_screen(&mut self, value: Option<PresetScreen>) {
-        self.preset_screen = value;
-    }
-    pub fn take_preset_screen(&mut self) -> Option<PresetScreen> {
-        self.preset_screen.take()
-    }
-    pub fn preset_form_edit(&self) -> Option<&Option<String>> {
-        self.preset_form_edit.as_ref()
-    }
-    pub fn set_preset_form_edit(&mut self, value: Option<Option<String>>) {
-        self.preset_form_edit = value;
-    }
-    pub fn take_preset_form_edit(&mut self) -> Option<Option<String>> {
-        self.preset_form_edit.take()
-    }
-    pub fn preset_block_edit(&self) -> Option<&String> {
-        self.preset_block_edit.as_ref()
-    }
-    pub fn set_preset_block_edit(&mut self, value: Option<String>) {
-        self.preset_block_edit = value;
-    }
-    pub fn take_preset_block_edit(&mut self) -> Option<String> {
-        self.preset_block_edit.take()
-    }
     pub fn note_edit(&self) -> bool {
         self.note_edit
     }
@@ -290,9 +256,6 @@ impl Windows {
     pub fn set_card_modal(&mut self, value: Option<CardModal>) {
         self.card_modal = value;
     }
-    pub fn take_card_modal(&mut self) -> Option<CardModal> {
-        self.card_modal.take()
-    }
     pub fn image_modal(&self) -> Option<&ImageModal> {
         self.image_modal.as_ref()
     }
@@ -306,7 +269,22 @@ impl Windows {
         self.show_help
     }
     pub fn set_show_help(&mut self, on: bool) {
+        if !on || !self.show_help {
+            self.help_query.clear();
+        }
         self.show_help = on;
+    }
+    pub fn help_query(&self) -> &str {
+        &self.help_query
+    }
+    pub fn help_push(&mut self, c: char) {
+        self.help_query.push(c);
+    }
+    pub fn help_backspace(&mut self) {
+        self.help_query.pop();
+    }
+    pub fn help_clear(&mut self) {
+        self.help_query.clear();
     }
 
     /// The window on top, or `None` when the chat screen has the input.
@@ -326,8 +304,6 @@ impl Windows {
             Some(ActiveModal::CardModal)
         } else if self.pos_edit.is_some() {
             Some(ActiveModal::PosEdit)
-        } else if self.preset_screen.is_some() {
-            Some(ActiveModal::PresetScreen)
         } else if self.picker.is_some() {
             Some(ActiveModal::Picker)
         } else if self.prompt_view.is_some() {
@@ -349,7 +325,6 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::PresetScreenKind;
     use crate::character::Character;
     use crate::input::Input;
 
@@ -392,12 +367,6 @@ mod tests {
             Some(ActiveModal::Picker),
             "a picker sits above the prompt window"
         );
-        w.set_preset_screen(Some(PresetScreen::new(PresetScreenKind::Lint)));
-        assert_eq!(
-            w.active_modal(),
-            Some(ActiveModal::PresetScreen),
-            "the preset screen sits above a picker"
-        );
         w.set_pos_edit(Some(PosEdit::new(
             "p".into(),
             "P".into(),
@@ -412,7 +381,7 @@ mod tests {
         assert_eq!(
             w.active_modal(),
             Some(ActiveModal::CardModal),
-            "the form card on top of the preset screen wins mouse and keys"
+            "the form card on top of the picker wins mouse and keys"
         );
         w.set_greet_ask(Some(GreetAsk::new("first message".into())));
         assert_eq!(

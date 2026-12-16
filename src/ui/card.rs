@@ -10,12 +10,53 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
 use super::editor::{comment_row, input_row, layout_input};
-use super::text::{centered, fit_cols};
+use super::text::{centered, cols_of, fit_cols};
 use super::frame::CardRender;
-use super::widgets::Panel;
+use super::widgets::{cursor, Panel};
 use crate::cardedit::{CardModal, Hit};
 use crate::input::Mode;
 use crate::theme;
+
+/// Subtle form section a field belongs to (empty: no section label).
+fn field_group(title: &str, key: &str) -> &'static str {
+    match title {
+        "character card" => match key {
+            "" | "name" => "Identity",
+            "description" | "personality" | "scenario" => "Character",
+            "first_mes" | "alternate_greetings" | "mes_example" => "Greetings & examples",
+            "system_prompt" | "post_history_instructions" => "Prompt",
+            "depth_prompt" | "cn_depth" | "cn_role" => "Character's note",
+            _ => "",
+        },
+        "persona" => match key {
+            "name" | "title" => "Identity",
+            _ => "Prompt",
+        },
+        "system prompt" => match key {
+            "name" => "Identity",
+            "content" => "Prompt",
+            _ => "Placement",
+        },
+        "preset" => match key {
+            "apply_samplers" => "Activation",
+            "name" => "General",
+            _ => "Prompt formats",
+        },
+        "preset block" => match key {
+            "role" | "position" | "depth" | "order" => "Injection",
+            _ => "Content",
+        },
+        "author's note" => match key {
+            "note" => "Text",
+            _ => "Placement",
+        },
+        "vector memory" => match key {
+            "template" => "Template",
+            _ => "Settings",
+        },
+        _ => "",
+    }
+}
 
 /// The `/char` window: every field of the card as a scrollable form.
 pub fn draw_card_modal(
@@ -37,33 +78,13 @@ pub fn draw_card_modal(
         let rect = centered(area, w, h);
         f.render_widget(Clear, rect);
 
-        let title: Line<'static> = match &m.tabs {
-            // Page tabs in the title, like `/prompt`'s: the showing page
-            // is highlighted, the rest plain.
-            Some((labels, current)) => {
-                let on = theme.menu_selected();
-                let mut spans: Vec<Span<'static>> =
-                    vec![Span::raw(format!(" {} ", m.title.to_uppercase()))];
-                for (i, label) in labels.iter().enumerate() {
-                    if i > 0 {
-                        spans.push(Span::raw(" "));
-                    }
-                    let style = if i == *current { on } else { Style::default() };
-                    spans.push(Span::styled(format!(" {label} "), style));
-                }
-                if m.dirty() {
-                    spans.push(Span::raw(" (modified) "));
-                }
-                Line::from(spans)
-            }
-            None => {
-                let t = if m.dirty() {
-                    format!(" {} (modified) ", m.title.to_uppercase())
-                } else {
-                    format!(" {} ", m.title.to_uppercase())
-                };
-                Line::from(t)
-            }
+        let title: Line<'static> = {
+            let t = if m.dirty() {
+                format!(" {} (modified) ", m.title)
+            } else {
+                format!(" {} ", m.title)
+            };
+            Line::from(t)
         };
         // Bottom edge: the vim mode (when vim modes are on) and the main keys.
         let mut bottom: Vec<Span<'static>> = Vec::new();
@@ -81,22 +102,40 @@ pub fn draw_card_modal(
                     }
                 }
             };
-            // The tag sits on the window's bottom border, filled.
-            let style = Style::default()
-                .fg(theme.badge_fg)
-                .bg(color)
-                .add_modifier(Modifier::BOLD);
+            // The tag sits on the window's bottom border in its role
+            // colour (bold), matching the chat composer's quiet mode tag.
+            let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
             bottom.push(Span::styled(tag, style));
         }
-        let page_hint = if m.tabs.is_some() {
-            "Tab page \u{b7} "
-        } else {
-            ""
-        };
+        // `/config`: show a quiet unsaved marker and live YAML validity on the
+        // bottom border, next to the mode and keys.
+        let numbered_win = m.fields.len() == 1 && m.fields[0].key == "config";
+        if numbered_win {
+            let text = if m.input.mode == Mode::Command {
+                m.input.command_text().to_string()
+            } else {
+                m.fields[0].text.clone()
+            };
+            let (word, color) = if crate::config::parse_text(&text).is_ok() {
+                ("valid", theme.success)
+            } else {
+                ("error", theme.error)
+            };
+            if m.dirty() {
+                bottom.push(Span::styled(" unsaved \u{b7} ", theme.muted_style()));
+            } else {
+                bottom.push(Span::raw(" "));
+            }
+            bottom.push(Span::styled(
+                format!("YAML {word}"),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ));
+            bottom.push(Span::raw(" "));
+        }
         let hint = if on_pick {
-            format!(" \u{2190}/\u{2192} change \u{b7} \u{2191}/\u{2193} move \u{b7} {page_hint}Ctrl+S save \u{b7} Esc cancel ")
+            " \u{2190}/\u{2192} change \u{b7} \u{2191}/\u{2193} move \u{b7} Ctrl+S save \u{b7} Esc cancel "
         } else {
-            format!(" {page_hint}Ctrl+S save \u{b7} :wq save & close \u{b7} Esc cancel ")
+            " Ctrl+S save \u{b7} :wq save & close \u{b7} Esc cancel "
         };
         bottom.push(Span::styled(hint, theme.hint_style()));
         let panel = Panel::plain()
@@ -173,15 +212,24 @@ pub fn draw_card_modal(
         let mut cursor_col = 0usize;
         let mut cursor_row0 = false;
         let mut lineno = 0usize;
+        let mut last_group = "";
 
         for (i, fld) in m.fields.iter().enumerate() {
             let focused = i == m.focus;
+            let group = field_group(&m.title, fld.key);
+            if !group.is_empty() && group != last_group {
+                last_group = group;
+                lines.push(Line::from(Span::styled(
+                    format!(" {group}").to_uppercase(),
+                    Style::default().fg(theme.muted).add_modifier(Modifier::BOLD),
+                )));
+                owners.push((i, None));
+            }
+            let marker = cursor(focused);
             let head_style = if focused {
                 theme.menu_selected()
             } else if fld.editable {
                 Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD)
             } else {
                 dim.add_modifier(Modifier::BOLD)
             };
@@ -192,23 +240,41 @@ pub fn draw_card_modal(
                     cursor_row0 = false;
                 }
                 let value_style = if focused {
-                    Style::default()
-                        .fg(theme.warning)
-                        .add_modifier(Modifier::BOLD)
+                    theme.menu_selected()
                 } else {
                     Style::default()
                 };
                 lines.push(Line::from(vec![
-                    Span::styled(format!(" {:<8} ", fld.label), head_style),
+                    Span::styled(format!("{marker} {:<10}", fld.label), head_style),
                     Span::raw("  "),
                     Span::styled(format!("\u{2039} {} \u{203a}", m.shown(i)), value_style),
                 ]));
                 owners.push((i, Some(0)));
                 continue;
             }
-            let mut head = vec![Span::styled(format!(" {} ", fld.label), head_style)];
+            let mut head = vec![Span::styled(
+                format!("{marker} {:<16}", fld.label),
+                head_style,
+            )];
             if !fld.editable {
-                head.push(Span::styled("  (read only)".to_string(), dim));
+                head.push(Span::styled("(read only)".to_string(), dim));
+            }
+            // Validation/status sits beside the focused field, not on a
+            // separate strip far below it.
+            if focused && !m.note.is_empty() {
+                let used = cols_of(&format!("{marker} {:<16}", fld.label))
+                    + if fld.editable { 0 } else { 12 };
+                let room = (body.width as usize).saturating_sub(used + 2);
+                if room > 6 {
+                    let note_style = if m.note_err {
+                        Style::default().fg(theme.error)
+                    } else {
+                        Style::default().fg(theme.muted)
+                    };
+                    let lead = if m.note_err { " ! " } else { "   " };
+                    let note = fit_cols(&format!("{lead}{}", m.note), room);
+                    head.push(Span::styled(note, note_style));
+                }
             }
             lines.push(Line::from(head));
             owners.push((i, None));
@@ -391,13 +457,23 @@ pub fn draw_card_modal(
                     );
                 }
             }
-        } else if !m.note.is_empty() {
+        } else if numbered_win && !m.note.is_empty() {
+            // `/config` keeps its unsaved/syntax guard in the footer where it
+            // is always visible, even when the focused line has scrolled.
             let color = if m.note_err { theme.error } else { theme.muted };
             f.render_widget(
                 Paragraph::new(Span::styled(
                     fit_cols(&format!(" {}", m.note), inner.width as usize),
                     Style::default().fg(color),
                 )),
+                note_rect,
+            );
+        } else if total > view_h {
+            // Scroll position only when the form actually overflows.
+            let info = format!(" {}-{}/{} ", scroll + 1, end, total);
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(info, theme.muted_style())))
+                    .alignment(ratatui::layout::Alignment::Right),
                 note_rect,
             );
         }

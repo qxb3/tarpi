@@ -12,8 +12,11 @@ use ratatui::layout::Rect;
 
 #[derive(Debug, Clone)]
 pub struct Layout {
-    /// Where the chat's lines were drawn (clicks, wheel, swipe).
+    /// The full transcript hit area (clicks, wheel, swipe).
     pub msg_area: Rect,
+    /// Screen column where the centered transcript text starts (swipe/branch
+    /// counters are measured from here).
+    pub msg_text_x: u16,
     /// The "send" button, while the box shows one.
     pub send_btn: Rect,
     /// The extra "Card save" button, while a card greeting is edited.
@@ -62,6 +65,7 @@ impl Default for Layout {
     fn default() -> Layout {
         Layout {
             msg_area: Rect::default(),
+            msg_text_x: 0,
             send_btn: Rect::default(),
             card_btn: Rect::default(),
             input_area: Rect::default(),

@@ -1,113 +1,97 @@
-//! The chat screen, as components: the title bar, the messages, the composer
-//! and the status row (`draw_chat` stacks them): a badge title bar, a boxed
-//! input with buttons beside it and a status row under it.
+//! The chat screen, as components: one quiet header row, readable messages,
+//! a single bordered composer with border actions, and a shared status line.
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
 use super::editor::{input_row, layout_input};
 use super::frame::FrameLayout;
-use super::text::{cols_of, group_digits};
-use super::widgets::{draw_button, draw_flat_button, Component};
-use crate::app::{
-    App, ChatStats, Layout as AppLayout, RenderState,
-};
+use super::text::{cols_of, fit_cols, group_digits};
+use super::widgets::{render_status_line, Component};
+use crate::app::{App, ChatStats, Layout as AppLayout, RenderState};
 use crate::input::Mode;
-use crate::theme::{self, Theme};
+use crate::theme::{self, Role, Theme};
 
-/// Width of the Send button next to the input box.
-pub const BTN_W: u16 = 10;
-/// Wider button column while the extra "Card save" button is shown.
-pub const CARD_BTN_W: u16 = 13;
-/// Button column on narrow screens (4 letters and the border).
-pub const NARROW_BTN_W: u16 = 6;
 
-// ---------------------------------------------------------------- title bar
+// ---------------------------------------------------------------- header
 
-/// The one row above the chat: a filled version badge and the rest in grey.
+/// One quiet row: chat path on the left, connection dot + backend label on
+/// the right. No version badge, persona or model clutter.
 pub struct TitleBar<'a> {
     pub app: &'a App,
-}
-
-impl TitleBar<'_> {
-    /// The badge and grey text, with the API in red when it
-    /// does not answer.
-    fn badge_spans(&self, theme: Theme, width: usize) -> Vec<Span<'static>> {
-        let badge_full: &'static str = concat!(" tarpi ", env!("CARGO_PKG_VERSION"), " ");
-        let badge_short: &'static str = " tarpi ";
-        // Start-up (see `App::startup_pick`): no chat is open yet, so no name.
-        let who = if self.app.ui.startup_pick {
-            String::new()
-        } else {
-            format!(" {}/{}", self.app.chat_session.character.name, self.app.chat_session.chat.file())
-        };
-        let opts = if self.app.ui.startup_pick {
-            [who.clone(), who.clone(), who.clone()]
-        } else {
-            [
-                format!(
-                    "{} \u{2022} {} \u{2022} {}",
-                    who,
-                    self.app.persona_label(),
-                    self.app.model_label()
-                ),
-                format!("{} \u{2022} {}", who, self.app.persona_label()),
-                who.clone(),
-            ]
-        };
-        let mut pick: Option<(&'static str, String)> = None;
-        for b in [badge_full, badge_short] {
-            for r in opts.iter() {
-                if cols_of(b) + cols_of(r) <= width {
-                    pick = Some((b, r.clone()));
-                    break;
-                }
-            }
-            if pick.is_some() {
-                break;
-            }
-        }
-        let (badge, rest) = pick.unwrap_or(("", who.clone()));
-        let mut spans = vec![Span::styled(
-            badge,
-            Style::default()
-                .fg(theme.badge_fg)
-                .bg(theme.badge_bg)
-                .add_modifier(Modifier::BOLD),
-        )];
-        // The connection string (the last part) is red while the API is not alive.
-        let label = self.app.model_label();
-        match rest.strip_suffix(label.as_str()) {
-            Some(head) if self.app.api_down() && !label.is_empty() => {
-                spans.push(Span::styled(
-                    head.to_string(),
-                    Style::default().fg(theme.soft),
-                ));
-                spans.push(Span::styled(label, Style::default().fg(theme.error)));
-            }
-            _ => spans.push(Span::styled(rest, Style::default().fg(theme.soft))),
-        }
-        spans
-    }
 }
 
 impl Component for TitleBar<'_> {
     fn render(&mut self, f: &mut Frame, area: Rect) {
         let theme = theme::current();
         let width = area.width as usize;
-        let spans = self.badge_spans(theme, width);
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
+        if width == 0 || area.height == 0 {
+            return;
+        }
+        let path = if self.app.ui.startup_pick {
+            String::new()
+        } else {
+            format!(
+                "{}/{}",
+                self.app.chat_session.character.name,
+                self.app.chat_session.chat.file()
+            )
+        };
+        let backend = self.app.backend_label();
+        let down = self.app.api_down();
+        let dot_style = Style::default().fg(if down { theme.error } else { theme.success });
+        let label_style = Style::default().fg(if down { theme.error } else { theme.muted });
+
+        // Breakpoints: wide and medium keep the backend label when it fits;
+        // narrow and minimal keep only the connection dot. Drop the label
+        // first, then the dot, before crowding the chat path.
+        let full = format!("● {backend}");
+        let show_label = width >= 100;
+        let path_need = if path.is_empty() {
+            0
+        } else {
+            cols_of(&path) + 2
+        };
+        let right_w = if show_label && path_need + cols_of(&full) <= width {
+            Some(cols_of(&full))
+        } else if path.is_empty() || (width >= 10 && path_need < width) {
+            Some(1)
+        } else {
+            None
+        };
+        let left_room = width.saturating_sub(right_w.unwrap_or(0) + if right_w.is_some() { 2 } else { 0 });
+        let path = fit_cols(&path, left_room.max(1));
+        if !path.is_empty() {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(path, Style::default().fg(theme.fg)))),
+                area,
+            );
+        }
+        if let Some(rw) = right_w {
+            let use_label = rw > 1;
+            let spans = if use_label {
+                vec![
+                    Span::styled("● ", dot_style),
+                    Span::styled(backend, label_style),
+                ]
+            } else {
+                vec![Span::styled("●", dot_style)]
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(spans)).alignment(Alignment::Right),
+                area,
+            );
+        }
     }
 }
 
 // ---------------------------------------------------------------- messages
 
-/// The chat itself: the wrapped messages, scrolled. It keeps the scroll
-/// position while text streams in below, and remembers where each message
-/// went for the mouse (`app.ui.layout.line_map`, `app.ui.layout.msg_area`).
+/// The chat transcript: wrapped messages, centered at a readable measure on
+/// wide terminals, scrolled and mapped for the mouse.
 pub struct MessageView<'a> {
     pub app: &'a App,
     pub render: &'a mut RenderState,
@@ -118,19 +102,25 @@ pub struct MessageView<'a> {
 
 impl MessageView<'_> {
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
-        // One blank row above and below the messages, to space them off the top
-        // bar and the input box (skipped when the terminal is too short): a
-        // message starting flush with the top edge reads as clipped.
         let pad: u16 = if area.height >= 5 { 1 } else { 0 };
-        // The messages sit one column in, with a margin either side.
-        let (mx, mw) = (area.x + 1, area.width.saturating_sub(2));
+        // Readable max measure (~90 columns) on wide terminals; a one-cell
+        // gutter on narrower ones.
+        const MAX_MEASURE: u16 = 90;
+        let (mx, mw) = if area.width > MAX_MEASURE + 2 {
+            (area.x + (area.width - MAX_MEASURE) / 2, MAX_MEASURE)
+        } else {
+            (area.x + 1, area.width.saturating_sub(2).max(1))
+        };
+        let msg_h = area.height.saturating_sub(2 * pad);
         let msg_area = Rect::new(
             mx,
             area.y + pad,
             mw,
-            area.height.saturating_sub(2 * pad),
+            msg_h,
         );
-        // Start-up: the character window is all there is; no chat shows behind it.
+        // The whole transcript band (including the centering gutter) is a
+        // click target; only the text itself is centered to the measure.
+        let hit_area = Rect::new(area.x, area.y + pad, area.width, msg_h);
         let lines = if self.app.ui.startup_pick {
             Vec::new()
         } else {
@@ -141,8 +131,6 @@ impl MessageView<'_> {
         let h = msg_area.height as usize;
         self.layout.viewport_h = h;
         let total = lines.len();
-        // Scrolled up while text streams in below: keep what is on screen where
-        // it is (the view grows downwards) instead of letting it ride upwards.
         if *self.scroll > 0 && self.layout.last_total > 0 && total != self.layout.last_total {
             *self.scroll = (*self.scroll as i64 + total as i64 - self.layout.last_total as i64)
                 .max(0) as usize;
@@ -152,7 +140,6 @@ impl MessageView<'_> {
         if *self.scroll > max_scroll {
             *self.scroll = max_scroll;
         }
-        // Bring a just-selected / just-opened message into view.
         if let Some(idx) = self.app.ui.reveal {
             *self.reveal_consumed = true;
             if let Some(&(_, s, e)) = self.layout.line_map.iter().find(|(i, _, _)| *i == idx) {
@@ -169,26 +156,22 @@ impl MessageView<'_> {
         let start = end.saturating_sub(h);
         let visible: Vec<Line<'static>> = lines[start..end].to_vec();
         f.render_widget(Paragraph::new(visible), msg_area);
-        self.layout.msg_area = msg_area;
+        self.layout.msg_area = hit_area;
+        self.layout.msg_text_x = mx;
         self.layout.view_start = start;
     }
 }
 
 // --------------------------------------------------------------- composer
 
-/// The input box and its buttons beside it.
-/// [`InputBox::new`] works out the height it wants, so the screen can be laid
-/// out before it draws.
+/// The bordered composer. Its bottom border carries only the mode and the
+/// action(s): Send / Stop / Save (plus Card save while editing a greeting).
 pub struct InputBox<'a> {
     app: &'a App,
     inner_w: usize,
     theme: Theme,
     narrow: bool,
     card_btn: bool,
-    flat_card: bool,
-    btn_w: u16,
-    btn_label: &'static str,
-    btn_color: ratatui::style::Color,
     text_chars: Vec<char>,
     lines: Vec<String>,
     starts: Vec<usize>,
@@ -204,26 +187,10 @@ pub struct InputBox<'a> {
 }
 
 impl<'a> InputBox<'a> {
-    pub fn new(
-        app: &'a App,
-        width: u16,
-        height: u16,
-        narrow: bool,
-        short: bool,
-    ) -> InputBox<'a> {
+    pub fn new(app: &'a App, width: u16, height: u16, narrow: bool, _short: bool) -> InputBox<'a> {
         let theme = theme::current();
         let card_btn = app.card_edit_available();
-        // Flat buttons take one row each on short screens.
-        let flat_card = card_btn && short;
-        let btn_w = if narrow {
-            NARROW_BTN_W
-        } else if card_btn {
-            CARD_BTN_W
-        } else {
-            BTN_W
-        };
-        let inner_w = width.saturating_sub(2 + btn_w).max(1) as usize;
-        // A `:s/pat/new` being typed shows the text as it would look afterwards.
+        let inner_w = width.saturating_sub(2).max(1) as usize;
         let live = app.chat_session.input.command_live();
         let view_text: String = match live.as_ref().and_then(|l| l.text.as_deref()) {
             Some(t) => t.to_string(),
@@ -231,8 +198,8 @@ impl<'a> InputBox<'a> {
         };
         let (lines, (cur_row, cur_col), starts) =
             layout_input(&view_text, app.chat_session.input.cursor, inner_w);
-        // Editing an existing message gets a taller box,
-        // but never so tall that fewer than two message rows are left.
+        // Editing an existing message gets a taller box, but never so tall
+        // that fewer than two message rows are left.
         let room = (height as usize).saturating_sub(6).max(1);
         let wanted_rows = if app.is_editing() {
             ((height as usize).saturating_sub(5) * 2 / 3).max(6)
@@ -240,74 +207,25 @@ impl<'a> InputBox<'a> {
             6
         };
         let max_rows = wanted_rows.min(room).max(1);
-        // Two stacked bordered buttons need 6 rows (3 each), so the box is at
-        // least 4 text rows.
-        let wanted_min = if flat_card {
-            2
-        } else if card_btn {
-            4
-        } else {
-            1
-        };
+        let wanted_min = if app.is_editing() { 4 } else { 1 };
         let min_rows = wanted_min.min(max_rows);
         let visible = lines.len().clamp(min_rows, max_rows);
         let chrome = 2;
-
         let selection = app.chat_session.input.selection();
         let found: Vec<(usize, usize)> = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
         let replaced = live.as_ref().is_some_and(|l| l.text.is_some());
-        // Spell check only the plain text, not a `:s` preview being typed.
         let misspelled = if live.is_none() {
             app.spell_marks(&view_text)
         } else {
             Vec::new()
         };
         let text_chars: Vec<char> = view_text.chars().collect();
-
-        let editing = app.is_editing();
-        let generating = app.is_generating();
-        let (btn_label, btn_color) = {
-            // Buttons are labels on a block: the wide ones keep a space
-            // each side, the narrow ones do not.
-            let label = if editing {
-                if narrow {
-                    "Save"
-                } else {
-                    " Save "
-                }
-            } else if generating {
-                if narrow {
-                    "Stop"
-                } else {
-                    " Stop "
-                }
-            } else if narrow {
-                "Send"
-            } else {
-                " Send "
-            };
-            (
-                label,
-                if editing {
-                    theme.success
-                } else if generating {
-                    theme.warning
-                } else {
-                    theme.accent
-                },
-            )
-        };
-
         InputBox {
             app,
             inner_w,
             theme,
             narrow,
             card_btn,
-            flat_card,
-            btn_w,
-            btn_label,
-            btn_color,
             text_chars,
             lines,
             starts,
@@ -328,67 +246,81 @@ impl<'a> InputBox<'a> {
         self.visible as u16 + self.chrome
     }
 
-    /// The mode tag shown at the bottom-left of the boxed field, with its colour.
-    fn mode_tag(&self) -> (&'static str, ratatui::style::Color) {
-        // While an impersonation streams into the box it owns it,
-        // whatever vim mode the box is in underneath.
-        if self.app.impersonating() {
-            return (" IMPERSONATING ", self.theme.warning);
+    /// The mode label and its semantic role colour.
+    fn mode_tag(&self) -> Option<(&'static str, Color)> {
+        if !self.app.chat_session.vim {
+            return None;
         }
-        match self.app.chat_session.input.mode {
-            Mode::Insert => (" INSERT ", self.theme.success),
-            Mode::Normal => (" NORMAL ", self.theme.special),
-            Mode::Command => (" COMMAND ", self.theme.info),
+        if self.app.impersonating() {
+            return Some(("IMPERSONATING", self.theme.warning));
+        }
+        Some(match self.app.chat_session.input.mode {
+            Mode::Insert => ("INSERT", self.theme.success),
+            Mode::Normal => ("NORMAL", self.theme.special),
+            Mode::Command => ("COMMAND", self.theme.info),
             Mode::Visual => {
                 if self.app.chat_session.input.visual_linewise() {
-                    (" V-LINE ", self.theme.warning)
+                    ("V-LINE", self.theme.warning)
                 } else {
-                    (" VISUAL ", self.theme.warning)
+                    ("VISUAL", self.theme.warning)
                 }
             }
+        })
+    }
+
+    fn action_label(&self) -> &'static str {
+        if self.app.is_editing() {
+            if self.narrow { "Save" } else { " Save " }
+        } else if self.app.is_generating() {
+            if self.narrow { "Stop" } else { " Stop " }
+        } else if self.narrow {
+            "Send"
+        } else {
+            " Send \u{21b5} "
         }
     }
 
-    /// The boxed frame of the Default theme. Its colour says what the box is
-    /// doing: editing, generating, or neither.
-    fn frame_block(&self) -> Block<'static> {
-        let color = if self.app.is_editing() {
+    /// The action's role colour: cyan idle, yellow Stop, green Save. The
+    /// composer border itself stays quiet in every state.
+    fn action_color(&self) -> Color {
+        if self.app.is_editing() {
             self.theme.success
         } else if self.app.is_generating() {
             self.theme.warning
         } else {
             self.theme.accent
-        };
-        let mut block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(self.theme.border)
-            .border_style(Style::default().fg(color));
-        // The mode tag only exists with vim mode (config `vim.enabled`).
-        if self.app.chat_session.vim {
-            let (tag, tag_color) = self.mode_tag();
-            block = block.title_bottom(Line::from(Span::styled(
-                tag,
-                Style::default()
-                    .fg(self.theme.badge_fg)
-                    .bg(tag_color)
-                    .add_modifier(Modifier::BOLD),
-            )));
         }
-        block
+    }
+
+    fn card_label(&self) -> &'static str {
+        if self.narrow { "Card" } else { " Card save " }
+    }
+
+    /// Put a label on the composer's bottom border and return its click rect.
+    fn border_label(
+        f: &mut Frame,
+        area: Rect,
+        start: usize,
+        text: &str,
+        style: Style,
+    ) -> Rect {
+        let y = area.y + area.height.saturating_sub(1);
+        let x = area.x + 1 + start as u16;
+        let r = Rect::new(x, y, cols_of(text) as u16, 1);
+        f.render_widget(Paragraph::new(Span::styled(text.to_string(), style)), r);
+        r
     }
 }
 
 impl InputBox<'_> {
     pub fn render(&mut self, f: &mut Frame, area: Rect, layout: &mut AppLayout) {
-        let row =
-            Layout::horizontal([Constraint::Min(1), Constraint::Length(self.btn_w)]).split(area);
-        let input_area = row[0];
-        let btn_area = row[1];
-        let block = self.frame_block();
-        let text_area = self.theme.input_inner(input_area);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(self.theme.border)
+            .border_style(self.theme.window_border(true));
+        let text_area = self.theme.input_inner(area);
         let max_first = self.lines.len().saturating_sub(self.visible);
         let first_row = match self.app.input_scroll() {
-            // Scrolled by hand (mouse wheel over the box): the cursor may be out of view.
             Some(s) => s.min(max_first),
             None if self.lines.len() > self.visible => (self.cur_row + 1)
                 .saturating_sub(self.visible)
@@ -410,53 +342,71 @@ impl InputBox<'_> {
                     &self.misspelled,
                     &[],
                 ),
-                // The box is taller than its text (the "Card save" button and
-                // short screens set a minimum height): the rows below are blank.
                 _ => Line::from(""),
             })
             .collect();
-        f.render_widget(block, input_area);
+        f.render_widget(block, area);
         f.render_widget(Paragraph::new(shown), text_area);
-
-        // Send / Stop / Save button, vertically centred beside the box.
-        if self.flat_card {
-            // Short screen (or flat buttons): two one-row buttons.
-            let parts = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(0),
-            ])
-            .split(btn_area);
-            let card_label = if self.narrow { "Card" } else { " Card save " };
-            draw_flat_button(f, parts[0], card_label, self.theme.special);
-            draw_flat_button(f, parts[1], self.btn_label, self.btn_color);
-            layout.card_btn = parts[0];
-            layout.send_btn = parts[1];
-        } else if self.card_btn {
-            let parts =
-                Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).split(btn_area);
-            draw_button(
-                f,
-                parts[0],
-                if self.narrow { "Card" } else { " Card save " },
-                self.theme.special,
-            );
-            draw_button(f, parts[1], self.btn_label, self.btn_color);
-            layout.card_btn = parts[0];
-            layout.send_btn = parts[1];
-        } else {
-            draw_button(f, btn_area, self.btn_label, self.btn_color);
-            layout.card_btn = Rect::default();
-            layout.send_btn = btn_area;
-        }
-        layout.input_area = input_area;
+        layout.input_area = area;
         layout.input_text_area = text_area;
         layout.input_first_row = first_row;
+        layout.send_btn = Rect::default();
+        layout.card_btn = Rect::default();
+
+        // Border actions: only the essentials live here.
+        let inner_w = area.width.saturating_sub(2) as usize;
+        if inner_w == 0 {
+            return;
+        }
+        let action_style = Style::default()
+            .fg(self.action_color())
+            .add_modifier(Modifier::BOLD);
+        let mut action = self.action_label();
+        if cols_of(action) > inner_w {
+            let trimmed = action.trim();
+            action = if cols_of(trimmed) <= inner_w {
+                trimmed
+            } else {
+                Box::leak(fit_cols(trimmed, inner_w).into_boxed_str())
+            };
+        }
+        let mut right = cols_of(action);
+        let action_start = inner_w.saturating_sub(right);
+        let action_rect = Self::border_label(f, area, action_start, action, action_style);
+        layout.send_btn = action_rect;
+        right = action_start;
+
+        // Card save appears only while editing a greeting; drop it before
+        // crowding the action.
+        if self.card_btn && self.app.is_editing() {
+            let card = self.card_label();
+            let padding = 1usize;
+            if right >= cols_of(card) + padding + 2 {
+                let start = right - padding - cols_of(card);
+                let rect = Self::border_label(
+                    f,
+                    area,
+                    start,
+                    card,
+                    self.theme.menu_selected(),
+                );
+                layout.card_btn = rect;
+                right = start;
+            }
+        }
+
+        // Mode tag at the left, only if there is room around it.
+        if let Some((tag, color)) = self.mode_tag() {
+            let label = format!(" {tag} ");
+            if cols_of(&label) + 3 <= right {
+                let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+                Self::border_label(f, area, 1, &label, style);
+            }
+        }
     }
 }
 
 impl InputBox<'_> {
-    /// Where the text cursor goes, when it is on screen.
     fn cursor(&self, layout: &AppLayout) -> Option<(u16, u16)> {
         if self.app.chat_session.input.mode == Mode::Command {
             return None;
@@ -475,20 +425,25 @@ impl InputBox<'_> {
 
 // ------------------------------------------------------------ status row
 
-/// The quiet row under the composer: the status and the chat totals on the
-/// right. A message (an error, a scroll position) takes the left end.
+/// The quiet row under the composer: transient status/connection on the left,
+/// message/token totals on the right. Errors use the red role plus text.
 pub struct StatusBar<'a> {
     pub app: &'a App,
 }
 
 impl StatusBar<'_> {
-    /// `Some(pos)` when the `:` command line is open: where the cursor goes.
     pub fn render(&mut self, f: &mut Frame, area: Rect, layout: &mut AppLayout) -> Option<(u16, u16)> {
         let theme = theme::current();
         layout.scroll_below_area = Rect::default();
-        let (status, is_err) = self.app.status_line();
-        // The "↓ n lines below" prefix, clickable (see `on_mouse`), drawn
-        // in the same style as the rest of the status line.
+        let (mut status, is_err) = self.app.status_line();
+        // Quiet generation state when no more important message is showing.
+        if status.is_empty() && self.app.is_generating() {
+            status = if self.app.impersonating() {
+                "generating impersonation\u{2026}".to_string()
+            } else {
+                "generating\u{2026}".to_string()
+            };
+        }
         let below = (self.app.chat_session.scroll > 0)
             .then(|| format!("\u{2193} {} lines below", self.app.chat_session.scroll));
         let status_line = match (&below, status.is_empty()) {
@@ -496,10 +451,10 @@ impl StatusBar<'_> {
             (Some(b), false) => format!("{b}  \u{b7}  {status}"),
             (None, _) => status.clone(),
         };
+
         // The `:` command line takes over this row while it is open.
         if self.app.chat_session.input.mode == Mode::Command {
             let w = area.width as usize;
-            // Keep the end of a long command in view (one column for the ':').
             let mut shown_cmd: Vec<char> = Vec::new();
             let mut used = 0usize;
             for c in self.app.chat_session.input.command_text().chars().rev() {
@@ -515,7 +470,7 @@ impl StatusBar<'_> {
             let cursor = (area.x + 1 + used as u16, area.y);
             f.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled(":", Style::default().fg(theme.info)),
+                    Span::styled(":", theme.role_style(Role::Info)),
                     Span::raw(cmd_str),
                 ])),
                 area,
@@ -528,11 +483,7 @@ impl StatusBar<'_> {
                 };
                 let iw = cols_of(&info);
                 if used + 2 + iw + 2 <= w {
-                    let color = if l.count == 0 {
-                        theme.error
-                    } else {
-                        theme.warning
-                    };
+                    let color = if l.count == 0 { theme.error } else { theme.warning };
                     f.render_widget(
                         Paragraph::new(Line::from(Span::styled(info, Style::default().fg(color))))
                             .alignment(Alignment::Right),
@@ -543,14 +494,11 @@ impl StatusBar<'_> {
             return Some(cursor);
         }
 
-        // The chat totals on the right are worked out first, so the session
-        // line on the left can leave room for them.
         let ChatStats {
             messages: msgs,
             tokens,
             exact,
         } = self.app.stats();
-        // Exact counts (from the server's tokenizer) show in full; estimates as ~1.2k.
         let tok = if exact {
             group_digits(tokens)
         } else if tokens >= 1_000_000 {
@@ -566,46 +514,47 @@ impl StatusBar<'_> {
             if msgs == 1 { "message" } else { "messages" },
             tok
         );
-        let stats_w = cols_of(&stats);
+        // Narrow screens hide the counters; the status message has the row.
+        let show_stats = area.width >= 60;
 
         let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut left_w = 0usize;
         let mut tag_w = 0usize;
         if self.app.chat_session.chat.is_one_shot() {
-            let tag = "ONE SHOT MODE";
+            let tag = "one-shot \u{b7} read-only";
             tag_w += cols_of(tag);
-            spans.push(Span::styled(tag, Style::default().fg(theme.muted)));
+            spans.push(Span::styled(tag, theme.muted_style()));
             if !status_line.is_empty() {
                 let sep = "  \u{b7}  ";
                 tag_w += cols_of(sep);
-                spans.push(Span::styled(sep, Style::default().fg(theme.muted)));
+                spans.push(Span::styled(sep, theme.muted_style()));
             }
         }
-        left_w += tag_w + cols_of(&status_line);
+        let left_w = tag_w + cols_of(&status_line);
         let rest_style = if is_err {
-            Style::default().fg(theme.error)
+            theme.role_style(Role::Error)
         } else {
-            Style::default().fg(theme.muted)
+            theme.muted_style()
         };
-        if let Some(b) = &below {
-            let bw = (cols_of(b) as u16).min(area.width.saturating_sub(tag_w as u16));
-            layout.scroll_below_area =
-                Rect::new(area.x + tag_w as u16, area.y, bw, area.height.min(1));
+        if is_err && !status_line.is_empty() {
+            spans.push(Span::styled("! ", rest_style));
         }
-        spans.push(Span::styled(status_line, rest_style));
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
-
-        // The totals on the right of the same row, when there is room.
-        if left_w + 3 + stats_w <= area.width as usize {
-            f.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    stats,
-                    Style::default().fg(theme.muted),
-                )))
-                .alignment(Alignment::Right),
-                area,
+        if let Some(b) = &below {
+            let bw = (cols_of(b) as u16).min(area.width.saturating_sub((tag_w + if is_err { 2 } else { 0 }) as u16));
+            layout.scroll_below_area = Rect::new(
+                area.x + (tag_w + if is_err { 2 } else { 0 }) as u16,
+                area.y,
+                bw,
+                area.height.min(1),
             );
         }
+        spans.push(Span::styled(status_line, rest_style));
+        let right = if show_stats {
+            Some(Span::styled(stats, theme.muted_style()))
+        } else {
+            None
+        };
+        let _ = left_w;
+        render_status_line(f, area, spans, right);
         None
     }
 }
@@ -616,7 +565,7 @@ impl StatusBar<'_> {
 pub struct ChatAreas {
     /// The space the dialogs sit in (the messages' rows, with a small margin).
     pub modal: Rect,
-    /// The input box itself, without the buttons beside it (menus open above it).
+    /// The input box itself (menus open above it).
     pub input_area: Rect,
     /// The top row menus may use (the top of the messages).
     pub menu_top: u16,
@@ -635,9 +584,9 @@ pub fn draw_chat(
     frame: &mut FrameLayout,
 ) -> ChatAreas {
     let area = f.area();
-    // Small screens: narrow ones get shorter buttons and a shorter title bar,
-    // short ones a flat "Card save" button and a smaller input box.
-    let narrow = area.width < 44;
+    // Breakpoints: wide >=100, medium 60..99 (compact labels), narrow <60
+    // (compact composer actions, no counters), minimal keeps core actions.
+    let narrow = area.width < 60;
     let short = area.height < 16;
 
     let mut input = InputBox::new(app, area.width, area.height, narrow, short);
@@ -674,7 +623,7 @@ pub fn draw_chat(
     let mut status = StatusBar { app };
     let cmd_cursor = status.render(f, chunks[3], &mut frame.layout);
     ChatAreas {
-        modal: modal_area(chunks[1]),
+        modal: modal_area(area),
         input_area,
         menu_top: chunks[1].y,
         input_cursor,
@@ -682,15 +631,12 @@ pub fn draw_chat(
     }
 }
 
-/// The window area the dialogs sit in: the messages' rows, with a margin on
-/// each side (one row above and below when there is room), so the title bar
-/// and the input box stay visible around them. On a very small screen the
-/// dialogs get the whole screen.
+/// The area a modal dialog uses: the screen with a one-cell margin when
+/// there is room, or the whole screen on very small terminals. The modal
+/// backdrop blocks everything behind it.
 pub fn modal_area(area: Rect) -> Rect {
-    let c = area;
-    if c.height >= 6 && c.width >= 12 {
-        let vm = if c.height >= 8 { 1 } else { 0 };
-        Rect::new(c.x + 1, c.y + vm, c.width - 2, c.height - 2 * vm)
+    if area.width >= 12 && area.height >= 8 {
+        Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
     } else {
         area
     }

@@ -19,14 +19,14 @@
 
 use crate::app::SpellMenu;
 use crate::fmttui::{
-    centered, clip, draw_multi, draw_multi_marked, dwidth, multi_edit_key, EditEnd, MultiEdit,
+    centered, clip, draw_multi, draw_multi_marked, multi_edit_key, EditEnd, MultiEdit,
 };
 use crate::input::{Input, Mode};
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
 use crate::spell::Checker;
 use crate::theme;
 use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
-use crate::ui::{place_spell_menu, screen_panel, screen_title, SpellPlace};
+use crate::ui::{modal_backdrop, place_spell_menu, render_status_line, screen_panel, SpellPlace};
 use anyhow::Result;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -568,7 +568,7 @@ impl Tui {
 
     fn book_rows(&self) -> Vec<BRow> {
         let mut r = vec![
-            BRow::Header("Lorebook"),
+            BRow::Header("Settings"),
             BRow::Setting(BF::Name),
             BRow::Setting(BF::Description),
             BRow::Setting(BF::Global),
@@ -1811,59 +1811,81 @@ fn pair_line(
     selected: bool,
     width: usize,
 ) -> Line<'static> {
-    let l = format!("  {:<w$} ", clip(label, label_w), w = label_w);
-    let v = clip(value, width.saturating_sub(label_w + 3));
-    if selected {
-        let line = format!("{}{}", l, v);
-        let pad = " ".repeat(width.saturating_sub(dwidth(&line)));
-        Line::from(Span::styled(
-            format!("{}{}", line, pad),
-            Style::default().fg(theme::badge_fg()).bg(theme::accent()),
-        ))
+    // One quiet selection language: an accent marker and bold label, never a
+    // filled bar. Values keep the terminal foreground.
+    let marker = if selected { "\u{203a}" } else { " " };
+    let label_txt = format!("{:<w$}", clip(label, label_w), w = label_w);
+    let v = clip(value, width.saturating_sub(label_w + 4));
+    let marker_style = if selected {
+        Style::default()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD)
     } else {
-        let vs = if empty {
-            Style::default().fg(theme::muted())
-        } else {
-            Style::default()
-        };
-        Line::from(vec![Span::raw(l), Span::styled(v, vs)])
-    }
-}
-
-fn bar_line(text: &str, selected: bool, dim: bool, width: usize) -> Line<'static> {
-    let t = clip(text, width);
-    if selected {
-        let pad = " ".repeat(width.saturating_sub(dwidth(&t)));
-        Line::from(Span::styled(
-            format!("{}{}", t, pad),
-            Style::default().fg(theme::badge_fg()).bg(theme::accent()),
-        ))
-    } else if dim {
-        Line::from(Span::styled(t, Style::default().fg(theme::muted())))
+        Style::default()
+    };
+    let label_style = if selected {
+        Style::default().add_modifier(Modifier::BOLD)
     } else {
-        Line::from(Span::raw(t))
-    }
+        Style::default()
+    };
+    let vs = if empty {
+        Style::default().fg(theme::muted())
+    } else {
+        Style::default()
+    };
+    Line::from(vec![
+        Span::styled(format!("{marker} "), marker_style),
+        Span::styled(label_txt, label_style),
+        Span::styled(" ", Style::default()),
+        Span::styled(v, vs),
+    ])
 }
 
 impl Tui {
     fn books_line(&self, i: usize, width: usize) -> Line<'static> {
         let b = &self.books[i];
+        let selected = i == self.sels[0];
+        let marker = if selected { "\u{203a} " } else { "  " };
         let mark = if b.enabled { "[x]" } else { "[ ]" };
-        let name_w = (width / 2).clamp(10, 32);
-        let text = format!(
-            " {} {:<nw$} {:>4} entries  {}",
-            mark,
-            clip(&b.name, name_w),
-            b.entries.len(),
-            b.scope(),
-            nw = name_w
-        );
-        let text = if self.outdated.contains(&b.id) {
-            format!("{}  (card changed)", text)
+        // Columns: marker, enabled, name, entry count, scope.
+        let name_w = (width / 2).clamp(8, 32);
+        let marker_style = if selected {
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD)
         } else {
-            text
+            Style::default()
         };
-        bar_line(&text, i == self.sels[0], !b.enabled, width)
+        let mark_style = if b.enabled {
+            Style::default().fg(theme::success())
+        } else {
+            Style::default().fg(theme::muted())
+        };
+        let name_style = if selected {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else if b.enabled {
+            Style::default()
+        } else {
+            Style::default().fg(theme::muted())
+        };
+        let mut scope = b.scope();
+        if self.outdated.contains(&b.id) {
+            scope.push_str("  (card changed)");
+        }
+        let rest = format!(
+            "{:>4} {}  {}",
+            b.entries.len(),
+            if b.entries.len() == 1 { "entry" } else { "entries" },
+            scope
+        );
+        let _ = width;
+        Line::from(vec![
+            Span::styled(marker, marker_style),
+            Span::styled(mark, mark_style),
+            Span::raw(" "),
+            Span::styled(format!("{:<nw$}", clip(&b.name, name_w), nw = name_w), name_style),
+            Span::styled(format!(" {rest}"), Style::default().fg(theme::muted())),
+        ])
     }
 
     fn book_setting_value(&self, f: BF, b: &Book) -> (String, bool) {
@@ -1905,9 +1927,9 @@ impl Tui {
         let selected = idx == self.sels[1];
         match r {
             BRow::Header(h) => Line::from(Span::styled(
-                format!(" {}", h),
+                h.to_string(),
                 Style::default()
-                    .fg(theme::accent())
+                    .fg(theme::muted())
                     .add_modifier(Modifier::BOLD),
             )),
             BRow::Setting(f) => {
@@ -1915,7 +1937,7 @@ impl Tui {
                 pair_line(bf_label(f), 18, &v, empty, selected, width)
             }
             BRow::NoEntries => Line::from(Span::styled(
-                "  (no entries: n adds one)".to_string(),
+                "(no entries: n adds one)".to_string(),
                 Style::default().fg(theme::muted()),
             )),
             BRow::Entry(i) => {
@@ -1934,16 +1956,42 @@ impl Tui {
                 };
                 let label_w = (width / 3).clamp(10, 28);
                 let keys_w = width.saturating_sub(label_w + tag.chars().count() + 12);
-                let text = format!(
-                    "  {} {:<lw$}  {:<kw$}  {}",
-                    mark,
-                    clip(&e.label(), label_w),
-                    clip(&e.keys.join(", "), keys_w),
-                    tag,
-                    lw = label_w,
-                    kw = keys_w
-                );
-                bar_line(&text, selected, !e.enabled, width)
+                let marker = if selected { "\u{203a} " } else { "  " };
+                let marker_style = if selected {
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                let mark_style = if e.enabled {
+                    Style::default().fg(theme::success())
+                } else {
+                    Style::default().fg(theme::muted())
+                };
+                let label_style = if selected {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else if e.enabled {
+                    Style::default()
+                } else {
+                    Style::default().fg(theme::muted())
+                };
+                let rest_style = Style::default().fg(theme::muted());
+                Line::from(vec![
+                    Span::styled(marker, marker_style),
+                    Span::styled(mark, mark_style),
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("{:<lw$}", clip(&e.label(), label_w), lw = label_w),
+                        label_style,
+                    ),
+                    Span::styled("  ", rest_style),
+                    Span::styled(
+                        format!("{:<kw$}", clip(&e.keys.join(", "), keys_w), kw = keys_w),
+                        rest_style,
+                    ),
+                    Span::styled(format!("  {tag}"), rest_style),
+                ])
             }
         }
     }
@@ -2024,7 +2072,7 @@ impl Tui {
         match self.screen {
             Screen::Books => match self.books.get(self.sels[0]) {
                 Some(b) => format!(
-                    "[x] the book is used as its own settings say, [ ] it is never used.  {}: {} of {} entries can fire.",
+                    "[x] used as its settings say, [ ] never used.  {}: {} of {} entries can fire.",
                     b.name,
                     b.usable_count(),
                     b.entries.len()
@@ -2055,6 +2103,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     let help_h: u16 = if area.height >= 14 { 2 } else { 1 };
     let chunks = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(detail_h),
         Constraint::Length(help_h),
@@ -2062,41 +2111,48 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     ])
     .split(area);
 
-    // ---- title
-    let crumb = match (t.screen, &t.cur) {
-        (Screen::Books, _) => " Lorebooks ".to_string(),
-        (Screen::Book, Some(b)) => format!(" Lorebook: {} ", b.name),
-        (Screen::Entry, Some(b)) => {
-            let label = b.entries.get(t.eidx).map(|e| e.label()).unwrap_or_default();
+    // ---- quiet header: breadcrumb left, count/status right
+    let bold = Style::default().fg(theme::fg()).add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(theme::muted());
+    let mut title: Vec<Span<'static>> = vec![Span::styled(" Lorebooks", bold)];
+    let right_text = match (t.screen, &t.cur) {
+        (Screen::Book, Some(b)) => {
+            title.push(Span::styled(" / ", dim));
+            title.push(Span::styled(clip(&b.name, area.width.saturating_sub(24) as usize), bold));
             format!(
-                " {} \u{203a} {} ({}/{}) ",
-                b.name,
-                label,
-                t.eidx + 1,
-                b.entries.len()
+                "{} {} ",
+                b.entries.len(),
+                if b.entries.len() == 1 { "entry" } else { "entries" }
             )
         }
-        _ => " Lorebooks ".to_string(),
+        (Screen::Entry, Some(b)) => {
+            let label = b.entries.get(t.eidx).map(|e| e.label()).unwrap_or_default();
+            title.push(Span::styled(" / ", dim));
+            title.push(Span::styled(clip(&b.name, 20), bold));
+            title.push(Span::styled(" / ", dim));
+            title.push(Span::styled(clip(&label, 24), bold));
+            format!("{} / {} ", t.eidx + 1, b.entries.len())
+        }
+        _ => format!(
+            "{} {} ",
+            t.books.len(),
+            if t.books.len() == 1 { "book" } else { "books" }
+        ),
     };
-    let mut title = vec![screen_title(
-        theme::current(),
-        &clip(crumb.trim(), area.width.saturating_sub(20) as usize),
-    )];
     if t.dirty() {
-        title.push(Span::styled(
-            "  unsaved changes",
-            Style::default().fg(theme::warning()),
-        ));
+        title.push(Span::styled("  \u{b7} unsaved", Style::default().fg(theme::warning())));
     }
-    f.render_widget(Paragraph::new(Line::from(title)), chunks[0]);
+    let right = (!right_text.trim().is_empty())
+        .then(|| Span::styled(right_text, Style::default().fg(theme::muted())));
+    render_status_line(f, chunks[0], title, right);
 
-    // ---- rows
-    let block_title = match t.screen {
-        Screen::Books => " Books ",
-        Screen::Book => " Settings and entries ",
-        Screen::Entry => " Entry ",
-    };
-    let inner = screen_panel(f, chunks[1], block_title.trim(), true);
+    // ---- rows: plain list, no frame, one column inset
+    let inner = Rect::new(
+        chunks[2].x + 1,
+        chunks[2].y,
+        chunks[2].width.saturating_sub(2),
+        chunks[2].height,
+    );
     t.rows_rect = inner;
 
     let h = inner.height as usize;
@@ -2118,11 +2174,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 vec![
                     Line::from(""),
                     Line::from(Span::styled(
-                        "  No lorebooks yet.".to_string(),
+                        "No lorebooks yet.".to_string(),
                         Style::default().fg(theme::muted()),
                     )),
                     Line::from(Span::styled(
-                        "  n  write a new one".to_string(),
+                        "n  write a new one".to_string(),
                         Style::default().fg(theme::muted()),
                     )),
                     Line::from(Span::styled(
@@ -2158,10 +2214,10 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     .wrap(Wrap { trim: false })
                     .style(Style::default().fg(theme::soft())),
                 Rect::new(
-                    chunks[2].x + 1,
-                    chunks[2].y,
-                    chunks[2].width.saturating_sub(2),
-                    chunks[2].height,
+                    chunks[3].x + 1,
+                    chunks[3].y,
+                    chunks[3].width.saturating_sub(2),
+                    chunks[3].height,
                 ),
             );
         }
@@ -2172,11 +2228,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         Paragraph::new(format!(" {}", t.help()))
             .wrap(Wrap { trim: true })
             .style(Style::default().fg(theme::muted())),
-        chunks[3],
+        chunks[4],
     );
 
     // ---- footer: question, message or key hints
-    let footer = chunks[4];
+    let footer = chunks[5];
     let question = match &t.modal {
         Modal::Confirm(Confirm::Leave(_)) => {
             Some(" Save changes? [y] save and leave  [n] discard  [any] cancel".to_string())
@@ -2225,8 +2281,8 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         );
     } else {
         let hints = match t.screen {
-            Screen::Books => " \u{2191}\u{2193} select  Enter open  n new  c from a character  Space on/off  D copy  x/X export  d delete  q quit",
-            Screen::Book => " \u{2191}\u{2193} select  Enter edit/open  Space on/off  n new entry  x/X export  d delete  u undo  s save  q back",
+            Screen::Books => " \u{2191}\u{2193} select  Enter open  n new  c from card  Space on/off  D copy  x/X export  d delete  q quit",
+            Screen::Book => " \u{2191}\u{2193} select  Enter edit/open  Space on/off  n new  x/X export  d delete  u undo  s save  q back",
             Screen::Entry => " \u{2191}\u{2193} select  Enter edit  \u{2190}\u{2192} change  Tab next entry  u undo  s save  q back",
         };
         f.render_widget(
@@ -2274,6 +2330,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if let Modal::Toggle(list, sel) = &t.modal {
         let book = t.cur.as_ref();
         let rect = centered(area, 60, (list.len() as u16 + 4).min(area.height));
+        modal_backdrop(f, area);
         let inner = screen_panel(f, rect, "On for", true);
         let inner_w = inner.width as usize;
         // One row of the window is the hint under the list.
@@ -2286,8 +2343,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .take(vis)
             .map(|(i, (avatar, name))| {
                 let on = book.map(|b| b.has_character(avatar)).unwrap_or(false);
+                let marker = if i == *sel { "\u{203a}" } else { " " };
                 let style = if i == *sel {
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
                 } else if on {
                     Style::default()
                 } else {
@@ -2295,7 +2355,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 };
                 Line::from(Span::styled(
                     clip(
-                        &format!(" {} {}", if on { "[x]" } else { "[ ]" }, name),
+                        &format!("{marker} {} {}", if on { "[x]" } else { "[ ]" }, name),
                         inner_w,
                     ),
                     style,
@@ -2315,6 +2375,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     // ---- characters with a lorebook
     if let Modal::Chars(list, sel) = &t.modal {
         let rect = centered(area, 70, list.len() as u16 + 4);
+        modal_backdrop(f, area);
         let inner = screen_panel(f, rect, "Lorebook of a character", true);
         let inner_w = inner.width as usize;
         let vis = (inner.height as usize).saturating_sub(1).max(1);
@@ -2325,13 +2386,16 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             .skip(start)
             .take(vis)
             .map(|(i, (_, name, n))| {
+                let marker = if i == *sel { "\u{203a}" } else { " " };
                 let style = if i == *sel {
-                    Style::default().fg(theme::badge_fg()).bg(theme::accent())
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                 };
                 Line::from(Span::styled(
-                    clip(&format!(" {:<30} {} entries", clip(name, 30), n), inner_w),
+                    clip(&format!("{marker} {:<30} {} entries", clip(name, 30), n), inner_w),
                     style,
                 ))
             })

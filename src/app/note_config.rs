@@ -1,26 +1,12 @@
 //! The `/note` (Author's Note) and `/config` forms.
 
 use super::App;
-use super::CardModal;
 use super::Comp;
 use super::Note;
 use super::config;
 use super::note;
 
 impl App {
-    /// `/note`: the Author's Note of this chat as a form.
-    pub(super) async fn open_note(&mut self) {
-        let n = Note::from_chat(&self.chat_session.chat);
-        self.ui.windows.set_card_modal(Some(CardModal::note(&n, &self.chat_session.input)));
-        self.ui.windows.set_note_edit(true);
-    }
-
-    /// `/memory`: the vector memory settings as a form of arrow-key rows.
-    pub(super) async fn open_vector(&mut self) {
-        let v = config::load_vector_memory();
-        self.ui.windows.set_card_modal(Some(CardModal::vector(&v, &self.chat_session.input)));
-        self.ui.windows.set_vector_edit(true);
-    }
 
     /// Ctrl+S in the vector memory form: write the settings to
     /// `vector-memory.yaml`. The next reply's prompt uses them.
@@ -79,15 +65,6 @@ impl App {
             self.card_note(msg, false);
         }
         self.set_status(msg, false);
-    }
-
-    /// `/config`: `config.yaml` in a window, edited with the same vim modes
-    /// as the chat box (when `vim.enabled`). Ctrl+S / `:w` / Save checks it,
-    /// writes it and applies it to this running screen (see `apply_config`).
-    pub(super) async fn open_config(&mut self) {
-        let text = config::read_text_async(&self.runtime.services).await;
-        self.ui.windows.set_card_modal(Some(CardModal::config(&text, &self.chat_session.input)));
-        self.ui.windows.set_config_edit(true);
     }
 
     /// Ctrl+S in the `/config` window: check the YAML, write it to
