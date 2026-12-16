@@ -97,11 +97,6 @@ impl Theme {
         }
     }
 
-    /// The theme the screens draw with right now.
-    pub fn current() -> Theme {
-        Theme::default_theme()
-    }
-
     // ---- the input box -------------------------------------------------
 
     /// Where the text of the input goes and how much room it has, inside the
@@ -219,9 +214,27 @@ impl Theme {
     }
 }
 
-/// The theme the next frame draws with.
+thread_local! {
+    /// The scoped theme for the current render pass (a value, never a
+    /// process-global setting).
+    static SCOPED: std::cell::Cell<Option<Theme>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with `theme` as the scoped theme, restoring the previous scope on
+/// exit. Rendering tests and callers can inject a theme without a global lock.
+pub fn scoped<R>(theme: Theme, f: impl FnOnce() -> R) -> R {
+    let prev = SCOPED.with(|c| c.replace(Some(theme)));
+    let out = f();
+    SCOPED.with(|c| c.set(prev));
+    out
+}
+
+/// The theme the next frame draws with: the scoped theme when one is active,
+/// otherwise the default theme.
 pub fn current() -> Theme {
-    Theme::current()
+    SCOPED
+        .with(|c| c.get())
+        .unwrap_or_else(Theme::default_theme)
 }
 
 // The same slots as plain functions, for the screens that only need one

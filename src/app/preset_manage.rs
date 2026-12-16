@@ -14,7 +14,7 @@ impl App {
             }
             return;
         }
-        if crate::preset::active_id().as_deref() == Some(id) {
+        if self.runtime.services.root().presets_dir().and_then(|d| crate::preset::active_id_in(&d)).as_deref() == Some(id) {
             if let Some((_, p)) = self.ui.windows.picker_mut() {
                 p.note = Some((
                     "that preset is in use \u{2014} switch to another one (or none) first"

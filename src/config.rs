@@ -230,6 +230,7 @@ impl VectorMemoryConfig {
 
 /// `~/.config/tarpi/vector-memory.yaml`: the vector memory settings. Shared
 /// by `tarpi serve` / `tarpi connect` like the other data (see `mirror`).
+#[allow(dead_code)]
 pub fn vector_memory_path() -> Option<PathBuf> {
     data().map(|d| d.join("vector-memory.yaml"))
 }
@@ -247,16 +248,20 @@ fn parse_vector_memory(text: &str) -> VectorMemoryConfig {
 
 /// The vector memory settings (off, with the defaults, when there is no file
 /// or it cannot be read).
-pub fn load_vector_memory() -> VectorMemoryConfig {
-    vector_memory_path()
+pub fn load_vector_memory_in(root: &StorageRoot) -> VectorMemoryConfig {
+    root.vector_memory_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| parse_vector_memory(&t))
         .unwrap_or_default()
 }
 
 /// `/memory`: write the settings to `vector-memory.yaml`.
-pub fn save_vector_memory(cfg: &VectorMemoryConfig) -> Result<()> {
-    let path = vector_memory_path().context("no config folder")?;
+pub fn load_vector_memory() -> VectorMemoryConfig {
+    load_vector_memory_in(&storage_root())
+}
+
+pub fn save_vector_memory_in(root: &StorageRoot, cfg: &VectorMemoryConfig) -> Result<()> {
+    let path = root.vector_memory_path().context("no config folder")?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
@@ -264,6 +269,10 @@ pub fn save_vector_memory(cfg: &VectorMemoryConfig) -> Result<()> {
     // Written whole or not at all: `tarpi serve` may read the file while it is
     // saved, and a half-written one reads as "off, all defaults".
     crate::mirror::write_atomic(&path, cfg.to_yaml().as_bytes(), None)
+}
+
+pub fn save_vector_memory(cfg: &VectorMemoryConfig) -> Result<()> {
+    save_vector_memory_in(&storage_root(), cfg)
 }
 
 /// `msg_seperator:` section: the rule drawn between two messages.
@@ -448,6 +457,145 @@ fn dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("tarpi"))
 }
 
+/// Resolved storage paths: the local config directory, the shared data root
+/// and the sync-shared flags. A value owned by `Services`/`App`; the
+/// process-wide default exists only for the binary entry point and tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageRoot {
+    local: Option<PathBuf>,
+    data: Option<PathBuf>,
+    api_local: bool,
+    formatting_shared: bool,
+    config_shared: bool,
+}
+
+#[allow(dead_code)]
+impl StorageRoot {
+    /// A root with local and shared data in the same folder.
+    pub fn for_root(root: PathBuf) -> StorageRoot {
+        StorageRoot {
+            local: Some(root.clone()),
+            data: Some(root),
+            api_local: false,
+            formatting_shared: false,
+            config_shared: false,
+        }
+    }
+
+    /// The root described by the process-level flags (set once at startup).
+    pub fn from_globals() -> StorageRoot {
+        StorageRoot {
+            local: dir(),
+            data: data(),
+            api_local: API_LOCAL.load(Ordering::Relaxed),
+            formatting_shared: FORMATTING_SHARED.load(Ordering::Relaxed),
+            config_shared: CONFIG_SHARED.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn with_api_local(mut self, local: bool) -> StorageRoot {
+        self.api_local = local;
+        self
+    }
+
+    pub fn with_formatting_shared(mut self, shared: bool) -> StorageRoot {
+        self.formatting_shared = shared;
+        self
+    }
+
+    pub fn with_config_shared(mut self, shared: bool) -> StorageRoot {
+        self.config_shared = shared;
+        self
+    }
+
+    pub fn key(&self, name: &str) -> String {
+        format!(
+            "{name}|{}|{}|{}|{}|{}",
+            self.local.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            self.data.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            self.api_local,
+            self.formatting_shared,
+            self.config_shared
+        )
+    }
+
+    pub fn local_dir(&self) -> Option<PathBuf> {
+        self.local.clone()
+    }
+
+    pub fn data_root(&self) -> Option<PathBuf> {
+        self.data.clone()
+    }
+
+    pub fn serve_token_path(&self) -> Option<PathBuf> {
+        self.local.as_ref().map(|d| d.join("serve-token"))
+    }
+
+    pub fn config_path(&self) -> Option<PathBuf> {
+        let base = if self.config_shared { &self.data } else { &self.local };
+        base.as_ref().map(|d| d.join("config.yaml"))
+    }
+
+    pub fn dictionary_path(&self) -> Option<PathBuf> {
+        self.local.as_ref().map(|d| d.join("dictionary.txt"))
+    }
+
+#[allow(dead_code)]
+    pub fn history_path(&self) -> Option<PathBuf> {
+        self.local.as_ref().map(|d| d.join("command_history"))
+    }
+
+#[allow(dead_code)]
+    pub fn message_history_path(&self) -> Option<PathBuf> {
+        self.local.as_ref().map(|d| d.join("message_history"))
+    }
+
+#[allow(dead_code)]
+    pub fn api_path(&self) -> Option<PathBuf> {
+        let base = if self.api_local { &self.local } else { &self.data };
+        base.as_ref().map(|d| d.join("api.yaml"))
+    }
+
+    pub fn formatting_path(&self) -> Option<PathBuf> {
+        let base = if self.formatting_shared { &self.data } else { &self.local };
+        base.as_ref().map(|d| d.join("formatting.yaml"))
+    }
+
+    pub fn persona_dir(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("persona"))
+    }
+
+    pub fn lorebooks_dir(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("lorebooks"))
+    }
+
+    pub fn presets_dir(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("presets"))
+    }
+
+    pub fn sysprompt_path(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("system-prompt.jsonl"))
+    }
+
+    pub fn characters_dir(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("characters"))
+    }
+
+    pub fn chats_dir(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("chats"))
+    }
+
+    pub fn vector_memory_path(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("vector-memory.yaml"))
+    }
+}
+
+/// The process-level root read by the sync compatibility wrappers and the
+/// binary entry point. Services/App carry their own clone for async paths.
+pub fn storage_root() -> StorageRoot {
+    StorageRoot::from_globals()
+}
+
 /// Set by `tarpi connect`: the folder that holds a copy of the server's data.
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// `tarpi connect --local-api`: `api.yaml` stays on this machine.
@@ -494,104 +642,95 @@ pub fn set_config_shared(shared: bool) {
 
 /// `~/.config/tarpi` itself, whatever `set_data_dir` says.
 pub fn local_dir() -> Option<PathBuf> {
-    dir()
+    storage_root().local_dir()
 }
 
 /// The folder the shared data is read from and written to (what `tarpi serve` serves).
 pub fn data_root() -> Option<PathBuf> {
-    data()
+    storage_root().data_root()
 }
 
 /// `~/.config/tarpi/serve-token`: the secret `tarpi connect` must present to `tarpi serve`.
 pub fn serve_token_path() -> Option<PathBuf> {
-    dir().map(|d| d.join("serve-token"))
+    storage_root().serve_token_path()
 }
 
 /// `~/.config/tarpi/config.yaml`, unless `tarpi connect` is sharing the
 /// server's (its copy, when the server offers `config`).
 pub fn config_path() -> Option<PathBuf> {
-    if CONFIG_SHARED.load(Ordering::Relaxed) {
-        data().map(|d| d.join("config.yaml"))
-    } else {
-        dir().map(|d| d.join("config.yaml"))
-    }
+    storage_root().config_path()
 }
 
 /// `~/.config/tarpi/dictionary.txt`: extra words the spell checker accepts.
 pub fn dictionary_path() -> Option<PathBuf> {
-    dir().map(|d| d.join("dictionary.txt"))
+    storage_root().dictionary_path()
 }
 
 /// `~/.config/tarpi/command_history`: the `/commands` typed in chats (see `history`).
+#[allow(dead_code)]
 pub fn history_path() -> Option<PathBuf> {
-    dir().map(|d| d.join("command_history"))
+    storage_root().history_path()
 }
 
 /// `~/.config/tarpi/message_history`: the separate message history of older
 /// versions, merged into `command_history` on load and then removed (see
 /// `history`).
+#[allow(dead_code)]
 pub fn message_history_path() -> Option<PathBuf> {
-    dir().map(|d| d.join("message_history"))
+    storage_root().message_history_path()
 }
 
 /// `~/.config/tarpi/api.yaml`: the standalone API connections (see `conn`).
+#[allow(dead_code)]
 pub fn api_path() -> Option<PathBuf> {
-    if API_LOCAL.load(Ordering::Relaxed) {
-        dir().map(|d| d.join("api.yaml"))
-    } else {
-        data().map(|d| d.join("api.yaml"))
-    }
+    storage_root().api_path()
 }
 
 /// `~/.config/tarpi/formatting.yaml`: the context and instruct templates
 /// (see `formatting`). This device's own, unless `tarpi connect` is sharing
 /// the server's (its copy, when the server offers `formatting`).
 pub fn formatting_path() -> Option<PathBuf> {
-    if FORMATTING_SHARED.load(Ordering::Relaxed) {
-        data().map(|d| d.join("formatting.yaml"))
-    } else {
-        dir().map(|d| d.join("formatting.yaml"))
-    }
+    storage_root().formatting_path()
 }
 
 /// `~/.config/tarpi/persona/`: one `<id>.yaml` per persona, plus `active` (see `persona`).
 pub fn persona_dir() -> Option<PathBuf> {
-    data().map(|d| d.join("persona"))
+    storage_root().persona_dir()
 }
 
 /// `~/.config/tarpi/lorebooks/`: one `<id>.json` per standalone lorebook (see `lorestore`).
 pub fn lorebooks_dir() -> Option<PathBuf> {
-    data().map(|d| d.join("lorebooks"))
+    storage_root().lorebooks_dir()
 }
 
 /// `~/.config/tarpi/presets/`: one `<id>.json` per RP preset, plus `active`
 /// (see `preset`). The data folder, so `tarpi serve`/`connect` can share the
 /// preset files themselves (the `active` pointer is never shared).
 pub fn presets_dir() -> Option<PathBuf> {
-    data().map(|d| d.join("presets"))
+    storage_root().presets_dir()
 }
 
 /// `~/.config/tarpi/system-prompt.jsonl`: the system prompts, one JSON object per line (see `sysprompt`).
 pub fn sysprompt_path() -> Option<PathBuf> {
-    data().map(|d| d.join("system-prompt.jsonl"))
+    storage_root().sysprompt_path()
 }
 
 /// `~/.config/tarpi/characters/`: the character cards, `.png` (card embedded) or `.json` (see `charstore`).
 pub fn characters_dir() -> Option<PathBuf> {
-    data().map(|d| d.join("characters"))
+    storage_root().characters_dir()
 }
 
 /// `~/.config/tarpi/chats/`: one folder per character, one `.jsonl` per chat (see `chatstore`).
 pub fn chats_dir() -> Option<PathBuf> {
-    data().map(|d| d.join("chats"))
+    storage_root().chats_dir()
 }
 
 fn legacy_path() -> Option<PathBuf> {
     dir().map(|d| d.join("config.toml"))
 }
 
-pub fn load() -> Result<FileConfig> {
-    let Some(yaml) = config_path() else {
+pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
+    let Some(yaml) = root.config_path() else {
         return Ok(FileConfig::default());
     };
     let cfg = if yaml.exists() {
@@ -623,6 +762,10 @@ pub fn load() -> Result<FileConfig> {
 
     validate(&cfg, &yaml)?;
     Ok(cfg)
+}
+
+pub fn load() -> Result<FileConfig> {
+    load_in(&storage_root())
 }
 
 /// The checks `load` makes on a parsed config (`yaml` is only named in the errors).
@@ -682,7 +825,7 @@ pub fn parse_text(text: &str) -> Result<FileConfig> {
 
 /// Async facade over `read_text`, through the file's writer actor.
 pub async fn read_text_async(services: &crate::services::Services) -> String {
-    let Some(path) = config_path() else {
+    let Some(path) = services.root().config_path() else {
         return TEMPLATE.to_string();
     };
     match services.writer_for(&path).read().await {
@@ -696,7 +839,7 @@ pub async fn write_text_async(
     services: &crate::services::Services,
     text: &str,
 ) -> Result<()> {
-    let path = config_path().context("no config folder")?;
+    let path = services.root().config_path().context("no config folder")?;
     let writer = services.writer_for(&path);
     crate::services::flush_outcome(
         writer
@@ -820,5 +963,16 @@ mod tests {
         assert!(parse_text("msg_seperator:\n  char: \"\u{ff5c}\"\n").is_ok());
         // Not checked while the line is off.
         assert!(parse_text("msg_seperator:\n  enabled: false\n  char: \"ab\"\n").is_ok());
+    }
+
+    #[test]
+    fn storage_root_builds_paths_and_isolates_cache_keys() {
+        let root = StorageRoot::for_root(PathBuf::from("/tmp/a"));
+        assert_eq!(root.persona_dir(), Some(PathBuf::from("/tmp/a/persona")));
+        assert_eq!(root.api_path(), Some(PathBuf::from("/tmp/a/api.yaml")));
+        assert_eq!(root.formatting_path(), Some(PathBuf::from("/tmp/a/formatting.yaml")));
+        let shared = root.clone().with_api_local(true).with_formatting_shared(true);
+        assert_eq!(shared.api_path(), Some(PathBuf::from("/tmp/a/api.yaml")));
+        assert_ne!(root.key("persona"), shared.key("persona"));
     }
 }

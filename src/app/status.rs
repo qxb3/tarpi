@@ -159,7 +159,13 @@ impl App {
                     chars_per_token: NO_TRIM,
                     continue_text: None,
                     nudge: None,
-                    standalone: crate::lorestore::active_books(&self.chat_session.character.avatar),
+                    standalone: self
+                        .runtime
+                        .services
+                        .root()
+                        .lorebooks_dir()
+                        .map(|d| crate::lorestore::active_books_in(&d, &self.chat_session.character.avatar))
+                        .unwrap_or_default(),
                     card_copied: crate::lorestore::replaces_card_book(&self.chat_session.character.avatar),
                     preset: self.chat_session.preset.as_ref(),
                     impersonate: false,

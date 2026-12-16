@@ -15,7 +15,7 @@ impl App {
     /// edit one (`e`) or delete one (`d`).
     pub(super) async fn open_sysprompt_picker(&mut self) {
         let stamp = self.stamp();
-        let active = sysprompt::current().map(|p| p.id);
+        let active = sysprompt::current_in(&self.runtime.services.root()).map(|p| p.id);
         let mut items = vec![PickItem {
             key: NEW_SYSPROMPT.to_string(),
             label: "+ new system prompt".to_string(),
@@ -119,7 +119,7 @@ impl App {
     /// Delete a system prompt chosen in the `/system` window; the window stays
     /// open. The one in use can't be deleted.
     pub(super) async fn sysprompt_delete(&mut self, key: &str) {
-        let in_use = sysprompt::current().map(|p| p.id == key).unwrap_or(false);
+        let in_use = sysprompt::current_in(&self.runtime.services.root()).map(|p| p.id == key).unwrap_or(false);
         let note = if in_use {
             (
                 "that system prompt is in use \u{2014} switch to another one first".to_string(),
@@ -144,7 +144,7 @@ impl App {
     /// Make `id` the system prompt in use: remembered in tarpi's
     /// `system-prompt.jsonl` and used by this chat from the next message on.
     pub(super) async fn switch_sysprompt(&mut self, id: &str) {
-        if sysprompt::current().map(|p| p.id == id).unwrap_or(false) {
+        if sysprompt::current_in(&self.runtime.services.root()).map(|p| p.id == id).unwrap_or(false) {
             return;
         }
         let p = match sysprompt::activate_async(&self.runtime.services, id).await {

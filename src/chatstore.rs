@@ -18,7 +18,7 @@
 //! or wrote it (a hash, see `SEEN`), and a save is refused when the file on
 //! disk is no longer that: the chat open here is out of date.
 
-use crate::config;
+use crate::config::{self, StorageRoot};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -55,8 +55,13 @@ fn seen(path: &Path) -> Option<String> {
     seen.as_ref().and_then(|m| m.get(path).cloned())
 }
 
+fn root_in(root: &StorageRoot) -> Result<PathBuf> {
+    root.chats_dir().ok_or_else(|| anyhow!("no config directory on this system"))
+}
+
+#[allow(dead_code)]
 fn root() -> Result<PathBuf> {
-    config::chats_dir().ok_or_else(|| anyhow!("no config directory on this system"))
+    root_in(&config::storage_root())
 }
 
 fn safe_name(s: &str) -> bool {
@@ -67,20 +72,29 @@ fn safe_name(s: &str) -> bool {
         && s.chars().count() <= 200
 }
 
-fn char_dir(avatar: &str) -> Result<PathBuf> {
+fn char_dir_in(root: &StorageRoot, avatar: &str) -> Result<PathBuf> {
     let stem = avatar.strip_suffix(".png").unwrap_or(avatar);
     if !safe_name(stem) {
         bail!("bad character file name '{}'", avatar);
     }
-    Ok(root()?.join(stem))
+    Ok(root_in(root)?.join(stem))
 }
 
-fn chat_path(avatar: &str, file: &str) -> Result<PathBuf> {
+#[allow(dead_code)]
+fn char_dir(avatar: &str) -> Result<PathBuf> {
+    char_dir_in(&config::storage_root(), avatar)
+}
+
+fn chat_path_in(root: &StorageRoot, avatar: &str, file: &str) -> Result<PathBuf> {
     let name = file.strip_suffix(".jsonl").unwrap_or(file);
     if !safe_name(name) {
         bail!("bad chat name '{}'", file);
     }
-    Ok(char_dir(avatar)?.join(format!("{}.jsonl", name)))
+    Ok(char_dir_in(root, avatar)?.join(format!("{}.jsonl", name)))
+}
+
+fn chat_path(avatar: &str, file: &str) -> Result<PathBuf> {
+    chat_path_in(&config::storage_root(), avatar, file)
 }
 
 fn parse_lines(text: &str) -> Vec<Value> {
@@ -113,8 +127,8 @@ pub struct ChatInfo {
 /// not be read for its metadata. Each entry carries `file_name` (`x.jsonl`),
 /// `file_id`, `last_mes` (file mtime, ms), `chat_items` (messages) and
 /// `file_size`. No folder yet means no chats.
-pub fn list_reporting(avatar: &str) -> Result<(Vec<ChatInfo>, Vec<String>)> {
-    let dir = char_dir(avatar)?;
+pub fn list_reporting_in(root: &StorageRoot, avatar: &str) -> Result<(Vec<ChatInfo>, Vec<String>)> {
+    let dir = char_dir_in(root, avatar)?;
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Ok((Vec::new(), Vec::new()));
     };
@@ -161,8 +175,9 @@ pub fn list_reporting(avatar: &str) -> Result<(Vec<ChatInfo>, Vec<String>)> {
 
 /// The chat files of a character (metadata diagnostics are available through
 /// [`list_reporting`]). No folder yet means no chats.
+#[allow(dead_code)]
 pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
-    Ok(list_reporting(avatar)?.0)
+    Ok(list_reporting_in(&config::storage_root(), avatar)?.0)
 }
 
 
@@ -229,8 +244,8 @@ pub(crate) fn write_guarded(path: &Path, lines: &[Value]) -> Result<()> {
 
 
 /// Delete every chat of a character (its folder).
-pub fn delete_all(avatar: &str) -> Result<()> {
-    let dir = char_dir(avatar)?;
+pub fn delete_all_in(root: &StorageRoot, avatar: &str) -> Result<()> {
+    let dir = char_dir_in(root, avatar)?;
     forget_under(&dir);
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
@@ -239,7 +254,17 @@ pub fn delete_all(avatar: &str) -> Result<()> {
     }
 }
 
+#[allow(dead_code)]
+pub fn delete_all(avatar: &str) -> Result<()> {
+    delete_all_in(&config::storage_root(), avatar)
+}
+
 /// The on-disk path of a chat (for the writer registry, ).
+pub(crate) fn path_for_in(root: &StorageRoot, avatar: &str, file: &str) -> Result<PathBuf> {
+    chat_path_in(root, avatar, file)
+}
+
+#[allow(dead_code)]
 pub(crate) fn path_for(avatar: &str, file: &str) -> Result<PathBuf> {
     chat_path(avatar, file)
 }
@@ -253,7 +278,7 @@ pub async fn save_async(
     lines: &[Value],
 ) -> Result<()> {
     use crate::services::SnapshotData;
-    let path = chat_path(avatar, file)?;
+    let path = chat_path_in(&services.root(), avatar, file)?;
     let lines = lines.to_vec();
     let writer = services.writer_for(&path);
     crate::services::flush_outcome(
@@ -274,7 +299,7 @@ pub async fn load_async(
     file: &str,
 ) -> Result<Vec<Value>> {
     use crate::services::Lane;
-    let path = chat_path(avatar, file)?;
+    let path = chat_path_in(&services.root(), avatar, file)?;
     let writer = services.writer_for(&path);
     match writer.read().await.map_err(|e| anyhow!(e))? {
         Some(bytes) => {
@@ -300,7 +325,8 @@ pub async fn list_async(
     use crate::services::Lane;
     let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
     let avatar = avatar.to_string();
-    tokio::task::spawn_blocking(move || list(&avatar))
+    let root = services.root();
+    tokio::task::spawn_blocking(move || list_reporting_in(&root, &avatar).map(|(list, _)| list))
         .await
         .map_err(|e| anyhow!(e))?
 }
@@ -311,7 +337,7 @@ pub async fn delete_async(
     avatar: &str,
     file: &str,
 ) -> Result<()> {
-    let path = chat_path(avatar, file)?;
+    let path = chat_path_in(&services.root(), avatar, file)?;
     forget(&path);
     services
         .writer_for(&path)
@@ -328,7 +354,8 @@ pub async fn delete_all_async(
     use crate::services::Lane;
     let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
     let avatar = avatar.to_string();
-    tokio::task::spawn_blocking(move || delete_all(&avatar))
+    let root = services.root();
+    tokio::task::spawn_blocking(move || delete_all_in(&root, &avatar))
         .await
         .map_err(|e| anyhow!(e))?
 }
@@ -345,8 +372,9 @@ pub async fn import_async(
     let _permit = services.lanes.acquire(Lane::Save, &services.stats).await;
     let avatar = avatar.to_string();
     let file = file.to_string();
+    let root = services.root();
     tokio::task::spawn_blocking(move || {
-        let path = chat_path(&avatar, &file)?;
+        let path = chat_path_in(&root, &avatar, &file)?;
         if path.exists() && !overwrite {
             return Ok(false);
         }

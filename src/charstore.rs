@@ -16,7 +16,7 @@
 //! only rewritten when a field is edited (`/char`, Card save).
 
 use crate::character::Card;
-use crate::config;
+use crate::config::{self, StorageRoot};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -25,8 +25,14 @@ use std::path::{Path, PathBuf};
 
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
+fn dir_in(root: &StorageRoot) -> Result<PathBuf> {
+    root.characters_dir()
+        .ok_or_else(|| anyhow!("no config directory on this system"))
+}
+
+#[allow(dead_code)]
 fn dir() -> Result<PathBuf> {
-    config::characters_dir().ok_or_else(|| anyhow!("no config directory on this system"))
+    dir_in(&config::storage_root())
 }
 
 // ---- base64 and CRC (no extra crates) --------------------------------------
@@ -272,12 +278,12 @@ fn sanitize_stem(name: &str) -> String {
 }
 
 /// The file of `avatar` and whether it is a PNG.
-fn path_for(avatar: &str) -> Result<(PathBuf, bool)> {
+fn path_for_in(root: &StorageRoot, avatar: &str) -> Result<(PathBuf, bool)> {
     let stem = stem_of(avatar);
     if !valid_stem(stem) {
         bail!("bad character file name '{}'", avatar);
     }
-    let d = dir()?;
+    let d = dir_in(root)?;
     let png = d.join(format!("{}.png", stem));
     if png.is_file() {
         return Ok((png, true));
@@ -289,8 +295,17 @@ fn path_for(avatar: &str) -> Result<(PathBuf, bool)> {
     bail!("character '{}' is not in {}", avatar, d.display())
 }
 
+#[allow(dead_code)]
+fn path_for(avatar: &str) -> Result<(PathBuf, bool)> {
+    path_for_in(&config::storage_root(), avatar)
+}
+
+fn exists_in(root: &StorageRoot, stem: &str) -> bool {
+    path_for_in(root, stem).is_ok()
+}
+
 fn exists(stem: &str) -> bool {
-    path_for(stem).is_ok()
+    exists_in(&config::storage_root(), stem)
 }
 
 /// The file stem a new card gets from its `name` (or from `hint`, the original
@@ -318,18 +333,23 @@ pub fn stem_taken(stem: &str) -> bool {
 
 /// Whether another card is already called `name` (ignoring case and the spaces
 /// around it).
-pub fn name_taken(name: &str) -> bool {
+pub fn name_taken_in(root: &StorageRoot, name: &str) -> bool {
     let n = name.trim();
     !n.is_empty()
-        && list()
+        && list_reporting_in(root)
+            .0
             .iter()
             .any(|c| c.name().trim().eq_ignore_ascii_case(n))
+}
+
+pub fn name_taken(name: &str) -> bool {
+    name_taken_in(&config::storage_root(), name)
 }
 
 /// The name and file stem a card that is imported again gets: `<name>-1`
 /// (`Sofia-1`, the name's spaces kept), or `-2`, `-3`, ... when that is taken
 /// too. `name` may be empty, as some cards are: the file stem is used then.
-pub fn duplicate_name(name: &str, hint: &str) -> (String, String) {
+pub fn duplicate_name_in(root: &StorageRoot, name: &str, hint: &str) -> (String, String) {
     let base = stem_for(name, hint);
     for n in 1.. {
         let display = if name.trim().is_empty() {
@@ -338,11 +358,15 @@ pub fn duplicate_name(name: &str, hint: &str) -> (String, String) {
             format!("{}-{}", name.trim(), n)
         };
         let stem = stem_for(&display, hint);
-        if !exists(&stem) && !name_taken(&display) {
+        if !exists_in(root, &stem) && !name_taken_in(root, &display) {
             return (display, stem);
         }
     }
     unreachable!()
+}
+
+pub fn duplicate_name(name: &str, hint: &str) -> (String, String) {
+    duplicate_name_in(&config::storage_root(), name, hint)
 }
 
 /// The raw card, whether it was a `ccv3` PNG, and the file's bytes.
@@ -364,17 +388,20 @@ fn read_card(path: &Path, png: bool) -> Result<(Value, bool, Vec<u8>)> {
 
 /// One card in the shape the rest of tarpi reads (`avatar`, `name`, `fav`,
 /// `data.*`).
-pub fn get(avatar: &str) -> Result<Card> {
-    let (path, png) = path_for(avatar)?;
+pub fn get_in(root: &StorageRoot, avatar: &str) -> Result<Card> {
+    let (path, png) = path_for_in(root, avatar)?;
     let (raw, _, _) = read_card(&path, png)?;
     let avatar = format!("{}.png", stem_of(avatar));
     Ok(Card::from_raw(&raw, &avatar))
 }
 
-/// Every card in the folder (files that are not cards are left out), plus a
-/// diagnostic for each card file that failed to load.
-pub fn list_reporting() -> (Vec<Card>, Vec<String>) {
-    let Ok(d) = dir() else {
+pub fn get(avatar: &str) -> Result<Card> {
+    get_in(&config::storage_root(), avatar)
+}
+
+/// Every card in the folder for an explicit root, plus file diagnostics.
+pub fn list_reporting_in(root: &StorageRoot) -> (Vec<Card>, Vec<String>) {
+    let Ok(d) = dir_in(root) else {
         return (Vec::new(), Vec::new());
     };
     let rd = match std::fs::read_dir(&d) {
@@ -396,12 +423,16 @@ pub fn list_reporting() -> (Vec<Card>, Vec<String>) {
     let mut cards = Vec::new();
     let mut errors = Vec::new();
     for s in stems {
-        match get(&format!("{}.png", s)) {
+        match get_in(root, &format!("{}.png", s)) {
             Ok(card) => cards.push(card),
             Err(e) => errors.push(format!("{s}: {e:#}")),
         }
     }
     (cards, errors)
+}
+
+pub fn list_reporting() -> (Vec<Card>, Vec<String>) {
+    list_reporting_in(&config::storage_root())
 }
 
 /// Every card in the folder (files that are not cards are left out).
@@ -410,28 +441,37 @@ pub fn list() -> Vec<Card> {
 }
 
 /// The card's picture: the PNG itself.
-pub fn image(avatar: &str) -> Result<Vec<u8>> {
-    let (path, png) = path_for(avatar)?;
+pub fn image_in(root: &StorageRoot, avatar: &str) -> Result<Vec<u8>> {
+    let (path, png) = path_for_in(root, avatar)?;
     if !png {
         bail!("this card is a .json file, it has no picture");
     }
     std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
 }
 
+pub fn image(avatar: &str) -> Result<Vec<u8>> {
+    image_in(&config::storage_root(), avatar)
+}
+
 /// Set one field of a card for good (a PNG keeps its picture; a V1 or
 /// Pygmalion `.json` card is saved as V2).
-pub fn set_field(avatar: &str, field: &str, value: &Value) -> Result<()> {
-    let (path, png) = path_for(avatar)?;
+pub fn set_field_in(root: &StorageRoot, avatar: &str, field: &str, value: &Value) -> Result<()> {
+    let (path, png) = path_for_in(root, avatar)?;
     let (raw, had_v3, bytes) = read_card(&path, png)?;
     let mut card = Card::from_raw(&raw, avatar);
     card.set_field(field, value);
     write_card_at(&path, png, had_v3, &bytes, &card)
 }
 
+#[allow(dead_code)]
+pub fn set_field(avatar: &str, field: &str, value: &Value) -> Result<()> {
+    set_field_in(&config::storage_root(), avatar, field, value)
+}
+
 /// Write `card` back to its file: PNG keeps its picture, JSON is pretty V2.
-pub fn write_card(card: &Card) -> Result<()> {
+pub fn write_card_in(root: &StorageRoot, card: &Card) -> Result<()> {
     let avatar = card.avatar();
-    let (path, png) = path_for(avatar)?;
+    let (path, png) = path_for_in(root, avatar)?;
     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let had_v3 = if png {
         read_png_card(&bytes).map(|(_, v3)| v3).unwrap_or(false)
@@ -439,6 +479,11 @@ pub fn write_card(card: &Card) -> Result<()> {
         false
     };
     write_card_at(&path, png, had_v3, &bytes, card)
+}
+
+#[allow(dead_code)]
+pub fn write_card(card: &Card) -> Result<()> {
+    write_card_in(&config::storage_root(), card)
 }
 
 fn write_card_at(path: &Path, png: bool, had_v3: bool, bytes: &[u8], card: &Card) -> Result<()> {
@@ -452,12 +497,12 @@ fn write_card_at(path: &Path, png: bool, had_v3: bool, bytes: &[u8], card: &Card
 }
 
 /// Delete a card's file(s).
-pub fn delete(avatar: &str) -> Result<()> {
+pub fn delete_in(root: &StorageRoot, avatar: &str) -> Result<()> {
     let stem = stem_of(avatar);
     if !valid_stem(stem) {
         bail!("bad character file name '{}'", avatar);
     }
-    let d = dir()?;
+    let d = dir_in(root)?;
     let mut any = false;
     for ext in ["png", "json"] {
         let p = d.join(format!("{}.{}", stem, ext));
@@ -470,6 +515,11 @@ pub fn delete(avatar: &str) -> Result<()> {
         bail!("character '{}' is not in {}", avatar, d.display());
     }
     Ok(())
+}
+
+#[allow(dead_code)]
+pub fn delete(avatar: &str) -> Result<()> {
+    delete_in(&config::storage_root(), avatar)
 }
 
 /// What [`save`] did.
@@ -486,7 +536,7 @@ pub struct Saved {
 /// two are told apart in `/chars`. With `keep_stem` it gets exactly that name
 /// instead and an existing card of that name is left alone, or replaced when
 /// `overwrite` is set.
-pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) -> Result<Saved> {
+pub fn save_in(root: &StorageRoot, bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) -> Result<Saved> {
     let png = bytes.starts_with(&PNG_SIG);
     let (raw, had_v3) = if png {
         read_png_card(bytes)?
@@ -501,7 +551,7 @@ pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) 
     }
     let mut card = Card::from_raw(&raw, "");
     let mut name = card.name().to_string();
-    let d = dir()?;
+    let d = dir_in(root)?;
     // A renamed duplicate is written with its new name in the card itself.
     let mut rewritten: Option<Vec<u8>> = None;
 
@@ -510,23 +560,23 @@ pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) 
             if !valid_stem(s) {
                 bail!("bad character file name '{}'", s);
             }
-            if exists(s) {
+            if exists_in(root, s) {
                 if !overwrite {
                     return Ok(Saved {
                         avatar: format!("{}.png", s),
                         name,
                     });
                 }
-                delete(s)?;
+                delete_in(root, s)?;
             }
             s.to_string()
         }
         None => {
             let base = stem_for(&name, hint);
-            if !exists(&base) && !name_taken(&name) {
+            if !exists_in(root, &base) && !name_taken_in(root, &name) {
                 base
             } else {
-                let (display, stem) = duplicate_name(&name, hint);
+                let (display, stem) = duplicate_name_in(root, &name, hint);
                 name = display;
                 card.rename(&name);
                 rewritten = Some(if png {
@@ -544,6 +594,10 @@ pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) 
         avatar: format!("{}.png", stem),
         name,
     })
+}
+
+pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) -> Result<Saved> {
+    save_in(&config::storage_root(), bytes, hint, keep_stem, overwrite)
 }
 
 // ---- the default character -------------------------------------------------
@@ -608,9 +662,10 @@ then rewrite it in a new language out of spite like a normal person.\n\
 /// serialized on the charstore store worker, off the UI task. The sync
 /// bodies keep all the rules; these only change where they execute.
 pub async fn list_async(services: &crate::services::Services) -> Vec<Card> {
+    let root = services.root();
     services
         .charstore
-        .run(|| Ok(list()))
+        .run(move || Ok(list_reporting_in(&root).0))
         .await
         .unwrap_or_default()
 }
@@ -620,9 +675,10 @@ pub async fn get_async(
     avatar: &str,
 ) -> Result<Card> {
     let avatar = avatar.to_string();
+    let root = services.root();
     services
         .charstore
-        .run(move || get(&avatar).map_err(crate::store::StorageError::from_anyhow))
+        .run(move || get_in(&root, &avatar).map_err(crate::store::StorageError::from_anyhow))
         .await
         .map_err(anyhow::Error::from)
 }
@@ -633,9 +689,10 @@ pub async fn delete_async(
     avatar: &str,
 ) -> Result<()> {
     let avatar = avatar.to_string();
+    let root = services.root();
     services
         .charstore
-        .run(move || delete(&avatar).map_err(crate::store::StorageError::from_anyhow))
+        .run(move || delete_in(&root, &avatar).map_err(crate::store::StorageError::from_anyhow))
         .await
         .map_err(anyhow::Error::from)
 }
@@ -649,9 +706,10 @@ pub async fn set_field_async(
     let avatar = avatar.to_string();
     let field = field.to_string();
     let value = value.clone();
+    let root = services.root();
     services
         .charstore
-        .run(move || set_field(&avatar, &field, &value).map_err(crate::store::StorageError::from_anyhow))
+        .run(move || set_field_in(&root, &avatar, &field, &value).map_err(crate::store::StorageError::from_anyhow))
         .await
         .map_err(anyhow::Error::from)
 }
@@ -660,27 +718,34 @@ pub async fn write_card_async(
     services: &crate::services::Services,
     card: Card,
 ) -> Result<()> {
+    let root = services.root();
     services
         .charstore
-        .run(move || write_card(&card).map_err(crate::store::StorageError::from_anyhow))
+        .run(move || write_card_in(&root, &card).map_err(crate::store::StorageError::from_anyhow))
         .await
         .map_err(anyhow::Error::from)
 }
 
 pub async fn ensure_default_async(services: &crate::services::Services) -> Result<bool> {
+    let root = services.root();
     services
         .charstore
-        .run(|| ensure_default().map_err(crate::store::StorageError::from_anyhow))
+        .run(move || ensure_default_in(&root).map_err(crate::store::StorageError::from_anyhow))
         .await
         .map_err(anyhow::Error::from)
 }
 
 
-pub fn ensure_default() -> Result<bool> {
-    if !list().is_empty() {
+pub fn ensure_default_in(root: &StorageRoot) -> Result<bool> {
+    if !list_reporting_in(root).0.is_empty() {
         return Ok(false);
     }
     let bytes = serde_json::to_vec_pretty(&default_card())?;
-    save(&bytes, "Tarpi.json", Some(DEFAULT_STEM), false)?;
+    save_in(root, &bytes, "Tarpi.json", Some(DEFAULT_STEM), false)?;
     Ok(true)
+}
+
+#[allow(dead_code)]
+pub fn ensure_default() -> Result<bool> {
+    ensure_default_in(&config::storage_root())
 }

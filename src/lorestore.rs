@@ -15,6 +15,7 @@
 
 use crate::character::Card;
 use crate::charstore;
+use crate::cache::CacheMap;
 use crate::config;
 use crate::jv::*;
 use crate::lorebook::{strings, Entry as LoreEntry, Lorebook, Place};
@@ -22,7 +23,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// `Item::place`: ahead of the character's description.
 pub const BEFORE: u8 = 0;
@@ -655,24 +656,23 @@ pub fn delete(id: &str) -> Result<()> {
 
 // ----------------------------------------------------------- for a prompt
 
-/// (path, content hash, book) of the files read before: a prompt is built
-/// often (token counts), a book can be big, and the files rarely change.
-static CACHE: Mutex<Vec<(PathBuf, String, Arc<Book>)>> = Mutex::new(Vec::new());
+/// (path + content hash) -> parsed book: a prompt is built often (token
+/// counts), a book can be big, and the files rarely change.
+static CACHE: CacheMap<String, Arc<Book>> = CacheMap::new();
 
 fn cached(path: &Path) -> Option<Arc<Book>> {
     // The content decides, not the size or the time stamp: a same-size edit
     // made within one time stamp tick must not serve the old book.
     let bytes = std::fs::read(path).ok()?;
     let hash = crate::mirror::hash_bytes(&bytes);
-    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(c) = g.iter().find(|c| c.0 == path && c.1 == hash) {
-        return Some(c.2.clone());
+    let key = format!("{}|{}", path.display(), hash);
+    if let Some(hit) = CACHE.get(&key) {
+        return Some(hit);
     }
     let id = path.file_stem()?.to_str()?.to_string();
     let text = book_text(&bytes);
     let book = Arc::new(parse_book(&id, &text).ok()?);
-    g.retain(|c| c.0 != path);
-    g.push((path.to_path_buf(), hash, book.clone()));
+    CACHE.insert(key, book.clone());
     Some(book)
 }
 

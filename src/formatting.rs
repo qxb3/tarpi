@@ -1144,11 +1144,15 @@ impl Formatting {
     // ---- the file
 
     /// `None` when there is no file yet.
-    pub fn load() -> Result<Option<Formatting>> {
-        let Some(path) = config::formatting_path() else {
+    pub fn load_in(root: &config::StorageRoot) -> Result<Option<Formatting>> {
+        let Some(path) = root.formatting_path() else {
             return Ok(None);
         };
         crate::store::SingleFileStore::<Formatting>::new(path).load()
+    }
+
+    pub fn load() -> Result<Option<Formatting>> {
+        Self::load_in(&config::storage_root())
     }
 
     fn to_text(&self) -> Result<String> {
@@ -1161,10 +1165,15 @@ impl Formatting {
         Ok(text)
     }
 
-    pub fn save(&self) -> Result<()> {
-        let path = config::formatting_path()
+    pub fn save_in(&self, root: &config::StorageRoot) -> Result<()> {
+        let path = root
+            .formatting_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
         crate::store::SingleFileStore::<Formatting>::new(path).save(self)
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.save_in(&config::storage_root())
     }
 }
 

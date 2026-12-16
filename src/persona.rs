@@ -9,7 +9,8 @@
 //! import/export boundary (`from_settings`); runtime prompts read [`Persona`]
 //! directly through `PromptConfig::from_domain`.
 
-use crate::config;
+use crate::cache::{dir_fingerprint, CacheSlot};
+use crate::config::{self, StorageRoot};
 use crate::jv::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -61,18 +62,18 @@ impl Persona {
 
 // ---- the persona folder ----------------------------------------------------
 
-fn dir() -> Result<PathBuf> {
-    config::persona_dir().ok_or_else(|| anyhow!("no config directory on this system"))
-}
-
 /// The persona folder as a generic [`crate::store::Store`]: one `<id>.yaml`
 /// per persona, strict file-name ids.
 fn store_in(dir: PathBuf) -> crate::store::Store<Persona> {
     crate::store::Store::<Persona>::new(dir, "yaml", crate::store::IdRule::Strict)
 }
 
+fn persona_store_in(root: &StorageRoot) -> Result<crate::store::Store<Persona>> {
+    Ok(store_in(dir_in(root)?))
+}
+
 fn persona_store() -> Result<crate::store::Store<Persona>> {
-    Ok(store_in(dir()?))
+    persona_store_in(&config::storage_root())
 }
 
 impl crate::store::Stored for Persona {
@@ -118,76 +119,52 @@ fn fallback() -> Persona {
 /// metadata (name/size/mtime), so the repeated `current` calls on
 /// every settings refresh stat the folder instead of re-reading and
 /// re-parsing every persona file. A changed file misses and reloads.
-static LOAD_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<
-        Option<(
-            String,
-            Vec<(String, u64, u128)>,
-            Vec<Persona>,
-            Vec<String>,
-        )>,
-    >,
-> = std::sync::OnceLock::new();
+static LOAD_CACHE: CacheSlot<String, (Vec<Persona>, Vec<String>)> = CacheSlot::new();
 
-fn load_all_reporting() -> (Vec<Persona>, Vec<String>) {
-    let Ok(dir) = dir() else {
+fn dir_in(root: &StorageRoot) -> Result<PathBuf> {
+    root.persona_dir()
+        .ok_or_else(|| anyhow!("no config directory on this system"))
+}
+
+fn dir() -> Result<PathBuf> {
+    dir_in(&config::storage_root())
+}
+
+fn load_all_reporting_in(root: &StorageRoot) -> (Vec<Persona>, Vec<String>) {
+    let Ok(dir) = dir_in(root) else {
         return (Vec::new(), Vec::new());
     };
-    {
-        let mut fp: Vec<(String, u64, u128)> = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let path = e.path();
-                if path.extension().and_then(|x| x.to_str()) != Some("yaml") {
-                    continue;
-                }
-                if let Ok(md) = std::fs::metadata(&path) {
-                    let mtime = md
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_nanos())
-                        .unwrap_or(0);
-                    fp.push((
-                        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                        md.len(),
-                        mtime,
-                    ));
-                }
-            }
-        }
-        fp.sort();
-        let key = dir.display().to_string();
-        let cache = LOAD_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-        if let Ok(guard) = cache.lock() {
-            if let Some((k, cached_fp, out, errors)) = guard.as_ref() {
-                if *k == key && *cached_fp == fp {
-                    return (out.clone(), errors.clone());
-                }
-            }
-        }
-        let (loaded, errors) = load_all_uncached(&dir);
-        if let Ok(mut guard) = cache.lock() {
-            *guard = Some((key, fp, loaded.clone(), errors.clone()));
-        }
-        return (loaded, errors);
+    let fp = dir_fingerprint(&dir, "yaml").unwrap_or_default();
+    let key = format!("{}|{:?}", root.key("persona"), fp);
+    if let Some(hit) = LOAD_CACHE.get(&key) {
+        return hit;
     }
+    let (items, errors) = store_in(dir).load_all_reporting();
+    let loaded: Vec<Persona> = items.into_iter().map(|(_, p)| p).collect();
+    LOAD_CACHE.set(key, (loaded.clone(), errors.clone()));
+    (loaded, errors)
 }
 
-fn load_all_uncached(dir: &std::path::Path) -> (Vec<Persona>, Vec<String>) {
-    let (items, errors) = store_in(dir.to_path_buf()).load_all_reporting();
-    (items.into_iter().map(|(_, p)| p).collect(), errors)
-}
-
-/// All personas, sorted by name, plus any file that failed to load. Never
-/// empty: with none saved yet, a plain `User` is returned alone.
-pub fn list_reporting() -> (Vec<Persona>, Vec<String>) {
-    let (mut out, errors) = load_all_reporting();
+/// All personas for an explicit storage root, sorted by name, plus file
+/// diagnostics. Never empty.
+pub fn list_reporting_in(root: &StorageRoot) -> (Vec<Persona>, Vec<String>) {
+    let (mut out, errors) = load_all_reporting_in(root);
     out.sort_by_key(|p| p.name.to_lowercase());
     if out.is_empty() {
         out.push(fallback());
     }
     (out, errors)
+}
+
+/// All personas for an explicit storage root, sorted by name.
+pub fn list_in(root: &StorageRoot) -> Vec<Persona> {
+    list_reporting_in(root).0
+}
+
+/// All personas, sorted by name, plus any file that failed to load. Never
+/// empty: with none saved yet, a plain `User` is returned alone.
+pub fn list_reporting() -> (Vec<Persona>, Vec<String>) {
+    list_reporting_in(&config::storage_root())
 }
 
 /// All personas, sorted by name. Never empty: with none saved yet, a plain
@@ -206,14 +183,26 @@ pub fn active_id() -> Option<String> {
 }
 
 /// The persona that is active right now: the chosen one, else the first one.
-pub fn current() -> Persona {
-    let all = list();
-    let id = active_id();
+pub fn current_in(root: &StorageRoot) -> Persona {
+    let all = list_in(root);
+    let id = crate::store::ActivePointer::new(
+        root.persona_dir()
+            .unwrap_or_default()
+            .join("active"),
+    )
+    .read()
+    .ok()
+    .flatten()
+    .filter(|id| crate::store::valid_id_strict(id));
     all.iter()
         .find(|p| Some(&p.id) == id.as_ref())
         .or_else(|| all.first())
         .cloned()
         .unwrap_or_else(fallback)
+}
+
+pub fn current() -> Persona {
+    current_in(&config::storage_root())
 }
 
 /// Write one persona file (the folder is made when needed).
@@ -284,7 +273,7 @@ pub fn set_injection(id: &str, position: i64, depth: i64, role: i64) -> Result<P
 /// Async facades: serialized on the persona store worker through the
 /// generic [`Store`] facade.
 pub async fn list_async(services: &crate::services::Services) -> Vec<Persona> {
-    let Ok(store) = persona_store() else {
+    let Ok(store) = persona_store_in(&services.root()) else {
         return Vec::new();
     };
     let mut out: Vec<Persona> = store
@@ -307,7 +296,7 @@ pub async fn put_async(
     title: &str,
     description: &str,
 ) -> Result<Persona> {
-    let store = persona_store()?;
+    let store = persona_store_in(&services.root())?;
     let id = id.map(str::to_string);
     let name = name.to_string();
     let title = title.to_string();
@@ -328,7 +317,7 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
     if !crate::store::valid_id_strict(id) {
         bail!("bad persona id '{}'", id);
     }
-    persona_store()?
+    persona_store_in(&services.root())?
         .delete_async(&services.store_worker("persona"), id)
         .await
 }

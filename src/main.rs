@@ -49,6 +49,7 @@ mod summary;
 mod sysprompt;
 mod termcolors;
 mod textgen;
+mod cache;
 mod theme;
 mod tui;
 mod tokens;
@@ -958,12 +959,12 @@ async fn main() -> Result<()> {
         }
         return result;
     }
-    let cfg = config::load()?;
+    let cfg = config::load_in(&services.root())?;
     // Characters load on the charstore worker, before the
     // lorebook repair that needs the list.
     let characters = charstore::list_async(&services).await;
     // Copies of card lorebooks saved by an older version may name the wrong character.
-    lorestore::repair_at_startup(config::lorebooks_dir(), &characters);
+    lorestore::repair_at_startup(services.root().lorebooks_dir(), &characters);
 
     let chars_per_token = cfg.chars_per_token.unwrap_or(3.2);
     // Mouse reporting starts on, so messages can be clicked or tapped. On a
@@ -1068,7 +1069,7 @@ async fn main() -> Result<()> {
         let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
         let next_name = chat::next_chat_name(&character.name, &ids);
 
-        let active_persona = persona::current();
+        let active_persona = persona::current_in(&services.root());
         let user_name = active_persona.name.clone();
         let persona_text = active_persona.description.clone();
 

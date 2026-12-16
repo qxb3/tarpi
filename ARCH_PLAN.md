@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 729 unit tests and 69 live harness scenarios pass.
+- **Verification:** 732 unit tests and 69 live harness scenarios pass.
 
 ## Remaining architecture findings
 
@@ -281,11 +281,11 @@ lists where the distinction matters.
 - [x] Keep unknown JSON fields in private `extra` maps at typed boundaries
 
 ### Finding 7 — Inject paths, caches and theme (remove process globals)
-- [ ] Introduce `Paths` / `StorageRoot` owned by `Services` / `App` and passed into store
+- [x] Introduce `Paths` / `StorageRoot` owned by `Services` / `App` and passed into store
       constructors and cache keys
-- [ ] Remove global path lookups from store modules; keep process-level root in `main` only
-- [ ] Replace per-module `OnceLock` caches with one shared cache/fingerprint abstraction
-- [ ] Make theme/render globals injectable or scoped rather than process-global
+- [x] Remove global path lookups from store modules; keep process-level root in `main` only
+- [x] Replace per-module `OnceLock` caches with one shared cache/fingerprint abstraction
+- [x] Make theme/render globals injectable or scoped rather than process-global
 
 ### Finding 8 — Unify background worker/writer lifecycle and error model
 - [ ] Define one I/O execution contract for store workers and writer actors

@@ -263,6 +263,8 @@ impl ModelCache {
 /// `serve`/`connect`); cloned `Arc` into every round.
 pub struct Services {
     pub http: reqwest::Client,
+    /// Where this process's stores live (local config + shared data root).
+    root: StdMutex<crate::config::StorageRoot>,
     pub lanes: Lanes,
     pub stats: Arc<Stats>,
     pub(super) model_cache: watch::Sender<ModelCache>,
@@ -295,6 +297,7 @@ impl Services {
         let (model_cache, keepalive) = watch::channel(ModelCache::default());
         Ok(Services {
             http: conn::build_client()?,
+            root: StdMutex::new(crate::config::storage_root()),
             lanes: Lanes::new(),
             stats: Arc::new(Stats::new()),
             model_cache,
@@ -307,6 +310,17 @@ impl Services {
             task_handles: Arc::new(StdMutex::new(Vec::new())),
             reporter: watch::channel(None).0,
         })
+    }
+
+    /// The storage root owned by these services. Store facades pass this to
+    /// path resolution and cache keys instead of reading process globals.
+    pub fn root(&self) -> crate::config::StorageRoot {
+        self.root.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Update the root after `connect` points the shared data at its copy.
+    pub fn set_root(&self, root: crate::config::StorageRoot) {
+        *self.root.lock().unwrap_or_else(|e| e.into_inner()) = root;
     }
 
     /// A lazily-created serialized worker for a store directory,

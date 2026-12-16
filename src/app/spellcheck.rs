@@ -212,7 +212,7 @@ impl App {
             self.runtime.config.user_name().to_string(),
             self.runtime.config.persona_title().to_string(),
         ];
-        for p in crate::persona::list() {
+        for p in crate::persona::list_in(&self.runtime.services.root()) {
             names.push(p.name);
             names.push(p.title);
         }

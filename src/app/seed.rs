@@ -64,9 +64,10 @@ impl Seed {
     /// Read the world: the active persona, preset and system prompt, the
     /// prompt history, and a writer for the chat's file.
     pub(super) fn read(chat: &ChatState, services: &Services) -> Seed {
-        let p = crate::persona::current();
-        let sys = crate::sysprompt::current();
-        let formatting = Formatting::load().ok().flatten().unwrap_or_default();
+        let root = services.root();
+        let p = crate::persona::current_in(&root);
+        let sys = crate::sysprompt::current_in(&root);
+        let formatting = Formatting::load_in(&root).ok().flatten().unwrap_or_default();
         let pi = crate::settings::PersonaInjection {
             description: p.description.clone(),
             position: p.position,
@@ -86,14 +87,14 @@ impl Seed {
             persona_title: p.title.clone(),
             persona: pi.description,
             persona_position: pi.position,
-            preset: crate::preset::current(),
+            preset: root.presets_dir().and_then(|d| crate::preset::current_in(&d)),
             persona_snapshot: p,
             sysprompt_snapshot: sys,
             formatting_snapshot: formatting,
             runtime,
-            hist: History::load(),
+            hist: History::load_in(&root),
             chat_writer: services.writer_for(
-                &crate::chatstore::path_for(chat.avatar(), chat.file())
+                &crate::chatstore::path_for_in(&root, chat.avatar(), chat.file())
                     .unwrap_or_else(|_| std::path::PathBuf::from(chat.file())),
             ),
             model,
@@ -204,6 +205,7 @@ impl App {
                 msg_sep: Some('\u{254C}'),
             },
             ui: UiState {
+                theme: crate::theme::Theme::default_theme(),
                 layout: Layout::default(),
                 windows: Windows::default(),
                 render: RenderState::default(),

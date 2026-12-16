@@ -16,7 +16,7 @@ impl App {
     /// first row), edit one (`e`) or delete one (`d`).
     pub(super) async fn open_persona_picker(&mut self) {
         let stamp = self.stamp();
-        let active = persona::current().id;
+        let active = persona::current_in(&self.runtime.services.root()).id;
         let mut items = vec![PickItem {
             key: NEW_PERSONA.to_string(),
             label: "+ new persona".to_string(),
@@ -172,7 +172,7 @@ impl App {
 
     /// Delete a persona chosen in the `/persona` window; the window stays open.
     pub(super) async fn persona_delete(&mut self, key: &str) {
-        let note = if persona::current().id == key {
+        let note = if persona::current_in(&self.runtime.services.root()).id == key {
             (
                 "that persona is in use \u{2014} switch to another one first".to_string(),
                 true,
@@ -196,7 +196,7 @@ impl App {
     /// Make `id` the active persona: remembered in tarpi's persona folder and
     /// used by this chat from the next message on.
     pub(super) async fn switch_persona(&mut self, id: &str) {
-        if persona::current().id == id {
+        if persona::current_in(&self.runtime.services.root()).id == id {
             return;
         }
         let p = match persona::activate(id) {

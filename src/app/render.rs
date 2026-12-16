@@ -337,7 +337,8 @@ impl App {
     pub fn draw_frame(&mut self, f: &mut ratatui::Frame) -> crate::ui::FrameLayout {
         self.prepare_draw();
         let mut render = std::mem::take(&mut self.ui.render);
-        let frame = ui::draw(f, self, &mut render);
+        let theme = self.ui.theme;
+        let frame = crate::theme::scoped(theme, || ui::draw(f, self, &mut render));
         self.ui.render = render;
         self.apply_frame(&frame);
         frame

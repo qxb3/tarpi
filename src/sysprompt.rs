@@ -11,7 +11,8 @@
 //!
 //! With no system prompt saved (or none chosen) the system prompt is empty.
 
-use crate::config;
+use crate::cache::{file_fingerprint, CacheSlot};
+use crate::config::{self, StorageRoot};
 use crate::jv::*;
 use crate::persona::Imported;
 use anyhow::{anyhow, bail, Result};
@@ -42,10 +43,6 @@ fn is_false(b: &bool) -> bool {
 }
 
 // ---- the file ----------------------------------------------------------------
-
-fn path() -> Result<PathBuf> {
-    config::sysprompt_path().ok_or_else(|| anyhow!("no config directory on this system"))
-}
 
 fn sysprompt_store() -> Result<LineStore<SysPrompt>> {
     Ok(LineStore::new(path()?))
@@ -90,63 +87,60 @@ impl LineItem for SysPrompt {
 /// Cache for [`load_all`], keyed by the file's (size, mtime): settings
 /// refreshes call `current`/`normalize` repeatedly and must not
 /// re-read the whole file each time.
-static LOAD_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<
-        Option<(
-            std::path::PathBuf,
-            u64,
-            u128,
-            Vec<SysPrompt>,
-            Vec<String>,
-        )>,
-    >,
-> = std::sync::OnceLock::new();
+static LOAD_CACHE: CacheSlot<String, (Vec<SysPrompt>, Vec<String>)> = CacheSlot::new();
 
-fn load_all_reporting() -> (Vec<SysPrompt>, Vec<String>) {
-    let Ok(path) = path() else {
+fn path_in(root: &StorageRoot) -> Option<PathBuf> {
+    root.sysprompt_path()
+}
+
+fn path() -> Result<PathBuf> {
+    path_in(&config::storage_root())
+        .ok_or_else(|| anyhow!("no config directory on this system"))
+}
+
+fn store_in_root(root: &StorageRoot) -> Result<LineStore<SysPrompt>> {
+    path_in(root)
+        .map(LineStore::new)
+        .ok_or_else(|| anyhow!("no config directory on this system"))
+}
+
+fn load_all_reporting_in(root: &StorageRoot) -> (Vec<SysPrompt>, Vec<String>) {
+    let Some(path) = path_in(root) else {
         return (Vec::new(), Vec::new());
     };
-    let fp = std::fs::metadata(&path).ok().map(|md| {
-        (
-            md.len(),
-            md.modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0),
-        )
-    });
-    if let Some((len, mtime)) = fp {
-        let cache = LOAD_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-        if let Ok(guard) = cache.lock() {
-            if let Some((p, l, m, out, errors)) = guard.as_ref() {
-                if *p == path && *l == len && *m == mtime {
-                    return (out.clone(), errors.clone());
-                }
-            }
-        }
-        let (loaded, errors) = LineStore::new(&path).load_all_reporting();
-        if let Ok(mut guard) = cache.lock() {
-            *guard = Some((path, len, mtime, loaded.clone(), errors.clone()));
-        }
-        return (loaded, errors);
+    let key = format!(
+        "{}|{:?}",
+        root.key("sysprompt"),
+        file_fingerprint(&path)
+    );
+    if let Some(hit) = LOAD_CACHE.get(&key) {
+        return hit;
     }
-    LineStore::new(&path).load_all_reporting()
+    let loaded = LineStore::new(&path).load_all_reporting();
+    LOAD_CACHE.set(key, loaded.clone());
+    loaded
+}
+
+fn load_all_reporting() -> (Vec<SysPrompt>, Vec<String>) {
+    load_all_reporting_in(&config::storage_root())
 }
 
 fn load_all() -> Vec<SysPrompt> {
     load_all_reporting().0
 }
 
-/// Every system prompt sorted by name, plus any skipped line/read error.
-#[allow(dead_code)]
-pub fn list_reporting() -> (Vec<SysPrompt>, Vec<String>) {
-    let (mut out, errors) = load_all_reporting();
+/// Every system prompt for an explicit root sorted by name, plus diagnostics.
+pub fn list_reporting_in(root: &StorageRoot) -> (Vec<SysPrompt>, Vec<String>) {
+    let (mut out, errors) = load_all_reporting_in(root);
     out.sort_by_key(|p| p.name.to_lowercase());
     (out, errors)
 }
 
-/// Every system prompt, sorted by name.
+#[allow(dead_code)]
+pub fn list_reporting() -> (Vec<SysPrompt>, Vec<String>) {
+    list_reporting_in(&config::storage_root())
+}
+
 #[allow(dead_code)]
 pub fn list() -> Vec<SysPrompt> {
     list_reporting().0
@@ -158,8 +152,12 @@ fn write_all(list: &[SysPrompt]) -> Result<()> {
 }
 
 /// The system prompt in use, if one was chosen.
+pub fn current_in(root: &StorageRoot) -> Option<SysPrompt> {
+    load_all_reporting_in(root).0.into_iter().find(|p| p.active)
+}
+
 pub fn current() -> Option<SysPrompt> {
-    load_all().into_iter().find(|p| p.active)
+    current_in(&config::storage_root())
 }
 
 fn activate_in(store: &LineStore<SysPrompt>, id: &str, all: &mut Vec<SysPrompt>) -> Result<SysPrompt> {
@@ -231,7 +229,7 @@ fn put_in(
 /// Async facades: serialized on the sysprompt store worker through the
 /// generic [`LineStore`] facade, off the UI task.
 pub async fn list_async(services: &crate::services::Services) -> Vec<SysPrompt> {
-    let Ok(store) = sysprompt_store() else {
+    let Ok(store) = store_in_root(&services.root()) else {
         return Vec::new();
     };
     let mut out = store
@@ -248,7 +246,7 @@ pub async fn put_async(
     content: &str,
     post_history: &str,
 ) -> Result<SysPrompt> {
-    let store = sysprompt_store()?;
+    let store = store_in_root(&services.root())?;
     let id = id.map(str::to_string);
     let name = name.to_string();
     let content = content.to_string();
@@ -269,7 +267,7 @@ pub async fn put_async(
 }
 
 pub async fn activate_async(services: &crate::services::Services, id: &str) -> Result<SysPrompt> {
-    let store = sysprompt_store()?;
+    let store = store_in_root(&services.root())?;
     let id = id.to_string();
     store
         .mutate_async(&services.store_worker("sysprompt"), move |store| {
@@ -289,7 +287,7 @@ fn remove_in(store: &LineStore<SysPrompt>, id: &str, all: &mut Vec<SysPrompt>) -
 }
 
 pub async fn remove_async(services: &crate::services::Services, id: &str) -> Result<()> {
-    let store = sysprompt_store()?;
+    let store = store_in_root(&services.root())?;
     let id = id.to_string();
     store
         .mutate_async(&services.store_worker("sysprompt"), move |store| {

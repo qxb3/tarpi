@@ -76,6 +76,8 @@ pub struct ChatSession {
 
 /// What the screen is showing: windows, render caches and transient UI state.
 pub struct UiState {
+    /// The theme this screen draws with (injected into the scoped render pass).
+    pub theme: crate::theme::Theme,
     /// What the last draw measured.
     pub layout: Layout,
     /// The window stack, pickers and pending asks.

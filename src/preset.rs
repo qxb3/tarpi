@@ -14,10 +14,11 @@
 //! refusing the preset. Caps (file size, block count) are the only hard
 //! refusals, in [`MAX_PRESET_BYTES`] / [`MAX_BLOCKS`].
 
-use crate::config;
 use crate::jv::*;
 use crate::persona::Imported;
 use anyhow::{anyhow, bail, Context, Result};
+use crate::cache::{dir_fingerprint as cache_dir_fingerprint, CacheSlot};
+use crate::config::{self, StorageRoot};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1231,8 +1232,13 @@ fn preset_store(dir: &Path) -> crate::store::Store<Preset> {
     crate::store::Store::<Preset>::new(dir, "json", crate::store::IdRule::Path)
 }
 
+fn default_dir_in(root: &StorageRoot) -> Result<PathBuf> {
+    root.presets_dir()
+        .ok_or_else(|| anyhow!("no config directory on this system"))
+}
+
 fn default_dir() -> Result<PathBuf> {
-    config::presets_dir().ok_or_else(|| anyhow!("no config directory on this system"))
+    default_dir_in(&config::storage_root())
 }
 
 /// Every saved preset in `dir`, sorted by name. A file that cannot be read
@@ -1299,81 +1305,43 @@ pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
 
 // ---- the configured folder (`~/.config/tarpi/presets/`)
 
-pub fn list_reporting() -> (Vec<Preset>, Vec<String>) {
-    match config::presets_dir() {
+pub fn list_reporting_in(root: &StorageRoot) -> (Vec<Preset>, Vec<String>) {
+    match root.presets_dir() {
         Some(d) => list_in_reporting(&d),
         None => (Vec::new(), Vec::new()),
     }
+}
+
+pub fn list_reporting() -> (Vec<Preset>, Vec<String>) {
+    list_reporting_in(&config::storage_root())
 }
 
 pub fn list() -> Vec<Preset> {
     list_reporting().0
 }
 
-/// Fingerprint of a presets directory: every `.json` file's name, size
-/// and modification time (nanoseconds). Metadata only — checking it
-/// never reads a file body.
-fn dir_fingerprint(dir: &Path) -> Option<Vec<(String, u64, u128)>> {
-    let rd = std::fs::read_dir(dir).ok()?;
-    let mut out: Vec<(String, u64, u128)> = Vec::new();
-    for e in rd.flatten() {
-        let path = e.path();
-        if path.extension().map(|x| x != "json").unwrap_or(true) {
-            continue;
-        }
-        let Ok(md) = std::fs::metadata(&path) else {
-            continue;
-        };
-        let mtime = md
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        out.push((
-            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            md.len(),
-            mtime,
-        ));
-    }
-    out.sort();
-    Some(out)
-}
+static LIST_CACHE: CacheSlot<String, std::sync::Arc<Vec<Preset>>> = CacheSlot::new();
 
-static LIST_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<Option<(String, Vec<(String, u64, u128)>, std::sync::Arc<Vec<Preset>>)>>,
-> = std::sync::OnceLock::new();
-
-/// [`list`] with a cache: opening `/presets` repeatedly does not re-read
-/// and re-parse every preset file (up to 4 MiB each) when nothing on
-/// disk changed. The fingerprint is metadata-only; a changed, added or
-/// removed file (hand edit, another terminal, a save through tarpi)
-/// misses the cache and reloads. The load itself is the caller's job to
-/// keep off the UI thread (the picker runs it on a blocking lane).
-pub fn list_cached() -> std::sync::Arc<Vec<Preset>> {
-    let Some(dir) = config::presets_dir() else {
+/// [`list_in`] with a cache for an explicit root.
+pub fn list_cached_in(root: &StorageRoot) -> std::sync::Arc<Vec<Preset>> {
+    let Some(dir) = root.presets_dir() else {
         return std::sync::Arc::new(Vec::new());
     };
-    let key = dir.display().to_string();
-    let cache = LIST_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some((k, fp, presets)) = guard.as_ref() {
-            if *k == key && dir_fingerprint(&dir).as_ref() == Some(fp) {
-                return presets.clone();
-            }
-        }
+    let before = cache_dir_fingerprint(&dir, "json");
+    let key = format!("{}|{:?}", root.key("presets"), before);
+    if let Some(hit) = LIST_CACHE.get(&key) {
+        return hit;
     }
-    let before = dir_fingerprint(&dir);
     let presets = std::sync::Arc::new(list_in(&dir));
-    // Only cache when the directory was stable across the load.
-    if dir_fingerprint(&dir) == before {
-        if let Some(fp) = before {
-            if let Ok(mut guard) = cache.lock() {
-                *guard = Some((key, fp, presets.clone()));
-            }
-        }
+    if cache_dir_fingerprint(&dir, "json") == before {
+        LIST_CACHE.set(key, presets.clone());
     }
     presets
+}
+
+#[allow(dead_code)]
+pub fn list_cached() -> std::sync::Arc<Vec<Preset>> {
+    list_cached_in(&config::storage_root())
 }
 
 pub fn load(id: &str) -> Option<Preset> {
@@ -1384,7 +1352,7 @@ pub fn load(id: &str) -> Option<Preset> {
 /// Async facade over `save`, through the preset file's writer actor.
 /// Byte-identical output to `save_in` (same pretty JSON + trailing newline).
 pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Result<()> {
-    let dir = default_dir()?;
+    let dir = default_dir_in(&services.root())?;
     let mut p = p.clone();
     // Id assignment scans the folder: keep that (and the serialize)
     // off the caller's task.
@@ -1415,7 +1383,7 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
     if id == NONE_ID {
         bail!("the built-in none preset cannot be deleted");
     }
-    let path = preset_store(&default_dir()?).path_of(id)?;
+    let path = preset_store(&default_dir_in(&services.root())?).path_of(id)?;
     services
         .writer_for(&path)
         .delete()

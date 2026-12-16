@@ -107,11 +107,13 @@ pub fn walk(pos: Option<usize>, up: bool, n: usize) -> Option<Walk> {
 impl History {
     /// The history in the config directory, merging in the old separate
     /// message history (`message_history`) the first time it is seen.
+    pub fn load_in(root: &crate::config::StorageRoot) -> History {
+        History::load_from(root.history_path(), root.message_history_path())
+    }
+
+#[allow(dead_code)]
     pub fn load() -> History {
-        History::load_from(
-            crate::config::history_path(),
-            crate::config::message_history_path(),
-        )
+        History::load_in(&crate::config::storage_root())
     }
 
     fn load_from(path: Option<PathBuf>, legacy_messages: Option<PathBuf>) -> History {

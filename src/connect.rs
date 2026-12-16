@@ -971,6 +971,7 @@ async fn open(token_arg: Option<String>, local_api: bool, migrate: bool, service
         config::set_formatting_shared(scope.formatting);
         config::set_config_shared(scope.config);
     }
+    services.set_root(config::storage_root());
     let wants_token = hello.head.get("token").and_then(|t| t.as_bool()).unwrap_or(true);
 
     // If the server wants no token, none is asked for or sent. If it does:

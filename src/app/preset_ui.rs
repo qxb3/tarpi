@@ -24,8 +24,8 @@ impl App {
     /// Build the preset picker rows: reads (cached) and lints every
     /// preset file. Runs on a blocking lane, never the UI thread:
     /// opening `/presets` used to do exactly this work inline.
-    fn preset_picker_items() -> Vec<PickItem> {
-        let active = crate::preset::active_id();
+    fn preset_picker_items(root: &crate::config::StorageRoot) -> Vec<PickItem> {
+        let active = root.presets_dir().and_then(|d| crate::preset::active_id_in(&d));
         let mut items = vec![
             PickItem {
                 key: NEW_PRESET.to_string(),
@@ -55,7 +55,7 @@ impl App {
                 key: crate::preset::NONE_ID.to_string(),
             });
         }
-        for p in crate::preset::list_cached().iter() {
+        for p in crate::preset::list_cached_in(root).iter() {
             let enabled = p.ordered_blocks().iter().filter(|(_, e)| *e).count();
             let errors = crate::preset::lint_errors(&crate::preset::lint(&p));
             items.push(PickItem {
@@ -87,7 +87,7 @@ impl App {
         // picker when it lands (`apply_preset_picker_ready`).
         let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No loop attached (tests): build inline as before.
-            let items = Self::preset_picker_items();
+            let items = Self::preset_picker_items(&self.runtime.services.root());
             let picker = Picker::new("presets", items);
             self.ui.windows.set_picker(Some((PickKind::Presets, picker)));
             return;
@@ -100,7 +100,8 @@ impl App {
                 .lanes
                 .acquire(crate::services::Lane::Scan, &services.stats)
                 .await;
-            match tokio::task::spawn_blocking(Self::preset_picker_items).await {
+            let root = services.root();
+            match tokio::task::spawn_blocking(move || Self::preset_picker_items(&root)).await {
                 Ok(items) => {
                     let _ = inbox
                         .send(crate::services::UiMsg::PresetPickerReady { stamp, items })
@@ -357,7 +358,7 @@ impl App {
                 return;
             }
         }
-        let dir = match crate::config::presets_dir() {
+        let dir = match self.runtime.services.root().presets_dir() {
             Some(d) => d,
             None => {
                 self.card_note("no config directory on this system", true);

@@ -52,7 +52,10 @@ impl App {
     pub fn formatting_closed(&mut self, res: anyhow::Result<()>, rows: u16) {
         self.on_resize(rows);
         // Re-read the formatting snapshot, then adapt the runtime config.
-        let f = formatting::Formatting::load().ok().flatten().unwrap_or_default();
+        let f = formatting::Formatting::load_in(&self.runtime.services.root())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         self.runtime.config.files_mut().set_formatting(f);
         self.apply_runtime();
         match res {
@@ -169,7 +172,10 @@ impl App {
                 .unwrap_or_else(|_| persona_snap.clone());
             let sys_now = services
                 .store_worker("sysprompt")
-                .run(|| Ok(crate::sysprompt::current()))
+                .run({
+                let root = services.root();
+                move || Ok(crate::sysprompt::current_in(&root))
+            })
                 .await
                 .unwrap_or_else(|_| sys_snap.clone());
             let (preset_now, fp_now, formatting_now) = tokio::task::spawn_blocking(move || {

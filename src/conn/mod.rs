@@ -598,14 +598,19 @@ pub struct Store {
 }
 
 impl Store {
-    /// Read the file; a missing or empty file is an empty store.
-    pub fn load() -> Result<Store> {
-        let Some(path) = crate::config::api_path() else {
+    /// Read the file for an explicit storage root.
+    pub fn load_in(root: &crate::config::StorageRoot) -> Result<Store> {
+        let Some(path) = root.api_path() else {
             return Ok(Store::default());
         };
         Ok(crate::store::SingleFileStore::<Store>::new(path)
             .load()?
             .unwrap_or_default())
+    }
+
+    /// Read the file; a missing or empty file is an empty store.
+    pub fn load() -> Result<Store> {
+        Self::load_in(&crate::config::storage_root())
     }
 
     fn to_text(&self) -> Result<String> {
@@ -617,15 +622,20 @@ impl Store {
         Ok(text)
     }
 
-    pub fn save(&self) -> Result<()> {
-        let path = crate::config::api_path()
+    pub fn save_in(&self, root: &crate::config::StorageRoot) -> Result<()> {
+        let path = root
+            .api_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
         crate::store::SingleFileStore::<Store>::new(path).save(self)
     }
 
+    pub fn save(&self) -> Result<()> {
+        self.save_in(&crate::config::storage_root())
+    }
+
     /// Async facade over `load`, through the file's writer actor.
     pub async fn load_async(services: &crate::services::Services) -> Result<Store> {
-        let Some(path) = crate::config::api_path() else {
+        let Some(path) = services.root().api_path() else {
             return Ok(Store::default());
         };
         match services.writer_for(&path).read().await {
@@ -643,7 +653,9 @@ impl Store {
 
     /// Async facade over `save`, through the file's writer actor.
     pub async fn save_async(&self, services: &crate::services::Services) -> Result<()> {
-        let path = crate::config::api_path()
+        let path = services
+            .root()
+            .api_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
         let text = self.to_text()?;
         let writer = services.writer_for(&path);
