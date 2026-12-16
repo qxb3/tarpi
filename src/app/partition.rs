@@ -1,0 +1,138 @@
+//! The three layers of `App`: what the conversation is, how the screen is
+//! shown, and how background work is wired.
+//!
+//! Keeping the fields in named groups makes the boundary explicit: renderers
+//! and input handling read `ChatSession`, `UiState` holds the window stack and
+//! measured layout, and `Runtime` owns services, jobs and configuration.
+
+use tokio::sync::mpsc::Sender;
+use super::Backend;
+use super::Character;
+use super::ChatState;
+use super::Comp;
+use super::ConfigState;
+use super::Editing;
+use super::Effect;
+use super::Exit;
+use super::GenMsg;
+use super::HistoryState;
+use super::Input;
+use super::Instant;
+use super::Jobs;
+use super::Layout;
+use super::PathState;
+use super::PointerState;
+use super::RenderState;
+use super::RevisionState;
+use super::Services;
+use super::Session;
+use super::SpellState;
+use super::StatsState;
+use super::TerminalState;
+use super::Windows;
+use super::WriterHandle;
+
+/// The open conversation: character card, chat, draft and editing state.
+pub struct ChatSession {
+    pub character: Character,
+    pub chat: ChatState,
+    pub input: Input,
+    /// Lines scrolled up from the bottom (0 = following the newest message).
+    pub scroll: usize,
+    /// `/regen <nudge>`: direction for the next generation only.
+    pub next_nudge: Option<String>,
+    /// `/impersonate`: the next generation writes the user's message.
+    pub next_impersonate: bool,
+    /// Edit mode (`Ctrl+E`, `/edit`): clicking a message edits it.
+    pub edit_mode: bool,
+    /// A message being edited in the input box.
+    pub editing: Option<Editing>,
+    /// The active RP preset (`/presets`), loaded at startup and on every
+    /// activation; `None` keeps the classic story-string prompt.
+    pub preset: Option<crate::preset::Preset>,
+    /// The active preset's compiled regex scripts (display + prompt).
+    pub regex_engine: std::sync::Arc<crate::regexscript::RegexEngine>,
+    /// `(preset_rev, engine)` readiness watch for prompt jobs.
+    pub engine_watch: tokio::sync::watch::Sender<(
+        u64,
+        std::sync::Arc<crate::regexscript::RegexEngine>,
+    )>,
+    /// The active preset's engine has not been built yet.
+    pub engine_deferred: bool,
+    /// `/one-shot` was typed once and waits for the second time.
+    pub one_shot_armed: bool,
+    /// Completion menu state and the input history walk.
+    pub comp: Comp,
+    pub hist: HistoryState,
+    /// Config `vim.enabled`: vim modes in the input box.
+    pub vim: bool,
+    /// Config `mouse.tap_to_move_cursor`.
+    pub tap_move_cursor: bool,
+    /// Config `mouse.open_keyboard_on_tap` (phones).
+    pub tap_open_keyboard: bool,
+    /// The character of the line between messages; `None`: an empty row.
+    pub msg_sep: Option<char>,
+}
+
+/// What the screen is showing: windows, render caches and transient UI state.
+pub struct UiState {
+    /// What the last draw measured.
+    pub layout: Layout,
+    /// The window stack, pickers and pending asks.
+    pub windows: Windows,
+    /// Display-only thinking-block flips, measured ranges and preset cache.
+    pub render: RenderState,
+    /// Spell checker, its suggestion menu and the rest timer.
+    pub spell: SpellState,
+    /// The `/import` path menu: folder-listing cache and open flag.
+    pub path: PathState,
+    /// Pointer/scroll state: input scroll, pending click and wheel burst.
+    pub pointer: PointerState,
+    /// Terminal mouse reporting, phone touch mode and keyboard handoff.
+    pub terminal: TerminalState,
+    /// One-line status message and whether it is an error.
+    pub status: Option<(String, bool, Instant)>,
+    /// Message to scroll into view on the next draw.
+    pub reveal: Option<usize>,
+    /// Config `command_menu`: the `/command` menu above the input box.
+    pub command_menu: bool,
+    /// Said on the terminal once the chat screen has closed.
+    pub exit_note: Option<String>,
+    /// Start-up without a character: the picker is the whole screen.
+    pub startup_pick: bool,
+}
+
+/// Services, configuration and background work around the conversation.
+pub struct Runtime {
+    /// Settings, file snapshots and the active persona identity.
+    pub config: ConfigState,
+    /// In-flight work: pending reply, prompt builds, summarize and import.
+    pub jobs: Jobs,
+    /// The API connection, its health and the labels derived from it.
+    pub backend: Backend,
+    /// Process-wide services (HTTP client, lanes, model cache, stats).
+    pub services: std::sync::Arc<Services>,
+    /// This round's task ownership: cancellation token + JoinSet.
+    pub session: Session,
+    /// Revision counters for off-thread stamps and the dirty chat revision.
+    pub revisions: RevisionState,
+    /// This chat file's writer actor.
+    pub chat_writer: WriterHandle,
+    /// Pending terminal side effects drained by the main loop.
+    pub effects: Vec<Effect>,
+    /// The UI inbox sender, attached by `main` per round.
+    pub inbox_tx: Option<tokio::sync::mpsc::Sender<crate::services::UiMsg>>,
+    pub gen_tx: Sender<GenMsg>,
+    /// Token counter, cached prompt text and status-row totals.
+    pub metrics: StatsState,
+    pub chars_per_token: f32,
+    pub should_quit: bool,
+    /// Set with `should_quit` when a picker choice sends us to another chat.
+    pub exit_to: Option<Exit>,
+    /// Set by `/api`: open the API manager after this screen.
+    pub open_api: bool,
+    /// Set by `/formatting`: open the formatting editor after this screen.
+    pub open_formatting: bool,
+    /// Set by `/lore`: open the lorebook manager after this screen.
+    pub open_lore: bool,
+}

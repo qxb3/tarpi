@@ -2,7 +2,10 @@
 //! after the `/api`, `/formatting` and `/lore` windows close, and the settings
 //! that go with it.
 
-use super::*;
+use super::App;
+use super::NO_CONNECTION;
+use super::conn;
+use super::formatting;
 
 /// `(source, model, api type for the title bar)` for the active API.
 pub(super) fn backend_info(api: &crate::settings::ApiSettings) -> (String, String, String) {
@@ -22,7 +25,7 @@ pub(super) fn backend_info(api: &crate::settings::ApiSettings) -> (String, Strin
 impl App {
     /// At start-up: say how to get going when there is no API connection yet.
     pub fn hint_if_no_connection(&mut self) {
-        if !self.backend.has_connection() {
+        if !self.runtime.backend.has_connection() {
             self.set_status(NO_CONNECTION, false);
         }
     }
@@ -34,7 +37,7 @@ impl App {
         self.reload_connection().await;
         match res {
             Err(e) => self.set_status(format!("API settings: {:#}", e), true),
-            Ok(()) => match self.backend.connection() {
+            Ok(()) => match self.runtime.backend.connection() {
                 Some(c) => {
                     let msg = format!("back in the chat, using API connection '{}'", c.name);
                     self.set_status(msg, false);
@@ -50,7 +53,7 @@ impl App {
         self.on_resize(rows);
         // Re-read the formatting snapshot, then adapt the runtime config.
         let f = formatting::Formatting::load().ok().flatten().unwrap_or_default();
-        self.config.files_mut().set_formatting(f);
+        self.runtime.config.files_mut().set_formatting(f);
         self.apply_runtime();
         match res {
             Err(e) => self.set_status(format!("formatting: {:#}", e), true),
@@ -62,7 +65,7 @@ impl App {
     /// from now on (prompt token counts too), not only from the next reply.
     pub fn lore_closed(&mut self, res: anyhow::Result<()>, rows: u16) {
         self.on_resize(rows);
-        self.config.bump_version();
+        self.runtime.config.bump_version();
         match res {
             Err(e) => self.set_status(format!("lorebooks: {:#}", e), true),
             Ok(()) => self.set_status("back in the chat, using your lorebooks".to_string(), false),
@@ -72,20 +75,20 @@ impl App {
     /// Use `c` from now on (with `None` there is no way to generate).
     /// The title bar then shows the connection's backend and address.
     pub fn set_connection(&mut self, c: Option<conn::Connection>) {
-        self.backend.replace(c);
+        self.runtime.backend.replace(c);
         self.apply_runtime();
-        self.config.bump_version();
+        self.runtime.config.bump_version();
     }
 
     /// Re-read `api.yaml` so changes made in `/api` (even in another
     /// terminal) apply to the next reply. An unreadable file keeps the
     /// connection as it was.
     pub(super) async fn reload_connection(&mut self) {
-        let Ok(store) = conn::Store::load_async(&self.services).await else {
+        let Ok(store) = conn::Store::load_async(&self.runtime.services).await else {
             return;
         };
         let fresh = store.active_connection();
-        let changed = match (self.backend.connection(), &fresh) {
+        let changed = match (self.runtime.backend.connection(), &fresh) {
             (None, None) => false,
             (Some(a), Some(b)) => {
                 a.name != b.name
@@ -113,10 +116,10 @@ impl App {
     /// Rebuild the typed runtime config from the held snapshots and the
     /// active connection directly (no settings.json blob or overlay).
     pub(super) fn apply_runtime(&mut self) {
-        let persona_snap = self.config.files().persona().clone();
-        let sys = crate::settings::SysPromptSettings::from_prompt(self.config.files().sysprompt());
-        let formatting = self.config.files().formatting().clone();
-        let api = crate::settings::ApiSettings::from_connection(self.backend.connection());
+        let persona_snap = self.runtime.config.files().persona().clone();
+        let sys = crate::settings::SysPromptSettings::from_prompt(self.runtime.config.files().sysprompt());
+        let formatting = self.runtime.config.files().formatting().clone();
+        let api = crate::settings::ApiSettings::from_connection(self.runtime.backend.connection());
         let pi = crate::settings::PersonaInjection {
             description: persona_snap.description.clone(),
             position: persona_snap.position,
@@ -125,15 +128,15 @@ impl App {
             lorebook: persona_snap.lorebook.clone(),
         };
         let runtime = crate::settings::PromptConfig::from_domain(&pi, sys, &formatting, api);
-        self.config.set_persona(
+        self.runtime.config.set_persona(
             &persona_snap.name,
             &persona_snap.title,
             &pi.description,
             pi.position,
         );
-        self.backend.apply_labels(&runtime.api);
-        self.config.replace_runtime(runtime);
-        self.config.bump_version();
+        self.runtime.backend.apply_labels(&runtime.api);
+        self.runtime.config.replace_runtime(runtime);
+        self.runtime.config.bump_version();
         self.kick_file_snapshot_check();
     }
 
@@ -146,19 +149,19 @@ impl App {
     /// `UiMsg::FileSnapshotsReady` and are applied by
     /// `apply_file_snapshots`. At most one check runs at a time.
     pub(crate) fn kick_file_snapshot_check(&mut self) {
-        let Some(inbox) = self.inbox_tx.clone() else {
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             return;
         };
-        if !self.config.files_mut().begin_check() {
+        if !self.runtime.config.files_mut().begin_check() {
             return;
         }
-        let services = self.services.clone();
-        let persona_snap = self.config.files().persona().clone();
-        let sys_snap = self.config.files().sysprompt().cloned();
-        let preset_snap = self.preset.clone();
-        let preset_fp = self.config.files().preset_fingerprint();
-        let formatting_snap = self.config.files().formatting().clone();
-        self.session.spawn(async move {
+        let services = self.runtime.services.clone();
+        let persona_snap = self.runtime.config.files().persona().clone();
+        let sys_snap = self.runtime.config.files().sysprompt().cloned();
+        let preset_snap = self.chat_session.preset.clone();
+        let preset_fp = self.runtime.config.files().preset_fingerprint();
+        let formatting_snap = self.runtime.config.files().formatting().clone();
+        self.runtime.session.spawn(async move {
             let persona_now = services
                 .store_worker("persona")
                 .run(|| Ok(crate::persona::current()))
@@ -214,22 +217,22 @@ impl App {
         &mut self,
         payload: Option<crate::services::FileSnapshots>,
     ) -> bool {
-        self.config.files_mut().finish_check();
+        self.runtime.config.files_mut().finish_check();
         let Some(snap) = payload else {
             return false;
         };
-        self.config.files_mut().install(
+        self.runtime.config.files_mut().install(
             snap.persona,
             snap.sysprompt,
             snap.formatting,
             snap.preset_fingerprint,
         );
         if let Some(fresh) = snap.preset {
-            let changed = match (&self.preset, &fresh) {
+            let changed = match (&self.chat_session.preset, &fresh) {
                 (None, _) => true,
                 (Some(a), b) => a.id != b.id || a.canonical() != b.canonical(),
             };
-            self.preset = Some(fresh);
+            self.chat_session.preset = Some(fresh);
             if changed {
                 self.refresh_regex_engine();
             }

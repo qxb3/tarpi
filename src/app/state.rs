@@ -7,7 +7,19 @@
 //! prompt cache, spelling and its menu, display/render caches, the input
 //! history walk, and the `/import` path menu.
 
-use super::*;
+#[cfg(test)]
+use crate::settings::Settings;
+use super::ChatStats;
+use super::Duration;
+use super::History;
+use super::Instant;
+use super::SPELL_DELAY;
+use super::Services;
+use super::SpellMenu;
+use super::Stamp;
+use super::WheelAction;
+use super::WheelBurst;
+use super::tokens;
 use crate::formatting::Formatting;
 
 /// In-memory snapshots of the persona / system prompt / formatting files and
@@ -293,6 +305,10 @@ impl Default for SpellState {
 impl SpellState {
     pub fn is_on(&self) -> bool {
         self.checker.is_some()
+    }
+
+    pub fn checker(&self) -> Option<&crate::spell::Checker> {
+        self.checker.as_ref()
     }
 
     pub fn checker_mut(&mut self) -> Option<&mut crate::spell::Checker> {
@@ -793,6 +809,7 @@ impl PathState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
 use crate::formatting::Formatting;
 
     fn services() -> std::sync::Arc<Services> {

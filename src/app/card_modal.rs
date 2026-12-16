@@ -1,33 +1,46 @@
 //! The `/char` card window and the `/char-img` picture window.
 
-use super::*;
+use super::App;
+use super::CardModal;
+use super::Effect;
+use super::ImageModal;
+use super::KeyCode;
+use super::KeyEvent;
+use super::KeyModifiers;
+use super::Mode;
+use super::MouseButton;
+use super::MouseEvent;
+use super::MouseEventKind;
+use super::Position;
+use super::Value;
+use super::charstore;
 
 impl App {
     /// `/char-img`: show the card's picture in a square window. The
     /// read + decode run on the Parse lane; the modal opens
     /// when the stamped result lands (`UiMsg::ImageReady`).
     pub(super) async fn open_image_modal(&mut self) {
-        let avatar = if self.character.avatar.trim().is_empty() {
-            self.chat.avatar.clone()
+        let avatar = if self.chat_session.character.avatar.trim().is_empty() {
+            self.chat_session.chat.avatar.clone()
         } else {
-            self.character.avatar.clone()
+            self.chat_session.character.avatar.clone()
         };
-        let name = self.character.name.clone();
-        let Some(inbox) = self.inbox_tx.clone() else {
+        let name = self.chat_session.character.name.clone();
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No inbox (tests): decode inline as before.
             let res = match charstore::image(&avatar) {
                 Ok(bytes) => ImageModal::new(&name, &bytes),
                 Err(e) => Err(e),
             };
             match res {
-                Ok(m) => self.windows.set_image_modal(Some(m)),
+                Ok(m) => self.ui.windows.set_image_modal(Some(m)),
                 Err(e) => self.set_status(format!("{:#}", e), true),
             }
             return;
         };
         let stamp = self.stamp();
-        let services = self.services.clone();
-        self.session.spawn(async move {
+        let services = self.runtime.services.clone();
+        self.runtime.session.spawn(async move {
             let _permit = services
                 .lanes
                 .acquire(crate::services::Lane::Parse, &services.stats)
@@ -57,8 +70,8 @@ impl App {
     /// `/character`: open the card of this character as an editable form.
     pub(super) async fn open_card_modal(&mut self) {
         // Read the card fresh: it may have been edited since the chat opened.
-        let avatar = self.character.avatar.clone();
-        let shown = match charstore::get_async(&self.services, &avatar).await {
+        let avatar = self.chat_session.character.avatar.clone();
+        let shown = match charstore::get_async(&self.runtime.services, &avatar).await {
             Ok(card) => {
                 let mut ch = card.into_character();
                 if ch.avatar.trim().is_empty() {
@@ -66,31 +79,31 @@ impl App {
                 }
                 ch
             }
-            Err(_) => self.character.clone(),
+            Err(_) => self.chat_session.character.clone(),
         };
-        self.windows.set_card_modal(Some(CardModal::new(&shown, &self.input)));
+        self.ui.windows.set_card_modal(Some(CardModal::new(&shown, &self.chat_session.input)));
     }
 
     pub(super) async fn cancel_card_modal(&mut self) {
-        let dirty = self.windows.card_modal().map(|m| m.dirty()).unwrap_or(false);
-        self.windows.set_card_modal(None);
-        if self.windows.take_preset_block_edit().is_some() {
+        let dirty = self.ui.windows.card_modal().map(|m| m.dirty()).unwrap_or(false);
+        self.ui.windows.set_card_modal(None);
+        if self.ui.windows.take_preset_block_edit().is_some() {
             // Back to the block manager (still open underneath).
             if dirty {
                 self.set_status("preset block: changes discarded", false);
             }
             return;
         }
-        if self.windows.take_preset_form_edit().is_some() {
+        if self.ui.windows.take_preset_form_edit().is_some() {
             // Back to the preset window (the tabbed edit session ends).
-            self.windows.set_preset_screen(None);
+            self.ui.windows.set_preset_screen(None);
             self.open_preset_picker().await;
             if dirty {
                 self.set_status("preset: changes discarded", false);
             }
             return;
         }
-        if self.windows.take_persona_edit().is_some() {
+        if self.ui.windows.take_persona_edit().is_some() {
             // Back to the persona window.
             self.open_persona_picker().await;
             if dirty {
@@ -98,7 +111,7 @@ impl App {
             }
             return;
         }
-        if self.windows.take_sys_edit().is_some() {
+        if self.ui.windows.take_sys_edit().is_some() {
             // Back to the system prompt window.
             self.open_sysprompt_picker().await;
             if dirty {
@@ -106,22 +119,22 @@ impl App {
             }
             return;
         }
-        if self.windows.note_edit() {
-            self.windows.set_note_edit(false);
+        if self.ui.windows.note_edit() {
+            self.ui.windows.set_note_edit(false);
             if dirty {
                 self.set_status("author's note: changes discarded", false);
             }
             return;
         }
-        if self.windows.vector_edit() {
-            self.windows.set_vector_edit(false);
+        if self.ui.windows.vector_edit() {
+            self.ui.windows.set_vector_edit(false);
             if dirty {
                 self.set_status("vector memory: changes discarded", false);
             }
             return;
         }
-        if self.windows.config_edit() {
-            self.windows.set_config_edit(false);
+        if self.ui.windows.config_edit() {
+            self.ui.windows.set_config_edit(false);
             if dirty {
                 self.set_status("config: changes discarded", false);
             }
@@ -136,35 +149,35 @@ impl App {
     /// (Ctrl+S, `:w`, Save) unless `close` is set (`:wq`). On a failure it
     /// stays open either way (what was already written counts as saved).
     pub(super) async fn save_card_modal(&mut self, close: bool) {
-        if self.windows.preset_block_edit().is_some() {
+        if self.ui.windows.preset_block_edit().is_some() {
             self.save_preset_block_form(close).await;
             return;
         }
-        if self.windows.preset_form_edit().is_some() {
+        if self.ui.windows.preset_form_edit().is_some() {
             self.save_preset_form(close).await;
             return;
         }
-        if self.windows.persona_edit().is_some() {
+        if self.ui.windows.persona_edit().is_some() {
             self.save_persona_form(close).await;
             return;
         }
-        if self.windows.sys_edit().is_some() {
+        if self.ui.windows.sys_edit().is_some() {
             self.save_sysprompt_form(close).await;
             return;
         }
-        if self.windows.note_edit() {
+        if self.ui.windows.note_edit() {
             self.save_note_form(close).await;
             return;
         }
-        if self.windows.vector_edit() {
+        if self.ui.windows.vector_edit() {
             self.save_vector_form(close).await;
             return;
         }
-        if self.windows.config_edit() {
+        if self.ui.windows.config_edit() {
             self.save_config_form(close).await;
             return;
         }
-        let changes = match self.windows.card_modal_mut() {
+        let changes = match self.ui.windows.card_modal_mut() {
             Some(m) => {
                 m.sync();
                 m.changes()
@@ -173,23 +186,23 @@ impl App {
         };
         if changes.is_empty() {
             if close {
-                self.windows.set_card_modal(None);
+                self.ui.windows.set_card_modal(None);
             } else {
                 self.card_note("no changes to save", false);
             }
             self.set_status("character card: no changes to save", false);
             return;
         }
-        let avatar = self.character.avatar.clone();
+        let avatar = self.chat_session.character.avatar.clone();
         let total = changes.len();
         for (key, value) in changes {
-            if let Err(e) = charstore::set_field_async(&self.services, &avatar, key, &value).await {
+            if let Err(e) = charstore::set_field_async(&self.runtime.services, &avatar, key, &value).await {
                 self.card_note(format!("{:#}", e), true);
                 self.set_status(format!("{:#}", e), true);
                 return;
             }
             self.apply_card_field(key, &value);
-            if let Some(m) = self.windows.card_modal_mut() {
+            if let Some(m) = self.ui.windows.card_modal_mut() {
                 m.mark_saved(key);
             }
         }
@@ -199,7 +212,7 @@ impl App {
             if total == 1 { "" } else { "s" }
         );
         if close {
-            self.windows.set_card_modal(None);
+            self.ui.windows.set_card_modal(None);
         } else {
             self.card_note(msg.clone(), false);
         }
@@ -209,7 +222,7 @@ impl App {
     /// Keep the card held in memory in step with what was just saved.
     pub(super) fn apply_card_field(&mut self, key: &str, value: &Value) {
         let text = value.as_str().unwrap_or("").to_string();
-        let ch = &mut self.character;
+        let ch = &mut self.chat_session.character;
         match key {
             "name" => ch.name = text,
             "description" => ch.description = text,
@@ -252,7 +265,7 @@ impl App {
 
     /// A one-line message inside the `/character` window.
     pub(super) fn card_note(&mut self, msg: impl Into<String>, is_error: bool) {
-        if let Some(m) = self.windows.card_modal_mut() {
+        if let Some(m) = self.ui.windows.card_modal_mut() {
             m.note = msg.into();
             m.note_err = is_error;
         }
@@ -282,7 +295,7 @@ impl App {
             }
         }
         // A row of choices (`/note`, `/memory`): arrows change it, nothing is typed.
-        if self.windows.card_modal().map_or(false, |c| c.pick_of(c.focus).is_some()) {
+        if self.ui.windows.card_modal().map_or(false, |c| c.pick_of(c.focus).is_some()) {
             self.on_pick_key(k).await;
             return;
         }
@@ -297,14 +310,14 @@ impl App {
         };
 
         // Only the `/config` window: Tab types two spaces (YAML indent).
-        let tab_spaces = self.windows.config_edit();
+        let tab_spaces = self.ui.windows.config_edit();
         let mut cancel = false;
         let mut cmd_result: Option<Result<String, String>> = None;
         let mut write = false;
         let mut quit = false;
         let mut clip: Option<String> = None;
         {
-            let Some(c) = self.windows.card_modal_mut() else {
+            let Some(c) = self.ui.windows.card_modal_mut() else {
                 return;
             };
             c.note.clear();
@@ -408,7 +421,7 @@ impl App {
             c.sync();
         }
         if let Some(text) = clip {
-            self.effects.push(Effect::CopyClipboard(text));
+            self.runtime.effects.push(Effect::CopyClipboard(text));
         }
         if cancel {
             self.cancel_card_modal().await;
@@ -436,7 +449,7 @@ impl App {
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
-                if let Some(c) = self.windows.card_modal_mut() {
+                if let Some(c) = self.ui.windows.card_modal_mut() {
                     c.follow = false;
                     c.scroll = if up {
                         c.scroll.saturating_sub(3)
@@ -447,17 +460,17 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let pos = Position::new(m.column, m.row);
-                if self.spell.has_menu() {
+                if self.ui.spell.has_menu() {
                     // A click on a suggestion puts it in; anywhere else closes the menu.
-                    if self.layout.spell_area.contains(pos) {
-                        if let Some(&(_, i)) = self.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
+                    if self.ui.layout.spell_area.contains(pos) {
+                        if let Some(&(_, i)) = self.ui.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
                             self.spell_accept(i);
                         }
                         return;
                     }
-                    self.spell.clear_menu();
+                    self.ui.spell.clear_menu();
                 }
-                let (cancel, save) = match self.windows.card_modal() {
+                let (cancel, save) = match self.ui.windows.card_modal() {
                     Some(c) => (c.cancel_btn.contains(pos), c.save_btn.contains(pos)),
                     None => return,
                 };
@@ -465,7 +478,7 @@ impl App {
                     self.cancel_card_modal().await;
                 } else if save {
                     self.save_card_modal(false).await;
-                } else if let Some(c) = self.windows.card_modal_mut() {
+                } else if let Some(c) = self.ui.windows.card_modal_mut() {
                     c.click(m.column, m.row);
                 }
             }

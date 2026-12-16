@@ -1,7 +1,12 @@
 //! `/import`: the background download and what happens when it is done
 //! (the duplicate question, and the lorebook question that may follow).
 
-use super::*;
+use super::App;
+use super::ImportAsk;
+use super::ImportAskAction;
+use super::LoreAsk;
+use super::LoreAskAction;
+use super::charstore;
 
 impl App {
     /// `/import <card>`: add a character card (file, chub.ai / pygmalion.chat
@@ -10,13 +15,13 @@ impl App {
     /// The card lands in the data folder, which under `tarpi connect` is the
     /// copy that the running sync uploads, so the other devices get it too.
     pub(super) async fn start_import(&mut self, arg: String) {
-        if self.jobs.is_importing() {
+        if self.runtime.jobs.is_importing() {
             self.set_status("an import is already running", false);
             return;
         }
-        self.status = None;
-        self.jobs.begin_import();
-        let Some(inbox) = self.inbox_tx.clone() else {
+        self.ui.status = None;
+        self.runtime.jobs.begin_import();
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No loop attached (tests): fetch inline as before.
             let res = crate::import::prepare(&arg).await;
             self.apply_import_prepared(match res {
@@ -29,7 +34,7 @@ impl App {
         // Session-owned fetch job (not a bare spawn): it reports over
         // the inbox, and a panicked fetch still clears the running
         // flag because the report goes through `catch_unwind`.
-        self.session.spawn(async move {
+        self.runtime.session.spawn(async move {
             use futures_util::FutureExt;
             let res = std::panic::AssertUnwindSafe(crate::import::prepare(&arg))
                 .catch_unwind()
@@ -53,7 +58,7 @@ impl App {
         &mut self,
         res: Result<crate::import::Prepared, String>,
     ) {
-        self.jobs.end_import();
+        self.runtime.jobs.end_import();
         match res {
             Ok(crate::import::Prepared::Card(ready)) => self.dispatch_import_plan(ready),
             Ok(crate::import::Prepared::Lorebook(lore)) => {
@@ -70,7 +75,7 @@ impl App {
     /// (name de-duplication reads the whole lorebooks folder, so it
     /// belongs on that serialized thread), status via the inbox.
     fn dispatch_lorebook_import(&mut self, text: String, stem: String) {
-        let Some(inbox) = self.inbox_tx.clone() else {
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             match lorebook_import_now(&text, &stem) {
                 Ok(msg) => self.set_status(msg, false),
                 Err(e) => self.set_status(e, true),
@@ -78,8 +83,8 @@ impl App {
             return;
         };
         self.set_status("importing lorebook\u{2026}", false);
-        let services = self.services.clone();
-        self.session.spawn(async move {
+        let services = self.runtime.services.clone();
+        self.runtime.session.spawn(async move {
             // lorebook_import_now's Result is the run's own Result
             // shape (Ok = status line, Err = error text).
             let out = services
@@ -107,14 +112,14 @@ impl App {
     /// `UiMsg::ImportPlanned` and is applied by
     /// [`App::apply_import_planned`].
     fn dispatch_import_plan(&mut self, ready: crate::import::Ready) {
-        let Some(inbox) = self.inbox_tx.clone() else {
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No loop attached (tests): plan inline as before.
             let plan = crate::import::plan(ready);
             self.apply_import_planned(plan);
             return;
         };
-        let services = self.services.clone();
-        self.session.spawn(async move {
+        let services = self.runtime.services.clone();
+        self.runtime.session.spawn(async move {
             let plan = services
                 .charstore
                 .run(move || Ok(crate::import::plan(ready)))
@@ -129,7 +134,7 @@ impl App {
         use crate::import::Planned;
         match plan {
             Planned::Saved { saved, lore, outdated } => {
-                report_import(&self.services, &saved);
+                report_import(&self.runtime.services, &saved);
                 self.imported_with(saved, lore, outdated);
             }
             Planned::Ask { ready, character, new_name, lorebook } => {
@@ -137,7 +142,7 @@ impl App {
                 // status wording (the save re-derives it on confirm).
                 let stem = charstore::stem_for(&new_name, &ready.file_name);
                 let avatar = format!("{stem}.png");
-                self.windows.push_import_ask(ImportAsk::new(
+                self.ui.windows.push_import_ask(ImportAsk::new(
                     character.clone(),
                     new_name.clone(),
                     lorebook,
@@ -178,7 +183,7 @@ impl App {
         });
         let asking = ask.is_some();
         if let Some(a) = ask {
-            self.windows.push_lore_ask(a);
+            self.ui.windows.push_lore_ask(a);
             self.promote_lore_ask();
         }
         // A card imported again may carry a changed lorebook while the
@@ -203,23 +208,23 @@ impl App {
 
     /// Is a window open that the import or lorebook question must not cover?
     pub(super) fn other_window_open(&self) -> bool {
-        self.windows.any_open()
+        self.ui.windows.any_open()
     }
 
     /// Show the next waiting duplicate question when nothing else is open.
     pub(super) fn promote_import_ask(&mut self) {
-        if self.windows.import_ask().is_none() && self.windows.has_pending_import() && !self.other_window_open()
+        if self.ui.windows.import_ask().is_none() && self.ui.windows.has_pending_import() && !self.other_window_open()
         {
-            let next = self.windows.first_pending_import();
-            self.windows.set_import_ask(next);
+            let next = self.ui.windows.first_pending_import();
+            self.ui.windows.set_import_ask(next);
         }
     }
 
     /// Show the next waiting lorebook question when nothing else is open.
     pub(super) fn promote_lore_ask(&mut self) {
-        if self.windows.lore_ask().is_none() && self.windows.has_pending_lore() && !self.other_window_open() {
-            let next = self.windows.first_pending_lore();
-            self.windows.set_lore_ask(next);
+        if self.ui.windows.lore_ask().is_none() && self.ui.windows.has_pending_lore() && !self.other_window_open() {
+            let next = self.ui.windows.first_pending_lore();
+            self.ui.windows.set_lore_ask(next);
         }
     }
 
@@ -230,7 +235,7 @@ impl App {
         match act {
             ImportAskAction::None => {}
             ImportAskAction::Cancel => {
-                if let Some(a) = self.windows.take_import_ask() {
+                if let Some(a) = self.ui.windows.take_import_ask() {
                     self.set_status(
                         format!("\"{}\" was not imported", a.character),
                         false,
@@ -239,11 +244,11 @@ impl App {
                 self.promote_import_ask();
             }
             ImportAskAction::Import => {
-                let Some(a) = self.windows.take_import_ask() else {
+                let Some(a) = self.ui.windows.take_import_ask() else {
                     return;
                 };
-                let Some(inbox) = self.inbox_tx.clone() else {
-                    self.windows.set_import_ask(Some(a));
+                let Some(inbox) = self.runtime.inbox_tx.clone() else {
+                    self.ui.windows.set_import_ask(Some(a));
                     self.set_status("import failed: no UI inbox", true);
                     return;
                 };
@@ -251,8 +256,8 @@ impl App {
                 // lorebook copy run on the charstore worker as one
                 // serialized unit; the outcome returns as
                 // `UiMsg::ImportAskDone`.
-                let services = self.services.clone();
-                self.session.spawn(async move {
+                let services = self.runtime.services.clone();
+                self.runtime.session.spawn(async move {
                     let character = a.character.clone();
                     let new_name = a.new_name.clone();
                     let lorebook = a.lorebook.clone();
@@ -339,7 +344,7 @@ impl App {
             AskOutcome::Failed { ready, character, new_name, lorebook, note } => {
                 let mut ask = ImportAsk::new(character, new_name, lorebook, ready);
                 ask.note = Some(note);
-                self.windows.set_import_ask(Some(ask));
+                self.ui.windows.set_import_ask(Some(ask));
             }
         }
     }
@@ -351,7 +356,7 @@ impl App {
         match act {
             LoreAskAction::None => {}
             LoreAskAction::No => {
-                if let Some(a) = self.windows.take_lore_ask() {
+                if let Some(a) = self.ui.windows.take_lore_ask() {
                     self.set_status(
                         format!(
                             "lorebook of {} not copied \u{2014} /lore, then c, copies it later",
@@ -363,22 +368,22 @@ impl App {
                 self.promote_lore_ask();
             }
             LoreAskAction::Yes => {
-                let Some(a) = self.windows.take_lore_ask() else {
+                let Some(a) = self.ui.windows.take_lore_ask() else {
                     return;
                 };
-                let Some(inbox) = self.inbox_tx.clone() else {
+                let Some(inbox) = self.runtime.inbox_tx.clone() else {
                     // No loop attached (tests): put the ask back rather
                     // than doing the read+write inline here.
                     let mut a = a;
                     a.note = Some("could not copy: no UI inbox".to_string());
-                    self.windows.set_lore_ask(Some(a));
+                    self.ui.windows.set_lore_ask(Some(a));
                     return;
                 };
                 // The card read/decode and the lorebook write run on
                 // the charstore worker; the loop keeps drawing (and
                 // the ask window is gone meanwhile — a failure puts
                 // it back with its note, see `apply_lore_copy_done`).
-                let services = self.services.clone();
+                let services = self.runtime.services.clone();
                 let avatar = a.avatar.clone();
                 let character = a.character.clone();
                 let book = a.book.clone();
@@ -389,7 +394,7 @@ impl App {
                 let avatar_fb = avatar.clone();
                 let character_fb = character.clone();
                 let book_fb = book.clone();
-                self.session.spawn(async move {
+                self.runtime.session.spawn(async move {
                     let outcome = services
                         .charstore
                         .run(move || -> Result<crate::loreask::LoreCopyOutcome, String> {
@@ -442,8 +447,8 @@ impl App {
             LoreCopyOutcome::Copied { avatar, character, book, entries } => {
                 // Only clear the ask if it is still this one (a queued
                 // ask may have been promoted while the copy ran).
-                if self.windows.lore_ask().is_some_and(|a| a.avatar == avatar) {
-                    self.windows.set_lore_ask(None);
+                if self.ui.windows.lore_ask().is_some_and(|a| a.avatar == avatar) {
+                    self.ui.windows.set_lore_ask(None);
                 }
                 self.set_status(
                     format!(
@@ -457,10 +462,10 @@ impl App {
                 self.promote_lore_ask();
             }
             LoreCopyOutcome::Failed { avatar, character, book, entries, note } => {
-                if self.windows.lore_ask().is_none() {
+                if self.ui.windows.lore_ask().is_none() {
                     let mut ask = crate::loreask::LoreAsk::new(avatar, character, book, entries);
                     ask.note = Some(note);
-                    self.windows.set_lore_ask(Some(ask));
+                    self.ui.windows.set_lore_ask(Some(ask));
                 } else {
                     self.set_status(note, true);
                 }

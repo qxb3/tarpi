@@ -8,7 +8,10 @@
 //! moves the connection and its revision together, [`Backend::apply_labels`]
 //! is the only writer of the derived labels, and health is only ticked here.
 
-use super::*;
+use super::Health;
+use super::Services;
+use super::conn;
+use super::connection;
 
 /// `host:port` of a URL, without the scheme or any path.
 pub fn host_of(url: &str) -> String {

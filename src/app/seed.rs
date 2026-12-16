@@ -9,7 +9,37 @@
 //! seed and builds the `App`. `App::new` is read-then-assemble; `App::for_test`
 //! is defaults-then-assemble.
 
-use super::*;
+use super::App;
+#[cfg(test)]
+use crate::settings::Settings;
+use tokio::sync::mpsc::Sender;
+use super::Backend;
+use super::Character;
+use super::ChatSession;
+use super::ChatState;
+use super::Comp;
+use super::ConfigState;
+use super::FileSnapshots;
+use super::GenMsg;
+use super::History;
+use super::HistoryState;
+use super::Input;
+use super::Jobs;
+use super::Layout;
+use super::PathState;
+use super::PointerState;
+use super::RenderState;
+use super::RevisionState;
+use super::Runtime;
+use super::Services;
+use super::Session;
+use super::SpellState;
+use super::StatsState;
+use super::TerminalState;
+use super::UiState;
+use super::Windows;
+use super::WriterHandle;
+use super::backend_info;
 use crate::formatting::Formatting;
 
 /// The world-derived inputs of `App::assemble`.
@@ -148,70 +178,77 @@ impl App {
             persona_position,
         );
         let mut app = App {
-            config,
-            character,
-            chat,
-            input: Input::default(),
-            scroll: 0,
-            jobs: Jobs::default(),
-            layout: Layout::default(),
-            status: None,
-            next_nudge: None,
-            next_impersonate: false,
-            edit_mode: false,
-            render: RenderState::default(),
-            exit_note: None,
-            gen_tx,
-            services,
-            session: Session::new(),
-            revisions: RevisionState::default(),
-            chat_writer,
-            effects: Vec::new(),
-            inbox_tx: None,
-            should_quit: false,
-            terminal: TerminalState::default(),
-            exit_to: None,
-            open_api: false,
-            open_formatting: false,
-            open_lore: false,
-            startup_pick: false,
-            preset,
-            windows: Windows::default(),
-            regex_engine: std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
-            engine_watch: tokio::sync::watch::channel((
-                0,
-                std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
-            ))
-            .0,
-            engine_deferred: false,
-            one_shot_armed: false,
-            editing: None,
-            metrics,
-            reveal: None,
-            comp: Comp::default(),
-            hist: HistoryState::new(hist),
-            command_menu: true,
-            spell: SpellState::default(),
-            path: PathState::default(),
-            pointer: PointerState::default(),
-            vim: true,
-            tap_move_cursor: true,
-            tap_open_keyboard: true,
-            msg_sep: Some('\u{254C}'),
-            chars_per_token,
-            backend,
+            chat_session: ChatSession {
+                character,
+                chat,
+                input: Input::default(),
+                scroll: 0,
+                next_nudge: None,
+                next_impersonate: false,
+                edit_mode: false,
+                editing: None,
+                preset,
+                regex_engine: std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
+                engine_watch: tokio::sync::watch::channel((
+                    0,
+                    std::sync::Arc::new(crate::regexscript::RegexEngine::default()),
+                ))
+                .0,
+                engine_deferred: false,
+                one_shot_armed: false,
+                comp: Comp::default(),
+                hist: HistoryState::new(hist),
+                vim: true,
+                tap_move_cursor: true,
+                tap_open_keyboard: true,
+                msg_sep: Some('\u{254C}'),
+            },
+            ui: UiState {
+                layout: Layout::default(),
+                windows: Windows::default(),
+                render: RenderState::default(),
+                spell: SpellState::default(),
+                path: PathState::default(),
+                pointer: PointerState::default(),
+                terminal: TerminalState::default(),
+                status: None,
+                reveal: None,
+                command_menu: true,
+                exit_note: None,
+                startup_pick: false,
+            },
+            runtime: Runtime {
+                config,
+                jobs: Jobs::default(),
+                backend,
+                services,
+                session: Session::new(),
+                revisions: RevisionState::default(),
+                chat_writer,
+                effects: Vec::new(),
+                inbox_tx: None,
+                gen_tx,
+                metrics,
+                chars_per_token,
+                should_quit: false,
+                exit_to: None,
+                open_api: false,
+                open_formatting: false,
+                open_lore: false,
+            },
         };
-        app.backend.set_labels(source, model, label);
+        app.runtime.backend.set_labels(source, model, label);
         // Defer the regex-engine compile (26-script presets take ~600 ms):
         // the first frame must not wait for it. `main` kicks the background
         // build right after attaching the inbox; prompt jobs wait on
         // `engine_watch` for their revision (see generation.rs).
-        app.engine_deferred = app.preset.is_some();
+        app.chat_session.engine_deferred = app.chat_session.preset.is_some();
         let fp = app
+            .chat_session
             .preset
             .as_ref()
             .and_then(|p| crate::preset::disk_fingerprint(&p.id));
-        app.config.files_mut().set_preset_fingerprint(fp);
+        app.runtime.config.files_mut().set_preset_fingerprint(fp);
         app.update_stats();
         app
     }
@@ -240,25 +277,25 @@ mod tests {
         );
         // The defaults a fresh install would have, none of them read from
         // disk: the fallback persona, no preset, no system prompt, no history.
-        assert_eq!(a.config.user_name(), "User");
-        assert_eq!(a.config.files().persona().id, "user");
-        assert!(a.preset.is_none(), "no preset file is read");
-        assert!(a.config.files().sysprompt().is_none());
-        assert_eq!(a.hist.len(), 0);
-        assert!(!a.jobs.is_generating());
-        assert_eq!(a.chars_per_token, 4.0);
+        assert_eq!(a.runtime.config.user_name(), "User");
+        assert_eq!(a.runtime.config.files().persona().id, "user");
+        assert!(a.chat_session.preset.is_none(), "no preset file is read");
+        assert!(a.runtime.config.files().sysprompt().is_none());
+        assert_eq!(a.chat_session.hist.len(), 0);
+        assert!(!a.runtime.jobs.is_generating());
+        assert_eq!(a.runtime.chars_per_token, 4.0);
         // The backend still comes from the settings it was handed.
-        assert_eq!(a.backend.source(), "openai");
-        assert_eq!(a.backend.label(), "openai (unsupported)");
+        assert_eq!(a.runtime.backend.source(), "openai");
+        assert_eq!(a.runtime.backend.label(), "openai (unsupported)");
     }
 
     #[test]
     fn two_screens_built_from_the_same_settings_do_not_share_state() {
         let mut a = App::for_test(serde_json::json!({}), Character::default(), chat());
-        a.scroll = 7;
-        a.jobs.begin_import();
+        a.chat_session.scroll = 7;
+        a.runtime.jobs.begin_import();
         let b = App::for_test(serde_json::json!({}), Character::default(), chat());
-        assert_eq!(b.scroll, 0);
-        assert!(!b.jobs.is_importing());
+        assert_eq!(b.chat_session.scroll, 0);
+        assert!(!b.runtime.jobs.is_importing());
     }
 }

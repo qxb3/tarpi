@@ -11,7 +11,8 @@ use ratatui::Frame;
 
 use super::editor::{comment_row, input_row, layout_input};
 use super::text::{centered, fit_cols};
-use super::widgets::{Component, Panel};
+use super::frame::CardRender;
+use super::widgets::Panel;
 use crate::cardedit::{CardModal, Hit};
 use crate::input::Mode;
 use crate::theme;
@@ -20,30 +21,11 @@ use crate::theme;
 pub fn draw_card_modal(
     f: &mut Frame,
     area: Rect,
-    m: &mut CardModal,
-    spell: Option<&mut crate::spell::Checker>,
+    m: &CardModal,
+    spell: Option<&crate::spell::Checker>,
     rested: bool,
-) {
-    CardModalView {
-        modal: m,
-        spell,
-        rested,
-    }
-    .render(f, area);
-}
-
-pub struct CardModalView<'a> {
-    pub modal: &'a mut CardModal,
-    pub spell: Option<&'a mut crate::spell::Checker>,
-    pub rested: bool,
-}
-
-impl Component for CardModalView<'_> {
-    fn render(&mut self, f: &mut Frame, area: Rect) {
+) -> CardRender {
         let theme = theme::current();
-        let m = &mut *self.modal;
-        let mut spell = self.spell.take();
-        let rested = self.rested;
         // `area` is the space between the title bar and the input box, margin
         // included: the window fills its height, and its width on small screens.
         let w = if area.width < 60 {
@@ -122,24 +104,33 @@ impl Component for CardModalView<'_> {
             .bottom_line(Line::from(bottom));
         let inner = panel.frame(f, rect, theme);
         if inner.height < 3 || inner.width < 16 {
-            return;
+            return CardRender {
+                text_w: m.text_w,
+                text_x: m.text_x,
+                view_h: m.view_h,
+                scroll: m.scroll,
+                cursor_xy: m.cursor_xy,
+                cancel_btn: m.cancel_btn,
+                save_btn: m.save_btn,
+                hits: m.hits.clone(),
+            };
         }
 
         // Body on top, one blank row, then the button row.
         let body = Rect::new(inner.x, inner.y, inner.width, inner.height - 2);
         let btn_y = inner.y + inner.height - 1;
         let btn_w = 12u16.min(inner.width / 2);
-        m.cancel_btn = Rect::new(inner.x + 1, btn_y, btn_w, 1);
-        m.save_btn = Rect::new(inner.x + inner.width - 1 - btn_w, btn_y, btn_w, 1);
+        let cancel_btn = Rect::new(inner.x + 1, btn_y, btn_w, 1);
+        let save_btn = Rect::new(inner.x + inner.width - 1 - btn_w, btn_y, btn_w, 1);
         f.render_widget(
             Paragraph::new(format!("{:^1$}", "Cancel", btn_w as usize))
                 .style(theme.secondary_button()),
-            m.cancel_btn,
+            cancel_btn,
         );
         f.render_widget(
             Paragraph::new(format!("{:^1$}", "Save", btn_w as usize))
                 .style(theme.button_style(theme.success)),
-            m.save_btn,
+            save_btn,
         );
 
         // One column of padding on the left, one spare column on the right so
@@ -168,24 +159,14 @@ impl Component for CardModalView<'_> {
             0
         };
         let text_w = (base_w - gutter).max(1);
-        m.text_w = text_w;
-        m.text_x = body.x + 1 + gutter as u16;
-        m.view_h = body.height as usize;
+        let text_x = body.x + 1 + gutter as u16;
+        let view_h = body.height as usize;
 
         let dim = Style::default().fg(theme.muted);
         // A `:s/pat/new` being typed: matches highlighted, and once the
         // replacement has begun, the text as it would look afterwards. It only
         // ever concerns the focused field: that is all the editor holds, so the
         // other fields are never touched.
-        // The name typed into the Name field counts as spelled right elsewhere.
-        if let Some(sp) = spell.as_deref_mut() {
-            let name = m
-                .fields
-                .iter()
-                .find(|x| x.key == "name")
-                .map(|x| x.text.clone());
-            sp.set_extra(&[name.as_deref().unwrap_or("")]);
-        }
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut owners: Vec<(usize, Option<usize>)> = Vec::new();
         let mut cursor_line = 0usize;
@@ -264,7 +245,7 @@ impl Component for CardModalView<'_> {
                 && fld.key != "name"
                 && preview.is_none()
                 && !(focused && live.is_some());
-            let misspelled: Vec<(usize, usize)> = match spell.as_deref_mut() {
+            let misspelled: Vec<(usize, usize)> = match spell {
                 Some(sp) if spell_it => {
                     let typing =
                         (focused && m.input.mode == Mode::Insert && !rested).then_some(cur);
@@ -341,9 +322,9 @@ impl Component for CardModalView<'_> {
 
         // Keep the cursor in view (not while the wheel is scrolling), and the
         // scroll position inside the form.
-        let view_h = m.view_h;
         let total = lines.len();
         let max_scroll = total.saturating_sub(view_h);
+        let mut scroll = m.scroll;
         if m.follow && view_h > 0 {
             // Show the field's title with its first row.
             let want = if cursor_row0 {
@@ -351,19 +332,19 @@ impl Component for CardModalView<'_> {
             } else {
                 cursor_line
             };
-            if want < m.scroll {
-                m.scroll = want;
-            } else if cursor_line >= m.scroll + view_h {
-                m.scroll = cursor_line + 1 - view_h;
+            if want < scroll {
+                scroll = want;
+            } else if cursor_line >= scroll + view_h {
+                scroll = cursor_line + 1 - view_h;
             }
         }
-        m.scroll = m.scroll.min(max_scroll);
+        scroll = scroll.min(max_scroll);
 
-        let end = (m.scroll + view_h).min(total);
-        let visible: Vec<Line<'static>> = lines[m.scroll..end].to_vec();
-        m.hits.clear();
-        for (k, (field, row)) in owners[m.scroll..end].iter().enumerate() {
-            m.hits.push(Hit {
+        let end = (scroll + view_h).min(total);
+        let visible: Vec<Line<'static>> = lines[scroll..end].to_vec();
+        let mut hits: Vec<Hit> = Vec::new();
+        for (k, (field, row)) in owners[scroll..end].iter().enumerate() {
+            hits.push(Hit {
                 y: body.y + k as u16,
                 field: *field,
                 row: *row,
@@ -421,16 +402,25 @@ impl Component for CardModalView<'_> {
             );
         }
 
-        m.cursor_xy = None;
+        let mut cursor_xy = None;
         if let Some(pos) = cmd_cursor {
             f.set_cursor_position(pos);
-        } else if !on_pick && cursor_line >= m.scroll && cursor_line < end {
+        } else if !on_pick && cursor_line >= scroll && cursor_line < end {
             let pos = (
-                m.text_x + cursor_col as u16,
-                body.y + (cursor_line - m.scroll) as u16,
+                text_x + cursor_col as u16,
+                body.y + (cursor_line - scroll) as u16,
             );
             f.set_cursor_position(pos);
-            m.cursor_xy = Some(pos);
+            cursor_xy = Some(pos);
         }
-    }
+        CardRender {
+            text_w,
+            text_x,
+            view_h,
+            scroll,
+            cursor_xy,
+            cancel_btn,
+            save_btn,
+            hits,
+        }
 }

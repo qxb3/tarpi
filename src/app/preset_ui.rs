@@ -2,7 +2,21 @@
 //! strings, manage its prompt blocks, flip its variables and read its
 //! lint. The block/var/lint screen itself is drawn in `ui::draw_preset_screen`.
 
-use super::*;
+use super::App;
+use super::CardModal;
+use super::KeyCode;
+use super::KeyEvent;
+use super::KeyModifiers;
+use super::NEW_PRESET;
+use super::PickItem;
+use super::PickKind;
+use super::Picker;
+use super::PresetScreen;
+use super::PresetScreenKind;
+use super::RenderState;
+use super::conn;
+use super::persona;
+use super::prompt;
 
 
 impl App {
@@ -73,17 +87,17 @@ impl App {
         // blocking pool, instead of awaiting it inline and freezing
         // redraws until it finishes. The stamped result opens the
         // picker when it lands (`apply_preset_picker_ready`).
-        let Some(inbox) = self.inbox_tx.clone() else {
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No loop attached (tests): build inline as before.
             let items = Self::preset_picker_items();
             let picker = Picker::new("presets", items);
-            self.windows.set_picker(Some((PickKind::Presets, picker)));
+            self.ui.windows.set_picker(Some((PickKind::Presets, picker)));
             return;
         };
         self.set_status("loading presets\u{2026}", false);
         let stamp = self.stamp();
-        let services = self.services.clone();
-        self.session.spawn(async move {
+        let services = self.runtime.services.clone();
+        self.runtime.session.spawn(async move {
             let _permit = services
                 .lanes
                 .acquire(crate::services::Lane::Scan, &services.stats)
@@ -117,7 +131,7 @@ impl App {
             return false;
         }
         let picker = Picker::new("presets", items);
-        self.windows.set_picker(Some((PickKind::Presets, picker)));
+        self.ui.windows.set_picker(Some((PickKind::Presets, picker)));
         true
     }
 
@@ -139,14 +153,14 @@ impl App {
         let mut screen = PresetScreen::new(PresetScreenKind::Form);
         screen.preset_id = Some(id.clone());
         screen.preset = Some(p.clone());
-        let mut form = CardModal::preset_form(&p, &self.input);
+        let mut form = CardModal::preset_form(&p, &self.chat_session.input);
         form.set_tabs(
             PresetScreenKind::TABS.to_vec(),
             PresetScreenKind::Form.tab_index(),
         );
-        self.windows.set_card_modal(Some(form));
-        self.windows.set_preset_form_edit(Some(Some(id)));
-        self.windows.set_preset_screen(Some(screen));
+        self.ui.windows.set_card_modal(Some(form));
+        self.ui.windows.set_preset_form_edit(Some(Some(id)));
+        self.ui.windows.set_preset_screen(Some(screen));
     }
 
     /// Show page `index` of the preset edit session (0 preset, 1 blocks,
@@ -156,20 +170,20 @@ impl App {
     /// (`screen.preset`), never by activating the preset (no sampler
     /// apply, no `api.yaml` write, no active-preset switch).
     pub(super) async fn switch_preset_tab(&mut self, index: usize) {
-        let Some(mut screen) = self.windows.take_preset_screen() else {
+        let Some(mut screen) = self.ui.windows.take_preset_screen() else {
             return;
         };
         let target = PresetScreenKind::at_tab(index);
         if screen.kind == target {
-            self.windows.set_preset_screen(Some(screen));
+            self.ui.windows.set_preset_screen(Some(screen));
             return;
         }
         // Leaving the form page: stash its modal with whatever is typed.
         if screen.kind == PresetScreenKind::Form {
-            if let Some(m) = self.windows.card_modal_mut() {
+            if let Some(m) = self.ui.windows.card_modal_mut() {
                 m.sync();
             }
-            screen.form = self.windows.take_card_modal();
+            screen.form = self.ui.windows.take_card_modal();
         }
         if target == PresetScreenKind::Form {
             if let Some(mut m) = screen.form.take() {
@@ -177,7 +191,7 @@ impl App {
                     PresetScreenKind::TABS.to_vec(),
                     PresetScreenKind::Form.tab_index(),
                 );
-                self.windows.set_card_modal(Some(m));
+                self.ui.windows.set_card_modal(Some(m));
             }
         }
         screen.kind = target;
@@ -186,12 +200,12 @@ impl App {
         screen.filter.clear();
         screen.filtering = false;
         screen.confirm_delete = None;
-        self.windows.set_preset_screen(Some(screen));
+        self.ui.windows.set_preset_screen(Some(screen));
     }
 
     fn bump_prompt_version(&mut self) {
-        self.config.bump_version();
-        self.metrics.invalidate_prompt();
+        self.runtime.config.bump_version();
+        self.runtime.metrics.invalidate_prompt();
     }
 
     /// Rebuild the regex engine from the active preset in the background
@@ -201,22 +215,22 @@ impl App {
     /// Kick the deferred background engine build (called by `main`
     /// right after the inbox is attached, before the first frame).
     pub(crate) fn kick_regex_engine(&mut self) {
-        if self.engine_deferred {
+        if self.chat_session.engine_deferred {
             self.refresh_regex_engine();
         }
     }
 
     pub(super) fn refresh_regex_engine(&mut self) {
-        self.revisions.bump_preset();
-        self.engine_deferred = true;
-        let preset = self.preset.clone();
+        self.runtime.revisions.bump_preset();
+        self.chat_session.engine_deferred = true;
+        let preset = self.chat_session.preset.clone();
         let stamp = self.stamp();
-        let Some(tx) = self.inbox_tx.clone() else {
+        let Some(tx) = self.runtime.inbox_tx.clone() else {
             self.apply_regex_ready_sync(preset);
             return;
         };
-        let services = self.services.clone();
-        self.session.spawn(async move {
+        let services = self.runtime.services.clone();
+        self.runtime.session.spawn(async move {
             let _permit = services
                 .lanes
                 .acquire(crate::services::Lane::Prompt, &services.stats)
@@ -237,16 +251,16 @@ impl App {
     }
 
     fn apply_regex_ready_sync(&mut self, preset: Option<crate::preset::Preset>) {
-        self.regex_engine = std::sync::Arc::new(match &preset {
+        self.chat_session.regex_engine = std::sync::Arc::new(match &preset {
             Some(p) => crate::regexscript::RegexEngine::from_preset(p),
             None => crate::regexscript::RegexEngine::default(),
         });
-        self.engine_deferred = false;
+        self.chat_session.engine_deferred = false;
         let _ = self
-            .engine_watch
-            .send_replace((self.revisions.preset_rev(), self.regex_engine.clone()));
-        self.render.clear_regex_cache();
-        self.metrics.invalidate_prompt();
+            .chat_session.engine_watch
+            .send_replace((self.runtime.revisions.preset_rev(), self.chat_session.regex_engine.clone()));
+        self.ui.render.clear_regex_cache();
+        self.runtime.metrics.invalidate_prompt();
     }
 
     /// Apply a background-built engine iff it was built for the current
@@ -260,15 +274,15 @@ impl App {
         stamp: &crate::services::Stamp,
         engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     ) -> bool {
-        if stamp.session == self.session.id && stamp.preset_rev == self.revisions.preset_rev() {
-            self.regex_engine = engine;
-            self.engine_deferred = false;
+        if stamp.session == self.runtime.session.id && stamp.preset_rev == self.runtime.revisions.preset_rev() {
+            self.chat_session.regex_engine = engine;
+            self.chat_session.engine_deferred = false;
             let _ = self
-                .engine_watch
-                .send_replace((stamp.preset_rev, self.regex_engine.clone()));
-            self.render.clear_regex_cache();
+                .chat_session.engine_watch
+                .send_replace((stamp.preset_rev, self.chat_session.regex_engine.clone()));
+            self.ui.render.clear_regex_cache();
             // Stats were computed against the pre-swap engine's prompt.
-            self.metrics.invalidate_prompt();
+            self.runtime.metrics.invalidate_prompt();
             true
         } else {
             false
@@ -278,7 +292,7 @@ impl App {
     /// Whether preset display transforms render natively (`native`) or
     /// the model's raw text is shown (`raw`, `/formatting` Display).
     pub(super) fn preset_display_native(&self) -> bool {
-        self.config.power_user().preset_display != "raw"
+        self.runtime.config.power_user().preset_display != "raw"
     }
 
     /// One saved message's display text: name macros substituted, then
@@ -286,42 +300,43 @@ impl App {
     /// terminal text with colour ranges. Cached per (index, text hash);
     /// the stored chat text is never touched.
     pub(super) fn preset_display_text(
-        &mut self,
+        &self,
+        render: &mut RenderState,
         idx: usize,
         raw: &str,
         is_user: bool,
         depth_from_end: usize,
     ) -> (String, Vec<crate::regexscript::TextRange>) {
-        let text = prompt::subst_display(raw, self.config.user_name(), &self.character.name);
-        if self.regex_engine.is_empty() || !self.preset_display_native() {
+        let text = prompt::subst_display(raw, self.runtime.config.user_name(), &self.chat_session.character.name);
+        if self.chat_session.regex_engine.is_empty() || !self.preset_display_native() {
             return (text, Vec::new());
         }
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         text.hash(&mut h);
         let key = (idx, h.finish());
-        if let Some(hit) = self.render.regex_cached(key) {
+        if let Some(hit) = render.regex_cached(key) {
             return hit;
         }
         let placement = if is_user { 1 } else { 2 };
         let transformed = self
-            .regex_engine
+            .chat_session.regex_engine
             .apply_display(&text, placement, Some(depth_from_end));
         let rendered = crate::regexscript::html_to_text(&transformed);
-        self.render.cache_regex(key, rendered.clone());
+        render.cache_regex(key, rendered.clone());
         rendered
     }
 
     /// Persist the connection this App holds (after sampler application).
     async fn persist_connection(&self) -> anyhow::Result<()> {
-        let Some(c) = self.backend.connection() else {
+        let Some(c) = self.runtime.backend.connection() else {
             return Ok(());
         };
-        let mut store = conn::Store::load_async(&self.services).await?;
+        let mut store = conn::Store::load_async(&self.runtime.services).await?;
         if let Some(slot) = store.connections.iter_mut().find(|x| x.name == c.name) {
             *slot = c.clone();
         }
-        store.save_async(&self.services).await
+        store.save_async(&self.runtime.services).await
     }
 
     /// Make `id` the active preset: snapshot it, apply its samplers to the
@@ -341,8 +356,8 @@ impl App {
             Ok(p) => {
                 let name = p.name.clone();
                 let apply = p.apply_samplers;
-                self.preset = Some(p.clone());
-                self.config
+                self.chat_session.preset = Some(p.clone());
+                self.runtime.config
                     .files_mut()
                     .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
                 self.refresh_regex_engine();
@@ -351,18 +366,18 @@ impl App {
                 // Switching presets clears the previous preset's stamped
                 // samplers first (item 2), whether or not the new one applies.
                 let old_stamp = self
-                    .backend
+                    .runtime.backend
                     .connection()
                     .map(|c| c.preset_stamp.clone())
                     .unwrap_or_default();
-                if self.backend.has_connection() && !old_stamp.is_empty() {
-                    if let Some(c) = self.backend.connection_mut() {
+                if self.runtime.backend.has_connection() && !old_stamp.is_empty() {
+                    if let Some(c) = self.runtime.backend.connection_mut() {
                         crate::preset::clear_preset_samplers(c, &old_stamp);
                     }
                 }
                 if apply {
-                    if self.backend.has_connection() {
-                        let map = match self.backend.connection_mut() {
+                    if self.runtime.backend.has_connection() {
+                        let map = match self.runtime.backend.connection_mut() {
                             Some(c) => crate::preset::apply_to_connection(&p, c),
                             None => crate::preset::SamplerMap::default(),
                         };
@@ -383,7 +398,7 @@ impl App {
                     } else {
                         report.push_str(" \u{b7} no connection: samplers not applied");
                     }
-                } else if self.backend.has_connection() && !old_stamp.is_empty() {
+                } else if self.runtime.backend.has_connection() && !old_stamp.is_empty() {
                     match self.persist_connection().await {
                         Ok(()) => report.push_str(
                             " \u{b7} previous preset's samplers cleared (earlier values not restored)",
@@ -403,7 +418,7 @@ impl App {
 
     pub(super) async fn preset_delete(&mut self, id: &str) {
         if id == crate::preset::NONE_ID {
-            if let Some((_, p)) = self.windows.picker_mut() {
+            if let Some((_, p)) = self.ui.windows.picker_mut() {
                 p.note = Some((
                     "the built-in none preset cannot be deleted".to_string(),
                     true,
@@ -412,7 +427,7 @@ impl App {
             return;
         }
         if crate::preset::active_id().as_deref() == Some(id) {
-            if let Some((_, p)) = self.windows.picker_mut() {
+            if let Some((_, p)) = self.ui.windows.picker_mut() {
                 p.note = Some((
                     "that preset is in use \u{2014} switch to another one (or none) first"
                         .to_string(),
@@ -421,15 +436,15 @@ impl App {
             }
             return;
         }
-        match crate::preset::remove_async(&self.services, id).await {
+        match crate::preset::remove_async(&self.runtime.services, id).await {
             Ok(()) => {
-                if let Some((_, p)) = self.windows.picker_mut() {
+                if let Some((_, p)) = self.ui.windows.picker_mut() {
                     p.remove(id);
                     p.note = Some((format!("deleted preset {id}"), false));
                 }
             }
             Err(e) => {
-                if let Some((_, p)) = self.windows.picker_mut() {
+                if let Some((_, p)) = self.ui.windows.picker_mut() {
                     p.note = Some((format!("{:#}", e), true));
                 }
             }
@@ -466,7 +481,7 @@ impl App {
                 }
             ))
         };
-        let Some(inbox) = self.inbox_tx.clone() else {
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No loop attached (tests): run the blocking closure inline.
             match tokio::task::spawn_blocking(work).await {
                 Ok(Ok(msg)) => self.set_status(msg, false),
@@ -479,8 +494,8 @@ impl App {
             return;
         };
         self.set_status("importing preset\u{2026}", false);
-        let services = self.services.clone();
-        self.session.spawn(async move {
+        let services = self.runtime.services.clone();
+        self.runtime.session.spawn(async move {
             let _permit = services
                 .lanes
                 .acquire(crate::services::Lane::Save, &services.stats)
@@ -524,8 +539,8 @@ impl App {
             }
             None => crate::preset::Preset::default(),
         };
-        self.windows.set_card_modal(Some(CardModal::preset_form(&p, &self.input)));
-        self.windows.set_preset_form_edit(Some(id));
+        self.ui.windows.set_card_modal(Some(CardModal::preset_form(&p, &self.chat_session.input)));
+        self.ui.windows.set_preset_form_edit(Some(id));
     }
 
     fn apply_preset_form_fields(p: &mut crate::preset::Preset, m: &CardModal) {
@@ -551,11 +566,11 @@ impl App {
     }
 
     pub(super) async fn save_preset_form(&mut self, close: bool) {
-        let Some(edit) = self.windows.preset_form_edit().cloned() else {
+        let Some(edit) = self.ui.windows.preset_form_edit().cloned() else {
             return;
         };
         let name = self
-            .windows
+            .ui.windows
             .card_modal()
             .map(|m| m.value("name").trim().to_string())
             .unwrap_or_default();
@@ -563,7 +578,7 @@ impl App {
             self.card_note("give the preset a name", true);
             return;
         }
-        if let Some(m) = self.windows.card_modal() {
+        if let Some(m) = self.ui.windows.card_modal() {
             let nb = m.value("names_behavior");
             if !matches!(nb.trim(), "0" | "1" | "2") {
                 self.card_note(
@@ -589,10 +604,10 @@ impl App {
                         return;
                     }
                 };
-                if let Some(m) = self.windows.card_modal() {
+                if let Some(m) = self.ui.windows.card_modal() {
                     Self::apply_preset_form_fields(&mut p, m);
                 }
-                if let Err(e) = crate::preset::save_async(&self.services, &p).await {
+                if let Err(e) = crate::preset::save_async(&self.runtime.services, &p).await {
                     self.card_note(format!("{:#}", e), true);
                     return;
                 }
@@ -600,7 +615,7 @@ impl App {
             }
             None => {
                 let mut p = crate::preset::Preset::starter();
-                if let Some(m) = self.windows.card_modal() {
+                if let Some(m) = self.ui.windows.card_modal() {
                     Self::apply_preset_form_fields(&mut p, m);
                 }
                 match crate::preset::import_in(&dir, p, false) {
@@ -616,7 +631,7 @@ impl App {
                 }
             }
         };
-        if let Some(m) = self.windows.card_modal_mut() {
+        if let Some(m) = self.ui.windows.card_modal_mut() {
             for key in [
                 "name",
                 "apply_samplers",
@@ -634,16 +649,16 @@ impl App {
         }
         // An edited active preset takes effect from the next reply.
         if crate::preset::active_id_in(&dir).as_deref() == Some(updated_id.as_str()) {
-            self.preset = crate::preset::current_in(&dir);
+            self.chat_session.preset = crate::preset::current_in(&dir);
             self.refresh_regex_engine();
             self.bump_prompt_version();
         }
         let msg = format!("saved preset {name}");
         if close {
-            self.windows.set_card_modal(None);
-            self.windows.set_preset_form_edit(None);
+            self.ui.windows.set_card_modal(None);
+            self.ui.windows.set_preset_form_edit(None);
             // `:wq` ends the whole tabbed edit session, back to the picker.
-            self.windows.set_preset_screen(None);
+            self.ui.windows.set_preset_screen(None);
             self.open_preset_picker().await;
         } else {
             self.card_note(msg.clone(), false);
@@ -659,7 +674,7 @@ impl App {
         &'a self,
         screen: &'a PresetScreen,
     ) -> Option<&'a crate::preset::Preset> {
-        screen.preset.as_ref().or(self.preset.as_ref())
+        screen.preset.as_ref().or(self.chat_session.preset.as_ref())
     }
 
     /// Save the screen snapshot to its own preset file. When that preset
@@ -670,11 +685,11 @@ impl App {
         let Some(p) = screen.preset.as_ref() else {
             return Err("no preset open".to_string());
         };
-        crate::preset::save_async(&self.services, p).await.map_err(|e| format!("{:#}", e))?;
+        crate::preset::save_async(&self.runtime.services, p).await.map_err(|e| format!("{:#}", e))?;
         let active = crate::preset::active_id();
         if screen.preset_id.as_deref() == active.as_deref() {
-            self.preset = Some(p.clone());
-            self.config
+            self.chat_session.preset = Some(p.clone());
+            self.runtime.config
                 .files_mut()
                 .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
             self.refresh_regex_engine();
@@ -706,10 +721,10 @@ impl App {
 
     pub(super) async fn open_preset_block_form(&mut self, identifier: &str) {
         let p = self
-            .windows
+            .ui.windows
             .preset_screen()
             .and_then(|s| self.screen_preset(s))
-            .or(self.preset.as_ref());
+            .or(self.chat_session.preset.as_ref());
         let Some(p) = p else {
             return;
         };
@@ -717,7 +732,7 @@ impl App {
             return;
         };
         if block.marker {
-            if let Some(s) = self.windows.preset_screen_mut() {
+            if let Some(s) = self.ui.windows.preset_screen_mut() {
                 s.note = Some((
                     "a marker: filled from the card, persona and chat".to_string(),
                     false,
@@ -726,15 +741,15 @@ impl App {
             return;
         }
         let block = block.clone();
-        self.windows.set_card_modal(Some(CardModal::preset_block(&block, &self.input)));
-        self.windows.set_preset_block_edit(Some(identifier.to_string()));
+        self.ui.windows.set_card_modal(Some(CardModal::preset_block(&block, &self.chat_session.input)));
+        self.ui.windows.set_preset_block_edit(Some(identifier.to_string()));
     }
 
     pub(super) async fn save_preset_block_form(&mut self, close: bool) {
-        let Some(identifier) = self.windows.preset_block_edit().cloned() else {
+        let Some(identifier) = self.ui.windows.preset_block_edit().cloned() else {
             return;
         };
-        let (name, content, role, position, depth_s, order_s) = match self.windows.card_modal_mut() {
+        let (name, content, role, position, depth_s, order_s) = match self.ui.windows.card_modal_mut() {
             Some(m) => {
                 m.sync();
                 (
@@ -777,7 +792,7 @@ impl App {
         let order = order_s.trim().parse::<i64>().ok();
         // Work on the screen snapshot (the preset being viewed/edited);
         // a failed save reverts it (see mutate_screen_preset).
-        let Some(mut screen) = self.windows.take_preset_screen() else {
+        let Some(mut screen) = self.ui.windows.take_preset_screen() else {
             return;
         };
         let backup = screen.preset.clone();
@@ -802,26 +817,26 @@ impl App {
         };
         if !found {
             self.card_note("that block is gone", true);
-            self.windows.set_preset_screen(Some(screen));
+            self.ui.windows.set_preset_screen(Some(screen));
             return;
         }
         let saved = self.save_screen_preset(&screen).await;
         if let Err(e) = saved {
             screen.preset = backup;
-            self.windows.set_preset_screen(Some(screen));
+            self.ui.windows.set_preset_screen(Some(screen));
             self.card_note(e, true);
             return;
         }
-        self.windows.set_preset_screen(Some(screen));
+        self.ui.windows.set_preset_screen(Some(screen));
         self.bump_prompt_version();
-        if let Some(m) = self.windows.card_modal_mut() {
+        if let Some(m) = self.ui.windows.card_modal_mut() {
             for key in ["name", "content", "role", "position", "depth", "order"] {
                 m.mark_saved(key);
             }
         }
         if close {
-            self.windows.set_card_modal(None);
-            self.windows.set_preset_block_edit(None);
+            self.ui.windows.set_card_modal(None);
+            self.ui.windows.set_preset_block_edit(None);
         } else {
             self.card_note("saved block", false);
         }
@@ -862,7 +877,7 @@ impl App {
     pub(super) async fn preset_screen_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let Some(mut screen) = self.windows.take_preset_screen() else {
+        let Some(mut screen) = self.ui.windows.take_preset_screen() else {
             return;
         };
         screen.note = None;
@@ -890,7 +905,7 @@ impl App {
                     Err(e) => screen.note = Some((e, true)),
                 }
             }
-            self.windows.set_preset_screen(Some(screen));
+            self.ui.windows.set_preset_screen(Some(screen));
             return;
         }
 
@@ -905,7 +920,7 @@ impl App {
                 KeyCode::Up => screen.sel = screen.sel.saturating_sub(1),
                 _ => {}
             }
-            self.windows.set_preset_screen(Some(screen));
+            self.ui.windows.set_preset_screen(Some(screen));
             return;
         }
 
@@ -926,7 +941,7 @@ impl App {
             _ => None,
         };
         if let Some(idx) = tab_to {
-            self.windows.set_preset_screen(Some(screen));
+            self.ui.windows.set_preset_screen(Some(screen));
             self.switch_preset_tab(idx).await;
             return;
         }
@@ -982,7 +997,7 @@ impl App {
                     }
                     KeyCode::Enter => {
                         if let Some(id) = self.selected_block_id(&screen) {
-                            self.windows.set_preset_screen(Some(screen));
+                            self.ui.windows.set_preset_screen(Some(screen));
                             self.open_preset_block_form(&id).await;
                             return;
                         }
@@ -1024,7 +1039,7 @@ impl App {
                             Ok(()) => {
                                 if let Some(new_id) = new_id {
                                     self.bump_prompt_version();
-                                    self.windows.set_preset_screen(Some(screen));
+                                    self.ui.windows.set_preset_screen(Some(screen));
                                     self.open_preset_block_form(&new_id).await;
                                     return;
                                 }
@@ -1118,15 +1133,15 @@ impl App {
         if screen.sel >= screen.scroll + page {
             screen.scroll = screen.sel + 1 - page;
         }
-        self.windows.set_preset_screen(Some(screen));
+        self.ui.windows.set_preset_screen(Some(screen));
         if close_to_picker {
-            if self.windows.preset_form_edit().is_some() {
+            if self.ui.windows.preset_form_edit().is_some() {
                 // Inside the tabbed edit session, Esc/q goes back to the
                 // form page; Esc there ends the session (the card modal
                 // owns the discard changes guard).
                 self.switch_preset_tab(PresetScreenKind::Form.tab_index()).await;
             } else {
-                self.windows.set_preset_screen(None);
+                self.ui.windows.set_preset_screen(None);
                 self.open_preset_picker().await;
             }
         }
@@ -1138,10 +1153,10 @@ impl App {
 
     /// Lint lines for the Lint page (also the picker's sampler notes source).
     pub(super) fn lint_rows(&self) -> Vec<String> {
-        let Some(p) = self.preset.as_ref() else {
+        let Some(p) = self.chat_session.preset.as_ref() else {
             return Vec::new();
         };
-        let provider = self.backend.connection().and_then(|c| c.provider());
+        let provider = self.runtime.backend.connection().and_then(|c| c.provider());
         crate::preset::lint_full(p, provider)
             .iter()
             .map(|l| format!("{}: {}", l.level.word(), l.msg))

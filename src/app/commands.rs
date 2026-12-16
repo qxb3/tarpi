@@ -1,14 +1,16 @@
 //! Sending the input box: `submit` decides whether the text is a message or a
 //! `/command` and runs it.
 
-use super::*;
+use super::App;
+use super::chat;
+use super::prompt;
 
 impl App {
     pub(super) async fn submit(&mut self) {
         self.submit_inner().await;
-        if self.input.text.is_empty() && self.editing.is_none() {
-            self.input.enter_insert();
-            self.input.reset_vim();
+        if self.chat_session.input.text.is_empty() && self.chat_session.editing.is_none() {
+            self.chat_session.input.enter_insert();
+            self.chat_session.input.reset_vim();
         }
     }
 
@@ -18,7 +20,7 @@ impl App {
             return false;
         }
         self.set_status(
-            if self.chat.is_one_shot() {
+            if self.chat_session.chat.is_one_shot() {
                 "still generating \u{2014} wait for the reply to finish"
             } else {
                 "still generating \u{2014} press Esc to stop it first"
@@ -29,21 +31,21 @@ impl App {
     }
 
     pub(super) async fn submit_inner(&mut self) {
-        if self.editing.is_some() {
+        if self.chat_session.editing.is_some() {
             self.commit_edit().await;
             return;
         }
         // Only a message (or an empty send) has to wait for the reply. A
         // `/command` gets through; the ones that can't run while a reply is
         // being written check that themselves.
-        if !self.input.text.trim_start().starts_with('/') && self.still_generating() {
+        if !self.chat_session.input.text.trim_start().starts_with('/') && self.still_generating() {
             return;
         }
         if self.apply_top_completion() {
             return;
         }
-        let text = self.input.text.trim().to_string();
-        self.hist.clear_pos();
+        let text = self.chat_session.input.text.trim().to_string();
+        self.chat_session.hist.clear_pos();
 
         if text.is_empty() {
             // Like the web UI: an empty send adds nothing to the chat, it just
@@ -56,7 +58,7 @@ impl App {
 
         // Anything but a second `/one-shot` withdraws the first one.
         if !matches!(text.to_lowercase().as_str(), "/one-shot" | "/oneshot") {
-            self.one_shot_armed = false;
+            self.chat_session.one_shot_armed = false;
         }
 
         if let Some(cmd) = text.strip_prefix('/') {
@@ -65,27 +67,27 @@ impl App {
             let mut known = true;
             match head.as_str() {
                 "help" | "h" | "?" => {
-                    self.input.clear();
-                    self.windows.set_show_help(true);
+                    self.chat_session.input.clear();
+                    self.ui.windows.set_show_help(true);
                 }
                 "quit" | "q" | "exit" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.quit().await;
                 }
                 "chats" | "chat" | "open" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_chats_picker().await;
                 }
                 "character" | "char" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_card_modal().await;
                 }
                 "char-img" | "charimg" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_image_modal().await;
                 }
                 "characters" | "chars" | "switch" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_characters_picker().await;
                 }
                 "import" => {
@@ -100,27 +102,27 @@ impl App {
                         self.set_input_text("/import ".to_string());
                         self.set_status(crate::import::USAGE, true);
                     } else {
-                        self.input.clear();
+                        self.chat_session.input.clear();
                         self.start_import(arg).await;
                     }
                 }
                 "persona" | "personas" | "me" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_persona_picker().await;
                 }
                 "prompt" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.show_prompt().await;
                 }
                 "system" | "sys" | "sysprompt" | "system-prompt" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     // An active RP preset owns the system prompt (its
                     // `main` block, with `/system` only filling an empty
                     // one): while one is on, `/system` is off. The built-in
                     // `none` preset does not count: its empty `main` is
                     // exactly what `/system` fills.
                     if let Some(p) = self
-                        .preset
+                        .chat_session.preset
                         .as_ref()
                         .filter(|p| p.id != crate::preset::NONE_ID)
                     {
@@ -136,47 +138,47 @@ impl App {
                     }
                 }
                 "presets" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_preset_picker().await;
                 }
                 "edit" | "e" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.enter_edit_mode();
                 }
                 "impersonate" | "imp" => {
                     if self.still_generating() {
                         return;
                     }
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.start_impersonate().await;
                 }
                 "note" | "an" | "authors-note" | "author" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_note().await;
                 }
                 "memory" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_vector().await;
                 }
                 "config" | "settings" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.open_config().await;
                 }
                 "one-shot" | "oneshot" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.one_shot().await;
                 }
                 "api" | "connection" | "conn" => {
-                    self.input.clear();
-                    self.open_api = true;
+                    self.chat_session.input.clear();
+                    self.runtime.open_api = true;
                 }
                 "formatting" | "format" => {
-                    self.input.clear();
-                    self.open_formatting = true;
+                    self.chat_session.input.clear();
+                    self.runtime.open_formatting = true;
                 }
                 "lore" | "lorebook" | "lorebooks" | "world-info" | "worldinfo" => {
-                    self.input.clear();
-                    self.open_lore = true;
+                    self.chat_session.input.clear();
+                    self.runtime.open_lore = true;
                 }
                 "regen" | "regenerate" | "reroll" => {
                     // Anything after the command is a nudge for this reply.
@@ -187,7 +189,7 @@ impl App {
                     if self.still_generating() {
                         return;
                     }
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.regenerate(if nudge.is_empty() { None } else { Some(nudge) })
                         .await;
                 }
@@ -200,7 +202,7 @@ impl App {
                     if self.still_generating() {
                         return;
                     }
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.swipe_command(if nudge.is_empty() { None } else { Some(nudge) })
                         .await;
                 }
@@ -208,7 +210,7 @@ impl App {
                     if self.still_generating() {
                         return;
                     }
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.continue_message().await;
                 }
                 "undo" | "u" | "delete" | "del" => {
@@ -221,7 +223,7 @@ impl App {
                     };
                     match count {
                         Some(n) => {
-                            self.input.clear();
+                            self.chat_session.input.clear();
                             self.undo(n).await;
                         }
                         None => {
@@ -234,27 +236,27 @@ impl App {
                     }
                 }
                 "new" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.new_chat().await;
                 }
                 "newchat" | "nc" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.delete_chat().await;
                 }
                 "deletebranch" | "deletebrach" | "db" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.delete_branch().await;
                 }
                 "new-greeting" | "ng" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.new_greeting().await;
                 }
                 "del-greeting" | "dg" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.delete_greeting().await;
                 }
                 "summarize" | "summarise" | "summary" | "summ" => {
-                    self.input.clear();
+                    self.chat_session.input.clear();
                     self.summarize().await;
                 }
                 _ => {
@@ -263,28 +265,28 @@ impl App {
                 }
             }
             if known {
-                self.hist.add(&text);
+                self.chat_session.hist.add(&text);
             }
             return;
         }
 
         // The message as typed goes in the history (before the macros below
         // are filled in), for Up / Down in the box.
-        self.hist.add(&text);
+        self.chat_session.hist.add(&text);
         let message = text;
         // Macros ({{user}}, {{char}}, {{roll:1d6}}, ...) are filled in when the
         // message is sent, like the web UI. No stray blank space around it.
         let message = chat::tidy(&prompt::subst_card(
             &message,
-            self.config.user_name(),
-            self.config.persona_text(),
-            &self.character,
+            self.runtime.config.user_name(),
+            self.runtime.config.persona_text(),
+            &self.chat_session.character,
         ));
-        self.input.clear();
-        self.chat
+        self.chat_session.input.clear();
+        self.chat_session.chat
             .messages
-            .push(chat::user_message(self.config.user_name(), &message));
-        self.scroll = 0;
+            .push(chat::user_message(self.runtime.config.user_name(), &message));
+        self.chat_session.scroll = 0;
         self.save().await;
         self.start_generation(false).await;
     }

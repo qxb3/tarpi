@@ -1,11 +1,21 @@
 //! Mouse and touch: clicks, taps on messages, the wheel and the finger-drag
 //! gesture that swipes a reply.
 
-use super::*;
+use super::App;
+use super::ActiveModal;
+use super::Duration;
+use super::Instant;
+use super::MouseButton;
+use super::MouseEvent;
+use super::MouseEventKind;
+use super::Position;
+use super::WheelAction;
+use super::chat;
+use super::ui;
 
 impl App {
     pub(super) async fn on_mouse(&mut self, m: MouseEvent) {
-        if let Some(modal) = self.windows.active_modal() {
+        if let Some(modal) = self.ui.windows.active_modal() {
             self.on_modal_mouse(modal, m).await;
             return;
         }
@@ -14,27 +24,27 @@ impl App {
             // when it is over the box, the chat everywhere else.
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
-                if self.layout.input_area.contains(Position::new(m.column, m.row)) {
-                    let (total, visible) = self.layout.input_rows;
+                if self.ui.layout.input_area.contains(Position::new(m.column, m.row)) {
+                    let (total, visible) = self.ui.layout.input_rows;
                     let max = total.saturating_sub(visible);
-                    let base = self.pointer.input_scroll().unwrap_or(self.layout.input_first_row);
+                    let base = self.ui.pointer.input_scroll().unwrap_or(self.ui.layout.input_first_row);
                     let next = if up {
                         base.saturating_sub(3)
                     } else {
                         (base + 3).min(max)
                     };
-                    self.pointer.set_input_scroll(Some(next.min(max)));
+                    self.ui.pointer.set_input_scroll(Some(next.min(max)));
                 } else {
                     match self.wheel_gesture(m.column, m.row) {
                         WheelAction::Swipe(dir) => self.swipe(dir).await,
                         WheelAction::Ignore => {}
-                        WheelAction::Scroll if up => self.scroll = self.scroll.saturating_add(3),
-                        WheelAction::Scroll => self.scroll = self.scroll.saturating_sub(3),
+                        WheelAction::Scroll if up => self.chat_session.scroll = self.chat_session.scroll.saturating_add(3),
+                        WheelAction::Scroll => self.chat_session.scroll = self.chat_session.scroll.saturating_sub(3),
                     }
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some((x0, y0)) = self.pointer.take_press() else {
+                let Some((x0, y0)) = self.ui.pointer.take_press() else {
                     return;
                 };
                 let dx = m.column as i32 - x0 as i32;
@@ -47,35 +57,35 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                self.pointer.clear_press();
+                self.ui.pointer.clear_press();
                 let pos = Position::new(m.column, m.row);
-                if self.spell.has_menu() && self.layout.spell_area.contains(pos) {
+                if self.ui.spell.has_menu() && self.ui.layout.spell_area.contains(pos) {
                     // A click on a suggestion puts it in.
-                    if let Some(&(_, i)) = self.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
+                    if let Some(&(_, i)) = self.ui.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
                         self.spell_accept(i);
                     }
                     return;
                 }
-                if self.layout.comp_area.contains(pos) {
+                if self.ui.layout.comp_area.contains(pos) {
                     // A click on a command of the menu fills it in.
-                    if let Some(&(_, name)) = self.layout.comp_rows.iter().find(|(y, _)| *y == m.row) {
+                    if let Some(&(_, name)) = self.ui.layout.comp_rows.iter().find(|(y, _)| *y == m.row) {
                         if self.accept_completion(name) {
                             self.submit().await;
                         }
-                    } else if let Some(&(_, i)) = self.layout.path_rows.iter().find(|(y, _)| *y == m.row) {
+                    } else if let Some(&(_, i)) = self.ui.layout.path_rows.iter().find(|(y, _)| *y == m.row) {
                         // ... and a click on a path of the `/import` menu.
                         self.accept_path(i);
                     }
                     return;
                 }
-                if self.scroll > 0 && self.layout.scroll_below_area.contains(pos) {
+                if self.chat_session.scroll > 0 && self.ui.layout.scroll_below_area.contains(pos) {
                     // The "↓ n lines below" indicator: straight to the bottom.
                     self.scroll_to_bottom();
                     return;
                 }
-                if self.layout.card_btn.contains(pos) {
+                if self.ui.layout.card_btn.contains(pos) {
                     self.commit_edit_to_card().await;
-                } else if self.layout.send_btn.contains(pos) {
+                } else if self.ui.layout.send_btn.contains(pos) {
                     // Send / Save, or Stop while a reply is streaming.
                     if self.is_generating() {
                         if !self.stop_blocked() {
@@ -84,37 +94,37 @@ impl App {
                     } else {
                         self.submit().await;
                     }
-                } else if self.layout.msg_area.contains(pos) {
+                } else if self.ui.layout.msg_area.contains(pos) {
                     // Not a click yet: it may become a swipe. Decided on release.
-                    self.pointer.set_press(Some((m.column, m.row)));
-                } else if self.layout.input_text_area.width > 0
-                    && self.layout.input_text_area.height > 0
-                    && self.layout.input_text_area.contains(pos)
+                    self.ui.pointer.set_press(Some((m.column, m.row)));
+                } else if self.ui.layout.input_text_area.width > 0
+                    && self.ui.layout.input_text_area.height > 0
+                    && self.ui.layout.input_text_area.contains(pos)
                 {
                     // Click inside the input box (normal or editing): move the cursor there.
-                    let inner = self.layout.input_text_area;
+                    let inner = self.ui.layout.input_text_area;
                     if inner.contains(pos) {
                         // Engaging the composer goes straight back to the
                         // newest message, like typing does.
                         self.scroll_to_bottom();
-                        let row = self.layout.input_first_row + (m.row - inner.y) as usize;
+                        let row = self.ui.layout.input_first_row + (m.row - inner.y) as usize;
                         let col = (m.column - inner.x) as usize;
-                        if self.tap_move_cursor {
-                            self.input.cursor =
-                                ui::index_at(&self.input.text, self.layout.input_w, row, col);
-                            self.input.cancel_pending();
-                            self.input.clamp_normal();
+                        if self.chat_session.tap_move_cursor {
+                            self.chat_session.input.cursor =
+                                ui::index_at(&self.chat_session.input.text, self.ui.layout.input_w, row, col);
+                            self.chat_session.input.cancel_pending();
+                            self.chat_session.input.clamp_normal();
                         }
-                        if self.terminal.touch()
-                            && self.tap_open_keyboard
-                            && self.terminal.mouse()
-                            && !self.terminal.keyboard_up()
+                        if self.ui.terminal.touch()
+                            && self.chat_session.tap_open_keyboard
+                            && self.ui.terminal.mouse()
+                            && !self.ui.terminal.keyboard_up()
                         {
                             // With mouse reporting off a tap opens the phone
                             // keyboard. It comes back on by itself when the
                             // keyboard is up (see `on_resize`).
                             self.set_mouse(false);
-                            self.terminal.set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
+                            self.ui.terminal.set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
                         }
                     }
                 }
@@ -133,42 +143,42 @@ impl App {
                 // ignore mouse events.
             }
             ActiveModal::ImportAsk => {
-                if let Some(a) = self.windows.import_ask_mut() {
+                if let Some(a) = self.ui.windows.import_ask_mut() {
                     let act = a.on_mouse(m);
                     self.import_ask_action(act);
                 }
             }
             ActiveModal::LoreAsk => {
-                if let Some(a) = self.windows.lore_ask_mut() {
+                if let Some(a) = self.ui.windows.lore_ask_mut() {
                     let act = a.on_mouse(m);
                     self.lore_ask_action(act);
                 }
             }
             ActiveModal::GreetAsk => {
-                if let Some(a) = self.windows.greet_ask_mut() {
+                if let Some(a) = self.ui.windows.greet_ask_mut() {
                     let act = a.on_mouse(m);
                     self.greet_ask_action(act).await;
                 }
             }
             ActiveModal::GreetEdit => {
-                if let Some(g) = self.windows.greet_edit_mut() {
+                if let Some(g) = self.ui.windows.greet_edit_mut() {
                     let act = g.on_mouse(m);
                     self.greet_edit_action(act).await;
                 }
             }
             ActiveModal::ImageModal => {
                 if matches!(m.kind, MouseEventKind::Down(_)) {
-                    self.windows.set_image_modal(None);
+                    self.ui.windows.set_image_modal(None);
                 }
             }
             ActiveModal::PosEdit => {
-                if let Some(e) = self.windows.pos_edit_mut() {
+                if let Some(e) = self.ui.windows.pos_edit_mut() {
                     let act = e.on_mouse(m);
                     self.pos_action(act).await;
                 }
             }
             ActiveModal::Picker => {
-                if let Some((_, p)) = self.windows.picker_mut() {
+                if let Some((_, p)) = self.ui.windows.picker_mut() {
                     let act = p.on_mouse(m);
                     self.picker_action(act).await;
                 }
@@ -177,17 +187,17 @@ impl App {
                 // The wheel scrolls the prompt; a click closes it.
                 match m.kind {
                     MouseEventKind::ScrollUp => {
-                        if let Some(v) = self.windows.prompt_view_mut() {
+                        if let Some(v) = self.ui.windows.prompt_view_mut() {
                             v.scroll = v.scroll.saturating_sub(3);
                         }
                     }
                     MouseEventKind::ScrollDown => {
-                        if let Some(v) = self.windows.prompt_view_mut() {
+                        if let Some(v) = self.ui.windows.prompt_view_mut() {
                             v.scroll = v.scroll.saturating_add(3);
                         }
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
-                        self.windows.set_prompt_view(None)
+                        self.ui.windows.set_prompt_view(None)
                     }
                     _ => {}
                 }
@@ -196,14 +206,14 @@ impl App {
                 // The wheel scrolls the help; a click closes it.
                 match m.kind {
                     MouseEventKind::ScrollUp => {
-                        self.layout.help_scroll = self.layout.help_scroll.saturating_sub(3)
+                        self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_sub(3)
                     }
                     MouseEventKind::ScrollDown => {
-                        self.layout.help_scroll = self.layout.help_scroll.saturating_add(3)
+                        self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(3)
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
-                        self.windows.set_show_help(false);
-                        self.layout.help_scroll = 0;
+                        self.ui.windows.set_show_help(false);
+                        self.ui.layout.help_scroll = 0;
                     }
                     _ => {}
                 }
@@ -223,10 +233,10 @@ impl App {
     pub(super) fn wheel_gesture(&mut self, col: u16, row: u16) -> WheelAction {
         let swipeable = self.swipe_bar_info().is_some();
         let (action, restore_scroll) =
-            self.pointer
-                .wheel_gesture(col, row, self.terminal.touch(), self.scroll, swipeable);
+            self.ui.pointer
+                .wheel_gesture(col, row, self.ui.terminal.touch(), self.chat_session.scroll, swipeable);
         if let Some(scroll) = restore_scroll {
-            self.scroll = scroll;
+            self.chat_session.scroll = scroll;
         }
         action
     }
@@ -237,36 +247,36 @@ impl App {
     /// it for editing — but only in edit mode (`Ctrl+E` / `/edit`), so a
     /// stray click never hijacks the chat into an edit.
     pub(super) async fn tap_message(&mut self, col: u16, row: u16) {
-        let line = self.layout.view_start + row.saturating_sub(self.layout.msg_area.y) as usize;
+        let line = self.ui.layout.view_start + row.saturating_sub(self.ui.layout.msg_area.y) as usize;
         // A click on the streaming reply's thinking block folds/unfolds
         // it too (it is not in `line_map`: it lands as a message when the
         // reply finishes, carrying the flip with it).
-        if let Some((s, e)) = self.render.pending_range() {
+        if let Some((s, e)) = self.ui.render.pending_range() {
             if line >= s && line < e {
-                self.render.flip_pending();
+                self.ui.render.flip_pending();
                 return;
             }
         }
-        let Some(&(idx, start, _)) = self.layout.line_map
+        let Some(&(idx, start, _)) = self.ui.layout.line_map
             .iter()
             .find(|(_, s, e)| line >= *s && line < *e)
         else {
             return;
         };
         // A click on a thinking block folds/unfolds it (in any mode).
-        if self.render.is_reasoning_line(idx, line) {
-            self.render.toggle(idx);
+        if self.ui.render.is_reasoning_line(idx, line) {
+            self.ui.render.toggle(idx);
             return;
         }
-        if line == start && idx == 0 && !chat::is_user(&self.chat.messages[0]) {
+        if line == start && idx == 0 && !chat::is_user(&self.chat_session.chat.messages[0]) {
             // The `branch n/m` counter of a summarized chat flips the branch.
-            let m = &self.chat.messages[0];
+            let m = &self.chat_session.chat.messages[0];
             if let Some((cur, total)) = chat::branch_pos(m) {
-                let rel = col.saturating_sub(self.layout.msg_area.x) as usize;
+                let rel = col.saturating_sub(self.ui.layout.msg_area.x) as usize;
                 let name: String = {
                     let n = chat::name(m);
                     if n.trim().is_empty() {
-                        self.character.name.clone()
+                        self.chat_session.character.name.clone()
                     } else {
                         n
                     }
@@ -279,17 +289,17 @@ impl App {
                 }
             }
         }
-        if line == start && idx + 1 == self.chat.messages.len() {
-            let m = &self.chat.messages[idx];
+        if line == start && idx + 1 == self.chat_session.chat.messages.len() {
+            let m = &self.chat_session.chat.messages[idx];
             if !chat::is_user(m) {
                 if let Some((cur, total)) = chat::swipe_pos(m) {
                     if total > 1 {
-                        let rel = col.saturating_sub(self.layout.msg_area.x) as usize;
+                        let rel = col.saturating_sub(self.ui.layout.msg_area.x) as usize;
                         let branch = if idx == 0 { chat::branch_pos(m) } else { None };
                         let name: String = {
                             let n = chat::name(m);
                             if n.trim().is_empty() {
-                                self.character.name.clone()
+                                self.chat_session.character.name.clone()
                             } else {
                                 n
                             }
@@ -304,7 +314,7 @@ impl App {
                 }
             }
         }
-        if self.edit_mode {
+        if self.chat_session.edit_mode {
             self.begin_edit(idx);
         }
     }

@@ -23,6 +23,7 @@
 mod card;
 mod chat;
 mod editor;
+mod frame;
 mod help;
 mod overlays;
 mod preset;
@@ -35,44 +36,52 @@ pub use self::chat::draw_chat;
 pub use self::editor::{index_at, layout_input, vertical_target};
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
 pub use self::prose::{branch_zone, message_lines_colored, strip_markup, swipe_zone};
+pub use self::frame::*;
 pub use self::text::{macro_ranges, term_cols, wrap_rows};
 pub use self::widgets::{screen_panel, screen_title};
 
 use self::overlays::{
-    CommandMenu, GreetAskView, GreetEditView, HelpOverlay, ImageModalView, ImportAskView,
-    LoreAskView, PickerView, PosEditView, PromptOverlay, SpellMenuView,
+    draw_greet_ask, draw_greet_edit, draw_image_modal, draw_import_ask, draw_lore_ask,
+    draw_pos_edit, draw_prompt, CommandMenu, HelpOverlay, SpellMenuView,
 };
-use self::widgets::Component;
 
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::app::{ActiveModal, App};
+use crate::app::{ActiveModal, App, RenderState};
 
-/// Draw one frame of the chat screen: the chat and its status row, the menus
-/// that open above the input box, then whichever window is open on top of it.
-pub fn draw(f: &mut Frame, app: &mut App) {
+/// Draw one frame of the chat screen from an immutable view of the
+/// application. All measurements and view adjustments go into the returned
+/// [`FrameLayout`]; the caller applies them with `App::apply_frame`.
+pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
     let area = f.area();
+    let mut frame = FrameLayout {
+        layout: app.ui.layout.clone(),
+        scroll: app.chat_session.scroll,
+        reveal_consumed: false,
+        modal: ModalRender::None,
+    };
     // Title + one message row + a 3-row input box + status row.
     if area.width < 10 || area.height < 6 {
         f.render_widget(Paragraph::new("too small"), area);
-        return;
+        return frame;
     }
-    let active = app.windows.active_modal();
+    let active = app.ui.windows.active_modal();
     // Start-up (see `App::startup_pick`): the character window is the whole
     // screen; no title bar, chat or input box around it.
-    if app.startup_pick && active == Some(ActiveModal::Picker) {
+    if app.ui.startup_pick && active == Some(ActiveModal::Picker) {
         let rect = ActiveModal::Picker.rect(area, area, true);
-        if let Some((_, p)) = app.windows.picker_mut() {
-            draw_picker(f, rect, p, true);
-            return;
+        if let Some((_, p)) = app.ui.windows.picker() {
+            frame.modal = ModalRender::Picker(draw_picker(f, rect, p, true));
+            return frame;
         }
     }
 
-    let areas = draw_chat(f, app);
+    let areas = draw_chat(f, app, render, &mut frame);
     // The `/command` menu and, after `/import `, the path menu.
     CommandMenu {
         app,
+        layout: &mut frame.layout,
         input_area: areas.input_area,
         top: areas.menu_top,
     }
@@ -82,70 +91,72 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let modal = areas.modal;
     let overlay_open = active.is_some();
     match active {
-        Some(ActiveModal::ShowHelp) => HelpOverlay { app, area: modal }.render(f, modal),
+        Some(ActiveModal::ShowHelp) => {
+            HelpOverlay {
+                area: modal,
+                layout: &mut frame.layout,
+            }
+            .render(f, modal)
+        }
         Some(ActiveModal::ImportAsk) => {
-            if let Some(a) = app.windows.import_ask_mut() {
-                ImportAskView { ask: a }.render(f, modal);
+            if let Some(a) = app.ui.windows.import_ask() {
+                frame.modal = ModalRender::ImportAsk(draw_import_ask(f, modal, a));
             }
         }
         Some(ActiveModal::GreetAsk) => {
-            if let Some(a) = app.windows.greet_ask_mut() {
-                GreetAskView { ask: a }.render(f, modal);
+            if let Some(a) = app.ui.windows.greet_ask() {
+                frame.modal = ModalRender::GreetAsk(draw_greet_ask(f, modal, a));
             }
         }
         Some(ActiveModal::GreetEdit) => {
-            if let Some(g) = app.windows.greet_edit_mut() {
-                GreetEditView { edit: g }.render(f, modal);
+            if let Some(g) = app.ui.windows.greet_edit() {
+                frame.modal = ModalRender::GreetEdit(draw_greet_edit(f, modal, g));
             }
         }
         Some(ActiveModal::LoreAsk) => {
-            if let Some(a) = app.windows.lore_ask_mut() {
-                LoreAskView { ask: a }.render(f, modal);
+            if let Some(a) = app.ui.windows.lore_ask() {
+                frame.modal = ModalRender::LoreAsk(draw_lore_ask(f, modal, a));
             }
         }
         Some(ActiveModal::PromptView) => {
-            if let Some(v) = app.windows.prompt_view_mut() {
-                PromptOverlay { view: v }.render(f, modal);
+            if let Some(v) = app.ui.windows.prompt_view() {
+                frame.modal = ModalRender::Prompt(draw_prompt(f, modal, v));
             }
         }
         Some(ActiveModal::ImageModal) => {
-            if let Some(m) = app.windows.image_modal_mut() {
-                ImageModalView { m }.render(f, modal);
+            if let Some(m) = app.ui.windows.image_modal() {
+                frame.modal = ModalRender::Image(draw_image_modal(f, modal, m));
             }
         }
         Some(ActiveModal::CardModal) => {
-            app.spell_names();
-            app.spell_touch();
-            let rested = app.spell_rested();
             // The `/config` window (YAML) is never spell checked.
-            let no_spell = app.windows.config_edit();
-            let (card, sp) = app.card_modal_and_spell_mut(no_spell);
-            if let Some(m) = card {
-                draw_card_modal(f, modal, m, sp, rested);
+            let no_spell = app.ui.windows.config_edit();
+            let sp = if no_spell { None } else { app.ui.spell.checker() };
+            let rested = app.spell_rested();
+            if let Some(m) = app.ui.windows.card_modal() {
+                frame.modal = ModalRender::Card(draw_card_modal(f, modal, m, sp, rested));
             }
         }
         Some(ActiveModal::PresetScreen) => {
             // Borrowed, not cloned per frame: the screen resolves its own
             // snapshot presets first (see draw_preset_screen).
-            let fallback = app.preset.as_ref();
+            let fallback = app.chat_session.preset.as_ref();
             let provider = app.api_provider();
-            if let Some(screen) = app.windows.preset_screen_mut() {
-                preset::draw_preset_screen(f, modal, screen, fallback, provider);
+            if let Some(screen) = app.ui.windows.preset_screen() {
+                frame.modal = ModalRender::Preset(preset::draw_preset_screen(
+                    f, modal, screen, fallback, provider,
+                ));
             }
         }
         Some(ActiveModal::PosEdit) => {
-            if let Some(e) = app.windows.pos_edit_mut() {
-                PosEditView { edit: e }.render(f, modal);
+            if let Some(e) = app.ui.windows.pos_edit() {
+                frame.modal = ModalRender::PosEdit(draw_pos_edit(f, modal, e));
             }
         }
         Some(ActiveModal::Picker) => {
-            let rect = ActiveModal::Picker.rect(modal, area, app.startup_pick);
-            if let Some((_, p)) = app.windows.picker_mut() {
-                PickerView {
-                    picker: p,
-                    full: app.startup_pick,
-                }
-                .render(f, rect);
+            let rect = ActiveModal::Picker.rect(modal, area, app.ui.startup_pick);
+            if let Some((_, p)) = app.ui.windows.picker() {
+                frame.modal = ModalRender::Picker(draw_picker(f, rect, p, app.ui.startup_pick));
             }
         }
         None => {}
@@ -164,13 +175,20 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
     }
     // The spelling menu goes over everything else.
+    let card_cursor = match &frame.modal {
+        ModalRender::Card(c) => c.cursor_xy,
+        _ => None,
+    };
     SpellMenuView {
         app,
+        layout: &mut frame.layout,
         input_area: areas.input_area,
         top: areas.menu_top,
         input_cursor: areas.input_cursor,
+        card_cursor,
     }
     .render(f, area);
+    frame
 }
 
 #[cfg(test)]
@@ -209,7 +227,7 @@ mod tests {
     fn screen(app: &mut App, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, app)).unwrap();
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
         let buf = term.backend().buffer();
         let mut out = String::new();
         for y in 0..buf.area.height {
@@ -273,12 +291,12 @@ mod tests {
         assert_eq!(line.spans[0].style, t.muted_style());
         // The card window colours the macros of every field, focused or not.
         let mut app = sample_app();
-        let mut ch = app.character.clone();
+        let mut ch = app.chat_session.character.clone();
         ch.description = "about {{char}}".to_string();
-        app.windows.set_card_modal(Some(crate::cardedit::CardModal::new(&ch, &app.input)));
+        app.ui.windows.set_card_modal(Some(crate::cardedit::CardModal::new(&ch, &app.chat_session.input)));
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
         let buf = term.backend().buffer().clone();
         let row_text = |y: u16| {
             (0..buf.area.width)
@@ -293,10 +311,10 @@ mod tests {
         assert_eq!(buf[(x, y)].bg, buf[(x - 1, y)].bg);
         // And in a chat message, through the whole draw pass.
         let mut app = sample_app();
-        app.chat.messages[0]["mes"] = serde_json::json!("roll {{roll:1d6}} now");
+        app.chat_session.chat.messages[0]["mes"] = serde_json::json!("roll {{roll:1d6}} now");
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
         let buf = term.backend().buffer().clone();
         let row_text = |y: u16| {
             (0..buf.area.width)
@@ -344,10 +362,10 @@ mod tests {
             );
             // The windows over the chat draw with the same theme, and none
             // of them panics at this size either.
-            app.windows.set_show_help(true);
+            app.ui.windows.set_show_help(true);
             assert!(screen(&mut app, 80, 24).contains("HELP"));
-            app.windows.set_show_help(false);
-            app.windows.set_picker(Some((
+            app.ui.windows.set_show_help(false);
+            app.ui.windows.set_picker(Some((
                 crate::app::PickKind::Chats,
                 crate::picker::Picker::new(
                     "chats",
@@ -362,7 +380,7 @@ mod tests {
                 ),
             )));
             assert!(screen(&mut app, 80, 24).contains("Tarpi01"));
-            app.windows.set_picker(None);
+            app.ui.windows.set_picker(None);
         }
     }
 
@@ -376,12 +394,12 @@ mod tests {
         let _guard = THEME_LOCK.lock().unwrap();
         for expected in [3] {
             let mut app = sample_app();
-            app.msg_sep = Some('\u{254c}');
-            app.chat.messages.push(chat::user_message("User", "my question"));
-            app.chat
+            app.chat_session.msg_sep = Some('\u{254c}');
+            app.chat_session.chat.messages.push(chat::user_message("User", "my question"));
+            app.chat_session.chat
                 .messages
                 .push(json!({"mes": "first reply", "is_user": false}).into());
-            app.jobs.set_pending(crate::app::Pending::streamed("streaming words"));
+            app.runtime.jobs.set_pending(crate::app::Pending::streamed("streaming words"));
             let lines = app.build_lines(40);
             let seps = lines
                 .iter()
@@ -411,11 +429,11 @@ mod tests {
     fn new_greeting_buttons_sit_inside_the_window() {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();
-        let ge = crate::greetedit::GreetEdit::new(&app.input);
-        app.windows.set_greet_edit(Some(ge));
+        let ge = crate::greetedit::GreetEdit::new(&app.chat_session.input);
+        app.ui.windows.set_greet_edit(Some(ge));
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
         let buf = term.backend().buffer().clone();
         let row_text = |y: u16| {
             (0..buf.area.width)
@@ -429,7 +447,7 @@ mod tests {
             .find(|&y| row_text(y).contains("Save card"))
             .expect("save button row");
         assert_eq!(cancel_row, save_row, "both buttons share a row");
-        let g = app.windows.greet_edit().unwrap();
+        let g = app.ui.windows.greet_edit().unwrap();
         assert!(g.window.y <= cancel_row && cancel_row < g.window.y + g.window.height);
         assert_eq!(g.cancel_area.y, cancel_row);
         assert_eq!(g.cancel_area.x, g.window.x + 1, "cancel at the panel's left edge");
@@ -455,20 +473,20 @@ mod tests {
         // Through the whole draw: the menu follows the cursor in the box,
         // instead of sitting at the box's left edge like the command menu.
         let mut app = sample_app();
-        app.input.text = "hello teh world".to_string();
-        app.input.cursor = 9;
+        app.chat_session.input.text = "hello teh world".to_string();
+        app.chat_session.input.cursor = 9;
         // One frame to settle: drawing notes the text/cursor key, and a
         // change would close the menu (as typing would).
         screen(&mut app, 80, 24);
         app.set_spell_menu(menu());
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("tech"), "suggestions drawn");
-        let r = app.layout.spell_area;
+        let r = app.ui.layout.spell_area;
         assert!(r.width > 0 && r.height > 0, "menu has a place");
-        let cx = app.layout.input_text_area.x + 9;
-        let cy = app.layout.input_text_area.y;
+        let cx = app.ui.layout.input_text_area.x + 9;
+        let cy = app.ui.layout.input_text_area.y;
         assert_eq!(r.x, cx.min(80 - r.width), "left edge follows the cursor");
-        assert!(r.x > app.layout.input_area.x + 2, "not pinned to the box's left edge");
+        assert!(r.x > app.ui.layout.input_area.x + 2, "not pinned to the box's left edge");
         assert!(
             r.y + r.height == cy || r.y == cy + 1,
             "menu hugs the cursor's row (above it, this low on screen)"
@@ -485,17 +503,21 @@ mod tests {
             let mut term = Terminal::new(backend).unwrap();
             let area = Rect::new(0, 0, 80, 24);
             let input_area = Rect::new(1, 19, 60, 4);
+            let mut layout = app.ui.layout.clone();
             term.draw(|f| {
                 SpellMenuView {
-                    app: &mut app,
+                    app: &app,
+                    layout: &mut layout,
                     input_area,
                     top: 1,
                     input_cursor,
+                    card_cursor: None,
                 }
                 .render(f, area);
             })
             .unwrap();
-            app.layout.spell_area
+            app.ui.layout = layout;
+            app.ui.layout.spell_area
         };
         let r = view_draw(Some((76, 20)));
         assert_eq!(r.x + r.width, 80, "clamped onto the screen");
@@ -510,22 +532,22 @@ mod tests {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();
         for _ in 0..30 {
-            app.chat.messages.push(chat::greeting_message(
+            app.chat_session.chat.messages.push(chat::greeting_message(
                 "Tarpi",
                 &["a bundled line of prose to scroll through".to_string()],
             ));
         }
-        app.scroll = 20;
+        app.chat_session.scroll = 20;
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("20 lines below"), "indicator drawn");
-        let r = app.layout.scroll_below_area;
+        let r = app.ui.layout.scroll_below_area;
         assert_eq!((r.x, r.y, r.height), (0, 23, 1), "on the status row, at the left");
         // "↓ 20 lines below" is 16 columns wide (the arrow is one column).
         assert_eq!(r.width, 16, "covers exactly the indicator text");
         // At the bottom there is nothing to click.
         let mut app = sample_app();
         screen(&mut app, 80, 24);
-        assert_eq!(app.layout.scroll_below_area.width, 0, "no indicator, no click target");
+        assert_eq!(app.ui.layout.scroll_below_area.width, 0, "no indicator, no click target");
     }
 
     #[test]
@@ -537,17 +559,17 @@ mod tests {
             p
         };
         let mut app = sample_app();
-        app.vim = true;
-        app.jobs.set_pending(impersonating());
+        app.chat_session.vim = true;
+        app.runtime.jobs.set_pending(impersonating());
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("IMPERSONATING"), "tag shows impersonating");
         assert!(!text.contains("INSERT"), "the mode underneath is hidden");
-        app.jobs.clear_pending();
+        app.runtime.jobs.clear_pending();
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("INSERT"), "mode tag back once it lands");
         // With vim off there is no tag at all, impersonating or not.
-        app.vim = false;
-        app.jobs.set_pending(impersonating());
+        app.chat_session.vim = false;
+        app.runtime.jobs.set_pending(impersonating());
         let text = screen(&mut app, 80, 24);
         assert!(!text.contains("IMPERSONATING"), "no tag without vim");
     }
@@ -558,28 +580,107 @@ mod tests {
         let mut app = sample_app();
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| draw(f, &mut app)).unwrap();
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
         let shown = term.backend_mut().get_cursor_position().unwrap();
         // Move the input cursor, then impersonate: the terminal cursor
         // must not follow it (the test backend keeps reporting the last
         // set position, so an unchanged position means none was set).
-        app.input.text = "hello".to_string();
-        app.input.cursor = 5;
+        app.chat_session.input.text = "hello".to_string();
+        app.chat_session.input.cursor = 5;
         let mut p = crate::app::Pending::streamed("hi");
         p.impersonate = true;
-        app.jobs.set_pending(p);
-        term.draw(|f| draw(f, &mut app)).unwrap();
+        app.runtime.jobs.set_pending(p);
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
         assert_eq!(
             term.backend_mut().get_cursor_position().unwrap(),
             shown,
             "no cursor set while the impersonation owns the box"
         );
-        app.jobs.clear_pending();
-        term.draw(|f| draw(f, &mut app)).unwrap();
+        app.runtime.jobs.clear_pending();
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
         assert_ne!(
             term.backend_mut().get_cursor_position().unwrap(),
             shown,
             "cursor follows the box again afterwards"
         );
+    }
+
+    #[test]
+    fn headless_draw_is_pure_and_order_independent() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        app.chat_session.input.text = "hello".to_string();
+        app.chat_session.input.cursor = 5;
+        app.chat_session.scroll = 1;
+        let ch = app.chat_session.character.clone();
+        app.ui.windows.set_card_modal(Some(crate::cardedit::CardModal::new(
+            &ch,
+            &app.chat_session.input,
+        )));
+        let (text_w, view_h, hits_len, modal_scroll, cursor_xy, modal_input) = {
+            let m = app.ui.windows.card_modal().unwrap();
+            (m.text_w, m.view_h, m.hits.len(), m.scroll, m.cursor_xy, m.input.text.clone())
+        };
+        let messages = app
+            .chat_session
+            .chat
+            .messages
+            .iter()
+            .map(|m| chat::mes(m).to_string())
+            .collect::<Vec<_>>();
+        let layout_before = app.ui.layout.clone();
+
+        // Draw the same immutable app twice into two fresh render states:
+        // the output is identical and the app is untouched.
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        let mut r1 = crate::app::RenderState::default();
+        let mut frame1 = FrameLayout::default();
+        term.draw(|f| {
+            frame1 = draw(f, &app, &mut r1);
+        })
+        .unwrap();
+        let buf1 = term.backend().buffer().clone();
+        let mut r2 = crate::app::RenderState::default();
+        let mut frame2 = FrameLayout::default();
+        term.draw(|f| {
+            frame2 = draw(f, &app, &mut r2);
+        })
+        .unwrap();
+        let buf2 = term.backend().buffer().clone();
+        assert_eq!(buf1, buf2, "the second draw sees the same frame");
+        assert_eq!(frame1.layout.msg_area, frame2.layout.msg_area);
+        assert_eq!(app.ui.layout.msg_area, layout_before.msg_area, "draw did not write layout");
+        assert_eq!(app.chat_session.scroll, 1, "draw did not move scroll");
+        let messages_after = app
+            .chat_session
+            .chat
+            .messages
+            .iter()
+            .map(|m| chat::mes(m).to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(messages_after, messages, "draw did not edit the chat");
+        {
+            let m = app.ui.windows.card_modal().unwrap();
+            assert_eq!((m.text_w, m.view_h, m.hits.len(), m.scroll, m.cursor_xy), (text_w, view_h, hits_len, modal_scroll, cursor_xy));
+            assert_eq!(m.input.text, modal_input);
+        }
+        // CardModalView returned its measurements in the frame instead.
+        match &frame1.modal {
+            ModalRender::Card(c) => {
+                assert!(c.text_w > 0);
+                assert!(!c.hits.is_empty());
+            }
+            _ => panic!("expected a card render result"),
+        }
+
+        // Applying the frame is the explicit step that updates measured state
+        // for input handlers.
+        app.apply_frame(&frame1);
+        assert_eq!(app.ui.layout.msg_area, frame1.layout.msg_area);
+        assert!(!app.ui.layout.msg_area.is_empty(), "headless render measured the screen");
+        let m = app.ui.windows.card_modal().unwrap();
+        assert!(m.text_w > 0);
+        assert!(!m.hits.is_empty());
     }
 }

@@ -24,6 +24,7 @@ pub struct CardField {
 }
 
 /// What a screen row of the form shows (set by `ui::draw_card_modal`).
+#[derive(Debug, Clone)]
 pub struct Hit {
     pub y: u16,
     pub field: usize,

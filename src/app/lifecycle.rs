@@ -2,53 +2,57 @@
 //! terminal resizes (the phone keyboard), mouse reporting, leaving, quitting
 //! and saving.
 
-use super::*;
+use super::App;
+use super::Duration;
+use super::Exit;
+use super::Instant;
+use super::SnapshotData;
 
 impl App {
     /// Go straight back to the newest message (the "↓ n lines below"
     /// click, or typing in the box while scrolled up).
     pub fn scroll_to_bottom(&mut self) {
-        self.scroll = 0;
+        self.chat_session.scroll = 0;
     }
 
     pub async fn on_tick(&mut self) {
         // A throttled stream keeps being drawn between chunks.
         let tps = self.streaming_speed();
-        if let Some(p) = self.jobs.pending_mut().filter(|p| !p.summary) {
+        if let Some(p) = self.runtime.jobs.pending_mut().filter(|p| !p.summary) {
             p.reveal(tps, Instant::now());
         }
         // An impersonation streams into the input box, not the chat:
         // keep the box showing whatever has been revealed by now.
         self.sync_impersonate_box();
-        if let Some(panic) = self.backend.tick(self.is_generating()) {
+        if let Some(panic) = self.runtime.backend.tick(self.is_generating()) {
             self.note_job_failed(panic);
         }
-        if self.metrics.recount_due(Duration::from_millis(400)) {
+        if self.runtime.metrics.recount_due(Duration::from_millis(400)) {
             self.update_stats();
         }
         // No resize came after the tap (the keyboard was already open): give
         // the messages their taps back anyway.
-        if let Some(t) = self.terminal.mouse_back_at() {
+        if let Some(t) = self.ui.terminal.mouse_back_at() {
             if Instant::now() >= t {
-                self.terminal.set_mouse_back_at(None);
+                self.ui.terminal.set_mouse_back_at(None);
                 self.set_mouse(true);
             }
         }
         self.promote_import_ask();
         self.promote_lore_ask();
-        if let Some((_, _, when)) = &self.status {
+        if let Some((_, _, when)) = &self.ui.status {
             if when.elapsed() >= Duration::from_secs(10) {
-                self.status = None;
+                self.ui.status = None;
             }
         }
         // The stream ended while the display throttle still had chunks to
         // show (see `end_generation`): now that the queue has drained at
         // the set speed, complete the reply with the parked outcome.
         let drained = self
-            .jobs.pending()
+            .runtime.jobs.pending()
             .is_some_and(|p| p.end.is_some() && p.queue.is_empty());
         if drained {
-            let outcome = self.jobs.pending_mut().and_then(|p| p.end.take());
+            let outcome = self.runtime.jobs.pending_mut().and_then(|p| p.end.take());
             if let Some(outcome) = outcome {
                 self.finish_generation(outcome).await;
             }
@@ -59,10 +63,10 @@ impl App {
     /// closing: remember which, and as soon as it is open turn taps on
     /// messages back on.
     pub fn on_resize(&mut self, rows: u16) {
-        self.terminal.on_resize(rows);
-        if self.terminal.touch()
-            && !self.terminal.mouse()
-            && self.terminal.take_mouse_back_at().is_some()
+        self.ui.terminal.on_resize(rows);
+        if self.ui.terminal.touch()
+            && !self.ui.terminal.mouse()
+            && self.ui.terminal.take_mouse_back_at().is_some()
         {
             self.set_mouse(true);
         }
@@ -70,9 +74,9 @@ impl App {
 
     /// Turn the terminal's mouse reporting on or off.
     pub(super) fn set_mouse(&mut self, on: bool) {
-        self.terminal.set_mouse(on);
+        self.ui.terminal.set_mouse(on);
         // Terminal side effect: queued, executed by the loop owner.
-        self.effects.push(crate::services::Effect::SetMouse(on));
+        self.runtime.effects.push(crate::services::Effect::SetMouse(on));
     }
 
     /// Wire the token actor's failure edge into the UI inbox.
@@ -80,7 +84,7 @@ impl App {
         &mut self,
         tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
     ) {
-        self.metrics.attach_inbox(tx);
+        self.runtime.metrics.attach_inbox(tx);
     }
 
     /// Show a status message produced outside the usual handlers
@@ -94,7 +98,7 @@ impl App {
         if self.stop_blocked() {
             return;
         }
-        self.exit_to = Some(to);
+        self.runtime.exit_to = Some(to);
         self.quit().await;
     }
 
@@ -108,37 +112,37 @@ impl App {
         // A download that is still going has nowhere to land: forget
         // it here (the session drain at teardown cancels/aborts the
         // fetch job, and its late report finds no loop attached).
-        self.jobs.end_import();
+        self.runtime.jobs.end_import();
         // Flush-before-exit: the newest snapshot reaches disk (or
         // the loss is reported) before the screen goes away.
         self.flush_chat_with(Duration::from_secs(10)).await;
-        self.should_quit = true;
+        self.runtime.should_quit = true;
     }
 
     /// A background job failed (panicked or reported through the inbox):
     /// surface it on the status row instead of losing it (contract P3).
     pub fn note_job_failed(&mut self, msg: String) {
-        self.services.stats.inc_job_failures(1);
+        self.runtime.services.stats.inc_job_failures(1);
         self.set_status(msg, true);
     }
 
     /// Point the chat writer at the current chat file (after an
     /// in-place chat replacement such as `/new`).
     pub(crate) fn bind_chat_writer(&mut self) {
-        self.chat_writer = self.services.writer_for(
-            &crate::chatstore::path_for(&self.chat.avatar, &self.chat.file)
-                .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat.file)),
+        self.runtime.chat_writer = self.runtime.services.writer_for(
+            &crate::chatstore::path_for(&self.chat_session.chat.avatar, &self.chat_session.chat.file)
+                .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat_session.chat.file)),
         );
-        self.revisions.clear_dirty_chat();
+        self.runtime.revisions.clear_dirty_chat();
     }
 
     /// Mark the chat dirty and publish a snapshot to its writer actor
     ///: serialization + fs now happen in the writer, off the UI
     /// task; a burst of marks coalesces to the newest snapshot.
     pub(crate) fn mark_dirty(&mut self) {
-        let rev = self.revisions.bump_chat();
-        let lines = self.chat.lines();
-        self.chat_writer
+        let rev = self.runtime.revisions.bump_chat();
+        let lines = self.chat_session.chat.lines();
+        self.runtime.chat_writer
             .publish(rev, SnapshotData::ChatLines(std::sync::Arc::new(lines)));
     }
 
@@ -153,11 +157,11 @@ impl App {
     /// a *failed* write is an error; a *pending* one is not data loss —
     /// the snapshot stays in the mailbox and the next flush retries it.
     pub async fn flush_chat_with(&mut self, timeout: Duration) {
-        let dirty = self.revisions.dirty_chat();
+        let dirty = self.runtime.revisions.dirty_chat();
         if dirty == 0 {
             return;
         }
-        match self.chat_writer.flush(dirty, timeout).await {
+        match self.runtime.chat_writer.flush(dirty, timeout).await {
             Ok(()) => {}
             Err(crate::services::FlushError::Failed(e)) => {
                 self.set_status(format!("could not save chat: {e}"), true);
@@ -195,11 +199,11 @@ mod tests {
     fn set_mouse_queues_an_effect_instead_of_touching_the_terminal() {
         let mut a = test_app();
         a.set_mouse(true);
-        assert!(a.terminal.mouse());
-        assert_eq!(a.effects, vec![crate::services::Effect::SetMouse(true)]);
+        assert!(a.ui.terminal.mouse());
+        assert_eq!(a.runtime.effects, vec![crate::services::Effect::SetMouse(true)]);
         a.set_mouse(false);
-        assert!(!a.terminal.mouse());
-        assert_eq!(a.effects.len(), 2);
-        assert_eq!(a.effects[1], crate::services::Effect::SetMouse(false));
+        assert!(!a.ui.terminal.mouse());
+        assert_eq!(a.runtime.effects.len(), 2);
+        assert_eq!(a.runtime.effects[1], crate::services::Effect::SetMouse(false));
     }
 }

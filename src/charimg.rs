@@ -88,7 +88,7 @@ pub struct ImageModal {
     png: Vec<u8>,
     src: RgbImage,
     /// The picture scaled for the last size drawn: (side in pixels, pixels).
-    cache: Option<(u32, RgbImage)>,
+    cache: std::cell::RefCell<Option<(u32, RgbImage)>>,
 }
 
 impl ImageModal {
@@ -118,38 +118,34 @@ impl ImageModal {
             placed: None,
             png,
             src: rgb,
-            cache: None,
+            cache: std::cell::RefCell::new(None),
         })
     }
 
     /// The picture fitted inside an `n` x `n` square of points (aspect ratio
     /// kept, centred, black around).
-    fn square(&mut self, n: u32) -> &RgbImage {
+    fn square(&self, n: u32) -> std::cell::Ref<'_, RgbImage> {
         let n = n.max(2);
-        if self.cache.as_ref().map(|c| c.0) != Some(n) {
-            self.cache = None;
+        let needs = self.cache.borrow().as_ref().map(|c| c.0) != Some(n);
+        if needs {
+            let (w, h) = self.src.dimensions();
+            let scale = (n as f32 / w as f32).min(n as f32 / h as f32);
+            let nw = ((w as f32 * scale).round() as u32).clamp(1, n);
+            let nh = ((h as f32 * scale).round() as u32).clamp(1, n);
+            let small = image::imageops::resize(&self.src, nw, nh, FilterType::Lanczos3);
+            let mut sq = RgbImage::new(n, n);
+            let (ox, oy) = ((n - nw) / 2, (n - nh) / 2);
+            for (x, y, p) in small.enumerate_pixels() {
+                sq.put_pixel(x + ox, y + oy, *p);
+            }
+            *self.cache.borrow_mut() = Some((n, sq));
         }
-        &self
-            .cache
-            .get_or_insert_with(|| {
-                let (w, h) = self.src.dimensions();
-                let scale = (n as f32 / w as f32).min(n as f32 / h as f32);
-                let nw = ((w as f32 * scale).round() as u32).clamp(1, n);
-                let nh = ((h as f32 * scale).round() as u32).clamp(1, n);
-                let small = image::imageops::resize(&self.src, nw, nh, FilterType::Lanczos3);
-                let mut sq = RgbImage::new(n, n);
-                let (ox, oy) = ((n - nw) / 2, (n - nh) / 2);
-                for (x, y, p) in small.enumerate_pixels() {
-                    sq.put_pixel(x + ox, y + oy, *p);
-                }
-                (n, sq)
-            })
-            .1
+        std::cell::Ref::map(self.cache.borrow(), |c| &c.as_ref().expect("cached").1)
     }
 
     /// Half-block cells for a square of `side` x `side` points (`side` even):
     /// `side / 2` rows of `side` (top, bottom) colour pairs.
-    pub fn rows(&mut self, side: u32) -> Vec<Vec<(Color, Color)>> {
+    pub fn rows(&self, side: u32) -> Vec<Vec<(Color, Color)>> {
         let side = side.max(2) & !1;
         let sq = self.square(side);
         let px = |x: u32, y: u32| {

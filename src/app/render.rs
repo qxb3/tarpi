@@ -1,6 +1,12 @@
 //! Turning the chat into the lines the UI draws.
 
-use super::*;
+use super::App;
+use super::Line;
+use super::RenderState;
+use super::chat;
+use super::prompt;
+use super::prose;
+use super::ui;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
@@ -8,7 +14,7 @@ impl App {
     /// How thinking blocks are shown (`thinking_display` in
     /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
     fn thinking_mode(&self) -> &'static str {
-        let mode = self.config.power_user().thinking_display.clone();
+        let mode = self.runtime.config.power_user().thinking_display.clone();
         match mode.as_str() {
             "hidden" => "hidden",
             "expanded" => "expanded",
@@ -20,7 +26,7 @@ impl App {
     /// (`hide_markup` in `/formatting` Display). Display only: the stored
     /// text is untouched and editing a message still shows the raw markup.
     fn hide_markup(&self) -> bool {
-        self.config.power_user().hide_markup
+        self.runtime.config.power_user().hide_markup
     }
 
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
@@ -30,6 +36,7 @@ impl App {
     /// preset that shows thoughts (the storage gate, see `show_reasoning`).
     fn reasoning_lines(
         &self,
+        render: &RenderState,
         idx: Option<usize>,
         reasoning: &str,
         width: usize,
@@ -37,7 +44,7 @@ impl App {
         let mode = self.thinking_mode();
         // The built-in `none` preset is the classic prompt, not a
         // thoughts veto: provider reasoning shows per thinking-display.
-        let preset_shows = match &self.preset {
+        let preset_shows = match &self.chat_session.preset {
             Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
             _ => true,
         };
@@ -46,8 +53,8 @@ impl App {
         }
         let default_expanded = mode == "expanded";
         let expanded = match idx {
-            Some(i) => default_expanded ^ self.render.is_toggled(i),
-            None => default_expanded ^ self.render.pending_flipped(),
+            Some(i) => default_expanded ^ render.is_toggled(i),
+            None => default_expanded ^ render.pending_flipped(),
         };
         let theme = crate::theme::current();
         let style = Style::default()
@@ -79,20 +86,36 @@ impl App {
         out
     }
 
+    #[cfg(test)]
     pub fn build_lines(&mut self, width: usize) -> Vec<Line<'static>> {
-        self.render.begin_frame();
+        let mut render = std::mem::take(&mut self.ui.render);
+        let (lines, map) = self.build_lines_with(&mut render, width);
+        self.ui.render = render;
+        self.ui.layout.line_map = map;
+        lines
+    }
+
+    /// The pure frame-building half of [`App::build_lines`]: reads the
+    /// conversation, writes only the explicit render state, and returns the
+    /// lines with the message line map for the caller to apply.
+    pub fn build_lines_with(
+        &self,
+        render: &mut RenderState,
+        width: usize,
+    ) -> (Vec<Line<'static>>, Vec<(usize, usize, usize)>) {
+        render.begin_frame();
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
-            .jobs.pending()
+            .runtime.jobs.pending()
             .map(|p| p.replace_last)
             .unwrap_or(false);
         // While continuing, the last message is shown with the new text appended.
         let cont: Option<(String, String)> = self
-            .jobs.pending()
+            .runtime.jobs.pending()
             .and_then(|p| p.continue_from.clone().map(|o| (o, p.shown_text().to_string())));
-        let editing_idx = self.editing.as_ref().map(|e| e.idx);
-        let count = self.chat.messages.len();
+        let editing_idx = self.chat_session.editing.as_ref().map(|e| e.idx);
+        let count = self.chat_session.chat.messages.len();
         // RP-preset display transforms, precomputed (they need `&mut self`
         // for the cache while the loop below borrows the messages). Empty
         // unless a preset with display scripts is active: the loop then
@@ -101,11 +124,11 @@ impl App {
         // back into rendered panels, and hiding means gone, not rendered.
         let hide_markup = self.hide_markup();
         let display_texts: Vec<(String, Vec<crate::regexscript::TextRange>)> =
-            if hide_markup || self.regex_engine.is_empty() || !self.preset_display_native() {
+            if hide_markup || self.chat_session.regex_engine.is_empty() || !self.preset_display_native() {
                 Vec::new()
             } else {
                 let total_ns = self
-                    .chat
+                    .chat_session.chat
                     .messages
                     .iter()
                     .filter(|m| !chat::is_system(m))
@@ -114,7 +137,7 @@ impl App {
                 // `&mut self` (the cache) while the messages are borrowed.
                 let mut jobs: Vec<(usize, String, bool, usize)> = Vec::new();
                 let mut counter = 0usize;
-                for (idx, m) in self.chat.messages.iter().enumerate() {
+                for (idx, m) in self.chat_session.chat.messages.iter().enumerate() {
                     if chat::is_system(m) {
                         continue;
                     }
@@ -131,12 +154,12 @@ impl App {
                 }
                 jobs.iter()
                     .map(|(idx, raw, is_user, depth)| {
-                        self.preset_display_text(*idx, raw, *is_user, *depth)
+                        self.preset_display_text(render, *idx, raw, *is_user, *depth)
                     })
                     .collect()
             };
         let mut ns_counter = 0usize;
-        for (idx, m) in self.chat.messages.iter().enumerate() {
+        for (idx, m) in self.chat_session.chat.messages.iter().enumerate() {
             if hide_last && idx + 1 == count {
                 break;
             }
@@ -157,13 +180,13 @@ impl App {
                     let t = match &cont {
                         Some((orig, chunk)) if continuing => prompt::subst_display(
                             &prose::close_for_display(&chat::join_continuation(orig, chunk)),
-                            self.config.user_name(),
-                            &self.character.name,
+                            self.runtime.config.user_name(),
+                            &self.chat_session.character.name,
                         ),
                         _ => prompt::subst_display(
                             chat::mes(m),
-                            self.config.user_name(),
-                            &self.character.name,
+                            self.runtime.config.user_name(),
+                            &self.chat_session.character.name,
                         ),
                     };
                     (t, Vec::new())
@@ -180,14 +203,14 @@ impl App {
             let branch = if idx == 0 { chat::branch_pos(m) } else { None };
             // The separator under this message: the configured line
             // under every message (or a blank row when it is off).
-            let sep = self.msg_sep;
+            let sep = self.chat_session.msg_sep;
             let reasoning: Vec<Line<'static>> = if is_user {
                 Vec::new()
             } else {
                 match chat::reasoning_of(m) {
                     Some(r) => {
                         let r = r.to_string();
-                        self.reasoning_lines(Some(idx), &r, width)
+                        self.reasoning_lines(render, Some(idx), &r, width)
                     }
                     None => Vec::new(),
                 }
@@ -197,9 +220,9 @@ impl App {
                 let n = stored_name.clone();
                 if n.trim().is_empty() {
                     if is_user {
-                        self.config.user_name().to_string()
+                        self.runtime.config.user_name().to_string()
                     } else {
-                        self.character.name.clone()
+                        self.chat_session.character.name.clone()
                     }
                 } else {
                     n
@@ -220,7 +243,7 @@ impl App {
             );
             if !reasoning.is_empty() {
                 let s = start + header_len;
-                self.render.push_reasoning_range((idx, s, s + reasoning.len()));
+                render.push_reasoning_range((idx, s, s + reasoning.len()));
             }
             out.extend(mlines);
             map.push((idx, start, out.len()));
@@ -231,7 +254,7 @@ impl App {
         // An impersonation is not shown here either: it streams into the
         // input box instead (see `sync_impersonate_box`).
         if let Some(p) = self
-            .jobs.pending()
+            .runtime.jobs.pending()
             .filter(|p| !p.summary && !p.impersonate)
         {
             if p.continue_from.is_none() {
@@ -253,11 +276,11 @@ impl App {
                 };
                 let text = text.as_str();
                 let pending_reasoning = p.reasoning.clone();
-                let mid = self.reasoning_lines(None, &pending_reasoning, width);
+                let mid = self.reasoning_lines(render, None, &pending_reasoning, width);
                 let base = out.len();
                 let (mlines, header_len) = ui::message_lines_colored(
                     false,
-                    &self.character.name.clone(),
+                    &self.chat_session.character.name.clone(),
                     text,
                     width,
                     None,
@@ -268,13 +291,13 @@ impl App {
                     // every last message's: no end separator under a
                     // streaming reply (it would vanish when the reply
                     // lands as the last message).
-                    self.msg_sep,
+                    self.chat_session.msg_sep,
                     &[],
                     &mid,
                 );
                 if !mid.is_empty() {
                     let s = base + header_len;
-                    self.render.set_pending_range((s, s + mid.len()));
+                    render.set_pending_range((s, s + mid.len()));
                 }
                 out.extend(mlines);
             }
@@ -287,27 +310,126 @@ impl App {
                 l.2 = l.2.saturating_sub(1);
             }
         }
-        self.layout.line_map = map;
-        out
+        (out, map)
     }
 
     /// `(current, total, next_generates)` of the last reply, or `None` when it
     /// cannot be swiped right now.
     pub fn swipe_bar_info(&self) -> Option<(usize, usize, bool)> {
-        if self.is_generating() || self.is_editing() || self.chat.is_one_shot() {
+        if self.is_generating() || self.is_editing() || self.chat_session.chat.is_one_shot() {
             return None;
         }
-        let m = self.chat.messages.last()?;
+        let m = self.chat_session.chat.messages.last()?;
         if chat::is_user(m) || chat::is_system(m) {
             return None;
         }
         let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));
-        let len = self.chat.messages.len();
+        let len = self.chat_session.chat.messages.len();
         let can_generate = len >= 2 || chat::is_generated(m);
         if total > 1 || can_generate {
             Some((cur, total, cur + 1 >= total && can_generate))
         } else {
             None
+        }
+    }
+
+    /// Draw one frame and apply its measured layout to this screen. The
+    /// renderer itself only sees `&self` and its explicit render state.
+    pub fn draw_frame(&mut self, f: &mut ratatui::Frame) -> crate::ui::FrameLayout {
+        self.prepare_draw();
+        let mut render = std::mem::take(&mut self.ui.render);
+        let frame = ui::draw(f, self, &mut render);
+        self.ui.render = render;
+        self.apply_frame(&frame);
+        frame
+    }
+
+    /// Apply the measurements and view adjustments returned by one draw pass.
+    pub fn apply_frame(&mut self, frame: &crate::ui::FrameLayout) {
+        self.chat_session.scroll = frame.scroll;
+        if frame.reveal_consumed {
+            self.ui.reveal = None;
+        }
+        self.ui.layout = frame.layout.clone();
+        use crate::ui::ModalRender;
+        match &frame.modal {
+            ModalRender::None => {}
+            ModalRender::Card(r) => {
+                if let Some(m) = self.ui.windows.card_modal_mut() {
+                    m.text_w = r.text_w;
+                    m.text_x = r.text_x;
+                    m.view_h = r.view_h;
+                    m.scroll = r.scroll;
+                    m.cursor_xy = r.cursor_xy;
+                    m.cancel_btn = r.cancel_btn;
+                    m.save_btn = r.save_btn;
+                    m.hits = r.hits.clone();
+                }
+            }
+            ModalRender::Picker(r) => {
+                if let Some((_, p)) = self.ui.windows.picker_mut() {
+                    p.window = r.window;
+                    p.rows = r.rows;
+                    p.page = r.page;
+                    p.sel = r.sel;
+                    p.first = r.first;
+                }
+            }
+            ModalRender::Prompt(r) => {
+                if let Some(v) = self.ui.windows.prompt_view_mut() {
+                    v.wrapped = r.wrapped.clone();
+                    v.wrapped_w = r.wrapped_w;
+                    v.page = r.page;
+                    v.scroll = r.scroll;
+                }
+            }
+            ModalRender::Preset(r) => {
+                if let Some(s) = self.ui.windows.preset_screen_mut() {
+                    s.page = r.page;
+                    s.sel = r.sel;
+                    s.scroll = r.scroll;
+                }
+            }
+            ModalRender::PosEdit(r) => {
+                if let Some(e) = self.ui.windows.pos_edit_mut() {
+                    e.window = r.window;
+                    e.rows_area = r.rows_area;
+                }
+            }
+            ModalRender::ImportAsk(r) => {
+                if let Some(a) = self.ui.windows.import_ask_mut() {
+                    a.window = r.window;
+                    a.import_area = r.yes_area;
+                    a.cancel_area = r.no_area;
+                }
+            }
+            ModalRender::LoreAsk(r) => {
+                if let Some(a) = self.ui.windows.lore_ask_mut() {
+                    a.window = r.window;
+                    a.yes_area = r.yes_area;
+                    a.no_area = r.no_area;
+                }
+            }
+            ModalRender::GreetAsk(r) => {
+                if let Some(a) = self.ui.windows.greet_ask_mut() {
+                    a.window = r.window;
+                    a.yes_area = r.yes_area;
+                    a.no_area = r.no_area;
+                }
+            }
+            ModalRender::GreetEdit(r) => {
+                if let Some(g) = self.ui.windows.greet_edit_mut() {
+                    g.window = r.window;
+                    g.save_area = r.save_area;
+                    g.cancel_area = r.cancel_area;
+                    g.scroll = r.scroll;
+                }
+            }
+            ModalRender::Image(r) => {
+                if let (Some(want), Some(m)) = (r.want, self.ui.windows.image_modal_mut()) {
+                    m.want = Some(want);
+                }
+            }
         }
     }
 }

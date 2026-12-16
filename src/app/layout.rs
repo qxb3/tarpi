@@ -1,11 +1,12 @@
 //! What the last draw measured.
 //!
-//! `ui::draw` writes these; the mouse and key handlers read them to know what
-//! was where, and the renderer reads them to keep the view still while text is
-//! added below it. They are not chat state: nothing here is saved, synced or
-//! sent, and every field is overwritten on the next frame. Keeping them in one
-//! type keeps the screen's domain fields free of values that only exist
-//! between two draws.
+//! **Contract:** `ui::draw` never writes this value. It returns a
+//! `ui::FrameLayout` carrying a new `Layout`; `App::apply_frame` is the only
+//! place that stores it here. Input handlers read the applied layout to know
+//! what was where, and the renderer reads the previous layout to keep the
+//! view still while text is added below it. They are not chat state: nothing
+//! here is saved, synced or sent, and every field is overwritten on the next
+//! applied frame.
 
 use ratatui::layout::Rect;
 

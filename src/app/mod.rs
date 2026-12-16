@@ -62,6 +62,7 @@ mod jobs;
 mod layout;
 mod lifecycle;
 mod mouse;
+mod partition;
 mod note_config;
 mod persona_ui;
 mod pickers;
@@ -116,7 +117,6 @@ use ratatui::layout::Position;
 use ratatui::text::Line;
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::Sender;
 
@@ -130,144 +130,36 @@ pub(crate) use self::types::SPELL_DELAY;
 use self::backend::Backend;
 use self::connection::backend_info;
 use self::jobs::Jobs;
-use self::layout::Layout;
+use self::partition::{ChatSession, Runtime, UiState};
+
 use self::seed::Seed;
-use self::state::{
-    ConfigState, FileSnapshots, HistoryState, PathState, PointerState, RenderState, RevisionState,
+pub use self::layout::Layout;
+pub use self::state::{
+    RenderState,
+    ConfigState, FileSnapshots, HistoryState, PathState, PointerState, RevisionState,
     SpellState, StatsState, TerminalState,
 };
 use self::types::*;
 pub use self::windows::{ActiveModal, PasteRoute, Windows};
 
 pub struct App {
-    /// Settings, file snapshots and the active persona identity.
-    pub(crate) config: ConfigState,
-    pub character: Character,
-    pub chat: ChatState,
-    pub input: Input,
-    /// Lines scrolled up from the bottom (0 = following the newest message).
-    pub scroll: usize,
-    /// In-flight work: the reply being written and its handle, prompt builds,
-    /// the summarize and import jobs (see `jobs`).
-    pub(crate) jobs: Jobs,
-    /// What the last draw measured: the areas, line map and view offsets the
-    /// mouse and key handlers hit-test against (see `layout`).
-    pub layout: Layout,
-    status: Option<(String, bool, Instant)>,
-    /// `/regen <nudge>`: direction for the next generation only (taken by
-    /// `start_generation_mode`).
-    next_nudge: Option<String>,
-    /// `/impersonate`: the next generation writes the user's message
-    /// (taken by `start_generation_mode`).
-    next_impersonate: bool,
-    /// Edit mode (`Ctrl+E`, `/edit`): clicking a message edits it. Off by
-    /// default, and turned off again when an edit is saved or cancelled.
-    pub(crate) edit_mode: bool,
-    /// Display-only thinking-block flips, measured ranges and preset
-    /// display-transform cache.
-    pub(crate) render: RenderState,
-    /// Said on the terminal once the chat screen has closed (see `main`).
-    pub exit_note: Option<String>,
-    gen_tx: Sender<GenMsg>,
-    /// Process-wide services (shared HTTP client, lanes, model cache,
-    /// stats), cloned in per round.
-    pub(crate) services: std::sync::Arc<Services>,
-    /// This round's task ownership: cancellation token + JoinSet.
-    pub(crate) session: Session,
-    /// Revision counters stamped onto off-thread jobs: bumped at
-    /// the mutation points (save, apply_config, preset activation,
-    /// set_connection); a job result applies only if its stamp is current.
-    /// Revision counters for off-thread stamps and the dirty chat revision.
-    pub(crate) revisions: RevisionState,
-    /// This chat file's writer actor: saves publish snapshots to
-    /// its mailbox and flush by ack, never writing on the UI task.
-    chat_writer: WriterHandle,
-    /// Pending terminal side effects, drained by the loop's
-    /// terminal owner after each handler; handlers never touch stdout.
-    pub(crate) effects: Vec<Effect>,
-    /// The UI inbox sender, attached by `main` per round: background
-    /// jobs (prompt builds, regex compiles, image decodes) report here.
-    pub(crate) inbox_tx: Option<tokio::sync::mpsc::Sender<crate::services::UiMsg>>,
-    pub should_quit: bool,
-    /// Terminal mouse reporting, phone touch mode and keyboard handoff.
-    pub(crate) terminal: TerminalState,
-    /// Set together with `should_quit` when a choice in the `/chats` or
-    /// `/characters` window sends us to another chat.
-    pub exit_to: Option<Exit>,
-    /// Start-up without a character on the command line: the chat screen is
-    /// only the setting for the `/chars` window. Nothing of it is saved, no
-    /// character counts as the current one, choosing always leaves the screen
-    /// (to chat with that character) and closing the window quits tarpi.
-    pub startup_pick: bool,
-    // (the pickers, asks and modal windows live in `windows`)
-    /// The active RP preset (`/presets`), loaded at startup and on every
-    /// activation; `None` keeps the classic story-string prompt.
-    pub preset: Option<crate::preset::Preset>,
-    /// The active preset's compiled regex scripts (display + prompt),
-    /// rebuilt whenever the preset changes.
-    pub(crate) regex_engine: std::sync::Arc<crate::regexscript::RegexEngine>,
-    /// (preset_rev, engine) readiness watch: prompt jobs wait
-    /// for the engine built for their revision before building, so the
-    /// startup/activation compile never has to block the first frame.
-    pub(crate) engine_watch: tokio::sync::watch::Sender<(
-        u64,
-        std::sync::Arc<crate::regexscript::RegexEngine>,
-    )>,
-    /// The active preset's engine has not been built yet (deferred from
-    /// `App::new`; built by `refresh_regex_engine` in the background).
-    pub(crate) engine_deferred: bool,
-    /// `/one-shot` was typed once and waits for the second time.
-    one_shot_armed: bool,
-    /// Set by `/api`: the main loop opens the API manager in this terminal and
-    /// then continues with this same screen.
-    pub open_api: bool,
-    /// Set by `/formatting`: the main loop then opens the formatting editor.
-    pub open_formatting: bool,
-    /// Set by `/lore`: the main loop then opens the lorebook manager.
-    pub open_lore: bool,
-    /// Every modal window, picker and pending ask on the chat screen.
-    pub windows: Windows,
-    editing: Option<Editing>,
-    /// Token counter, cached prompt text and the status-row totals.
-    metrics: StatsState,
-    /// Message to scroll into view on the next draw.
-    pub reveal: Option<usize>,
-    comp: Comp,
-    /// Everything sent or run so far, commands and messages in one list
-    /// (Up walks through them), plus the walk position and saved draft.
-    hist: HistoryState,
-    /// Config `command_menu`: the `/command` menu above the input box.
-    pub command_menu: bool,
-    /// Spell checker, its suggestion menu and the rest timer.
-    pub spell: SpellState,
-    /// The `/import` path menu: folder-listing cache and open flag.
-    path: PathState,
-    /// Pointer/scroll state: manual input scroll, pending click and wheel burst.
-    pointer: PointerState,
-    /// Config `vim.enabled`: vim modes in the input box (false = plain editing).
-    pub vim: bool,
-    /// Config `mouse.tap_to_move_cursor`: clicking in the input box moves the cursor.
-    pub tap_move_cursor: bool,
-    /// Config `mouse.open_keyboard_on_tap` (phones): tapping the input box opens the keyboard.
-    pub tap_open_keyboard: bool,
-    /// The character of the line between messages (config `msg_seperator`);
-    /// `None`: an empty row.
-    pub msg_sep: Option<char>,
-    chars_per_token: f32,
-    /// The API connection, its health and the labels derived from it.
-    backend: Backend,
+    /// The open conversation (character, chat, draft, preset, editing).
+    pub chat_session: ChatSession,
+    /// Screen state (windows, layout, render caches, transient UI state).
+    pub ui: UiState,
+    /// Services, configuration and background work.
+    pub runtime: Runtime,
 }
-
 impl App {
     /// The current revision tuple, without consuming a job id.
     pub(crate) fn current_stamp(&self) -> Stamp {
-        self.revisions
-            .current(self.session.id, self.backend.rev())
+        self.runtime.revisions
+            .current(self.runtime.session.id, self.runtime.backend.rev())
     }
 
     /// A fresh stamp for a job dispatched now.
     pub(crate) fn stamp(&mut self) -> Stamp {
-        self.revisions.next(self.session.id, self.backend.rev())
+        self.runtime.revisions.next(self.runtime.session.id, self.runtime.backend.rev())
     }
 
     /// Whether a job dispatched with `s` may still apply its result.
@@ -275,7 +167,7 @@ impl App {
         let cur = self.current_stamp();
         let ok = s.is_current(&cur);
         if !ok {
-            self.services.stats.inc_stamp_drop();
+            self.runtime.services.stats.inc_stamp_drop();
         }
         ok
     }

@@ -156,7 +156,7 @@ pub(super) enum GreetingSlot {
 }
 
 /// A message being edited in the input box.
-pub(super) struct Editing {
+pub struct Editing {
     /// Index into `chat.messages`.
     pub(super) idx: usize,
     /// What was in the input box before the edit started (text, cursor).
@@ -344,7 +344,7 @@ pub struct ChatStats {
 
 /// The `/command` completion menu (see `App::completion`).
 #[derive(Default)]
-pub(super) struct Comp {
+pub struct Comp {
     /// What was typed before Tab / the arrows started filling commands in
     /// (without the slash). `None`: nothing has been picked from the menu.
     pub(super) base: Option<String>,
@@ -378,7 +378,7 @@ pub(super) struct WheelBurst {
 }
 
 /// What to do with one wheel event.
-pub(super) enum WheelAction {
+pub enum WheelAction {
     Scroll,
     Ignore,
     Swipe(i32),

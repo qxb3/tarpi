@@ -1,7 +1,16 @@
 //! `/summarize`: a summary of a long chat, written in passes and kept as a new
 //! branch next to the original.
 
-use super::*;
+use super::App;
+use super::Instant;
+use super::NO_CONNECTION;
+use super::Outcome;
+use super::Pending;
+use super::chat;
+use super::chatstore;
+use super::conn;
+use super::summary;
+use super::textgen;
 
 impl App {
     /// `/summarize`: write an in-depth summary of the whole chat. While it is
@@ -14,27 +23,27 @@ impl App {
         if self.one_shot_blocks("branching (summarize)") {
             return;
         }
-        if self.is_generating() || self.editing.is_some() {
+        if self.is_generating() || self.chat_session.editing.is_some() {
             self.set_status("finish what you are doing first, then /summarize", false);
             return;
         }
         let blocks =
-            summary::transcript(&self.chat.messages, self.config.user_name(), &self.character.name);
+            summary::transcript(&self.chat_session.chat.messages, self.runtime.config.user_name(), &self.chat_session.character.name);
         if blocks.len() < 3 {
             self.set_status("nothing to summarize yet", false);
             return;
         }
         // The context size and the connection may have changed since the last reply.
         self.refresh_settings().await;
-        let ctx = self.config.api().context_window().max(512);
-        let plan = match summary::plan(&blocks, ctx, self.chars_per_token) {
+        let ctx = self.runtime.config.api().context_window().max(512);
+        let plan = match summary::plan(&blocks, ctx, self.runtime.chars_per_token) {
             Ok(p) => p,
             Err(e) => {
                 self.set_status(e, true);
                 return;
             }
         };
-        self.jobs.set_summary_job(summary::Job {
+        self.runtime.jobs.set_summary_job(summary::Job {
             plan,
             count: blocks.len(),
             next: 0,
@@ -46,7 +55,7 @@ impl App {
     /// Start request `job.next` of the running `/summarize`.
     pub(super) async fn start_summary_pass(&mut self) {
         let Some((part, so_far, target, pass, passes)) =
-            self.jobs.summary_job().and_then(|j| {
+            self.runtime.jobs.summary_job().and_then(|j| {
                 (j.next < j.plan.parts.len()).then(|| {
                     (
                         j.plan.parts[j.next].clone(),
@@ -58,18 +67,18 @@ impl App {
                 })
             })
         else {
-            self.jobs.clear_summary_job();
+            self.runtime.jobs.clear_summary_job();
             return;
         };
-        let Some(c) = self.backend.connection_cloned() else {
-            self.jobs.clear_summary_job();
+        let Some(c) = self.runtime.backend.connection_cloned() else {
+            self.runtime.jobs.clear_summary_job();
             self.set_status(NO_CONNECTION, true);
             return;
         };
         let pt = summary::pass_target(target, pass, passes);
         let body = summary::body(
-            self.config.user_name(),
-            &self.character.name,
+            self.runtime.config.user_name(),
+            &self.chat_session.character.name,
             &part,
             &so_far,
             summary::words_for(pt),
@@ -77,30 +86,30 @@ impl App {
             passes,
         );
         let tp = textgen::build_summary_prompt(
-            self.config.prompt(),
-            self.config.user_name(),
-            &self.character.name,
+            self.runtime.config.prompt(),
+            self.runtime.config.user_name(),
+            &self.chat_session.character.name,
             &body,
         );
         let c = conn::for_summary(&c, summary::reply_cap(pt));
         let direct = match conn::build_request(&c, &tp.prompt, &tp.messages, &tp.stop) {
             Ok(r) => r,
             Err(e) => {
-                self.jobs.clear_summary_job();
+                self.runtime.jobs.clear_summary_job();
                 self.set_status(format!("{:#}", e), true);
                 return;
             }
         };
-        let id = self.jobs.bump_id();
-        let tx = self.gen_tx.clone();
-        let handle = self.session.spawn(conn::run(
+        let id = self.runtime.jobs.bump_id();
+        let tx = self.runtime.gen_tx.clone();
+        let handle = self.runtime.session.spawn(conn::run(
             direct,
             id,
             tx,
-            self.services.http.clone(),
-            Some(self.services.stats.clone()),
+            self.runtime.services.http.clone(),
+            Some(self.runtime.services.stats.clone()),
         ));
-        self.jobs.begin(Pending {
+        self.runtime.jobs.begin(Pending {
             text: String::new(),
             shown: 0,
             queue: std::collections::VecDeque::new(),
@@ -116,14 +125,14 @@ impl App {
             reasoning: String::new(),
             end: None,
         }, handle);
-        self.scroll = 0;
-        self.status = None;
+        self.chat_session.scroll = 0;
+        self.ui.status = None;
     }
 
     /// A request of `/summarize` ended: go on with the next one, or put the
     /// finished summary into the chat.
     pub(super) async fn finish_summary_pass(&mut self, p: Pending, outcome: Outcome) {
-        let Some(mut job) = self.jobs.take_summary_job() else {
+        let Some(mut job) = self.runtime.jobs.take_summary_job() else {
             return;
         };
         match outcome {
@@ -151,7 +160,7 @@ impl App {
         job.so_far = text;
         job.next += 1;
         if job.next < job.plan.parts.len() {
-            self.jobs.set_summary_job(job);
+            self.runtime.jobs.set_summary_job(job);
             self.start_summary_pass().await;
         } else {
             self.apply_summary(job, p.started).await;
@@ -162,7 +171,7 @@ impl App {
     /// last full sentence (a reply that hit its length limit stops mid-sentence).
     pub(super) fn clean_summary(&self, text: &str) -> String {
         let mut out = chat::tidy(&crate::leakguard::scrub(text));
-        let cue = format!("{}:", self.character.name);
+        let cue = format!("{}:", self.chat_session.character.name);
         if let Some(rest) = out.strip_prefix(cue.as_str()) {
             out = rest.trim_start().to_string();
         }
@@ -182,7 +191,7 @@ impl App {
             ..
         } = job;
         let before = plan.before;
-        let after = summary::est_tokens(so_far.chars().count(), self.chars_per_token);
+        let after = summary::est_tokens(so_far.chars().count(), self.runtime.chars_per_token);
         if after >= before {
             self.set_status(
                 "the summary is not shorter than the chat \u{2014} the chat is unchanged",
@@ -203,20 +212,20 @@ impl App {
             }
         };
         let finished = chat::now_iso();
-        self.chat.messages = chat::with_summary_branch(
-            &self.chat.messages,
-            &self.character.name,
+        self.chat_session.chat.messages = chat::with_summary_branch(
+            &self.chat_session.chat.messages,
+            &self.chat_session.character.name,
             &so_far,
-            self.backend.model(),
+            self.runtime.backend.model(),
             &started,
             &finished,
         );
-        self.scroll = 0;
-        self.reveal = Some(0);
+        self.chat_session.scroll = 0;
+        self.ui.reveal = Some(0);
         self.save().await;
         let cut = 100usize.saturating_sub(after * 100 / before.max(1));
         let branch_no = self
-            .chat
+            .chat_session.chat
             .messages
             .first()
             .and_then(chat::branch_pos)
@@ -240,18 +249,18 @@ impl App {
     /// Save the chat as it is now under a new name (`<chat>_before-summary`,
     /// then `...2`, `...3`), and return that name.
     pub(super) async fn backup_chat(&self) -> anyhow::Result<String> {
-        let existing: Vec<String> = chatstore::list_async(&self.services, &self.chat.avatar).await?
+        let existing: Vec<String> = chatstore::list_async(&self.runtime.services, &self.chat_session.chat.avatar).await?
             .iter()
             .map(|c| c.file_id.clone())
             .collect();
-        let base = format!("{}_before-summary", self.chat.file);
+        let base = format!("{}_before-summary", self.chat_session.chat.file);
         let mut name = base.clone();
         let mut n = 2;
         while existing.iter().any(|e| e.eq_ignore_ascii_case(&name)) {
             name = format!("{}{}", base, n);
             n += 1;
         }
-        chatstore::save_async(&self.services, &self.chat.avatar, &name, &self.chat.copy_lines()).await?;
+        chatstore::save_async(&self.runtime.services, &self.chat_session.chat.avatar, &name, &self.chat_session.chat.copy_lines()).await?;
         Ok(name)
     }
 }

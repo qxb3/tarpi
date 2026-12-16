@@ -1,32 +1,67 @@
 //! Spell checking of the input box and its suggestion menu.
 
-use super::*;
+use super::App;
+use std::hash::{Hash, Hasher};
+use super::DefaultHasher;
+use super::KeyCode;
+use super::KeyEvent;
+use super::KeyModifiers;
+use super::Mode;
+use super::SpellMenu;
 
 impl App {
     /// Misspelled words (char ranges) of `text`, the text of the input box.
     /// Empty when spell checking is off. The word the cursor is in is left
     /// alone while typing (INSERT mode), since it is not finished yet.
-    pub fn spell_marks(&mut self, text: &str) -> Vec<(usize, usize)> {
+    pub fn spell_marks(&self, text: &str) -> Vec<(usize, usize)> {
         // The `/config` window holds YAML, not prose: nothing is underlined.
-        if self.windows.config_edit() {
+        if self.ui.windows.config_edit() {
             return Vec::new();
         }
-        self.spell_touch();
-        let typing = (self.input.mode == crate::input::Mode::Insert && !self.spell_rested())
-            .then_some(self.input.cursor);
-        self.spell_names();
-        match self.spell.checker_mut() {
+        let input = match self.ui.windows.card_modal() {
+            Some(c) => &c.input,
+            None => &self.chat_session.input,
+        };
+        let typing = (input.mode == crate::input::Mode::Insert && !self.spell_rested())
+            .then_some(input.cursor);
+        match self.ui.spell.checker() {
             Some(sp) => sp.marks_typing(text, typing),
             None => Vec::new(),
+        }
+    }
+
+    /// Update the spell checker caches before a frame is drawn (names, the
+    /// rest timer, and the extra names of the open form). Kept out of the
+    /// renderer so drawing only reads state.
+    pub fn prepare_draw(&mut self) {
+        self.spell_names();
+        self.spell_touch();
+        if !self.ui.spell.is_on() {
+            return;
+        }
+        let extra = if self.ui.windows.config_edit() {
+            Vec::new()
+        } else {
+            self.ui
+                .windows
+                .card_modal()
+                .and_then(|m| m.fields.iter().find(|x| x.key == "name"))
+                .map(|x| x.text.clone())
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
+        if let Some(sp) = self.ui.spell.checker_mut() {
+            sp.set_extra(&refs);
         }
     }
 
     /// The text box being typed into: the one of the open `/char` or persona
     /// window, otherwise the chat box.
     pub(super) fn spell_input(&self) -> &crate::input::Input {
-        match self.windows.card_modal() {
+        match self.ui.windows.card_modal() {
             Some(c) => &c.input,
-            None => &self.input,
+            None => &self.chat_session.input,
         }
     }
 
@@ -39,14 +74,14 @@ impl App {
         inp.text.hash(&mut h);
         inp.cursor.hash(&mut h);
         (inp.mode as u8).hash(&mut h);
-        self.windows.card_modal().map(|c| c.focus).hash(&mut h);
+        self.ui.windows.card_modal().map(|c| c.focus).hash(&mut h);
         let key = h.finish();
-        self.spell.touch(key);
+        self.ui.spell.touch(key);
     }
 
     /// The cursor has not moved and nothing was typed for a second.
     pub fn spell_rested(&self) -> bool {
-        self.spell.rested()
+        self.ui.spell.rested()
     }
 
     /// The misspelled word the cursor is in (or right behind), if any.
@@ -56,7 +91,7 @@ impl App {
             return None;
         }
         // In the windows the Name fields are not checked.
-        if let Some(c) = self.windows.card_modal() {
+        if let Some(c) = self.ui.windows.card_modal() {
             let f = c.fields.get(c.focus)?;
             if !f.editable || f.key == "name" || c.pick_of(c.focus).is_some() {
                 return None;
@@ -65,8 +100,9 @@ impl App {
         let text = inp.text.clone();
         let cur = inp.cursor;
         let (s, e) = self
+            .ui
             .spell
-            .checker_mut()?
+            .checker()?
             .marks(&text)
             .into_iter()
             .find(|&(s, e)| cur >= s && cur <= e)?;
@@ -81,14 +117,14 @@ impl App {
             return false;
         };
         let sugg = self
-            .spell
+            .ui.spell
             .checker_mut()
             .map(|sp| sp.suggest(&word, 6))
             .unwrap_or_default();
         if sugg.is_empty() {
             return false;
         }
-        self.spell.set_menu(SpellMenu {
+        self.ui.spell.set_menu(SpellMenu {
             range,
             word,
             sugg,
@@ -102,20 +138,20 @@ impl App {
     /// highlighted entry in; Esc closes it. Returns false when the key is
     /// not for the menu (and then closes it).
     pub(super) fn spell_key(&mut self, k: &KeyEvent) -> bool {
-        if !self.spell.is_on()
-            || self.windows.config_edit()
+        if !self.ui.spell.is_on()
+            || self.ui.windows.config_edit()
             || !matches!(self.spell_input().mode, Mode::Insert | Mode::Normal)
             || k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            || (self.windows.card_modal().is_none()
+            || (self.ui.windows.card_modal().is_none()
                 && (self.completion().is_some() || self.path_completion().is_some()))
         {
-            self.spell.clear_menu();
+            self.ui.spell.clear_menu();
             return false;
         }
-        if !self.spell.has_menu() {
+        if !self.ui.spell.has_menu() {
             return k.code == KeyCode::Tab && self.spell_open();
         }
-        let Some(m) = self.spell.menu_mut() else {
+        let Some(m) = self.ui.spell.menu_mut() else {
             return false;
         };
         let n = m.sugg.len().max(1);
@@ -126,9 +162,9 @@ impl App {
                 let i = m.sel;
                 self.spell_accept(i);
             }
-            KeyCode::Esc => self.spell.clear_menu(),
+            KeyCode::Esc => self.ui.spell.clear_menu(),
             _ => {
-                self.spell.clear_menu();
+                self.ui.spell.clear_menu();
                 return false;
             }
         }
@@ -137,7 +173,7 @@ impl App {
 
     /// Replace the misspelled word with suggestion `i`.
     pub fn spell_accept(&mut self, i: usize) {
-        let Some(m) = self.spell.take_menu() else {
+        let Some(m) = self.ui.spell.take_menu() else {
             return;
         };
         let Some(new) = m.sugg.get(i) else {
@@ -149,14 +185,14 @@ impl App {
             // In NORMAL mode the cursor sits on a letter, not after the last one.
             inp.clamp_normal();
         };
-        match self.windows.card_modal_mut() {
+        match self.ui.windows.card_modal_mut() {
             Some(c) => {
                 put(&mut c.input);
                 c.follow = true;
                 c.sync();
             }
             None => {
-                put(&mut self.input);
+                put(&mut self.chat_session.input);
                 self.scroll_to_bottom();
             }
         }
@@ -164,24 +200,24 @@ impl App {
 
     /// Tell the spell checker the names it must accept (character, persona).
     pub fn spell_names(&mut self) {
-        if !self.spell.is_on() {
+        if !self.ui.spell.is_on() {
             return;
         }
         // The character (its name and card file name) and every persona
         // (names and titles), so nothing the story is about gets marked.
-        let avatar = self.character.avatar.trim_end_matches(".png").to_string();
+        let avatar = self.chat_session.character.avatar.trim_end_matches(".png").to_string();
         let mut names: Vec<String> = vec![
-            self.character.name.clone(),
+            self.chat_session.character.name.clone(),
             avatar,
-            self.config.user_name().to_string(),
-            self.config.persona_title().to_string(),
+            self.runtime.config.user_name().to_string(),
+            self.runtime.config.persona_title().to_string(),
         ];
         for p in crate::persona::list() {
             names.push(p.name);
             names.push(p.title);
         }
         let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-        if let Some(sp) = self.spell.checker_mut() {
+        if let Some(sp) = self.ui.spell.checker_mut() {
             sp.set_names(&refs);
         }
     }

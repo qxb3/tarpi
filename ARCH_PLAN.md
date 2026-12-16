@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 713 unit tests and 69 live harness scenarios pass.
+- **Verification:** 714 unit tests and 69 live harness scenarios pass.
 
 ## Remaining architecture findings
 
@@ -239,14 +239,14 @@ lists where the distinction matters.
 - [x] Add tests covering modal priority and precedence between windows
 
 ### Finding 3 — Split App state and make rendering pure
-- [ ] Split `App` into `ChatSession`, `UiState` and `Runtime` (or equivalent focused sub-structs)
-- [ ] Make `ui::draw` stop mutating domain state; take an immutable view and return frame layout
-- [ ] Move `CardModalView::render` side effects (`text_w`, `view_h`, `hits`, `scroll`, cursor
+- [x] Split `App` into `ChatSession`, `UiState` and `Runtime` (or equivalent focused sub-structs)
+- [x] Make `ui::draw` stop mutating domain state; take an immutable view and return frame layout
+- [x] Move `CardModalView::render` side effects (`text_w`, `view_h`, `hits`, `scroll`, cursor
       coordinates) out of render or into an explicit render state
-- [ ] Stop input handlers from interpreting layout written during rendering (or make that contract
+- [x] Stop input handlers from interpreting layout written during rendering (or make that contract
       explicit and testable)
-- [ ] Reduce `use super::*` reliance in `app/*.rs` to explicit state imports/methods
-- [ ] Add tests covering draw-order independence and headless rendering
+- [x] Reduce `use super::*` reliance in `app/*.rs` to explicit state imports/methods
+- [x] Add tests covering draw-order independence and headless rendering
 
 ### Finding 4 — Finish storage algebra (single-file, active pointer, diagnostics)
 - [ ] Add `AtomicFile` / `SingleFileStore<T>` over `store::write_atomic` for single-file stores

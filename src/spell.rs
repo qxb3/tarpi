@@ -32,6 +32,7 @@
 //! allowed after any known word, and stretched words (`sooo`, `heyyy`) pass
 //! when a shorter spelling is a word.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -371,7 +372,7 @@ pub struct Checker {
     sig: u64,
     /// Marks by hash of (names, text): a window with many fields draws them
     /// all on every key press, and only the changed one is worked out again.
-    cache: HashMap<u64, Vec<(usize, usize)>>,
+    cache: RefCell<HashMap<u64, Vec<(usize, usize)>>>,
 }
 
 /// How many answers are kept before the cache is emptied.
@@ -396,7 +397,7 @@ impl Checker {
             extra: HashSet::new(),
             extra_key: String::new(),
             sig: 0,
-            cache: HashMap::new(),
+            cache: RefCell::new(HashMap::new()),
         };
         c.resign();
         c
@@ -452,7 +453,7 @@ impl Checker {
     }
 
     /// The char ranges of the misspelled words of `text`.
-    pub fn marks(&mut self, text: &str) -> Vec<(usize, usize)> {
+    pub fn marks(&self, text: &str) -> Vec<(usize, usize)> {
         if text.is_empty() {
             return Vec::new();
         }
@@ -460,7 +461,7 @@ impl Checker {
         self.sig.hash(&mut h);
         text.hash(&mut h);
         let key = h.finish();
-        if let Some(v) = self.cache.get(&key) {
+        if let Some(v) = self.cache.borrow().get(&key) {
             return v.clone();
         }
         let chars: Vec<char> = text.chars().collect();
@@ -472,10 +473,13 @@ impl Checker {
                 listed_words(w) || user.contains(w) || names.contains(w) || extra.contains(w)
             })
         };
-        if self.cache.len() >= CACHE_MAX {
-            self.cache.clear();
+        {
+            let mut cache = self.cache.borrow_mut();
+            if cache.len() >= CACHE_MAX {
+                cache.clear();
+            }
+            cache.insert(key, found.clone());
         }
-        self.cache.insert(key, found.clone());
         found
     }
 
@@ -576,7 +580,7 @@ impl Checker {
     /// Like `marks`, but the word the cursor (a char index) is in or right
     /// behind is left out when `typing` has it: that word is still being
     /// typed. `None` when the text is not being typed into.
-    pub fn marks_typing(&mut self, text: &str, typing: Option<usize>) -> Vec<(usize, usize)> {
+    pub fn marks_typing(&self, text: &str, typing: Option<usize>) -> Vec<(usize, usize)> {
         let mut marks = self.marks(text);
         if let Some(c) = typing {
             marks.retain(|&(s, e)| c < s || c > e);
@@ -778,7 +782,7 @@ mod tests {
 
     #[test]
     fn the_cache_follows_the_text() {
-        let mut c = Checker::empty();
+        let c = Checker::empty();
         assert_eq!(c.marks("teh").len(), 1);
         assert_eq!(c.marks("teh").len(), 1);
         assert!(c.marks("the").is_empty());
@@ -787,7 +791,7 @@ mod tests {
 
     #[test]
     fn the_word_being_typed_is_not_marked() {
-        let mut c = Checker::empty();
+        let c = Checker::empty();
         // Cursor at the end of `teh`, or inside it: still being typed.
         assert!(c.marks_typing("ok teh", Some(6)).is_empty());
         assert!(c.marks_typing("ok teh", Some(4)).is_empty());

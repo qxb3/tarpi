@@ -1,7 +1,20 @@
 //! Writing a reply: building the request, streaming it in, and finishing,
 //! stopping or continuing it.
 
-use super::*;
+use super::App;
+use super::GenEvent;
+use super::GenMsg;
+use super::Instant;
+use super::NO_CONNECTION;
+use super::Note;
+use super::Outcome;
+use super::Pending;
+use super::PendingGen;
+use super::Stamp;
+use super::chat;
+use super::conn;
+use super::prose;
+use super::textgen;
 
 impl App {
     /// Snapshot everything the prompt builder reads:
@@ -13,8 +26,8 @@ impl App {
         nudge: Option<String>,
         impersonate: bool,
     ) -> textgen::PromptInputs {
-        let history_all: Vec<chat::Message> = self.chat.messages
-            [..history_end.min(self.chat.messages.len())]
+        let history_all: Vec<chat::Message> = self.chat_session.chat.messages
+            [..history_end.min(self.chat_session.chat.messages.len())]
             .to_vec();
         let (history, continue_text) = match history_all.split_last() {
             Some((last, rest)) if continue_last => {
@@ -23,20 +36,20 @@ impl App {
             _ => (history_all.to_vec(), None),
         };
         textgen::PromptInputs {
-            config: self.config.prompt().clone(),
-            ch: self.character.clone(),
-            user_name: self.config.user_name().to_string(),
-            persona: self.config.persona_text().to_string(),
-            persona_position: self.config.persona_position(),
-            note: Note::from_chat(&self.chat),
+            config: self.runtime.config.prompt().clone(),
+            ch: self.chat_session.character.clone(),
+            user_name: self.runtime.config.user_name().to_string(),
+            persona: self.runtime.config.persona_text().to_string(),
+            persona_position: self.runtime.config.persona_position(),
+            note: Note::from_chat(&self.chat_session.chat),
             history,
-            chars_per_token: self.chars_per_token,
+            chars_per_token: self.runtime.chars_per_token,
             continue_text,
             nudge,
-            avatar: self.character.avatar.clone(),
-            preset: self.preset.clone(),
+            avatar: self.chat_session.character.avatar.clone(),
+            preset: self.chat_session.preset.clone(),
             impersonate,
-            regex_engine: Some(self.regex_engine.clone()),
+            regex_engine: Some(self.chat_session.regex_engine.clone()),
         }
     }
 
@@ -44,18 +57,18 @@ impl App {
     /// The result arrives as `UiMsg::PromptReady`; `apply_prompt_ready`
     /// matches it to the pending generation/view by job id.
     pub(super) fn dispatch_prompt_job(&mut self, inputs: textgen::PromptInputs, stamp: Stamp) {
-        let Some(inbox) = self.inbox_tx.clone() else {
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
             return;
         };
-        let services = self.services.clone();
-        self.jobs.set_prompt_token(self.session.child());
+        let services = self.runtime.services.clone();
+        self.runtime.jobs.set_prompt_token(self.runtime.session.child());
         // Wait (before taking a lane permit, so the engine build itself
         // can progress) for the engine built for this preset revision:
         // a prompt dispatched during the deferred startup compile still
         // gets correct transforms, without blocking the first frame.
-        let mut engine_rx = self.engine_watch.subscribe();
+        let mut engine_rx = self.chat_session.engine_watch.subscribe();
         let target_rev = stamp.preset_rev;
-        self.session.spawn(async move {
+        self.runtime.session.spawn(async move {
             let mut inputs = inputs;
             {
                 let cur = engine_rx.borrow().clone();
@@ -104,7 +117,7 @@ impl App {
         // Reasoning is only pulled apart under an RP preset (which also
         // decides whether thoughts are shown); without one, `<think>`
         // text stays ordinary reply text exactly as before.
-        req.extract_think = self.preset.is_some();
+        req.extract_think = self.chat_session.preset.is_some();
         Ok(req)
     }
 
@@ -119,20 +132,20 @@ impl App {
         impersonate: bool,
         box_before: String,
     ) {
-        let id = self.jobs.bump_id();
-        let tx = self.gen_tx.clone();
-        self.render.set_pending_flipped(false);
+        let id = self.runtime.jobs.bump_id();
+        let tx = self.runtime.gen_tx.clone();
+        self.ui.render.set_pending_flipped(false);
         // Session-owned (not a bare spawn): the handle only exists so
         // Esc can abort this one job; panics surface on the tick poll
         // and `conn::run` itself guards the streaming path.
-        let handle = self.session.spawn(conn::run(
+        let handle = self.runtime.session.spawn(conn::run(
             direct,
             id,
             tx,
-            self.services.http.clone(),
-            Some(self.services.stats.clone()),
+            self.runtime.services.http.clone(),
+            Some(self.runtime.services.stats.clone()),
         ));
-        self.jobs.begin(Pending {
+        self.runtime.jobs.begin(Pending {
             text: String::new(),
             shown: 0,
             queue: std::collections::VecDeque::new(),
@@ -148,19 +161,19 @@ impl App {
             reasoning: String::new(),
             end: None,
         }, handle);
-        self.scroll = 0;
-        self.status = None;
+        self.chat_session.scroll = 0;
+        self.ui.status = None;
     }
 
     /// A Prompt-lane build finished: apply it to the pending generation
     /// or `/prompt` view it was dispatched for (matched by job id), if
     /// its stamp is still current. Returns whether anything consumed it.
     pub(crate) fn apply_prompt_ready(&mut self, stamp: &Stamp, tp: &textgen::TgPrompt) -> bool {
-        if let Some(pg) = self.jobs.pending_prompt() {
+        if let Some(pg) = self.runtime.jobs.pending_prompt() {
             if pg.stamp.job_id != stamp.job_id {
                 return false; // superseded by a newer dispatch; keep waiting for it
             }
-            let pg = self.jobs.take_pending_prompt().expect("checked above");
+            let pg = self.runtime.jobs.take_pending_prompt().expect("checked above");
             if !self.stamp_current(stamp) {
                 self.set_status("superseded prompt dropped", false);
                 return true;
@@ -180,7 +193,7 @@ impl App {
             }
             return true;
         }
-        if self.jobs.take_view_for(stamp.job_id) {
+        if self.runtime.jobs.take_view_for(stamp.job_id) {
             if self.stamp_current(stamp) {
                 self.apply_prompt_view(tp);
             }
@@ -194,8 +207,8 @@ impl App {
         // The stream is guarded already; this makes sure no control token is
         // ever saved in a message, whatever way the text got here.
         let mut out = chat::tidy(&crate::leakguard::scrub(text));
-        if self.config.api().is_textgen() {
-            let name_prefix = format!("{}:", self.character.name);
+        if self.runtime.config.api().is_textgen() {
+            let name_prefix = format!("{}:", self.chat_session.character.name);
             if let Some(rest) = out.strip_prefix(name_prefix.as_str()) {
                 out = rest.trim_start().to_string();
             }
@@ -210,11 +223,11 @@ impl App {
     /// (`streaming_speed` in `/formatting`; 0 = as fast as it arrives).
     /// Display only: the received text is never held back from saving.
     pub(super) fn streaming_speed(&self) -> usize {
-        self.config.power_user().streaming_speed
+        self.runtime.config.power_user().streaming_speed
     }
 
     pub(super) fn trims_sentences(&self) -> bool {
-        self.config.power_user().trim_sentences
+        self.runtime.config.power_user().trim_sentences
     }
 
     /// The old text plus the new chunk, or `None` when nothing was added.
@@ -236,7 +249,7 @@ impl App {
             return None;
         }
         let mut out = chat::join_continuation(orig, &chunk);
-        if self.config.api().is_textgen() && self.trims_sentences()
+        if self.runtime.config.api().is_textgen() && self.trims_sentences()
         {
             out = textgen::trim_to_end_sentence(&out);
         }
@@ -250,7 +263,7 @@ impl App {
     /// thinking-display setting (it must not vanish just because no
     /// file preset is active).
     pub(super) fn show_reasoning(&self) -> bool {
-        match &self.preset {
+        match &self.chat_session.preset {
             Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
             _ => true,
         }
@@ -260,8 +273,8 @@ impl App {
     /// its stream is running): the input box belongs to it until it
     /// lands, so typing there is disabled (Esc still stops it).
     pub(crate) fn impersonating(&self) -> bool {
-        self.jobs.pending().is_some_and(|p| p.impersonate)
-            || self.jobs.pending_prompt().is_some_and(|pg| pg.impersonate)
+        self.runtime.jobs.pending().is_some_and(|p| p.impersonate)
+            || self.runtime.jobs.pending_prompt().is_some_and(|pg| pg.impersonate)
     }
 
     /// Stream the revealed impersonation straight into the input box as
@@ -270,20 +283,20 @@ impl App {
     /// `finish_generation` remains authoritative.
     pub(super) fn sync_impersonate_box(&mut self) {
         let Some(shown) = self
-            .jobs.pending()
+            .runtime.jobs.pending()
             .filter(|p| p.impersonate)
             .map(|p| p.shown_text().to_string())
         else {
             return;
         };
         let mut text = crate::leakguard::scrub(&shown);
-        let user_prefix = format!("{}:", self.config.user_name());
+        let user_prefix = format!("{}:", self.runtime.config.user_name());
         if let Some(rest) = text.strip_prefix(&user_prefix) {
             text = rest.trim_start().to_string();
         }
-        self.input.clear();
-        self.input.insert_str(&text);
-        self.input.enter_insert();
+        self.chat_session.input.clear();
+        self.chat_session.input.insert_str(&text);
+        self.chat_session.input.enter_insert();
     }
 
     /// `/impersonate`: write the user's next message for them (into the
@@ -295,14 +308,14 @@ impl App {
             self.set_status("still generating \u{2014} press Esc to stop it first", false);
             return;
         }
-        if self.editing.is_some() {
+        if self.chat_session.editing.is_some() {
             self.set_status(
                 "finish editing first (Enter save \u{b7} Esc cancel)",
                 false,
             );
             return;
         }
-        self.next_impersonate = true;
+        self.chat_session.next_impersonate = true;
         self.start_generation_mode(false, false, false).await;
     }
 
@@ -312,12 +325,12 @@ impl App {
 
     pub(super) async fn start_generation_mode(&mut self, replace_last: bool, continue_last: bool, reset: bool) {
         // A nudge belongs to this one call, whether or not it gets to run.
-        let nudge = self.next_nudge.take();
-        let impersonate = std::mem::take(&mut self.next_impersonate);
+        let nudge = self.chat_session.next_nudge.take();
+        let impersonate = std::mem::take(&mut self.chat_session.next_impersonate);
         if self.is_generating() {
             return;
         }
-        if self.editing.is_some() {
+        if self.chat_session.editing.is_some() {
             self.set_status(
                 "finish editing first (Enter save \u{b7} Esc cancel)",
                 false,
@@ -326,13 +339,13 @@ impl App {
         }
         self.refresh_settings().await;
         let history_end = if replace_last {
-            self.chat.messages.len().saturating_sub(1)
+            self.chat_session.chat.messages.len().saturating_sub(1)
         } else {
-            self.chat.messages.len()
+            self.chat_session.chat.messages.len()
         };
 
         let continue_from = if continue_last {
-            self.chat.messages.last().map(|m| chat::mes(m).to_string())
+            self.chat_session.chat.messages.last().map(|m| chat::mes(m).to_string())
         } else {
             None
         };
@@ -340,20 +353,20 @@ impl App {
         // what was in it so a failed or empty impersonation can put the
         // draft back untouched.
         let box_before = if impersonate {
-            self.input.text.clone()
+            self.chat_session.input.text.clone()
         } else {
             String::new()
         };
         // Replies come only from the standalone connection (`/api`).
-        let Some(c) = self.backend.connection_cloned() else {
+        let Some(c) = self.runtime.backend.connection_cloned() else {
             self.set_status(NO_CONNECTION, true);
             return;
         };
         // the prompt is built on the Prompt lane from an owned
         // snapshot, stamped; generation starts when the result lands
         // (`apply_prompt_ready`). Without an inbox (tests), build inline.
-        if self.inbox_tx.is_none() {
-            if self.engine_deferred {
+        if self.runtime.inbox_tx.is_none() {
+            if self.chat_session.engine_deferred {
                 self.refresh_regex_engine();
             }
             let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
@@ -373,7 +386,7 @@ impl App {
         }
         let stamp = self.stamp();
         let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
-        self.jobs.set_pending_prompt(PendingGen {
+        self.runtime.jobs.set_pending_prompt(PendingGen {
             stamp,
             conn: c,
             replace_last,
@@ -394,7 +407,7 @@ impl App {
             return;
         }
         let ok = self
-            .chat
+            .chat_session.chat
             .messages
             .last()
             .map(|m| !chat::is_user(m) && !chat::is_system(m))
@@ -412,7 +425,7 @@ impl App {
         // appended at finish: take that off so the continuation carries
         // on inside the prose instead of after a synthetic closer the
         // model never wrote.
-        if let Some(m) = self.chat.messages.last_mut() {
+        if let Some(m) = self.chat_session.chat.messages.last_mut() {
             let text = chat::mes(m).to_string();
             let stripped = prose::strip_added_closer(&text).to_string();
             if stripped.len() != text.len() {
@@ -424,14 +437,14 @@ impl App {
 
     pub async fn on_gen_event(&mut self, msg: GenMsg) {
         let (id, ev) = msg;
-        if id != self.jobs.id() || !self.jobs.is_generating() {
+        if id != self.runtime.jobs.id() || !self.runtime.jobs.is_generating() {
             return; // stale event from a stopped generation
         }
         match ev {
             GenEvent::Chunk(t, tokens) => {
                 let tps = self.streaming_speed();
                 let now = Instant::now();
-                if let Some(p) = self.jobs.pending_mut() {
+                if let Some(p) = self.runtime.jobs.pending_mut() {
                     p.push_chunk(&t, tokens);
                     if !p.summary {
                         p.reveal(tps, now);
@@ -440,7 +453,7 @@ impl App {
                 self.sync_impersonate_box();
             }
             GenEvent::Reason(t) => {
-                if let Some(p) = self.jobs.pending_mut() {
+                if let Some(p) = self.runtime.jobs.pending_mut() {
                     if !p.summary {
                         p.reasoning.push_str(&t);
                     }
@@ -450,8 +463,8 @@ impl App {
                 // The backend says how long the prompt was and how long the
                 // reply is: that is the chat's size, as the backend counts it.
                 // (A summary pass is about other text.)
-                if self.jobs.pending().is_some_and(|p| !p.summary) {
-                    self.jobs
+                if self.runtime.jobs.pending().is_some_and(|p| !p.summary) {
+                    self.runtime.jobs
                         .set_reported_pending(u.prompt_tokens + u.completion_tokens);
                 }
             }
@@ -470,10 +483,10 @@ impl App {
     pub(super) async fn end_generation(&mut self, outcome: Outcome) {
         let lagging = self.streaming_speed() > 0
             && self
-                .jobs.pending()
+                .runtime.jobs.pending()
                 .is_some_and(|p| !p.summary && !p.queue.is_empty());
         if lagging {
-            if let Some(p) = self.jobs.pending_mut() {
+            if let Some(p) = self.runtime.jobs.pending_mut() {
                 p.end = Some(outcome);
             }
             return;
@@ -483,12 +496,12 @@ impl App {
 
     pub(super) async fn cancel_generation(&mut self) {
         // A prompt build still in flight is dropped with the generation.
-        self.jobs.drop_prompt_jobs();
-        if let Some(h) = self.jobs.take_handle() {
+        self.runtime.jobs.drop_prompt_jobs();
+        if let Some(h) = self.runtime.jobs.take_handle() {
             h.abort();
         }
         // Any events still in flight belong to the old id and will be ignored.
-        self.jobs.bump_id();
+        self.runtime.jobs.bump_id();
         self.finish_generation(Outcome::Stopped).await;
     }
 
@@ -502,27 +515,27 @@ impl App {
         } else {
             None
         };
-        if let Some(m) = self.chat.messages.last_mut() {
+        if let Some(m) = self.chat_session.chat.messages.last_mut() {
             chat::set_reasoning(m, value);
         }
     }
 
     /// Carry a during-stream thinking flip onto the finished message.
     fn transfer_thinking_flip(&mut self, flipped: bool) {
-        if flipped && !self.chat.messages.is_empty() {
-            let idx = self.chat.messages.len() - 1;
-            self.render.set_toggled(idx);
+        if flipped && !self.chat_session.chat.messages.is_empty() {
+            let idx = self.chat_session.chat.messages.len() - 1;
+            self.ui.render.set_toggled(idx);
         }
     }
 
     pub(super) async fn finish_generation(&mut self, outcome: Outcome) {
-        let Some(p) = self.jobs.finish() else {
+        let Some(p) = self.runtime.jobs.finish() else {
             return;
         };
         // A thinking flip made while the reply streamed applies to the
         // finished message (its index is the last message in both the
         // new-reply and continuation paths below).
-        let thinking_flipped = self.render.take_pending_flip();
+        let thinking_flipped = self.ui.render.take_pending_flip();
 
         if p.summary {
             self.finish_summary_pass(p, outcome).await;
@@ -536,19 +549,19 @@ impl App {
             // whole text; a failure or an empty return puts back the
             // draft that was in the box when impersonation was asked for.
             let mut text = self.clean_reply(&p.text);
-            let user_prefix = format!("{}:", self.config.user_name());
+            let user_prefix = format!("{}:", self.runtime.config.user_name());
             if let Some(rest) = text.strip_prefix(&user_prefix) {
                 text = rest.trim_start().to_string();
             }
             let restore = |this: &mut Self| {
-                this.input.clear();
-                this.input.insert_str(&p.box_before);
+                this.chat_session.input.clear();
+                this.chat_session.input.insert_str(&p.box_before);
             };
             match outcome {
                 Outcome::Done if !text.is_empty() => {
-                    self.input.clear();
-                    self.input.insert_str(&text);
-                    self.input.enter_insert();
+                    self.chat_session.input.clear();
+                    self.chat_session.input.insert_str(&text);
+                    self.chat_session.input.enter_insert();
                     self.set_status(
                         "impersonation in the box \u{2014} edit and Enter to send",
                         false,
@@ -559,9 +572,9 @@ impl App {
                     self.set_status("the model returned an empty impersonation", true)
                 }
                 Outcome::Stopped if !text.is_empty() => {
-                    self.input.clear();
-                    self.input.insert_str(&text);
-                    self.input.enter_insert();
+                    self.chat_session.input.clear();
+                    self.chat_session.input.insert_str(&text);
+                    self.chat_session.input.enter_insert();
                     self.set_status("stopped (partial impersonation in the box)", false);
                 }
                 Outcome::Stopped => {
@@ -591,13 +604,13 @@ impl App {
                     // while streaming), never appended here to be sent
                     // back on the next prompt or continuation.
                     let finished = chat::now_iso();
-                    if let Some(m) = self.chat.messages.last_mut() {
+                    if let Some(m) = self.chat_session.chat.messages.last_mut() {
                         chat::set_text(m, &new_text);
                         chat::touch_finished(m, &finished);
                     }
                     // A continuation's thoughts join the reply's earlier ones.
                     let old_reasoning = self
-                        .chat
+                        .chat_session.chat
                         .messages
                         .last()
                         .and_then(chat::reasoning_of)
@@ -643,24 +656,24 @@ impl App {
 
         let finished = chat::now_iso();
         let last_is_assistant = self
-            .chat
+            .chat_session.chat
             .messages
             .last()
             .map(|m| !chat::is_user(m))
             .unwrap_or(false);
         if p.replace_last && last_is_assistant {
-            if let Some(m) = self.chat.messages.last_mut() {
+            if let Some(m) = self.chat_session.chat.messages.last_mut() {
                 if p.reset {
-                    chat::reset_swipes(m, &text, self.backend.model(), &p.started, &finished);
+                    chat::reset_swipes(m, &text, self.runtime.backend.model(), &p.started, &finished);
                 } else {
-                    chat::add_swipe(m, &text, self.backend.model(), &p.started, &finished);
+                    chat::add_swipe(m, &text, self.runtime.backend.model(), &p.started, &finished);
                 }
             }
         } else {
-            self.chat.messages.push(chat::assistant_message(
-                &self.character.name,
+            self.chat_session.chat.messages.push(chat::assistant_message(
+                &self.chat_session.character.name,
                 &text,
-                self.backend.model(),
+                self.runtime.backend.model(),
                 &p.started,
                 &finished,
             ));

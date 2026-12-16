@@ -476,7 +476,7 @@ fn drain_effects(
     inbox_tx: &tokio::sync::mpsc::Sender<crate::services::UiMsg>,
 ) {
     use crate::services::{Effect, Lane, UiMsg};
-    let effects = std::mem::take(&mut app.effects);
+    let effects = std::mem::take(&mut app.runtime.effects);
     for effect in effects {
         match effect {
             Effect::SetMouse(true) => {
@@ -495,8 +495,8 @@ fn drain_effects(
             }
             Effect::CopyClipboard(text) => {
                 let tx = inbox_tx.clone();
-                let services = app.services.clone();
-                app.session.spawn(async move {
+                let services = app.runtime.services.clone();
+                app.runtime.session.spawn(async move {
                     let permit = services.lanes.acquire(Lane::External, &services.stats).await;
                     let n = text.chars().count();
                     let mut handle =
@@ -563,12 +563,12 @@ async fn run_tui(
     let mut screen_mouse_was_on = true;
     loop {
         // The picture window closed: take a terminal-drawn picture off the screen.
-        if img_shown && app.windows.image_modal().is_none() {
+        if img_shown && app.ui.windows.image_modal().is_none() {
             if img_proto == charimg::Proto::Kitty {
-                app.effects
+                app.runtime.effects
                     .push(Effect::WriteBytes(charimg::KITTY_DELETE.to_vec()));
             }
-            app.effects.push(Effect::ClearScreen);
+            app.runtime.effects.push(Effect::ClearScreen);
             drain_effects(app, term, inbox_tx);
             img_shown = false;
             dirty = true;
@@ -578,7 +578,7 @@ async fn run_tui(
             let t0 = std::time::Instant::now();
             match &mut screen {
                 Screen::Chat => {
-                    term.draw(|f| ui::draw(f, app))?;
+                    term.draw(|f| { app.draw_frame(f); })?;
                 }
                 Screen::Api(s) => {
                     term.draw(|f| s.draw(f))?;
@@ -590,13 +590,13 @@ async fn run_tui(
                     term.draw(|f| s.draw(f))?;
                 }
             }
-            app.services.stats.record_draw(t0.elapsed());
+            app.runtime.services.stats.record_draw(t0.elapsed());
             last_draw = std::time::Instant::now();
             dirty = false;
             bypass = false;
             // Terminal graphics are sent after the frame, over the blank cells.
             let mut kitty_bytes: Option<Vec<u8>> = None;
-            if let Some(m) = app.windows.image_modal_mut() {
+            if let Some(m) = app.ui.windows.image_modal_mut() {
                 if let Some(r) = m.want.take() {
                     if m.placed != Some(r) {
                         let mut bytes = Vec::new();
@@ -611,7 +611,7 @@ async fn run_tui(
                 }
             }
             if let Some(bytes) = kitty_bytes {
-                app.effects.push(Effect::WriteBytes(bytes));
+                app.runtime.effects.push(Effect::WriteBytes(bytes));
                 drain_effects(app, term, inbox_tx);
             }
         }
@@ -641,7 +641,7 @@ async fn run_tui(
                         match &mut screen {
                             Screen::Chat => match ev {
                                 Event::Resize(_, rows) => {
-                                    if let Some(m) = app.windows.image_modal_mut() {
+                                    if let Some(m) = app.ui.windows.image_modal_mut() {
                                         m.placed = None;
                                     }
                                     app.on_resize(rows);
@@ -657,12 +657,12 @@ async fn run_tui(
                             Screen::Formatting(s) => {
                                 let act = s.on_event(ev);
                                 if let Some(text) = act.clipboard {
-                                    app.effects.push(Effect::CopyClipboard(text));
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
                                 if let Some((fmt, backup)) = act.save {
-                                    let services = app.services.clone();
+                                    let services = app.runtime.services.clone();
                                     let tx = inbox_tx.clone();
-                                    app.session.spawn(async move {
+                                    app.runtime.session.spawn(async move {
                                         let _permit = services
                                             .lanes
                                             .acquire(crate::services::Lane::Save, &services.stats)
@@ -708,9 +708,9 @@ async fn run_tui(
                             }
                             screen = Screen::Chat;
                             if !screen_mouse_was_on {
-                                app.effects.push(Effect::SetMouse(false));
+                                app.runtime.effects.push(Effect::SetMouse(false));
                             }
-                            app.effects.push(Effect::ClearScreen);
+                            app.runtime.effects.push(Effect::ClearScreen);
                             let rows = crossterm::terminal::size()
                                 .map(|(_, h)| h)
                                 .unwrap_or(0);
@@ -748,7 +748,7 @@ async fn run_tui(
                     Some(UiMsg::ImageReady { stamp, result }) => {
                         if app.stamp_current(&stamp) {
                             match result {
-                                Ok(m) => app.windows.set_image_modal(Some(m)),
+                                Ok(m) => app.ui.windows.set_image_modal(Some(m)),
                                 Err(e) => app.show_status(e, true),
                             }
                             dirty = true;
@@ -837,36 +837,36 @@ async fn run_tui(
             _ = tick.tick() => {
                 // `tarpi connect`: the server went away, so there is nothing to chat on.
                 if connect::server_lost() {
-                    app.should_quit = true;
+                    app.runtime.should_quit = true;
                 }
                 app.on_tick().await;
                 if let Screen::Lore(s) = &mut screen {
                     s.on_tick();
                 }
                 // Panicked session jobs surface on the status row.
-                for e in app.session.poll_finished() {
+                for e in app.runtime.session.poll_finished() {
                     app.note_job_failed(e);
                 }
-                for e in app.services.poll_service_jobs() {
+                for e in app.runtime.services.poll_service_jobs() {
                     app.note_job_failed(e);
                 }
                 dirty = true;
             }
         }
         drain_effects(app, term, inbox_tx);
-        if app.open_api {
-            app.open_api = false;
+        if app.runtime.open_api {
+            app.runtime.open_api = false;
             // The manager is clicked and dragged, so mouse reporting must
             // be on even when a phone's keyboard had switched it off.
             screen_mouse_was_on = app.mouse_reporting();
             if !app.mouse_reporting() {
-                app.effects.push(Effect::SetMouse(true));
+                app.runtime.effects.push(Effect::SetMouse(true));
             }
-            match crate::apitui::ApiScreen::new(app.services.clone(), app.connection_rev()) {
+            match crate::apitui::ApiScreen::new(app.runtime.services.clone(), app.connection_rev()) {
                 Ok(mut s) => {
-                    let tok = app.session.child();
+                    let tok = app.runtime.session.child();
                     for fut in s.forwarders(inbox_tx.clone(), tok.clone()) {
-                        app.session.spawn(fut);
+                        app.runtime.session.spawn(fut);
                     }
                     screen_token = Some(tok);
                     screen = Screen::Api(s);
@@ -880,30 +880,30 @@ async fn run_tui(
             bypass = true;
             drain_effects(app, term, inbox_tx);
         }
-        if app.open_formatting {
-            app.open_formatting = false;
+        if app.runtime.open_formatting {
+            app.runtime.open_formatting = false;
             screen_mouse_was_on = app.mouse_reporting();
             if !app.mouse_reporting() {
-                app.effects.push(Effect::SetMouse(true));
+                app.runtime.effects.push(Effect::SetMouse(true));
             }
-            screen_token = Some(app.session.child());
-            screen = Screen::Formatting(crate::fmttui::FmtScreen::new(&app.input));
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Formatting(crate::fmttui::FmtScreen::new(&app.chat_session.input));
             dirty = true;
             bypass = true;
             drain_effects(app, term, inbox_tx);
         }
-        if app.open_lore {
-            app.open_lore = false;
+        if app.runtime.open_lore {
+            app.runtime.open_lore = false;
             screen_mouse_was_on = app.mouse_reporting();
             if !app.mouse_reporting() {
-                app.effects.push(Effect::SetMouse(true));
+                app.runtime.effects.push(Effect::SetMouse(true));
             }
-            let avatar = app.character.avatar.clone();
-            let name = app.character.name.clone();
+            let avatar = app.chat_session.character.avatar.clone();
+            let name = app.chat_session.character.name.clone();
             let spellcheck = app.spell_enabled();
-            screen_token = Some(app.session.child());
+            screen_token = Some(app.runtime.session.child());
             screen = Screen::Lore(crate::loretui::LoreScreen::new(
-                &app.input,
+                &app.chat_session.input,
                 &avatar,
                 &name,
                 spellcheck,
@@ -912,7 +912,7 @@ async fn run_tui(
             bypass = true;
             drain_effects(app, term, inbox_tx);
         }
-        if app.should_quit {
+        if app.runtime.should_quit {
             break;
         }
     }
@@ -1127,14 +1127,14 @@ async fn main() -> Result<()> {
             chars_per_token,
         );
         app.attach_token_inbox(inbox_tx.clone());
-        app.inbox_tx = Some(inbox_tx.clone());
+        app.runtime.inbox_tx = Some(inbox_tx.clone());
         // Deferred regex-engine compile (heavy presets): start it now so
         // it overlaps terminal setup; the first frame does not wait.
         app.kick_regex_engine();
         {
-            let tok = app.session.child();
+            let tok = app.runtime.session.child();
             let inbox_tx = inbox_tx.clone();
-            app.session.spawn(async move {
+            app.runtime.session.spawn(async move {
                 loop {
                     tokio::select! {
                         biased;
@@ -1160,8 +1160,8 @@ async fn main() -> Result<()> {
         // The crossterm forwarder: owns the EventStream for the
         // round and feeds terminal events into the same inbox.
         {
-            let tok = app.session.child();
-            app.session.spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
+            let tok = app.runtime.session.child();
+            app.runtime.session.spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
         }
         if (created_new && !startup) || synced {
             app.save().await;
@@ -1189,12 +1189,12 @@ async fn main() -> Result<()> {
         }
         // Round teardown: cancel and drain this round's tasks
         // before the next round (or exit) rebuilds the screen.
-        let _ = app.session.drain(Duration::from_secs(2)).await;
+        let _ = app.runtime.session.drain(Duration::from_secs(2)).await;
         restore_terminal();
         let _ = term.show_cursor();
         result?;
         // Said after the screen is gone (a character was deleted: tarpi quit).
-        if let Some(note) = app.exit_note.take() {
+        if let Some(note) = app.ui.exit_note.take() {
             println!("{}", note);
         }
         mouse_on = app.mouse_reporting() || touch;
@@ -1202,7 +1202,7 @@ async fn main() -> Result<()> {
             break;
         }
 
-        match app.exit_to.take() {
+        match app.runtime.exit_to.take() {
             None => {
                 if !startup {
                     services.report(format!("left chat {} with {}", file, char_name));

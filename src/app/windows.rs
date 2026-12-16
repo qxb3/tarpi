@@ -7,7 +7,19 @@
 //! "which window is on top" checks (`other_window_open`) and the ask queues
 //! have one place to change.
 
-use super::*;
+use super::CardModal;
+use super::GreetAsk;
+use super::GreetEdit;
+use super::ImageModal;
+use super::ImportAsk;
+use super::LoreAsk;
+use super::PersonaEdit;
+use super::PickKind;
+use super::Picker;
+use super::PosEdit;
+use super::PresetScreen;
+use super::PromptView;
+use super::SysEdit;
 
 /// Which modal window is on top, in one priority order shared by key
 /// handling, mouse routing, rendering and the deferred-ask gate.
@@ -188,6 +200,9 @@ impl Windows {
         }
     }
 
+    pub fn greet_ask(&self) -> Option<&GreetAsk> {
+        self.greet_ask.as_ref()
+    }
     pub fn greet_ask_mut(&mut self) -> Option<&mut GreetAsk> {
         self.greet_ask.as_mut()
     }
@@ -359,6 +374,9 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::PresetScreenKind;
+    use crate::character::Character;
+    use crate::input::Input;
 
     fn prompt_view() -> PromptView {
         PromptView {

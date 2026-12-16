@@ -1,6 +1,13 @@
 //! The `/prompt` window: the exact prompt of the next reply.
 
-use super::*;
+use super::App;
+use super::KeyCode;
+use super::KeyEvent;
+use super::KeyModifiers;
+use super::PromptView;
+use super::prompt;
+use super::summary;
+use super::textgen;
 
 impl App {
     /// `/prompt`: show the prompt the next reply would be sent with, on two
@@ -14,24 +21,24 @@ impl App {
         // build on the Prompt lane from an owned snapshot; the
         // window opens when the stamped result lands (apply_prompt_ready).
         let stamp = self.stamp();
-        let inputs = self.prompt_inputs(self.chat.messages.len(), false, None, false);
-        if self.inbox_tx.is_none() {
-            if self.engine_deferred {
+        let inputs = self.prompt_inputs(self.chat_session.chat.messages.len(), false, None, false);
+        if self.runtime.inbox_tx.is_none() {
+            if self.chat_session.engine_deferred {
                 self.refresh_regex_engine();
             }
-            let inputs = self.prompt_inputs(self.chat.messages.len(), false, None, false);
+            let inputs = self.prompt_inputs(self.chat_session.chat.messages.len(), false, None, false);
             let tp = textgen::build_prompt_owned(&inputs);
             self.apply_prompt_view(&tp);
             return;
         }
-        self.jobs.set_pending_view(stamp);
+        self.runtime.jobs.set_pending_view(stamp);
         self.dispatch_prompt_job(inputs, stamp);
     }
 
     /// Render a built prompt into the `/prompt` window (two pages).
     pub(crate) fn apply_prompt_view(&mut self, tp: &textgen::TgPrompt) {
         let chars = tp.prompt.chars().count();
-        let tokens = prompt::est_tokens(&tp.prompt, self.chars_per_token);
+        let tokens = prompt::est_tokens(&tp.prompt, self.runtime.chars_per_token);
         let tidy = |t: &str| -> String {
             let mut text = String::new();
             for c in t.chars() {
@@ -73,13 +80,13 @@ impl App {
             chars,
             summary::fmt_tokens(tokens)
         );
-        if let Some(p) = &self.preset {
+        if let Some(p) = &self.chat_session.preset {
             title.push_str(&format!("\u{b7} preset {} ", p.name));
         }
         if let Some(w) = &tp.warn {
             title.push_str(&format!("\u{b7} {w} "));
         }
-        self.windows.set_prompt_view(Some(PromptView {
+        self.ui.windows.set_prompt_view(Some(PromptView {
             texts: [tidy(pre), post_text],
             tab: 0,
             title,
@@ -94,7 +101,7 @@ impl App {
     pub(super) fn prompt_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let mut close = false;
-        if let Some(v) = self.windows.prompt_view_mut() {
+        if let Some(v) = self.ui.windows.prompt_view_mut() {
             let page = v.page.max(1);
             let half = (page / 2).max(1);
             match k.code {
@@ -119,7 +126,7 @@ impl App {
             }
         }
         if close {
-            self.windows.set_prompt_view(None);
+            self.ui.windows.set_prompt_view(None);
         }
     }
 }

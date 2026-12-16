@@ -1,113 +1,111 @@
 //! Small read-only views of the app state (what the title bar and
 //! status row show) and the token statistics behind them.
 
-use super::*;
+use super::App;
+use std::hash::{Hash, Hasher};
+use super::ChatStats;
+use super::DefaultHasher;
+use super::Duration;
+use super::Instant;
+use super::Note;
+use super::SpellMenu;
+use super::chat;
+use super::conn;
+use super::textgen;
+use super::tokens;
 
 impl App {
     pub fn is_generating(&self) -> bool {
-        self.jobs.is_generating()
+        self.runtime.jobs.is_generating()
     }
 
     pub fn is_editing(&self) -> bool {
-        self.editing.is_some()
+        self.chat_session.editing.is_some()
     }
 
     /// Message and token totals shown right of the status line.
     pub fn stats(&self) -> ChatStats {
-        self.metrics.stats()
+        self.runtime.metrics.stats()
     }
 
     /// Manual scroll row of the input box, when the wheel moved it.
     pub fn input_scroll(&self) -> Option<usize> {
-        self.pointer.input_scroll()
+        self.ui.pointer.input_scroll()
     }
 
     pub fn mouse_reporting(&self) -> bool {
-        self.terminal.mouse()
+        self.ui.terminal.mouse()
     }
 
     pub fn set_touch(&mut self, touch: bool) {
-        self.terminal.set_touch(touch);
+        self.ui.terminal.set_touch(touch);
     }
 
     pub fn set_max_rows(&mut self, rows: u16) {
-        self.terminal.set_max_rows(rows);
+        self.ui.terminal.set_max_rows(rows);
     }
 
     pub fn set_mouse_reporting(&mut self, on: bool) {
-        self.terminal.set_mouse(on);
+        self.ui.terminal.set_mouse(on);
     }
 
     pub fn spell_enabled(&self) -> bool {
-        self.spell.is_on()
+        self.ui.spell.is_on()
     }
 
     /// The open suggestion menu, if any.
     pub fn spell_menu(&self) -> Option<&SpellMenu> {
-        self.spell.menu()
-    }
-
-    /// The open card modal and its spell checker as two disjoint mutable
-    /// borrows (the modal renderer draws both).
-    pub fn card_modal_and_spell_mut(
-        &mut self,
-        no_spell: bool,
-    ) -> (
-        Option<&mut crate::cardedit::CardModal>,
-        Option<&mut crate::spell::Checker>,
-    ) {
-        let sp = if no_spell { None } else { self.spell.checker_mut() };
-        (self.windows.card_modal_mut(), sp)
+        self.ui.spell.menu()
     }
 
     /// Put a suggestion menu up (used by the UI tests).
     #[cfg(test)]
     pub fn set_spell_menu(&mut self, menu: SpellMenu) {
-        self.spell.set_menu(menu);
+        self.ui.spell.set_menu(menu);
     }
 
     /// No connection is set, or the backend did not answer the last check.
     pub fn api_down(&self) -> bool {
-        self.backend.is_down()
+        self.runtime.backend.is_down()
     }
 
     /// Connection revision for screens opened on top of the chat (`/api`).
     pub fn connection_rev(&self) -> u64 {
-        self.backend.rev()
+        self.runtime.backend.rev()
     }
 
     /// Provider of the active connection, when it has one.
     pub fn api_provider(&self) -> Option<&'static dyn conn::Provider> {
-        self.backend.connection().and_then(|c| c.provider())
+        self.runtime.backend.connection().and_then(|c| c.provider())
     }
 
     /// `api@host:port`: the type and address of the API connection.
     pub fn model_label(&self) -> String {
-        self.backend.model_label()
+        self.runtime.backend.model_label()
     }
 
     /// `Name (Title)` of the active persona, for the title bar.
     pub fn persona_label(&self) -> String {
-        if self.config.persona_title().trim().is_empty() {
-            self.config.user_name().to_string()
+        if self.runtime.config.persona_title().trim().is_empty() {
+            self.runtime.config.user_name().to_string()
         } else {
-            format!("{} ({})", self.config.user_name(), self.config.persona_title().trim())
+            format!("{} ({})", self.runtime.config.user_name(), self.runtime.config.persona_title().trim())
         }
     }
 
     pub(super) fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
-        self.status = Some((msg.into(), is_error, Instant::now()));
+        self.ui.status = Some((msg.into(), is_error, Instant::now()));
     }
 
     /// Text and "is error" flag for the bottom status line.
     /// Where the backend can tokenize: only through the standalone connection.
     pub(super) fn token_backend(&self) -> Option<tokens::Backend> {
-        let c = self.backend.connection()?;
+        let c = self.runtime.backend.connection()?;
         // A connection that cannot count tokens keeps the estimate.
         if !c.provider().is_some_and(|p| p.tokenizes(&c.resolved())) {
             return None;
         }
-        let api = self.config.api();
+        let api = self.runtime.config.api();
         if !api.is_textgen() {
             return None;
         }
@@ -121,15 +119,15 @@ impl App {
             api_type,
             server,
             model,
-            conn: self.backend.connection_cloned(),
+            conn: self.runtime.backend.connection_cloned(),
         })
     }
 
     /// Hash of everything the prompt is built from (chat and settings).
     pub(super) fn prompt_fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
-        self.config.version().hash(&mut h);
-        for m in &self.chat.messages {
+        self.runtime.config.version().hash(&mut h);
+        for m in &self.chat_session.chat.messages {
             chat::is_user(m).hash(&mut h);
             chat::mes(m).hash(&mut h);
         }
@@ -142,9 +140,9 @@ impl App {
     pub(super) fn full_prompt_text(&self) -> String {
         // A chars-per-token this large keeps the history trimming from cutting anything.
         const NO_TRIM: f32 = textgen::NO_TRIM;
-        let history = self.chat.messages.as_slice();
-        let note = Note::from_chat(&self.chat);
-        let config = self.config.prompt();
+        let history = self.chat_session.chat.messages.as_slice();
+        let note = Note::from_chat(&self.chat_session.chat);
+        let config = self.runtime.config.prompt();
         // Replies are always built by `textgen` now (the standalone
         // connection decides text vs chat messages); anything else shows
         // the bare history.
@@ -152,20 +150,20 @@ impl App {
             "textgenerationwebui" => {
                 textgen::build_prompt(&textgen::TgArgs {
                     config: &config,
-                    ch: &self.character,
-                    user_name: self.config.user_name(),
-                    persona: self.config.persona_text(),
-                    persona_position: self.config.persona_position(),
+                    ch: &self.chat_session.character,
+                    user_name: self.runtime.config.user_name(),
+                    persona: self.runtime.config.persona_text(),
+                    persona_position: self.runtime.config.persona_position(),
                     note: &note,
                     history,
                     chars_per_token: NO_TRIM,
                     continue_text: None,
                     nudge: None,
-                    standalone: crate::lorestore::active_books(&self.character.avatar),
-                    card_copied: crate::lorestore::replaces_card_book(&self.character.avatar),
-                    preset: self.preset.as_ref(),
+                    standalone: crate::lorestore::active_books(&self.chat_session.character.avatar),
+                    card_copied: crate::lorestore::replaces_card_book(&self.chat_session.character.avatar),
+                    preset: self.chat_session.preset.as_ref(),
                     impersonate: false,
-                    regex_engine: Some(&self.regex_engine),
+                    regex_engine: Some(&self.chat_session.regex_engine),
                 })
                 .prompt
             }
@@ -189,23 +187,23 @@ impl App {
             return;
         }
         // The reply is in the chat now: the backend's count belongs to it.
-        if let Some(n) = self.jobs.take_reported_pending() {
-            self.jobs.record_tokens(self.prompt_fingerprint(), n);
-            self.metrics.clear_timer();
+        if let Some(n) = self.runtime.jobs.take_reported_pending() {
+            self.runtime.jobs.record_tokens(self.prompt_fingerprint(), n);
+            self.runtime.metrics.clear_timer();
         }
         let fp = self.prompt_fingerprint();
-        if self.metrics.prompt_for(fp).is_none() {
+        if self.runtime.metrics.prompt_for(fp).is_none() {
             let text = self.full_prompt_text();
-            self.metrics.store_prompt(fp, text);
-        } else if self.metrics.exact_recent() {
-            self.metrics.touch();
+            self.runtime.metrics.store_prompt(fp, text);
+        } else if self.runtime.metrics.exact_recent() {
+            self.runtime.metrics.touch();
             return;
         }
         // Exactly the chat the backend counted: its own figure, as reported.
-        if let Some((rfp, n)) = self.jobs.reported() {
+        if let Some((rfp, n)) = self.runtime.jobs.reported() {
             if rfp == fp {
-                self.metrics.set_stats(ChatStats {
-                    messages: self.chat.messages.len(),
+                self.runtime.metrics.set_stats(ChatStats {
+                    messages: self.chat_session.chat.messages.len(),
                     tokens: n,
                     exact: true,
                 });
@@ -213,14 +211,14 @@ impl App {
             }
         }
         let backend = self.token_backend();
-        let t = self.metrics.request(backend.as_ref(), self.chars_per_token);
-        self.metrics.set_stats(ChatStats {
-            messages: self.chat.messages.len(),
+        let t = self.runtime.metrics.request(backend.as_ref(), self.runtime.chars_per_token);
+        self.runtime.metrics.set_stats(ChatStats {
+            messages: self.chat_session.chat.messages.len(),
             tokens: t.tokens,
             exact: t.exact,
         });
         // Say why the exact count is not available (once per failure).
-        if let Some(e) = self.metrics.take_error() {
+        if let Some(e) = self.runtime.metrics.take_error() {
             self.set_status(
                 format!("token count failed, using the estimate: {}", e),
                 true,
@@ -229,7 +227,7 @@ impl App {
     }
 
     pub fn status_line(&self) -> (String, bool) {
-        if let Some(j) = self.jobs.summary_job() {
+        if let Some(j) = self.runtime.jobs.summary_job() {
             let n = j.plan.parts.len();
             let text = if n > 1 {
                 format!("summarizing\u{2026} part {}/{} (Esc stops)", j.next + 1, n)
@@ -238,23 +236,23 @@ impl App {
             };
             return (text, false);
         }
-        if let Some(started) = self.jobs.import_started() {
+        if let Some(started) = self.runtime.jobs.import_started() {
             return (format!("importing\u{2026} {}s", started.elapsed().as_secs()), false);
         }
-        if let Some((text, is_err, when)) = &self.status {
+        if let Some((text, is_err, when)) = &self.ui.status {
             if when.elapsed() < Duration::from_secs(10) {
                 return (text.clone(), *is_err);
             }
         }
         // A fresh chat with alternate greetings: say how to browse them.
-        let greetings = match self.chat.messages.as_slice() {
+        let greetings = match self.chat_session.chat.messages.as_slice() {
             [m] if !chat::is_user(m) && !chat::is_generated(m) => {
                 chat::swipe_pos(m).filter(|&(_, t)| t > 1)
             }
             _ => None,
         };
         if let Some((cur, total)) = greetings {
-            let how = if self.terminal.touch() {
+            let how = if self.ui.terminal.touch() {
                 format!("tap \u{2039}{}/{}\u{203A} to switch greeting", cur + 1, total)
             } else {
                 format!("Ctrl+\u{2190}/\u{2192} switch greeting ({}/{})", cur + 1, total)
@@ -262,15 +260,15 @@ impl App {
             return (how, false);
         }
         // A summarized chat: say which branch this is and how to switch.
-        if let Some((cur, total)) = self.chat.messages.first().and_then(chat::branch_pos) {
-            let how = if self.terminal.touch() {
+        if let Some((cur, total)) = self.chat_session.chat.messages.first().and_then(chat::branch_pos) {
+            let how = if self.ui.terminal.touch() {
                 format!("tap summary branch {}/{} to switch", cur + 1, total)
             } else {
                 format!("Ctrl+\u{2190}/\u{2192} switch summary branch ({}/{})", cur + 1, total)
             };
             return (how, false);
         }
-        if self.edit_mode && self.editing.is_none() {
+        if self.chat_session.edit_mode && self.chat_session.editing.is_none() {
             return (
                 "edit mode: click a message to edit \u{b7} Ctrl+E off".to_string(),
                 false,

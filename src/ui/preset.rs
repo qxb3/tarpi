@@ -1,6 +1,7 @@
 //! The `/presets` blocks / variables / lint screen: drawn here, driven from
 //! `app::preset_ui`.
 
+use super::frame::PresetRender;
 use crate::app::{PresetScreen, PresetScreenKind};
 use crate::conn::Provider;
 use crate::preset::PromptBlock;
@@ -75,14 +76,18 @@ fn row_text(screen: &PresetScreen, preset: &crate::preset::Preset, provider: Opt
 pub fn draw_preset_screen(
     f: &mut Frame,
     area: Rect,
-    screen: &mut PresetScreen,
+    screen: &PresetScreen,
     fallback: Option<&crate::preset::Preset>,
     provider: Option<&dyn Provider>,
-) {
+) -> PresetRender {
     // Borrow, don't clone: the screen's snapshot when present (viewing
     // without activating), else the active preset as fallback.
     let Some(preset) = screen.preset.as_ref().or(fallback) else {
-        return;
+        return PresetRender {
+            page: screen.page,
+            sel: screen.sel,
+            scroll: screen.scroll,
+        };
     };
     let theme = theme::current();
     // The edit session's pages as tabs in the title, like `/prompt`'s:
@@ -114,15 +119,16 @@ pub fn draw_preset_screen(
     let height = inner.height as usize;
     let footer_rows = 2usize;
     let avail = height.saturating_sub(footer_rows).max(1);
-    screen.page = avail;
-    if screen.sel >= rows.len() && !rows.is_empty() {
-        screen.sel = rows.len() - 1;
+    let mut sel = screen.sel;
+    let mut scroll = screen.scroll;
+    if sel >= rows.len() && !rows.is_empty() {
+        sel = rows.len() - 1;
     }
-    if screen.sel < screen.scroll {
-        screen.scroll = screen.sel;
+    if sel < scroll {
+        scroll = sel;
     }
-    if screen.sel >= screen.scroll + avail {
-        screen.scroll = screen.sel + 1 - avail;
+    if sel >= scroll + avail {
+        scroll = sel + 1 - avail;
     }
     let width = inner.width.saturating_sub(2) as usize;
     let mut lines: Vec<Line> = Vec::new();
@@ -137,9 +143,9 @@ pub fn draw_preset_screen(
             Style::default().fg(theme.muted),
         )));
     }
-    for (i, row) in rows.iter().enumerate().skip(screen.scroll).take(avail) {
+    for (i, row) in rows.iter().enumerate().skip(scroll).take(avail) {
         let text = clip(row, width);
-        let style = if i == screen.sel {
+        let style = if i == sel {
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::REVERSED)
@@ -176,4 +182,9 @@ pub fn draw_preset_screen(
         Style::default().fg(theme.muted),
     )));
     f.render_widget(Paragraph::new(lines), inner);
+    PresetRender {
+        page: avail,
+        sel,
+        scroll,
+    }
 }
