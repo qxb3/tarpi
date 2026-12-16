@@ -34,6 +34,7 @@ fn key_bytes(name: &str) -> String {
         "Enter" => "\r",
         "Esc" | "Escape" => "\x1b",
         "Tab" => "\t",
+        "BackTab" => "\x1b[Z",
         "Backspace" => "\x7f",
         "Space" => " ",
         "Up" => "\x1b[A",

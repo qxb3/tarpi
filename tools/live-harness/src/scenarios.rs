@@ -1700,8 +1700,236 @@ pub fn sc_unit() {
     );
 }
 
+
+/// Small CLI details that are easy to break: favorite stars, alphabetical
+/// ordering, chat counts/sizes and helpful errors for missing files.
+pub fn sc_cli_list_favorites() {
+    let (xdg, _) = make_xdg("clifav", 2, Some(|cfg: &Path| {
+        let mut card = fixture::card_json();
+        card["name"] = json!("Zed");
+        card["data"]["name"] = json!("Zed");
+        card["fav"] = json!(true);
+        std::fs::write(
+            cfg.join("characters/Zed.json"),
+            serde_json::to_string(&card).unwrap(),
+        )
+        .unwrap();
+    }));
+    let (rc, out, _err) = run_cli(&["-l"], &xdg);
+    check(rc == 0, "-l with a favorite exits 0");
+    check(out.contains("★ Zed"), "favorite card has a star in -l");
+    let mirei = out.find("Mirei").unwrap_or(usize::MAX);
+    let zed = out.find("★ Zed").unwrap_or(usize::MAX);
+    check(mirei < zed, "-l sorts cards by name");
+    let (rc, out, _err) = run_cli(&["Mirei", "-l"], &xdg);
+    check(
+        rc == 0 && out.contains("messages") && out.contains("kb"),
+        "-l chat list shows message count and file size",
+    );
+}
+
+/// Small input and editing details: word/line clearing keys, prompt page
+/// switching, and editing the last reply with Ctrl+P then cancelling it.
+pub fn sc_small_input_editing() {
+    let mock = MockServer::start("smalledit", 10);
+    mock.set_scripted(vec!["Small reply.".into()]);
+    let (s, cfg) = launch_chat_simple("smalledit", Some(&mock), "llamacpp");
+
+    // Ctrl+W deletes one word, Ctrl+U clears the rest of the draft.
+    s.send_settle("zqxjk vwxyz", Duration::from_millis(60));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("zqxjk vwxyz")),
+        "typed draft appears in the box",
+    );
+    s.key("Ctrl+W");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("zqxjk") && !s.text().contains("vwxyz")
+        }),
+        "Ctrl+W removes one word",
+    );
+    s.key("Ctrl+U");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || !s.text().contains("zqxjk")),
+        "Ctrl+U clears the draft",
+    );
+
+    // /prompt has two pages: pre-prompt (card description) and post-prompt
+    // (recent history). Tab and BackTab switch between them.
+    type_line(&s, "/prompt");
+    check(s.wait_for("pre-prompt", "prompt pre page"), "/prompt opens on page 1");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("late-night noodle stall")
+        }),
+        "pre-prompt page contains the card description",
+    );
+    s.key("Tab");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("The deadline moved")
+        }),
+        "Tab switches /prompt to the post-prompt page",
+    );
+    s.key("BackTab");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("late-night noodle stall")
+        }),
+        "BackTab returns /prompt to the pre-prompt page",
+    );
+    s.key("Enter");
+    check(s.wait_for("SEND", "prompt closed"), "Enter closes /prompt");
+
+    // Send a message, then Ctrl+P opens the last reply for editing. Cancel
+    // must restore the unsent draft and leave the chat file untouched.
+    type_line(&s, "small detail");
+    check(s.wait_for("Small reply.", "small reply"), "small reply lands");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_assistant(&cfg, "Mirei", "Mirei01")
+                .get("mes")
+                .and_then(|v| v.as_str())
+                == Some("Small reply.")
+        }),
+        "small reply persisted",
+    );
+    let before = last_assistant(&cfg, "Mirei", "Mirei01");
+    s.send_settle("draft stays", Duration::from_millis(60));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("draft stays")),
+        "draft is in the box before editing",
+    );
+    s.key("Ctrl+P");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Save") || s.text().contains("editing")
+        }),
+        "Ctrl+P opens the last reply for editing",
+    );
+    s.key("Esc");
+    check(s.wait_for("edit cancelled", "edit cancelled"), "Esc cancels the edit");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("draft stays")),
+        "cancelling the edit restores the unsent draft",
+    );
+    check(
+        last_assistant(&cfg, "Mirei", "Mirei01").get("mes")
+            == before.get("mes"),
+        "cancelling the edit leaves the chat file untouched",
+    );
+    s.stop();
+}
+
+/// Small persistence and picker details: unknown chat-header and message
+/// fields survive a reply and /one-shot; the /chats picker keeps a file
+/// when deletion is cancelled and closes on Esc.
+pub fn sc_small_storage_and_pickers() {
+    let mock = MockServer::start("smallstore", 10);
+    mock.set_scripted(vec!["Preserved reply.".into()]);
+    let (s, cfg) = launch_chat(
+        "smallstore",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            seed_second_chat(cfg);
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .write(true)
+                .open(cfg.join("chats/Mirei/Mirei02.jsonl"))
+            {
+                let _ = f.set_modified(std::time::SystemTime::now() + Duration::from_secs(10));
+            }
+            let p = cfg.join("chats/Mirei/Mirei01.jsonl");
+            let mut lines: Vec<Value> = std::fs::read_to_string(&p)
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            lines[0]["chat_metadata"]["custom_meta"] = json!({"keep": 7});
+            lines[0]["custom_top"] = json!("keep-top");
+            lines[1]["extra"]["custom_msg"] = json!("keepme");
+            std::fs::write(
+                &p,
+                format!("{}\n", lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")),
+            )
+            .unwrap();
+        }),
+        (100, 30),
+        6,
+        &["Mirei", "Mirei01"],
+        "",
+    );
+
+    type_line(&s, "preserve my fields");
+    check(s.wait_for("Preserved reply.", "preserved reply"), "reply lands");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_assistant(&cfg, "Mirei", "Mirei01")
+                .get("mes")
+                .and_then(|v| v.as_str())
+                == Some("Preserved reply.")
+        }),
+        "reply persisted",
+    );
+    let h = header(&cfg, "Mirei", "Mirei01");
+    check(
+        h.pointer("/chat_metadata/custom_meta/keep") == Some(&json!(7)),
+        "unknown chat metadata survives a reply",
+    );
+    check(
+        h.get("custom_top").and_then(|v| v.as_str()) == Some("keep-top"),
+        "unknown top-level header field survives a reply",
+    );
+    let msgs = chat_msgs(&cfg, "Mirei", "Mirei01");
+    let first = msgs.iter().find(|m| m.get("mes").is_some()).unwrap();
+    check(
+        first.pointer("/extra/custom_msg").and_then(|v| v.as_str()) == Some("keepme"),
+        "unknown message extra field survives a reply",
+    );
+
+    // /chats: delete asks, n cancels, Esc closes the picker.
+    type_line(&s, "/chats");
+    check(s.wait_for("Mirei02", "chats picker"), "/chats lists the other chat");
+    s.key("Home");
+    s.key("Down");
+    s.key("d");
+    let ask = s.wait_for_any(&["Delete", "delete"], "delete question");
+    check(ask.is_some(), "d asks before deleting a chat");
+    s.key("n");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            cfg.join("chats/Mirei/Mirei02.jsonl").exists()
+        }),
+        "cancelling the delete keeps the chat file",
+    );
+    s.key("Esc");
+    check(s.wait_for("SEND", "picker closed"), "Esc closes /chats");
+
+    // /one-shot writes a metadata flag while preserving unknown metadata.
+    type_line(&s, "/one-shot");
+    check(s.wait_for_any(&["again to confirm", "lose editing"], "armed").is_some(), "first /one-shot arms");
+    type_line(&s, "/one-shot");
+    check(s.wait_for("one-shot", "locked"), "second /one-shot locks");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            header(&cfg, "Mirei", "Mirei01")
+                .pointer("/chat_metadata/tarpi_one_shot")
+                == Some(&json!(true))
+        }),
+        "one-shot flag persisted",
+    );
+    check(
+        header(&cfg, "Mirei", "Mirei01")
+            .pointer("/chat_metadata/custom_meta/keep")
+            == Some(&json!(7)),
+        "unknown metadata still present after /one-shot",
+    );
+    s.stop();
+}
+
 pub const COMPONENTS: &[(&str, &[&str])] = &[
-    ("cli", &["cli_help", "cli_list", "cli_resolution", "cli_new", "startup_picker"]),
+    ("cli", &["cli_help", "cli_list", "cli_list_favorites", "cli_resolution", "cli_new", "startup_picker"]),
     (
         "backends",
         &["backend_llama", "backend_openai", "backend_openai_nonstream", "backend_chat", "backend_openrouter", "backend_ollama", "backend_error", "backend_unreachable"],
@@ -1714,13 +1942,13 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ("sync", &["sync_migrate_conflict", "sync_live"]),
     ("audit", &["audit"]),
     ("errors", &["backend_error", "backend_unreachable", "no_connection"]),
-    ("files", &["send_persist", "undo", "chats_picker", "new_command", "summarize_deletebranch", "one_shot", "note"]),
+    ("files", &["send_persist", "undo", "chats_picker", "new_command", "summarize_deletebranch", "one_shot", "note", "small_storage_pickers"]),
     ("unit", &["unit"]),
-    ("chat", &["send_persist", "swipe_flip", "regen_continue", "undo", "impersonate", "stop_generation", "generation_behind_api", "quit_mid_generation", "prompt_window", "backend_error", "no_connection", "new_command", "summarize_deletebranch", "one_shot"]),
-    ("pickers", &["chats_picker", "chars_picker", "persona", "system_prompt"]),
+    ("chat", &["send_persist", "swipe_flip", "regen_continue", "undo", "impersonate", "stop_generation", "generation_behind_api", "quit_mid_generation", "prompt_window", "backend_error", "no_connection", "new_command", "summarize_deletebranch", "one_shot", "small_input_editing", "small_storage_pickers"]),
+    ("pickers", &["chats_picker", "chars_picker", "persona", "system_prompt", "small_storage_pickers"]),
     ("managers", &["api_manager", "formatting_manager", "config_editor", "char_card", "lore"]),
-    ("prompt", &["prompt_window", "note", "memory", "lore", "persona", "system_prompt"]),
-    ("input", &["input_paste_vim", "command_menu_history", "spellcheck", "mouse_scroll", "help_quit"]),
+    ("prompt", &["prompt_window", "note", "memory", "lore", "persona", "system_prompt", "small_input_editing"]),
+    ("input", &["input_paste_vim", "command_menu_history", "spellcheck", "mouse_scroll", "help_quit", "small_input_editing"]),
     ("mouse", &["mouse_scroll", "input_paste_vim"]),
     ("terminal", &["resize_small", "help_quit", "startup_picker", "mouse_scroll"]),
 ];
@@ -1729,6 +1957,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("cli_help", sc_cli_help_version),
         ("cli_list", sc_cli_list_and_errors),
+        ("cli_list_favorites", sc_cli_list_favorites),
         ("cli_resolution", sc_cli_chat_resolution),
         ("cli_new", sc_cli_new_chat),
         ("startup_picker", sc_startup_picker),
@@ -1750,6 +1979,8 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("prompt_window", sc_prompt_window),
         ("command_menu_history", sc_command_menu_history),
         ("input_paste_vim", sc_input_paste_vim_substitute),
+        ("small_input_editing", sc_small_input_editing),
+        ("small_storage_pickers", sc_small_storage_and_pickers),
         ("spellcheck", sc_spellcheck),
         ("mouse_scroll", sc_mouse_scroll),
         ("resize_small", sc_resize_small),
