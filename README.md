@@ -1,10 +1,7 @@
 ```
- _                         _
-| |_   __ _  _ __   _ __  (_)
-| __| / _` || '__| | '_ \ | |
-| |_ | (_| || |    | |_) || |
- \__| \__,_||_|    | .__/ |_|
-                   |_|
+ █   ▀▀▀█ █▀▀▀ █▀▀█ ▀
+▀█▀  █▀▀█ █    █  █ █
+ ▀▀  ▀▀▀▀ ▀    █▀▀▀ ▀
 ```
 
 **Roleplay from the command line.**
@@ -29,309 +26,199 @@
                                       3 messages · 412 tokens
 ```
 
----
-
-## what is this?
-
-tarpi is a chat program that runs inside your terminal. You talk to a
-**character** (a "character card", the kind you download from sites like
-chub.ai), and an AI model writes the character's replies.
-
-tarpi does **not** include an AI model. You bring your own: one running on your
-computer (llama.cpp, Ollama, LM Studio, ...) or one you reach over the internet
-(OpenRouter, ...). tarpi just talks to it.
+tarpi is a terminal chat client for character cards — the PNG/JSON files
+you get from chub.ai and similar sites. It builds the prompt itself and
+sends it straight to your model. You bring the model: llama.cpp, Ollama,
+LM Studio, OpenRouter, or any OpenAI-compatible server, local or hosted.
 
 ## install
 
-### The one-command installer (recommended)
-
 ```
-$ curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 ```
 
-Downloads the latest release binary for your system (Linux x86_64 / aarch64 /
-armv7, Android/Termux), verifies its checksum, and installs it to
-`~/.local/bin`. On a system with no prebuilt binary it falls back to building
-from source with cargo. Options, passed after `sh -s --`, e.g.
-`... | sh -s -- --method source`:
+Linux (x86_64, aarch64, armv7) and Termux. The script downloads the
+release binary, verifies its checksum and installs it to `~/.local/bin`;
+where there is no release binary it builds from source. Options go after
+`sh -s --`:
 
-- `--method binary|source|aur` — force the prebuilt binary, a cargo build
-  from source, or the AUR package (below) instead of auto-detecting.
-- `--version v0.10.1` — install that release instead of the latest.
-- `--prefix DIR` — install somewhere other than `~/.local/bin`.
+| option | meaning |
+| --- | --- |
+| `--method binary\|source\|aur` | skip detection |
+| `--version v0.14.1` | install a specific release |
+| `--prefix DIR` | install somewhere else |
 
-### Arch Linux (AUR)
+Arch Linux: `yay -S tarpi-bin` (prebuilt) or `yay -S tarpi` (from source).
+The two conflict, so switching replaces one with the other.
 
-```
-$ yay -S tarpi-bin      # or: paru -S tarpi-bin
-```
-
-`tarpi-bin` installs the prebuilt release binary. `yay -S tarpi` (or
-`paru -S tarpi`) builds the same program from source instead. The two
-conflict with each other, so switching between them with yay/paru replaces
-one with the other.
-
-### Manual build (cargo)
-
-Open a terminal in the tarpi folder and run these two commands:
+From source, with a Rust toolchain from [rustup.rs](https://rustup.rs):
 
 ```
-$ cargo build --release
-$ cp target/release/tarpi ~/.local/bin/
+cargo build --release
+cp target/release/tarpi ~/.local/bin/
 ```
-
-The first one builds the program (it takes a few minutes the first time). The
-second one copies it to a folder where your terminal can find it.
-
-Check that it worked:
-
-```
-$ tarpi --version
-```
-
-If it says `command not found`, `~/.local/bin` is not on your PATH. Either add
-it, or run the program straight from the build folder: `./target/release/tarpi`.
 
 ## quick start
 
-**Step 1.** Start your AI model. For example, with llama.cpp:
+1. Start a model server. With llama.cpp: `llama-server -m model.gguf`
+   (listens on `http://127.0.0.1:8080`).
+2. Run `tarpi` and pick a character. A default `Tarpi` card is there.
+3. Type `/api`: `t` tests the connection, `s` saves, `q` goes back.
+4. Say something.
+
+To add your own card:
 
 ```
-$ llama-server -m model.gguf
+/import ~/Downloads/card.png            # file
+/import https://chub.ai/characters/...  # chub.ai, characterhub.org, pygmalion.chat
+/import {"name": "Tarpi", ...}          # pasted JSON
 ```
 
-(Using Ollama, LM Studio or OpenRouter instead? Skip to the
-[backends table](#backends).)
+Press Tab after `/import ` to browse folders. `/chars` switches characters.
 
-**Step 2.** Start tarpi in another terminal window:
+## commands
 
-```
-$ tarpi
-```
+Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 
-**Step 3.** A window called `choose a character` opens. Press **Enter** on the
-default character, `Tarpi`. A chat opens.
+| command | what it does |
+| --- | --- |
+| `/api` | backend address, model, samplers |
+| `/import <card>` | add a card, lorebook or preset |
+| `/chars` | switch character (`d` deletes) |
+| `/chats` | open, create or delete chats |
+| `/persona` | who you are in the chat |
+| `/system` | system prompt |
+| `/presets` | RP presets (SillyTavern Chat Completion presets) |
+| `/lore` | lorebooks |
+| `/memory` | vector memory |
+| `/note` | this chat's Author's Note |
+| `/formatting` | context and instruct templates |
+| `/prompt` | the exact prompt of the next reply |
+| `/config` | edit `config.yaml` |
+| `/char`, `/char-img` | view/edit this card, show its picture |
+| `/regen [nudge]` | rewrite the last reply, optionally steered |
+| `/swipe [nudge]` | new swipe of the last reply |
+| `/continue` | keep writing the last reply |
+| `/undo [n]` | delete the last message, or the last n |
+| `/summarize` | summary of the chat as a new branch |
+| `/deletebranch` | delete the branch that is showing |
+| `/new`, `/newchat` | new chat / replace this chat |
+| `/one-shot` | lock this chat permanently |
+| `/edit` | edit mode: click a message to edit |
+| `/quit` | exit |
 
-**Step 4.** Tell tarpi where your model is. Type `/api` and press Enter.
+## keys
 
-- A connection named `local` already exists. It points to `http://127.0.0.1:8080`
-  (where llama.cpp listens by default).
-- If your model is somewhere else, change the address.
-- Press `t` to test the connection. You should see the model's name.
-- Press `s` to save, then `q` to go back to the chat.
+| key | what it does |
+| --- | --- |
+| Enter | send |
+| Shift+Enter | new line (needs a terminal with the kitty keyboard protocol) |
+| Esc | stop generating, cancel an edit, close a menu |
+| Ctrl+R | regenerate |
+| Ctrl+K | continue |
+| Left / Right | previous / next swipe (empty box) |
+| Ctrl+Left / Right | previous / next summary branch |
+| Ctrl+E | edit mode on/off |
+| PgUp / PgDn, wheel | scroll |
+| F1 | help |
+| Ctrl+C / Ctrl+D | quit |
 
-**Step 5.** Say something. Type a message and press **Enter**. The reply
-appears word by word.
+Vim modes are on: type `qq` in INSERT to reach NORMAL. Turn them off with
+`vim: {enabled: false}` in `/config`.
 
-**Step 6 (optional).** Add your own character:
-
-```
-/import ~/Downloads/card.png
-```
-
-You can also paste a chub.ai link instead of a file path. Press **Tab** after
-`/import ` to browse your folders. When it says `imported`, type `/chars` and
-pick the new character.
-
-## the commands you will use most
-
-Type `/` in the chat and a menu opens. Use Tab or the arrow keys to pick one,
-and Enter to run it.
-
-```
-/api            tell tarpi where your AI model is
-/import <card>  add a character
-/chars          switch to another character
-/chats          open, create or delete chats with this character
-/regen          get a different reply to your last message
-/swipe [nudge]  get a new swipe of the last reply, optionally steered
-/undo           delete the last message
-/help           every key and command
-/quit           exit
-```
-
-Everything else is in the [full command list](#all-commands) below.
-
-## keys you will use most
-
-```
-Enter             send your message
-Shift+Enter       new line in your message
-Esc               stop the reply that is being written
-Ctrl+R            get a different reply
-Ctrl+K            keep writing the last reply (continue)
-Left / Right      flip between different replies (when the box is empty)
-Ctrl+E / /edit  edit mode: click a message to edit it
-F1                help
-Ctrl+C or Ctrl+D  quit
-```
-
-> **Vim fans:** the message box has vim modes. Type `qq` quickly to switch to
-> NORMAL mode. If you don't know vim and this gets in your way, turn it off:
-> put `vim: {enabled: false}` in your config (type `/config` to open it).
-
-## start tarpi from the command line
+## command line
 
 ```
-tarpi                  # open the character window, pick one, then chat
-tarpi tarpi            # continue the latest chat with Tarpi
-tarpi tarpi 3          # open chat number 3 (or by name: Tarpi03)
-tarpi tarpi -n         # start a new chat
-tarpi -l               # list your characters         (tarpi tarpi -l: its chats)
-tarpi import-st <url>  # copy characters from a SillyTavern server
-tarpi serve            # share your data with other devices    (short: s)
-tarpi connect [token]  # use the data of another machine       (short: c)
-```
-
-## what it can do
-
-```
- characters   card PNG / JSON (V1, V2, V3, Pygmalion); import from a file,
-              chub.ai, pygmalion.chat or any link; the card's lorebook is used
- backends     llama.cpp · OpenAI-compatible text completion · Chat completions ·
-              OpenRouter · Ollama
- prompt       built on your side: context + instruct templates (ChatML, Llama 3,
-              Mistral, Gemma, ...), persona, system prompt, Author's Note
- rp presets   SillyTavern Chat-Completion presets (e.g. Voyage): ordered prompt
-              blocks, variables, formats, samplers and regex trackers
- chat         streaming, swipes, /regen with a nudge, /continue, /undo,
-              click a message to edit it (edit mode: Ctrl+E or /edit)
- long chats   /summarize writes a summary branch; the original is kept
- editing      vim modes, :s find/replace, optional offline spell checker
- sync         tarpi serve / tarpi connect: same chats, characters and lorebooks on every device
- anywhere     desktop terminals, and Termux on a phone (touch)
- files        chats are plain .jsonl, one message per line: nothing is locked in
- migrate      tarpi import-st copies a SillyTavern server's characters, personas
-              and system prompts
-```
-
-## all commands
-
-Type these in the chat box. Type `/` to see the menu.
-
-```
-/chats          open, create or delete chats
-/chars          switch character (d deletes one)
-/char           view and edit this character's card
-/char-img       show the card's picture
-/import <card>  add a character: file, chub.ai / pygmalion.chat link
-/persona        choose who you are in the chat
-/system         choose, create or edit the system prompt
-/preset         choose, create or edit an RP preset (SillyTavern preset file)
-/lore           lorebooks: write, import, choose which characters use them
-/memory         vector memory: recall older messages
-/prompt         the exact prompt of the next reply
-/note           this chat's Author's Note  (/an)
-/api            backend address, model and sampler settings
-/formatting     context and instruct templates
-/config         edit config.yaml (applied when saved)
-/new            new chat, keeping this one
-/newchat        delete this chat and start a new one  (/nc)
-/regen [nudge]  regenerate the last reply, optionally steered
-/swipe [nudge]  new swipe of the last reply, optionally steered
-/continue       continue the last reply  (/c)
-/edit           edit mode: click a message to edit  (/e, Ctrl+E)
-/undo [n]       delete the last message, or the last n  (/u)
-/summarize      summary of the chat as a new branch  (/summ)
-/deletebranch   delete the branch that is showing  (/db)
-/one-shot       lock this chat (permanent!)
-/help           every key and command  (/h)
-/quit           exit  (/q)
+tarpi                  # choose a character, then chat
+tarpi tarpi            # continue Tarpi's latest chat
+tarpi tarpi 3          # chat 3 (or by name: Tarpi03)
+tarpi tarpi -n         # new chat
+tarpi -l               # list characters (tarpi tarpi -l: its chats)
+tarpi import-st <url>  # copy characters, personas, prompts and presets from SillyTavern
+tarpi serve            # share your data with other devices (s)
+tarpi connect [token]  # use another machine's data (c)
 ```
 
 ## backends
 
-A "backend" is the program that runs the AI model. Pick the row that matches yours.
+Set one up in `/api`: `n` creates a connection, `t` tests it, `s` saves.
 
-| kind | where it talks to | good for |
+| kind | endpoint | use for |
 | --- | --- | --- |
-| llama.cpp | `/completion` | llama-server on your computer. Gives exact token counts. |
-| OpenAI-compatible | `/v1/completions` | vLLM, LM Studio, KoboldCpp, TabbyAPI, text-generation-webui, ... |
-| Chat completions | `/v1/chat/completions` | LM Studio, vLLM, llama.cpp's `/v1`, hosted chat APIs. Sent as messages, so the server applies the model's chat template. |
-| OpenRouter | `/v1/completions` | models on the internet. You pick from a searchable list. |
-| Ollama | `/api/generate` | Ollama on your computer. Sent raw, so your instruct template is used as is. |
+| llama.cpp | `/completion` | llama-server. Exact token counts. |
+| OpenAI-compatible | `/v1/completions` | vLLM, LM Studio, KoboldCpp, TabbyAPI, text-generation-webui |
+| Chat completions | `/v1/chat/completions` | servers or models that only offer the chat API; the server applies the model's chat template |
+| OpenRouter | `/v1/completions` | hosted models through openrouter.ai |
+| Ollama | `/api/generate` | Ollama; the prompt is sent raw, so your instruct template is used as is |
 
-To set one up: type `/api`, press `n` for a new connection, pick the kind, fill
-in the address (and an API key if the server wants one), press `t` to test it,
-`a` to use it for chats, and `s` to save.
+## data
 
-Samplers (temperature and friends), presets (Normal / Creative / Crazy), DRY,
-XTC, Mirostat and more are all in `/api`.
-
-## where tarpi keeps your stuff
-
-Everything is a plain file in `~/.config/tarpi/`. Nothing is locked away, and
-you can back it up by copying the folder.
+Everything is a plain file in `~/.config/tarpi/`:
 
 ```
-~/.config/tarpi/
-├── config.yaml            settings (commented on first run; /config edits it)
-├── api.yaml               backend connections
-├── formatting.yaml        context and instruct templates
-├── system-prompt.jsonl    system prompts
-├── vector-memory.yaml     vector memory settings (/memory)
-├── persona/               personas (who you are)
-├── characters/            Name.png / Name.json
-├── lorebooks/             your lorebooks
-└── chats/<Name>/*.jsonl   one folder per character
+config.yaml            settings (/config)
+api.yaml               backend connections
+formatting.yaml        context and instruct templates
+system-prompt.jsonl    system prompts
+vector-memory.yaml     vector memory settings (/memory)
+persona/               personas
+characters/            Name.png / Name.json
+lorebooks/             lorebooks
+presets/               RP presets
+chats/<Name>/*.jsonl   one folder per character
 ```
 
-## use it on more than one device
+Copy the folder to back it up.
 
-One computer keeps the data; your other devices connect to it.
+## sync between devices
+
+One machine keeps the data; the others connect to it.
 
 ```
-# on the computer that keeps the data
-$ tarpi serve
+# on the machine that keeps the data
+tarpi serve
 
 # on another device: put  sync: {serve_url: 192.168.1.20:7878}  in config.yaml, then
-$ tarpi connect <token>
+tarpi connect <token>
 ```
 
-`tarpi serve` prints the token. The link is encrypted by default (`sync: encrypted: true`,
-set it the same on both devices); with `encrypted: false` it is plain TCP, so use it only on
-a network you trust. Whichever copy of a file is newer wins, and the
-older one is kept as `<file>.conflict-<time>`.
+`serve` prints the token; the client remembers it after the first
+`connect <token>`. The link is encrypted by default (`sync: encrypted: true`;
+set it the same on both devices). With `encrypted: false` it is plain TCP —
+use it only on a network you trust. The newer copy of a file wins and the
+older is kept as `<file>.conflict-<time>`.
 
-What gets shared is the serving machine's choice: list kinds under `sync:` in *its*
-`config.yaml` — `items: [chat, api, formatting, system, config, preset]` (`chat` is chats,
-characters, lorebooks and personas together). Left out, it shares `chat`, `api` and
-`system`. A connecting device syncs what the server offers and cannot choose more.
-To move the data down for good instead of syncing, run `tarpi connect --migrate` on
-the other device: it downloads everything offered into its own `~/.config/tarpi/`
-(a differing local file is kept as `<file>.conflict-<time>`) and exits.
+What is shared is the server's choice, via `sync: items:` in its
+`config.yaml` (`chat`, `api`, `formatting`, `system`, `config`, `preset`;
+default `chat`, `api`, `system`). A client cannot ask for more.
+`tarpi connect --migrate` copies the data into this device's own
+`~/.config/tarpi/` instead of syncing, then exits. `--local-api` keeps this
+device's own `api.yaml`.
 
-## something is wrong?
+## troubleshooting
 
-| what you see | what to do |
+| problem | fix |
 | --- | --- |
-| `no API connection` | Type `/api`, set the address, press `s` to save. |
-| the top bar shows the connection in **red** | tarpi can't reach the model. Is the backend running? Press `t` in `/api` to test. |
-| an error mentioning chat completions | Your model is only offered as a chat model: make a **Chat completions** connection in `/api`. |
-| replies are cut short or forget things | Raise *Context size* in `/api` (press `c` to copy the server's size). |
-| `command not found: tarpi` | See [install](#install) above. |
-| `encryption settings do not match` (on `tarpi connect`; `tarpi serve` logs `refused: encryption mismatch`) | `sync: encrypted` is set differently on the two machines. Set it the same (`true` is the default and the safe one) and restart `tarpi serve`. |
-| can't select text with the mouse | Hold **Shift** while selecting. |
-| Shift+Enter does nothing | Your terminal cannot tell Shift+Enter from Enter. Use a terminal with the kitty keyboard protocol. |
+| `no API connection` | `/api`, set the address, `s` |
+| connection red in the top bar | backend unreachable; `t` in `/api` |
+| error mentioning chat completions | use a **Chat completions** connection |
+| replies cut short or forgetful | raise *Context size* in `/api` (`c` copies the server's) |
+| `command not found: tarpi` | `~/.local/bin` is not on PATH |
+| `encryption settings do not match` | set `sync: encrypted` the same on both machines and restart `serve` |
+| can't select text with the mouse | hold Shift |
+| Shift+Enter does nothing | terminal lacks the kitty keyboard protocol |
 
-## more help
+## limits
 
-The full manual is [`docs/REFERENCE.md`](docs/REFERENCE.md). Good places to start:
-
-- [API connection](docs/REFERENCE.md#api-connection-api) and its [OpenAI-compatible](docs/REFERENCE.md#openai-compatible-connections), [OpenRouter](docs/REFERENCE.md#openrouter-connections) and [Ollama](docs/REFERENCE.md#ollama-connections) kinds
-- [Lorebooks](docs/REFERENCE.md#lorebooks), [Formatting](docs/REFERENCE.md#formatting), [Personas](docs/REFERENCE.md#personas), [Author's Note](docs/REFERENCE.md#authors-note), [System prompts](docs/REFERENCE.md#system-prompts)
-- [Importing characters](docs/REFERENCE.md#importing-characters) and [Summarizing a long chat](docs/REFERENCE.md#summarizing-a-long-chat)
-- [Sharing between devices](docs/REFERENCE.md#sharing-between-devices-serve-and-connect)
-- [Keys](docs/REFERENCE.md#keys), [Vim motions](docs/REFERENCE.md#vim-motions-in-the-input-box) and [Configuration](docs/REFERENCE.md#configuration)
-- [Phone / Termux](docs/REFERENCE.md#phone--termux-touch) and [Small screens](docs/REFERENCE.md#small-screens)
-
-## limits (things tarpi does not do)
-
-- No tool calling. On a Chat completions connection the server applies the model's chat template, so tarpi's instruct template is not used (the context template still is).
-- Lorebooks are simple on purpose: plain-text keys, no recursion. Vector memory (`/memory`) is a simple word match, not real embeddings. No group chats. RP presets use the global prompt order (no per-character orders, no group chats, no media inlining).
-- Token counts used to trim old messages are an estimate until the backend reports an exact number.
-- Mouse capture is on. Hold Shift to select text with the terminal's own selection.
+- No tool calling or group chats. On a Chat completions connection the
+  server applies the model's chat template, so tarpi's instruct template is
+  unused (the context template still applies).
+- Lorebooks use plain-text keys and no recursion; vector memory is a word
+  match, not embeddings.
+- RP presets use the global prompt order only.
+- Token counts used for trimming are estimates until the backend reports
+  exact numbers.
 
 ## license
 
-MIT
+MIT. The full manual is [docs/REFERENCE.md](docs/REFERENCE.md).
