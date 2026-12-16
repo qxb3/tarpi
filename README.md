@@ -7,23 +7,24 @@
 **Roleplay from the command line.**
 
 ```
- tarpi 0.14.1  Tarpi/Tarpi01 • User • llamacpp@127.0.0.1:8080
-────────────────────────────────────────────────────────────
+Tarpi/Tarpi01                                              ●
+
  Tarpi
- *Spins around in the chair.* "Finally. I was about to start
- narrating my own life."
+   *Spins around in the chair.* "Finally. I was about to
+   start narrating my own life."
 
  User
- *Drops a bag on the desk.* "Can you help me plan a week of dinners?"
+   *Drops a bag on the desk.* "Can you help me plan a week
+   of dinners?"
 
  Tarpi
- *Cracks knuckles.* "Fine. But you're eating a vegetable.
- Monday: pasta. Yes, tomatoes count."
-────────────────────────────────────────────────────────────
- ┌──────────────────────────────────────────────────────────┐
- │ ❚                                                        │
- └ INSERT ──────────────────────────────────────────────────┘
-                                      3 messages · 412 tokens
+   *Cracks knuckles.* "Fine. But you're eating a vegetable.
+   Monday: pasta. Yes, tomatoes count."
+
+┌──────────────────────────────────────────────────────────┐
+│❚                                                         │
+└─ INSERT ───────────────────────────────────────── Send ↵ ┘
+                                    3 messages · ~412 tokens
 ```
 
 tarpi is a terminal chat client for character cards — the PNG/JSON files
