@@ -2407,6 +2407,19 @@ impl ConfigScreen {
             if self.input.take_quit_req() {
                 quit_after = true;
             }
+            if let Some(force) = self.input.take_quit_only_req() {
+                if force || !self.dirty() {
+                    if force && self.dirty() {
+                        self.discarded = true;
+                    }
+                    quit_after = true;
+                } else {
+                    self.note = Some((
+                        "E37: No write since last change (add ! to override)".to_string(),
+                        true,
+                    ));
+                }
+            }
         } else if matches!(mode, Mode::Normal | Mode::Visual)
             && !ctrl
             && !alt

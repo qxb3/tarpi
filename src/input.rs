@@ -22,6 +22,9 @@ pub struct Input {
     write_req: bool,
     /// `:wq` was run (together with `write_req`): save, then close the window.
     quit_req: bool,
+    /// `:q` (`Some(false)`) or `:q!` (`Some(true)`) was run: close the
+    /// window, refusing unsaved changes unless forced.
+    quit_only_req: Option<bool>,
     /// Cursor position in chars (not bytes).
     pub cursor: usize,
     pub mode: Mode,
@@ -474,6 +477,8 @@ enum Cmd {
     Write,
     /// `:wq` / `:x` — save, then close the window.
     WriteQuit,
+    /// `:q` / `:quit`, or `:q!` / `:quit!` to discard changes and close.
+    Quit { force: bool },
 }
 
 impl Subst {
@@ -678,6 +683,19 @@ fn parse_command(
             return Err(format!("E488: Trailing characters: {}", cmd.trim()));
         }
         return Ok(Some(Cmd::WriteQuit));
+    }
+    if matches!(name.as_str(), "q" | "quit") {
+        if range.is_some() {
+            return Err(format!("E488: Trailing characters: {}", cmd.trim()));
+        }
+        let force = s.get(i) == Some(&'!');
+        if force {
+            i += 1;
+        }
+        if s[i..].iter().any(|c| !c.is_whitespace()) {
+            return Err(format!("E488: Trailing characters: {}", cmd.trim()));
+        }
+        return Ok(Some(Cmd::Quit { force }));
     }
     if !"substitute".starts_with(name.as_str()) {
         return Err(format!("E492: Not an editor command: {}", cmd.trim()));
@@ -932,6 +950,12 @@ impl Input {
     /// is true then too.)
     pub fn take_quit_req(&mut self) -> bool {
         std::mem::take(&mut self.quit_req)
+    }
+
+    /// Was `:q` (`Some(false)`) or `:q!` (`Some(true)`) run since the last
+    /// call? Clears the flag.
+    pub fn take_quit_only_req(&mut self) -> Option<bool> {
+        self.quit_only_req.take()
     }
 
     pub fn copy_config(&mut self, other: &Input) {
@@ -1631,6 +1655,10 @@ impl Input {
             Cmd::WriteQuit => {
                 self.write_req = true;
                 self.quit_req = true;
+                Ok(String::new())
+            }
+            Cmd::Quit { force } => {
+                self.quit_only_req = Some(force);
                 Ok(String::new())
             }
             Cmd::Subst(sub) => {
@@ -2646,6 +2674,28 @@ mod tests {
         assert!(i.take_quit_req());
         type_cmd(&mut i, "wq now");
         assert!(i.run_command().unwrap_err().starts_with("E488"));
+    }
+
+    #[test]
+    fn q_and_q_bang_request_close() {
+        let mut i = vim("abc");
+        type_cmd(&mut i, "q");
+        i.run_command().unwrap();
+        assert_eq!(i.take_quit_only_req(), Some(false));
+        assert!(i.take_quit_only_req().is_none(), "flag is consumed");
+        type_cmd(&mut i, "q!");
+        i.run_command().unwrap();
+        assert_eq!(i.take_quit_only_req(), Some(true));
+        type_cmd(&mut i, "quit");
+        i.run_command().unwrap();
+        assert_eq!(i.take_quit_only_req(), Some(false));
+        type_cmd(&mut i, "quit!");
+        i.run_command().unwrap();
+        assert_eq!(i.take_quit_only_req(), Some(true));
+        type_cmd(&mut i, "q now");
+        assert!(i.run_command().unwrap_err().starts_with("E488"));
+        assert!(!i.take_write_req());
+        assert!(!i.take_quit_req());
     }
 
     #[test]

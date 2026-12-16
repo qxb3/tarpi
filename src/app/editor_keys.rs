@@ -29,6 +29,33 @@ impl App {
                     if self.chat_session.input.take_write_req() {
                         self.commit_edit_to_card().await;
                     }
+                    if let Some(force) = self.chat_session.input.take_quit_only_req() {
+                        if let Some(e) = self.chat_session.editing.as_ref() {
+                            let dirty = self
+                                .chat_session
+                                .chat
+                                .messages()
+                                .get(e.idx)
+                                .is_some_and(|m| crate::chat::mes(m) != self.chat_session.input.text);
+                            if force || !dirty {
+                                self.cancel_edit();
+                            } else {
+                                self.set_status(
+                                    "E37: No write since last change (add ! to override)",
+                                    true,
+                                );
+                            }
+                        } else if force {
+                            // No edit open: `:q!` throws the unsent draft away.
+                            self.chat_session.input.clear();
+                            self.scroll_to_bottom();
+                        } else if !self.chat_session.input.is_empty() {
+                            self.set_status(
+                                "E37: No write since last change (add ! to override)",
+                                true,
+                            );
+                        }
+                    }
                 }
                 _ => {}
             }

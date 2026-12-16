@@ -276,6 +276,7 @@ impl App {
         let mut cmd_result: Option<Result<String, String>> = None;
         let mut write = false;
         let mut quit = false;
+        let mut quit_only: Option<bool> = None;
         let mut clip: Option<String> = None;
         {
             let Some(c) = self.ui.windows.card_modal_mut() else {
@@ -300,6 +301,7 @@ impl App {
                         cmd_result = Some(c.input.run_command());
                         write = c.input.take_write_req();
                         quit = c.input.take_quit_req();
+                        quit_only = c.input.take_quit_only_req();
                     }
                     _ => {}
                 }
@@ -390,6 +392,21 @@ impl App {
         if write {
             // `:w` = Ctrl+S / the Save button (stays open); `:wq` closes too.
             self.save_card_modal(quit).await;
+            return;
+        }
+        if let Some(force) = quit_only {
+            let dirty = self
+                .ui
+                .windows
+                .card_modal()
+                .is_some_and(|c| c.dirty());
+            if force || !dirty {
+                self.cancel_card_modal().await;
+            } else {
+                let msg = "E37: No write since last change (add ! to override)".to_string();
+                self.card_note(msg.clone(), true);
+                self.set_status(msg, true);
+            }
             return;
         }
         match cmd_result {

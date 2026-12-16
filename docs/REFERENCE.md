@@ -133,7 +133,7 @@ Type these in the message box. Type `/` to open a menu of them.
 
 More about two of them:
 
-- **`/config`** opens `config.yaml` with line numbers on the left (a long line that wraps is numbered once; the numbers are left out on a very narrow screen). It uses the same vim modes as the message box when `vim.enabled` is on, including `v` / `V` visual selection and `gc` / `gcc` toggling YAML `#` comments (`#` comments are drawn muted). Tab types two spaces. The spell checker is always off here. **Ctrl+S** (or `:w`, or the Save button) checks the YAML, writes the file and applies it to the running chat at once, with no restart; the window stays open (`:wq` saves and closes). If the YAML has a mistake, the window tells you and nothing is written. Esc cancels (it asks twice when you have unsaved changes). Two settings, `serve_url` and `serve_trust_all`, are only read when `tarpi serve` / `tarpi connect` start.
+- **`/config`** opens `config.yaml` with line numbers on the left (a long line that wraps is numbered once; the numbers are left out on a very narrow screen). It uses the same vim modes as the message box when `vim.enabled` is on, including `v` / `V` visual selection, `gc` / `gcc` toggling YAML `#` comments (`#` comments are drawn muted), and `:q` / `:q!` to close (`:q!` discards changes). Tab types two spaces. The spell checker is always off here. **Ctrl+S** (or `:w`, or the Save button) checks the YAML, writes the file and applies it to the running chat at once, with no restart; the window stays open (`:wq` saves and closes). If the YAML has a mistake, the window tells you and nothing is written. Esc cancels (it asks twice when you have unsaved changes). Two settings, `serve_url` and `serve_trust_all`, are only read when `tarpi serve` / `tarpi connect` start.
 - **`/char-img`** shows the card's picture. In terminals with the Kitty graphics protocol, iTerm2 images or Sixel (kitty, WezTerm, Ghostty, iTerm2, foot, Windows Terminal, mlterm) it is full resolution. Everywhere else, including Termux and tmux, it is drawn with coloured half-block cells, which is coarse. You can force a mode with `TARPI_IMAGE=blocks|kitty|iterm|sixel` (`sixel` is never auto-detected beyond the terminals listed). Any key or click closes it.
 
 ### Choosing a character at start-up
@@ -494,7 +494,7 @@ This kind uses Ollama's own API, `POST /api/generate` (default address `http://1
 - A one-line text (a prefix, a suffix, the separator, ...) gets a small window that grows if the text wraps. Type `\n` for a line break and `\\` for a backslash. Enter accepts it. Quotes and brackets are not auto-closed.
 - The **story string** has real lines. Enter is a new line, and you accept it with **Ctrl+S**.
 - With `vim.enabled`, the window opens in NORMAL mode (press `i`, `a`, `A`, ... to type) and has INSERT / NORMAL / VISUAL modes, every motion and operator, `:` commands such as `:%s/find/new/g`, and the Ctrl+A / E / W keys of the other windows. The current mode shows as a coloured tag on the bottom edge. Without vim modes, it opens ready to type with plain editing.
-- Ctrl+S or `:w` / `:wq` accepts the text. Esc leaves INSERT mode and then cancels (when something changed, the first Esc only warns and a second one drops the change).
+- Ctrl+S or `:w` / `:wq` accepts the text. `:q` closes an unchanged window and refuses if something changed; `:q!` discards changes and closes. Esc leaves INSERT mode and then cancels (when something changed, the first Esc only warns and a second one drops the change).
 - Below the list, a text setting is shown in full, wrapped, with its line breaks as `\\n`.
 
 **The editor checks your work.** *Story string depth* and *Streaming speed* have to be whole numbers from 0 to 9999 (the window stays open until it is). A story string with an `{{#if}}` that is never closed, a stray `{{/if}}` or `{{else}}`, or an `{{#if name}}` that tests a name that is never filled in (a typo such as `{{#if descripton}}`) is kept as typed, with a warning in the status line. *Unsaved changes* is shown only while the settings really differ from what is saved.
@@ -685,6 +685,7 @@ The **Character's note** (SillyTavern's depth prompt, kept in the card as `exten
 | mouse wheel | Scroll the window. |
 | Ctrl+S, `:w` (NORMAL mode, vim modes on), or the **Save** button | Write the changed fields to the card file in `~/.config/tarpi/characters/` (as Card save does). The window stays open. |
 | `:wq` (or `:x`) | The same, then close the window. |
+| `:q` / `:q!` | Close the window; `:q` refuses while there are unsaved changes, `:q!` discards them and closes. |
 | Esc, or the **Cancel** button | Close without saving. |
 
 The other windows with this form (`/persona`, `/system`, `/note`, `/config`) work the same way: Ctrl+S / `:w` / Save only save, `:wq` saves and closes (a new persona or system prompt is created by the first save; later saves update it).
@@ -1142,6 +1143,7 @@ The box starts in INSERT mode (normal typing), also when you open a message to e
 | `:s/find/new/` | The current line only. |
 | `:3,5s/...` `:.,$s/...` `:'<,'>s/...` | Line ranges (`N`, `.` current line, `$` last line, `%` everything). |
 | `:5` | Go to line 5. |
+| `:q` / `:q!` | Close the window, refusing (or with `!`, discarding) unsaved changes. |
 
 - **Flags:** `g` all matches on a line, `i` ignore case, `I` match case (default).
 - **Delimiter:** any character works (`:%s#a/b#c#`). `\/` is a literal `/`.

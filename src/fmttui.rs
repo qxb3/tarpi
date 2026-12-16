@@ -718,6 +718,18 @@ pub(crate) fn multi_edit_key(m: &mut MultiEdit, k: KeyEvent) -> EditEnd {
                 if m.input.take_write_req() | m.input.take_quit_req() {
                     accept = true;
                 }
+                if let Some(force) = m.input.take_quit_only_req() {
+                    if force || m.input.text == m.orig {
+                        // `:q` closes an unchanged window; `:q!` discards
+                        // whatever was edited.
+                        cancel = true;
+                    } else {
+                        m.note = Some((
+                            "E37: No write since last change (add ! to override)".to_string(),
+                            true,
+                        ));
+                    }
+                }
             }
             _ => {}
         }
@@ -1588,6 +1600,31 @@ mod tests {
         let at = (m.text_rect.x + 2, m.text_rect.y);
         assert!(!multi_edit_mouse(&mut m, click(at.0, at.1)));
         assert_eq!(m.input.cursor, before);
+    }
+
+    #[test]
+    fn q_refuses_unsaved_modal_text_and_q_bang_discards_it() {
+        let mut cfg = Input::default();
+        cfg.configure(true, vec![]);
+        let mut m = MultiEdit::open(&cfg, "abc".to_string(), false);
+        let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        // Change the text, then `:q` keeps the window open with E37.
+        assert!(matches!(multi_edit_key(&mut m, key('x')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, key(':')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, key('q')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, enter), EditEnd::Keep));
+        assert!(m.note.as_ref().is_some_and(|(msg, err)| *err && msg.starts_with("E37")));
+        // `:q!` discards the edit and closes the modal.
+        assert!(matches!(multi_edit_key(&mut m, key(':')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, key('q')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, key('!')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, enter), EditEnd::Cancel));
+        // An unchanged window closes with plain `:q`.
+        let mut m = MultiEdit::open(&cfg, "abc".to_string(), false);
+        assert!(matches!(multi_edit_key(&mut m, key(':')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, key('q')), EditEnd::Keep));
+        assert!(matches!(multi_edit_key(&mut m, enter), EditEnd::Cancel));
     }
 
     #[test]
