@@ -123,6 +123,7 @@ impl App {
         }
         self.chat_session.tap_move_cursor = cfg.mouse().tap_to_move_cursor;
         self.chat_session.tap_open_keyboard = cfg.mouse().open_keyboard_on_tap;
+        self.chat_session.input.set_tap_move_cursor(self.chat_session.tap_move_cursor);
         let sep = cfg.msg_separator();
         self.chat_session.msg_sep = if sep.enabled { sep.glyph() } else { None };
         self.runtime.chars_per_token = cfg.chars_per_token.unwrap_or(3.2);

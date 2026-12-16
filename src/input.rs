@@ -65,6 +65,9 @@ pub struct Input {
     comments: bool,
     /// Auto-close quotes, `*`, `` ` `` and brackets while typing (config `autopair`).
     autopair: bool,
+    /// Config `mouse.tap_to_move_cursor`: whether a click/tap in a text window
+    /// moves the cursor (`None` keeps the default, on).
+    tap_move_cursor: Option<bool>,
     /// Keys typed quickly in INSERT mode to reach NORMAL mode (default `qq`).
     normal_keys: Vec<char>,
     /// How many of `normal_keys` were just typed, and when the last one was.
@@ -933,7 +936,18 @@ impl Input {
         self.leader = other.leader;
         self.vim_off = other.vim_off;
         self.autopair = other.autopair;
+        self.tap_move_cursor = other.tap_move_cursor;
         self.normal_keys = other.normal_keys.clone();
+    }
+
+    /// Config `mouse.tap_to_move_cursor`.
+    pub fn set_tap_move_cursor(&mut self, on: bool) {
+        self.tap_move_cursor = Some(on);
+    }
+
+    /// Whether a click/tap inside the text moves the cursor.
+    pub fn tap_move_cursor(&self) -> bool {
+        self.tap_move_cursor.unwrap_or(true)
     }
 
     /// Turn auto-pairing of quotes, `*` and brackets on or off (config `autopair`).

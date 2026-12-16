@@ -105,6 +105,35 @@ impl GreetEdit {
                 if self.cancel_area.contains(pos) {
                     return Action::Cancel;
                 }
+                let inner = Rect::new(
+                    self.window.x.saturating_add(1),
+                    self.window.y.saturating_add(1),
+                    self.window.width.saturating_sub(2),
+                    self.window.height.saturating_sub(2),
+                );
+                let text_area = Rect::new(
+                    inner.x,
+                    inner.y,
+                    inner.width,
+                    inner.height.saturating_sub(1),
+                );
+                if text_area.contains(pos)
+                    && self.edit.input.mode != crate::input::Mode::Command
+                    && self.edit.input.tap_move_cursor()
+                {
+                    let row = self.scroll + (pos.y - text_area.y) as usize;
+                    let col = (pos.x - text_area.x) as usize;
+                    let idx = crate::ui::index_at(
+                        &self.edit.input.text,
+                        text_area.width.max(1) as usize,
+                        row,
+                        col,
+                    );
+                    self.edit.input.cursor = idx.min(self.edit.input.len_chars());
+                    self.edit.input.cancel_pending();
+                    self.edit.input.clamp_normal();
+                    self.follow = true;
+                }
             }
             _ => {}
         }

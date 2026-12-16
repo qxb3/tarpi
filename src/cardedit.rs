@@ -814,6 +814,9 @@ impl CardModal {
             self.follow = true;
             return;
         }
+        if !self.input.tap_move_cursor() {
+            return;
+        }
         let idx = match row {
             Some(r) => {
                 let col = x.saturating_sub(self.text_x) as usize;

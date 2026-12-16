@@ -2328,12 +2328,14 @@ impl ConfigScreen {
             MouseEventKind::Down(MouseButton::Left) => {
                 let pos = Position::new(m.column, m.row);
                 if self.body_rect.contains(pos) {
-                    let row = self.scroll + (m.row - self.body_rect.y) as usize;
-                    let col = (m.column.saturating_sub(self.text_x)) as usize;
-                    self.input.cursor =
-                        crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
-                    self.input.cancel_pending();
-                    self.input.clamp_normal();
+                    if self.input.tap_move_cursor() {
+                        let row = self.scroll + (m.row - self.body_rect.y) as usize;
+                        let col = (m.column.saturating_sub(self.text_x)) as usize;
+                        self.input.cursor =
+                            crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
+                        self.input.cancel_pending();
+                        self.input.clamp_normal();
+                    }
                     self.follow = true;
                 }
             }

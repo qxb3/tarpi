@@ -71,6 +71,9 @@ pub(crate) struct MultiEdit {
     w: usize,
     h: usize,
     total: usize,
+    /// Screen rectangle of the visible text rows (inside the border), for
+    /// clicks and taps that move the cursor.
+    text_rect: Rect,
     /// Esc was pressed with unaccepted changes; Esc again drops them.
     armed: bool,
     pub(crate) note: Option<(String, bool)>,
@@ -123,6 +126,7 @@ impl MultiEdit {
             w: 60,
             h: 10,
             total: 0,
+            text_rect: Rect::default(),
             armed: false,
             note: None,
             hint: None,
@@ -642,8 +646,28 @@ pub(crate) fn multi_edit_scroll(m: &mut MultiEdit, delta: isize) {
     m.follow = false;
 }
 
-/// Mouse wheel scrolling for a text window: returns true when it consumed the
-/// event. Every screen that hosts a `MultiEdit` routes wheel events here.
+/// Move the cursor to a click/tap inside a text window's visible rows.
+fn multi_edit_click(m: &mut MultiEdit, x: u16, y: u16) -> bool {
+    if m.input.mode == Mode::Command || !m.input.tap_move_cursor() {
+        return false;
+    }
+    let pos = Position::new(x, y);
+    if !m.text_rect.contains(pos) {
+        return false;
+    }
+    let row = m.scroll + (y - m.text_rect.y) as usize;
+    let col = (x - m.text_rect.x) as usize;
+    let idx = ui::index_at(&m.input.text, m.w.max(1), row, col);
+    m.input.cursor = idx.min(m.input.len_chars());
+    m.input.cancel_pending();
+    m.input.clamp_normal();
+    m.follow = true;
+    true
+}
+
+/// Mouse scrolling and click/tap-to-move-cursor for a text window. Returns
+/// true when it consumed the event. Every screen hosting a `MultiEdit` routes
+/// mouse events here.
 pub(crate) fn multi_edit_mouse(m: &mut MultiEdit, ev: MouseEvent) -> bool {
     match ev.kind {
         MouseEventKind::ScrollUp => {
@@ -654,6 +678,7 @@ pub(crate) fn multi_edit_mouse(m: &mut MultiEdit, ev: MouseEvent) -> bool {
             multi_edit_scroll(m, 3);
             true
         }
+        MouseEventKind::Down(MouseButton::Left) => multi_edit_click(m, ev.column, ev.row),
         _ => false,
     }
 }
@@ -1029,6 +1054,7 @@ pub(crate) fn draw_multi_marked(
     m.w = iw;
     m.h = rows;
     m.total = lines.len();
+    m.text_rect = Rect::new(rect.x + 1, rect.y + 1, iw as u16, rows as u16);
     if m.follow {
         if cr < m.scroll {
             m.scroll = cr;
@@ -1533,6 +1559,35 @@ mod tests {
             .find(|r| r.contains("note"))
             .expect("modal title row after scroll");
         assert!(top.contains(&format!("{}", m.scroll + 1)), "new scroll indicator: {top:?}");
+    }
+
+    #[test]
+    fn clicking_or_tapping_in_a_modal_text_window_moves_the_cursor() {
+        let mut cfg = Input::default();
+        cfg.configure(false, vec![]);
+        let mut m = MultiEdit::open(&cfg, "abc\ndefgh".to_string(), false);
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        let click = |x: u16, y: u16| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let at = (m.text_rect.x + 1, m.text_rect.y + 1);
+        assert!(multi_edit_mouse(&mut m, click(at.0, at.1)));
+        assert_eq!(m.input.cursor, 5, "second line, second column");
+        assert!(m.follow);
+        // The config switch turns tap-to-move-cursor off.
+        m.input.set_tap_move_cursor(false);
+        let before = m.input.cursor;
+        let at = (m.text_rect.x + 2, m.text_rect.y);
+        assert!(!multi_edit_mouse(&mut m, click(at.0, at.1)));
+        assert_eq!(m.input.cursor, before);
     }
 
     #[test]
