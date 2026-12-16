@@ -895,6 +895,32 @@ fn at_line_start(chars: &[char], i: usize) -> bool {
     i == 0 || chars[i - 1].is_whitespace()
 }
 
+/// Ranges of `text` that are YAML `#` comments (the `/config` editor), as
+/// `(start, end)` char indices. A `#` starts a comment at the beginning of a
+/// line or after whitespace; the line break itself is not included.
+pub fn hash_comment_ranges(text: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut ls = 0usize;
+    while ls <= chars.len() {
+        let mut le = ls;
+        while le < chars.len() && chars[le] != '\n' {
+            le += 1;
+        }
+        for i in ls..le {
+            if chars[i] == '#' && (i == ls || chars[i - 1].is_whitespace()) {
+                out.push((i, le));
+                break;
+            }
+        }
+        if le >= chars.len() {
+            break;
+        }
+        ls = le + 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -902,6 +928,12 @@ mod tests {
     #[test]
     fn comment_ranges_are_char_indices() {
         assert_eq!(comment_ranges("é // ü"), vec![(2, 6)]);
+    }
+
+    #[test]
+    fn hash_comments_are_char_ranges() {
+        assert_eq!(hash_comment_ranges("# top\nx = 1 # note\ny"), vec![(0, 5), (12, 18)]);
+        assert_eq!(hash_comment_ranges("url: http://x/#frag"), Vec::new());
     }
 
     #[test]

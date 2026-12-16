@@ -58,7 +58,7 @@ pub const SECTIONS: &[HelpSection] = &[
             entry!("h j k l w W b B e E 0 ^ $ gg G", "motions; counts work with d / c / y"),
             entry!("x X r dd D cc C yy p P u", "change and yank text; u undoes"),
             entry!("v / V", "VISUAL character / line selection; o swaps ends"),
-            entry!("gcc / gc", "toggle // or /* */ comments (card fields)"),
+            entry!("gcc / gc", "toggle // or /* */ comments (card fields) or # comments (/config)"),
             entry!("%s/find/new/[gi]", "replace in all lines; :s on one line; :3,5s, '<,'>s from VISUAL"),
             entry!("<leader>y", "yank a motion, line or VISUAL selection to the clipboard"),
         ],

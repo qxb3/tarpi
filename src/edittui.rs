@@ -15,7 +15,7 @@ use crate::services::Services;
 use crate::sysprompt;
 use crate::theme;
 use crate::tui::keep_row_visible;
-use crate::ui::{fit_cols, render_status_line, text_preview_rows};
+use crate::ui::{fit_cols, input_row, render_status_line, text_preview_rows};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
@@ -2075,6 +2075,7 @@ impl ConfigScreen {
         input.set_autopair(false);
         input.text = norm_text(text);
         input.cursor = 0;
+        input.set_hash_comments(true);
         input.enter_insert();
         if input.vim_enabled() {
             input.enter_normal();
@@ -2208,6 +2209,14 @@ impl ConfigScreen {
         self.scroll = self.scroll.min(max_scroll);
         let end = (self.scroll + view_h).min(total);
         let dim = Style::default().fg(theme.muted);
+        let sel = if live.is_some() {
+            None
+        } else {
+            self.input.selection()
+        };
+        let found = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
+        let replacing = live.as_ref().is_some_and(|l| l.text.is_some());
+        let comments = crate::cardedit::hash_comment_ranges(&view);
         let mut lines: Vec<Line<'static>> = Vec::new();
         for r in self.scroll..end {
             let start = starts[r];
@@ -2226,9 +2235,18 @@ impl ConfigScreen {
             } else {
                 String::new()
             };
-            let mut spans = vec![Span::styled(num, dim)];
-            spans.push(Span::raw(rows[r].clone()));
-            lines.push(Line::from(spans));
+            let mut row_line = input_row(
+                &rows[r],
+                start,
+                &view_chars,
+                sel,
+                &found,
+                replacing,
+                &[],
+                &comments,
+            );
+            row_line.spans.insert(0, Span::styled(num, dim));
+            lines.push(row_line);
         }
         f.render_widget(Paragraph::new(lines), inner);
         self.cursor_xy = if self.input.mode == Mode::Command {

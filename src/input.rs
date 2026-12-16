@@ -60,9 +60,11 @@ pub struct Input {
     clip: Option<String>,
     /// `true`: no vim modes, the box is plain text editing (config `vim.enabled`).
     vim_off: bool,
-    /// `gc` may toggle `//` comments on whole lines (the card window's text
-    /// fields, which take notes; off in the chat box and the other windows).
+    /// `gc` may toggle comments on whole lines (the card window's text
+    /// fields take `//`, `/config` takes YAML `#`; off elsewhere).
     comments: bool,
+    /// The comment mark is YAML `#` instead of the card's `//` / `/* */`.
+    hash_comments: bool,
     /// Auto-close quotes, `*`, `` ` `` and brackets while typing (config `autopair`).
     autopair: bool,
     /// Config `mouse.tap_to_move_cursor`: whether a click/tap in a text window
@@ -986,11 +988,19 @@ impl Input {
         !self.vim_off
     }
 
-    /// Allow `gc` to toggle `//` comments on whole lines. The card window
-    /// turns this on for its text fields; everywhere else a `//` would just
-    /// be text, so it stays off.
+    /// Allow `gc` to toggle `//` comments (and `/* */` in `v`) on whole
+    /// lines. The card window turns this on for its text fields; everywhere
+    /// else a `//` would just be text, so it stays off.
     pub fn set_comments(&mut self, on: bool) {
         self.comments = on;
+        self.hash_comments = false;
+    }
+
+    /// Allow `gc` to toggle YAML `#` comments (both `v` and `V` comment the
+    /// lines the selection touches), used by `/config`.
+    pub fn set_hash_comments(&mut self, on: bool) {
+        self.comments = on;
+        self.hash_comments = on;
     }
 
     /// Whether `//` and `/* */` comments are recognised and drawn muted here.
@@ -1708,16 +1718,22 @@ impl Input {
         Some((s, e))
     }
 
-    /// `gcc`: toggle `//` line comments on the lines from `ls` to `le` (the
-    /// index of the newline that ends the last line). A line whose first
-    /// non-blank text is `//` loses that mark (and one space after it);
-    /// otherwise each line that is not commented already gets `// ` after its
-    /// indentation. Blank lines are left alone, and when every line is
-    /// commented the whole range is uncommented.
+    /// `gcc`: toggle comment marks (`//` for cards, `#` for YAML) on the
+    /// lines from `ls` to `le` (the index of the newline that ends the last
+    /// line). A line whose first non-blank text is the mark loses it (and one
+    /// space after it); otherwise each line that is not commented already
+    /// gets the mark and a space after its indentation. Blank lines are left
+    /// alone, and when every line is commented the whole range is
+    /// uncommented.
     fn toggle_comments(&mut self, ls: usize, le: usize) {
         if !self.comments {
             return;
         }
+        let marker: &[char] = if self.hash_comments {
+            &['#']
+        } else {
+            &['/', '/']
+        };
         let ch = self.chars();
         let len = ch.len();
         let ls = ls.min(len);
@@ -1737,7 +1753,7 @@ impl Input {
                 .iter()
                 .position(|c| !c.is_whitespace())
                 .unwrap_or(line.len());
-            i + 1 < line.len() && line[i] == '/' && line[i + 1] == '/'
+            i < line.len() && line[i..].starts_with(marker)
         };
         let blank = |line: &[char]| line.iter().all(|c| c.is_whitespace());
         let mut found = false;
@@ -1763,8 +1779,8 @@ impl Input {
             let indent = line.iter().take_while(|c| c.is_whitespace()).count();
             let rest = &line[indent..];
             let text: String = if all {
-                // Drop the `//` and one space after it.
-                let cut = rest.get(2..).unwrap_or(&[]);
+                // Drop the mark and one space after it.
+                let cut = rest.get(marker.len()..).unwrap_or(&[]);
                 let cut = if cut.first() == Some(&' ') {
                     &cut[1..]
                 } else {
@@ -1772,12 +1788,11 @@ impl Input {
                 };
                 line[..indent].iter().chain(cut).collect()
             } else {
-                line[..indent]
-                    .iter()
-                    .copied()
-                    .chain("// ".chars())
-                    .chain(rest.iter().copied())
-                    .collect()
+                let mut text: String = line[..indent].iter().collect();
+                text.extend(marker.iter());
+                text.push(' ');
+                text.extend(rest.iter());
+                text
             };
             lines.push(text);
         }
@@ -1893,16 +1908,17 @@ impl Input {
                 let ch = self.chars();
                 self.cursor = first_nonblank(&ch, 0);
             } else if p == 'g' && c == 'c' && self.comments {
-                // `gc` in VISUAL mode: characterwise (`v`) wraps the
-                // selection in `/* */`, linewise (`V`) toggles `//` on the
-                // lines it covers.
+                // `gc` in VISUAL mode: card fields wrap a characterwise (`v`)
+                // selection in `/* */` and toggle `//` on linewise (`V`)
+                // lines; YAML has only `#` line comments, so both `v` and `V`
+                // comment the lines the selection touches.
                 let ch = self.chars();
-                if self.vis_line {
-                    let (ls, le) = self.visual_lines(&ch);
-                    self.toggle_comments(ls, le);
-                } else {
+                if !self.hash_comments && !self.vis_line {
                     let (s, e, _) = self.visual_bounds(&ch);
                     self.toggle_block_comment(s, e);
+                } else {
+                    let (ls, le) = self.visual_lines(&ch);
+                    self.toggle_comments(ls, le);
                 }
                 self.exit_visual();
             } else if p == 'i' || p == 'a' {
@@ -2829,6 +2845,31 @@ mod tests {
         i.cursor = 0;
         keys(&mut i, "Vjgc");
         assert_eq!(i.text, "// a\n  // b");
+    }
+
+    #[test]
+    fn hash_comments_work_with_gcc_visual_and_v_line() {
+        let mut i = vim("# one\ntwo\nthree");
+        i.set_hash_comments(true);
+        i.cursor = 0;
+        keys(&mut i, "gcc");
+        assert_eq!(i.text, "one\ntwo\nthree");
+        keys(&mut i, "gcc");
+        assert_eq!(i.text, "# one\ntwo\nthree");
+        // V linewise comments the covered lines with `#`.
+        i.cursor = 0;
+        keys(&mut i, "Vjgc");
+        assert_eq!(i.text, "# one\n# two\nthree");
+        // Characterwise `v` also comments the touched lines with `#`.
+        let mut i = vim("aa\nbb\ncc");
+        i.set_hash_comments(true);
+        i.cursor = 1;
+        keys(&mut i, "vjgc");
+        assert_eq!(i.text, "# aa\n# bb\ncc");
+        // Selecting the same lines takes them back off.
+        i.cursor = 1;
+        keys(&mut i, "vjgc");
+        assert_eq!(i.text, "aa\nbb\ncc");
     }
 
     #[test]

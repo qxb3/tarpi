@@ -133,7 +133,7 @@ Type these in the message box. Type `/` to open a menu of them.
 
 More about two of them:
 
-- **`/config`** opens `config.yaml` with line numbers on the left (a long line that wraps is numbered once; the numbers are left out on a very narrow screen). It uses the same vim modes as the message box when `vim.enabled` is on. Tab types two spaces. The spell checker is always off here. **Ctrl+S** (or `:w`, or the Save button) checks the YAML, writes the file and applies it to the running chat at once, with no restart; the window stays open (`:wq` saves and closes). If the YAML has a mistake, the window tells you and nothing is written. Esc cancels (it asks twice when you have unsaved changes). Two settings, `serve_url` and `serve_trust_all`, are only read when `tarpi serve` / `tarpi connect` start.
+- **`/config`** opens `config.yaml` with line numbers on the left (a long line that wraps is numbered once; the numbers are left out on a very narrow screen). It uses the same vim modes as the message box when `vim.enabled` is on, including `v` / `V` visual selection and `gc` / `gcc` toggling YAML `#` comments (`#` comments are drawn muted). Tab types two spaces. The spell checker is always off here. **Ctrl+S** (or `:w`, or the Save button) checks the YAML, writes the file and applies it to the running chat at once, with no restart; the window stays open (`:wq` saves and closes). If the YAML has a mistake, the window tells you and nothing is written. Esc cancels (it asks twice when you have unsaved changes). Two settings, `serve_url` and `serve_trust_all`, are only read when `tarpi serve` / `tarpi connect` start.
 - **`/char-img`** shows the card's picture. In terminals with the Kitty graphics protocol, iTerm2 images or Sixel (kitty, WezTerm, Ghostty, iTerm2, foot, Windows Terminal, mlterm) it is full resolution. Everywhere else, including Termux and tmux, it is drawn with coloured half-block cells, which is coarse. You can force a mode with `TARPI_IMAGE=blocks|kitty|iterm|sixel` (`sixel` is never auto-detected beyond the terminals listed). Any key or click closes it.
 
 ### Choosing a character at start-up
@@ -1100,7 +1100,7 @@ The box starts in INSERT mode (normal typing), also when you open a message to e
 | `i` `a` `I` `A` `o` `O` | Back to INSERT (at / after cursor, line start / end, new line below / above). |
 | `h` `j` `k` `l` `w` `W` `b` `B` `e` `E` `0` `^` `$` `gg` `G` | Move (counts work: `3w`; capitals are WORD motions). |
 | `x` `X` `r<c>` | Delete char / char before / replace char. |
-| `gcc` | Toggle `//` comments on the current line (a count does that many lines). Only in `/char`, whose text fields take comments. |
+| `gcc` | Toggle comments on the current line (a count does that many lines): `//` in `/char` text fields, `#` in `/config`. |
 | `dd` `cc` `yy` `D` `C` `S` `s` | Line and to-end-of-line operations. |
 | `d` `c` `y` + `w` `W` `e` `E` `b` `B` `$` `0` `^` `h` `l` | Operator + motion (`dw`, `cW`, `y$`, ...). |
 | `d` `c` `y` + `i` / `a` + an object | Text objects: `iw` `aw` `iW` `aW` (word), `i"` `a"` `i'` `a'` ``i` `` ``a` `` (quotes, on the line), `i*` `a*` (the `*narration*` around the cursor, within the paragraph), `i(` `a(` `ib` `ab` / `i[` `a[` / `i{` `a{` `iB` `aB` / `i<` `a<` (brackets, nested, over several lines). `ci"` changes the text inside the quotes, `da(` deletes a bracket pair with its brackets, `yiw` yanks a word. `i` is the inside, `a` also takes the marks (and the spaces after a word or quote). When the cursor is before a quote pair on the line, the next pair is used. |
@@ -1123,7 +1123,7 @@ The box starts in INSERT mode (normal typing), also when you open a message to e
 | `y` `Y` | Yank the selection (`Y`: whole lines). |
 | `<leader>y` `<leader>Y` | Same, and copy to the system clipboard. |
 | `c` `s` | Change the selection (`C` `S` `R`: whole lines). |
-| `gc` | Comment the selection (`/char` only): with `v`, wrap it in a `/* */` block comment; with `V`, toggle `//` on the lines it covers. Running it again takes the marks off. |
+| `gc` | Comment the selection: in `/char`, `v` wraps it in a `/* */` block comment and `V` toggles `//` on its lines; in `/config`, both `v` and `V` toggle `#` on the lines the selection touches. Running it again takes the marks off. |
 | `p` `P` | Replace the selection with the register (`p` keeps the replaced text in the register). |
 | `i` / `a` + an object | Select a text object (`viw`, `vi"`, `va(`, `vi*`, ... as in the table above). |
 | `o` | Jump to the other end of the selection. |

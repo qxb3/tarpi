@@ -33,7 +33,7 @@ mod widgets;
 
 pub use self::card::draw_card_modal;
 pub use self::chat::draw_chat;
-pub use self::editor::{index_at, layout_input, text_preview_rows, vertical_target};
+pub use self::editor::{index_at, input_row, layout_input, text_preview_rows, vertical_target};
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
 pub use self::preset::draw_preset_screen;
 pub use self::prose::{branch_zone, message_lines_colored, strip_markup, swipe_zone};
