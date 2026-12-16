@@ -273,8 +273,6 @@ impl<'a> InputBox<'a> {
             if self.narrow { "Save" } else { " Save " }
         } else if self.app.is_generating() {
             if self.narrow { "Stop" } else { " Stop " }
-        } else if self.narrow {
-            "Send"
         } else {
             " Send \u{21b5} "
         }

@@ -695,6 +695,19 @@ mod tests {
         assert!(!m.hits.is_empty());
     }
     #[test]
+    fn send_keeps_the_enter_glyph_at_every_terminal_width() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        for width in [10, 20, 44, 59, 60, 80, 99, 100, 120] {
+            let text = screen(&mut app, width, 24);
+            assert!(
+                text.contains('\u{21b5}'),
+                "enter glyph missing from Send at width {width}: {text}"
+            );
+        }
+    }
+
+    #[test]
     fn startup_character_screen_is_borderless_with_the_mark_above_the_list() {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();
