@@ -149,7 +149,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 mod tests {
     use super::*;
     use crate::app::App;
-    use crate::character::Character;
     use crate::chat::{self, ChatState};
     use crate::theme::{self};
     use ratatui::backend::{Backend, TestBackend};
@@ -170,7 +169,7 @@ mod tests {
             "first_mes": "*waves.* \"Hello there.\"",
             "avatar": "Tarpi.png"
         });
-        let character = Character::from_value(&card);
+        let character = crate::character::Card::from_raw(&card, "Tarpi.png").into_character();
         let mut state = ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01");
         state.messages.push(chat::greeting_message(
             "Tarpi",

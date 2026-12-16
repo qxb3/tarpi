@@ -103,7 +103,7 @@ impl App {
             return;
         }
         let ids: Vec<String> = match chatstore::list_async(&self.services, &self.chat.avatar).await {
-            Ok(list) => list.iter().map(chat::file_id).collect(),
+            Ok(list) => list.iter().map(|c| c.file_id.clone()).collect(),
             Err(_) => vec![self.chat.file.clone()],
         };
         let file = chat::next_chat_name(&self.character.name, &ids);
@@ -196,7 +196,7 @@ impl App {
         // one, or all that are left when no branch remains.
         let mut gone: Vec<String> = Vec::new();
         if let Ok(chats) = chatstore::list_async(&self.services, &self.chat.avatar).await {
-            let ids: Vec<String> = chats.iter().map(chat::file_id).collect();
+            let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
             let mut backups = chat::backups_of(&self.chat.file, &ids);
             if left >= 2 {
                 backups = backups.into_iter().last().into_iter().collect();

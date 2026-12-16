@@ -58,14 +58,6 @@ pub fn jf64(v: &Value, key: &str, default: f64) -> f64 {
     }
 }
 
-/// The array at `key` (cloned), or an empty one.
-pub fn jarr(v: &Value, key: &str) -> Vec<Value> {
-    v.get(key)
-        .and_then(|x| x.as_array())
-        .cloned()
-        .unwrap_or_default()
-}
-
 // ------------------------------------------------------------------- writes
 
 /// `v` as an object, replacing a non-object (and a null) with `{}`; returns it
@@ -101,8 +93,6 @@ mod tests {
         assert_eq!(jf64(&v, "f", 0.0), 1.5);
         assert_eq!(jf64(&v, "n", 0.0), 3.0);
         assert!(jbool(&v, "b", false));
-        assert_eq!(jarr(&v, "a").len(), 2);
-        assert!(jarr(&v, "missing").is_empty());
     }
 
     #[test]

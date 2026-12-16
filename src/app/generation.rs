@@ -23,7 +23,7 @@ impl App {
             _ => (history_all.to_vec(), None),
         };
         textgen::PromptInputs {
-            config: self.config.settings().prompt(),
+            config: self.config.prompt().clone(),
             ch: self.character.clone(),
             user_name: self.config.user_name().to_string(),
             persona: self.config.persona_text().to_string(),
@@ -194,7 +194,7 @@ impl App {
         // The stream is guarded already; this makes sure no control token is
         // ever saved in a message, whatever way the text got here.
         let mut out = chat::tidy(&crate::leakguard::scrub(text));
-        if self.config.settings().api().is_textgen() {
+        if self.config.api().is_textgen() {
             let name_prefix = format!("{}:", self.character.name);
             if let Some(rest) = out.strip_prefix(name_prefix.as_str()) {
                 out = rest.trim_start().to_string();
@@ -210,11 +210,11 @@ impl App {
     /// (`streaming_speed` in `/formatting`; 0 = as fast as it arrives).
     /// Display only: the received text is never held back from saving.
     pub(super) fn streaming_speed(&self) -> usize {
-        self.config.settings().power_user().streaming_speed
+        self.config.power_user().streaming_speed
     }
 
     pub(super) fn trims_sentences(&self) -> bool {
-        self.config.settings().power_user().trim_sentences
+        self.config.power_user().trim_sentences
     }
 
     /// The old text plus the new chunk, or `None` when nothing was added.
@@ -236,7 +236,7 @@ impl App {
             return None;
         }
         let mut out = chat::join_continuation(orig, &chunk);
-        if self.config.settings().api().is_textgen() && self.trims_sentences()
+        if self.config.api().is_textgen() && self.trims_sentences()
         {
             out = textgen::trim_to_end_sentence(&out);
         }

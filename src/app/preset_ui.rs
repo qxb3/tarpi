@@ -278,7 +278,7 @@ impl App {
     /// Whether preset display transforms render natively (`native`) or
     /// the model's raw text is shown (`raw`, `/formatting` Display).
     pub(super) fn preset_display_native(&self) -> bool {
-        self.config.settings().power_user().preset_display != "raw"
+        self.config.power_user().preset_display != "raw"
     }
 
     /// One saved message's display text: name macros substituted, then

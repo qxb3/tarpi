@@ -32,12 +32,12 @@ impl App {
         if !self.stamp_current(&stamp) {
             return;
         }
-        let mut sorted: Vec<&Value> = list.iter().collect();
+        let mut sorted: Vec<&crate::character::Card> = list.iter().collect();
         sorted.sort_by_key(|c| crate::char_display_name(c).to_lowercase());
         let items: Vec<PickItem> = sorted
             .into_iter()
             .map(|c| {
-                let avatar = jstr(c, "avatar");
+                let avatar = c.avatar().to_string();
                 PickItem {
                     label: format!(
                         "{}{}",
@@ -81,7 +81,7 @@ impl App {
             editable: false,
         }];
         for c in &chats {
-            let id = chat::file_id(c);
+            let id = c.file_id.clone();
             // The `_before-summary` copies are kept out of sight.
             if chat::is_summary_backup(&id) {
                 continue;
@@ -89,7 +89,7 @@ impl App {
             items.push(PickItem {
                 detail: format!(
                     "{} {} \u{b7} {}",
-                    ji64(c, "chat_items", 0),
+                    c.chat_items,
                     if narrow { "msgs" } else { "messages" },
                     crate::when(c)
                 ),
@@ -211,7 +211,7 @@ impl App {
             .await
             .map(|l| {
                 l.iter()
-                    .filter(|c| !chat::is_summary_backup(&chat::file_id(c)))
+                    .filter(|c| !chat::is_summary_backup(&c.file_id))
                     .count()
             })
             .unwrap_or(0);
@@ -290,7 +290,7 @@ impl App {
             let avatar = self.chat.avatar.clone();
             let mut names = vec![key.to_string()];
             if let Ok(chats) = chatstore::list_async(&self.services, &avatar).await {
-                let ids: Vec<String> = chats.iter().map(chat::file_id).collect();
+                let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
                 names.extend(chat::backups_of(key, &ids));
             }
             for name in names {

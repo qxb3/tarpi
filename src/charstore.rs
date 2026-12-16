@@ -15,8 +15,8 @@
 //! expects (`name`, `data.*`, `avatar`, `fav`); see [`normalize`]. Cards are
 //! only rewritten when a field is edited (`/char`, Card save).
 
+use crate::character::Card;
 use crate::config;
-use crate::jv::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -24,17 +24,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-
-/// Fields a V2 card also keeps at the top level (as SillyTavern writes them).
-const TOP_FIELDS: [&str; 7] = [
-    "name",
-    "description",
-    "personality",
-    "scenario",
-    "first_mes",
-    "mes_example",
-    "creator_notes",
-];
 
 fn dir() -> Result<PathBuf> {
     config::characters_dir().ok_or_else(|| anyhow!("no config directory on this system"))
@@ -192,8 +181,13 @@ pub fn raw_card(bytes: &[u8]) -> Result<Value> {
 
 /// The character name in a card's bytes, after normalization.
 pub fn card_name(bytes: &[u8]) -> Result<String> {
-    let card = normalize(&raw_card(bytes)?);
-    Ok(jstr(&card, "name"))
+    let card = Card::from_raw(&raw_card(bytes)?, "");
+    Ok(card.name().to_string())
+}
+
+/// A card parsed from raw bytes (used by the lorebook importer).
+pub fn card_from_bytes(bytes: &[u8]) -> Result<Card> {
+    Ok(Card::from_raw(&raw_card(bytes)?, ""))
 }
 
 /// Check that `bytes` is a PNG with a usable card inside (the same reading
@@ -246,91 +240,6 @@ fn looks_like_card(v: &Value) -> bool {
         && (v.get("spec").is_some()
             || v.get("name").and_then(|x| x.as_str()).is_some()
             || v.get("char_name").and_then(|x| x.as_str()).is_some())
-}
-
-fn is_true(v: Option<&Value>) -> bool {
-    match v {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => s == "true",
-        _ => false,
-    }
-}
-
-/// A V1 or Pygmalion card as a V2 one.
-fn upgrade(raw: &Value) -> Value {
-    let s = |k: &str| jstr(raw, k);
-    let (name, description, personality, scenario, first_mes, mes_example) =
-        if raw.get("char_name").is_some() && raw.get("name").is_none() {
-            (
-                s("char_name"),
-                s("char_persona"),
-                String::new(),
-                s("world_scenario"),
-                s("char_greeting"),
-                s("example_dialogue"),
-            )
-        } else {
-            (
-                s("name"),
-                s("description"),
-                s("personality"),
-                s("scenario"),
-                s("first_mes"),
-                s("mes_example"),
-            )
-        };
-    json!({
-        "spec": "chara_card_v2",
-        "spec_version": "2.0",
-        "name": name,
-        "description": description,
-        "personality": personality,
-        "scenario": scenario,
-        "first_mes": first_mes,
-        "mes_example": mes_example,
-        "creator_notes": s("creatorcomment"),
-        "fav": is_true(raw.get("fav")),
-        "data": {
-            "name": name,
-            "description": description,
-            "personality": personality,
-            "scenario": scenario,
-            "first_mes": first_mes,
-            "mes_example": mes_example,
-            "creator_notes": s("creatorcomment"),
-            "system_prompt": "",
-            "post_history_instructions": "",
-            "alternate_greetings": [],
-            "tags": [],
-            "creator": "",
-            "character_version": "",
-            "extensions": {},
-        },
-    })
-}
-
-/// Any supported card as a V2 / V3 one with a `data` block. V2 and V3 cards are
-/// kept as they are; V1 and Pygmalion cards are converted. `fav` and the
-/// top-level `name` are filled in.
-pub fn normalize(raw: &Value) -> Value {
-    let spec = raw.get("spec").and_then(|s| s.as_str()).unwrap_or("");
-    let has_data = raw.get("data").map(|d| d.is_object()).unwrap_or(false);
-    let mut v = if spec.starts_with("chara_card_v") && has_data {
-        raw.clone()
-    } else {
-        upgrade(raw)
-    };
-    let fav = is_true(raw.get("fav"))
-        || is_true(raw.get("data").and_then(|d| d.get("extensions")).and_then(|e| e.get("fav")));
-    let data_name = v
-        .get("data")
-        .map(|d| jstr(d, "name"))
-        .unwrap_or_default();
-    v["fav"] = json!(fav);
-    if jstr(&v, "name").trim().is_empty() {
-        v["name"] = json!(data_name);
-    }
-    v
 }
 
 // ---- the folder ------------------------------------------------------------
@@ -414,7 +323,7 @@ pub fn name_taken(name: &str) -> bool {
     !n.is_empty()
         && list()
             .iter()
-            .any(|c| jstr(c, "name").trim().eq_ignore_ascii_case(n))
+            .any(|c| c.name().trim().eq_ignore_ascii_case(n))
 }
 
 /// The name and file stem a card that is imported again gets: `<name>-1`
@@ -455,16 +364,15 @@ fn read_card(path: &Path, png: bool) -> Result<(Value, bool, Vec<u8>)> {
 
 /// One card in the shape the rest of tarpi reads (`avatar`, `name`, `fav`,
 /// `data.*`).
-pub fn get(avatar: &str) -> Result<Value> {
+pub fn get(avatar: &str) -> Result<Card> {
     let (path, png) = path_for(avatar)?;
     let (raw, _, _) = read_card(&path, png)?;
-    let mut v = normalize(&raw);
-    v["avatar"] = json!(format!("{}.png", stem_of(avatar)));
-    Ok(v)
+    let avatar = format!("{}.png", stem_of(avatar));
+    Ok(Card::from_raw(&raw, &avatar))
 }
 
 /// Every card in the folder (files that are not cards are left out).
-pub fn list() -> Vec<Value> {
+pub fn list() -> Vec<Card> {
     let Ok(d) = dir() else {
         return Vec::new();
     };
@@ -502,29 +410,31 @@ pub fn image(avatar: &str) -> Result<Vec<u8>> {
 pub fn set_field(avatar: &str, field: &str, value: &Value) -> Result<()> {
     let (path, png) = path_for(avatar)?;
     let (raw, had_v3, bytes) = read_card(&path, png)?;
-    let mut card = normalize(&raw);
-    if field == "depth_prompt" {
-        // The Character's Note lives in `data.extensions.depth_prompt`.
-        if let Some(data) = card.get_mut("data").and_then(|d| d.as_object_mut()) {
-            let ext = data
-                .entry("extensions".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if !ext.is_object() {
-                *ext = serde_json::json!({});
-            }
-            ext["depth_prompt"] = value.clone();
-        }
-    } else if let Some(data) = card.get_mut("data").and_then(|d| d.as_object_mut()) {
-        data.insert(field.to_string(), value.clone());
-    }
-    if TOP_FIELDS.contains(&field) {
-        card[field] = value.clone();
-    }
-    if png {
-        crate::store::write_atomic(&path, &rewrite_png(&bytes, &card, had_v3)?, None)
+    let mut card = Card::from_raw(&raw, avatar);
+    card.set_field(field, value);
+    write_card_at(&path, png, had_v3, &bytes, &card)
+}
+
+/// Write `card` back to its file: PNG keeps its picture, JSON is pretty V2.
+pub fn write_card(card: &Card) -> Result<()> {
+    let avatar = card.avatar();
+    let (path, png) = path_for(avatar)?;
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    let had_v3 = if png {
+        read_png_card(&bytes).map(|(_, v3)| v3).unwrap_or(false)
     } else {
-        let text = serde_json::to_string_pretty(&card).context("writing the card")?;
-        crate::store::write_atomic(&path, text.as_bytes(), None)
+        false
+    };
+    write_card_at(&path, png, had_v3, &bytes, card)
+}
+
+fn write_card_at(path: &Path, png: bool, had_v3: bool, bytes: &[u8], card: &Card) -> Result<()> {
+    let value = card.to_value();
+    if png {
+        crate::store::write_atomic(path, &rewrite_png(bytes, &value, had_v3)?, None)
+    } else {
+        let text = serde_json::to_string_pretty(&value).context("writing the card")?;
+        crate::store::write_atomic(path, text.as_bytes(), None)
     }
 }
 
@@ -576,8 +486,8 @@ pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) 
     if !looks_like_card(&raw) {
         bail!("this is not a character card");
     }
-    let mut card = normalize(&raw);
-    let mut name = jstr(&card, "name");
+    let mut card = Card::from_raw(&raw, "");
+    let mut name = card.name().to_string();
     let d = dir()?;
     // A renamed duplicate is written with its new name in the card itself.
     let mut rewritten: Option<Vec<u8>> = None;
@@ -605,14 +515,11 @@ pub fn save(bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) 
             } else {
                 let (display, stem) = duplicate_name(&name, hint);
                 name = display;
-                card["name"] = json!(name.clone());
-                if let Some(data) = card.get_mut("data").and_then(|d| d.as_object_mut()) {
-                    data.insert("name".to_string(), json!(name.clone()));
-                }
+                card.rename(&name);
                 rewritten = Some(if png {
-                    rewrite_png(bytes, &card, had_v3)?
+                    rewrite_png(bytes, &card.to_value(), had_v3)?
                 } else {
-                    serde_json::to_vec_pretty(&card).context("writing the card")?
+                    serde_json::to_vec_pretty(&card.to_value()).context("writing the card")?
                 });
                 stem
             }
@@ -687,7 +594,7 @@ then rewrite it in a new language out of spite like a normal person.\n\
 /// Async facades: directory-level charstore operations run
 /// serialized on the charstore store worker, off the UI task. The sync
 /// bodies keep all the rules; these only change where they execute.
-pub async fn list_async(services: &crate::services::Services) -> Vec<Value> {
+pub async fn list_async(services: &crate::services::Services) -> Vec<Card> {
     services
         .charstore
         .run(|| Ok(list()))
@@ -698,7 +605,7 @@ pub async fn list_async(services: &crate::services::Services) -> Vec<Value> {
 pub async fn get_async(
     services: &crate::services::Services,
     avatar: &str,
-) -> Result<Value> {
+) -> Result<Card> {
     let avatar = avatar.to_string();
     services
         .charstore
@@ -732,6 +639,17 @@ pub async fn set_field_async(
     services
         .charstore
         .run(move || set_field(&avatar, &field, &value).map_err(|e| format!("{e:#}")))
+        .await
+        .map_err(|e| anyhow!(e))
+}
+
+pub async fn write_card_async(
+    services: &crate::services::Services,
+    card: Card,
+) -> Result<()> {
+    services
+        .charstore
+        .run(move || write_card(&card).map_err(|e| format!("{e:#}")))
         .await
         .map_err(|e| anyhow!(e))
 }

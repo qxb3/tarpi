@@ -22,6 +22,7 @@ pub(super) struct Seed {
     pub persona_snapshot: crate::persona::Persona,
     pub sysprompt_snapshot: Option<crate::sysprompt::SysPrompt>,
     pub formatting_snapshot: Formatting,
+    pub runtime: crate::settings::PromptConfig,
     pub hist: History,
     pub chat_writer: WriterHandle,
     pub model: String,
@@ -32,10 +33,24 @@ pub(super) struct Seed {
 impl Seed {
     /// Read the world: the active persona, preset and system prompt, the
     /// prompt history, and a writer for the chat's file.
-    pub(super) fn read(settings: &Settings, chat: &ChatState, services: &Services) -> Seed {
+    pub(super) fn read(chat: &ChatState, services: &Services) -> Seed {
         let p = crate::persona::current();
-        let pi = settings.persona();
-        let (source, model, label) = backend_info(settings);
+        let sys = crate::sysprompt::current();
+        let formatting = Formatting::load().ok().flatten().unwrap_or_default();
+        let pi = crate::settings::PersonaInjection {
+            description: p.description.clone(),
+            position: p.position,
+            depth: p.depth,
+            role: p.role,
+            lorebook: p.lorebook.clone(),
+        };
+        let runtime = crate::settings::PromptConfig::from_domain(
+            &pi,
+            crate::settings::SysPromptSettings::from_prompt(sys.as_ref()),
+            &formatting,
+            crate::settings::ApiSettings::from_connection(None),
+        );
+        let (source, model, label) = backend_info(&runtime.api);
         Seed {
             user_name: p.name.clone(),
             persona_title: p.title.clone(),
@@ -43,8 +58,9 @@ impl Seed {
             persona_position: pi.position,
             preset: crate::preset::current(),
             persona_snapshot: p,
-            sysprompt_snapshot: crate::sysprompt::current(),
-            formatting_snapshot: Formatting::load().ok().flatten().unwrap_or_default(),
+            sysprompt_snapshot: sys,
+            formatting_snapshot: formatting,
+            runtime,
             hist: History::load(),
             chat_writer: services.writer_for(
                 &crate::chatstore::path_for(&chat.avatar, &chat.file)
@@ -67,7 +83,11 @@ impl Seed {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let p = crate::persona::initial();
         let pi = settings.persona();
-        let (source, model, label) = backend_info(settings);
+        let formatting = Formatting::default();
+        // Test construction: parse the legacy settings value through the
+        // adapter so tests can seed display/power overrides directly.
+        let runtime = settings.prompt();
+        let (source, model, label) = backend_info(&runtime.api);
         Seed {
             user_name: p.name.clone(),
             persona_title: p.title.clone(),
@@ -76,7 +96,8 @@ impl Seed {
             preset: None,
             persona_snapshot: p,
             sysprompt_snapshot: None,
-            formatting_snapshot: Formatting::default(),
+            formatting_snapshot: formatting,
+            runtime,
             hist: History::at(None),
             chat_writer: services.writer_for(
                 &std::env::temp_dir().join(format!("tarpi-test-chat-{n}.jsonl")),
@@ -92,7 +113,6 @@ impl App {
     /// Build the screen from an already-read seed. Nothing here touches the
     /// filesystem or the config directory.
     pub(super) fn assemble(
-        settings: Settings,
         character: Character,
         chat: ChatState,
         gen_tx: Sender<GenMsg>,
@@ -109,6 +129,7 @@ impl App {
             persona_snapshot,
             sysprompt_snapshot,
             formatting_snapshot,
+            runtime,
             hist,
             chat_writer,
             model,
@@ -119,7 +140,7 @@ impl App {
         let backend = Backend::new(&services);
         let files = FileSnapshots::new(persona_snapshot, sysprompt_snapshot, formatting_snapshot);
         let config = ConfigState::new(
-            settings,
+            runtime,
             files,
             user_name,
             persona_title,
@@ -205,7 +226,7 @@ mod tests {
             avatar: "Tarpi.png".to_string(),
             char_name: "Tarpi".to_string(),
             file: "Tarpi01".to_string(),
-            header: serde_json::json!({}),
+            header: crate::chat::ChatMetadata::from(serde_json::json!({})),
             messages: Vec::new(),
         }
     }

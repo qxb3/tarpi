@@ -205,8 +205,7 @@ impl App {
     pub(super) async fn write_greeting_to_card(&mut self, slot: GreetingSlot, text: &str) -> anyhow::Result<()> {
         let avatar = self.character.avatar.clone();
         // Read the card fresh: it may have been edited since the chat opened.
-        let full = charstore::get_async(&self.services, &avatar).await?;
-        let data = full.get("data").cloned().unwrap_or(Value::Null);
+        let mut card = charstore::get_async(&self.services, &avatar).await?;
         // The chat shows {{char}} / {{user}} already replaced. Put them back
         // if the card text used them, so the card keeps working with any persona.
         let unsubst = |raw: &str| -> String {
@@ -235,46 +234,31 @@ impl App {
         };
         match slot {
             GreetingSlot::First => {
-                let raw = {
-                    let d = jstr(&data, "first_mes");
-                    if d.trim().is_empty() { jstr(&full, "first_mes") } else { d }
-                };
+                let raw = card.first_mes().to_string();
                 let value = unsubst(&raw);
-                charstore::set_field_async(&self.services, &avatar, "first_mes", &Value::String(value.clone())).await?;
+                card.set_first_mes(&value);
+                charstore::write_card_async(&self.services, card).await?;
                 self.character.first_mes = value;
             }
             GreetingSlot::Alt(n) => {
-                let mut arr: Vec<Value> = data
-                    .get("alternate_greetings")
-                    .or_else(|| full.get("alternate_greetings"))
-                    .and_then(|a| a.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                // `n` counts non-empty greetings only; find it in the raw list.
-                let pos = arr
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, g)| g.as_str().map(|t| !t.trim().is_empty()).unwrap_or(false))
-                    .nth(n)
-                    .map(|(i, _)| i)
-                    .ok_or_else(|| anyhow::anyhow!("that alternate greeting is no longer on the card"))?;
-                let raw = arr[pos].as_str().unwrap_or("").to_string();
+                let mut arr = card.alternate_greetings().to_vec();
+                if n >= arr.len() {
+                    return Err(anyhow::anyhow!("that alternate greeting is no longer on the card"));
+                }
+                let raw = arr[n].clone();
                 let value = unsubst(&raw);
-                arr[pos] = Value::String(value.clone());
-                charstore::set_field_async(&self.services, &avatar, "alternate_greetings", &Value::Array(arr)).await?;
+                arr[n] = value.clone();
+                card.set_alternate_greetings(arr);
+                charstore::write_card_async(&self.services, card).await?;
                 if let Some(slot) = self.character.alternate_greetings.get_mut(n) {
                     *slot = value;
                 }
             }
             GreetingSlot::New => {
-                let mut arr: Vec<Value> = data
-                    .get("alternate_greetings")
-                    .or_else(|| full.get("alternate_greetings"))
-                    .and_then(|a| a.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                arr.push(Value::String(text.to_string()));
-                charstore::set_field_async(&self.services, &avatar, "alternate_greetings", &Value::Array(arr)).await?;
+                let mut arr = card.alternate_greetings().to_vec();
+                arr.push(text.to_string());
+                card.set_alternate_greetings(arr);
+                charstore::write_card_async(&self.services, card).await?;
                 self.character.alternate_greetings.push(text.to_string());
             }
         }
@@ -457,29 +441,21 @@ impl App {
     /// the card yet, so there is nothing to take out.
     async fn remove_greeting_from_card(&mut self, slot: GreetingSlot) -> anyhow::Result<()> {
         let avatar = self.character.avatar.clone();
+        let mut card = charstore::get_async(&self.services, &avatar).await?;
         match slot {
             GreetingSlot::First => {
-                charstore::set_field_async(&self.services, &avatar, "first_mes", &Value::String(String::new())).await?;
+                card.set_first_mes("");
+                charstore::write_card_async(&self.services, card).await?;
                 self.character.first_mes = String::new();
             }
             GreetingSlot::Alt(n) => {
-                let full = charstore::get_async(&self.services, &avatar).await?;
-                let data = full.get("data").cloned().unwrap_or(Value::Null);
-                let mut arr: Vec<Value> = data
-                    .get("alternate_greetings")
-                    .or_else(|| full.get("alternate_greetings"))
-                    .and_then(|a| a.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let pos = arr
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, g)| g.as_str().map(|t| !t.trim().is_empty()).unwrap_or(false))
-                    .nth(n)
-                    .map(|(i, _)| i)
-                    .ok_or_else(|| anyhow::anyhow!("that alternate greeting is no longer on the card"))?;
-                arr.remove(pos);
-                charstore::set_field_async(&self.services, &avatar, "alternate_greetings", &Value::Array(arr)).await?;
+                let mut arr = card.alternate_greetings().to_vec();
+                if n >= arr.len() {
+                    return Err(anyhow::anyhow!("that alternate greeting is no longer on the card"));
+                }
+                arr.remove(n);
+                card.set_alternate_greetings(arr);
+                charstore::write_card_async(&self.services, card).await?;
                 if n < self.character.alternate_greetings.len() {
                     self.character.alternate_greetings.remove(n);
                 }

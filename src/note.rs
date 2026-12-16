@@ -10,9 +10,7 @@
 //! text there.
 
 use crate::chat::ChatState;
-use crate::jv::*;
 use crate::posedit::{BOTTOM_NOTE, TOP_NOTE};
-use serde_json::json;
 
 /// After the system prompt and the character card (SillyTavern: "After
 /// Main Prompt / Story String"): `{{anchorAfter}}` of the story string.
@@ -55,39 +53,32 @@ impl Note {
     /// The note of this chat (the default, empty one when it has none).
     pub fn from_chat(chat: &ChatState) -> Note {
         let d = Note::default();
-        let Some(m) = chat.header.get("chat_metadata") else {
-            return d;
-        };
-        let position = ji64(m, "note_position", d.position);
+        let m = &chat.header;
+        let position = m.get_i64("note_position", d.position);
         Note {
-            text: jstr(m, "note_prompt"),
+            text: m.get_str("note_prompt"),
             position: if matches!(position, IN_PROMPT | IN_CHAT | BEFORE_PROMPT) {
                 position
             } else {
                 d.position
             },
-            depth: ji64(m, "note_depth", DEFAULT_DEPTH).clamp(0, MAX_DEPTH as i64) as usize,
-            role: ji64(m, "note_role", 0).clamp(0, 2) as u8,
-            interval: ji64(m, "note_interval", 1).clamp(0, MAX_INTERVAL as i64) as usize,
+            depth: m
+                .get_i64("note_depth", DEFAULT_DEPTH)
+                .clamp(0, MAX_DEPTH as i64) as usize,
+            role: m.get_i64("note_role", 0).clamp(0, 2) as u8,
+            interval: m
+                .get_i64("note_interval", 1)
+                .clamp(0, MAX_INTERVAL as i64) as usize,
         }
     }
 
     /// Write the note into the chat's metadata (the caller saves the chat).
     pub fn store(&self, chat: &mut ChatState) {
-        if !chat
-            .header
-            .get("chat_metadata")
-            .map(|m| m.is_object())
-            .unwrap_or(false)
-        {
-            chat.header["chat_metadata"] = json!({});
-        }
-        let m = &mut chat.header["chat_metadata"];
-        m["note_prompt"] = json!(self.text);
-        m["note_position"] = json!(self.position);
-        m["note_depth"] = json!(self.depth);
-        m["note_role"] = json!(self.role);
-        m["note_interval"] = json!(self.interval);
+        chat.header.set_str("note_prompt", &self.text);
+        chat.header.set_i64("note_position", self.position);
+        chat.header.set_i64("note_depth", self.depth as i64);
+        chat.header.set_i64("note_role", self.role as i64);
+        chat.header.set_i64("note_interval", self.interval as i64);
     }
 
     /// Is the note sent with this reply? `user_messages` is how many messages
@@ -188,18 +179,18 @@ mod tests {
             interval: 3,
         };
         n.store(&mut c);
-        assert_eq!(c.header["chat_metadata"]["note_prompt"], "Keep it slow.");
+        assert_eq!(c.header.get_str("note_prompt"), "Keep it slow.");
         assert_eq!(Note::from_chat(&c), n);
         // The other metadata is left alone.
-        assert!(c.header["chat_metadata"]["integrity"].is_string());
+        assert!(c.header.integrity().is_some());
     }
 
     #[test]
     fn strange_values_in_the_file_fall_back() {
         let mut c = chat();
-        c.header["chat_metadata"]["note_position"] = json!(9);
-        c.header["chat_metadata"]["note_depth"] = json!(-3);
-        c.header["chat_metadata"]["note_role"] = json!(7);
+        c.header.set_i64("note_position", 9);
+        c.header.set_i64("note_depth", -3);
+        c.header.set_i64("note_role", 7);
         let n = Note::from_chat(&c);
         assert_eq!(n.position, IN_CHAT);
         assert_eq!(n.depth, 0);

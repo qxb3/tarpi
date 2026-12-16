@@ -95,7 +95,6 @@ use crate::greetask::{Action as GreetAskAction, GreetAsk};
 use crate::greetedit::{Action as GreetEditAction, GreetEdit};
 use crate::picker::{Action as PickAction, Item as PickItem, Picker};
 use crate::posedit::{Action as PosAction, PosEdit};
-use crate::jv::*;
 use crate::chatstore;
 use crate::charstore;
 use crate::note::{self, Note};
@@ -105,6 +104,7 @@ use crate::prose;
 use crate::summary;
 use crate::sysprompt;
 use crate::services::{Effect, Services, Session, SnapshotData, Stamp, WriterHandle};
+#[cfg(test)]
 use crate::settings::Settings;
 use crate::textgen;
 use crate::tokens;
@@ -281,27 +281,14 @@ impl App {
     }
 
     pub fn new(
-        mut settings: serde_json::Value,
         character: Character,
         chat: ChatState,
         gen_tx: Sender<GenMsg>,
         services: std::sync::Arc<Services>,
         chars_per_token: f32,
     ) -> App {
-        persona::normalize(&mut settings);
-        sysprompt::normalize(&mut settings);
-        formatting::normalize(&mut settings);
-        let settings = Settings::new(settings);
-        let seed = Seed::read(&settings, &chat, &services);
-        App::assemble(
-            settings,
-            character,
-            chat,
-            gen_tx,
-            services,
-            chars_per_token,
-            seed,
-        )
+        let seed = Seed::read(&chat, &services);
+        App::assemble(character, chat, gen_tx, services, chars_per_token, seed)
     }
 
     /// A screen built without a world behind it: the settings it is handed are
@@ -318,14 +305,6 @@ impl App {
         let services = std::sync::Arc::new(Services::new().expect("an HTTP client"));
         let seed = Seed::in_memory(&settings, &services);
         let (gen_tx, _gen_rx) = tokio::sync::mpsc::channel(16);
-        App::assemble(
-            settings,
-            character,
-            chat,
-            gen_tx,
-            services,
-            4.0,
-            seed,
-        )
+        App::assemble(character, chat, gen_tx, services, 4.0, seed)
     }
 }

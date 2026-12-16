@@ -5,15 +5,17 @@
 //! position, depth, role, lorebook), and the file `persona/active` holds the id
 //! of the one in use. `/persona` in a chat edits that folder; `tarpi import-st`
 //! copies the personas out of a SillyTavern server into it. Nothing here talks
-//! to the server. SillyTavern's `settings.json` is only read by the import and
-//! written to in memory by [`normalize`], so the prompt builders keep reading
-//! the `power_user.persona_description*` fields they always did.
+//! to the server. SillyTavern's `settings.json` is only read at the
+//! import/export boundary (`from_settings`); runtime prompts read [`Persona`]
+//! directly through `PromptConfig::from_domain`.
 
 use crate::config;
 use crate::jv::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -463,6 +465,7 @@ pub fn st_active_id(settings: &Value) -> String {
 }
 
 /// Write a persona's fields into `power_user` (what the prompt builders read).
+#[cfg(test)]
 pub(crate) fn write_fields(settings: &mut Value, p: &Persona) {
     settings["username"] = json!(p.name);
     crate::settings::PersonaInjection {
@@ -473,14 +476,6 @@ pub(crate) fn write_fields(settings: &mut Value, p: &Persona) {
         lorebook: p.lorebook.clone(),
     }
     .write_into(settings);
-}
-
-/// Make `power_user.persona_description*` and `username` agree with the active
-/// persona, so the rest of tarpi can read them. In memory only: the settings
-/// are SillyTavern's and are never written back.
-pub fn normalize(settings: &mut Value) {
-    let p = current();
-    write_fields(settings, &p);
 }
 
 /// One-line, shortened view of a persona's description.

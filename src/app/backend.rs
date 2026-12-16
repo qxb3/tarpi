@@ -118,11 +118,11 @@ impl Backend {
         self.label = label;
     }
 
-    /// Recompute the labels from the connection and the settings it was
-    /// overlaid onto (the only writer of `source`, `model` and `label`).
-    pub fn apply_labels(&mut self, settings: &Settings) {
+    /// Recompute the labels from the connection and its typed API settings
+    /// (the only writer of `source`, `model` and `label`).
+    pub fn apply_labels(&mut self, api: &crate::settings::ApiSettings) {
         let (source, model, label) = if self.conn.is_some() {
-            connection::backend_info(settings)
+            connection::backend_info(api)
         } else {
             (String::new(), String::new(), "no API connection".to_string())
         };
@@ -133,7 +133,6 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn replacing_the_connection_bumps_revision_and_resets_health() {
@@ -141,7 +140,7 @@ mod tests {
         let mut b = Backend::new(&services);
         assert!(!b.has_connection());
         assert_eq!(b.rev(), 0);
-        b.apply_labels(&Settings::new(json!({})));
+        b.apply_labels(&crate::settings::ApiSettings::default());
         assert_eq!(b.model_label(), "no API connection");
         let c = conn::Connection::new("llamacpp", "local").unwrap();
         b.replace(Some(c));
@@ -162,14 +161,10 @@ mod tests {
     fn labels_follow_the_connection() {
         let services = Services::new().unwrap();
         let mut b = Backend::new(&services);
-        let mut settings = Settings::new(json!({
-            "main_api": "textgenerationwebui",
-            "textgenerationwebui_settings": { "type": "ollama" }
-        }));
         let c = conn::Connection::new("llamacpp", "local").unwrap();
         b.replace(Some(c));
-        conn::overlay(settings.raw_mut(), b.connection().unwrap());
-        b.apply_labels(&settings);
+        let api = crate::settings::ApiSettings::from_connection(b.connection());
+        b.apply_labels(&api);
         assert_eq!(b.model(), "");
         assert!(b.model_label().starts_with("llamacpp@"));
         assert!(!b.is_down(), "fresh health is not down after reset");

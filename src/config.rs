@@ -704,18 +704,6 @@ pub async fn write_text_async(
     )
 }
 
-/// The settings the prompt builders start from, before tarpi's own persona,
-/// system prompt, formatting and API connection are written over them. They
-/// live in memory only; nothing is read from or sent to any server.
-pub fn base_settings() -> serde_json::Value {
-    serde_json::json!({
-        "main_api": "textgenerationwebui",
-        "max_context": 8192,
-        "amount_gen": 350,
-        "power_user": {},
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

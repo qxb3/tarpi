@@ -26,7 +26,7 @@ impl App {
         }
         // The context size and the connection may have changed since the last reply.
         self.refresh_settings().await;
-        let ctx = self.config.settings().api().context_window().max(512);
+        let ctx = self.config.api().context_window().max(512);
         let plan = match summary::plan(&blocks, ctx, self.chars_per_token) {
             Ok(p) => p,
             Err(e) => {
@@ -77,7 +77,7 @@ impl App {
             passes,
         );
         let tp = textgen::build_summary_prompt(
-            self.config.settings().raw(),
+            self.config.prompt(),
             self.config.user_name(),
             &self.character.name,
             &body,
@@ -242,7 +242,7 @@ impl App {
     pub(super) async fn backup_chat(&self) -> anyhow::Result<String> {
         let existing: Vec<String> = chatstore::list_async(&self.services, &self.chat.avatar).await?
             .iter()
-            .map(chat::file_id)
+            .map(|c| c.file_id.clone())
             .collect();
         let base = format!("{}_before-summary", self.chat.file);
         let mut name = base.clone();

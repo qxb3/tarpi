@@ -47,20 +47,16 @@ impl FileSnapshots {
         &self.formatting
     }
 
+    pub fn set_formatting(&mut self, formatting: Formatting) {
+        self.formatting = formatting;
+    }
+
     pub fn preset_fingerprint(&self) -> Option<(u64, u128)> {
         self.preset_fingerprint
     }
 
     pub fn set_preset_fingerprint(&mut self, fp: Option<(u64, u128)>) {
         self.preset_fingerprint = fp;
-    }
-
-    /// Write the snapshots over a fresh base settings value.
-    pub fn apply_to(&self, settings: &mut Settings) {
-        let raw = settings.raw_mut();
-        crate::persona::write_fields(raw, &self.persona);
-        crate::sysprompt::write_fields(raw, &self.sysprompt);
-        self.formatting.apply(raw);
     }
 
     /// Whether a background file check is already in flight.
@@ -102,7 +98,8 @@ impl FileSnapshots {
 /// The settings blob, the on-disk file snapshots and the persona identity
 /// derived from them, together with the settings prompt-fingerprint version.
 pub struct ConfigState {
-    settings: Settings,
+    /// The prompt/runtime config assembled from domain types.
+    runtime: crate::settings::PromptConfig,
     files: FileSnapshots,
     user_name: String,
     persona_title: String,
@@ -113,7 +110,7 @@ pub struct ConfigState {
 
 impl ConfigState {
     pub fn new(
-        settings: Settings,
+        runtime: crate::settings::PromptConfig,
         files: FileSnapshots,
         user_name: String,
         persona_title: String,
@@ -121,7 +118,7 @@ impl ConfigState {
         persona_position: i64,
     ) -> ConfigState {
         ConfigState {
-            settings,
+            runtime,
             files,
             user_name,
             persona_title,
@@ -131,16 +128,32 @@ impl ConfigState {
         }
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.settings
+    pub fn prompt(&self) -> &crate::settings::PromptConfig {
+        &self.runtime
     }
 
-    pub fn settings_mut(&mut self) -> &mut Settings {
-        &mut self.settings
+    pub fn api(&self) -> &crate::settings::ApiSettings {
+        &self.runtime.api
     }
 
-    pub fn replace_settings(&mut self, settings: Settings) {
-        self.settings = settings;
+    pub fn power_user(&self) -> &crate::settings::PowerUser {
+        &self.runtime.power
+    }
+
+    pub fn replace_runtime(&mut self, runtime: crate::settings::PromptConfig) {
+        self.runtime = runtime;
+    }
+
+    /// Legacy SillyTavern settings adapter (tests/import boundary only).
+    #[cfg(test)]
+    pub fn apply_legacy_settings(&mut self, settings: &Settings) {
+        self.runtime = settings.prompt();
+    }
+
+    /// Test-only direct edit of the typed display/power slice.
+    #[cfg(test)]
+    pub fn edit_power_user(&mut self, f: impl FnOnce(&mut crate::settings::PowerUser)) {
+        f(&mut self.runtime.power);
     }
 
     pub fn files(&self) -> &FileSnapshots {
@@ -788,15 +801,16 @@ use crate::formatting::Formatting;
 
     #[test]
     fn config_state_keeps_identity_and_snapshots_together() {
+        let legacy = Settings::new(serde_json::json!({"main_api": "openai"}));
         let mut c = ConfigState::new(
-            Settings::new(serde_json::json!({"main_api": "openai"})),
+            legacy.prompt(),
             FileSnapshots::new(crate::persona::Persona::default(), None, Formatting::default()),
             "Me".into(),
             "Title".into(),
             "description".into(),
             4,
         );
-        assert_eq!(c.settings().api().main_api, "openai");
+        assert_eq!(c.api().main_api, "openai");
         assert_eq!(c.user_name(), "Me");
         assert_eq!(c.persona_title(), "Title");
         assert_eq!(c.persona_text(), "description");

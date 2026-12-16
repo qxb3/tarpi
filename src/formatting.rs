@@ -15,7 +15,9 @@
 use crate::config;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 
 /// Which section of the formatting a setting belongs to (and where it sits
 /// in the in-memory settings, under `power_user`).
@@ -695,49 +697,343 @@ pub static PRESETS: &[Preset] = &[
 
 // ---- the settings -------------------------------------------------------------
 
-/// What `formatting.yaml` holds: one map per section, keyed by setting.
-#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Formatting {
-    pub context: Map<String, Value>,
-    pub instruct: Map<String, Value>,
-    pub reply: Map<String, Value>,
-    pub display: Map<String, Value>,
+/// Typed storage for every formatting setting (the values in `FIELDS`).
+///
+/// The on-disk YAML still has the `context` / `instruct` / `reply` /
+/// `display` sections of key/value maps for hand-edit compatibility, but in
+/// memory every setting has a field of its own. No runtime code reads or
+/// writes a `Map<String, Value>` of settings.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FormattingConfig {
+    // context
+    pub story_string: String,
+    pub story_string_position: String,
+    pub story_string_depth: String,
+    pub story_string_role: String,
+    pub always_force_name2: bool,
+    pub examples: String,
+    pub example_separator: String,
+    pub chat_start: String,
+    pub use_stop_strings: bool,
+    pub names_as_stop_strings: bool,
+    // instruct
+    pub enabled: bool,
+    pub names_behavior: String,
+    pub wrap: bool,
+    pub macro_on: bool,
+    pub input_sequence: String,
+    pub input_suffix: String,
+    pub output_sequence: String,
+    pub output_suffix: String,
+    pub system_sequence: String,
+    pub system_suffix: String,
+    pub first_output_sequence: String,
+    pub last_output_sequence: String,
+    pub first_input_sequence: String,
+    pub last_input_sequence: String,
+    pub last_system_sequence: String,
+    pub system_same_as_user: bool,
+    pub skip_examples: bool,
+    pub stop_sequence: String,
+    pub sequences_as_stop_strings: bool,
+    pub story_string_prefix: String,
+    pub story_string_suffix: String,
+    // reply
+    pub trim_sentences: bool,
+    pub collapse_newlines: bool,
+    pub single_line: bool,
+    pub custom_stopping_strings: String,
+    pub custom_stopping_strings_macro: bool,
+    // display
+    pub preset_display: String,
+    pub thinking_display: String,
+    pub hide_markup: bool,
+    pub streaming_speed: String,
 }
 
-impl Formatting {
-    fn map(&self, s: Sec) -> &Map<String, Value> {
-        match s {
-            Sec::Context => &self.context,
-            Sec::Instruct => &self.instruct,
-            Sec::Reply => &self.reply,
-            Sec::Display => &self.display,
+impl Default for FormattingConfig {
+    fn default() -> FormattingConfig {
+        FormattingConfig {
+            story_string: STORY.to_string(),
+            story_string_position: "prompt".to_string(),
+            story_string_depth: "1".to_string(),
+            story_string_role: "system".to_string(),
+            always_force_name2: true,
+            examples: "gradual push-out".to_string(),
+            example_separator: "***".to_string(),
+            chat_start: "***".to_string(),
+            use_stop_strings: false,
+            names_as_stop_strings: true,
+            enabled: false,
+            names_behavior: "force".to_string(),
+            wrap: true,
+            macro_on: true,
+            input_sequence: String::new(),
+            input_suffix: String::new(),
+            output_sequence: String::new(),
+            output_suffix: String::new(),
+            system_sequence: String::new(),
+            system_suffix: String::new(),
+            first_output_sequence: String::new(),
+            last_output_sequence: String::new(),
+            first_input_sequence: String::new(),
+            last_input_sequence: String::new(),
+            last_system_sequence: String::new(),
+            system_same_as_user: false,
+            skip_examples: false,
+            stop_sequence: String::new(),
+            sequences_as_stop_strings: false,
+            story_string_prefix: String::new(),
+            story_string_suffix: String::new(),
+            trim_sentences: false,
+            collapse_newlines: false,
+            single_line: false,
+            custom_stopping_strings: String::new(),
+            custom_stopping_strings_macro: true,
+            preset_display: "native".to_string(),
+            thinking_display: "collapsed".to_string(),
+            hide_markup: false,
+            streaming_speed: "0".to_string(),
+        }
+    }
+}
+
+impl FormattingConfig {
+    /// The default value for a setting key, as a typed JSON value.
+    fn default_for(key: &'static str) -> Value {
+        FIELDS
+            .iter()
+            .find(|f| f.key == key)
+            .map(|f| f.default_value())
+            .unwrap_or(Value::Null)
+    }
+
+    /// Current value of a setting key (already coerced when set).
+    pub fn get_key(&self, key: &'static str) -> Value {
+        match key {
+            "story_string" => json!(self.story_string),
+            "story_string_position" => json!(self.story_string_position),
+            "story_string_depth" => json!(self.story_string_depth),
+            "story_string_role" => json!(self.story_string_role),
+            "always_force_name2" => json!(self.always_force_name2),
+            "examples" => json!(self.examples),
+            "example_separator" => json!(self.example_separator),
+            "chat_start" => json!(self.chat_start),
+            "use_stop_strings" => json!(self.use_stop_strings),
+            "names_as_stop_strings" => json!(self.names_as_stop_strings),
+            "enabled" => json!(self.enabled),
+            "names_behavior" => json!(self.names_behavior),
+            "wrap" => json!(self.wrap),
+            "macro" => json!(self.macro_on),
+            "input_sequence" => json!(self.input_sequence),
+            "input_suffix" => json!(self.input_suffix),
+            "output_sequence" => json!(self.output_sequence),
+            "output_suffix" => json!(self.output_suffix),
+            "system_sequence" => json!(self.system_sequence),
+            "system_suffix" => json!(self.system_suffix),
+            "first_output_sequence" => json!(self.first_output_sequence),
+            "last_output_sequence" => json!(self.last_output_sequence),
+            "first_input_sequence" => json!(self.first_input_sequence),
+            "last_input_sequence" => json!(self.last_input_sequence),
+            "last_system_sequence" => json!(self.last_system_sequence),
+            "system_same_as_user" => json!(self.system_same_as_user),
+            "skip_examples" => json!(self.skip_examples),
+            "stop_sequence" => json!(self.stop_sequence),
+            "sequences_as_stop_strings" => json!(self.sequences_as_stop_strings),
+            "story_string_prefix" => json!(self.story_string_prefix),
+            "story_string_suffix" => json!(self.story_string_suffix),
+            "trim_sentences" => json!(self.trim_sentences),
+            "collapse_newlines" => json!(self.collapse_newlines),
+            "single_line" => json!(self.single_line),
+            "custom_stopping_strings" => json!(self.custom_stopping_strings),
+            "custom_stopping_strings_macro" => json!(self.custom_stopping_strings_macro),
+            "preset_display" => json!(self.preset_display),
+            "thinking_display" => json!(self.thinking_display),
+            "hide_markup" => json!(self.hide_markup),
+            "streaming_speed" => json!(self.streaming_speed),
+            _ => Value::Null,
         }
     }
 
-    fn map_mut(&mut self, s: Sec) -> &mut Map<String, Value> {
-        match s {
-            Sec::Context => &mut self.context,
-            Sec::Instruct => &mut self.instruct,
-            Sec::Reply => &mut self.reply,
-            Sec::Display => &mut self.display,
+    fn set_key(&mut self, key: &'static str, v: &Value) {
+        let fd = FIELDS.iter().find(|f| f.key == key);
+        let Some(fd) = fd else { return };
+        let v = fd.coerce(v);
+        let s = || v.as_str().unwrap_or("").to_string();
+        let b = || v.as_bool().unwrap_or(false);
+        match key {
+            "story_string" => self.story_string = s(),
+            "story_string_position" => self.story_string_position = s(),
+            "story_string_depth" => self.story_string_depth = s(),
+            "story_string_role" => self.story_string_role = s(),
+            "always_force_name2" => self.always_force_name2 = b(),
+            "examples" => self.examples = s(),
+            "example_separator" => self.example_separator = s(),
+            "chat_start" => self.chat_start = s(),
+            "use_stop_strings" => self.use_stop_strings = b(),
+            "names_as_stop_strings" => self.names_as_stop_strings = b(),
+            "enabled" => self.enabled = b(),
+            "names_behavior" => self.names_behavior = s(),
+            "wrap" => self.wrap = b(),
+            "macro" => self.macro_on = b(),
+            "input_sequence" => self.input_sequence = s(),
+            "input_suffix" => self.input_suffix = s(),
+            "output_sequence" => self.output_sequence = s(),
+            "output_suffix" => self.output_suffix = s(),
+            "system_sequence" => self.system_sequence = s(),
+            "system_suffix" => self.system_suffix = s(),
+            "first_output_sequence" => self.first_output_sequence = s(),
+            "last_output_sequence" => self.last_output_sequence = s(),
+            "first_input_sequence" => self.first_input_sequence = s(),
+            "last_input_sequence" => self.last_input_sequence = s(),
+            "last_system_sequence" => self.last_system_sequence = s(),
+            "system_same_as_user" => self.system_same_as_user = b(),
+            "skip_examples" => self.skip_examples = b(),
+            "stop_sequence" => self.stop_sequence = s(),
+            "sequences_as_stop_strings" => self.sequences_as_stop_strings = b(),
+            "story_string_prefix" => self.story_string_prefix = s(),
+            "story_string_suffix" => self.story_string_suffix = s(),
+            "trim_sentences" => self.trim_sentences = b(),
+            "collapse_newlines" => self.collapse_newlines = b(),
+            "single_line" => self.single_line = b(),
+            "custom_stopping_strings" => self.custom_stopping_strings = s(),
+            "custom_stopping_strings_macro" => self.custom_stopping_strings_macro = b(),
+            "preset_display" => self.preset_display = s(),
+            "thinking_display" => self.thinking_display = s(),
+            "hide_markup" => self.hide_markup = b(),
+            "streaming_speed" => self.streaming_speed = s(),
+            _ => {}
         }
+    }
+
+    fn reset_key(&mut self, key: &'static str) {
+        self.set_key(key, &Self::default_for(key));
+    }
+
+    /// The prompt-builder context template.
+    pub fn context_template(&self) -> crate::settings::ContextTemplate {
+        crate::settings::ContextTemplate {
+            story_string: self.story_string.clone(),
+            story_string_position: if self.story_string_position == "chat" { 1 } else { 0 },
+            story_string_depth: self
+                .story_string_depth
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(1)
+                .clamp(0, 9999),
+            story_string_role: match self.story_string_role.as_str() {
+                "user" => 1,
+                "assistant" => 2,
+                _ => 0,
+            },
+            example_separator: self.example_separator.clone(),
+            chat_start: self.chat_start.clone(),
+            use_stop_strings: self.use_stop_strings,
+            names_as_stop_strings: self.names_as_stop_strings,
+        }
+    }
+
+    /// The prompt-builder instruct template.
+    pub fn instruct_template(&self) -> crate::settings::InstructTemplate {
+        crate::settings::InstructTemplate {
+            enabled: self.enabled,
+            input_sequence: self.input_sequence.clone(),
+            output_sequence: self.output_sequence.clone(),
+            first_output_sequence: self.first_output_sequence.clone(),
+            last_output_sequence: self.last_output_sequence.clone(),
+            system_sequence: self.system_sequence.clone(),
+            last_system_sequence: self.last_system_sequence.clone(),
+            first_input_sequence: self.first_input_sequence.clone(),
+            last_input_sequence: self.last_input_sequence.clone(),
+            input_suffix: self.input_suffix.clone(),
+            output_suffix: self.output_suffix.clone(),
+            system_suffix: self.system_suffix.clone(),
+            stop_sequence: self.stop_sequence.clone(),
+            wrap: self.wrap,
+            macro_on: self.macro_on,
+            names_behavior: self.names_behavior.clone(),
+            system_same_as_user: self.system_same_as_user,
+            skip_examples: self.skip_examples,
+            sequences_as_stop_strings: self.sequences_as_stop_strings,
+            story_string_prefix: self.story_string_prefix.clone(),
+            story_string_suffix: self.story_string_suffix.clone(),
+        }
+    }
+
+    /// The reply/display part of `PowerUser` (with the given persona block).
+    pub fn power_user(
+        &self,
+        persona: crate::settings::PersonaInjection,
+    ) -> crate::settings::PowerUser {
+        crate::settings::PowerUser {
+            persona,
+            streaming_speed: self
+                .streaming_speed
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0)
+                .clamp(0, 9999) as usize,
+            trim_sentences: self.trim_sentences,
+            pin_examples: self.examples == "always include",
+            strip_examples: self.examples == "never include",
+            hide_markup: self.hide_markup,
+            always_force_name2: self.always_force_name2,
+            prefer_character_prompt: true,
+            prefer_character_jailbreak: true,
+            single_line: self.single_line,
+            collapse_newlines: self.collapse_newlines,
+            custom_stopping_strings: self
+                .custom_stopping_strings
+                .split('\n')
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect(),
+            custom_stopping_strings_macro: self.custom_stopping_strings_macro,
+            preset_display: self.preset_display.clone(),
+            thinking_display: self.thinking_display.clone(),
+        }
+    }
+
+    /// All fields of one section as a JSON map (for legacy adapters / YAML).
+    fn section_values(&self, sec: Sec) -> Map<String, Value> {
+        let mut out = Map::new();
+        for fd in FIELDS.iter().filter(|f| f.sec == sec) {
+            out.insert(fd.key.to_string(), self.get_key(fd.key));
+        }
+        out
+    }
+}
+
+/// What `formatting.yaml` holds. Storage is the typed [`FormattingConfig`];
+/// the file format stays section maps for hand-edit compatibility.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Formatting {
+    pub config: FormattingConfig,
+    explicit: BTreeSet<&'static str>,
+}
+
+impl Formatting {
+    pub fn config(&self) -> &FormattingConfig {
+        &self.config
     }
 
     /// The value of a setting (its default when not set).
     pub fn get(&self, fd: &Field) -> Value {
-        match self.map(fd.sec).get(fd.key) {
-            Some(v) => fd.coerce(v),
-            None => fd.default_value(),
+        if self.explicit.contains(fd.key) {
+            self.config.get_key(fd.key)
+        } else {
+            fd.default_value()
         }
     }
 
     pub fn set(&mut self, fd: &Field, v: Value) {
-        self.map_mut(fd.sec).insert(fd.key.to_string(), v);
+        self.config.set_key(fd.key, &v);
+        self.explicit.insert(fd.key);
     }
 
     pub fn reset(&mut self, fd: &Field) {
-        self.map_mut(fd.sec).remove(fd.key);
+        self.config.reset_key(fd.key);
+        self.explicit.remove(fd.key);
     }
 
     /// Replace the template a preset belongs to (a context preset keeps the
@@ -764,12 +1060,12 @@ impl Formatting {
     /// The same settings with every one written out, so two of them compare
     /// equal when they mean the same (a default stored or left out alike).
     pub fn normalized(&self) -> Formatting {
-        Formatting {
-            context: self.section(Sec::Context),
-            instruct: self.section(Sec::Instruct),
-            reply: self.section(Sec::Reply),
-            display: self.section(Sec::Display),
+        let mut out = self.clone();
+        for fd in FIELDS {
+            out.config.set_key(fd.key, &self.get(fd));
+            out.explicit.insert(fd.key);
         }
+        out
     }
 
     /// Does the template of `p` hold exactly what applying `p` would give
@@ -789,7 +1085,9 @@ impl Formatting {
         out
     }
 
-    /// Write every setting into the in-memory `settings` the prompt builders read.
+    /// Write every setting into an in-memory SillyTavern settings value.
+    /// This is the legacy/import compatibility boundary; runtime config is
+    /// assembled from [`FormattingConfig`] directly.
     pub fn apply(&self, settings: &mut Value) {
         if !settings.get("power_user").map(|v| v.is_object()).unwrap_or(false) {
             settings["power_user"] = json!({});
@@ -873,33 +1171,57 @@ impl Formatting {
         Ok(text)
     }
 
-
-
     pub fn save(&self) -> Result<()> {
         let path = config::formatting_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating {}", dir.display()))?;
-        }
         let text = self.to_text()?;
-        let tmp = path.with_extension("yaml.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-        Ok(())
+        crate::store::write_atomic(&path, text.as_bytes(), None)
+    }
+}
+
+impl Serialize for Formatting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let full = self.normalized();
+        let mut m = serializer.serialize_map(Some(4))?;
+        m.serialize_entry("context", &full.config.section_values(Sec::Context))?;
+        m.serialize_entry("instruct", &full.config.section_values(Sec::Instruct))?;
+        m.serialize_entry("reply", &full.config.section_values(Sec::Reply))?;
+        m.serialize_entry("display", &full.config.section_values(Sec::Display))?;
+        m.end()
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawFormatting {
+    context: Map<String, Value>,
+    instruct: Map<String, Value>,
+    reply: Map<String, Value>,
+    display: Map<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for Formatting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = RawFormatting::deserialize(deserializer)?;
+        let mut out = Formatting::default();
+        for (sec, map) in [
+            (Sec::Context, raw.context),
+            (Sec::Instruct, raw.instruct),
+            (Sec::Reply, raw.reply),
+            (Sec::Display, raw.display),
+        ] {
+            for fd in FIELDS.iter().filter(|f| f.sec == sec) {
+                if let Some(v) = map.get(fd.key) {
+                    out.set(fd, v.clone());
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
 fn field_of(key: &str) -> &'static Field {
     FIELDS.iter().find(|f| f.key == key).expect("known setting")
-}
-
-/// Put the formatting into the in-memory settings: `formatting.yaml` when it
-/// exists, otherwise the built-in defaults (also when the file cannot be
-/// read). Nothing is written to disk.
-pub fn normalize(settings: &mut Value) {
-    let f = Formatting::load().ok().flatten().unwrap_or_default();
-    f.apply(settings);
 }
 
 // ---- one-line editing --------------------------------------------------------
@@ -948,6 +1270,14 @@ mod tests {
 
     fn field(key: &str) -> &'static Field {
         FIELDS.iter().find(|f| f.key == key).unwrap()
+    }
+
+    #[test]
+    fn typed_defaults_match_the_field_table() {
+        let c = FormattingConfig::default();
+        for fd in FIELDS {
+            assert_eq!(c.get_key(fd.key), fd.default_value(), "{}", fd.key);
+        }
     }
 
     #[test]
@@ -1052,12 +1382,7 @@ mod tests {
         let mut f = Formatting::default();
         f.set(field("story_string"), json!("{{#if description}}{{description}}\n{{/if}}"));
         f.set(field("wrap"), json!(false));
-        let full = Formatting {
-            context: f.section(Sec::Context),
-            instruct: f.section(Sec::Instruct),
-            reply: f.section(Sec::Reply),
-            display: f.section(Sec::Display),
-        };
+        let full = f.normalized();
         let text = serde_yaml::to_string(&full).unwrap();
         let back: Formatting = serde_yaml::from_str(&text).unwrap();
         for fd in FIELDS {

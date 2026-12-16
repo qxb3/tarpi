@@ -191,9 +191,7 @@ pub enum AskOutcome {
 /// The lorebook in a waiting card, under the name it will get: its
 /// entries. `None` when the card carries none.
 pub fn lorebook_of(ready: &Ready, avatar: &str) -> Option<(String, usize)> {
-    let card = charstore::raw_card(&ready.bytes)
-        .ok()
-        .map(|raw| charstore::normalize(&raw))?;
+    let card = charstore::card_from_bytes(&ready.bytes).ok()?;
     let imp = crate::lorestore::from_card(&card, avatar, avatar).ok()?;
     Some((
         crate::lorestore::next_name(&imp.book.name),

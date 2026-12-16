@@ -3,17 +3,17 @@
 //! Mirrors SillyTavern's own pipeline for `main_api = "textgenerationwebui"`:
 //! context template (story string), instruct template, example dialogue,
 //! stop strings and the sampler parameters from the active preset. All of it
-//! is read from the in-memory settings (`config::base_settings`) with tarpi's
-//! own persona, system prompt, `formatting.yaml` and API connection written
-//! over them.
+//! is assembled as a typed `PromptConfig` from tarpi's own domain types
+//! (persona, system prompt, formatting, preset and API connection).
 
+#[cfg(test)]
+use serde_json::Value;
 use crate::character::Character;
 use crate::chat;
 use crate::lorebook::Place;
 use crate::note::{self, Note};
 use crate::prompt::{strip_card_comments, subst, ChatMsg, Ctx};
 use crate::settings::{ContextTemplate, InstructTemplate, PromptConfig, SysPromptSettings};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// A `chars_per_token` that keeps the history from being trimmed (the status
@@ -2928,8 +2928,7 @@ fn render_chat_messages(
 /// role-play and take room from the chat that is being summarized. A
 /// chat-completion connection is sent the same text as a single user message
 /// (the server writes the chat template itself).
-pub fn build_summary_prompt(settings: &Value, user: &str, ch: &str, body: &str) -> TgPrompt {
-    let cfg = PromptConfig::from_settings(settings);
+pub fn build_summary_prompt(cfg: &PromptConfig, user: &str, ch: &str, body: &str) -> TgPrompt {
     let ctx_t = &cfg.context;
     let ins = Instruct::from_template(&cfg.instruct);
     let chat = cfg.api.is_chat_completion();
@@ -3042,6 +3041,7 @@ pub fn trim_to_end_sentence(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use crate::posedit::{BOTTOM_NOTE, TOP_NOTE};
     use serde_json::json;
 
@@ -3504,14 +3504,15 @@ mod tests {
             "character_book": { "entries": [
                 { "keys": ["dragon"], "content": "Copy dragons hoard gold.", "position": "before_char" }] } } });
         // A copy made by the old code: its source names the file, and it is on for Sofia.
-        let mut copy = lorestore::from_card(&card_json, "Sofia.png", "Sofia.png").unwrap().book;
+        let typed_card = crate::character::Card::from_raw(&card_json, "Sofia.png");
+        let mut copy = lorestore::from_card(&typed_card, "Sofia.png", "Sofia.png").unwrap().book;
         copy.id = "sofia-copy".into();
         copy.source = "card".into();
         copy.characters = vec!["Sofia".into()];
         lorestore::save_in(&root, &copy).unwrap();
         let books = || lorestore::list_in(&root).0;
         assert!(!lorestore::replaces_from(books().iter(), "Sofia.png"));
-        assert_eq!(lorestore::repair_sources_in(&root, std::slice::from_ref(&card_json)), 1);
+        assert_eq!(lorestore::repair_sources_in(&root, std::slice::from_ref(&typed_card)), 1);
         let after = books();
         assert!(lorestore::replaces_from(after.iter(), "Sofia.png"));
         let mut ch = card();
@@ -3930,7 +3931,7 @@ mod tests {
     #[test]
     fn a_summary_for_a_chat_connection_is_one_user_message() {
         let s = chat_settings("{{description}}");
-        let p = build_summary_prompt(&s, "Bob", "Sofia", "Digest this chat.");
+        let p = build_summary_prompt(&PromptConfig::from_settings(&s), "Bob", "Sofia", "Digest this chat.");
         assert_eq!(roles(&p), vec![("user", "Digest this chat.")]);
         assert_eq!(p.prompt, "Digest this chat.");
         assert!(p.stop.is_empty(), "{:?}", p.stop);

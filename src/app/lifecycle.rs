@@ -185,7 +185,7 @@ mod tests {
             avatar: String::new(),
             char_name: String::new(),
             file: String::new(),
-            header: serde_json::json!({}),
+            header: crate::chat::ChatMetadata::from(serde_json::json!({})),
             messages: Vec::new(),
         };
         App::for_test(serde_json::json!({}), Character::default(), chat)

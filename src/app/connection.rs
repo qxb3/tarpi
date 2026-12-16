@@ -5,12 +5,11 @@
 use super::*;
 
 /// `(source, model, api type for the title bar)` for the active API.
-pub(super) fn backend_info(settings: &Settings) -> (String, String, String) {
-    let api = settings.api();
+pub(super) fn backend_info(api: &crate::settings::ApiSettings) -> (String, String, String) {
     match api.main_api.as_str() {
         "textgenerationwebui" => {
             let label = api.textgen_type.clone();
-            (api.textgen_type, String::new(), label)
+            (api.textgen_type.clone(), String::new(), label)
         }
         other => (
             other.to_string(),
@@ -49,8 +48,10 @@ impl App {
     /// right away (prompt token counts), not only from the next reply on.
     pub fn formatting_closed(&mut self, res: anyhow::Result<()>, rows: u16) {
         self.on_resize(rows);
-        formatting::normalize(self.config.settings_mut().raw_mut());
-        self.config.bump_version();
+        // Re-read the formatting snapshot, then adapt the runtime config.
+        let f = formatting::Formatting::load().ok().flatten().unwrap_or_default();
+        self.config.files_mut().set_formatting(f);
+        self.apply_runtime();
         match res {
             Err(e) => self.set_status(format!("formatting: {:#}", e), true),
             Ok(()) => self.set_status("back in the chat, using your formatting".to_string(), false),
@@ -72,10 +73,7 @@ impl App {
     /// The title bar then shows the connection's backend and address.
     pub fn set_connection(&mut self, c: Option<conn::Connection>) {
         self.backend.replace(c);
-        if let Some(c) = self.backend.connection() {
-            conn::overlay(self.config.settings_mut().raw_mut(), c);
-        }
-        self.backend.apply_labels(self.config.settings());
+        self.apply_runtime();
         self.config.bump_version();
     }
 
@@ -109,30 +107,32 @@ impl App {
     /// files, even from another terminal) apply to the next reply.
     pub(super) async fn refresh_settings(&mut self) {
         self.reload_connection().await;
-        self.apply_settings(Settings::new(config::base_settings()));
+        self.apply_runtime();
     }
 
-    pub(super) fn apply_settings(&mut self, mut settings: Settings) {
-        // Pure in-memory: persona/sysprompt come from the snapshots
-        // (refreshed off-thread by `kick_file_snapshot_check`), the
-        // preset is the in-memory active one. No directory scans, no
-        // file reads, no hashing on the UI thread — hand edits and
-        // other terminals' changes arrive via the background check
-        // kicked below and apply from the next tick/reply.
+    /// Rebuild the typed runtime config from the held snapshots and the
+    /// active connection directly (no settings.json blob or overlay).
+    pub(super) fn apply_runtime(&mut self) {
         let persona_snap = self.config.files().persona().clone();
-        self.config.files().apply_to(&mut settings);
-        if let Some(c) = self.backend.connection() {
-            conn::overlay(settings.raw_mut(), c);
-        }
-        let pi = settings.persona();
+        let sys = crate::settings::SysPromptSettings::from_prompt(self.config.files().sysprompt());
+        let formatting = self.config.files().formatting().clone();
+        let api = crate::settings::ApiSettings::from_connection(self.backend.connection());
+        let pi = crate::settings::PersonaInjection {
+            description: persona_snap.description.clone(),
+            position: persona_snap.position,
+            depth: persona_snap.depth,
+            role: persona_snap.role,
+            lorebook: persona_snap.lorebook.clone(),
+        };
+        let runtime = crate::settings::PromptConfig::from_domain(&pi, sys, &formatting, api);
         self.config.set_persona(
             &persona_snap.name,
             &persona_snap.title,
             &pi.description,
             pi.position,
         );
-        self.backend.apply_labels(&settings);
-        self.config.replace_settings(settings);
+        self.backend.apply_labels(&runtime.api);
+        self.config.replace_runtime(runtime);
         self.config.bump_version();
         self.kick_file_snapshot_check();
     }
@@ -234,10 +234,9 @@ impl App {
                 self.refresh_regex_engine();
             }
         }
-        // Re-apply the held settings value over the new snapshots
-        // (this also kicks the confirming no-change check).
-        let settings = self.config.settings().clone();
-        self.apply_settings(settings);
+        // Rebuild the runtime config from the new snapshots (this also
+        // kicks the confirming no-change check).
+        self.apply_runtime();
         true
     }
 }

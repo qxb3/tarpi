@@ -8,7 +8,7 @@ impl App {
     /// How thinking blocks are shown (`thinking_display` in
     /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
     fn thinking_mode(&self) -> &'static str {
-        let mode = self.config.settings().power_user().thinking_display;
+        let mode = self.config.power_user().thinking_display.clone();
         match mode.as_str() {
             "hidden" => "hidden",
             "expanded" => "expanded",
@@ -20,7 +20,7 @@ impl App {
     /// (`hide_markup` in `/formatting` Display). Display only: the stored
     /// text is untouched and editing a message still shows the raw markup.
     fn hide_markup(&self) -> bool {
-        self.config.settings().power_user().hide_markup
+        self.config.power_user().hide_markup
     }
 
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:

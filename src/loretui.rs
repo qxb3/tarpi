@@ -22,7 +22,6 @@ use crate::fmttui::{
     centered, clip, draw_multi, draw_multi_marked, dwidth, multi_edit_key, EditEnd, MultiEdit,
 };
 use crate::input::{Input, Mode};
-use crate::jv::*;
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
 use crate::spell::Checker;
 use crate::theme;
@@ -39,7 +38,6 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
     Frame,
 };
-use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
@@ -874,8 +872,8 @@ impl Tui {
     /// their character, and that is what counts: two characters whose books
     /// share a name are two books. Only older copies, which remember nothing,
     /// are recognised by the name.
-    fn already_imported(&self, card: &Value) -> bool {
-        let avatar = jstr(card, "avatar");
+    fn already_imported(&self, card: &crate::character::Card) -> bool {
+        let avatar = card.avatar().to_string();
         let name = lorestore::from_card(card, &avatar, &avatar)
             .map(|imp| imp.book.name)
             .unwrap_or_default();
@@ -889,8 +887,7 @@ impl Tui {
         let mut copied = 0;
         for v in crate::charstore::list() {
             let n = v
-                .get("data")
-                .and_then(|d| d.get("character_book"))
+                .character_book()
                 .and_then(|b| b.get("entries"))
                 .and_then(|e| e.as_array())
                 .map(|a| a.len())
@@ -901,7 +898,7 @@ impl Tui {
             if self.already_imported(&v) {
                 copied += 1;
             } else {
-                found.push((jstr(&v, "avatar"), jstr(&v, "name"), n));
+                found.push((v.avatar().to_string(), v.name().to_string(), n));
             }
         }
         if found.is_empty() && copied > 0 {
@@ -923,7 +920,7 @@ impl Tui {
         };
         let mut list: Vec<(String, String)> = crate::charstore::list()
             .iter()
-            .map(|v| (jstr(v, "avatar"), jstr(v, "name")))
+            .map(|v| (v.avatar().to_string(), v.name().to_string()))
             .filter(|(a, _)| !a.is_empty())
             .collect();
         // Names in the book that no card has any more stay in the list, so

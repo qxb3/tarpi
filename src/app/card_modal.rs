@@ -59,8 +59,8 @@ impl App {
         // Read the card fresh: it may have been edited since the chat opened.
         let avatar = self.character.avatar.clone();
         let shown = match charstore::get_async(&self.services, &avatar).await {
-            Ok(v) => {
-                let mut ch = Character::from_value(&v);
+            Ok(card) => {
+                let mut ch = card.into_character();
                 if ch.avatar.trim().is_empty() {
                     ch.avatar = avatar;
                 }

@@ -22,8 +22,16 @@
 //! * [`PromptConfig`] — all of the above in one snapshot, which is what a
 //!   prompt build is handed instead of the full settings blob.
 //!
-//! The samplers are already typed by [`crate::preset::Preset`], the formatting
-//! by [`crate::formatting`] and the chat messages by [`crate::chat::Message`].
+//! The samplers are already typed by [`crate::preset::Preset`], formatting is
+//! stored in the typed [`crate::formatting::FormattingConfig`], cards in
+//! [`crate::character::Card`], chat metadata in [`crate::chat::ChatMetadata`]
+//! and chat messages in [`crate::chat::Message`].
+//!
+//! **Boundary:** the raw SillyTavern `settings.json` value only exists at the
+//! import/export and test-compatibility boundary (`from_settings`, the legacy
+//! `write_fields` / `apply` helpers). Runtime code assembles
+//! [`PromptConfig`] directly from domain types via [`PromptConfig::from_domain`]
+//! and never builds an overlay blob to read back. `raw_mut` is test-only.
 
 use crate::jv::{jbool, ji64, jlenient_bool, jstr, set_i64, set_str};
 use serde_json::{json, Value};
@@ -46,6 +54,9 @@ impl Settings {
         &self.0
     }
 
+    /// Mutable raw access, restricted to the legacy/test compatibility
+    /// boundary: runtime config is assembled from domain types.
+    #[cfg(test)]
     pub fn raw_mut(&mut self) -> &mut Value {
         &mut self.0
     }
@@ -226,8 +237,14 @@ impl PowerUser {
             collapse_newlines: jbool(pu, "collapse_newlines", false),
             custom_stopping_strings: parse_stop_strings(&jstr(pu, "custom_stopping_strings")),
             custom_stopping_strings_macro: jbool(pu, "custom_stopping_strings_macro", true),
-            preset_display: jstr(pu, "preset_display"),
-            thinking_display: jstr(pu, "thinking_display"),
+            preset_display: {
+                let v = jstr(pu, "preset_display");
+                if v.is_empty() { "native".to_string() } else { v }
+            },
+            thinking_display: {
+                let v = jstr(pu, "thinking_display");
+                if v.is_empty() { "collapsed".to_string() } else { v }
+            },
         }
     }
 }
@@ -296,6 +313,35 @@ impl ApiSettings {
                 jstr(t, model_key)
             },
             textgen_type: ty,
+        }
+    }
+
+    /// Typed API/context settings for the active connection, assembled
+    /// directly from the connection (no settings.json overlay).
+    pub fn from_connection(c: Option<&crate::conn::Connection>) -> ApiSettings {
+        let Some(c) = c else {
+            return ApiSettings {
+                main_api: "textgenerationwebui".to_string(),
+                ..ApiSettings::default()
+            };
+        };
+        let Some(p) = c.provider() else {
+            return ApiSettings {
+                main_api: "textgenerationwebui".to_string(),
+                ..ApiSettings::default()
+            };
+        };
+        let params = c.resolved();
+        let (ctx, gen) = p.limits(&params);
+        let ty = p.textgen_type().to_string();
+        let model = crate::conn::configured_model(&p.params(), &params);
+        ApiSettings {
+            main_api: "textgenerationwebui".to_string(),
+            max_context: ctx,
+            amount_gen: gen,
+            textgen_type: ty,
+            server_url: c.base(),
+            model,
         }
     }
 
@@ -490,6 +536,22 @@ pub struct SysPromptSettings {
 }
 
 impl SysPromptSettings {
+    /// Build the prompt-builder block from the active system prompt snapshot.
+    pub fn from_prompt(p: Option<&crate::sysprompt::SysPrompt>) -> SysPromptSettings {
+        match p {
+            Some(p) => SysPromptSettings {
+                enabled: true,
+                name: p.name.clone(),
+                content: p.content.clone(),
+                post_history: p.post_history.clone(),
+            },
+            None => SysPromptSettings {
+                enabled: true,
+                ..SysPromptSettings::default()
+            },
+        }
+    }
+
     pub fn from_settings(settings: &Value) -> SysPromptSettings {
         let pu = settings.get("power_user").unwrap_or(&Value::Null);
         let sp = pu.get("sysprompt").unwrap_or(&Value::Null);
@@ -515,6 +577,25 @@ pub struct PromptConfig {
 }
 
 impl PromptConfig {
+    /// Assemble the runtime prompt config directly from the domain types:
+    /// no settings.json blob, no overlay, no reparse.
+    pub fn from_domain(
+        persona: &PersonaInjection,
+        sysprompt: SysPromptSettings,
+        formatting: &crate::formatting::Formatting,
+        api: ApiSettings,
+    ) -> PromptConfig {
+        let f = formatting.config();
+        PromptConfig {
+            api,
+            power: f.power_user(persona.clone()),
+            context: f.context_template(),
+            instruct: f.instruct_template(),
+            sysprompt,
+        }
+    }
+
+    /// Legacy SillyTavern settings adapter (import/export and tests only).
     pub fn from_settings(settings: &Value) -> PromptConfig {
         PromptConfig {
             api: ApiSettings::from_settings(settings),
@@ -742,5 +823,58 @@ mod tests {
         assert!(!s.power_user().hide_markup);
         let v = s.into_value();
         assert_eq!(v["unknown_tool_field"]["keep"], json!(true));
+    }
+
+    #[test]
+    fn prompt_config_from_domain_matches_the_legacy_settings_adapter_on_known_fields() {
+        let s = json!({
+            "main_api": "openai",
+            "power_user": {
+                "persona_description": "A careful tester.",
+                "persona_description_position": 1,
+                "persona_description_depth": 3,
+                "persona_description_role": 2,
+                "persona_description_lorebook": "lb"
+            },
+            "textgenerationwebui_settings": {
+                "preset_settings": {"n_predict": 200, "max_context": 3000},
+                "server_url": "http://localhost:5000",
+                "type": "llamacpp"
+            }
+        });
+        let formatting = crate::formatting::Formatting::default();
+        let mut full = s.clone();
+        formatting.apply(&mut full);
+        let legacy = PromptConfig::from_settings(&full);
+        let persona = crate::settings::PersonaInjection::from_settings(&full);
+        let sys = SysPromptSettings::from_settings(&full);
+        let domain = PromptConfig::from_domain(
+            &persona,
+            sys,
+            &formatting,
+            ApiSettings::from_settings(&full),
+        );
+        assert_eq!(domain.api, legacy.api);
+        assert_eq!(domain.power, legacy.power);
+        assert_eq!(domain.context, legacy.context);
+        assert_eq!(domain.instruct, legacy.instruct);
+        assert_eq!(domain.sysprompt, legacy.sysprompt);
+    }
+
+    #[test]
+    fn settings_round_trip_preserves_unknown_fields_inside_known_sections() {
+        let s = Settings::new(json!({
+            "main_api": "openai",
+            "power_user": {
+                "hide_markup": true,
+                "unknown_power_user": {"nested": [1, 2]}
+            },
+            "unknown_section": 42
+        }));
+        // A typed read does not disturb unknown fields or sections.
+        assert_eq!(s.api().main_api, "openai");
+        let v = s.into_value();
+        assert_eq!(v["power_user"]["unknown_power_user"], json!({"nested": [1, 2]}));
+        assert_eq!(v["unknown_section"], json!(42));
     }
 }

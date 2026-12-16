@@ -13,6 +13,7 @@
 //! inside a character card (a `.json` or `.png` file, or a character already
 //! in tarpi). `active_books` is what `textgen` asks for when it builds a prompt.
 
+use crate::character::Card;
 use crate::charstore;
 use crate::config;
 use crate::jv::*;
@@ -402,11 +403,11 @@ impl Book {
     /// Has the lorebook in the card (`card` as `charstore::get` gives it)
     /// changed since this copy was made? `false` for a book that is no copy
     /// or an older one that did not note the fingerprint.
-    pub fn card_book_changed(&self, card: &Value) -> bool {
+    pub fn card_book_changed(&self, card: &Card) -> bool {
         if self.source.is_empty() || self.source_hash.is_empty() {
             return false;
         }
-        match card.get("data").and_then(|d| d.get("character_book")) {
+        match card.character_book() {
             Some(b) => card_book_hash(b) != self.source_hash,
             None => true,
         }
@@ -753,7 +754,7 @@ pub fn parse_import(bytes: &[u8], fallback: &str) -> Result<Imported> {
                 || raw.get("char_name").is_some()
                 || raw.get("data").is_some()));
     if is_card {
-        return from_card(&charstore::normalize(&raw), "", fallback);
+        return from_card(&Card::from_raw(&raw, ""), "", fallback);
     }
     let mut imp = match raw.get("entries") {
         Some(Value::Object(m)) => from_st(&raw, m),
@@ -779,11 +780,10 @@ pub fn parse_import(bytes: &[u8], fallback: &str) -> Result<Imported> {
     Ok(imp)
 }
 
-/// The lorebook of a card as `charstore::get` / `normalize` gives it.
-pub fn from_card(card: &Value, avatar: &str, fallback: &str) -> Result<Imported> {
+/// The lorebook of a typed card.
+pub fn from_card(card: &Card, avatar: &str, fallback: &str) -> Result<Imported> {
     let book = card
-        .get("data")
-        .and_then(|d| d.get("character_book"))
+        .character_book()
         .filter(|b| {
             b.get("entries")
                 .and_then(|e| e.as_array())
@@ -793,7 +793,7 @@ pub fn from_card(card: &Value, avatar: &str, fallback: &str) -> Result<Imported>
     let mut b = Book::from_value("", book);
     b.id = String::new();
     if jstr(book, "name").trim().is_empty() {
-        let who = jstr(card, "name");
+        let who = card.name().to_string();
         let who = if who.trim().is_empty() { fallback.trim().to_string() } else { who };
         b.name = format!("{} lorebook", who.trim());
     }
@@ -832,22 +832,20 @@ pub fn outdated_copies(avatar: &str) -> Vec<String> {
 }
 
 /// The fingerprint of a card's `character_book`, as `from_card` makes it.
-fn card_book_hash_of(card: &Value) -> Option<String> {
-    card.get("data")
-        .and_then(|d| d.get("character_book"))
-        .map(card_book_hash)
+fn card_book_hash_of(card: &Card) -> Option<String> {
+    card.character_book().map(card_book_hash)
 }
 
 /// The character a copy should name as its `source`, when it names the wrong
 /// one. A copy made by an older version recorded the file name of an imported
 /// card (`card`) instead of the character. `None` when the copy is right, or
 /// when no card in `cards` carries its book.
-fn repaired_source(book: &Book, cards: &[Value]) -> Option<String> {
+fn repaired_source(book: &Book, cards: &[Card]) -> Option<String> {
     if book.source.is_empty() || book.source_hash.is_empty() {
         return None;
     }
     let own_card_matches = cards.iter().any(|c| {
-        char_key(&jstr(c, "avatar")) == char_key(&book.source)
+        char_key(c.avatar()) == char_key(&book.source)
             && card_book_hash_of(c).as_deref() == Some(book.source_hash.as_str())
     });
     if own_card_matches {
@@ -857,19 +855,19 @@ fn repaired_source(book: &Book, cards: &[Value]) -> Option<String> {
         .iter()
         .find_map(|c| {
             (card_book_hash_of(c).as_deref() == Some(book.source_hash.as_str()))
-                .then(|| char_key_name(&jstr(c, "avatar")))
+                .then(|| char_key_name(c.avatar()))
         })
         .filter(|s| !s.is_empty() && *s != book.source)
 }
 
 /// The startup repair: `dir` is the lorebook folder, if the system has one.
-pub fn repair_at_startup(dir: Option<PathBuf>, cards: &[Value]) -> usize {
+pub fn repair_at_startup(dir: Option<PathBuf>, cards: &[Card]) -> usize {
     dir.map(|d| repair_sources_in(&d, cards)).unwrap_or(0)
 }
 
 /// Correct the `source` of every copy that names the wrong character, using
 /// the card whose book has the copy's fingerprint. Returns how many were fixed.
-pub(crate) fn repair_sources_in(d: &Path, cards: &[Value]) -> usize {
+pub(crate) fn repair_sources_in(d: &Path, cards: &[Card]) -> usize {
     let mut fixed = 0;
     for listed in list_in(d).0 {
         let Some(new_source) = repaired_source(&listed, cards) else {
@@ -1148,6 +1146,10 @@ pub fn export_to(book: &Book, path_text: &str, st: bool) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    fn as_card(v: &Value) -> Card {
+        Card::from_raw(v, &jstr(v, "avatar"))
+    }
+
     fn st_file() -> Value {
         json!({
             "name": "World",
@@ -1234,7 +1236,7 @@ mod tests {
     fn a_copy_replaces_the_card_book_only_for_its_own_character() {
         let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        let mut copy = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
         // Switched on for Sofia, as `/lore` does.
         copy.characters = vec!["Sofia".into()];
         assert!(replaces_from(std::iter::once(&copy), "Sofia.png"));
@@ -1256,7 +1258,7 @@ mod tests {
     fn a_book_on_for_a_character_reaches_the_prompt_once() {
         let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        let mut copy = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
         copy.characters = vec!["Sofia".into()];
         let on = active_from(std::iter::once(&copy), "Sofia.png");
         assert_eq!(on.len(), 1);
@@ -1287,13 +1289,13 @@ mod tests {
     fn a_copy_with_the_wrong_source_is_repaired_from_its_card() {
         let card = json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "character_book": {
             "entries": [{ "keys": ["a"], "content": "x" }] } } });
-        let cards = vec![card.clone()];
+        let cards = vec![as_card(&card)];
         // A copy made by the old code: source is the file name, the fingerprint is the card's.
-        let mut old = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        let mut old = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
         old.source = "card".into();
         assert_eq!(repaired_source(&old, &cards), Some("Sofia".to_string()));
         // A right copy is left alone.
-        let right = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        let right = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
         assert_eq!(repaired_source(&right, &cards), None);
         // No card carries its book: nothing to repair from.
         assert_eq!(repaired_source(&old, &[]), None);
@@ -1309,13 +1311,13 @@ mod tests {
         std::fs::create_dir_all(root.join("characters")).unwrap();
         std::fs::create_dir_all(root.join("lorebooks")).unwrap();
         crate::config::set_data_dir(root.clone());
-        let card = |who: &str| json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": who,
+        let card = |who: &str| as_card(&json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": who,
             "data": { "name": who, "description": "d", "character_book": { "entries": [
-                { "keys": [who], "content": format!("about {}", who) }] } } });
+                { "keys": [who], "content": format!("about {}", who) }] } } }));
         for who in ["Sofia", "Ben"] {
             std::fs::write(
                 root.join("characters").join(format!("{}.json", who)),
-                serde_json::to_vec(&card(who)).unwrap(),
+                serde_json::to_vec(&card(who).to_value()).unwrap(),
             )
             .unwrap();
         }
@@ -1336,8 +1338,8 @@ mod tests {
     fn the_startup_repair_fixes_the_copies_in_the_lorebook_folder() {
         let d = std::env::temp_dir().join(format!("tarpi-startup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
-        let card = json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "character_book": {
-            "entries": [{ "keys": ["a"], "content": "x" }] } } });
+        let card = as_card(&json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "character_book": {
+            "entries": [{ "keys": ["a"], "content": "x" }] } } }));
         let mut old = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
         old.id = "sofia-old".into();
         old.source = "card".into();
@@ -1399,7 +1401,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let card = json!({ "name": "Sofia", "data": { "name": "Sofia", "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
+        let mut copy = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
         copy.id = "sofia".into();
         copy.characters = vec!["Sofia".into()];
         save_in(&d, &copy).unwrap();
@@ -1465,7 +1467,7 @@ mod tests {
         let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x", "enabled": true }
         ] } } });
-        let imp = from_card(&card, "Sofia.png", "Sofia.png").unwrap();
+        let imp = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap();
         assert_eq!(imp.book.source, "Sofia");
         assert_eq!(Book::from_value("", &imp.book.to_value()).source, "Sofia");
     }
@@ -1587,8 +1589,8 @@ mod tests {
     #[test]
     fn copies_are_told_apart_by_their_character_not_by_the_name() {
         let card = |who: &str| {
-            json!({ "name": who, "data": { "character_book": {
-                "name": "Lorebook", "entries": [{ "keys": ["a"], "content": "x" }] } } })
+            as_card(&json!({ "name": who, "data": { "character_book": {
+                "name": "Lorebook", "entries": [{ "keys": ["a"], "content": "x" }] } } }))
         };
         let a = from_card(&card("Anna"), "Anna.png", "Anna.png").unwrap().book;
         let b = from_card(&card("Ben"), "Ben.png", "Ben.png").unwrap().book;
@@ -1610,15 +1612,15 @@ mod tests {
     #[test]
     fn a_copy_notices_when_the_card_book_changed() {
         let card = |content: &str| {
-            json!({ "name": "Anna", "data": { "character_book": {
-                "entries": [{ "keys": ["a"], "content": content }] } } })
+            as_card(&json!({ "name": "Anna", "data": { "character_book": {
+                "entries": [{ "keys": ["a"], "content": content }] } } }))
         };
         let copy = from_card(&card("one"), "Anna.png", "Anna.png").unwrap().book;
         assert!(!copy.source_hash.is_empty());
         assert!(!copy.card_book_changed(&card("one")));
         assert!(copy.card_book_changed(&card("two")));
         // The card lost its book.
-        assert!(copy.card_book_changed(&json!({ "name": "Anna", "data": {} })));
+        assert!(copy.card_book_changed(&as_card(&json!({ "name": "Anna", "data": {} }))));
         // The note survives saving and reading.
         let again = Book::from_value("x", &copy.to_value());
         assert_eq!(again.source_hash, copy.source_hash);

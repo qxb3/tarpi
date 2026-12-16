@@ -67,15 +67,14 @@ use crossterm::{
 };
 use futures_util::StreamExt;
 use ratatui::{backend::CrosstermBackend, Terminal};
-use serde_json::Value;
 use std::io::{self, IsTerminal, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::app::App;
-use crate::character::Character;
-use crate::chat::{file_id, ChatState};
-use crate::jv::*;
+use crate::character::Card;
+use crate::chat::ChatState;
+use crate::chatstore::ChatInfo;
 
 /// How the chat screen of a round was reached (told to the `tarpi serve` log
 /// when connected, see `Services::report`).
@@ -182,39 +181,39 @@ type Term = Terminal<CrosstermBackend<Stdout>>;
 /// Set when the terminal was asked to report modified keys (Shift+Enter).
 static KEYS_ENHANCED: AtomicBool = AtomicBool::new(false);
 
-fn char_display_name(c: &Value) -> String {
-    let n = jstr(c, "name");
+fn char_display_name(c: &Card) -> String {
+    let n = c.name();
     if n.is_empty() {
-        jstr(c, "avatar")
+        c.avatar().to_string()
     } else {
-        n
+        n.to_string()
     }
 }
 
-fn avatar_stem(c: &Value) -> String {
-    let a = jstr(c, "avatar").to_lowercase();
+fn avatar_stem(c: &Card) -> String {
+    let a = c.avatar().to_lowercase();
     a.strip_suffix(".png").map(|s| s.to_string()).unwrap_or(a)
 }
 
 /// Resolve the user's query to exactly one character, or explain why not.
-fn find_character<'a>(list: &'a [Value], query: &str) -> Result<&'a Value> {
+fn find_character<'a>(list: &'a [Card], query: &str) -> Result<&'a Card> {
     let q = query.trim().to_lowercase();
     let q_stem = q.strip_suffix(".png").unwrap_or(&q).to_string();
 
-    let exact: Vec<&Value> = list
+    let exact: Vec<&Card> = list
         .iter()
-        .filter(|c| jstr(c, "name").to_lowercase() == q || avatar_stem(c) == q_stem)
+        .filter(|c| c.name().to_lowercase() == q || avatar_stem(c) == q_stem)
         .collect();
     if exact.len() == 1 {
         return Ok(exact[0]);
     }
 
-    let candidates: Vec<&Value> = if exact.len() > 1 {
+    let candidates: Vec<&Card> = if exact.len() > 1 {
         exact
     } else {
         list.iter()
             .filter(|c| {
-                jstr(c, "name").to_lowercase().contains(&q) || avatar_stem(c).contains(&q_stem)
+                c.name().to_lowercase().contains(&q) || avatar_stem(c).contains(&q_stem)
             })
             .collect()
     };
@@ -231,7 +230,7 @@ fn find_character<'a>(list: &'a [Value], query: &str) -> Result<&'a Value> {
                 msg.push_str(&format!(
                     "  {}  ({})\n",
                     char_display_name(c),
-                    jstr(c, "avatar")
+                    c.avatar()
                 ));
             }
             msg.push_str("Be more specific, or pass the card file name.");
@@ -240,42 +239,34 @@ fn find_character<'a>(list: &'a [Value], query: &str) -> Result<&'a Value> {
     }
 }
 
-fn is_fav(c: &Value) -> bool {
-    c.get("fav")
-        .map(|f| matches!(f, Value::Bool(true)) || f.as_str() == Some("true"))
-        .unwrap_or(false)
+fn is_fav(c: &Card) -> bool {
+    c.fav()
 }
 
-fn print_characters(list: &[Value]) {
-    let mut items: Vec<&Value> = list.iter().collect();
+fn print_characters(list: &[Card]) {
+    let mut items: Vec<&Card> = list.iter().collect();
     items.sort_by_key(|c| char_display_name(c).to_lowercase());
     for c in items {
         println!(
             "{}{}  ({})",
             if is_fav(c) { "\u{2605} " } else { "  " },
             char_display_name(c),
-            jstr(c, "avatar")
+            c.avatar()
         );
     }
 }
 
-fn sort_chats_newest_first(chats: &mut [Value]) {
+fn sort_chats_newest_first(chats: &mut [ChatInfo]) {
     chats.sort_by(|a, b| {
-        last_ms(b)
-            .partial_cmp(&last_ms(a))
+        b.last_mes
+            .partial_cmp(&a.last_mes)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 }
 
-/// When a chat was last used, in ms since the epoch (0.0 if unknown).
-/// `chatstore::list` fills `last_mes` with the chat file's mtime in ms.
-fn last_ms(c: &Value) -> f64 {
-    crate::jv::jf64(c, "last_mes", 0.0)
-}
-
 /// "5m ago" for a chat ("unknown" when its time is not known).
-fn when(c: &Value) -> String {
-    ago(last_ms(c))
+fn when(c: &ChatInfo) -> String {
+    ago(c.last_mes)
 }
 
 /// "5m ago", "3h ago", "2d ago" from a millisecond timestamp.
@@ -292,10 +283,10 @@ fn ago(ms: f64) -> String {
     }
 }
 
-fn print_chat_list(chats: &[Value], indent: &str) {
+fn print_chat_list(chats: &[ChatInfo], indent: &str) {
     let width = chats
         .iter()
-        .map(|c| file_id(c).chars().count())
+        .map(|c| c.file_id.chars().count())
         .max()
         .unwrap_or(0);
     // Narrow terminals: drop the size column and shorten the wording.
@@ -305,8 +296,8 @@ fn print_chat_list(chats: &[Value], indent: &str) {
             println!(
                 "{}{:<w$}  {:>4} msgs  {}",
                 indent,
-                file_id(c),
-                ji64(c, "chat_items", 0),
+                c.file_id,
+                c.chat_items,
                 when(c),
                 w = width
             );
@@ -314,9 +305,9 @@ fn print_chat_list(chats: &[Value], indent: &str) {
             println!(
                 "{}{:<w$}  {:>4} messages  {:>8}  {}",
                 indent,
-                file_id(c),
-                ji64(c, "chat_items", 0),
-                jstr(c, "file_size"),
+                c.file_id,
+                c.chat_items,
+                c.file_size,
                 when(c),
                 w = width
             );
@@ -328,10 +319,10 @@ fn print_chat_list(chats: &[Value], indent: &str) {
 
 /// Find a chat of one character by exact name, chat number (`3` -> `Sofia03`)
 /// or a unique partial name.
-fn match_chat(char_name: &str, chats: &[Value], query: &str) -> Result<String> {
+fn match_chat(char_name: &str, chats: &[ChatInfo], query: &str) -> Result<String> {
     let q = query.trim().trim_end_matches(".jsonl").to_string();
     let ql = q.to_lowercase();
-    let ids: Vec<String> = chats.iter().map(file_id).collect();
+    let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
 
     if let Some(id) = ids.iter().find(|i| i.to_lowercase() == ql) {
         return Ok(id.clone());
@@ -987,7 +978,7 @@ async fn main() -> Result<()> {
         match cli.character.as_deref() {
             Some(q) => {
                 let entry = find_character(&characters, q)?;
-                let mut chats = chatstore::list_async(&services, &jstr(entry, "avatar")).await?;
+                let mut chats = chatstore::list_async(&services, entry.avatar()).await?;
                 sort_chats_newest_first(&mut chats);
                 if chats.is_empty() {
                     println!("(no chats yet for {})", char_display_name(entry));
@@ -1022,7 +1013,7 @@ async fn main() -> Result<()> {
     let mut startup_pick = false;
     // `tarpi -n` with no name: the new chat is for whoever gets chosen.
     let mut pending_new = false;
-    let mut entry: Value = match cli.character.as_deref() {
+    let mut entry: Card = match cli.character.as_deref() {
         Some(q) => find_character(&characters, q)?.clone(),
         None if interactive => {
             startup_pick = true;
@@ -1061,7 +1052,7 @@ async fn main() -> Result<()> {
         if startup {
             want = Want::New;
         }
-        let avatar = jstr(&entry, "avatar");
+        let avatar = entry.avatar().to_string();
         // The list may be "shallow" (lazyLoadCharacters), so always fetch the full card.
         // Card + chat list are independent: load them in parallel.
         let (full_res, chats_res) = tokio::join!(
@@ -1069,23 +1060,22 @@ async fn main() -> Result<()> {
             chatstore::list_async(&services, &avatar),
         );
         let full = full_res?;
-        let character = Character::from_value(&full);
+        let character = full.into_character();
 
         let mut chats = chats_res?;
         sort_chats_newest_first(&mut chats);
-        let ids: Vec<String> = chats.iter().map(file_id).collect();
+        let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
         let next_name = chat::next_chat_name(&character.name, &ids);
 
-        let mut settings = config::base_settings();
-        persona::normalize(&mut settings);
-        let user_name = persona::current().name;
-        let persona_text = crate::settings::Settings::new(settings.clone()).persona().description;
+        let active_persona = persona::current();
+        let user_name = active_persona.name.clone();
+        let persona_text = active_persona.description.clone();
 
         let explicit = matches!(want, Want::File(_));
         let (file, created_new) = match std::mem::replace(&mut want, Want::Latest) {
             Want::New => (next_name, true),
-            Want::Latest => match chats.iter().find(|c| !chat::is_summary_backup(&file_id(c))) {
-                Some(c) => (file_id(c), false),
+            Want::Latest => match chats.iter().find(|c| !chat::is_summary_backup(&c.file_id)) {
+                Some(c) => (c.file_id.clone(), false),
                 None => (next_name, true),
             },
             Want::File(q) => (match_chat(&character.name, &chats, &q)?, false),
@@ -1130,7 +1120,6 @@ async fn main() -> Result<()> {
         let (gen_tx, mut gen_rx) = tokio::sync::mpsc::channel(256);
         let (inbox_tx, mut inbox_rx) = tokio::sync::mpsc::channel(256);
         let mut app = App::new(
-            settings,
             character,
             chat_state,
             gen_tx,
@@ -1228,7 +1217,7 @@ async fn main() -> Result<()> {
                 let mut fresh = charstore::list_async(&services).await;
                 if !fresh
                     .iter()
-                    .any(|c| jstr(c, "avatar") == jstr(&entry, "avatar"))
+                    .any(|c| c.avatar() == entry.avatar())
                 {
                     if fresh.is_empty() {
                         charstore::ensure_default_async(&services)
@@ -1256,7 +1245,7 @@ async fn main() -> Result<()> {
                 let fresh = charstore::list_async(&services).await;
                 entry = fresh
                     .iter()
-                    .find(|c| jstr(c, "avatar") == avatar)
+                    .find(|c| c.avatar() == avatar)
                     .cloned()
                     .ok_or_else(|| anyhow!("character '{}' not found", avatar))?;
                 want = if std::mem::take(&mut pending_new) {

@@ -4,7 +4,7 @@
 use crate::jv::*;
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::ops::{Deref, DerefMut};
 use uuid::Uuid;
 
@@ -97,12 +97,121 @@ impl std::ops::IndexMut<&str> for Message {
     }
 }
 
+
+/// Typed metadata of a chat header (`chat_metadata` inside the first line).
+///
+/// Unknown fields stay inside the private wrapped value so a round trip keeps
+/// what the web UI or extensions wrote; known fields go through typed methods.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatMetadata {
+    inner: Value,
+}
+
+impl Default for ChatMetadata {
+    fn default() -> ChatMetadata {
+        ChatMetadata::new()
+    }
+}
+
+impl From<Value> for ChatMetadata {
+    fn from(v: Value) -> ChatMetadata {
+        ChatMetadata::from_value(v)
+    }
+}
+
+impl ChatMetadata {
+    pub fn new() -> ChatMetadata {
+        ChatMetadata {
+            inner: json!({
+                "chat_metadata": { "integrity": Uuid::new_v4().to_string() },
+                "user_name": "unused",
+                "character_name": "unused",
+            }),
+        }
+    }
+
+    pub fn from_value(v: Value) -> ChatMetadata {
+        let inner = if v.is_object() { v } else { json!({}) };
+        ChatMetadata { inner }
+    }
+
+    pub fn to_value(&self) -> Value {
+        self.inner.clone()
+    }
+
+    fn meta(&self) -> Option<&Map<String, Value>> {
+        self.inner.get("chat_metadata").and_then(|m| m.as_object())
+    }
+
+    pub fn ensure_metadata(&mut self) -> &mut Map<String, Value> {
+        if !self.inner.is_object() {
+            self.inner = json!({});
+        }
+        if !self.inner.get("chat_metadata").map(|m| m.is_object()).unwrap_or(false) {
+            self.inner["chat_metadata"] = json!({});
+        }
+        self.inner
+            .get_mut("chat_metadata")
+            .and_then(|m| m.as_object_mut())
+            .expect("just ensured")
+    }
+
+    pub fn get_str(&self, key: &str) -> String {
+        self.meta().map(|m| jstr(&Value::Object(m.clone()), key)).unwrap_or_default()
+    }
+
+    pub fn get_i64(&self, key: &str, default: i64) -> i64 {
+        self.meta()
+            .map(|m| ji64(&Value::Object(m.clone()), key, default))
+            .unwrap_or(default)
+    }
+
+    pub fn get_bool(&self, key: &str, default: bool) -> bool {
+        self.meta()
+            .map(|m| jbool(&Value::Object(m.clone()), key, default))
+            .unwrap_or(default)
+    }
+
+    pub fn set_str(&mut self, key: &str, value: &str) {
+        self.ensure_metadata()
+            .insert(key.to_string(), json!(value));
+    }
+
+    pub fn set_i64(&mut self, key: &str, value: i64) {
+        self.ensure_metadata()
+            .insert(key.to_string(), json!(value));
+    }
+
+    pub fn set_bool(&mut self, key: &str, value: bool) {
+        self.ensure_metadata()
+            .insert(key.to_string(), json!(value));
+    }
+
+    pub fn is_one_shot(&self) -> bool {
+        self.get_bool("tarpi_one_shot", false)
+    }
+
+    pub fn set_one_shot(&mut self) {
+        self.set_bool("tarpi_one_shot", true);
+    }
+
+    #[cfg(test)]
+    pub fn integrity(&self) -> Option<String> {
+        let v = self.get_str("integrity");
+        if v.is_empty() { None } else { Some(v) }
+    }
+
+    pub fn refresh_integrity(&mut self) {
+        self.set_str("integrity", &Uuid::new_v4().to_string());
+    }
+}
+
 pub struct ChatState {
     pub avatar: String,
     pub char_name: String,
     /// File name without the `.jsonl` extension.
     pub file: String,
-    pub header: Value,
+    pub header: ChatMetadata,
     pub messages: Vec<Message>,
 }
 
@@ -183,39 +292,29 @@ pub fn backups_of(file: &str, ids: &[String]) -> Vec<String> {
     found.into_iter().map(|(_, id)| id).collect()
 }
 
-fn new_header() -> Value {
-    json!({
-        "chat_metadata": { "integrity": Uuid::new_v4().to_string() },
-        "user_name": "unused",
-        "character_name": "unused",
-    })
-}
-
 impl ChatState {
     pub fn new_empty(avatar: &str, char_name: &str, file: &str) -> ChatState {
         ChatState {
             avatar: avatar.to_string(),
             char_name: char_name.to_string(),
             file: file.to_string(),
-            header: new_header(),
+            header: ChatMetadata::new(),
             messages: Vec::new(),
         }
     }
 
     pub fn from_lines(avatar: &str, char_name: &str, file: &str, lines: Vec<Value>) -> ChatState {
-        let mut header: Option<Value> = None;
+        let mut header: Option<ChatMetadata> = None;
         let mut messages: Vec<Message> = Vec::new();
         for (idx, v) in lines.into_iter().enumerate() {
             if v.get("mes").is_some() {
                 messages.push(Message(v));
             } else if idx == 0 {
-                header = Some(v);
+                header = Some(ChatMetadata::from_value(v));
             }
         }
-        let mut header = header.unwrap_or_else(new_header);
-        if header.get("chat_metadata").is_none() {
-            header["chat_metadata"] = json!({});
-        }
+        let mut header = header.unwrap_or_else(ChatMetadata::new);
+        header.ensure_metadata();
         ChatState {
             avatar: avatar.to_string(),
             char_name: char_name.to_string(),
@@ -227,30 +326,18 @@ impl ChatState {
 
     /// Is this chat marked `/one-shot`? (Kept in the chat file's metadata.)
     pub fn is_one_shot(&self) -> bool {
-        self.header
-            .get("chat_metadata")
-            .and_then(|m| m.get("tarpi_one_shot"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        self.header.is_one_shot()
     }
 
     pub fn set_one_shot(&mut self) {
-        if !self
-            .header
-            .get("chat_metadata")
-            .map(|m| m.is_object())
-            .unwrap_or(false)
-        {
-            self.header["chat_metadata"] = json!({});
-        }
-        self.header["chat_metadata"]["tarpi_one_shot"] = json!(true);
+        self.header.set_one_shot();
     }
 
     /// The header followed by every message: one JSON value per line of the
     /// `.jsonl` chat file.
     pub fn lines(&self) -> Vec<Value> {
         let mut out = Vec::with_capacity(self.messages.len() + 1);
-        out.push(self.header.clone());
+        out.push(self.header.to_value());
         out.extend(self.messages.iter().map(|m| m.0.clone()));
         out
     }
@@ -258,12 +345,11 @@ impl ChatState {
     /// The same lines with a fresh integrity id, to save the chat as a second
     /// file (a copy must not claim to be the file it was made from).
     pub fn copy_lines(&self) -> Vec<Value> {
-        let mut out = self.lines();
-        if let Some(meta) = out.first_mut().and_then(|h| h.get_mut("chat_metadata")) {
-            if meta.is_object() {
-                meta["integrity"] = json!(Uuid::new_v4().to_string());
-            }
-        }
+        let mut header = self.header.clone();
+        header.refresh_integrity();
+        let mut out = Vec::with_capacity(self.messages.len() + 1);
+        out.push(header.to_value());
+        out.extend(self.messages.iter().map(|m| m.0.clone()));
         out
     }
 }
@@ -1030,5 +1116,30 @@ mod tests {
         assert!(!switch_branch(&mut v, 1));
         assert_eq!(v.len(), 4);
         assert_eq!(branch_pos(&v[0]), None);
+    }
+
+    #[test]
+    fn chat_metadata_round_trips_unknown_fields() {
+        let mut m = ChatMetadata::from_value(json!({
+            "chat_metadata": {
+                "integrity": "abc",
+                "note_prompt": "keep it slow",
+                "custom_extension": {"x": 1}
+            },
+            "user_name": "Me",
+            "unknown_header": [1, 2]
+        }));
+        assert_eq!(m.integrity().as_deref(), Some("abc"));
+        assert_eq!(m.get_str("note_prompt"), "keep it slow");
+        m.set_i64("note_depth", 3);
+        m.set_one_shot();
+        assert!(m.is_one_shot());
+        let v = m.to_value();
+        assert_eq!(v["chat_metadata"]["custom_extension"]["x"], json!(1));
+        assert_eq!(v["unknown_header"], json!([1, 2]));
+        assert_eq!(v["user_name"], json!("Me"));
+        assert_eq!(v["chat_metadata"]["note_depth"], json!(3));
+        m.refresh_integrity();
+        assert_ne!(m.integrity().as_deref(), Some("abc"));
     }
 }

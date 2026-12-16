@@ -99,10 +99,20 @@ fn integrity(first: Option<&Value>) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// The chat files of a character, in the shape tarpi always used: each entry
-/// has `file_name` (`x.jsonl`), `file_id`, `last_mes` (file mtime, ms),
-/// `chat_items` (messages) and `file_size`. No folder yet means no chats.
-pub fn list(avatar: &str) -> Result<Vec<Value>> {
+/// One chat file's listing metadata (typed view of the old JSON entry).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatInfo {
+    pub file_name: String,
+    pub file_id: String,
+    pub last_mes: f64,
+    pub chat_items: i64,
+    pub file_size: String,
+}
+
+/// The chat files of a character. Each entry carries `file_name`
+/// (`x.jsonl`), `file_id`, `last_mes` (file mtime, ms), `chat_items`
+/// (messages) and `file_size`. No folder yet means no chats.
+pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
     let dir = char_dir(avatar)?;
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Ok(Vec::new());
@@ -128,13 +138,13 @@ pub fn list(avatar: &str) -> Result<Vec<Value>> {
         let items = std::fs::read_to_string(&p)
             .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count().saturating_sub(1))
             .unwrap_or(0);
-        out.push(json!({
-            "file_name": format!("{}.jsonl", id),
-            "file_id": id,
-            "last_mes": ms,
-            "chat_items": items,
-            "file_size": format!("{:.2}kb", meta.len() as f64 / 1024.0),
-        }));
+        out.push(ChatInfo {
+            file_name: format!("{}.jsonl", id),
+            file_id: id,
+            last_mes: ms as f64,
+            chat_items: items as i64,
+            file_size: format!("{:.2}kb", meta.len() as f64 / 1024.0),
+        });
     }
     Ok(out)
 }
@@ -271,7 +281,7 @@ pub async fn load_async(
 pub async fn list_async(
     services: &crate::services::Services,
     avatar: &str,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<ChatInfo>> {
     use crate::services::Lane;
     let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
     let avatar = avatar.to_string();

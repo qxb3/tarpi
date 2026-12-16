@@ -107,16 +107,16 @@ impl App {
         if !c.provider().is_some_and(|p| p.tokenizes(&c.resolved())) {
             return None;
         }
-        let api = self.config.settings().api();
+        let api = self.config.api();
         if !api.is_textgen() {
             return None;
         }
-        let api_type = api.textgen_type;
-        let server = api.server_url;
+        let api_type = api.textgen_type.clone();
+        let server = api.server_url.clone();
         if api_type.is_empty() || server.is_empty() {
             return None;
         }
-        let model = api.model;
+        let model = api.model.clone();
         Some(tokens::Backend {
             api_type,
             server,
@@ -144,7 +144,7 @@ impl App {
         const NO_TRIM: f32 = textgen::NO_TRIM;
         let history = self.chat.messages.as_slice();
         let note = Note::from_chat(&self.chat);
-        let config = self.config.settings().prompt();
+        let config = self.config.prompt();
         // Replies are always built by `textgen` now (the standalone
         // connection decides text vs chat messages); anything else shows
         // the bare history.

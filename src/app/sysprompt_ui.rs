@@ -85,8 +85,7 @@ impl App {
             }
         };
         // The prompt in use may just have been edited.
-        let settings = self.config.settings().clone();
-        self.apply_settings(settings);
+        self.apply_runtime();
         if !close {
             // Stay in the form; a new prompt now exists, so later saves update it.
             self.windows.set_sys_edit(Some(SysEdit {
@@ -147,8 +146,7 @@ impl App {
                 return;
             }
         };
-        let settings = self.config.settings().clone();
-        self.apply_settings(settings);
+        self.apply_runtime();
         self.set_status(format!("system prompt: {}", p.name), false);
     }
 }

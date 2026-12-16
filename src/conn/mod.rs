@@ -694,10 +694,10 @@ impl Store {
 
 // ---------------------------------------------------------- settings glue
 
-/// Make the in-memory settings (see `config::base_settings`) say "use this
-/// connection", so the prompt builder, which reads those settings, works
-/// unchanged: Text Completion, the connection's backend type and address,
-/// context size and reply length.
+/// Legacy SillyTavern settings adapter (test/compatibility only): write a
+/// connection into a raw settings value. Runtime code uses
+/// [`crate::settings::ApiSettings::from_connection`] directly.
+#[cfg(test)]
 pub fn overlay(settings: &mut Value, c: &Connection) {
     let Some(p) = c.provider() else { return };
     let params = c.resolved();
@@ -1710,5 +1710,21 @@ mod usage_line_tests {
         // Case-insensitive tags, multiple spans.
         let (t, r) = run(&["<THINK>one</Think>mid<Think>two</THINK>end"]);
         assert_eq!((t.as_str(), r.as_str()), ("midend", "onetwo"));
+    }
+
+    #[test]
+    fn legacy_overlay_matches_from_connection() {
+        let mut c = Connection::new("llamacpp", "local").unwrap();
+        c.url = "http://127.0.0.1:8080/v1".to_string();
+        c.set("n_predict", json!(256));
+        c.set("max_context", json!(4096));
+        let mut settings = json!({});
+        overlay(&mut settings, &c);
+        let from_json = crate::settings::ApiSettings::from_settings(&settings);
+        let typed = crate::settings::ApiSettings::from_connection(Some(&c));
+        assert_eq!(from_json.max_context, typed.max_context);
+        assert_eq!(from_json.amount_gen, typed.amount_gen);
+        assert_eq!(from_json.textgen_type, typed.textgen_type);
+        assert_eq!(from_json.main_api, typed.main_api);
     }
 }

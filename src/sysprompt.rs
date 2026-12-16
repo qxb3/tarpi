@@ -6,10 +6,8 @@
 //! post-history instructions) and, on the one line in use, `"active": true`
 //! (hand edits are fine). `/system` in a chat edits that file;
 //! `tarpi import-st` copies the system prompts out of a SillyTavern server
-//! into it. Nothing here talks to the server while chatting: SillyTavern's
-//! `power_user.sysprompt` is overwritten in memory by [`normalize`] with the
-//! active prompt of this file, so the prompt builders keep reading the place
-//! they always did, but the text comes from here.
+//! into it. Nothing here talks to the server while chatting: runtime prompts
+//! read the active [`SysPrompt`] directly through `PromptConfig::from_domain`.
 //!
 //! With no system prompt saved (or none chosen) the system prompt is empty.
 
@@ -18,7 +16,9 @@ use crate::jv::*;
 use crate::persona::Imported;
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use crate::store::{LineItem, LineStore};
 use std::path::PathBuf;
 
@@ -364,18 +364,10 @@ pub fn st_list(presets: &[Value], settings: &Value) -> Vec<SysPrompt> {
 
 // ---- feeding the prompt builders -------------------------------------------------
 
-/// Put the active prompt into `power_user.sysprompt`, where the prompt
-/// builders read it. In memory only: the settings are SillyTavern's and are
-/// never written back. With no prompt in use the text is empty (the system
-/// prompt is still "on", so a character card's own system prompt and
-/// post-history instructions keep working).
-pub fn normalize(settings: &mut Value) {
-    write_fields(settings, &current());
-}
-
 /// Write the snapshot's system prompt into `power_user.sysprompt`
 /// (the in-memory path `apply_settings` uses; `normalize` above is
 /// the startup/path-of-least-resistance variant that reads the file).
+#[cfg(test)]
 pub fn write_fields(settings: &mut Value, snapshot: &Option<SysPrompt>) {
     let (name, content, post_history) = match snapshot {
         Some(p) => (p.name.clone(), p.content.clone(), p.post_history.clone()),

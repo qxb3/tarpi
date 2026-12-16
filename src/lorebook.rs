@@ -32,7 +32,7 @@ pub enum Place {
     Depth { depth: usize, role: u8 },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub keys: Vec<String>,
     /// Used only when `selective`, as `logic` says.
@@ -53,7 +53,7 @@ pub struct Entry {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Lorebook {
     pub entries: Vec<Entry>,
     /// How many of the latest messages are searched.
