@@ -604,15 +604,15 @@ impl<T: Stored> Store<T> {
     // ---- async facades, serialized on the existing StoreWorker -------------
 
     /// [`Store::load_all`] on `worker` (off the caller's task).
-    pub async fn load_all_async(&self, worker: &crate::services::StoreWorker) -> Vec<(String, T)>
+    pub async fn load_all_async(
+        &self,
+        worker: &crate::services::StoreWorker,
+    ) -> Result<Vec<(String, T)>, StorageError>
     where
         T: Send + 'static,
     {
         let store = self.clone();
-        worker
-            .run(move || Ok(store.load_all()))
-            .await
-            .unwrap_or_default()
+        worker.run(move || Ok(store.load_all())).await
     }
 
     /// Run one whole read-modify-write transition on the store worker, so a
@@ -743,15 +743,15 @@ impl<T: LineItem> LineStore<T> {
     }
 
     /// [`LineStore::load_all`] on the existing store worker.
-    pub async fn load_all_async(&self, worker: &crate::services::StoreWorker) -> Vec<T>
+    pub async fn load_all_async(
+        &self,
+        worker: &crate::services::StoreWorker,
+    ) -> Result<Vec<T>, StorageError>
     where
         T: Send + 'static,
     {
         let store = self.clone();
-        worker
-            .run(move || Ok(store.load_all()))
-            .await
-            .unwrap_or_default()
+        worker.run(move || Ok(store.load_all())).await
     }
 
     /// Run one whole read-modify-write transition on the store worker, so a
@@ -1042,11 +1042,11 @@ mod tests {
         s.mutate_async(&worker, move |store| store.save(&item))
             .await
             .unwrap();
-        let all = s.load_all_async(&worker).await;
+        let all = s.load_all_async(&worker).await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].1.name, "A");
         s.delete_async(&worker, "a").await.unwrap();
-        assert!(s.load_all_async(&worker).await.is_empty());
+        assert!(s.load_all_async(&worker).await.unwrap().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1089,7 +1089,7 @@ mod tests {
         assert_eq!(all[1].id, "item-2");
 
         let worker = crate::services::StoreWorker::spawn("line-test");
-        let loaded = store.load_all_async(&worker).await;
+        let loaded = store.load_all_async(&worker).await.unwrap();
         assert_eq!(loaded, all);
 
         store
@@ -1197,6 +1197,32 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn async_store_facades_propagate_worker_failures() {
+        let dir = tmpdir("facade-error");
+        let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
+        let worker = crate::services::StoreWorker::spawn("facade-error");
+        worker.shutdown();
+        assert!(matches!(
+            s.load_all_async(&worker).await,
+            Err(StorageError::WorkerUnavailable(_))
+        ));
+        let err = s
+            .mutate_async(&worker, |_| Ok::<(), anyhow::Error>(()))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<StorageError>(),
+            Some(StorageError::WorkerUnavailable(_))
+        ));
+        let line: LineStore<Line> = LineStore::new(dir.join("x.jsonl"));
+        assert!(matches!(
+            line.load_all_async(&worker).await,
+            Err(StorageError::WorkerUnavailable(_))
+        ));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

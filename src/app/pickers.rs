@@ -44,7 +44,13 @@ impl App {
     /// `/characters`: choose another character to chat with.
     pub(super) async fn open_characters_picker(&mut self) {
         let stamp = self.stamp();
-        let list = charstore::list_async(&self.runtime.services).await;
+        let list = match charstore::list_async(&self.runtime.services).await {
+            Ok(list) => list,
+            Err(e) => {
+                self.set_status(format!("characters: {:#}", e), true);
+                return;
+            }
+        };
         if !self.stamp_current(&stamp) {
             return;
         }

@@ -24,7 +24,13 @@ impl App {
             deletable: false,
             editable: false,
         }];
-        let list = sysprompt::list_async(&self.runtime.services).await;
+        let list = match sysprompt::list_async(&self.runtime.services).await {
+            Ok(list) => list,
+            Err(e) => {
+                self.set_status(format!("system prompts: {:#}", e), true);
+                return;
+            }
+        };
         if !self.stamp_current(&stamp) {
             return;
         }
@@ -51,7 +57,16 @@ impl App {
     pub(super) async fn open_sysprompt_form(&mut self, id: Option<String>) {
         let (name, content, post_history) = match &id {
             None => (String::new(), String::new(), String::new()),
-            Some(i) => match sysprompt::list_async(&self.runtime.services).await.into_iter().find(|p| p.id == *i) {
+            Some(i) => match match sysprompt::list_async(&self.runtime.services).await {
+                Ok(list) => list,
+                Err(e) => {
+                    self.set_status(format!("system prompts: {:#}", e), true);
+                    return;
+                }
+            }
+            .into_iter()
+            .find(|p| p.id == *i)
+            {
                 Some(p) => (p.name, p.content, p.post_history),
                 None => {
                     self.set_status("that system prompt no longer exists", true);

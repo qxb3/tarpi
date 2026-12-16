@@ -443,4 +443,42 @@ mod tests {
         w.delete().await.unwrap();
         assert!(!path.exists());
     }
+
+    #[tokio::test]
+    async fn store_worker_has_bounded_lifecycle_and_handles_cancellation() {
+        let w = StoreWorker::spawn("lifecycle-test");
+        assert_eq!(w.name(), "lifecycle-test");
+        let w2 = w.clone();
+        let task = tokio::spawn(async move {
+            w2.run(|| {
+                std::thread::sleep(Duration::from_millis(10));
+                Ok::<u32, crate::store::StorageError>(1)
+            })
+            .await
+        });
+        task.abort();
+        let _ = task.await;
+        // The worker stays healthy after a caller is cancelled.
+        let v = w
+            .run(|| Ok::<u32, crate::store::StorageError>(2))
+            .await
+            .unwrap();
+        assert_eq!(v, 2);
+        assert!(w.shutdown(), "first shutdown closes and joins");
+        assert!(w.is_closed());
+        let err = w
+            .run(|| Ok::<u32, crate::store::StorageError>(3))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, crate::store::StorageError::WorkerUnavailable(_)));
+        assert!(!w.shutdown(), "second shutdown is idempotent");
+    }
+
+    #[tokio::test]
+    async fn services_shutdown_workers_closes_store_workers() {
+        let services = Services::new().unwrap();
+        let w = services.store_worker("shutdown-test");
+        services.shutdown_workers();
+        assert!(w.is_closed());
+    }
 }

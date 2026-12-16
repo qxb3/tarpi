@@ -438,6 +438,22 @@ impl Services {
         }
     }
 
+    /// Explicit worker lifecycle: close every store-worker queue and join
+    /// its thread (after the UI loop has finished its last store call).
+    pub fn shutdown_workers(&self) {
+        let mut workers: Vec<StoreWorker> = vec![self.charstore.clone()];
+        workers.extend(
+            self.store_workers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned(),
+        );
+        for w in workers {
+            w.shutdown();
+        }
+    }
+
     pub fn set_reporter(&self, tx: tokio::sync::mpsc::Sender<String>) {
         let _ = self.reporter.send_replace(Some(tx));
     }

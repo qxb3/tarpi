@@ -272,21 +272,18 @@ pub fn set_injection(id: &str, position: i64, depth: i64, role: i64) -> Result<P
 
 /// Async facades: serialized on the persona store worker through the
 /// generic [`Store`] facade.
-pub async fn list_async(services: &crate::services::Services) -> Vec<Persona> {
-    let Ok(store) = persona_store_in(&services.root()) else {
-        return Vec::new();
-    };
-    let mut out: Vec<Persona> = store
+pub async fn list_async(services: &crate::services::Services) -> Result<Vec<Persona>> {
+    let store = persona_store_in(&services.root())?;
+    let items = store
         .load_all_async(&services.store_worker("persona"))
         .await
-        .into_iter()
-        .map(|(_, p)| p)
-        .collect();
+        .map_err(anyhow::Error::from)?;
+    let mut out: Vec<Persona> = items.into_iter().map(|(_, p)| p).collect();
     out.sort_by_key(|p| p.name.to_lowercase());
     if out.is_empty() {
         out.push(fallback());
     }
-    out
+    Ok(out)
 }
 
 pub async fn put_async(

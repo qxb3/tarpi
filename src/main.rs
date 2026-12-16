@@ -962,7 +962,7 @@ async fn main() -> Result<()> {
     let cfg = config::load_in(&services.root())?;
     // Characters load on the charstore worker, before the
     // lorebook repair that needs the list.
-    let characters = charstore::list_async(&services).await;
+    let characters = charstore::list_async(&services).await?;
     // Copies of card lorebooks saved by an older version may name the wrong character.
     lorestore::repair_at_startup(services.root().lorebooks_dir(), &characters);
 
@@ -998,7 +998,7 @@ async fn main() -> Result<()> {
         charstore::ensure_default_async(&services)
             .await
             .context("could not create the default character")?;
-        let fresh = charstore::list_async(&services).await;
+        let fresh = charstore::list_async(&services).await?;
         if fresh.is_empty() {
             bail!("no characters, and the default one could not be created");
         }
@@ -1216,7 +1216,7 @@ async fn main() -> Result<()> {
                 // The last chat is gone, or the character was deleted: the
                 // `choose a character` window again. A deleted character has
                 // to be replaced to build the screen behind the window.
-                let mut fresh = charstore::list_async(&services).await;
+                let mut fresh = charstore::list_async(&services).await?;
                 if !fresh
                     .iter()
                     .any(|c| c.avatar() == entry.avatar())
@@ -1225,7 +1225,7 @@ async fn main() -> Result<()> {
                         charstore::ensure_default_async(&services)
                             .await
                             .context("could not create the default character")?;
-                        fresh = charstore::list_async(&services).await;
+                        fresh = charstore::list_async(&services).await?;
                     }
                     if fresh.is_empty() {
                         bail!("no characters, and the default one could not be created");
@@ -1244,7 +1244,7 @@ async fn main() -> Result<()> {
             Some(app::Exit::Character(avatar)) => {
                 arrival = Arrival::Character;
                 // Read the list again: cards may have been added since the start.
-                let fresh = charstore::list_async(&services).await;
+                let fresh = charstore::list_async(&services).await?;
                 entry = fresh
                     .iter()
                     .find(|c| c.avatar() == avatar)
@@ -1265,5 +1265,6 @@ async fn main() -> Result<()> {
     if let Some(session) = sync_session {
         session.finish().await;
     }
+    services.shutdown_workers();
     Ok(())
 }

@@ -228,15 +228,14 @@ fn put_in(
 
 /// Async facades: serialized on the sysprompt store worker through the
 /// generic [`LineStore`] facade, off the UI task.
-pub async fn list_async(services: &crate::services::Services) -> Vec<SysPrompt> {
-    let Ok(store) = store_in_root(&services.root()) else {
-        return Vec::new();
-    };
+pub async fn list_async(services: &crate::services::Services) -> Result<Vec<SysPrompt>> {
+    let store = store_in_root(&services.root())?;
     let mut out = store
         .load_all_async(&services.store_worker("sysprompt"))
-        .await;
+        .await
+        .map_err(anyhow::Error::from)?;
     out.sort_by_key(|p| p.name.to_lowercase());
-    out
+    Ok(out)
 }
 
 pub async fn put_async(

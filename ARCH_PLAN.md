@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 732 unit tests and 69 live harness scenarios pass.
+- **Verification:** 735 unit tests and 69 live harness scenarios pass.
 
 ## Remaining architecture findings
 
@@ -288,15 +288,15 @@ lists where the distinction matters.
 - [x] Make theme/render globals injectable or scoped rather than process-global
 
 ### Finding 8 — Unify background worker/writer lifecycle and error model
-- [ ] Define one I/O execution contract for store workers and writer actors
-- [ ] Give store workers an explicit lifecycle (shutdown/join or documented process-lifetime
+- [x] Define one I/O execution contract for store workers and writer actors
+- [x] Give store workers an explicit lifecycle (shutdown/join or documented process-lifetime
       workers; bounded/documented queues)
-- [ ] Replace error flattening to `String` at worker boundaries with typed errors where callers
+- [x] Replace error flattening to `String` at worker boundaries with typed errors where callers
       need error kind
-- [ ] Stop `unwrap_or_default()` in async facades from turning worker failures into empty results
+- [x] Stop `unwrap_or_default()` in async facades from turning worker failures into empty results
       where the distinction matters
-- [ ] Surface background/worker failure diagnostics consistently to the UI/status
-- [ ] Add tests for worker failure propagation and cancellation
+- [x] Surface background/worker failure diagnostics consistently to the UI/status
+- [x] Add tests for worker failure propagation and cancellation
 
 ### Finding 9 — Testing and tooling cleanup
 - [ ] Standardize harness `wait_until_file` / `wait_for_state` helpers and remove fixed-settle

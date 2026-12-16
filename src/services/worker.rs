@@ -1,45 +1,122 @@
-//! The serialized store worker: a long-lived FIFO thread for directory and
-//! read-modify-write store operations.
+//! The serialized store worker: a bounded FIFO queue served by one
+//! process-lifetime blocking thread, with an explicit shutdown/join path.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use crate::store::StorageError;
+
+type Job = Box<dyn FnOnce() + Send>;
+
+struct WorkerInner {
+    name: String,
+    tx: tokio::sync::mpsc::Sender<Option<Job>>,
+    join: StdMutex<Option<std::thread::JoinHandle<()>>>,
+    closed: AtomicBool,
+}
 
 /// A serialized worker for a store directory or read-modify-write store: a
-/// long-lived blocking thread executing queued closures FIFO. See the async
-/// store I/O contract in [`crate::store`]; closures return typed
-/// [`crate::store::StorageError`] values, and a panicking job is reported as
-/// `WorkerPanicked` without killing the worker for later jobs.
+/// long-lived blocking thread executing queued closures FIFO. The queue is
+/// bounded ([`WORKER_QUEUE`]); `run` applies async backpressure when it is
+/// full. See the async store I/O contract in [`crate::store`]; closures
+/// return typed [`crate::store::StorageError`] values, a panicking job is
+/// reported as `WorkerPanicked` without killing the worker for later jobs,
+/// and [`StoreWorker::shutdown`] closes the queue and joins the thread.
+const WORKER_QUEUE: usize = 256;
+
 #[derive(Clone)]
 pub struct StoreWorker {
-    name: String,
-    tx: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    inner: Arc<WorkerInner>,
 }
 
 impl StoreWorker {
     pub fn spawn(name: impl Into<String>) -> StoreWorker {
         let name: String = name.into();
-        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
-        let _ = std::thread::Builder::new().name(name.clone()).spawn(move || {
-            while let Ok(job) = rx.recv() {
-                // A panicking job must not kill the worker for the rest
-                // of the process: the caller's oneshot sees the drop and
-                // its `run` returns an error; later jobs still execute.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-            }
-        });
-        StoreWorker { name, tx }
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<Job>>(WORKER_QUEUE);
+        let join = std::thread::Builder::new()
+            .name(name.clone())
+            .spawn(move || {
+                while let Some(Some(job)) = rx.blocking_recv() {
+                    // A panicking job must not kill the worker for the rest
+                    // of the process: the caller's oneshot sees the drop and
+                    // its `run` returns `WorkerPanicked`; later jobs still run.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            })
+            .ok();
+        StoreWorker {
+            inner: Arc::new(WorkerInner {
+                name,
+                tx,
+                join: StdMutex::new(join),
+                closed: AtomicBool::new(false),
+            }),
+        }
     }
 
-    pub async fn run<T, F>(&self, op: F) -> Result<T, crate::store::StorageError>
+    #[allow(dead_code)]
+    pub fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
+    }
+
+    pub async fn run<T, F>(&self, op: F) -> Result<T, StorageError>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<T, crate::store::StorageError> + Send + 'static,
+        F: FnOnce() -> Result<T, StorageError> + Send + 'static,
     {
+        if self.is_closed() {
+            return Err(StorageError::WorkerUnavailable(self.inner.name.clone()));
+        }
         let (rtx, rrx) = tokio::sync::oneshot::channel();
-        self.tx
-            .send(Box::new(move || {
-                let _ = rtx.send(op());
-            }))
-            .map_err(|_| crate::store::StorageError::WorkerUnavailable(self.name.clone()))?;
+        let mut job: Option<Job> = Some(Box::new(move || {
+            let _ = rtx.send(op());
+        }));
+        loop {
+            match self.inner.tx.try_send(Some(job.take().expect("job present"))) {
+                Ok(()) => break,
+                Err(tokio::sync::mpsc::error::TrySendError::Full(Some(j))) => {
+                    job = Some(j);
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Full(None)) => {
+                    // Only a shutdown sentinel is ahead; try again.
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    return Err(StorageError::WorkerUnavailable(self.inner.name.clone()));
+                }
+            }
+        }
         rrx.await
-            .map_err(|_| crate::store::StorageError::WorkerPanicked(self.name.clone()))?
+            .map_err(|_| StorageError::WorkerPanicked(self.inner.name.clone()))?
+    }
+
+    /// Close the queue, let already-queued jobs finish, and join the thread.
+    /// Idempotent; returns whether this call performed the shutdown.
+    pub fn shutdown(&self) -> bool {
+        if self.inner.closed.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        // One `None` sentinel after any queued jobs; retry briefly if the
+        // bounded queue is momentarily full.
+        let mut sentinel = Some(None);
+        for _ in 0..10_000 {
+            match self.inner.tx.try_send(sentinel.take().expect("sentinel")) {
+                Ok(()) => break,
+                Err(tokio::sync::mpsc::error::TrySendError::Full(j)) => {
+                    sentinel = Some(j);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
+            }
+        }
+        if let Some(handle) = self.inner.join.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = handle.join();
+        }
+        true
     }
 }
-

@@ -25,7 +25,14 @@ impl App {
             deletable: false,
             editable: false,
         }];
-        items.extend(persona::list_async(&self.runtime.services).await.into_iter().map(|p| PickItem {
+        let list = match persona::list_async(&self.runtime.services).await {
+            Ok(list) => list,
+            Err(e) => {
+                self.set_status(format!("personas: {:#}", e), true);
+                return;
+            }
+        };
+        items.extend(list.into_iter().map(|p| PickItem {
             label: p.label(),
             detail: persona::brief(&p.description, 80),
             current: p.id == active,
@@ -54,7 +61,14 @@ impl App {
     /// `p` in the `/persona` window: the window for where the description of
     /// persona `id` goes into the prompt.
     pub(super) async fn open_persona_pos(&mut self, id: String) {
-        match persona::list_async(&self.runtime.services).await.into_iter().find(|p| p.id == id) {
+        let list = match persona::list_async(&self.runtime.services).await {
+            Ok(list) => list,
+            Err(e) => {
+                self.set_status(format!("personas: {:#}", e), true);
+                return;
+            }
+        };
+        match list.into_iter().find(|p| p.id == id) {
             Some(p) => {
                 self.ui.windows.set_pos_edit(Some(PosEdit::new(p.id.clone(), p.label(), p.position, p.depth, p.role)));
             }
@@ -110,7 +124,16 @@ impl App {
     pub(super) async fn open_persona_form(&mut self, id: Option<String>) {
         let (name, title, description) = match &id {
             None => (String::new(), String::new(), String::new()),
-            Some(a) => match persona::list_async(&self.runtime.services).await.into_iter().find(|p| p.id == *a) {
+            Some(a) => match match persona::list_async(&self.runtime.services).await {
+                Ok(list) => list,
+                Err(e) => {
+                    self.set_status(format!("personas: {:#}", e), true);
+                    return;
+                }
+            }
+            .into_iter()
+            .find(|p| p.id == *a)
+            {
                 Some(p) => (p.name, p.title, p.description),
                 None => {
                     self.set_status("that persona no longer exists", true);

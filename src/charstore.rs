@@ -661,13 +661,13 @@ then rewrite it in a new language out of spite like a normal person.\n\
 /// Async facades: directory-level charstore operations run
 /// serialized on the charstore store worker, off the UI task. The sync
 /// bodies keep all the rules; these only change where they execute.
-pub async fn list_async(services: &crate::services::Services) -> Vec<Card> {
+pub async fn list_async(services: &crate::services::Services) -> Result<Vec<Card>> {
     let root = services.root();
     services
         .charstore
         .run(move || Ok(list_reporting_in(&root).0))
         .await
-        .unwrap_or_default()
+        .map_err(anyhow::Error::from)
 }
 
 pub async fn get_async(
