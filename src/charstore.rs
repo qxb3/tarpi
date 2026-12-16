@@ -371,13 +371,16 @@ pub fn get(avatar: &str) -> Result<Card> {
     Ok(Card::from_raw(&raw, &avatar))
 }
 
-/// Every card in the folder (files that are not cards are left out).
-pub fn list() -> Vec<Card> {
+/// Every card in the folder (files that are not cards are left out), plus a
+/// diagnostic for each card file that failed to load.
+pub fn list_reporting() -> (Vec<Card>, Vec<String>) {
     let Ok(d) = dir() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    let Ok(rd) = std::fs::read_dir(&d) else {
-        return Vec::new();
+    let rd = match std::fs::read_dir(&d) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), Vec::new()),
+        Err(e) => return (Vec::new(), vec![format!("{}: {e:#}", d.display())]),
     };
     let mut stems = BTreeSet::new();
     for e in rd.flatten() {
@@ -390,10 +393,20 @@ pub fn list() -> Vec<Card> {
             stems.insert(s.to_string());
         }
     }
-    stems
-        .into_iter()
-        .filter_map(|s| get(&format!("{}.png", s)).ok())
-        .collect()
+    let mut cards = Vec::new();
+    let mut errors = Vec::new();
+    for s in stems {
+        match get(&format!("{}.png", s)) {
+            Ok(card) => cards.push(card),
+            Err(e) => errors.push(format!("{s}: {e:#}")),
+        }
+    }
+    (cards, errors)
+}
+
+/// Every card in the folder (files that are not cards are left out).
+pub fn list() -> Vec<Card> {
+    list_reporting().0
 }
 
 /// The card's picture: the PNG itself.
@@ -609,9 +622,9 @@ pub async fn get_async(
     let avatar = avatar.to_string();
     services
         .charstore
-        .run(move || get(&avatar).map_err(|e| format!("{e:#}")))
+        .run(move || get(&avatar).map_err(crate::store::StorageError::from_anyhow))
         .await
-        .map_err(|e| anyhow!(e))
+        .map_err(anyhow::Error::from)
 }
 
 
@@ -622,9 +635,9 @@ pub async fn delete_async(
     let avatar = avatar.to_string();
     services
         .charstore
-        .run(move || delete(&avatar).map_err(|e| format!("{e:#}")))
+        .run(move || delete(&avatar).map_err(crate::store::StorageError::from_anyhow))
         .await
-        .map_err(|e| anyhow!(e))
+        .map_err(anyhow::Error::from)
 }
 
 pub async fn set_field_async(
@@ -638,9 +651,9 @@ pub async fn set_field_async(
     let value = value.clone();
     services
         .charstore
-        .run(move || set_field(&avatar, &field, &value).map_err(|e| format!("{e:#}")))
+        .run(move || set_field(&avatar, &field, &value).map_err(crate::store::StorageError::from_anyhow))
         .await
-        .map_err(|e| anyhow!(e))
+        .map_err(anyhow::Error::from)
 }
 
 pub async fn write_card_async(
@@ -649,17 +662,17 @@ pub async fn write_card_async(
 ) -> Result<()> {
     services
         .charstore
-        .run(move || write_card(&card).map_err(|e| format!("{e:#}")))
+        .run(move || write_card(&card).map_err(crate::store::StorageError::from_anyhow))
         .await
-        .map_err(|e| anyhow!(e))
+        .map_err(anyhow::Error::from)
 }
 
 pub async fn ensure_default_async(services: &crate::services::Services) -> Result<bool> {
     services
         .charstore
-        .run(|| ensure_default().map_err(|e| format!("{e:#}")))
+        .run(|| ensure_default().map_err(crate::store::StorageError::from_anyhow))
         .await
-        .map_err(|e| anyhow!(e))
+        .map_err(anyhow::Error::from)
 }
 
 

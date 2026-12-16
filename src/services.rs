@@ -411,7 +411,7 @@ pub enum SnapshotData {
 /// this as data loss — see `WriterHandle::flush`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlushError {
-    Failed(String),
+    Failed(crate::store::StorageError),
     Pending,
 }
 
@@ -432,7 +432,7 @@ impl std::error::Error for FlushError {}
 pub fn flush_outcome(r: Result<(), FlushError>) -> anyhow::Result<()> {
     match r {
         Ok(()) | Err(FlushError::Pending) => Ok(()),
-        Err(FlushError::Failed(m)) => Err(anyhow::anyhow!(m)),
+        Err(FlushError::Failed(e)) => Err(anyhow::Error::from(e)),
     }
 }
 
@@ -443,10 +443,12 @@ pub struct Snapshot {
 
 pub enum WriterCmd {
     Read {
-        reply: tokio::sync::oneshot::Sender<Result<Option<Vec<u8>>, String>>,
+        reply: tokio::sync::oneshot::Sender<
+            Result<Option<Vec<u8>>, crate::store::StorageError>,
+        >,
     },
     Delete {
-        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+        reply: tokio::sync::oneshot::Sender<Result<(), crate::store::StorageError>>,
     },
 }
 
@@ -476,7 +478,7 @@ struct WriterInner {
     cmds_tx: tokio::sync::mpsc::Sender<WriterCmd>,
     mailbox_tx: watch::Sender<Arc<Snapshot>>,
     ack_tx: watch::Sender<u64>,
-    err_tx: watch::Sender<Option<(u64, String)>>,
+    err_tx: watch::Sender<Option<(u64, crate::store::StorageError)>>,
     spawned: AtomicBool,
     rev_counter: AtomicU64,
     rx_slot: StdMutex<Option<(
@@ -584,6 +586,27 @@ impl WriterHandle {
         self.publish_auto(SnapshotData::Bytes(bytes))
     }
 
+    /// Publish bytes and wait for the writer to acknowledge them (the shared
+    /// whole-file write contract for async save facades).
+    pub async fn write_bytes_and_flush(
+        &self,
+        bytes: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<(), FlushError> {
+        let rev = self.publish_bytes_auto(bytes);
+        self.flush(rev, timeout).await
+    }
+
+    /// Publish a snapshot and wait for acknowledgement.
+    pub async fn write_snapshot_and_flush(
+        &self,
+        data: SnapshotData,
+        timeout: Duration,
+    ) -> Result<(), FlushError> {
+        let rev = self.publish_auto(data);
+        self.flush(rev, timeout).await
+    }
+
     /// Publish any snapshot under the next writer-local revision.
     pub fn publish_auto(&self, data: SnapshotData) -> u64 {
         let rev = self.inner.rev_counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -645,27 +668,29 @@ impl WriterHandle {
         }
     }
 
-    pub async fn read(&self) -> Result<Option<Vec<u8>>, String> {
+    pub async fn read(&self) -> Result<Option<Vec<u8>>, crate::store::StorageError> {
         self.ensure_spawned();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.inner
             .cmds_tx
             .send(WriterCmd::Read { reply: tx })
             .await
-            .map_err(|_| "writer went away".to_string())?;
-        rx.await.map_err(|_| "writer died".to_string())?
+            .map_err(|_| crate::store::StorageError::WorkerUnavailable("writer".into()))?;
+        rx.await
+            .map_err(|_| crate::store::StorageError::WorkerPanicked("writer".into()))?
     }
 
 
-    pub async fn delete(&self) -> Result<(), String> {
+    pub async fn delete(&self) -> Result<(), crate::store::StorageError> {
         self.ensure_spawned();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.inner
             .cmds_tx
             .send(WriterCmd::Delete { reply: tx })
             .await
-            .map_err(|_| "writer went away".to_string())?;
-        rx.await.map_err(|_| "writer died".to_string())?
+            .map_err(|_| crate::store::StorageError::WorkerUnavailable("writer".into()))?;
+        rx.await
+            .map_err(|_| crate::store::StorageError::WorkerPanicked("writer".into()))?
     }
 }
 
@@ -673,28 +698,35 @@ async fn write_snapshot_blocking(
     path: PathBuf,
     data: SnapshotData,
     expected: Option<(i64, u64)>,
-) -> Result<Option<(i64, u64)>, String> {
+) -> Result<Option<(i64, u64)>, crate::store::StorageError> {
+    let err_path = path.clone();
     tokio::task::spawn_blocking(move || {
         if guard_changed(&path, expected) {
-            return Err(
+            return Err(crate::store::StorageError::Conflict(
                 "the file changed on disk since tarpi last read/wrote it; \
                  not overwriting your edit"
                     .to_string(),
-            );
+            ));
         }
         match data {
             SnapshotData::Bytes(bytes) => {
-                crate::mirror::write_atomic(&path, &bytes, None)
-                    .map_err(|e| format!("{e:#}"))?;
+                crate::store::write_atomic(&path, &bytes, None)
+                    .map_err(crate::store::StorageError::from_anyhow)?;
             }
             SnapshotData::ChatLines(lines) => {
-                crate::chatstore::write_guarded(&path, &lines).map_err(|e| format!("{e:#}"))?
+                crate::chatstore::write_guarded(&path, &lines)
+                    .map_err(crate::store::StorageError::from_anyhow)?
             }
         }
         Ok(stat_guard(&path))
     })
     .await
-    .map_err(|e| format!("writer {}", describe_join_failure(e)))?
+    .map_err(|e| {
+        crate::store::StorageError::Io {
+            path: Some(err_path.display().to_string()),
+            message: format!("writer {}", describe_join_failure(e)),
+        }
+    })?
 }
 
 async fn flush_pending(
@@ -703,7 +735,7 @@ async fn flush_pending(
     mut acked: u64,
     guard: &mut Option<(i64, u64)>,
     ack_tx: &watch::Sender<u64>,
-    err_tx: &watch::Sender<Option<(u64, String)>>,
+    err_tx: &watch::Sender<Option<(u64, crate::store::StorageError)>>,
     lanes: &Lanes,
     stats: &Stats,
 ) -> u64 {
@@ -748,7 +780,7 @@ async fn writer_loop(
     mut cmds: tokio::sync::mpsc::Receiver<WriterCmd>,
     mut mailbox: watch::Receiver<Arc<Snapshot>>,
     ack_tx: watch::Sender<u64>,
-    err_tx: watch::Sender<Option<(u64, String)>>,
+    err_tx: watch::Sender<Option<(u64, crate::store::StorageError)>>,
     lanes: Lanes,
     stats: Arc<Stats>,
 ) {
@@ -767,22 +799,25 @@ async fn writer_loop(
                             match std::fs::read(&p) {
                                 Ok(b) => Ok(Some(b)),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                                Err(e) => Err(format!("reading {}: {e:#}", p.display())),
+                                Err(e) => Err(crate::store::StorageError::io(&p, &e)),
                             }
                         }).await;
                         let _ = reply.send(match res {
                             Ok(r) => r,
-                            Err(e) => Err(format!("writer {}", describe_join_failure(e))),
+                            Err(e) => Err(crate::store::StorageError::Io {
+                                path: Some(path.display().to_string()),
+                                message: format!("writer {}", describe_join_failure(e)),
+                            }),
                         });
                     }
                     Some(WriterCmd::Delete { reply }) => {
                         acked = flush_pending(&path, &mut mailbox, acked, &mut guard, &ack_tx, &err_tx, &lanes, &stats).await;
                         let p = path.clone();
-                        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                        let res = tokio::task::spawn_blocking(move || -> Result<(), crate::store::StorageError> {
                             match std::fs::remove_file(&p) {
                                 Ok(()) => Ok(()),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                                Err(e) => Err(format!("deleting {}: {e:#}", p.display())),
+                                Err(e) => Err(crate::store::StorageError::io(&p, &e)),
                             }
                         }).await;
                         guard = None;
@@ -794,7 +829,10 @@ async fn writer_loop(
                         }
                         let _ = reply.send(match res {
                             Ok(r) => r,
-                            Err(e) => Err(format!("writer {}", describe_join_failure(e))),
+                            Err(e) => Err(crate::store::StorageError::Io {
+                                path: Some(path.display().to_string()),
+                                message: format!("writer {}", describe_join_failure(e)),
+                            }),
                         });
                     }
                 }
@@ -806,9 +844,11 @@ async fn writer_loop(
     }
 }
 
-/// A serialized worker for a store directory: a long-lived blocking thread executing queued closures FIFO.
-/// Used for charstore, whose operations probe the whole directory
-/// (stem selection, duplicate names) and cannot be per-file snapshots.
+/// A serialized worker for a store directory or read-modify-write store: a
+/// long-lived blocking thread executing queued closures FIFO. See the async
+/// store I/O contract in [`crate::store`]; closures return typed
+/// [`crate::store::StorageError`] values, and a panicking job is reported as
+/// `WorkerPanicked` without killing the worker for later jobs.
 #[derive(Clone)]
 pub struct StoreWorker {
     name: String,
@@ -830,19 +870,19 @@ impl StoreWorker {
         StoreWorker { name, tx }
     }
 
-    pub async fn run<T, F>(&self, op: F) -> Result<T, String>
+    pub async fn run<T, F>(&self, op: F) -> Result<T, crate::store::StorageError>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<T, String> + Send + 'static,
+        F: FnOnce() -> Result<T, crate::store::StorageError> + Send + 'static,
     {
         let (rtx, rrx) = tokio::sync::oneshot::channel();
         self.tx
             .send(Box::new(move || {
                 let _ = rtx.send(op());
             }))
-            .map_err(|_| format!("{} store is unavailable", self.name))?;
+            .map_err(|_| crate::store::StorageError::WorkerUnavailable(self.name.clone()))?;
         rrx.await
-            .map_err(|_| format!("{} store job panicked", self.name))?
+            .map_err(|_| crate::store::StorageError::WorkerPanicked(self.name.clone()))?
     }
 }
 
@@ -1258,7 +1298,7 @@ mod tests {
     #[tokio::test]
     async fn store_worker_survives_a_panicking_job() {
         let w = StoreWorker::spawn("test-panic");
-        let r: Result<i32, String> = w.run(|| panic!("boom")).await;
+        let r: Result<i32, crate::store::StorageError> = w.run(|| panic!("boom")).await;
         assert!(r.is_err(), "the panicking job reports an error");
         let ok = w.run(|| Ok(42)).await.unwrap();
         assert_eq!(ok, 42, "the worker keeps serving after a panic");
@@ -1567,7 +1607,7 @@ mod tests {
         w.publish_bytes(2, b"ours-again".to_vec());
         let err = w.flush(2, Duration::from_millis(500)).await.unwrap_err();
         assert!(
-            matches!(&err, FlushError::Failed(m) if m.contains("changed on disk")),
+            matches!(&err, FlushError::Failed(m) if m.to_string().contains("changed on disk")),
             "{err:?}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"hand edited");

@@ -520,7 +520,7 @@ pub fn provider(kind: &str) -> Option<&'static dyn Provider> {
 // ------------------------------------------------------------ connections
 
 /// One saved connection.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
     pub name: String,
     pub kind: String,
@@ -587,7 +587,7 @@ impl Connection {
 }
 
 /// `~/.config/tarpi/api.yaml`
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Store {
     /// Name of the connection chats use.
     #[serde(default)]
@@ -602,15 +602,9 @@ impl Store {
         let Some(path) = crate::config::api_path() else {
             return Ok(Store::default());
         };
-        if !path.exists() {
-            return Ok(Store::default());
-        }
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if text.trim().is_empty() {
-            return Ok(Store::default());
-        }
-        serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        Ok(crate::store::SingleFileStore::<Store>::new(path)
+            .load()?
+            .unwrap_or_default())
     }
 
     fn to_text(&self) -> Result<String> {
@@ -625,15 +619,7 @@ impl Store {
     pub fn save(&self) -> Result<()> {
         let path = crate::config::api_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let text = self.to_text()?;
-        let tmp = path.with_extension("yaml.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-        Ok(())
+        crate::store::SingleFileStore::<Store>::new(path).save(self)
     }
 
     /// Async facade over `load`, through the file's writer actor.
@@ -660,8 +646,11 @@ impl Store {
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
         let text = self.to_text()?;
         let writer = services.writer_for(&path);
-        let rev = writer.publish_bytes_auto(text.into_bytes());
-        crate::services::flush_outcome(writer.flush(rev, Duration::from_secs(2)).await)
+        crate::services::flush_outcome(
+            writer
+                .write_bytes_and_flush(text.into_bytes(), Duration::from_secs(2))
+                .await,
+        )
     }
 
     /// The connection chats should use, if there is a usable one.
@@ -691,6 +680,17 @@ impl Store {
         }
     }
 }
+
+impl crate::store::SingleFileStored for Store {
+    fn decode(bytes: &[u8]) -> Result<Store> {
+        serde_yaml::from_slice(bytes).context("parsing api.yaml")
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        Ok(self.to_text()?.into_bytes())
+    }
+}
+
 
 // ---------------------------------------------------------- settings glue
 
@@ -1726,5 +1726,22 @@ mod usage_line_tests {
         assert_eq!(from_json.amount_gen, typed.amount_gen);
         assert_eq!(from_json.textgen_type, typed.textgen_type);
         assert_eq!(from_json.main_api, typed.main_api);
+    }
+}
+
+#[cfg(test)]
+mod single_file_contract_tests {
+    use super::*;
+
+    #[test]
+    fn api_store_meets_the_single_file_contract() {
+        let dir = std::env::temp_dir().join(format!("tarpi-contract-api-{}", uuid::Uuid::new_v4()));
+        let mut c = Connection::new("llamacpp", "local").unwrap();
+        c.url = "http://127.0.0.1:8080/v1".to_string();
+        let sample = Store {
+            active: "local".into(),
+            connections: vec![c],
+        };
+        crate::store::contract::single_file_contract(&dir.join("api.yaml"), sample);
     }
 }

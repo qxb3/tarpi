@@ -1181,14 +1181,15 @@ fn default_dir() -> Result<PathBuf> {
 
 /// Every saved preset in `dir`, sorted by name. A file that cannot be read
 /// or parsed is skipped (its neighbors are unaffected).
-pub fn list_in(dir: &Path) -> Vec<Preset> {
-    let mut out: Vec<Preset> = preset_store(dir)
-        .load_all()
-        .into_iter()
-        .map(|(_, p)| p)
-        .collect();
+pub fn list_in_reporting(dir: &Path) -> (Vec<Preset>, Vec<String>) {
+    let (items, errors) = preset_store(dir).load_all_reporting();
+    let mut out: Vec<Preset> = items.into_iter().map(|(_, p)| p).collect();
     out.sort_by_key(|p| p.name.to_lowercase());
-    out
+    (out, errors)
+}
+
+pub fn list_in(dir: &Path) -> Vec<Preset> {
+    list_in_reporting(dir).0
 }
 
 /// Metadata fingerprint of a preset's file as it is now: `(size,
@@ -1242,11 +1243,15 @@ pub fn save_in(dir: &Path, p: &mut Preset) -> Result<()> {
 
 // ---- the configured folder (`~/.config/tarpi/presets/`)
 
-pub fn list() -> Vec<Preset> {
+pub fn list_reporting() -> (Vec<Preset>, Vec<String>) {
     match config::presets_dir() {
-        Some(d) => list_in(&d),
-        None => Vec::new(),
+        Some(d) => list_in_reporting(&d),
+        None => (Vec::new(), Vec::new()),
     }
+}
+
+pub fn list() -> Vec<Preset> {
+    list_reporting().0
 }
 
 /// Fingerprint of a presets directory: every `.json` file's name, size
@@ -1342,9 +1347,10 @@ pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Res
         .map_err(|e| anyhow!(e))??
     };
     let writer = services.writer_for(&path);
-    let rev = writer.publish_bytes_auto(text.into_bytes());
     crate::services::flush_outcome(
-        writer.flush(rev, std::time::Duration::from_secs(2)).await,
+        writer
+            .write_bytes_and_flush(text.into_bytes(), std::time::Duration::from_secs(2))
+            .await,
     )
 }
 
@@ -1366,13 +1372,10 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
 
 /// The id in `dir/active`, if one is chosen.
 pub fn active_id_in(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join("active")).ok()?;
-    let id = text.trim().to_string();
-    if id.is_empty() {
-        None
-    } else {
-        Some(id)
-    }
+    crate::store::ActivePointer::new(dir.join("active"))
+        .read()
+        .ok()
+        .flatten()
 }
 
 /// The preset in use in `dir` (loaded fresh), if its file is still there.
@@ -1381,19 +1384,10 @@ pub fn current_in(dir: &Path) -> Option<Preset> {
 }
 
 pub fn set_active_in(dir: &Path, id: Option<&str>) -> Result<()> {
-    let path = dir.join("active");
+    let pointer = crate::store::ActivePointer::new(dir.join("active"));
     match id {
-        Some(id) => {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating {}", dir.display()))?;
-            crate::mirror::write_atomic(&dir.join("active"), format!("{id}\n").as_bytes(), None)
-                .with_context(|| format!("writing {}", path.display()))
-        }
-        None => match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e).with_context(|| format!("deleting {}", path.display())),
-        },
+        Some(id) => pointer.write(id),
+        None => pointer.clear(),
     }
 }
 
@@ -2273,5 +2267,24 @@ mod tests {
         assert!(matches!(out, Imported::Added(_)));
         assert_eq!(load_in(&dir, out.id()).unwrap().name, "My Preset");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn preset_store_meets_the_store_contract() {
+        let dir = std::env::temp_dir().join(format!("tarpi-contract-preset-{}", uuid::Uuid::new_v4()));
+        let mut p = Preset::default();
+        p.id = "contract".into();
+        p.name = "Contract".into();
+        crate::store::contract::store_contract(
+            &dir,
+            "json",
+            crate::store::IdRule::Path,
+            p,
+        );
     }
 }

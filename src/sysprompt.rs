@@ -91,12 +91,20 @@ impl LineItem for SysPrompt {
 /// refreshes call `current`/`normalize` repeatedly and must not
 /// re-read the whole file each time.
 static LOAD_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<Option<(std::path::PathBuf, u64, u128, Vec<SysPrompt>)>>,
+    std::sync::Mutex<
+        Option<(
+            std::path::PathBuf,
+            u64,
+            u128,
+            Vec<SysPrompt>,
+            Vec<String>,
+        )>,
+    >,
 > = std::sync::OnceLock::new();
 
-fn load_all() -> Vec<SysPrompt> {
+fn load_all_reporting() -> (Vec<SysPrompt>, Vec<String>) {
     let Ok(path) = path() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let fp = std::fs::metadata(&path).ok().map(|md| {
         (
@@ -111,19 +119,37 @@ fn load_all() -> Vec<SysPrompt> {
     if let Some((len, mtime)) = fp {
         let cache = LOAD_CACHE.get_or_init(|| std::sync::Mutex::new(None));
         if let Ok(guard) = cache.lock() {
-            if let Some((p, l, m, out)) = guard.as_ref() {
+            if let Some((p, l, m, out, errors)) = guard.as_ref() {
                 if *p == path && *l == len && *m == mtime {
-                    return out.clone();
+                    return (out.clone(), errors.clone());
                 }
             }
         }
-        let loaded = LineStore::new(&path).load_all();
+        let (loaded, errors) = LineStore::new(&path).load_all_reporting();
         if let Ok(mut guard) = cache.lock() {
-            *guard = Some((path, len, mtime, loaded.clone()));
+            *guard = Some((path, len, mtime, loaded.clone(), errors.clone()));
         }
-        return loaded;
+        return (loaded, errors);
     }
-    LineStore::new(&path).load_all()
+    LineStore::new(&path).load_all_reporting()
+}
+
+fn load_all() -> Vec<SysPrompt> {
+    load_all_reporting().0
+}
+
+/// Every system prompt sorted by name, plus any skipped line/read error.
+#[allow(dead_code)]
+pub fn list_reporting() -> (Vec<SysPrompt>, Vec<String>) {
+    let (mut out, errors) = load_all_reporting();
+    out.sort_by_key(|p| p.name.to_lowercase());
+    (out, errors)
+}
+
+/// Every system prompt, sorted by name.
+#[allow(dead_code)]
+pub fn list() -> Vec<SysPrompt> {
+    list_reporting().0
 }
 
 /// Write the whole file (the folder is made when needed).
@@ -460,5 +486,24 @@ mod tests {
         let off = json!({"power_user": {"sysprompt": {"enabled": false, "name": "Z", "content": "z"}}});
         assert_eq!(st_list(&presets, &off).len(), 2);
         assert!(st_active(&off).is_none());
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn sysprompt_line_store_meets_the_contract() {
+        let dir = std::env::temp_dir().join(format!("tarpi-contract-sysprompt-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("system-prompt.jsonl");
+        let sample = SysPrompt {
+            id: "contract".into(),
+            name: "Contract".into(),
+            content: "be nice".into(),
+            post_history: "stay".into(),
+            active: false,
+        };
+        crate::store::contract::line_store_contract(&path, sample);
     }
 }

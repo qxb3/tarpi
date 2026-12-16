@@ -109,15 +109,17 @@ pub struct ChatInfo {
     pub file_size: String,
 }
 
-/// The chat files of a character. Each entry carries `file_name`
-/// (`x.jsonl`), `file_id`, `last_mes` (file mtime, ms), `chat_items`
-/// (messages) and `file_size`. No folder yet means no chats.
-pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
+/// The chat files of a character, plus a diagnostic for each file that could
+/// not be read for its metadata. Each entry carries `file_name` (`x.jsonl`),
+/// `file_id`, `last_mes` (file mtime, ms), `chat_items` (messages) and
+/// `file_size`. No folder yet means no chats.
+pub fn list_reporting(avatar: &str) -> Result<(Vec<ChatInfo>, Vec<String>)> {
     let dir = char_dir(avatar)?;
     let Ok(rd) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let mut out = Vec::new();
+    let mut errors = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
@@ -126,8 +128,12 @@ pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
         let Some(id) = p.file_stem().and_then(|x| x.to_str()).map(str::to_string) else {
             continue;
         };
-        let Ok(meta) = e.metadata() else {
-            continue;
+        let meta = match e.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                errors.push(format!("{}: {e:#}", p.display()));
+                continue;
+            }
         };
         let ms = meta
             .modified()
@@ -135,9 +141,13 @@ pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let items = std::fs::read_to_string(&p)
-            .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count().saturating_sub(1))
-            .unwrap_or(0);
+        let items = match std::fs::read_to_string(&p) {
+            Ok(t) => t.lines().filter(|l| !l.trim().is_empty()).count().saturating_sub(1),
+            Err(e) => {
+                errors.push(format!("{}: {e:#}", p.display()));
+                0
+            }
+        };
         out.push(ChatInfo {
             file_name: format!("{}.jsonl", id),
             file_id: id,
@@ -146,7 +156,13 @@ pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
             file_size: format!("{:.2}kb", meta.len() as f64 / 1024.0),
         });
     }
-    Ok(out)
+    Ok((out, errors))
+}
+
+/// The chat files of a character (metadata diagnostics are available through
+/// [`list_reporting`]). No folder yet means no chats.
+pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
+    Ok(list_reporting(avatar)?.0)
 }
 
 
@@ -166,18 +182,13 @@ fn read_path(path: &Path) -> Result<Vec<Value>> {
 }
 
 fn write(path: &Path, lines: &[Value]) -> Result<()> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
-    }
     let text = lines
         .iter()
         .map(|l| serde_json::to_string(l))
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("writing the chat")?
         .join("\n");
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+    crate::store::AtomicFile::new(path).write_string(&text)?;
     remember(path, &text);
     Ok(())
 }
@@ -245,9 +256,13 @@ pub async fn save_async(
     let path = chat_path(avatar, file)?;
     let lines = lines.to_vec();
     let writer = services.writer_for(&path);
-    let rev = writer.publish_auto(SnapshotData::ChatLines(std::sync::Arc::new(lines)));
     crate::services::flush_outcome(
-        writer.flush(rev, std::time::Duration::from_secs(2)).await,
+        writer
+            .write_snapshot_and_flush(
+                SnapshotData::ChatLines(std::sync::Arc::new(lines)),
+                std::time::Duration::from_secs(2),
+            )
+            .await,
     )
 }
 

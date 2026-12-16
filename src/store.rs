@@ -19,6 +19,27 @@
 //!
 //! The per-store modules keep their on-disk formats and their caches; they
 //! only stop re-deriving these rules.
+//!
+//! **Async store I/O contract.** Every off-thread write picks one of three
+//! lanes, by ownership:
+//! * [`crate::services::WriterHandle`] — one serialized actor per file path.
+//!   Whole-file saves publish a snapshot and wait for its acknowledgement
+//!   (`write_bytes_and_flush` / `write_snapshot_and_flush`); the actor keeps
+//!   the last snapshot on failure and refuses to overwrite a hand edit
+//!   (`FlushError::Failed(StorageError::Conflict(_))`). Use this for saves of
+//!   files the screen owns (api.yaml, formatting.yaml, presets, cards, chats,
+//!   config, history).
+//! * [`crate::services::StoreWorker`] — one FIFO blocking thread per store
+//!   name for serialized directory or read-modify-write transitions
+//!   (`Store::mutate_async`, `LineStore::mutate_async`,
+//!   `SingleFileStore::mutate_async`). Errors cross the worker boundary as
+//!   [`StorageError`], never as flattened strings.
+//! * `spawn_blocking` on a [`crate::services::Lane`] — read-only listing,
+//!   parsing, probing or import preparation that does not own a file write.
+//! All three return at the app boundary through `anyhow`, while the typed
+//! storage error remains inspectable inside. Every atomic replacement takes
+//! the process-wide write lock, so a `WriterHandle` and a `StoreWorker` that
+//! meet on the same path cannot collide on the temporary file.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -31,6 +52,10 @@ pub const MAX_ID: usize = 150;
 pub const MAX_STRICT_ID: usize = 80;
 
 // ------------------------------------------------------------- atomic write
+
+/// Serializes atomic replacements process-wide so two writers targeting the
+/// same path never collide on the temporary file name.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Write `bytes` to `path` without ever leaving a half-written file there:
 /// a temporary file next to it, then a rename, creating folders as needed.
@@ -49,6 +74,7 @@ pub fn write_atomic_suffixed(
     mtime: Option<u64>,
     suffix: &str,
 ) -> Result<()> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
@@ -66,6 +92,231 @@ pub fn write_atomic_suffixed(
     }
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
+}
+
+// ------------------------------------------------------- typed error boundary
+
+/// The typed error boundary shared by storage operations and worker hops.
+/// App-level callers may still wrap it in `anyhow`, but the error kind is not
+/// flattened to a `String` at the worker boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageError {
+    InvalidId(String),
+    TooLarge { id: String, max: u64 },
+    Io { path: Option<String>, message: String },
+    Decode(String),
+    Encode(String),
+    WorkerUnavailable(String),
+    WorkerPanicked(String),
+    Conflict(String),
+}
+
+impl StorageError {
+    pub fn from_anyhow(e: anyhow::Error) -> StorageError {
+        match e.downcast::<StorageError>() {
+            Ok(inner) => inner,
+            Err(e) => StorageError::Io {
+                path: None,
+                message: format!("{e:#}"),
+            },
+        }
+    }
+
+    pub fn io(path: &Path, e: &std::io::Error) -> StorageError {
+        StorageError::Io {
+            path: Some(path.display().to_string()),
+            message: format!("{e:#}"),
+        }
+    }
+}
+
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StorageError::InvalidId(id) => write!(f, "bad file name '{id}'"),
+            StorageError::TooLarge { id, max } => {
+                write!(f, "{id}: file is larger than {max} bytes")
+            }
+            StorageError::Io { path: Some(p), message } => write!(f, "{p}: {message}"),
+            StorageError::Io { path: None, message } => write!(f, "{message}"),
+            StorageError::Decode(m) => write!(f, "{m}"),
+            StorageError::Encode(m) => write!(f, "{m}"),
+            StorageError::WorkerUnavailable(name) => {
+                write!(f, "{name} store is unavailable")
+            }
+            StorageError::WorkerPanicked(name) => write!(f, "{name} store job panicked"),
+            StorageError::Conflict(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl From<String> for StorageError {
+    fn from(message: String) -> StorageError {
+        StorageError::Io { path: None, message }
+    }
+}
+
+// ---------------------------------------------------------- single-file store
+
+/// A single file written whole through [`write_atomic`]. Missing or
+/// whitespace-only files read as `None`; every write leaves either the old or
+/// the new complete file, never a half-written one.
+pub struct AtomicFile {
+    path: PathBuf,
+}
+
+impl AtomicFile {
+    pub fn new(path: impl Into<PathBuf>) -> AtomicFile {
+        AtomicFile { path: path.into() }
+    }
+
+    pub fn read(&self) -> Result<Option<Vec<u8>>> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(StorageError::io(&self.path, &e).into()),
+        }
+    }
+
+    pub fn read_string(&self) -> Result<Option<String>> {
+        Ok(self.read()?.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    }
+
+    pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        write_atomic(&self.path, bytes, None)
+    }
+
+    pub fn write_string(&self, text: &str) -> Result<()> {
+        self.write(text.as_bytes())
+    }
+
+    pub fn delete(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StorageError::io(&self.path, &e).into()),
+        }
+    }
+}
+
+/// How a [`SingleFileStore<T>`] turns the whole file into an item and back.
+pub trait SingleFileStored: Sized {
+    fn decode(bytes: &[u8]) -> Result<Self>;
+    fn encode(&self) -> Result<Vec<u8>>;
+    fn max_bytes() -> Option<u64> {
+        None
+    }
+}
+
+/// A typed single-file store over [`AtomicFile`].
+pub struct SingleFileStore<T> {
+    file: AtomicFile,
+    _item: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for SingleFileStore<T> {
+    fn clone(&self) -> Self {
+        SingleFileStore {
+            file: AtomicFile::new(self.file.path.clone()),
+            _item: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T: SingleFileStored> SingleFileStore<T> {
+    pub fn new(path: impl Into<PathBuf>) -> SingleFileStore<T> {
+        SingleFileStore {
+            file: AtomicFile::new(path),
+            _item: std::marker::PhantomData,
+        }
+    }
+
+    /// `None` when there is no file yet (or it is blank).
+    pub fn load(&self) -> Result<Option<T>> {
+        let Some(bytes) = self.file.read()? else {
+            return Ok(None);
+        };
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+            return Ok(None);
+        }
+        if let Some(max) = T::max_bytes() {
+            if bytes.len() as u64 > max {
+                return Err(StorageError::TooLarge {
+                    id: self.file.path.display().to_string(),
+                    max,
+                }
+                .into());
+            }
+        }
+        T::decode(&bytes)
+            .map(Some)
+            .map_err(|e| StorageError::Decode(format!("{e:#}")).into())
+    }
+
+    pub fn save(&self, item: &T) -> Result<()> {
+        let bytes = T::encode(item).map_err(|e| StorageError::Encode(format!("{e:#}")))?;
+        self.file.write(&bytes)
+    }
+
+    #[allow(dead_code)]
+    pub fn delete(&self) -> Result<()> {
+        self.file.delete()
+    }
+
+    /// Run one read-modify-write transition on a worker.
+    #[allow(dead_code)]
+    pub async fn mutate_async<R, F>(
+        &self,
+        worker: &crate::services::StoreWorker,
+        op: F,
+    ) -> Result<R>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+        F: FnOnce(&SingleFileStore<T>) -> Result<R> + Send + 'static,
+    {
+        let store = self.clone();
+        worker
+            .run(move || op(&store).map_err(StorageError::from_anyhow))
+            .await
+            .map_err(anyhow::Error::from)
+    }
+}
+
+// ------------------------------------------------------------ active pointer
+
+/// The tiny `active` file a store uses to name its current item. Trims the
+/// stored id; a missing or blank file means no choice.
+pub struct ActivePointer {
+    path: PathBuf,
+}
+
+impl ActivePointer {
+    pub fn new(path: impl Into<PathBuf>) -> ActivePointer {
+        ActivePointer { path: path.into() }
+    }
+
+    pub fn read(&self) -> Result<Option<String>> {
+        let Some(text) = AtomicFile::new(&self.path).read_string()? else {
+            return Ok(None);
+        };
+        let id = text.trim().to_string();
+        if id.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(id))
+        }
+    }
+
+    pub fn write(&self, id: &str) -> Result<()> {
+        AtomicFile::new(&self.path).write(format!("{}\n", id.trim()).as_bytes())
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        AtomicFile::new(&self.path).delete()
+    }
 }
 
 // ------------------------------------------------------------------ id rules
@@ -221,7 +472,7 @@ impl<T: Stored> Store<T> {
     /// The file of `id`, or an error when the id is not legal.
     pub fn path_of(&self, id: &str) -> Result<PathBuf> {
         if !self.valid_id(id) {
-            anyhow::bail!("bad file name '{id}'");
+            return Err(StorageError::InvalidId(id.to_string()).into());
         }
         Ok(self.dir.join(format!("{id}.{}", self.ext)))
     }
@@ -242,13 +493,13 @@ impl<T: Stored> Store<T> {
         let path = self.path_of(id)?;
         if let Some(max) = T::max_bytes() {
             if std::fs::metadata(&path).map(|m| m.len() > max).unwrap_or(false) {
-                anyhow::bail!("{id}: file is larger than {max} bytes");
+                return Err(StorageError::TooLarge { id: id.to_string(), max }.into());
             }
         }
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         if let Some(max) = T::max_bytes() {
             if bytes.len() as u64 > max {
-                anyhow::bail!("{id}: file is larger than {max} bytes");
+                return Err(StorageError::TooLarge { id: id.to_string(), max }.into());
             }
         }
         Ok(bytes)
@@ -378,9 +629,9 @@ impl<T: Stored> Store<T> {
     {
         let store = self.clone();
         worker
-            .run(move || op(&store).map_err(|e| format!("{e:#}")))
+            .run(move || op(&store).map_err(StorageError::from_anyhow))
             .await
-            .map_err(|e| anyhow::anyhow!(e))
+            .map_err(anyhow::Error::from)
     }
 
     /// [`Store::delete`] on `worker`.
@@ -395,9 +646,9 @@ impl<T: Stored> Store<T> {
         let store = self.clone();
         let id = id.to_string();
         worker
-            .run(move || store.delete(&id).map_err(|e| format!("{e:#}")))
+            .run(move || store.delete(&id).map_err(StorageError::from_anyhow))
             .await
-            .map_err(|e| anyhow::anyhow!(e))
+            .map_err(anyhow::Error::from)
     }
 }
 
@@ -439,23 +690,45 @@ impl<T: LineItem> LineStore<T> {
         }
     }
 
-    /// Every parseable line, in file order, normalized by the item type.
-    pub fn load_all(&self) -> Vec<T> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else {
-            return Vec::new();
-        };
+    /// Every parseable line, in file order, normalized by the item type,
+    /// plus a diagnostic for each line or read error that was skipped.
+    pub fn load_all_reporting(&self) -> (Vec<T>, Vec<String>) {
         let mut out: Vec<T> = Vec::new();
-        for line in text.lines() {
+        let mut errors: Vec<String> = Vec::new();
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, errors),
+            Err(e) => {
+                errors.push(format!(
+                    "{}: {:#}",
+                    self.path.display(),
+                    anyhow::Error::from(StorageError::io(&self.path, &e))
+                ));
+                return (out, errors);
+            }
+        };
+        for (n, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
             if let Some(item) = T::decode_line(line) {
                 out.push(item);
+            } else {
+                errors.push(format!(
+                    "{}: line {}: not a valid entry",
+                    self.path.display(),
+                    n + 1
+                ));
             }
         }
         T::normalize(&mut out);
-        out
+        (out, errors)
+    }
+
+    /// Every parseable line, in file order, normalized by the item type.
+    pub fn load_all(&self) -> Vec<T> {
+        self.load_all_reporting().0
     }
 
     /// Write every item as one line, whole-file atomically (creating folders
@@ -495,9 +768,112 @@ impl<T: LineItem> LineStore<T> {
     {
         let store = self.clone();
         worker
-            .run(move || op(&store).map_err(|e| format!("{e:#}")))
+            .run(move || op(&store).map_err(StorageError::from_anyhow))
             .await
-            .map_err(|e| anyhow::anyhow!(e))
+            .map_err(anyhow::Error::from)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod contract {
+    use super::*;
+    use std::fmt::Debug;
+
+    /// Shared directory-store contract: save/load/list, corruption diagnostics,
+    /// delete and unique ids. Called by every [`Store`] implementation's tests.
+    pub fn store_contract<T: Stored + Clone + PartialEq + Debug>(
+        dir: &Path,
+        ext: &'static str,
+        rule: IdRule,
+        sample: T,
+    ) {
+        let _ = std::fs::remove_dir_all(dir);
+        let store = Store::<T>::new(dir, ext, rule);
+        let id = sample.id().to_string();
+        store.save(&sample).unwrap();
+        assert!(store.exists(&id));
+        let loaded = store.load(&id).unwrap();
+        assert_eq!(store.encode(&loaded).unwrap(), store.encode(&sample).unwrap());
+        let all = store.load_all();
+        assert!(all
+            .iter()
+            .any(|(i, item)| i == &id && store.encode(item).unwrap() == store.encode(&sample).unwrap()));
+        let (_, errors) = store.load_all_reporting();
+        assert!(errors.is_empty(), "valid store reported {errors:?}");
+        // A corrupt file never hides its neighbors, and is reported.
+        let broken = format!("broken.{ext}");
+        std::fs::write(dir.join(&broken), b": not valid {{").unwrap();
+        let (items, errors) = store.load_all_reporting();
+        assert!(items.iter().any(|(i, _)| i == &id));
+        assert!(
+            errors.iter().any(|e| e.contains("broken")),
+            "corrupt file diagnostic missing: {errors:?}"
+        );
+        store.delete(&id).unwrap();
+        assert!(!store.exists(&id));
+        assert!(store.load(&id).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Shared JSONL line-store contract.
+    pub fn line_store_contract<T: LineItem + Clone + PartialEq + Debug>(
+        path: &Path,
+        sample: T,
+    ) {
+        let dir = path.parent().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let store = LineStore::<T>::new(path);
+        assert!(store.load_all().is_empty());
+        store.write_all(std::slice::from_ref(&sample)).unwrap();
+        assert_eq!(store.load_all(), vec![sample]);
+        let (_, errors) = store.load_all_reporting();
+        assert!(errors.is_empty(), "{errors:?}");
+        // A broken line is reported without hiding the valid ones.
+        let mut text = std::fs::read_to_string(path).unwrap();
+        text.push_str("not a valid line\n");
+        std::fs::write(path, text).unwrap();
+        let (items, errors) = store.load_all_reporting();
+        assert_eq!(items.len(), 1);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Shared single-file store contract.
+    pub fn single_file_contract<T: SingleFileStored + Clone + PartialEq + Debug>(
+        path: &Path,
+        sample: T,
+    ) {
+        let dir = path.parent().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let store = SingleFileStore::<T>::new(path);
+        assert!(store.load().unwrap().is_none());
+        store.save(&sample).unwrap();
+        assert_eq!(store.load().unwrap(), Some(sample));
+        store.delete().unwrap();
+        assert!(store.load().unwrap().is_none());
+        // Blank content also reads as "no file yet".
+        AtomicFile::new(path).write_string("  \n").unwrap();
+        assert!(store.load().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Shared active-pointer contract.
+    pub fn active_pointer_contract(path: &Path) {
+        let dir = path.parent().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let pointer = ActivePointer::new(path);
+        assert_eq!(pointer.read().unwrap(), None);
+        pointer.write("first\n").unwrap();
+        assert_eq!(pointer.read().unwrap().as_deref(), Some("first"));
+        pointer.write("second").unwrap();
+        assert_eq!(pointer.read().unwrap().as_deref(), Some("second"));
+        pointer.clear().unwrap();
+        assert_eq!(pointer.read().unwrap(), None);
+        pointer.clear().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -726,6 +1102,101 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.load_all().len(), 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Blob(String);
+
+    impl SingleFileStored for Blob {
+        fn decode(bytes: &[u8]) -> Result<Self> {
+            Ok(Blob(String::from_utf8_lossy(bytes).into_owned()))
+        }
+        fn encode(&self) -> Result<Vec<u8>> {
+            Ok(self.0.as_bytes().to_vec())
+        }
+    }
+
+    #[test]
+    fn single_file_store_and_active_pointer_contracts() {
+        let dir = tmpdir("single");
+        let path = dir.join("doc.txt");
+        contract::single_file_contract(&path, Blob("hello".into()));
+        contract::active_pointer_contract(&dir.join("active"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn worker_keeps_typed_error_kind_and_reports_panics() {
+        let w = crate::services::StoreWorker::spawn("typed-test");
+        let err = w
+            .run(|| Err::<(), _>(StorageError::TooLarge { id: "x".into(), max: 4 }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StorageError::TooLarge { max: 4, .. }));
+        let err: Result<(), StorageError> = w.run(|| panic!("boom")).await;
+        assert!(matches!(err, Err(StorageError::WorkerPanicked(_))), "{err:?}");
+        // A typed error inside an anyhow chain is not flattened either.
+        let store: SingleFileStore<Blob> = SingleFileStore::new("/tmp/never-written");
+        let err = store
+            .mutate_async(&w, |_| -> anyhow::Result<()> { Err(StorageError::WorkerUnavailable("inner".into()).into()) })
+            .await
+            .unwrap_err();
+        let typed = err.downcast_ref::<StorageError>().unwrap();
+        assert!(matches!(typed, StorageError::WorkerUnavailable(_)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writer_handle_and_store_worker_share_a_file_safely() {
+        let dir = tmpdir("concurrent");
+        let path = dir.join("shared.txt");
+        let services = crate::services::Services::new().unwrap();
+        let writer = services.writer_for(&path);
+        let worker = crate::services::StoreWorker::spawn("concurrent-test");
+        let store: SingleFileStore<Blob> = SingleFileStore::new(&path);
+        let a = "A".repeat(64 * 1024);
+        let b = "B".repeat(64 * 1024);
+        let wa = writer.clone();
+        let ta = a.clone();
+        let t_writer = tokio::spawn(async move {
+            let mut written = 0usize;
+            let mut conflicts = 0usize;
+            for _ in 0..30 {
+                match wa
+                    .write_bytes_and_flush(ta.clone().into_bytes(), Duration::from_secs(5))
+                    .await
+                {
+                    Ok(()) => written += 1,
+                    Err(crate::services::FlushError::Failed(StorageError::Conflict(_))) => {
+                        conflicts += 1
+                    }
+                    Err(e) => panic!("unexpected flush error: {e:?}"),
+                }
+            }
+            assert!(written + conflicts > 0);
+            written
+        });
+        let tc = b.clone();
+        let t_worker = tokio::spawn(async move {
+            for _ in 0..30 {
+                let blob = Blob(tc.clone());
+                store
+                    .mutate_async(&worker, move |s| s.save(&blob))
+                    .await
+                    .unwrap();
+            }
+        });
+        let written = t_writer.await.unwrap();
+        t_worker.await.unwrap();
+        let _ = written;
+        let final_text = std::fs::read_to_string(&path).unwrap();
+        assert!(final_text == a || final_text == b, "torn write");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -175,12 +175,9 @@ impl History {
 
 fn write_entries(path: Option<&Path>, entries: &[String]) {
     let Some(path) = path else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let mut text: String = entries.iter().map(|e| escape(e)).collect::<Vec<_>>().join("\n");
     text.push('\n');
-    let _ = std::fs::write(path, text);
+    let _ = crate::store::AtomicFile::new(path).write_string(&text);
 }
 
 #[cfg(test)]

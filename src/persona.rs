@@ -119,12 +119,19 @@ fn fallback() -> Persona {
 /// every settings refresh stat the folder instead of re-reading and
 /// re-parsing every persona file. A changed file misses and reloads.
 static LOAD_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<Option<(String, Vec<(String, u64, u128)>, Vec<Persona>)>>,
+    std::sync::Mutex<
+        Option<(
+            String,
+            Vec<(String, u64, u128)>,
+            Vec<Persona>,
+            Vec<String>,
+        )>,
+    >,
 > = std::sync::OnceLock::new();
 
-fn load_all() -> Vec<Persona> {
+fn load_all_reporting() -> (Vec<Persona>, Vec<String>) {
     let Ok(dir) = dir() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     {
         let mut fp: Vec<(String, u64, u128)> = Vec::new();
@@ -153,48 +160,49 @@ fn load_all() -> Vec<Persona> {
         let key = dir.display().to_string();
         let cache = LOAD_CACHE.get_or_init(|| std::sync::Mutex::new(None));
         if let Ok(guard) = cache.lock() {
-            if let Some((k, cached_fp, out)) = guard.as_ref() {
+            if let Some((k, cached_fp, out, errors)) = guard.as_ref() {
                 if *k == key && *cached_fp == fp {
-                    return out.clone();
+                    return (out.clone(), errors.clone());
                 }
             }
         }
-        let loaded = load_all_uncached(&dir);
+        let (loaded, errors) = load_all_uncached(&dir);
         if let Ok(mut guard) = cache.lock() {
-            *guard = Some((key, fp, loaded.clone()));
+            *guard = Some((key, fp, loaded.clone(), errors.clone()));
         }
-        return loaded;
+        return (loaded, errors);
     }
 }
 
-fn load_all_uncached(dir: &std::path::Path) -> Vec<Persona> {
-    store_in(dir.to_path_buf())
-        .load_all()
-        .into_iter()
-        .map(|(_, p)| p)
-        .collect()
+fn load_all_uncached(dir: &std::path::Path) -> (Vec<Persona>, Vec<String>) {
+    let (items, errors) = store_in(dir.to_path_buf()).load_all_reporting();
+    (items.into_iter().map(|(_, p)| p).collect(), errors)
+}
+
+/// All personas, sorted by name, plus any file that failed to load. Never
+/// empty: with none saved yet, a plain `User` is returned alone.
+pub fn list_reporting() -> (Vec<Persona>, Vec<String>) {
+    let (mut out, errors) = load_all_reporting();
+    out.sort_by_key(|p| p.name.to_lowercase());
+    if out.is_empty() {
+        out.push(fallback());
+    }
+    (out, errors)
 }
 
 /// All personas, sorted by name. Never empty: with none saved yet, a plain
 /// `User` is returned alone.
 pub fn list() -> Vec<Persona> {
-    let mut out = load_all();
-    out.sort_by_key(|p| p.name.to_lowercase());
-    if out.is_empty() {
-        out.push(fallback());
-    }
-    out
+    list_reporting().0
 }
 
 /// Id of the persona in use, from `persona/active` (None when never chosen).
 pub fn active_id() -> Option<String> {
-    let text = std::fs::read_to_string(dir().ok()?.join("active")).ok()?;
-    let id = text.trim().to_string();
-    if crate::store::valid_id_strict(&id) {
-        Some(id)
-    } else {
-        None
-    }
+    let ptr = crate::store::ActivePointer::new(dir().ok()?.join("active"));
+    ptr.read()
+        .ok()
+        .flatten()
+        .filter(|id| crate::store::valid_id_strict(id))
 }
 
 /// The persona that is active right now: the chosen one, else the first one.
@@ -227,7 +235,7 @@ pub fn activate(id: &str) -> Result<Persona> {
 }
 
 fn set_active(id: &str) -> Result<()> {
-    crate::store::write_atomic(&dir()?.join("active"), id.as_bytes(), None)
+    crate::store::ActivePointer::new(dir()?.join("active")).write(id)
 }
 
 fn put_with(
@@ -353,7 +361,7 @@ fn same_text(a: &str, b: &str) -> bool {
 /// import twice makes no copies. With `overwrite`, a saved persona with the
 /// same name and title is replaced instead of getting a second one.
 pub fn import(mut p: Persona, overwrite: bool) -> Result<Imported> {
-    let all = load_all();
+    let all = list();
     if let Some(old) = all.iter().find(|o| {
         same_text(&o.name, &p.name)
             && same_text(&o.title, &p.title)
@@ -486,5 +494,24 @@ pub fn brief(text: &str, max: usize) -> String {
     } else {
         let cut: String = flat.chars().take(max).collect();
         format!("{}\u{2026}", cut.trim_end())
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn persona_store_meets_the_store_contract() {
+        let dir = std::env::temp_dir().join(format!("tarpi-contract-persona-{}", uuid::Uuid::new_v4()));
+        let mut p = Persona::default();
+        p.id = "contract".into();
+        p.name = "Contract".into();
+        crate::store::contract::store_contract(
+            &dir,
+            "yaml",
+            crate::store::IdRule::Strict,
+            p,
+        );
     }
 }

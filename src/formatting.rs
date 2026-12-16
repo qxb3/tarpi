@@ -1148,17 +1148,7 @@ impl Formatting {
         let Some(path) = config::formatting_path() else {
             return Ok(None);
         };
-        if !path.exists() {
-            return Ok(None);
-        }
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if text.trim().is_empty() {
-            return Ok(None);
-        }
-        let f = serde_yaml::from_str(&text)
-            .with_context(|| format!("parsing {}", path.display()))?;
-        Ok(Some(f))
+        crate::store::SingleFileStore::<Formatting>::new(path).load()
     }
 
     fn to_text(&self) -> Result<String> {
@@ -1174,8 +1164,17 @@ impl Formatting {
     pub fn save(&self) -> Result<()> {
         let path = config::formatting_path()
             .ok_or_else(|| anyhow!("no config directory on this system"))?;
-        let text = self.to_text()?;
-        crate::store::write_atomic(&path, text.as_bytes(), None)
+        crate::store::SingleFileStore::<Formatting>::new(path).save(self)
+    }
+}
+
+impl crate::store::SingleFileStored for Formatting {
+    fn decode(bytes: &[u8]) -> Result<Formatting> {
+        serde_yaml::from_slice(bytes).context("parsing formatting.yaml")
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        Ok(self.to_text()?.into_bytes())
     }
 }
 
@@ -1516,5 +1515,17 @@ mod tests {
         assert_eq!(a.normalized(), b.normalized());
         a.set(field("wrap"), json!(false));
         assert_ne!(a.normalized(), b.normalized());
+    }
+}
+
+#[cfg(test)]
+mod single_file_contract_tests {
+    use super::*;
+
+    #[test]
+    fn formatting_single_file_store_meets_the_contract() {
+        let dir = std::env::temp_dir().join(format!("tarpi-contract-fmt-{}", uuid::Uuid::new_v4()));
+        let sample = Formatting::default().normalized();
+        crate::store::contract::single_file_contract(&dir.join("formatting.yaml"), sample);
     }
 }

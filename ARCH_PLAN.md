@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 714 unit tests and 69 live harness scenarios pass.
+- **Verification:** 723 unit tests and 69 live harness scenarios pass.
 
 ## Remaining architecture findings
 
@@ -249,19 +249,19 @@ lists where the distinction matters.
 - [x] Add tests covering draw-order independence and headless rendering
 
 ### Finding 4 — Finish storage algebra (single-file, active pointer, diagnostics)
-- [ ] Add `AtomicFile` / `SingleFileStore<T>` over `store::write_atomic` for single-file stores
-- [ ] Migrate `chatstore::write` to the shared atomic writer
-- [ ] Migrate `Formatting::save` to the shared atomic writer
-- [ ] Migrate `conn::Store::save` to the shared atomic writer
-- [ ] Migrate `history::write_entries` to the shared atomic writer
-- [ ] Add `ActivePointer` abstraction and use it for persona and preset active files
-- [ ] Standardize store load-error reporting/diagnostics across persona, sysprompt, preset,
+- [x] Add `AtomicFile` / `SingleFileStore<T>` over `store::write_atomic` for single-file stores
+- [x] Migrate `chatstore::write` to the shared atomic writer
+- [x] Migrate `Formatting::save` to the shared atomic writer
+- [x] Migrate `conn::Store::save` to the shared atomic writer
+- [x] Migrate `history::write_entries` to the shared atomic writer
+- [x] Add `ActivePointer` abstraction and use it for persona and preset active files
+- [x] Standardize store load-error reporting/diagnostics across persona, sysprompt, preset,
       lorebook, charstore and chatstore
-- [ ] Unify async write facades (`WriterHandle`, `StoreWorker`, `spawn_blocking`) behind one
+- [x] Unify async write facades (`WriterHandle`, `StoreWorker`, `spawn_blocking`) behind one
       documented store I/O contract
-- [ ] Define one typed storage error boundary instead of flattening worker errors to `String`
-- [ ] Add a shared contract test suite run by every store implementation
-- [ ] Add concurrency tests for `WriterHandle` + `StoreWorker` on the same store/file
+- [x] Define one typed storage error boundary instead of flattening worker errors to `String`
+- [x] Add a shared contract test suite run by every store implementation
+- [x] Add concurrency tests for `WriterHandle` + `StoreWorker` on the same store/file
 
 ### Finding 5 — Split large modules and share machinery
 - [ ] Split `textgen.rs` into template / instruct / classic prompt / preset prompt / chat

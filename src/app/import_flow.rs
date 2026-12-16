@@ -89,8 +89,9 @@ impl App {
             // shape (Ok = status line, Err = error text).
             let out = services
                 .store_worker("lore")
-                .run(move || lorebook_import_now(&text, &stem))
-                .await;
+                .run(move || lorebook_import_now(&text, &stem).map_err(crate::store::StorageError::from))
+                .await
+                .map_err(|e| e.to_string());
             let _ = inbox
                 .send(crate::services::UiMsg::LorebookImported(out))
                 .await;
@@ -124,7 +125,7 @@ impl App {
                 .charstore
                 .run(move || Ok(crate::import::plan(ready)))
                 .await
-                .unwrap_or_else(|e| crate::import::Planned::Failed(e));
+                .unwrap_or_else(|e| crate::import::Planned::Failed(e.to_string()));
             let _ = inbox.send(crate::services::UiMsg::ImportPlanned(plan)).await;
         });
     }
@@ -265,7 +266,7 @@ impl App {
                     let ready = a.ready;
                     let outcome = services
                         .charstore
-                        .run(move || -> Result<crate::import::AskOutcome, String> {
+                        .run(move || -> Result<crate::import::AskOutcome, crate::store::StorageError> {
                             match crate::import::save(&ready) {
                                 Err(e) => Ok(crate::import::AskOutcome::Failed {
                                     ready,
@@ -397,7 +398,7 @@ impl App {
                 self.runtime.session.spawn(async move {
                     let outcome = services
                         .charstore
-                        .run(move || -> Result<crate::loreask::LoreCopyOutcome, String> {
+                        .run(move || -> Result<crate::loreask::LoreCopyOutcome, crate::store::StorageError> {
                             let result = charstore::get(&avatar)
                                 .and_then(|card| {
                                     crate::lorestore::from_card(&card, &avatar, &avatar)

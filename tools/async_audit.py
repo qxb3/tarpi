@@ -52,6 +52,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/mirror.rs", "std::fs", "scanner walk/hash in blocking sections; write_atomic primitive"),
     ("src/persona.rs", "std::fs", "sync bodies on the persona store worker"),
     ("src/store.rs", "std::fs", "shared atomic write + directory store primitives, called from the sync store bodies"),
+    ("src/store.rs", "std::sync::Mutex", "write_atomic path lock (one short blocking section, never across await)"),
     ("src/preset.rs", "std::fs", "sync bodies via writer/lane facades"),
     ("src/sysprompt.rs", "std::fs", "sync bodies on the sysprompt store worker"),
     ("src/connect.rs", "std::fs", "small state/token/log files; bulk apply IO in spawn_blocking"),

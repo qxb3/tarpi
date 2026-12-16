@@ -1750,3 +1750,21 @@ mod tests {
         assert!(!crate::store::valid_id_path(""));
     }
 }
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn lorebook_store_meets_the_store_contract() {
+        let dir = std::env::temp_dir().join(format!("tarpi-contract-lore-{}", uuid::Uuid::new_v4()));
+        let mut book = Book::new("Contract");
+        book.id = "contract".into();
+        crate::store::contract::store_contract(
+            &dir,
+            "json",
+            crate::store::IdRule::Path,
+            book,
+        );
+    }
+}

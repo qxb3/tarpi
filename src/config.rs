@@ -698,9 +698,10 @@ pub async fn write_text_async(
 ) -> Result<()> {
     let path = config_path().context("no config folder")?;
     let writer = services.writer_for(&path);
-    let rev = writer.publish_bytes_auto(text.as_bytes().to_vec());
     crate::services::flush_outcome(
-        writer.flush(rev, std::time::Duration::from_secs(2)).await,
+        writer
+            .write_bytes_and_flush(text.as_bytes().to_vec(), std::time::Duration::from_secs(2))
+            .await,
     )
 }
 
