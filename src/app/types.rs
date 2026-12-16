@@ -12,60 +12,60 @@ pub(super) const NO_CONNECTION: &str =
 ///: everything `start_generation_mode` decided before the
 /// build, applied when the stamped `UiMsg::PromptReady` lands.
 pub struct PendingGen {
-    pub stamp: crate::services::Stamp,
-    pub conn: crate::conn::Connection,
-    pub replace_last: bool,
-    pub reset: bool,
-    pub continue_from: Option<String>,
-    pub impersonate: bool,
+    pub(super) stamp: crate::services::Stamp,
+    pub(super) conn: crate::conn::Connection,
+    pub(super) replace_last: bool,
+    pub(super) reset: bool,
+    pub(super) continue_from: Option<String>,
+    pub(super) impersonate: bool,
     /// `/impersonate`: the input box as it was when asked for, restored
     /// if the impersonation fails or comes back empty.
-    pub box_before: String,
+    pub(super) box_before: String,
 }
 
 /// A reply that is currently streaming in.
 pub struct Pending {
     /// Everything received so far. This is what finishing saves, whole,
     /// whatever `shown` has reached.
-    pub text: String,
+    pub(super) text: String,
     /// Bytes of `text` revealed on screen so far (always on a char
     /// boundary): the display throttle (`streaming_speed` in
     /// `/formatting`) lets this lag behind `text.len()`. The generation
     /// itself is never slowed down.
-    pub shown: usize,
+    pub(super) shown: usize,
     /// Chunks received but not yet shown, oldest first: `(streamed tokens
     /// in the chunk, its length in bytes)`. `shown` plus these lengths is
     /// always `text.len()`.
-    pub queue: VecDeque<(usize, usize)>,
+    pub(super) queue: VecDeque<(usize, usize)>,
     /// Tokens earned towards showing the queued chunks but not yet spent,
     /// with the fraction kept, so a slow speed still advances a token (one
     /// streamed piece) at a time.
-    pub credit: f64,
+    pub(super) credit: f64,
     /// When `credit` was last topped up.
-    pub shown_at: Instant,
+    pub(super) shown_at: Instant,
     /// True when this generation takes the place of the last assistant message
     /// (as a new swipe, or, with `reset`, instead of all its swipes).
-    pub replace_last: bool,
+    pub(super) replace_last: bool,
     /// Set by /regen and Ctrl+R: the new reply replaces the message and every
     /// swipe it had. Only an actual swipe (arrow key, tap, drag) adds one.
-    pub reset: bool,
-    pub started: String,
+    pub(super) reset: bool,
+    pub(super) started: String,
     /// Set when continuing the last message: the text it had when we started.
     /// The streamed text is appended to it.
-    pub continue_from: Option<String>,
+    pub(super) continue_from: Option<String>,
     /// A pass of `/summarize`: the text is a summary, not a reply, and is
     /// handled by `finish_summary_pass`.
-    pub summary: bool,
+    pub(super) summary: bool,
     /// `/impersonate`: the text is the user's next message, written for
     /// them; it streams into the input box live and never into the chat.
-    pub impersonate: bool,
+    pub(super) impersonate: bool,
     /// `/impersonate`: the input box as it was when asked for, restored
     /// if the impersonation fails or comes back empty.
-    pub box_before: String,
+    pub(super) box_before: String,
     /// Reasoning received so far, kept apart from `text` (see
     /// `gen::GenEvent::Reason`); stored on the finished message when the
     /// preset shows thoughts.
-    pub reasoning: String,
+    pub(super) reasoning: String,
     /// The stream has ended but the display throttle still has chunks to
     /// show: the finish is parked here and the reply is only completed
     /// once `queue` has drained at the streaming speed (Esc completes it
@@ -96,6 +96,14 @@ impl Pending {
         }
     }
 
+    /// Test helper: make the streaming reply an impersonation with this
+    /// draft to restore on failure.
+    #[cfg(test)]
+    pub fn set_impersonation(&mut self, box_before: &str) {
+        self.impersonate = true;
+        self.box_before = box_before.to_string();
+    }
+
     /// The part of the reply the screen may show right now.
     pub fn shown_text(&self) -> &str {
         &self.text[..self.shown.min(self.text.len())]
@@ -106,6 +114,32 @@ impl Pending {
     pub fn push_chunk(&mut self, text: &str, tokens: usize) {
         self.text.push_str(text);
         self.queue.push_back((tokens, text.len()));
+    }
+
+    /// Append streamed reasoning (a summary pass discards reasoning).
+    pub fn push_reasoning(&mut self, text: &str) {
+        if !self.summary {
+            self.reasoning.push_str(text);
+        }
+    }
+
+    /// Park the stream outcome while the display throttle drains.
+    pub(super) fn park_end(&mut self, outcome: Outcome) {
+        self.end = Some(outcome);
+    }
+
+    /// Take a parked outcome once the throttle queue is empty.
+    pub(super) fn take_parked_end(&mut self) -> Option<Outcome> {
+        if self.end.is_some() && self.queue.is_empty() {
+            self.end.take()
+        } else {
+            None
+        }
+    }
+
+    /// Whether the stream ended and the display queue is drained.
+    pub fn drain_ready(&self) -> bool {
+        self.end.is_some() && self.queue.is_empty()
     }
 
     /// Reveal more of the received text, at `tokens_per_sec` streamed
@@ -469,5 +503,23 @@ mod tests {
         p.push_chunk("whole reply", 0);
         p.reveal(1, t0);
         assert_eq!(p.shown_text(), "whole reply");
+    }
+
+    #[test]
+    fn pending_transitions_encapsulate_reasoning_and_parked_outcome() {
+        let mut p = Pending::streamed("hello");
+        p.summary = true;
+        p.push_reasoning("ignored");
+        assert!(p.reasoning.is_empty());
+        p.summary = false;
+        p.push_reasoning("kept");
+        assert_eq!(p.reasoning, "kept");
+        p.push_chunk(" more", 1);
+        p.park_end(Outcome::Done);
+        assert!(!p.drain_ready(), "queued chunk still draining");
+        p.queue.clear();
+        assert!(p.drain_ready());
+        assert!(matches!(p.take_parked_end(), Some(Outcome::Done)));
+        assert!(!p.drain_ready());
     }
 }

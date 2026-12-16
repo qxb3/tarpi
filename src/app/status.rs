@@ -127,7 +127,7 @@ impl App {
     pub(super) fn prompt_fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.runtime.config.version().hash(&mut h);
-        for m in &self.chat_session.chat.messages {
+        for m in self.chat_session.chat.messages() {
             chat::is_user(m).hash(&mut h);
             chat::mes(m).hash(&mut h);
         }
@@ -140,7 +140,7 @@ impl App {
     pub(super) fn full_prompt_text(&self) -> String {
         // A chars-per-token this large keeps the history trimming from cutting anything.
         const NO_TRIM: f32 = textgen::NO_TRIM;
-        let history = self.chat_session.chat.messages.as_slice();
+        let history = self.chat_session.chat.messages();
         let note = Note::from_chat(&self.chat_session.chat);
         let config = self.runtime.config.prompt();
         // Replies are always built by `textgen` now (the standalone
@@ -203,7 +203,7 @@ impl App {
         if let Some((rfp, n)) = self.runtime.jobs.reported() {
             if rfp == fp {
                 self.runtime.metrics.set_stats(ChatStats {
-                    messages: self.chat_session.chat.messages.len(),
+                    messages: self.chat_session.chat.messages().len(),
                     tokens: n,
                     exact: true,
                 });
@@ -213,7 +213,7 @@ impl App {
         let backend = self.token_backend();
         let t = self.runtime.metrics.request(backend.as_ref(), self.runtime.chars_per_token);
         self.runtime.metrics.set_stats(ChatStats {
-            messages: self.chat_session.chat.messages.len(),
+            messages: self.chat_session.chat.messages().len(),
             tokens: t.tokens,
             exact: t.exact,
         });
@@ -245,7 +245,7 @@ impl App {
             }
         }
         // A fresh chat with alternate greetings: say how to browse them.
-        let greetings = match self.chat_session.chat.messages.as_slice() {
+        let greetings = match self.chat_session.chat.messages() {
             [m] if !chat::is_user(m) && !chat::is_generated(m) => {
                 chat::swipe_pos(m).filter(|&(_, t)| t > 1)
             }
@@ -260,7 +260,7 @@ impl App {
             return (how, false);
         }
         // A summarized chat: say which branch this is and how to switch.
-        if let Some((cur, total)) = self.chat_session.chat.messages.first().and_then(chat::branch_pos) {
+        if let Some((cur, total)) = self.chat_session.chat.messages().first().and_then(chat::branch_pos) {
             let how = if self.ui.terminal.touch() {
                 format!("tap summary branch {}/{} to switch", cur + 1, total)
             } else {

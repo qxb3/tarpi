@@ -65,6 +65,31 @@ impl Jobs {
         self.pending.as_mut()
     }
 
+    /// Append reasoning to the running reply (named transition for
+    /// `GenEvent::Reason`).
+    pub fn push_reasoning(&mut self, text: &str) {
+        if let Some(p) = self.pending.as_mut() {
+            p.push_reasoning(text);
+        }
+    }
+
+    /// Park the stream outcome while the display throttle drains.
+    pub(super) fn park_outcome(&mut self, outcome: crate::app::types::Outcome) {
+        if let Some(p) = self.pending.as_mut() {
+            p.park_end(outcome);
+        }
+    }
+
+    /// Take the parked outcome once the queue drained, and clear the reply.
+    pub(super) fn take_drained_outcome(&mut self) -> Option<crate::app::types::Outcome> {
+        self.pending.as_mut().and_then(|p| p.take_parked_end())
+    }
+
+    /// Whether a parked outcome is ready to finish.
+    pub fn drained_outcome_ready(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.drain_ready())
+    }
+
     /// Start a reply: the reply and its abort handle are set together, so no
     /// handler can see one without the other.
     pub fn begin(&mut self, pending: Pending, handle: AbortHandle) {

@@ -93,8 +93,8 @@ impl Seed {
             runtime,
             hist: History::load(),
             chat_writer: services.writer_for(
-                &crate::chatstore::path_for(&chat.avatar, &chat.file)
-                    .unwrap_or_else(|_| std::path::PathBuf::from(&chat.file)),
+                &crate::chatstore::path_for(chat.avatar(), chat.file())
+                    .unwrap_or_else(|_| std::path::PathBuf::from(chat.file())),
             ),
             model,
             source,
@@ -259,13 +259,13 @@ mod tests {
     use super::*;
 
     fn chat() -> ChatState {
-        ChatState {
-            avatar: "Tarpi.png".to_string(),
-            char_name: "Tarpi".to_string(),
-            file: "Tarpi01".to_string(),
-            header: crate::chat::ChatMetadata::from(serde_json::json!({})),
-            messages: Vec::new(),
-        }
+        ChatState::from_parts(
+            "Tarpi.png",
+            "Tarpi",
+            "Tarpi01",
+            crate::chat::ChatMetadata::from(serde_json::json!({})),
+            Vec::new(),
+        )
     }
 
     #[test]

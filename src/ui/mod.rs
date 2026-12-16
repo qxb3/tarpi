@@ -217,7 +217,7 @@ mod tests {
         });
         let character = crate::character::Card::from_raw(&card, "Tarpi.png").into_character();
         let mut state = ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01");
-        state.messages.push(chat::greeting_message(
+        state.push_message(chat::greeting_message(
             "Tarpi",
             &["*waves.* \"Hello there.\"".to_string()],
         ));
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(buf[(x, y)].bg, buf[(x - 1, y)].bg);
         // And in a chat message, through the whole draw pass.
         let mut app = sample_app();
-        app.chat_session.chat.messages[0]["mes"] = serde_json::json!("roll {{roll:1d6}} now");
+        app.chat_session.chat.message_mut(0).unwrap()["mes"] = serde_json::json!("roll {{roll:1d6}} now");
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| { app.draw_frame(f); }).unwrap();
@@ -395,10 +395,10 @@ mod tests {
         for expected in [3] {
             let mut app = sample_app();
             app.chat_session.msg_sep = Some('\u{254c}');
-            app.chat_session.chat.messages.push(chat::user_message("User", "my question"));
-            app.chat_session.chat
-                .messages
-                .push(json!({"mes": "first reply", "is_user": false}).into());
+            app.chat_session.chat.push_message(chat::user_message("User", "my question"));
+            app.chat_session
+                .chat
+                .push_message(json!({"mes": "first reply", "is_user": false}));
             app.runtime.jobs.set_pending(crate::app::Pending::streamed("streaming words"));
             let lines = app.build_lines(40);
             let seps = lines
@@ -532,7 +532,7 @@ mod tests {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();
         for _ in 0..30 {
-            app.chat_session.chat.messages.push(chat::greeting_message(
+            app.chat_session.chat.push_message(chat::greeting_message(
                 "Tarpi",
                 &["a bundled line of prose to scroll through".to_string()],
             ));
@@ -555,7 +555,7 @@ mod tests {
         let _guard = THEME_LOCK.lock().unwrap();
         let impersonating = || {
             let mut p = crate::app::Pending::streamed("hi");
-            p.impersonate = true;
+            p.set_impersonation("");
             p
         };
         let mut app = sample_app();
@@ -588,7 +588,7 @@ mod tests {
         app.chat_session.input.text = "hello".to_string();
         app.chat_session.input.cursor = 5;
         let mut p = crate::app::Pending::streamed("hi");
-        p.impersonate = true;
+        p.set_impersonation("");
         app.runtime.jobs.set_pending(p);
         term.draw(|f| { app.draw_frame(f); }).unwrap();
         assert_eq!(
@@ -623,8 +623,7 @@ mod tests {
         };
         let messages = app
             .chat_session
-            .chat
-            .messages
+            .chat.messages()
             .iter()
             .map(|m| chat::mes(m).to_string())
             .collect::<Vec<_>>();
@@ -654,8 +653,7 @@ mod tests {
         assert_eq!(app.chat_session.scroll, 1, "draw did not move scroll");
         let messages_after = app
             .chat_session
-            .chat
-            .messages
+            .chat.messages()
             .iter()
             .map(|m| chat::mes(m).to_string())
             .collect::<Vec<_>>();

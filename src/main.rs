@@ -1085,7 +1085,7 @@ async fn main() -> Result<()> {
         let (chat_state, synced) = if created_new {
             let mut st = ChatState::new_empty(&avatar, &character.name, &file);
             if let Some(g) = app::make_greeting(&character, &user_name, &persona_text) {
-                st.messages.push(g);
+                st.push_message(g);
             }
             (st, false)
         } else {
@@ -1101,7 +1101,7 @@ async fn main() -> Result<()> {
             let mut st = ChatState::from_lines(&avatar, &character.name, &file, lines);
             // Older chats get the card's alternate greetings too.
             let synced =
-                app::sync_greetings(&mut st.messages, &character, &user_name, &persona_text);
+                app::sync_greetings(&mut st, &character, &user_name, &persona_text);
             (st, synced)
         };
 

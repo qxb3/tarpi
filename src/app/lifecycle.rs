@@ -48,12 +48,8 @@ impl App {
         // The stream ended while the display throttle still had chunks to
         // show (see `end_generation`): now that the queue has drained at
         // the set speed, complete the reply with the parked outcome.
-        let drained = self
-            .runtime.jobs.pending()
-            .is_some_and(|p| p.end.is_some() && p.queue.is_empty());
-        if drained {
-            let outcome = self.runtime.jobs.pending_mut().and_then(|p| p.end.take());
-            if let Some(outcome) = outcome {
+        if self.runtime.jobs.drained_outcome_ready() {
+            if let Some(outcome) = self.runtime.jobs.take_drained_outcome() {
                 self.finish_generation(outcome).await;
             }
         }
@@ -130,8 +126,8 @@ impl App {
     /// in-place chat replacement such as `/new`).
     pub(crate) fn bind_chat_writer(&mut self) {
         self.runtime.chat_writer = self.runtime.services.writer_for(
-            &crate::chatstore::path_for(&self.chat_session.chat.avatar, &self.chat_session.chat.file)
-                .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat_session.chat.file)),
+            &crate::chatstore::path_for(&self.chat_session.chat.avatar(), &self.chat_session.chat.file())
+                .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat_session.chat.file())),
         );
         self.runtime.revisions.clear_dirty_chat();
     }
@@ -185,13 +181,13 @@ mod tests {
     use crate::character::Character;
 
     fn test_app() -> App {
-        let chat = ChatState {
-            avatar: String::new(),
-            char_name: String::new(),
-            file: String::new(),
-            header: crate::chat::ChatMetadata::from(serde_json::json!({})),
-            messages: Vec::new(),
-        };
+        let chat = ChatState::from_parts(
+            "",
+            "",
+            "",
+            crate::chat::ChatMetadata::from(serde_json::json!({})),
+            Vec::new(),
+        );
         App::for_test(serde_json::json!({}), Character::default(), chat)
     }
 

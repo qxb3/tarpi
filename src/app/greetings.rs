@@ -3,6 +3,7 @@
 //! card.
 
 use super::App;
+use super::ChatState;
 use super::Character;
 use super::GreetAsk;
 use super::GreetAskAction;
@@ -38,7 +39,7 @@ pub fn make_greeting(ch: &Character, user_name: &str, persona: &str) -> Option<c
 /// that really is one of the card's greetings is touched. Returns true when
 /// something was added.
 pub fn sync_greetings(
-    messages: &mut [chat::Message],
+    state: &mut ChatState,
     ch: &Character,
     user_name: &str,
     persona: &str,
@@ -56,7 +57,7 @@ pub fn sync_greetings(
     if cards.len() < 2 {
         return false;
     }
-    let Some(first) = messages.first_mut() else {
+    let Some(first) = state.first_message_mut() else {
         return false;
     };
     if chat::is_user(first) || chat::is_system(first) {
@@ -136,7 +137,7 @@ impl App {
         if idx != 0 {
             return None;
         }
-        let m = self.chat_session.chat.messages.first()?;
+        let m = self.chat_session.chat.messages().first()?;
         if chat::is_user(m) || chat::is_system(m) || chat::is_generated(m) {
             return None;
         }
@@ -246,7 +247,7 @@ impl App {
                 let value = unsubst(&raw);
                 card.set_first_mes(&value);
                 charstore::write_card_async(&self.runtime.services, card).await?;
-                self.chat_session.character.first_mes = value;
+                self.chat_session.character.set_first_mes(value);
             }
             GreetingSlot::Alt(n) => {
                 let mut arr = card.alternate_greetings().to_vec();
@@ -258,16 +259,14 @@ impl App {
                 arr[n] = value.clone();
                 card.set_alternate_greetings(arr);
                 charstore::write_card_async(&self.runtime.services, card).await?;
-                if let Some(slot) = self.chat_session.character.alternate_greetings.get_mut(n) {
-                    *slot = value;
-                }
+                self.chat_session.character.replace_alternate_greeting(n, value);
             }
             GreetingSlot::New => {
                 let mut arr = card.alternate_greetings().to_vec();
                 arr.push(text.to_string());
                 card.set_alternate_greetings(arr);
                 charstore::write_card_async(&self.runtime.services, card).await?;
-                self.chat_session.character.alternate_greetings.push(text.to_string());
+                self.chat_session.character.add_alternate_greeting(text);
             }
         }
         Ok(())
@@ -285,7 +284,7 @@ impl App {
             self.set_status("finish what you are doing first, then /new-greeting", false);
             return;
         }
-        let Some(first) = self.chat_session.chat.messages.first() else {
+        let Some(first) = self.chat_session.chat.messages().first() else {
             self.set_status("this chat has no greeting to add to", false);
             return;
         };
@@ -324,7 +323,7 @@ impl App {
                 }
                 match self.write_greeting_to_card(GreetingSlot::New, &text).await {
                     Ok(()) => {
-                        if let Some(m) = self.chat_session.chat.messages.first_mut() {
+                        if let Some(m) = self.chat_session.chat.first_message_mut() {
                             chat::add_greeting_swipes(m, &[text.clone()]);
                             let new_idx =
                                 m["swipes"].as_array().map(|a| a.len()).unwrap_or(1) - 1;
@@ -358,7 +357,7 @@ impl App {
             self.set_status("finish what you are doing first, then /del-greeting", false);
             return;
         }
-        let Some(first) = self.chat_session.chat.messages.first() else {
+        let Some(first) = self.chat_session.chat.messages().first() else {
             self.set_status("this chat has no greeting", false);
             return;
         };
@@ -410,8 +409,7 @@ impl App {
     /// there) first, then from the chat's swipes.
     async fn delete_shown_greeting(&mut self) -> anyhow::Result<String> {
         let cur = self
-            .chat_session.chat
-            .messages
+            .chat_session.chat.messages()
             .first()
             .and_then(chat::swipe_pos)
             .map(|(c, _)| c)
@@ -424,9 +422,9 @@ impl App {
             None => "this greeting".to_string(),
         };
         let m = self
-            .chat_session.chat
-            .messages
-            .first_mut()
+            .chat_session
+            .chat
+            .first_message_mut()
             .ok_or_else(|| anyhow::anyhow!("this chat has no greeting"))?;
         if let Some(a) = m.get_mut("swipes").and_then(|s| s.as_array_mut()) {
             if cur < a.len() {
@@ -454,7 +452,7 @@ impl App {
             GreetingSlot::First => {
                 card.set_first_mes("");
                 charstore::write_card_async(&self.runtime.services, card).await?;
-                self.chat_session.character.first_mes = String::new();
+                self.chat_session.character.set_first_mes("");
             }
             GreetingSlot::Alt(n) => {
                 let mut arr = card.alternate_greetings().to_vec();
@@ -465,7 +463,7 @@ impl App {
                 card.set_alternate_greetings(arr);
                 charstore::write_card_async(&self.runtime.services, card).await?;
                 if n < self.chat_session.character.alternate_greetings.len() {
-                    self.chat_session.character.alternate_greetings.remove(n);
+                    self.chat_session.character.remove_alternate_greeting(n);
                 }
             }
             GreetingSlot::New => {}

@@ -158,7 +158,7 @@ pub struct PromptBlock {
     pub system_prompt: bool,
     /// Fields tarpi does not read (including the block's own `enabled`,
     /// which the order overrides — see `lint`).
-    pub extra: Map<String, Value>,
+    extra: Map<String, Value>,
 }
 
 /// Defaults matching the file parser (`parse_block`): a block created
@@ -183,6 +183,17 @@ impl Default for PromptBlock {
 }
 
 impl PromptBlock {
+    /// Unknown fields preserved on this prompt block.
+    #[allow(dead_code)]
+    pub fn extra(&self) -> &Map<String, Value> {
+        &self.extra
+    }
+
+    #[allow(dead_code)]
+    pub fn set_extra(&mut self, key: impl Into<String>, value: Value) {
+        self.extra.insert(key.into(), value);
+    }
+
     pub fn is_marker_name(identifier: &str) -> bool {
         matches!(
             identifier,
@@ -247,10 +258,21 @@ pub struct RegexScript {
     pub prompt_only: bool,
     pub min_depth: Option<i64>,
     pub max_depth: Option<i64>,
-    pub extra: Map<String, Value>,
+    extra: Map<String, Value>,
 }
 
 impl RegexScript {
+    /// Unknown fields preserved on this script.
+    #[allow(dead_code)]
+    pub fn extra(&self) -> &Map<String, Value> {
+        &self.extra
+    }
+
+    #[allow(dead_code)]
+    pub fn set_extra(&mut self, key: impl Into<String>, value: Value) {
+        self.extra.insert(key.into(), value);
+    }
+
     pub fn to_value(&self) -> Value {
         let mut m = self.extra.clone();
         m.insert("id".into(), json!(self.id));
@@ -304,9 +326,9 @@ pub struct Preset {
     /// Every other top-level field verbatim: the sampler fields
     /// (`temperature`, `top_k`, …), `extensions` extras, and fields from
     /// newer ST versions tarpi has never heard of.
-    pub extra: Map<String, Value>,
+    extra: Map<String, Value>,
     /// Non-`regex_scripts` fields of the `extensions` object.
-    pub extensions_extra: Map<String, Value>,
+    extensions_extra: Map<String, Value>,
 }
 
 impl Default for Preset {
@@ -499,6 +521,40 @@ impl Preset {
     /// Parse a preset JSON value, generously: wrong-typed or missing fields
     /// take their defaults. `name` is tarpi's (the file has none of its own
     /// in ST exports, unless a `name` string is present and no name given).
+    /// Change the display name (kept in sync when a preset is renamed).
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
+    /// Mutable access to one prompt block, by identifier.
+    pub fn block_mut(&mut self, identifier: &str) -> Option<&mut PromptBlock> {
+        self.prompts.iter_mut().find(|b| b.identifier == identifier)
+    }
+
+    /// Read an unknown top-level field.
+    #[allow(dead_code)]
+    pub fn extra(&self) -> &Map<String, Value> {
+        &self.extra
+    }
+
+    /// Set an unknown top-level field, preserving every other unknown field.
+    #[allow(dead_code)]
+    pub fn set_extra(&mut self, key: impl Into<String>, value: Value) {
+        self.extra.insert(key.into(), value);
+    }
+
+    /// Read the non-`regex_scripts` extension fields.
+    #[allow(dead_code)]
+    pub fn extensions_extra(&self) -> &Map<String, Value> {
+        &self.extensions_extra
+    }
+
+    /// Set one non-`regex_scripts` extension field.
+    #[allow(dead_code)]
+    pub fn set_extension_extra(&mut self, key: impl Into<String>, value: Value) {
+        self.extensions_extra.insert(key.into(), value);
+    }
+
     pub fn from_value(v: &Value, name: &str) -> Preset {
         let given = name.trim();
         let json_name = jstr(v, "name");
@@ -2286,5 +2342,26 @@ mod contract_tests {
             crate::store::IdRule::Path,
             p,
         );
+    }
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    #[test]
+    fn preset_mutation_methods_preserve_unknown_fields() {
+        let mut p = Preset::default();
+        p.set_name("Mine");
+        p.set_extra("openai_max_tokens", json!(2048));
+        p.set_extension_extra("custom_ext", json!({"keep": true}));
+        p.add_block("Note", "hello", "system");
+        let id = p.prompts.last().unwrap().identifier.clone();
+        p.block_mut(&id).unwrap().content = "changed".into();
+        let out = p.to_value();
+        assert_eq!(out["name"], json!("Mine"));
+        assert_eq!(out["openai_max_tokens"], json!(2048));
+        assert_eq!(out["extensions"]["custom_ext"], json!({"keep": true}));
+        assert_eq!(p.block(&id).unwrap().content, "changed");
     }
 }

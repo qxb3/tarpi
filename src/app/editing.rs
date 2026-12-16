@@ -55,8 +55,7 @@ impl App {
             return;
         }
         let found = self
-            .chat_session.chat
-            .messages
+            .chat_session.chat.messages()
             .iter()
             .rposition(|m| !chat::is_system(m) && chat::is_user(m) == user);
         match found {
@@ -82,7 +81,7 @@ impl App {
             self.set_status("stop the generation first (Esc) to edit a message", false);
             return;
         }
-        let Some(m) = self.chat_session.chat.messages.get(idx) else {
+        let Some(m) = self.chat_session.chat.messages().get(idx) else {
             return;
         };
         let text = chat::mes(m).to_string();
@@ -125,7 +124,7 @@ impl App {
         self.chat_session.edit_mode = false;
         let new_text = chat::tidy(&self.chat_session.input.text);
         self.restore_draft(e.draft);
-        let changed = match self.chat_session.chat.messages.get_mut(e.idx) {
+        let changed = match self.chat_session.chat.message_mut(e.idx) {
             Some(m) if chat::mes(m) != new_text => {
                 chat::set_text(m, &new_text);
                 true

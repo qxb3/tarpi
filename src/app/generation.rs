@@ -26,8 +26,8 @@ impl App {
         nudge: Option<String>,
         impersonate: bool,
     ) -> textgen::PromptInputs {
-        let history_all: Vec<chat::Message> = self.chat_session.chat.messages
-            [..history_end.min(self.chat_session.chat.messages.len())]
+        let history_all: Vec<chat::Message> = self.chat_session.chat.messages()
+            [..history_end.min(self.chat_session.chat.messages().len())]
             .to_vec();
         let (history, continue_text) = match history_all.split_last() {
             Some((last, rest)) if continue_last => {
@@ -339,13 +339,13 @@ impl App {
         }
         self.refresh_settings().await;
         let history_end = if replace_last {
-            self.chat_session.chat.messages.len().saturating_sub(1)
+            self.chat_session.chat.messages().len().saturating_sub(1)
         } else {
-            self.chat_session.chat.messages.len()
+            self.chat_session.chat.messages().len()
         };
 
         let continue_from = if continue_last {
-            self.chat_session.chat.messages.last().map(|m| chat::mes(m).to_string())
+            self.chat_session.chat.messages().last().map(|m| chat::mes(m).to_string())
         } else {
             None
         };
@@ -407,8 +407,7 @@ impl App {
             return;
         }
         let ok = self
-            .chat_session.chat
-            .messages
+            .chat_session.chat.messages()
             .last()
             .map(|m| !chat::is_user(m) && !chat::is_system(m))
             .unwrap_or(false);
@@ -425,7 +424,7 @@ impl App {
         // appended at finish: take that off so the continuation carries
         // on inside the prose instead of after a synthetic closer the
         // model never wrote.
-        if let Some(m) = self.chat_session.chat.messages.last_mut() {
+        if let Some(m) = self.chat_session.chat.last_message_mut() {
             let text = chat::mes(m).to_string();
             let stripped = prose::strip_added_closer(&text).to_string();
             if stripped.len() != text.len() {
@@ -453,11 +452,7 @@ impl App {
                 self.sync_impersonate_box();
             }
             GenEvent::Reason(t) => {
-                if let Some(p) = self.runtime.jobs.pending_mut() {
-                    if !p.summary {
-                        p.reasoning.push_str(&t);
-                    }
-                }
+                self.runtime.jobs.push_reasoning(&t);
             }
             GenEvent::Usage(u) => {
                 // The backend says how long the prompt was and how long the
@@ -486,9 +481,7 @@ impl App {
                 .runtime.jobs.pending()
                 .is_some_and(|p| !p.summary && !p.queue.is_empty());
         if lagging {
-            if let Some(p) = self.runtime.jobs.pending_mut() {
-                p.end = Some(outcome);
-            }
+            self.runtime.jobs.park_outcome(outcome);
             return;
         }
         self.finish_generation(outcome).await;
@@ -515,15 +508,15 @@ impl App {
         } else {
             None
         };
-        if let Some(m) = self.chat_session.chat.messages.last_mut() {
+        if let Some(m) = self.chat_session.chat.last_message_mut() {
             chat::set_reasoning(m, value);
         }
     }
 
     /// Carry a during-stream thinking flip onto the finished message.
     fn transfer_thinking_flip(&mut self, flipped: bool) {
-        if flipped && !self.chat_session.chat.messages.is_empty() {
-            let idx = self.chat_session.chat.messages.len() - 1;
+        if flipped && !self.chat_session.chat.messages().is_empty() {
+            let idx = self.chat_session.chat.messages().len() - 1;
             self.ui.render.set_toggled(idx);
         }
     }
@@ -604,14 +597,13 @@ impl App {
                     // while streaming), never appended here to be sent
                     // back on the next prompt or continuation.
                     let finished = chat::now_iso();
-                    if let Some(m) = self.chat_session.chat.messages.last_mut() {
+                    if let Some(m) = self.chat_session.chat.last_message_mut() {
                         chat::set_text(m, &new_text);
                         chat::touch_finished(m, &finished);
                     }
                     // A continuation's thoughts join the reply's earlier ones.
                     let old_reasoning = self
-                        .chat_session.chat
-                        .messages
+                        .chat_session.chat.messages()
                         .last()
                         .and_then(chat::reasoning_of)
                         .map(str::to_string);
@@ -656,13 +648,12 @@ impl App {
 
         let finished = chat::now_iso();
         let last_is_assistant = self
-            .chat_session.chat
-            .messages
+            .chat_session.chat.messages()
             .last()
             .map(|m| !chat::is_user(m))
             .unwrap_or(false);
         if p.replace_last && last_is_assistant {
-            if let Some(m) = self.chat_session.chat.messages.last_mut() {
+            if let Some(m) = self.chat_session.chat.last_message_mut() {
                 if p.reset {
                     chat::reset_swipes(m, &text, self.runtime.backend.model(), &p.started, &finished);
                 } else {
@@ -670,7 +661,7 @@ impl App {
                 }
             }
         } else {
-            self.chat_session.chat.messages.push(chat::assistant_message(
+            self.chat_session.chat.push_message(chat::assistant_message(
                 &self.chat_session.character.name,
                 &text,
                 self.runtime.backend.model(),

@@ -313,7 +313,7 @@ impl App {
     }
 
     fn apply_preset_form_fields(p: &mut crate::preset::Preset, m: &CardModal) {
-        p.name = m.value("name");
+        p.set_name(m.value("name"));
         p.apply_samplers = m.value("apply_samplers") == "on";
         p.wi_format = m.value("wi_format");
         p.scenario_format = m.value("scenario_format");
@@ -566,7 +566,7 @@ impl App {
         };
         let backup = screen.preset.clone();
         let found = match screen.preset.as_mut() {
-            Some(p) => match p.prompts.iter_mut().find(|b| b.identifier == identifier) {
+            Some(p) => match p.block_mut(&identifier) {
                 Some(block) => {
                     block.name = name;
                     block.content = content;

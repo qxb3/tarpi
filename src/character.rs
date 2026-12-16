@@ -29,6 +29,69 @@ pub struct Character {
     pub lorebook: Option<Lorebook>,
 }
 
+impl Character {
+    /// Mutable setters: prompt/card code changes a character through these
+    /// instead of poking fields, and the owning `Card` applies the same
+    /// updates while its private extra maps keep every unknown field.
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
+    pub fn set_description(&mut self, text: impl Into<String>) {
+        self.description = text.into();
+    }
+
+    pub fn set_personality(&mut self, text: impl Into<String>) {
+        self.personality = text.into();
+    }
+
+    pub fn set_scenario(&mut self, text: impl Into<String>) {
+        self.scenario = text.into();
+    }
+
+    pub fn set_first_mes(&mut self, text: impl Into<String>) {
+        self.first_mes = text.into();
+    }
+
+    pub fn set_mes_example(&mut self, text: impl Into<String>) {
+        self.mes_example = text.into();
+    }
+
+    pub fn set_system_prompt(&mut self, text: impl Into<String>) {
+        self.system_prompt = text.into();
+    }
+
+    pub fn set_post_history_instructions(&mut self, text: impl Into<String>) {
+        self.post_history_instructions = text.into();
+    }
+
+    pub fn set_alternate_greetings(&mut self, greetings: Vec<String>) {
+        self.alternate_greetings = greetings;
+    }
+
+    pub fn add_alternate_greeting(&mut self, text: impl Into<String>) {
+        self.alternate_greetings.push(text.into());
+    }
+
+    pub fn replace_alternate_greeting(&mut self, idx: usize, text: String) -> bool {
+        if let Some(slot) = self.alternate_greetings.get_mut(idx) {
+            *slot = text;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_alternate_greeting(&mut self, idx: usize) -> Option<String> {
+        (idx < self.alternate_greetings.len()).then(|| self.alternate_greetings.remove(idx))
+    }
+
+    #[allow(dead_code)]
+    pub fn set_depth_prompt(&mut self, prompt: Option<DepthPrompt>) {
+        self.depth_prompt = prompt;
+    }
+}
+
 /// A normalized character card: typed fields for everything tarpi reads and
 /// writes, plus private maps for every field it does not model so a load /
 /// save round trip keeps unknown fields verbatim.
@@ -333,7 +396,7 @@ impl Card {
     }
 
     pub fn rename(&mut self, name: &str) {
-        self.character.name = name.to_string();
+        self.character.set_name(name);
     }
 
     pub fn first_mes(&self) -> &str {
@@ -341,7 +404,7 @@ impl Card {
     }
 
     pub fn set_first_mes(&mut self, text: &str) {
-        self.character.first_mes = text.to_string();
+        self.character.set_first_mes(text);
     }
 
     pub fn alternate_greetings(&self) -> &[String] {
@@ -349,7 +412,7 @@ impl Card {
     }
 
     pub fn set_alternate_greetings(&mut self, greetings: Vec<String>) {
-        self.character.alternate_greetings = greetings;
+        self.character.set_alternate_greetings(greetings);
     }
 
     /// The card's raw `character_book` value, for lorebook import/copying.
@@ -361,29 +424,31 @@ impl Card {
     pub fn set_field(&mut self, field: &str, value: &Value) {
         let s = || value.as_str().unwrap_or("").to_string();
         match field {
-            "name" => self.character.name = s(),
-            "description" => self.character.description = s(),
-            "personality" => self.character.personality = s(),
-            "scenario" => self.character.scenario = s(),
-            "first_mes" => self.character.first_mes = s(),
-            "mes_example" => self.character.mes_example = s(),
-            "system_prompt" => self.character.system_prompt = s(),
-            "post_history_instructions" => self.character.post_history_instructions = s(),
+            "name" => self.character.set_name(s()),
+            "description" => self.character.set_description(s()),
+            "personality" => self.character.set_personality(s()),
+            "scenario" => self.character.set_scenario(s()),
+            "first_mes" => self.character.set_first_mes(s()),
+            "mes_example" => self.character.set_mes_example(s()),
+            "system_prompt" => self.character.set_system_prompt(s()),
+            "post_history_instructions" => self.character.set_post_history_instructions(s()),
             "alternate_greetings" => {
-                self.character.alternate_greetings = value
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str())
-                            .filter(|x| !x.trim().is_empty())
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                self.character.set_alternate_greetings(
+                    value
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str())
+                                .filter(|x| !x.trim().is_empty())
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                );
             }
             "depth_prompt" => {
                 let prompt = jstr(value, "prompt");
-                self.character.depth_prompt = if prompt.trim().is_empty() {
+                self.character.set_depth_prompt(if prompt.trim().is_empty() {
                     None
                 } else {
                     Some(DepthPrompt {
@@ -396,7 +461,7 @@ impl Card {
                         }
                         .to_string(),
                     })
-                };
+                });
             }
             "fav" => self.fav = is_true(Some(value)),
             other => {

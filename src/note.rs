@@ -53,7 +53,7 @@ impl Note {
     /// The note of this chat (the default, empty one when it has none).
     pub fn from_chat(chat: &ChatState) -> Note {
         let d = Note::default();
-        let m = &chat.header;
+        let m = chat.header();
         let position = m.get_i64("note_position", d.position);
         Note {
             text: m.get_str("note_prompt"),
@@ -74,11 +74,11 @@ impl Note {
 
     /// Write the note into the chat's metadata (the caller saves the chat).
     pub fn store(&self, chat: &mut ChatState) {
-        chat.header.set_str("note_prompt", &self.text);
-        chat.header.set_i64("note_position", self.position);
-        chat.header.set_i64("note_depth", self.depth as i64);
-        chat.header.set_i64("note_role", self.role as i64);
-        chat.header.set_i64("note_interval", self.interval as i64);
+        chat.header_mut().set_str("note_prompt", &self.text);
+        chat.header_mut().set_i64("note_position", self.position);
+        chat.header_mut().set_i64("note_depth", self.depth as i64);
+        chat.header_mut().set_i64("note_role", self.role as i64);
+        chat.header_mut().set_i64("note_interval", self.interval as i64);
     }
 
     /// Is the note sent with this reply? `user_messages` is how many messages
@@ -179,18 +179,18 @@ mod tests {
             interval: 3,
         };
         n.store(&mut c);
-        assert_eq!(c.header.get_str("note_prompt"), "Keep it slow.");
+        assert_eq!(c.header().get_str("note_prompt"), "Keep it slow.");
         assert_eq!(Note::from_chat(&c), n);
         // The other metadata is left alone.
-        assert!(c.header.integrity().is_some());
+        assert!(c.header().integrity().is_some());
     }
 
     #[test]
     fn strange_values_in_the_file_fall_back() {
         let mut c = chat();
-        c.header.set_i64("note_position", 9);
-        c.header.set_i64("note_depth", -3);
-        c.header.set_i64("note_role", 7);
+        c.header_mut().set_i64("note_position", 9);
+        c.header_mut().set_i64("note_depth", -3);
+        c.header_mut().set_i64("note_role", 7);
         let n = Note::from_chat(&c);
         assert_eq!(n.position, IN_CHAT);
         assert_eq!(n.depth, 0);

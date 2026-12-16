@@ -207,12 +207,12 @@ impl ChatMetadata {
 }
 
 pub struct ChatState {
-    pub avatar: String,
-    pub char_name: String,
+    avatar: String,
+    char_name: String,
     /// File name without the `.jsonl` extension.
-    pub file: String,
-    pub header: ChatMetadata,
-    pub messages: Vec<Message>,
+    file: String,
+    header: ChatMetadata,
+    messages: Vec<Message>,
 }
 
 pub fn now_iso() -> String {
@@ -293,6 +293,104 @@ pub fn backups_of(file: &str, ids: &[String]) -> Vec<String> {
 }
 
 impl ChatState {
+    /// Build a chat from its parts (tests and imports at the boundary).
+    #[cfg(test)]
+    pub fn from_parts(
+        avatar: &str,
+        char_name: &str,
+        file: &str,
+        header: ChatMetadata,
+        messages: Vec<Message>,
+    ) -> ChatState {
+        ChatState {
+            avatar: avatar.to_string(),
+            char_name: char_name.to_string(),
+            file: file.to_string(),
+            header,
+            messages,
+        }
+    }
+
+    pub fn avatar(&self) -> &str {
+        &self.avatar
+    }
+
+    pub fn char_name(&self) -> &str {
+        &self.char_name
+    }
+
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    pub fn header(&self) -> &ChatMetadata {
+        &self.header
+    }
+
+    pub fn header_mut(&mut self) -> &mut ChatMetadata {
+        &mut self.header
+    }
+
+    /// The messages, read-only: mutating operations go through the methods
+    /// below so header/message invariants stay inside this type.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    #[allow(dead_code)]
+    pub fn message_count(&self) -> usize {
+        self.messages.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn message(&self, idx: usize) -> Option<&Message> {
+        self.messages.get(idx)
+    }
+
+    pub fn message_mut(&mut self, idx: usize) -> Option<&mut Message> {
+        self.messages.get_mut(idx)
+    }
+
+    #[allow(dead_code)]
+    pub fn first_message(&self) -> Option<&Message> {
+        self.messages.first()
+    }
+
+    pub fn first_message_mut(&mut self) -> Option<&mut Message> {
+        self.messages.first_mut()
+    }
+
+    #[allow(dead_code)]
+    pub fn last_message(&self) -> Option<&Message> {
+        self.messages.last()
+    }
+
+    pub fn last_message_mut(&mut self) -> Option<&mut Message> {
+        self.messages.last_mut()
+    }
+
+    pub fn push_message(&mut self, message: impl Into<Message>) {
+        self.messages.push(message.into());
+    }
+
+    pub fn truncate_messages(&mut self, len: usize) {
+        self.messages.truncate(len);
+    }
+
+    pub fn set_messages(&mut self, messages: Vec<Message>) {
+        self.messages = messages;
+    }
+
+    /// Switch the summary branch held in the first message (`/branch`).
+    pub fn switch_branch(&mut self, dir: i32) -> bool {
+        switch_branch(&mut self.messages, dir)
+    }
+
+    /// Delete the active summary branch; returns `(was, left)`.
+    pub fn delete_branch(&mut self) -> Option<(usize, usize)> {
+        delete_branch(&mut self.messages)
+    }
+
     pub fn new_empty(avatar: &str, char_name: &str, file: &str) -> ChatState {
         ChatState {
             avatar: avatar.to_string(),
@@ -1141,5 +1239,20 @@ mod tests {
         assert_eq!(v["chat_metadata"]["note_depth"], json!(3));
         m.refresh_integrity();
         assert_ne!(m.integrity().as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn chat_state_methods_keep_header_and_messages_together() {
+        let mut c = ChatState::new_empty("A.png", "Al", "A01");
+        c.push_message(user_message("U", "hi"));
+        c.push_message(assistant_message("Al", "hello", "m", "t", "t"));
+        assert_eq!(c.message_count(), 2);
+        assert_eq!(mes(c.last_message().unwrap()), "hello");
+        c.header_mut().set_str("note_prompt", "slow");
+        assert_eq!(c.header().get_str("note_prompt"), "slow");
+        c.truncate_messages(1);
+        assert_eq!(c.message_count(), 1);
+        c.set_messages(Vec::new());
+        assert!(c.messages().is_empty());
     }
 }

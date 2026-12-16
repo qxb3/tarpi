@@ -283,9 +283,9 @@ impl App {
             &self.chat_session.character,
         ));
         self.chat_session.input.clear();
-        self.chat_session.chat
-            .messages
-            .push(chat::user_message(self.runtime.config.user_name(), &message));
+        self.chat_session
+            .chat
+            .push_message(chat::user_message(self.runtime.config.user_name(), &message));
         self.chat_session.scroll = 0;
         self.save().await;
         self.start_generation(false).await;

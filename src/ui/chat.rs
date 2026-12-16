@@ -42,7 +42,7 @@ impl TitleBar<'_> {
         let who = if self.app.ui.startup_pick {
             String::new()
         } else {
-            format!(" {}/{}", self.app.chat_session.character.name, self.app.chat_session.chat.file)
+            format!(" {}/{}", self.app.chat_session.character.name, self.app.chat_session.chat.file())
         };
         let opts = if self.app.ui.startup_pick {
             [who.clone(), who.clone(), who.clone()]

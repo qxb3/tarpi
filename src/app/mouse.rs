@@ -268,9 +268,9 @@ impl App {
             self.ui.render.toggle(idx);
             return;
         }
-        if line == start && idx == 0 && !chat::is_user(&self.chat_session.chat.messages[0]) {
+        if line == start && idx == 0 && !chat::is_user(&self.chat_session.chat.messages()[0]) {
             // The `branch n/m` counter of a summarized chat flips the branch.
-            let m = &self.chat_session.chat.messages[0];
+            let m = &self.chat_session.chat.messages()[0];
             if let Some((cur, total)) = chat::branch_pos(m) {
                 let rel = col.saturating_sub(self.ui.layout.msg_area.x) as usize;
                 let name: String = {
@@ -289,8 +289,8 @@ impl App {
                 }
             }
         }
-        if line == start && idx + 1 == self.chat_session.chat.messages.len() {
-            let m = &self.chat_session.chat.messages[idx];
+        if line == start && idx + 1 == self.chat_session.chat.messages().len() {
+            let m = &self.chat_session.chat.messages()[idx];
             if !chat::is_user(m) {
                 if let Some((cur, total)) = chat::swipe_pos(m) {
                     if total > 1 {

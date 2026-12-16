@@ -115,7 +115,7 @@ impl App {
             .runtime.jobs.pending()
             .and_then(|p| p.continue_from.clone().map(|o| (o, p.shown_text().to_string())));
         let editing_idx = self.chat_session.editing.as_ref().map(|e| e.idx);
-        let count = self.chat_session.chat.messages.len();
+        let count = self.chat_session.chat.messages().len();
         // RP-preset display transforms, precomputed (they need `&mut self`
         // for the cache while the loop below borrows the messages). Empty
         // unless a preset with display scripts is active: the loop then
@@ -128,8 +128,7 @@ impl App {
                 Vec::new()
             } else {
                 let total_ns = self
-                    .chat_session.chat
-                    .messages
+                    .chat_session.chat.messages()
                     .iter()
                     .filter(|m| !chat::is_system(m))
                     .count();
@@ -137,7 +136,7 @@ impl App {
                 // `&mut self` (the cache) while the messages are borrowed.
                 let mut jobs: Vec<(usize, String, bool, usize)> = Vec::new();
                 let mut counter = 0usize;
-                for (idx, m) in self.chat_session.chat.messages.iter().enumerate() {
+                for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
                     if chat::is_system(m) {
                         continue;
                     }
@@ -159,7 +158,7 @@ impl App {
                     .collect()
             };
         let mut ns_counter = 0usize;
-        for (idx, m) in self.chat_session.chat.messages.iter().enumerate() {
+        for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
             if hide_last && idx + 1 == count {
                 break;
             }
@@ -319,12 +318,12 @@ impl App {
         if self.is_generating() || self.is_editing() || self.chat_session.chat.is_one_shot() {
             return None;
         }
-        let m = self.chat_session.chat.messages.last()?;
+        let m = self.chat_session.chat.messages().last()?;
         if chat::is_user(m) || chat::is_system(m) {
             return None;
         }
         let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));
-        let len = self.chat_session.chat.messages.len();
+        let len = self.chat_session.chat.messages().len();
         let can_generate = len >= 2 || chat::is_generated(m);
         if total > 1 || can_generate {
             Some((cur, total, cur + 1 >= total && can_generate))

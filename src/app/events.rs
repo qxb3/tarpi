@@ -96,13 +96,13 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn app() -> App {
-        let chat = ChatState {
-            avatar: String::new(),
-            char_name: String::new(),
-            file: String::new(),
-            header: crate::chat::ChatMetadata::from(serde_json::json!({})),
-            messages: Vec::new(),
-        };
+        let chat = ChatState::from_parts(
+            "",
+            "",
+            "",
+            crate::chat::ChatMetadata::from(serde_json::json!({})),
+            Vec::new(),
+        );
         App::for_test(serde_json::json!({}), Character::default(), chat)
     }
 
@@ -243,7 +243,7 @@ mod tests {
     #[tokio::test]
     async fn a_continuation_joins_at_a_word_boundary_and_auto_closes() {
         let mut a = app();
-        a.chat_session.chat.messages.push(chat::assistant_message(
+        a.chat_session.chat.push_message(chat::assistant_message(
             "Sofia",
             "*Her breath hitches. Her*",
             "m",
@@ -270,7 +270,7 @@ mod tests {
         // assert below pins the saved text, closer included.)
         a.finish_generation(Outcome::Done).await;
         assert_eq!(
-            chat::mes(a.chat_session.chat.messages.last().unwrap()),
+            chat::mes(a.chat_session.chat.messages().last().unwrap()),
             "*Her breath hitches. Her nails scrape his shoulder, leaving crescents in the fabric.",
             "spaced at the word boundary; no synthetic closer stored (display-only)"
         );
@@ -347,7 +347,7 @@ mod tests {
     #[tokio::test]
     async fn shift_enter_adds_a_new_line_while_editing_a_message() {
         let mut a = app();
-        a.chat_session.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}).into());
+        a.chat_session.chat.push_message(serde_json::json!({"mes": "hello", "is_user": false}));
         a.begin_edit(0);
         assert!(a.chat_session.editing.is_some());
         assert_eq!(a.chat_session.input.mode, Mode::Insert);
@@ -384,12 +384,12 @@ mod tests {
         let mut a = app();
         a.runtime.config.apply_legacy_settings(&crate::settings::Settings::new(serde_json::json!({"power_user": {"streaming_speed": 9999}})));
         a.runtime.jobs.set_pending(pending_with(&[("hello ", 1), ("world", 1)]));
-        let before = a.chat_session.chat.messages.len();
+        let before = a.chat_session.chat.messages().len();
         // The stream is over, but two tokens are still undrawn: the reply
         // must not land whole yet.
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
         assert!(a.runtime.jobs.is_generating(), "reply finished while tokens were still undrawn");
-        assert_eq!(a.chat_session.chat.messages.len(), before);
+        assert_eq!(a.chat_session.chat.messages().len(), before);
         // Ticks draw the rest out; only then does the reply complete.
         for _ in 0..100 {
             if !a.runtime.jobs.is_generating() {
@@ -399,21 +399,21 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!a.runtime.jobs.is_generating(), "drained reply never finished");
-        let last = a.chat_session.chat.messages.last().expect("reply landed");
+        let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hello world");
     }
 
     #[tokio::test]
     async fn an_impersonation_lands_in_the_box_not_the_chat() {
         let mut a = app();
-        let before = a.chat_session.chat.messages.len();
+        let before = a.chat_session.chat.messages().len();
         let mut p = pending_with(&[("I was just thinking that too.", 1)]);
         p.impersonate = true;
         p.reveal(0, Instant::now());
         a.runtime.jobs.set_pending(p);
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
         assert!(!a.runtime.jobs.is_generating());
-        assert_eq!(a.chat_session.chat.messages.len(), before, "chat file content unchanged");
+        assert_eq!(a.chat_session.chat.messages().len(), before, "chat file content unchanged");
         assert_eq!(a.chat_session.input.text, "I was just thinking that too.");
     }
 
@@ -429,7 +429,7 @@ mod tests {
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Reason("because reasons".into())))
             .await;
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
-        let last = a.chat_session.chat.messages.last().expect("reply landed");
+        let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(
             crate::chat::reasoning_of(last),
             Some("because reasons"),
@@ -450,7 +450,7 @@ mod tests {
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Reason("because reasons".into())))
             .await;
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
-        let last = a.chat_session.chat.messages.last().expect("reply landed");
+        let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(
             crate::chat::reasoning_of(last),
             Some("because reasons"),
@@ -472,7 +472,7 @@ mod tests {
             a.on_gen_event((a.runtime.jobs.id(), GenEvent::Reason("because reasons".into())))
                 .await;
             a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
-            let last = a.chat_session.chat.messages.last().expect("reply landed");
+            let last = a.chat_session.chat.messages().last().expect("reply landed");
             let stored = crate::chat::reasoning_of(last).map(str::to_string);
             if show {
                 assert_eq!(stored.as_deref(), Some("because reasons"));
@@ -542,8 +542,8 @@ mod tests {
     #[tokio::test]
     async fn edit_mode_latches_clicks_until_the_edit_ends() {
         let mut a = app();
-        a.chat_session.chat.messages.push(chat::user_message("Boo", "first words"));
-        a.chat_session.chat.messages.push(chat::assistant_message("Al", "second words", "m", "t", "t"));
+        a.chat_session.chat.push_message(chat::user_message("Boo", "first words"));
+        a.chat_session.chat.push_message(chat::assistant_message("Al", "second words", "m", "t", "t"));
         a.build_lines(80);
         a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
         let row_of = |a: &App| a.ui.layout.line_map.iter().find(|(i, _, _)| *i == 1).unwrap().1 as u16;
@@ -576,7 +576,7 @@ mod tests {
         a.chat_session.input.insert_str("!");
         a.commit_edit().await;
         assert!(!a.chat_session.edit_mode, "saving turns edit mode off");
-        assert_eq!(chat::mes(&a.chat_session.chat.messages[1]), "second words!");
+        assert_eq!(chat::mes(&a.chat_session.chat.messages()[1]), "second words!");
     }
 
     fn lines_text(lines: &[ratatui::text::Line]) -> String {
@@ -590,14 +590,13 @@ mod tests {
     #[tokio::test]
     async fn thinking_block_collapses_expands_and_hides_by_formatting() {
         let mut a = app();
-        a.chat_session.preset = Some(crate::preset::Preset {
-            name: "T".into(),
-            show_thoughts: true,
-            ..Default::default()
-        });
+        let mut p = crate::preset::Preset::default();
+        p.name = "T".into();
+        p.show_thoughts = true;
+        a.chat_session.preset = Some(p);
         let mut m = chat::assistant_message("Al", "the reply", "m", "t", "t");
         chat::set_reasoning(&mut m, Some("because reasons are deep"));
-        a.chat_session.chat.messages.push(m);
+        a.chat_session.chat.push_message(m);
 
         // Default (collapsed): header only, no thought text.
         let text = lines_text(&a.build_lines(80));
@@ -628,16 +627,15 @@ mod tests {
     #[tokio::test]
     async fn thinking_sits_below_the_swipe_counter() {
         let mut a = app();
-        a.chat_session.preset = Some(crate::preset::Preset {
-            name: "T".into(),
-            show_thoughts: true,
-            ..Default::default()
-        });
+        let mut p = crate::preset::Preset::default();
+        p.name = "T".into();
+        p.show_thoughts = true;
+        a.chat_session.preset = Some(p);
         let mut m = chat::assistant_message("Al", "the reply body", "m", "t", "t");
         chat::add_swipe(&mut m, "another swipe", "m", "t", "t");
         chat::set_swipe(&mut m, 0);
         chat::set_reasoning(&mut m, Some("because reasons"));
-        a.chat_session.chat.messages.push(m);
+        a.chat_session.chat.push_message(m);
         a.runtime.config.edit_power_user(|p| p.thinking_display = "expanded".to_string());
         let text = lines_text(&a.build_lines(80));
         let counter_at = text.find("\u{2039}1/2\u{203a}").expect("swipe counter");
@@ -655,12 +653,12 @@ mod tests {
         a.chat_session.preset = None;
         a.chat_session.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
         let raw = "**bold** <font color=\"#ff0000\">hi</font> there";
-        a.chat_session.chat
-            .messages
-            .push(chat::assistant_message("Al", raw, "m", "t", "t"));
-        a.chat_session.chat
-            .messages
-            .push(chat::user_message("User", "## heading\n- an item"));
+        a.chat_session
+            .chat
+            .push_message(chat::assistant_message("Al", raw, "m", "t", "t"));
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("User", "## heading\n- an item"));
 
         // Off: markup is shown as written. (The prose's own `**bold**`
         // styling already consumes those markers either way; the HTML tag
@@ -681,7 +679,7 @@ mod tests {
         assert!(text.contains("an item"), "list text kept: {text}");
         assert!(!text.contains("##"), "no heading markers: {text}");
         // ...and the stored messages are untouched.
-        assert_eq!(crate::chat::mes(&a.chat_session.chat.messages[0]), raw);
+        assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[0]), raw);
 
         // Editing a message shows the raw markup again: in the input box
         // it was loaded into, and in the chat line behind it.
@@ -697,29 +695,20 @@ mod tests {
         // otherwise turn a tracker comment into a visible panel.
         a.cancel_edit();
         let tracked = "<!--\n**scene**:\n* region: Vale\n-->\nReal prose words.";
-        let idx = a.chat_session.chat.messages.len();
-        a.chat_session.chat
-            .messages
-            .push(chat::assistant_message("Al", tracked, "m", "t", "t"));
-        let preset = crate::preset::Preset {
-            regex_scripts: vec![crate::preset::RegexScript {
-                id: "t".into(),
-                script_name: "tracker".into(),
-                find_regex: "/<!--[\\s\\S]*?-->/g".into(),
-                replace_string:
-                    "<details><summary>Scene</summary><div>SCENE SECRET</div></details>"
-                        .into(),
-                trim_strings: Vec::new(),
-                placement: vec![2],
-                disabled: false,
-                markdown_only: true,
-                prompt_only: false,
-                min_depth: None,
-                max_depth: None,
-                extra: serde_json::Map::new(),
-            }],
-            ..Default::default()
-        };
+        let idx = a.chat_session.chat.messages().len();
+        a.chat_session
+            .chat
+            .push_message(chat::assistant_message("Al", tracked, "m", "t", "t"));
+        let mut script = crate::preset::RegexScript::default();
+        script.id = "t".into();
+        script.script_name = "tracker".into();
+        script.find_regex = "/<!--[\\s\\S]*?-->/g".into();
+        script.replace_string =
+            "<details><summary>Scene</summary><div>SCENE SECRET</div></details>".into();
+        script.placement = vec![2];
+        script.markdown_only = true;
+        let mut preset = crate::preset::Preset::default();
+        preset.regex_scripts = vec![script];
         a.chat_session.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
         a.runtime.config.edit_power_user(|p| p.preset_display = "native".to_string());
         a.runtime.config.edit_power_user(|p| p.hide_markup = false);
@@ -731,17 +720,16 @@ mod tests {
         assert!(!text.contains("Vale"), "tracker comment hidden whole: {text}");
         assert!(!text.contains("scene"), "tracker comment hidden whole: {text}");
         assert!(text.contains("Real prose words"), "prose kept: {text}");
-        assert_eq!(crate::chat::mes(&a.chat_session.chat.messages[idx]), tracked);
+        assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[idx]), tracked);
     }
 
     #[tokio::test]
     async fn thinking_flips_while_streaming_and_sticks_after() {
         let mut a = app();
-        a.chat_session.preset = Some(crate::preset::Preset {
-            name: "T".into(),
-            show_thoughts: true,
-            ..Default::default()
-        });
+        let mut p = crate::preset::Preset::default();
+        p.name = "T".into();
+        p.show_thoughts = true;
+        a.chat_session.preset = Some(p);
         let mut p = pending_with(&[("the streamed reply", 1)]);
         p.reasoning = "streamed thoughts".to_string();
         a.runtime.jobs.set_pending(p);
@@ -763,7 +751,7 @@ mod tests {
         p.reveal(0, Instant::now());
         a.runtime.jobs.set_pending(p);
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
-        let last_idx = a.chat_session.chat.messages.len() - 1;
+        let last_idx = a.chat_session.chat.messages().len() - 1;
         assert!(a.ui.render.is_toggled(last_idx), "flip transferred");
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("streamed thoughts"), "still expanded after landing: {text}");
@@ -772,10 +760,9 @@ mod tests {
     #[tokio::test]
     async fn system_is_disabled_while_a_preset_is_active() {
         let mut a = app();
-        a.chat_session.preset = Some(crate::preset::Preset {
-            name: "MiniVoyage".into(),
-            ..Default::default()
-        });
+        let mut p = crate::preset::Preset::default();
+        p.name = "MiniVoyage".into();
+        a.chat_session.preset = Some(p);
         a.chat_session.input.insert_str("/system");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
         assert!(a.ui.windows.picker().is_none(), "/system must not open under a preset");
@@ -805,14 +792,14 @@ mod tests {
         a.runtime.jobs.set_pending(p);
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
         assert!(!a.runtime.jobs.is_generating(), "nothing queued: no reason to wait");
-        let last = a.chat_session.chat.messages.last().expect("reply landed");
+        let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hi");
     }
 
     #[tokio::test]
     async fn shift_enter_keeps_an_edit_open_in_normal_mode() {
         let mut a = app();
-        a.chat_session.chat.messages.push(serde_json::json!({"mes": "hello", "is_user": false}).into());
+        a.chat_session.chat.push_message(serde_json::json!({"mes": "hello", "is_user": false}));
         a.begin_edit(0);
         a.chat_session.input.enter_normal();
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;

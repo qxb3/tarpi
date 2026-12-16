@@ -71,8 +71,8 @@ impl App {
             return;
         }
         let branched =
-            !self.chat_session.chat.messages.is_empty() && chat::branch_pos(&self.chat_session.chat.messages[0]).is_some();
-        let available = self.chat_session.chat.messages.len().saturating_sub(usize::from(branched));
+            !self.chat_session.chat.messages().is_empty() && chat::branch_pos(&self.chat_session.chat.messages()[0]).is_some();
+        let available = self.chat_session.chat.messages().len().saturating_sub(usize::from(branched));
         if available == 0 {
             if branched {
                 self.set_status(
@@ -83,8 +83,8 @@ impl App {
             return;
         }
         let n = count.min(available);
-        let keep = self.chat_session.chat.messages.len() - n;
-        self.chat_session.chat.messages.truncate(keep);
+        let keep = self.chat_session.chat.messages().len() - n;
+        self.chat_session.chat.truncate_messages(keep);
         self.chat_session.scroll = 0;
         self.save().await;
         let msg = if n == 1 {
@@ -106,20 +106,20 @@ impl App {
             self.set_status("stop the generation first (Esc)", false);
             return;
         }
-        let ids: Vec<String> = match chatstore::list_async(&self.runtime.services, &self.chat_session.chat.avatar).await {
+        let ids: Vec<String> = match chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
             Ok(list) => list.iter().map(|c| c.file_id.clone()).collect(),
-            Err(_) => vec![self.chat_session.chat.file.clone()],
+            Err(_) => vec![self.chat_session.chat.file().to_string()],
         };
         let file = chat::next_chat_name(&self.chat_session.character.name, &ids);
-        let mut state = ChatState::new_empty(&self.chat_session.chat.avatar, &self.chat_session.chat.char_name, &file);
+        let mut state = ChatState::new_empty(self.chat_session.chat.avatar(), self.chat_session.chat.char_name(), &file);
         if let Some(g) = make_greeting(&self.chat_session.character, self.runtime.config.user_name(), self.runtime.config.persona_text()) {
-            state.messages.push(g);
+            state.push_message(g);
         }
         self.chat_session.chat = state;
         self.bind_chat_writer();
         self.chat_session.scroll = 0;
         self.save().await;
-        self.set_status(format!("started new chat: {}", self.chat_session.chat.file), false);
+        self.set_status(format!("started new chat: {}", self.chat_session.chat.file()), false);
     }
 
     /// `/newchat` (`/nc`): deletes the chat file right away and
@@ -129,11 +129,11 @@ impl App {
             self.set_status("stop the generation first (Esc)", false);
             return;
         }
-        let file = self.chat_session.chat.file.clone();
-        match chatstore::delete_async(&self.runtime.services, &self.chat_session.chat.avatar, &file).await {
+        let file = self.chat_session.chat.file().to_string();
+        match chatstore::delete_async(&self.runtime.services, self.chat_session.chat.avatar(), &file).await {
             Ok(()) => {
                 self.new_chat().await;
-                let now = self.chat_session.chat.file.clone();
+                let now = self.chat_session.chat.file().to_string();
                 self.set_status(format!("deleted {}; started new chat {}", file, now), false);
             }
             Err(e) => self.set_status(format!("{:#}", e), true),
@@ -147,13 +147,13 @@ impl App {
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }
-        let Some(last) = self.chat_session.chat.messages.last() else {
+        let Some(last) = self.chat_session.chat.messages().last() else {
             return;
         };
         if chat::is_user(last) {
             self.chat_session.next_nudge = nudge;
             self.start_generation(false).await;
-        } else if self.chat_session.chat.messages.len() < 2 && !chat::is_generated(last) {
+        } else if self.chat_session.chat.messages().len() < 2 && !chat::is_generated(last) {
             self.set_status(
                 "nothing to regenerate yet \u{2014} send a message first (Ctrl+\u{2192} cycles greetings)",
                 false,
@@ -174,12 +174,12 @@ impl App {
             self.set_status("finish what you are doing first, then /deletebranch", false);
             return;
         }
-        let Some((cur, total)) = self.chat_session.chat.messages.first().and_then(chat::branch_pos) else {
+        let Some((cur, total)) = self.chat_session.chat.messages().first().and_then(chat::branch_pos) else {
             self.set_status("there is no branch to delete: this chat has no summary branches", false);
             return;
         };
         let was = cur + 1;
-        let Some((now, left)) = chat::delete_branch(&mut self.chat_session.chat.messages) else {
+        let Some((now, left)) = self.chat_session.chat.delete_branch() else {
             return;
         };
         self.chat_session.scroll = 0;
@@ -199,14 +199,14 @@ impl App {
         // The full-chat copy `/summarize` kept goes with the branch: the newest
         // one, or all that are left when no branch remains.
         let mut gone: Vec<String> = Vec::new();
-        if let Ok(chats) = chatstore::list_async(&self.runtime.services, &self.chat_session.chat.avatar).await {
+        if let Ok(chats) = chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
             let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
-            let mut backups = chat::backups_of(&self.chat_session.chat.file, &ids);
+            let mut backups = chat::backups_of(&self.chat_session.chat.file(), &ids);
             if left >= 2 {
                 backups = backups.into_iter().last().into_iter().collect();
             }
             for name in backups {
-                if chatstore::delete_async(&self.runtime.services, &self.chat_session.chat.avatar, &name).await.is_ok() {
+                if chatstore::delete_async(&self.runtime.services, self.chat_session.chat.avatar(), &name).await.is_ok() {
                     gone.push(name);
                 }
             }
@@ -229,13 +229,13 @@ impl App {
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }
-        if !chat::switch_branch(&mut self.chat_session.chat.messages, dir) {
+        if !self.chat_session.chat.switch_branch(dir) {
             self.set_status("no summary branches yet: /summarize makes one", false);
             return;
         }
         self.chat_session.scroll = 0;
         self.ui.reveal = Some(0);
-        if let Some((cur, total)) = self.chat_session.chat.messages.first().and_then(chat::branch_pos) {
+        if let Some((cur, total)) = self.chat_session.chat.messages().first().and_then(chat::branch_pos) {
             let what = if cur == 0 { "the conversation" } else { "a summary" };
             self.set_status(format!("summary branch {}/{}: {}", cur + 1, total, what), false);
         }
@@ -252,10 +252,10 @@ impl App {
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }
-        let Some(last) = self.chat_session.chat.messages.last() else {
+        let Some(last) = self.chat_session.chat.messages().last() else {
             return;
         };
-        if chat::is_user(last) || (self.chat_session.chat.messages.len() < 2 && !chat::is_generated(last)) {
+        if chat::is_user(last) || (self.chat_session.chat.messages().len() < 2 && !chat::is_generated(last)) {
             self.set_status(
                 "nothing to swipe yet \u{2014} send a message first (Ctrl+\u{2192} cycles greetings)",
                 false,
@@ -275,8 +275,8 @@ impl App {
         if self.is_generating() || self.chat_session.editing.is_some() {
             return;
         }
-        let len = self.chat_session.chat.messages.len();
-        let Some(m) = self.chat_session.chat.messages.last_mut() else {
+        let len = self.chat_session.chat.messages().len();
+        let Some(m) = self.chat_session.chat.last_message_mut() else {
             return;
         };
         if chat::is_user(m) {
@@ -306,7 +306,7 @@ impl App {
             self.save().await;
         } else if len >= 2 || chat::is_generated(m) {
             self.start_generation(true).await;
-        } else if self.chat_session.chat.messages.first().is_some_and(chat::is_summary_branch) {
+        } else if self.chat_session.chat.messages().first().is_some_and(chat::is_summary_branch) {
             self.set_status(
                 "the summary has no swipes \u{2014} Ctrl+\u{2190}/\u{2192} switches summary branch",
                 false,

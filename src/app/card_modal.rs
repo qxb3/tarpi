@@ -21,7 +21,7 @@ impl App {
     /// when the stamped result lands (`UiMsg::ImageReady`).
     pub(super) async fn open_image_modal(&mut self) {
         let avatar = if self.chat_session.character.avatar.trim().is_empty() {
-            self.chat_session.chat.avatar.clone()
+            self.chat_session.chat.avatar().to_string()
         } else {
             self.chat_session.character.avatar.clone()
         };
@@ -224,17 +224,17 @@ impl App {
         let text = value.as_str().unwrap_or("").to_string();
         let ch = &mut self.chat_session.character;
         match key {
-            "name" => ch.name = text,
-            "description" => ch.description = text,
-            "personality" => ch.personality = text,
-            "scenario" => ch.scenario = text,
-            "first_mes" => ch.first_mes = text,
-            "mes_example" => ch.mes_example = text,
-            "system_prompt" => ch.system_prompt = text,
-            "post_history_instructions" => ch.post_history_instructions = text,
+            "name" => ch.set_name(text),
+            "description" => ch.set_description(text),
+            "personality" => ch.set_personality(text),
+            "scenario" => ch.set_scenario(text),
+            "first_mes" => ch.set_first_mes(text),
+            "mes_example" => ch.set_mes_example(text),
+            "system_prompt" => ch.set_system_prompt(text),
+            "post_history_instructions" => ch.set_post_history_instructions(text),
             "depth_prompt" => {
                 let prompt = value.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-                ch.depth_prompt = if prompt.trim().is_empty() {
+                ch.set_depth_prompt(if prompt.trim().is_empty() {
                     None
                 } else {
                     Some(crate::character::DepthPrompt {
@@ -246,18 +246,20 @@ impl App {
                             .unwrap_or("system")
                             .to_string(),
                     })
-                };
+                });
             }
             "alternate_greetings" => {
-                ch.alternate_greetings = value
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str())
-                            .map(|x| x.to_string())
-                            .collect::<Vec<String>>()
-                    })
-                    .unwrap_or_default();
+                ch.set_alternate_greetings(
+                    value
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str())
+                                .map(|x| x.to_string())
+                                .collect::<Vec<String>>()
+                        })
+                        .unwrap_or_default(),
+                );
             }
             _ => {}
         }

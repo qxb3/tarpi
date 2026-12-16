@@ -28,7 +28,7 @@ impl App {
             return;
         }
         let blocks =
-            summary::transcript(&self.chat_session.chat.messages, self.runtime.config.user_name(), &self.chat_session.character.name);
+            summary::transcript(self.chat_session.chat.messages(), self.runtime.config.user_name(), &self.chat_session.character.name);
         if blocks.len() < 3 {
             self.set_status("nothing to summarize yet", false);
             return;
@@ -212,21 +212,21 @@ impl App {
             }
         };
         let finished = chat::now_iso();
-        self.chat_session.chat.messages = chat::with_summary_branch(
-            &self.chat_session.chat.messages,
+        let messages = chat::with_summary_branch(
+            self.chat_session.chat.messages(),
             &self.chat_session.character.name,
             &so_far,
             self.runtime.backend.model(),
             &started,
             &finished,
         );
+        self.chat_session.chat.set_messages(messages);
         self.chat_session.scroll = 0;
         self.ui.reveal = Some(0);
         self.save().await;
         let cut = 100usize.saturating_sub(after * 100 / before.max(1));
         let branch_no = self
-            .chat_session.chat
-            .messages
+            .chat_session.chat.messages()
             .first()
             .and_then(chat::branch_pos)
             .map(|(a, _)| a + 1)
@@ -249,18 +249,18 @@ impl App {
     /// Save the chat as it is now under a new name (`<chat>_before-summary`,
     /// then `...2`, `...3`), and return that name.
     pub(super) async fn backup_chat(&self) -> anyhow::Result<String> {
-        let existing: Vec<String> = chatstore::list_async(&self.runtime.services, &self.chat_session.chat.avatar).await?
+        let existing: Vec<String> = chatstore::list_async(&self.runtime.services, &self.chat_session.chat.avatar()).await?
             .iter()
             .map(|c| c.file_id.clone())
             .collect();
-        let base = format!("{}_before-summary", self.chat_session.chat.file);
+        let base = format!("{}_before-summary", self.chat_session.chat.file());
         let mut name = base.clone();
         let mut n = 2;
         while existing.iter().any(|e| e.eq_ignore_ascii_case(&name)) {
             name = format!("{}{}", base, n);
             n += 1;
         }
-        chatstore::save_async(&self.runtime.services, &self.chat_session.chat.avatar, &name, &self.chat_session.chat.copy_lines()).await?;
+        chatstore::save_async(&self.runtime.services, &self.chat_session.chat.avatar(), &name, &self.chat_session.chat.copy_lines()).await?;
         Ok(name)
     }
 }

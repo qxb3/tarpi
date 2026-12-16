@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 726 unit tests and 69 live harness scenarios pass.
+- **Verification:** 729 unit tests and 69 live harness scenarios pass.
 
 ## Remaining architecture findings
 
@@ -273,12 +273,12 @@ lists where the distinction matters.
 - [x] Reduce `app/events.rs` and `app/preset_ui.rs` by moving workflow logic into focused modules
 
 ### Finding 6 — Encapsulate domain invariants
-- [ ] Make `ChatState` message/header mutation method-based with private fields where feasible
-- [ ] Encapsulate `Preset` mutable fields behind methods where invariants matter
-- [ ] Encapsulate `Character` mutable fields behind methods preserving card extras
-- [ ] Encapsulate `Pending` / `PendingGen` mutable invariants (or keep all transitions inside jobs
+- [x] Make `ChatState` message/header mutation method-based with private fields where feasible
+- [x] Encapsulate `Preset` mutable fields behind methods where invariants matter
+- [x] Encapsulate `Character` mutable fields behind methods preserving card extras
+- [x] Encapsulate `Pending` / `PendingGen` mutable invariants (or keep all transitions inside jobs
       operations)
-- [ ] Keep unknown JSON fields in private `extra` maps at typed boundaries
+- [x] Keep unknown JSON fields in private `extra` maps at typed boundaries
 
 ### Finding 7 — Inject paths, caches and theme (remove process globals)
 - [ ] Introduce `Paths` / `StorageRoot` owned by `Services` / `App` and passed into store
