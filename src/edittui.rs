@@ -479,10 +479,22 @@ pub struct CharScreen {
     services: Arc<Services>,
     avatar: String,
     form: Form,
+    /// The Character's note sub-screen, while it is open over the card form.
+    note_form: Option<Form>,
+    /// The depth and role to use when reopening the Character's note sub-screen.
+    char_note: crate::character::DepthPrompt,
     saved: Vec<(String, Value)>,
     quit: bool,
     discarded: bool,
     note: Option<(String, bool)>,
+}
+
+fn default_char_note() -> crate::character::DepthPrompt {
+    crate::character::DepthPrompt {
+        prompt: String::new(),
+        depth: 4,
+        role: "system".to_string(),
+    }
 }
 
 impl CharScreen {
@@ -502,11 +514,17 @@ impl CharScreen {
             }
             Err(_) => fallback.clone(),
         };
+        let char_note = shown
+            .depth_prompt
+            .clone()
+            .unwrap_or_else(default_char_note);
         let card = CardModal::new(&shown, cfg);
         CharScreen {
             services,
             avatar: avatar.to_string(),
             form: Form::new(card, cfg),
+            note_form: None,
+            char_note,
             saved: Vec::new(),
             quit: false,
             discarded: false,
@@ -528,6 +546,15 @@ impl CharScreen {
 
     pub fn draw(&mut self, f: &mut Frame) {
         let name = self.form.card.value("name");
+        if let Some(nf) = self.note_form.as_mut() {
+            let path = if name.is_empty() {
+                "Character's note".to_string()
+            } else {
+                format!("{name} / Character's note")
+            };
+            nf.draw(f, f.area(), "Character", &path, "character's note ");
+            return;
+        }
         self.form.draw(f, f.area(), "Character", &name, "character card ");
     }
 
@@ -535,6 +562,12 @@ impl CharScreen {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Mouse(m) => {
+                if let Some(nf) = self.note_form.as_mut() {
+                    if !nf.text_active() {
+                        nf.on_mouse(m);
+                    }
+                    return None;
+                }
                 if self.form.text_active() {
                     return None;
                 }
@@ -542,7 +575,11 @@ impl CharScreen {
                 None
             }
             Event::Paste(s) => {
-                self.form.paste(&s);
+                if let Some(nf) = self.note_form.as_mut() {
+                    nf.paste(&s);
+                } else {
+                    self.form.paste(&s);
+                }
                 None
             }
             _ => None,
@@ -552,6 +589,9 @@ impl CharScreen {
     async fn on_key(&mut self, k: KeyEvent) -> Option<String> {
         if self.quit {
             return None;
+        }
+        if self.note_form.is_some() {
+            return self.on_note_key(k).await;
         }
         if self.form.text_active() {
             let save_all = self.form.text_save_key(k);
@@ -582,8 +622,146 @@ impl CharScreen {
             return None;
         }
         self.form.note = None;
+        if k.code == KeyCode::Enter
+            && !ctrl
+            && !alt
+            && self
+                .form
+                .card
+                .fields
+                .get(self.form.sel)
+                .is_some_and(|f| f.key == "depth_prompt")
+        {
+            self.open_char_note();
+            return None;
+        }
         self.form.common_key(k);
         None
+    }
+
+    fn open_char_note(&mut self) {
+        let card = CardModal::char_note(Some(&self.char_note), &self.form.cfg);
+        self.note_form = Some(Form::new(card, &self.form.cfg));
+        self.note = None;
+    }
+
+    async fn on_note_key(&mut self, k: KeyEvent) -> Option<String> {
+        if self.note_form.as_ref().is_some_and(|f| f.text_active()) {
+            let save_all = self
+                .note_form
+                .as_ref()
+                .is_some_and(|f| f.text_save_key(k));
+            let clip = self.note_form.as_mut().and_then(|f| f.text_key(k));
+            if save_all && !self.note_form.as_ref().is_some_and(|f| f.text_active()) {
+                self.save_char_note().await;
+            }
+            return clip;
+        }
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        if ctrl && k.code == KeyCode::Char('c') {
+            self.quit = true;
+            return None;
+        }
+        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt) {
+            self.save_char_note().await;
+            return None;
+        }
+        if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) && !ctrl && !alt {
+            let close = self
+                .note_form
+                .as_mut()
+                .map(|f| f.handle_esc())
+                .unwrap_or(true);
+            if close {
+                let dirty = self.note_form.take().map(|f| f.dirty()).unwrap_or(false);
+                if dirty {
+                    let msg = "character's note: changes discarded".to_string();
+                    self.form.note = Some((msg.clone(), false));
+                    self.note = Some((msg, false));
+                }
+            }
+            return None;
+        }
+        if let Some(nf) = self.note_form.as_mut() {
+            nf.note = None;
+            nf.common_key(k);
+        }
+        None
+    }
+
+    async fn save_char_note(&mut self) {
+        let changes = match self.note_form.as_ref() {
+            Some(nf) => nf.card.changes(),
+            None => return,
+        };
+        if changes.is_empty() {
+            if let Some(nf) = self.note_form.as_mut() {
+                nf.note = Some(("no changes to save".to_string(), false));
+                nf.discard_armed = false;
+            }
+            self.note = Some(("character's note: no changes to save".to_string(), false));
+            return;
+        }
+        let total = changes.len();
+        for (key, value) in changes {
+            if let Err(e) =
+                crate::charstore::set_field_async(&self.services, &self.avatar, key, &value).await
+            {
+                let msg = format!("{:#}", e);
+                if let Some(nf) = self.note_form.as_mut() {
+                    nf.note = Some((msg.clone(), true));
+                }
+                self.form.note = Some((msg.clone(), true));
+                self.note = Some((msg, true));
+                return;
+            }
+            if let Some(nf) = self.note_form.as_mut() {
+                nf.card.mark_saved(key);
+                nf.discard_armed = false;
+            }
+            if key == "depth_prompt" {
+                let prompt = value
+                    .get("prompt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let depth = value.get("depth").and_then(|v| v.as_u64()).unwrap_or(4) as usize;
+                let role = value
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("system")
+                    .to_string();
+                self.char_note = crate::character::DepthPrompt {
+                    prompt: prompt.clone(),
+                    depth,
+                    role,
+                };
+                if let Some(f) = self
+                    .form
+                    .card
+                    .fields
+                    .iter_mut()
+                    .find(|f| f.key == "depth_prompt")
+                {
+                    f.text = prompt;
+                }
+                self.form.card.mark_saved("depth_prompt");
+            }
+            self.saved.retain(|(k, _)| k != key);
+            self.saved.push((key.to_string(), value));
+        }
+        let msg = format!(
+            "saved to the character card ({} field{})",
+            total,
+            if total == 1 { "" } else { "s" }
+        );
+        if let Some(nf) = self.note_form.as_mut() {
+            nf.note = Some((msg.clone(), false));
+            nf.discard_armed = false;
+        }
+        self.form.note = Some((msg.clone(), false));
+        self.note = Some((msg, false));
     }
 
     async fn save(&mut self) {

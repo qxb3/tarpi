@@ -179,38 +179,71 @@ impl CardModal {
                 alt: true,
             });
         }
-        // The Character's Note (SillyTavern's depth prompt): its text, then
-        // rows for the depth and role (always shown).
-        let (cn_text, cn_depth, cn_role) = match &ch.depth_prompt {
-            Some(d) => (norm(&d.prompt), d.depth, d.role.clone()),
-            None => (String::new(), 4, "system".to_string()),
-        };
-        let cn = fields.len();
-        for (key, label, text) in [
-            ("depth_prompt", "Character's note", cn_text),
-            ("cn_depth", "Depth", cn_depth.min(note::MAX_DEPTH).to_string()),
-            ("cn_role", "Role", cn_role),
-        ] {
-            fields.push(CardField {
-                key,
-                label: label.to_string(),
-                orig: text.clone(),
-                text,
-                editable: true,
-                alt: false,
-            });
-        }
+        // The Character's Note (SillyTavern's depth prompt): one row here
+        // that opens its own sub-screen (see `CardModal::char_note`) with
+        // the text, depth and role.
+        let cn_text = ch
+            .depth_prompt
+            .as_ref()
+            .map(|d| norm(&d.prompt))
+            .unwrap_or_default();
+        fields.push(CardField {
+            key: "depth_prompt",
+            label: "Character's note".to_string(),
+            orig: cn_text.clone(),
+            text: cn_text,
+            editable: true,
+            alt: false,
+        });
 
         let mut m = CardModal::from_fields(fields, cfg);
-        m.picks = vec![
-            (cn + 1, Pick::Number(note::MAX_DEPTH)),
-            (cn + 2, Pick::Words(ROLES)),
-        ];
         m.title = "character card".to_string();
         m.comments = true;
         m.input.set_comments(m.can_comment(m.focus));
         // `/char` opens for reading and moving around: NORMAL mode (does
         // nothing when vim modes are off).
+        m.input.enter_normal();
+        m
+    }
+
+    /// The Character's note sub-screen: its text, then rows for the depth and
+    /// role, changed with the arrow keys. `None` uses the card defaults
+    /// (depth 4, role system).
+    pub fn char_note(dp: Option<&crate::character::DepthPrompt>, cfg: &Input) -> CardModal {
+        let (text, depth, role) = match dp {
+            Some(d) => (
+                norm(&d.prompt),
+                d.depth,
+                if d.role.trim().is_empty() {
+                    "system".to_string()
+                } else {
+                    d.role.clone()
+                },
+            ),
+            None => (String::new(), 4, "system".to_string()),
+        };
+        let field = |key: &'static str, label: &str, text: String| CardField {
+            key,
+            label: label.to_string(),
+            orig: text.clone(),
+            text,
+            editable: true,
+            alt: false,
+        };
+        let fields = vec![
+            field("depth_prompt", "Character's note", text),
+            field(
+                "cn_depth",
+                "Depth",
+                depth.min(note::MAX_DEPTH).to_string(),
+            ),
+            field("cn_role", "Role", role),
+        ];
+        let mut m = CardModal::from_fields(fields, cfg);
+        m.picks = vec![(1, Pick::Number(note::MAX_DEPTH)), (2, Pick::Words(ROLES))];
+        m.title = "character's note".to_string();
+        m.comments = true;
+        m.input.set_comments(m.can_comment(m.focus));
         m.input.enter_normal();
         m
     }
@@ -549,10 +582,18 @@ impl CardModal {
                 .collect();
             out.push(("alternate_greetings", Value::Array(arr)));
         }
-        let cn_changed = self
+        // Only the Character's note sub-screen carries the depth/role rows;
+        // the main card form just links to it, so its prompt row alone must
+        // not emit an object with guessed depth/role defaults.
+        let has_cn_meta = self
             .fields
             .iter()
-            .any(|f| (f.key == "depth_prompt" || f.key.starts_with("cn_")) && f.text != f.orig);
+            .any(|f| f.key == "cn_depth" || f.key == "cn_role");
+        let cn_changed = has_cn_meta
+            && self
+                .fields
+                .iter()
+                .any(|f| (f.key == "depth_prompt" || f.key.starts_with("cn_")) && f.text != f.orig);
         if cn_changed {
             let text = self.value_raw("depth_prompt");
             let depth: usize = self.value("cn_depth").parse().unwrap_or(4);
@@ -961,6 +1002,10 @@ mod tests {
         CardModal::new(&ch, &Input::default())
     }
 
+    fn char_note_form(dp: Option<crate::character::DepthPrompt>) -> CardModal {
+        CardModal::char_note(dp.as_ref(), &Input::default())
+    }
+
     fn at(m: &CardModal, key: &str) -> usize {
         m.fields.iter().position(|f| f.key == key).unwrap()
     }
@@ -984,16 +1029,26 @@ mod tests {
         m.focus_field(d, 0, false);
         gc(&mut m);
         assert_eq!(m.input.text, "// waves.");
-        // A row of arrow-key choices keeps the text it parses.
-        let cn = at(&m, "cn_depth");
-        m.focus_field(cn, 0, false);
-        gc(&mut m);
-        assert_eq!(m.input.text, "4");
+        // A row of arrow-key choices keeps the text it parses (in the
+        // Character's note sub-screen).
+        let mut n = char_note_form(None);
+        let cn = at(&n, "cn_depth");
+        n.focus_field(cn, 0, false);
+        gc(&mut n);
+        assert_eq!(n.input.text, "4");
+    }
+
+    #[test]
+    fn the_main_card_form_links_to_the_characters_note_sub_screen() {
+        let m = card_form(None);
+        assert!(m.fields.iter().any(|f| f.key == "depth_prompt"));
+        assert!(!m.fields.iter().any(|f| f.key == "cn_depth" || f.key == "cn_role"));
+        assert!(m.picks.is_empty());
     }
 
     #[test]
     fn the_characters_note_rows_start_from_the_card_or_the_defaults() {
-        let m = card_form(None);
+        let m = char_note_form(None);
         assert_eq!(m.value("cn_depth"), "4");
         assert_eq!(m.value("cn_role"), "system");
         assert!(m.changes().is_empty());
@@ -1002,7 +1057,8 @@ mod tests {
             depth: 6,
             role: "user".into(),
         };
-        let m = card_form(Some(dp));
+        let m = char_note_form(Some(dp));
+        assert_eq!(m.value("depth_prompt"), "Stay in character.");
         assert_eq!(m.value("cn_depth"), "6");
         assert_eq!(m.shown(at(&m, "cn_depth")), "before the last 6 messages");
         assert_eq!(m.shown(at(&m, "cn_role")), "user");
@@ -1011,10 +1067,10 @@ mod tests {
 
     #[test]
     fn the_characters_note_is_saved_as_one_object() {
-        let mut m = card_form(None);
+        let mut m = char_note_form(None);
         let t = at(&m, "depth_prompt");
-        m.fields[t].text = "Keep it tense.".into();
         m.focus_field(at(&m, "cn_role"), 0, true);
+        m.fields[t].text = "Keep it tense.".into();
         m.step_pick(1);
         let ch = m.changes();
         assert_eq!(ch.len(), 1);
@@ -1025,5 +1081,13 @@ mod tests {
         );
         m.mark_saved("depth_prompt");
         assert!(!m.dirty());
+    }
+
+    #[test]
+    fn editing_only_the_main_note_row_does_not_write_default_depth_role() {
+        let mut m = card_form(None);
+        let t = at(&m, "depth_prompt");
+        m.fields[t].text = "Keep it tense.".into();
+        assert!(m.changes().is_empty());
     }
 }
