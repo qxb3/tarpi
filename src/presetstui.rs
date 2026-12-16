@@ -1997,10 +1997,19 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
             footer,
         );
     } else {
-        let hints = " \u{2191}/\u{2193} move \u{b7} Enter choose \u{b7} e edit \u{b7} d delete \u{b7} Esc close";
+        let mut hints = String::from(" \u{2191}/\u{2193} move \u{b7} Enter choose");
+        if let Some(item) = t.items.get(sel) {
+            if item.editable {
+                hints.push_str(" \u{b7} e edit");
+            }
+            if item.deletable {
+                hints.push_str(" \u{b7} d delete");
+            }
+        }
+        hints.push_str(" \u{b7} Esc close");
         f.render_widget(
             Paragraph::new(Span::styled(
-                fit_cols(hints, area.width as usize),
+                fit_cols(&hints, area.width as usize),
                 Style::default().fg(theme.muted),
             )),
             footer,
