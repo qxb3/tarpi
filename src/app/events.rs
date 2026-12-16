@@ -646,7 +646,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hide_markup_strips_for_reading_but_editing_stays_raw() {
+    async fn markup_modes_render_strip_and_raw_with_editing_raw() {
+        use crate::markup::MarkupMode;
         let mut a = app();
         // Hermetic: `App::new` loads the real active preset/settings,
         // whose display scripts and formatting would leak in here.
@@ -660,17 +661,21 @@ mod tests {
             .chat
             .push_message(chat::user_message("User", "## heading\n- an item"));
 
-        // Off: markup is shown as written. (The prose's own `**bold**`
-        // styling already consumes those markers either way; the HTML tag
-        // and the heading markers are the tells here. Set explicitly:
-        // `App::new` loads the real formatting.yaml, which may say true.)
-        a.runtime.config.edit_power_user(|p| p.hide_markup = false);
+        // Render (default): Markdown and HTML become terminal styling.
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
         let text = lines_text(&a.build_lines(80));
-        assert!(text.contains("<font"), "raw by default: {text}");
-        assert!(text.contains("##"), "raw by default: {text}");
+        assert!(text.contains("bold"), "render keeps words: {text}");
+        assert!(text.contains("hi"), "render keeps words: {text}");
+        assert!(text.contains("heading"), "render heading text kept: {text}");
+        assert!(text.contains("an item"), "render list item kept: {text}");
+        assert!(!text.contains("<font"), "no HTML tags in render: {text}");
+        assert!(!text.contains("##"), "no heading markers in render: {text}");
+        assert!(!text.contains("**"), "no bold markers in render: {text}");
+        // ...and the stored messages are untouched.
+        assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[0]), raw);
 
-        // On: the chat shows plain words only, on both sides...
-        a.runtime.config.edit_power_user(|p| p.hide_markup = true);
+        // Strip: old hide-markup behaviour, words stay.
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Strip);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("bold"), "words kept: {text}");
         assert!(text.contains("hi"), "words kept: {text}");
@@ -678,21 +683,27 @@ mod tests {
         assert!(text.contains("heading"), "heading text kept: {text}");
         assert!(text.contains("an item"), "list text kept: {text}");
         assert!(!text.contains("##"), "no heading markers: {text}");
-        // ...and the stored messages are untouched.
         assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[0]), raw);
+
+        // Raw: the markup is shown exactly as written.
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Raw);
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("<font"), "raw HTML tag: {text}");
+        assert!(text.contains("##"), "raw heading markers: {text}");
+        assert!(text.contains("**bold**"), "raw bold markers: {text}");
 
         // Editing a message shows the raw markup again: in the input box
         // it was loaded into, and in the chat line behind it.
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
         a.begin_edit(0);
         assert_eq!(a.chat_session.input.text, raw, "the editor holds the raw text");
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("<font"), "raw while editing: {text}");
-        // The other message is still stripped while this one is edited.
-        assert!(!text.contains("##"), "others still stripped: {text}");
+        // The other message is still rendered while this one is edited.
+        assert!(!text.contains("##"), "others still rendered: {text}");
 
-        // Markup blocks are hidden whole, not stripped to text — and
-        // `hide_markup` wins over preset display rendering, which would
-        // otherwise turn a tracker comment into a visible panel.
+        // Markup blocks: render shows a preset panel, strip hides markup
+        // blocks whole, raw shows the stored comment/panel source.
         a.cancel_edit();
         let tracked = "<!--\n**scene**:\n* region: Vale\n-->\nReal prose words.";
         let idx = a.chat_session.chat.messages().len();
@@ -711,16 +722,27 @@ mod tests {
         preset.regex_scripts = vec![script];
         a.chat_session.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
         a.runtime.config.edit_power_user(|p| p.preset_display = "native".to_string());
-        a.runtime.config.edit_power_user(|p| p.hide_markup = false);
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("SCENE SECRET"), "preset panel renders when on: {text}");
-        a.runtime.config.edit_power_user(|p| p.hide_markup = true);
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Strip);
         let text = lines_text(&a.build_lines(80));
         assert!(!text.contains("SCENE SECRET"), "no rendered panel: {text}");
         assert!(!text.contains("Vale"), "tracker comment hidden whole: {text}");
         assert!(!text.contains("scene"), "tracker comment hidden whole: {text}");
         assert!(text.contains("Real prose words"), "prose kept: {text}");
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Raw);
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("Vale"), "raw shows the stored tracker: {text}");
+        assert!(text.contains("<!--"), "raw shows the stored comment: {text}");
         assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[idx]), tracked);
+
+        // Preset display raw shows the model's text as-is even in render mode.
+        a.runtime.config.edit_power_user(|p| p.preset_display = "raw".to_string());
+        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("<!--"), "preset display raw shows source: {text}");
+        assert!(text.contains("Vale"), "preset display raw shows source: {text}");
     }
 
     #[tokio::test]

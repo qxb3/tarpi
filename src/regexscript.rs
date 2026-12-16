@@ -26,6 +26,7 @@ pub const MAX_REPLACEMENTS: usize = 1000;
 /// Fancy-regex fallback runs on its own thread with this budget.
 pub const FANCY_TIMEOUT_MS: u64 = 250;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextRangeKind {
     Fg(Color),
@@ -625,6 +626,7 @@ fn fancy_replace_all(re: &fancy_regex::Regex, text: &str, template: &str, global
 /// block tags become line breaks (content inside `<details>` is marked
 /// dim), `<font color="#rrggbb">` becomes a colour range, other tags are
 /// unwrapped keeping their text.
+#[allow(dead_code)]
 pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
     let mut out = String::new();
     let mut pos = 0usize; // counted positions (see TextRange)
@@ -785,6 +787,7 @@ pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
 /// removed (newlines are uncounted, so collapsing them never shifts a
 /// position). Tracker cards come out as tight lines instead of the
 /// airy stack of block boundaries plus source indentation.
+#[allow(dead_code)]
 fn compact_whitespace(text: &str, ranges: &[TextRange]) -> (String, Vec<TextRange>) {
     let dims: Vec<(usize, usize)> = ranges
         .iter()
@@ -859,10 +862,12 @@ pub(crate) fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<u
     (from..=chars.len() - needle.len()).find(|&i| &chars[i..i + needle.len()] == needle)
 }
 
+#[allow(dead_code)]
 fn find_ci_str(hay: &str, needle: &str) -> Option<usize> {
     hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
 }
 
+#[allow(dead_code)]
 fn parse_font_color(tag: &str) -> Option<Color> {
     // `font color="#rrggbb"` (quotes optional, single or double).
     let lower = tag.to_lowercase();

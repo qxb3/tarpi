@@ -29,6 +29,7 @@ mod leakguard;
 mod loreask;
 mod lorebook;
 mod lorestore;
+mod markup;
 mod loretui;
 mod memory;
 mod mirror;

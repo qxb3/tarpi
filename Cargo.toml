@@ -31,6 +31,9 @@ unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 regex = "1.13.2"
 fancy-regex = "0.21.0"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+scraper = { version = "0.29", default-features = false }
+ego-tree = "0.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

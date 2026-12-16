@@ -7,246 +7,15 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::text::{char_width, cols_of};
-use crate::theme::{self, Theme};
+use crate::theme;
 
 /// A character with the style it is drawn in.
-pub type StyledChar = (char, Style);
+pub use crate::markup::StyledChar;
 
-/// Style of one char given the markdown state it sits in. The colours come
-/// from the theme (derived from the terminal). `quote_outer` says which one was opened first
-/// when both are active.
-fn mk_style(
-    theme: &Theme,
-    italic: bool,
-    bold: bool,
-    quote: bool,
-    quote_outer: bool,
-    code: bool,
-) -> Style {
-    let mut style = Style::default();
-    // Narration is always bold, also when it sits inside speech. Speech is
-    // not bold, also when it sits inside narration.
-    if italic && (!quote || quote_outer) {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    if let Some(c) = theme.prose_color(italic, quote, quote_outer) {
-        style = style.fg(c);
-    }
-    if quote && (!italic || !quote_outer) {
-        style = style.remove_modifier(Modifier::BOLD);
-    }
-    // Narration nested in speech (`"hello *you*"`) is always bold.
-    if italic && quote && quote_outer {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    if bold {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    if code {
-        style = style.bg(theme.code_bg());
-    }
-    style
-}
-
-/// Length of the run of backticks starting at `from`.
-fn tick_run(chars: &[char], from: usize) -> usize {
-    chars[from..].iter().take_while(|&&c| c == '`').count()
-}
-
-/// Is there a closing run of exactly `n` backticks at or after `(li, from)`,
-/// before the paragraph ends (a blank line)?
-fn code_closer_ahead(lines: &[Vec<char>], li: usize, from: usize, n: usize) -> bool {
-    for (k, line) in lines.iter().enumerate().skip(li) {
-        if k > li && line.iter().all(|c| c.is_whitespace()) {
-            return false;
-        }
-        let mut j = if k == li { from } else { 0 };
-        while j < line.len() {
-            if line[j] == '`' {
-                let run = tick_run(line, j);
-                if run == n {
-                    return true;
-                }
-                j += run;
-            } else {
-                j += 1;
-            }
-        }
-    }
-    false
-}
-
-/// Is there a closing `*` (or `**` when `double`) at or after `(li, from)`,
-/// before the paragraph ends (a blank line)?
-fn closer_ahead(lines: &[Vec<char>], li: usize, from: usize, double: bool) -> bool {
-    for (k, line) in lines.iter().enumerate().skip(li) {
-        if k > li && line.iter().all(|c| c.is_whitespace()) {
-            return false;
-        }
-        let mut j = if k == li { from } else { 0 };
-        while j < line.len() {
-            if line[j] == '*' {
-                let dbl = j + 1 < line.len() && line[j + 1] == '*';
-                if !double || dbl {
-                    return true;
-                }
-                j += if dbl { 2 } else { 1 };
-            } else {
-                j += 1;
-            }
-        }
-    }
-    false
-}
-
-/// Split text into lines of styled chars. `*italic*` and `**bold**` markers
-/// are consumed; "quoted speech" is highlighted, similar to the web UI.
-///
-/// Like markdown, styles never leak past the end of a paragraph, and a `*`
-/// that cannot open or close anything (`2 * 3`, a `* ` bullet, an unclosed
-/// `*`) is shown as a plain asterisk instead of colouring the rest of the
-/// message. Control characters (a stray `\r`, escape sequences) are dropped
-/// because they would corrupt the terminal.
+/// Split text into lines of styled chars using the Markdown/HTML renderer.
+/// Kept as the prose entry point for callers and tests.
 pub fn style_text(text: &str) -> Vec<Vec<StyledChar>> {
-    let theme = theme::current();
-    let mut in_italic = false;
-    let mut in_bold = false;
-    let mut in_quote = false;
-    // Inside `code` (the number of backticks that closes it, 0 = not in code):
-    // everything is literal, on a lighter background.
-    let mut code_ticks = 0usize;
-    // Which of quote / italic was opened first (only read while both are on).
-    let mut quote_outer = false;
-    let mut lines: Vec<Vec<StyledChar>> = Vec::new();
-
-    let raw_lines: Vec<Vec<char>> = text
-        .split('\n')
-        .map(|l| {
-            l.replace('\t', "    ")
-                .chars()
-                .filter(|c| !c.is_control())
-                .collect::<Vec<char>>()
-        })
-        .collect();
-
-    for (li, chars) in raw_lines.iter().enumerate() {
-        if chars.iter().all(|c| c.is_whitespace()) {
-            in_italic = false;
-            in_bold = false;
-            in_quote = false;
-            code_ticks = 0;
-        }
-        let mut line: Vec<StyledChar> = Vec::new();
-        let mut i = 0usize;
-        while i < chars.len() {
-            let c = chars[i];
-            if c == '`' {
-                let n = tick_run(chars, i);
-                let is_marker = if code_ticks > 0 {
-                    n == code_ticks
-                } else {
-                    code_closer_ahead(&raw_lines, li, i + n, n)
-                };
-                if is_marker {
-                    code_ticks = if code_ticks > 0 { 0 } else { n };
-                } else {
-                    let st = mk_style(
-                        &theme,
-                        in_italic,
-                        in_bold,
-                        in_quote,
-                        quote_outer,
-                        code_ticks > 0,
-                    );
-                    for _ in 0..n {
-                        line.push(('`', st));
-                    }
-                }
-                i += n;
-                continue;
-            }
-            if code_ticks > 0 {
-                line.push((
-                    c,
-                    mk_style(&theme, in_italic, in_bold, in_quote, quote_outer, true),
-                ));
-                i += 1;
-                continue;
-            }
-            // A `{{macro}}` is one token: the braces and what is between them
-            // are drawn in the primary colour, and a `*` or `"` inside one
-            // never changes the prose's styles.
-            if c == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
-                if let Some(rel) = chars[i + 2..].windows(2).position(|w| w == ['}', '}']) {
-                    let end = i + 2 + rel + 2;
-                    let st = theme.macro_style();
-                    for &mc in &chars[i..end] {
-                        line.push((mc, st));
-                    }
-                    i = end;
-                    continue;
-                }
-            }
-            if c == '*' {
-                let double = i + 1 < chars.len() && chars[i + 1] == '*';
-                let w = if double { 2 } else { 1 };
-                let prev_ws = i == 0 || chars[i - 1].is_whitespace();
-                let next_ws = i + w >= chars.len() || chars[i + w].is_whitespace();
-                let active = if double { in_bold } else { in_italic };
-                let is_marker = if active {
-                    !prev_ws
-                } else {
-                    !next_ws && closer_ahead(&raw_lines, li, i + w, double)
-                };
-                if is_marker {
-                    if double {
-                        in_bold = !in_bold;
-                    } else {
-                        if !in_italic {
-                            quote_outer = in_quote;
-                        }
-                        in_italic = !in_italic;
-                    }
-                } else {
-                    let st = mk_style(&theme, in_italic, in_bold, in_quote, quote_outer, false);
-                    for _ in 0..w {
-                        line.push(('*', st));
-                    }
-                }
-                i += w;
-                continue;
-            }
-
-            let is_quote_char = c == '"' || c == '\u{201C}' || c == '\u{201D}';
-            let mut closes_quote = false;
-            if is_quote_char {
-                if c == '"' {
-                    if in_quote {
-                        closes_quote = true;
-                    } else {
-                        in_quote = true;
-                        quote_outer = !in_italic;
-                    }
-                } else if c == '\u{201C}' {
-                    in_quote = true;
-                    quote_outer = !in_italic;
-                } else {
-                    closes_quote = true;
-                }
-            }
-
-            line.push((
-                c,
-                mk_style(&theme, in_italic, in_bold, in_quote, quote_outer, false),
-            ));
-            if closes_quote {
-                in_quote = false;
-            }
-            i += 1;
-        }
-        lines.push(line);
-    }
-    lines
+    crate::markup::render(text, crate::markup::MarkupMode::Render)
 }
 
 fn trim_trailing_spaces(line: &mut Vec<StyledChar>) {
@@ -394,16 +163,16 @@ pub fn message_lines(
     _highlight: bool,
     sep: Option<char>,
 ) -> Vec<Line<'static>> {
-    message_lines_inner(is_user, name, text, width, swipe, branch, streaming, _highlight, sep, &[], &[]).0
+    message_lines_inner(is_user, name, text, width, swipe, branch, streaming, _highlight, sep, crate::markup::MarkupMode::Render, &[], &[]).0
 }
 
 /// [`message_lines`] with extra colour/dim ranges over the text's
 /// characters (counting every char except `\n` as one position and `\t`
-/// as four), as produced by `regexscript::html_to_text` for RP-preset
-/// display transforms (dialogue colour, dimmed tracker cards), and
-/// `mid` lines (a thinking block) drawn between the counter header and
-/// the body. Returns the lines and how many of them precede the body
-/// (the header row, for locating the mid lines).
+/// as four), and `mid` lines (a thinking block) drawn between the counter
+/// header and the body. Returns the lines and how many of them precede the
+/// body (the header row, for locating the mid lines). Markup is rendered
+/// in the default `render` mode.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn message_lines_colored(
     is_user: bool,
@@ -418,7 +187,42 @@ pub fn message_lines_colored(
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize) {
-    message_lines_inner(is_user, name, text, width, swipe, branch, streaming, _highlight, sep, colors, mid)
+    message_lines_with_mode(
+        is_user,
+        name,
+        text,
+        width,
+        swipe,
+        branch,
+        streaming,
+        _highlight,
+        sep,
+        crate::markup::MarkupMode::Render,
+        colors,
+        mid,
+    )
+}
+
+/// [`message_lines_colored`] with an explicit [`MarkupMode`] for the body
+/// (`render`, `strip` or `raw`).
+#[allow(clippy::too_many_arguments)]
+pub fn message_lines_with_mode(
+    is_user: bool,
+    name: &str,
+    text: &str,
+    width: usize,
+    swipe: Option<(usize, usize)>,
+    branch: Option<(usize, usize)>,
+    streaming: bool,
+    highlight: bool,
+    sep: Option<char>,
+    mode: crate::markup::MarkupMode,
+    colors: &[crate::regexscript::TextRange],
+    mid: &[Line<'static>],
+) -> (Vec<Line<'static>>, usize) {
+    message_lines_inner(
+        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, colors, mid,
+    )
 }
 
 /// Recolour styled chars whose plain-text position falls in a range.
@@ -473,7 +277,7 @@ fn apply_colors(
 }
 
 /// Strip HTML tags and Markdown markup from `text`, keeping the words:
-/// display-only (`hide_markup` in `/formatting`). The stored message is
+/// display-only (`markup_render: strip` in `/formatting`). The stored message is
 /// untouched — editing it still shows the raw markup. Markup blocks
 /// (HTML comments, `<style>`/`<script>`, `<details>`/tracker panels) are
 /// hidden whole, contents included; fences keep their code lines;
@@ -804,6 +608,7 @@ fn message_lines_inner(
     streaming: bool,
     _highlight: bool,
     _sep: Option<char>,
+    mode: crate::markup::MarkupMode,
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize) {
@@ -846,15 +651,26 @@ fn message_lines_inner(
             Span::styled("(empty message)".to_string(), dim),
         ]));
     } else {
-        let mut paras = style_text(text);
+        let mut paras = match mode {
+            crate::markup::MarkupMode::Render => style_text(text),
+            _ => crate::markup::render(text, mode),
+        };
         if !colors.is_empty() {
             apply_colors(text, &mut paras, colors);
         }
-        for para in &paras {
-            for wrapped in wrap_styled(para, body_w) {
-                let mut line = chars_to_line(&wrapped);
-                line.spans.insert(0, Span::raw("  "));
-                body.push(line);
+        let empty = paras.len() == 1 && paras[0].is_empty();
+        if empty && !streaming && !text.is_empty() {
+            body.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled("(empty message)".to_string(), dim),
+            ]));
+        } else {
+            for para in &paras {
+                for wrapped in wrap_styled(para, body_w) {
+                    let mut line = chars_to_line(&wrapped);
+                    line.spans.insert(0, Span::raw("  "));
+                    body.push(line);
+                }
             }
         }
     }

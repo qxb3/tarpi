@@ -156,12 +156,12 @@ pub static FIELDS: &[Field] = &[
         "Extra strings that end the reply, one per line (type \\n between them)."),
     fld(Sec::Reply, "custom_stopping_strings_macro", "Macros in stop strings", Kind::Toggle, "true",
         "Replace {{char}} and {{user}} inside the custom stop strings."),
-    fld(Sec::Display, "preset_display", "RP preset display", Kind::Choice(&["native", "raw"]), "native",
+    fld(Sec::Display, "preset_display", "Preset display", Kind::Choice(&["native", "raw"]), "native",
         "How an RP preset's regex display scripts (tracker cards, dialogue colour) are shown: native renders them, raw shows the model's text as-is."),
     fld(Sec::Display, "thinking_display", "Thinking blocks", Kind::Choice(&["hidden", "collapsed", "expanded"]), "collapsed",
         "How reasoning (thinking) blocks are shown: hidden shows none, collapsed shows just the header (click it to expand), expanded shows all. Pick with \u{2190} / \u{2192}. Display only: this never changes what is sent to the model or whether it reasons (that is the Reasoning effort in /api)."),
-    fld(Sec::Display, "hide_markup", "Hide HTML/Markdown", Kind::Toggle, "false",
-        "Hide all HTML/Markdown markup in the chat: tags and Markdown markers go, markup blocks (HTML comments, <details>/tracker panels, style/script) are hidden whole, and preset display rendering is skipped. Display only — the stored message is unchanged, and editing a message still shows the raw markup."),
+    fld(Sec::Display, "markup_render", "HTML/Markdown rendering", Kind::Choice(&["render", "strip", "raw"]), "render",
+        "How HTML and Markdown in chat messages are shown: render parses them into terminal styling (headings bold, emphasis, lists, quotes, code, tables, links, <details> dimmed, <font color> colours); strip removes the markup and hides markup blocks (HTML comments, <details>/tracker panels, style/script); raw shows the text exactly as written. Display only — the stored message is unchanged, and editing a message always shows the raw markup. Preset display transforms run only in render mode."),
     fld(Sec::Display, "streaming_speed", "Streaming speed", Kind::Text, "0",
         "Streamed tokens per second shown while a reply streams in (one streamed piece is one token, as the server sends it). Left/Right step by 1 (Shift: 10), Enter types an exact number. 0 = as fast as it arrives. Display only: the reply itself is not slowed down; when the stream ends the rest still types out at this speed (Esc skips the wait)."),
 ];
@@ -747,7 +747,7 @@ pub struct FormattingConfig {
     // display
     pub preset_display: String,
     pub thinking_display: String,
-    pub hide_markup: bool,
+    pub markup_render: String,
     pub streaming_speed: String,
 }
 
@@ -792,7 +792,7 @@ impl Default for FormattingConfig {
             custom_stopping_strings_macro: true,
             preset_display: "native".to_string(),
             thinking_display: "collapsed".to_string(),
-            hide_markup: false,
+            markup_render: "render".to_string(),
             streaming_speed: "0".to_string(),
         }
     }
@@ -849,7 +849,7 @@ impl FormattingConfig {
             "custom_stopping_strings_macro" => json!(self.custom_stopping_strings_macro),
             "preset_display" => json!(self.preset_display),
             "thinking_display" => json!(self.thinking_display),
-            "hide_markup" => json!(self.hide_markup),
+            "markup_render" => json!(self.markup_render),
             "streaming_speed" => json!(self.streaming_speed),
             _ => Value::Null,
         }
@@ -900,7 +900,7 @@ impl FormattingConfig {
             "custom_stopping_strings_macro" => self.custom_stopping_strings_macro = b(),
             "preset_display" => self.preset_display = s(),
             "thinking_display" => self.thinking_display = s(),
-            "hide_markup" => self.hide_markup = b(),
+            "markup_render" => self.markup_render = s(),
             "streaming_speed" => self.streaming_speed = s(),
             _ => {}
         }
@@ -976,7 +976,7 @@ impl FormattingConfig {
             trim_sentences: self.trim_sentences,
             pin_examples: self.examples == "always include",
             strip_examples: self.examples == "never include",
-            hide_markup: self.hide_markup,
+            markup_render: crate::markup::MarkupMode::from_setting(&self.markup_render),
             always_force_name2: self.always_force_name2,
             prefer_character_prompt: true,
             prefer_character_jailbreak: true,
@@ -1211,6 +1211,13 @@ struct RawFormatting {
 impl<'de> Deserialize<'de> for Formatting {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let raw = RawFormatting::deserialize(deserializer)?;
+        // Older files used the `hide_markup` toggle; true means `strip`.
+        let has_markup_render = raw.display.contains_key("markup_render");
+        let legacy_hide = raw
+            .display
+            .get("hide_markup")
+            .map(legacy_truthy)
+            .unwrap_or(false);
         let mut out = Formatting::default();
         for (sec, map) in [
             (Sec::Context, raw.context),
@@ -1224,7 +1231,22 @@ impl<'de> Deserialize<'de> for Formatting {
                 }
             }
         }
+        if !has_markup_render && legacy_hide {
+            out.set(field_of("markup_render"), json!("strip"));
+        }
         Ok(out)
+    }
+}
+
+fn legacy_truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::String(s) => matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "true" | "yes" | "on" | "1"
+        ),
+        Value::Number(n) => n.as_i64().is_some_and(|x| x != 0),
+        _ => false,
     }
 }
 
@@ -1463,6 +1485,21 @@ mod tests {
         f.apply(&mut s);
         assert_eq!(s["power_user"]["context"]["story_string_depth"], 3);
         assert_eq!(s["power_user"]["pin_examples"], true);
+    }
+
+    #[test]
+    fn legacy_hide_markup_maps_to_strip_and_is_not_written_back() {
+        let on: Formatting = serde_yaml::from_str("display:\n  hide_markup: true\n").unwrap();
+        assert_eq!(on.get(field("markup_render")), json!("strip"));
+        let off: Formatting = serde_yaml::from_str("display:\n  hide_markup: false\n").unwrap();
+        assert_eq!(off.get(field("markup_render")), json!("render"));
+        // The new key wins when a file has both.
+        let both: Formatting =
+            serde_yaml::from_str("display:\n  hide_markup: true\n  markup_render: raw\n").unwrap();
+        assert_eq!(both.get(field("markup_render")), json!("raw"));
+        let saved = serde_yaml::to_string(&on.normalized()).unwrap();
+        assert!(!saved.contains("hide_markup"), "{saved}");
+        assert!(saved.contains("markup_render: strip"), "{saved}");
     }
 
     #[test]

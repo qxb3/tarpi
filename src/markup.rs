@@ -1,0 +1,1076 @@
+//! Terminal rendering of chat markup.
+//!
+//! Markdown is parsed by `pulldown-cmark` and converted to HTML, which is
+//! then parsed as a real HTML5 document by `scraper`/`html5ever`. The DOM is
+//! walked once to produce terminal-friendly styled text: headings are bold,
+//! emphasis is narration / strong is bold, lists get markers, blockquotes
+//! and `<details>` panels get quiet rails / dim text, `<font color>` and
+//! tables are kept readable, and styles/scripts/comments are dropped.
+//!
+//! The prose colours (`*narration*`, `"speech"`, `{{macros}}`) are applied
+//! while walking text nodes, so the chat's existing look survives parsing.
+
+use ego_tree::NodeRef;
+use pulldown_cmark::{Options, Parser};
+use ratatui::style::{Color, Modifier, Style};
+use scraper::{Html, Node};
+
+use crate::theme::{self, Theme};
+
+/// A character with the style it is drawn in.
+pub type StyledChar = (char, Style);
+
+/// How HTML/Markdown markup in chat messages is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MarkupMode {
+    /// Parse and render HTML/Markdown into terminal styling.
+    #[default]
+    Render,
+    /// Drop markup, keeping the words (old "Hide HTML/Markdown").
+    Strip,
+    /// Show the stored text as written, markup included.
+    Raw,
+}
+
+impl MarkupMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MarkupMode::Render => "render",
+            MarkupMode::Strip => "strip",
+            MarkupMode::Raw => "raw",
+        }
+    }
+
+    /// Read a stored value generously; unknown values mean `render`.
+    pub fn from_setting(s: &str) -> MarkupMode {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "strip" | "stripped" | "hide" | "hidden" => MarkupMode::Strip,
+            "raw" | "source" => MarkupMode::Raw,
+            _ => MarkupMode::Render,
+        }
+    }
+
+    pub fn options() -> &'static [&'static str] {
+        &["render", "strip", "raw"]
+    }
+}
+
+/// Render one message's text into styled lines according to `mode`.
+pub fn render(text: &str, mode: MarkupMode) -> Vec<Vec<StyledChar>> {
+    match mode {
+        MarkupMode::Render => render_rich(text),
+        MarkupMode::Strip => render_rich(&crate::ui::strip_markup(text)),
+        MarkupMode::Raw => render_raw(text),
+    }
+}
+
+/// Render `text` as plain terminal text without interpreting markup.
+pub fn render_raw(text: &str) -> Vec<Vec<StyledChar>> {
+    let style = Style::default();
+    if text.is_empty() {
+        return vec![Vec::new()];
+    }
+    text.split('\n')
+        .map(|line| {
+            line.replace('\t', "    ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .map(|c| (c, style))
+                .collect()
+        })
+        .collect()
+}
+
+/// Plain text of rendered markup (for contexts that draw only text, such as
+/// reasoning blocks).
+pub fn render_plain(text: &str, mode: MarkupMode) -> String {
+    render(text, mode)
+        .iter()
+        .map(|line| line.iter().map(|(c, _)| *c).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_rich(text: &str) -> Vec<Vec<StyledChar>> {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_GFM);
+    let parser = Parser::new_ext(text, options);
+    let mut html = String::new();
+    pulldown_cmark::html::push_html(&mut html, parser);
+
+    let document = Html::parse_fragment(&html);
+    let theme = theme::current();
+    let mut lines = render_blocks(document.tree.root(), InlineStyle::default(), theme);
+    normalize_lines(&mut lines);
+    lines
+}
+
+/// Inline style flags collected while walking the DOM.
+#[derive(Clone, Copy, Default)]
+struct InlineStyle {
+    narration: bool,
+    bold: bool,
+    underline: bool,
+    strike: bool,
+    code: bool,
+    dim: bool,
+    fg: Option<Color>,
+}
+
+impl InlineStyle {
+    fn of_element(mut self, el: &scraper::node::Element) -> InlineStyle {
+        match el.name() {
+            "b" | "strong" => self.bold = true,
+            "i" | "em" | "cite" | "var" => self.narration = true,
+            "u" | "ins" | "a" => self.underline = true,
+            "s" | "strike" | "del" => self.strike = true,
+            "code" | "kbd" | "samp" | "tt" => self.code = true,
+            "font" => {
+                if let Some(c) = el.attr("color").and_then(parse_color) {
+                    self.fg = Some(c);
+                }
+            }
+            _ => {}
+        }
+        if let Some(c) = style_attr_color(el) {
+            self.fg = Some(c);
+        }
+        self
+    }
+}
+
+/// Parse a CSS hex colour (`#rgb` / `#rrggbb`) or a few common names.
+fn parse_color(raw: &str) -> Option<Color> {
+    let s = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            return Some(Color::Rgb(r, g, b));
+        }
+        if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            let d = |c: char| c.to_digit(16).map(|v| (v * 17) as u8);
+            let mut it = hex.chars();
+            return Some(Color::Rgb(d(it.next()?)?, d(it.next()?)?, d(it.next()?)?));
+        }
+        return None;
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "black" => Some(Color::Black),
+        "red" => Some(Color::Red),
+        "green" => Some(Color::Green),
+        "yellow" => Some(Color::Yellow),
+        "blue" => Some(Color::Blue),
+        "magenta" | "purple" => Some(Color::Magenta),
+        "cyan" | "aqua" => Some(Color::Cyan),
+        "white" => Some(Color::White),
+        "gray" | "grey" => Some(Color::Gray),
+        "darkgray" | "darkgrey" => Some(Color::DarkGray),
+        _ => None,
+    }
+}
+
+fn style_attr_color(el: &scraper::node::Element) -> Option<Color> {
+    let style = el.attr("style")?;
+    for decl in style.split(';') {
+        let (name, value) = decl.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("color") {
+            return parse_color(value);
+        }
+    }
+    None
+}
+
+fn ignored_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "style" | "script" | "head" | "title" | "meta" | "link" | "base" | "template"
+            | "noscript" | "svg" | "canvas"
+    )
+}
+
+fn is_block_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "html" | "body" | "address" | "article" | "aside" | "blockquote" | "caption"
+            | "dd" | "details" | "dialog" | "div" | "dl" | "dt" | "fieldset" | "figcaption"
+            | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+            | "header" | "hr" | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section"
+            | "summary" | "table" | "tbody" | "tfoot" | "thead" | "tr" | "td" | "th"
+            | "ul"
+    )
+}
+
+fn is_spacious_block(name: &str) -> bool {
+    matches!(
+        name,
+        "p" | "ul" | "ol" | "blockquote" | "pre" | "table" | "hr"
+    )
+}
+
+/// Style of one prose character, matching the original prose renderer's
+/// narration/speech/bold/code combination, plus inline HTML modifiers.
+fn char_style(
+    theme: &Theme,
+    style: InlineStyle,
+    quote: bool,
+    quote_outer: bool,
+) -> Style {
+    let mut s = mk_style(
+        theme,
+        style.narration,
+        style.bold,
+        quote,
+        quote_outer,
+        style.code,
+    );
+    if style.underline {
+        s = s.add_modifier(Modifier::UNDERLINED);
+    }
+    if style.strike {
+        s = s.add_modifier(Modifier::CROSSED_OUT);
+    }
+    if style.dim {
+        s = s.fg(theme.muted).add_modifier(Modifier::DIM);
+    }
+    if let Some(c) = style.fg {
+        s = s.fg(c);
+    }
+    s
+}
+
+/// Narration is always bold, also when it sits inside speech; speech is not
+/// bold, also when it sits inside narration. Colours come from the theme.
+fn mk_style(
+    theme: &Theme,
+    italic: bool,
+    bold: bool,
+    quote: bool,
+    quote_outer: bool,
+    code: bool,
+) -> Style {
+    let mut style = Style::default();
+    if italic && (!quote || quote_outer) {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if let Some(c) = theme.prose_color(italic, quote, quote_outer) {
+        style = style.fg(c);
+    }
+    if quote && (!italic || !quote_outer) {
+        style = style.remove_modifier(Modifier::BOLD);
+    }
+    if italic && quote && quote_outer {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if code {
+        style = style.bg(theme.code_bg());
+    }
+    style
+}
+
+#[derive(Clone, Copy, Default)]
+struct ProseState {
+    in_quote: bool,
+    quote_outer: bool,
+}
+
+struct InlineWriter {
+    theme: Theme,
+    lines: Vec<Vec<StyledChar>>,
+    cur: Vec<StyledChar>,
+    prose: ProseState,
+    /// A tag boundary was just crossed: adjacent words from separate inline
+    /// elements get one space instead of gluing together (`TitleDay`).
+    after_tag: bool,
+}
+
+impl InlineWriter {
+    fn new(theme: Theme) -> InlineWriter {
+        InlineWriter {
+            theme,
+            lines: Vec::new(),
+            cur: Vec::new(),
+            prose: ProseState::default(),
+            after_tag: false,
+        }
+    }
+
+    fn trim_line(&mut self) {
+        while let Some((c, _)) = self.cur.last() {
+            if *c == ' ' {
+                self.cur.pop();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn finish_line(&mut self) {
+        self.trim_line();
+        self.lines.push(std::mem::take(&mut self.cur));
+        self.after_tag = false;
+    }
+
+    fn soft_break(&mut self) {
+        self.trim_line();
+        if !self.cur.is_empty() {
+            self.lines.push(std::mem::take(&mut self.cur));
+        }
+        self.after_tag = false;
+    }
+
+    fn finish(mut self) -> Vec<Vec<StyledChar>> {
+        self.trim_line();
+        if !self.cur.is_empty() || self.lines.is_empty() {
+            self.lines.push(self.cur);
+        }
+        self.lines
+    }
+
+    fn prose_style(&self, style: InlineStyle) -> Style {
+        char_style(
+            &self.theme,
+            style,
+            self.prose.in_quote,
+            self.prose.quote_outer,
+        )
+    }
+
+    fn boundary_space(&mut self, c: char, style: InlineStyle) {
+        if self.after_tag
+            && c.is_alphanumeric()
+            && self
+                .cur
+                .last()
+                .is_some_and(|(last, _)| last.is_alphanumeric())
+        {
+            let st = self.prose_style(style);
+            self.cur.push((' ', st));
+        }
+    }
+
+    fn push_plain(&mut self, c: char, style: InlineStyle) {
+        let st = self.prose_style(style);
+        self.cur.push((c, st));
+    }
+
+    fn text_space(&mut self, style: InlineStyle) {
+        if self.cur.is_empty() {
+            return;
+        }
+        self.boundary_space(' ', style);
+        self.after_tag = false;
+        self.push_plain(' ', style);
+    }
+
+    fn code_char(&mut self, c: char, style: InlineStyle) {
+        match c {
+            '\r' => {}
+            '\n' => self.soft_break(),
+            '\t' => {
+                for _ in 0..4 {
+                    self.push_plain(' ', style);
+                }
+                self.after_tag = false;
+            }
+            c if c.is_control() => {}
+            c => {
+                self.push_plain(c, style);
+                self.after_tag = false;
+            }
+        }
+    }
+
+    fn push_macro(&mut self, chars: &[char], style: InlineStyle) {
+        let _ = style;
+        let st = self.theme.macro_style();
+        for &mc in chars {
+            self.cur.push((mc, st));
+        }
+        self.after_tag = false;
+    }
+
+    fn text(&mut self, raw: &str, style: InlineStyle) {
+        let chars: Vec<char> = raw.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i];
+            if style.code {
+                self.code_char(c, style);
+                i += 1;
+                continue;
+            }
+            if c == '\r' {
+                i += 1;
+                continue;
+            }
+            if c == '\n' {
+                self.soft_break();
+                i += 1;
+                continue;
+            }
+            if c == '\t' {
+                for _ in 0..4 {
+                    self.text_space(style);
+                }
+                i += 1;
+                continue;
+            }
+            if c.is_control() {
+                i += 1;
+                continue;
+            }
+            if c == ' ' {
+                self.text_space(style);
+                i += 1;
+                continue;
+            }
+            // `{{macro}}` is one token: the braces and what is between them
+            // use the macro colour, and a `*` or `"` inside never changes
+            // the prose's styles.
+            if c == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
+                let mut end = None;
+                let mut k = i + 2;
+                while k + 1 < chars.len() {
+                    if chars[k] == '\n' {
+                        break;
+                    }
+                    if chars[k] == '}' && chars[k + 1] == '}' {
+                        end = Some(k + 2);
+                        break;
+                    }
+                    k += 1;
+                }
+                if let Some(end) = end {
+                    self.push_macro(&chars[i..end], style);
+                    i = end;
+                    continue;
+                }
+            }
+            let is_quote_char = c == '"' || c == '\u{201C}' || c == '\u{201D}';
+            let mut closes_quote = false;
+            if is_quote_char {
+                if c == '"' {
+                    if self.prose.in_quote {
+                        closes_quote = true;
+                    } else {
+                        self.prose.in_quote = true;
+                        self.prose.quote_outer = !style.narration;
+                    }
+                } else if c == '\u{201C}' {
+                    self.prose.in_quote = true;
+                    self.prose.quote_outer = !style.narration;
+                } else {
+                    closes_quote = true;
+                }
+            }
+            self.boundary_space(c, style);
+            self.after_tag = false;
+            self.push_plain(c, style);
+            if closes_quote {
+                self.prose.in_quote = false;
+            }
+            i += 1;
+        }
+    }
+
+    fn append_block(&mut self, mut lines: Vec<Vec<StyledChar>>) {
+        if lines.is_empty() {
+            return;
+        }
+        self.trim_line();
+        if !self.cur.is_empty() {
+            self.lines.push(std::mem::take(&mut self.cur));
+        }
+        self.lines.append(&mut lines);
+        self.after_tag = false;
+    }
+
+    fn walk(&mut self, node: NodeRef<'_, Node>, style: InlineStyle) {
+        match node.value() {
+            Node::Text(t) => self.text(t, style),
+            Node::Element(el) => {
+                let name = el.name();
+                if ignored_tag(name) {
+                    return;
+                }
+                match name {
+                    "br" => {
+                        self.finish_line();
+                        self.after_tag = true;
+                    }
+                    "img" => {
+                        let alt = el
+                            .attr("alt")
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("image");
+                        self.after_tag = true;
+                        self.text(&format!("[{alt}]"), style);
+                    }
+                    "input" => {
+                        if el.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
+                            let checked = el.attr("checked").is_some();
+                            let mark = if checked { "\u{2611} " } else { "\u{2610} " };
+                            self.after_tag = true;
+                            self.text(mark, style);
+                        }
+                    }
+                    "hr" => {
+                        self.finish_line();
+                        self.lines.push(rule_line(self.theme));
+                    }
+                    _ if is_block_tag(name) => {
+                        let lines = render_block_element(node, style, self.theme);
+                        self.append_block(lines);
+                    }
+                    _ => {
+                        let child_style = style.of_element(el);
+                        self.after_tag = true;
+                        for child in node.children() {
+                            self.walk(child, child_style);
+                        }
+                        self.after_tag = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn render_inline_nodes(
+    nodes: &[NodeRef<'_, Node>],
+    style: InlineStyle,
+    theme: Theme,
+) -> Vec<Vec<StyledChar>> {
+    let mut w = InlineWriter::new(theme);
+    for &node in nodes {
+        w.walk(node, style);
+    }
+    w.finish()
+}
+
+fn trim_blank_edges(lines: &mut Vec<Vec<StyledChar>>) {
+    while lines.first().is_some_and(|l| l.is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+}
+
+fn normalize_lines(lines: &mut Vec<Vec<StyledChar>>) {
+    trim_blank_edges(lines);
+    if lines.is_empty() {
+        lines.push(Vec::new());
+    }
+}
+
+fn append_lines(out: &mut Vec<Vec<StyledChar>>, lines: Vec<Vec<StyledChar>>) {
+    if lines.is_empty() {
+        return;
+    }
+    out.extend(lines);
+}
+
+fn render_blocks(
+    parent: NodeRef<'_, Node>,
+    base_style: InlineStyle,
+    theme: Theme,
+) -> Vec<Vec<StyledChar>> {
+    let mut out: Vec<Vec<StyledChar>> = Vec::new();
+    let mut inline_nodes: Vec<NodeRef<'_, Node>> = Vec::new();
+    for child in parent.children() {
+        match child.value() {
+            Node::Text(t) if t.trim().is_empty() && inline_nodes.is_empty() => {}
+            Node::Element(el) if is_block_tag(el.name()) => {
+                if !inline_nodes.is_empty() {
+                    let lines = render_inline_nodes(&inline_nodes, base_style, theme);
+                    append_lines(&mut out, lines);
+                    inline_nodes.clear();
+                }
+                let name = el.name();
+                let lines = render_block_element(child, base_style, theme);
+                if lines.is_empty() {
+                    continue;
+                }
+                if is_spacious_block(name)
+                    && !out.is_empty()
+                    && !out.last().is_some_and(|l| l.is_empty())
+                {
+                    out.push(Vec::new());
+                }
+                out.extend(lines);
+            }
+            Node::Comment(_) | Node::Doctype(_) | Node::ProcessingInstruction(_)
+            | Node::Document | Node::Fragment => {}
+            _ => inline_nodes.push(child),
+        }
+    }
+    if !inline_nodes.is_empty() {
+        let lines = render_inline_nodes(&inline_nodes, base_style, theme);
+        append_lines(&mut out, lines);
+    }
+    trim_blank_edges(&mut out);
+    out
+}
+
+fn rule_line(theme: Theme) -> Vec<StyledChar> {
+    let st = Style::default().fg(theme.muted);
+    "\u{2500}".repeat(20).chars().map(|c| (c, st)).collect()
+}
+
+fn prefix_lines(
+    mut lines: Vec<Vec<StyledChar>>,
+    first_prefix: &str,
+    cont_prefix: &str,
+    prefix_style: Style,
+) -> Vec<Vec<StyledChar>> {
+    for (i, line) in lines.iter_mut().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let prefix = if i == 0 { first_prefix } else { cont_prefix };
+        let mut p: Vec<StyledChar> = prefix.chars().map(|c| (c, prefix_style)).collect();
+        p.append(line);
+        *line = p;
+    }
+    lines
+}
+
+fn render_block_element(
+    node: NodeRef<'_, Node>,
+    base_style: InlineStyle,
+    theme: Theme,
+) -> Vec<Vec<StyledChar>> {
+    let Some(el) = node.value().as_element() else {
+        return Vec::new();
+    };
+    let name = el.name();
+    match name {
+        "p" => render_blocks(node, base_style, theme),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let style = InlineStyle {
+                bold: true,
+                ..base_style
+            };
+            render_blocks(node, style, theme)
+        }
+        "summary" => {
+            let style = InlineStyle {
+                bold: true,
+                ..base_style
+            };
+            render_blocks(node, style, theme)
+        }
+        "details" => {
+            let style = InlineStyle {
+                dim: true,
+                ..base_style
+            };
+            render_blocks(node, style, theme)
+        }
+        "blockquote" => {
+            let lines = render_blocks(node, base_style, theme);
+            let st = Style::default().fg(theme.muted);
+            prefix_lines(lines, "\u{2502} ", "\u{2502} ", st)
+        }
+        "ul" | "ol" => render_list(node, base_style, theme),
+        "pre" => render_pre(node, base_style, theme),
+        "table" => render_table(node, base_style, theme),
+        "hr" => vec![rule_line(theme)],
+        "br" => vec![Vec::new()],
+        "img" => {
+            let alt = el
+                .attr("alt")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("image");
+            let style = InlineStyle {
+                bold: false,
+                ..base_style
+            };
+            let mut w = InlineWriter::new(theme);
+            w.text(&format!("[{alt}]"), style);
+            w.finish()
+        }
+        "input" => {
+            if el.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
+                let checked = el.attr("checked").is_some();
+                let mark = if checked { "\u{2611}" } else { "\u{2610}" };
+                let mut w = InlineWriter::new(theme);
+                w.text(mark, base_style);
+                w.finish()
+            } else {
+                Vec::new()
+            }
+        }
+        _ if ignored_tag(name) => Vec::new(),
+        _ => render_blocks(node, base_style, theme),
+    }
+}
+
+fn render_list(
+    node: NodeRef<'_, Node>,
+    base_style: InlineStyle,
+    theme: Theme,
+) -> Vec<Vec<StyledChar>> {
+    let Some(el) = node.value().as_element() else {
+        return Vec::new();
+    };
+    let ordered = el.name() == "ol";
+    let mut idx: u64 = if ordered {
+        el.attr("start")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(1)
+    } else {
+        0
+    };
+    let marker_style = Style::default().fg(theme.muted);
+    let mut out = Vec::new();
+    for child in node.children() {
+        let Some(cel) = child.value().as_element() else {
+            continue;
+        };
+        if cel.name() != "li" {
+            continue;
+        }
+        let mut content = render_blocks(child, base_style, theme);
+        if content.is_empty() {
+            content.push(Vec::new());
+        }
+        let marker = if ordered {
+            let m = format!("{idx}. ");
+            idx += 1;
+            m
+        } else {
+            "\u{2022} ".to_string()
+        };
+        let indent = " ".repeat(marker.chars().count());
+        let lines = prefix_lines(content, &marker, &indent, marker_style);
+        out.extend(lines);
+    }
+    out
+}
+
+fn render_pre(
+    node: NodeRef<'_, Node>,
+    base_style: InlineStyle,
+    theme: Theme,
+) -> Vec<Vec<StyledChar>> {
+    let style = InlineStyle {
+        code: true,
+        bold: false,
+        narration: false,
+        underline: false,
+        strike: false,
+        ..base_style
+    };
+    let mut lines: Vec<Vec<StyledChar>> = Vec::new();
+    let mut cur: Vec<StyledChar> = Vec::new();
+    fn collect(
+        node: NodeRef<'_, Node>,
+        style: InlineStyle,
+        theme: Theme,
+        lines: &mut Vec<Vec<StyledChar>>,
+        cur: &mut Vec<StyledChar>,
+    ) {
+        match node.value() {
+            Node::Text(t) => {
+                for c in t.chars() {
+                    match c {
+                        '\r' => {}
+                        '\n' => {
+                            lines.push(std::mem::take(cur));
+                        }
+                        '\t' => {
+                            let st = char_style(&theme, style, false, false);
+                            for _ in 0..4 {
+                                cur.push((' ', st));
+                            }
+                        }
+                        c if c.is_control() => {}
+                        c => {
+                            let st = char_style(&theme, style, false, false);
+                            cur.push((c, st));
+                        }
+                    }
+                }
+            }
+            Node::Element(el) => {
+                let name = el.name();
+                if ignored_tag(name) {
+                    return;
+                }
+                if name == "br" {
+                    lines.push(std::mem::take(cur));
+                    return;
+                }
+                for child in node.children() {
+                    collect(child, style, theme, lines, cur);
+                }
+            }
+            _ => {}
+        }
+    }
+    collect(node, style, theme, &mut lines, &mut cur);
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    // Markdown fences end with a newline before `</code>`; do not draw an
+    // extra blank line after the block.
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn render_table(
+    node: NodeRef<'_, Node>,
+    base_style: InlineStyle,
+    theme: Theme,
+) -> Vec<Vec<StyledChar>> {
+    let sep_style = Style::default().fg(theme.muted);
+    let mut out: Vec<Vec<StyledChar>> = Vec::new();
+    fn collect_rows<'a>(
+        node: NodeRef<'a, Node>,
+        rows: &mut Vec<NodeRef<'a, Node>>,
+    ) {
+        for child in node.children() {
+            if let Node::Element(el) = child.value() {
+                if el.name() == "tr" {
+                    rows.push(child);
+                } else if matches!(el.name(), "thead" | "tbody" | "tfoot") {
+                    collect_rows(child, rows);
+                }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    collect_rows(node, &mut rows);
+    for row in rows {
+        let mut cells: Vec<Vec<StyledChar>> = Vec::new();
+        for child in row.children() {
+            let Some(cel) = child.value().as_element() else {
+                continue;
+            };
+            let is_header = cel.name() == "th";
+            if !is_header && cel.name() != "td" {
+                continue;
+            }
+            let cell_style = if is_header {
+                InlineStyle {
+                    bold: true,
+                    ..base_style
+                }
+            } else {
+                base_style
+            };
+            let cell_lines = render_blocks(child, cell_style, theme);
+            let mut flat: Vec<StyledChar> = Vec::new();
+            for (i, part) in cell_lines.iter().enumerate() {
+                if i > 0 {
+                    flat.push((' ', Style::default()));
+                }
+                flat.extend(part.iter().copied());
+            }
+            cells.push(flat);
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        let mut line = Vec::new();
+        for (i, cell) in cells.iter().enumerate() {
+            if i > 0 {
+                for c in " \u{2502} ".chars() {
+                    line.push((c, sep_style));
+                }
+            }
+            line.extend(cell.iter().copied());
+        }
+        out.push(line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Modifier;
+
+    fn rows(text: &str, mode: MarkupMode) -> Vec<String> {
+        render(text, mode)
+            .iter()
+            .map(|line| line.iter().map(|(c, _)| *c).collect())
+            .collect()
+    }
+
+    fn style_at(text: &str, needle: &str) -> Style {
+        let lines = render(text, MarkupMode::Render);
+        for line in &lines {
+            let s: String = line.iter().map(|(c, _)| *c).collect();
+            if let Some(byte_idx) = s.find(needle) {
+                let char_idx = s[..byte_idx].chars().count();
+                return line[char_idx].1;
+            }
+        }
+        panic!("{needle:?} not found in {:?}", rows(text, MarkupMode::Render));
+    }
+
+    #[test]
+    fn headings_are_all_the_same_bold_style() {
+        let text = "# One\n\n## Two\n\n### Three\n\n#### Four";
+        assert_eq!(
+            rows(text, MarkupMode::Render),
+            vec!["One", "Two", "Three", "Four"]
+        );
+        let one = style_at(text, "One");
+        let two = style_at(text, "Two");
+        let three = style_at(text, "Three");
+        let four = style_at(text, "Four");
+        assert!(one.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(one, two);
+        assert_eq!(one, three);
+        assert_eq!(one, four);
+        assert!(!rows(text, MarkupMode::Render).join("\n").contains('#'));
+        let html = "<h1>One</h1><h2>Two</h2><h3>Three</h3>";
+        assert_eq!(rows(html, MarkupMode::Render), vec!["One", "Two", "Three"]);
+        assert_eq!(style_at(html, "One"), style_at(html, "Two"));
+        assert_eq!(style_at(html, "One"), one);
+    }
+
+    #[test]
+    fn html_tags_become_terminal_styles_not_literal_text() {
+        let text = "<b>bold</b> <i>soft</i> <u>under</u> <s>gone</s> <code>code</code>";
+        assert_eq!(rows(text, MarkupMode::Render), vec!["bold soft under gone code"]);
+        assert!(style_at(text, "bold").add_modifier.contains(Modifier::BOLD));
+        let soft = style_at(text, "soft");
+        assert!(soft.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(soft.fg, theme::current().prose_color(true, false, false));
+        assert!(style_at(text, "under").add_modifier.contains(Modifier::UNDERLINED));
+        assert!(style_at(text, "gone").add_modifier.contains(Modifier::CROSSED_OUT));
+        assert_eq!(style_at(text, "code").bg, Some(theme::current().code_bg()));
+    }
+
+    #[test]
+    fn html_font_colors_and_details_cards_render() {
+        let red = "<font color=\"#ff0000\">red</font>";
+        assert_eq!(style_at(red, "red").fg, Some(Color::Rgb(255, 0, 0)));
+        let card = "<details><summary>Scene</summary><div>Region: Vale</div></details>";
+        let out = rows(card, MarkupMode::Render);
+        assert!(out.iter().any(|l| l.contains("Scene")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("Region: Vale")), "{out:?}");
+        assert!(style_at(card, "Region").add_modifier.contains(Modifier::DIM));
+        assert!(!out.join("\n").contains('<'));
+        // Style/script/comments vanish whole.
+        let hidden = "a<style>.x{color:red}</style><script>bad()</script><!-- note -->b";
+        assert_eq!(rows(hidden, MarkupMode::Render), vec!["ab"]);
+        assert_eq!(rows("fish &amp; chips &lt;3", MarkupMode::Render), vec!["fish & chips <3"]);
+        assert_eq!(
+            rows("1 < 2 and 3 > 2", MarkupMode::Render),
+            vec!["1 < 2 and 3 > 2"]
+        );
+    }
+
+    #[test]
+    fn tracker_html_renders_as_a_compact_dim_card() {
+        let html = "<details class=\"voyage-main-header\">\n\
+            <summary><div><strong>The Inn, Vale</strong><span>Day 1 | Morning</span></div></summary>\n\
+            <div>\n\
+            <details><summary>Scene Details</summary><div>\n\
+            <details><summary>NPCs:</summary><div>Mirei</div></details>\n\
+            <details><summary>Tasks:</summary><div>Do the thing</div></details>\n\
+            </div></details>\n\
+            </div></details>\n\
+            <div><font color=\"#ff0000\">\"Evening.\"</font> she said.\n\n\
+            Second paragraph stays.</div>";
+        let out = rows(html, MarkupMode::Render);
+        let joined = out.join("\n");
+        assert!(joined.contains("The Inn, Vale Day 1 | Morning"), "{out:?}");
+        for needle in ["Scene Details", "NPCs:", "Mirei", "Tasks:", "Do the thing", "Second paragraph stays."] {
+            assert!(joined.contains(needle), "{needle} missing in {out:?}");
+        }
+        let before_evening: Vec<&String> = out.iter().take_while(|l| !l.contains("Evening.")).collect();
+        assert!(
+            !before_evening.iter().any(|l| l.trim().is_empty()),
+            "compact card: {out:?}"
+        );
+        assert!(style_at(html, "NPCs").add_modifier.contains(Modifier::DIM));
+        assert_eq!(
+            style_at(html, "\"Evening.\"").fg,
+            Some(Color::Rgb(255, 0, 0)),
+            "font colour still wins inside a dim card"
+        );
+    }
+
+    #[test]
+    fn markdown_blocks_render_as_terminal_layout() {
+        assert_eq!(
+            rows("- one\n- two\n\n1. first\n2. second", MarkupMode::Render),
+            vec!["\u{2022} one", "\u{2022} two", "", "1. first", "2. second"]
+        );
+        let quote = rows("> quoted words", MarkupMode::Render);
+        assert_eq!(quote, vec!["\u{2502} quoted words"]);
+        assert_eq!(
+            rows("see [the docs](https://example.com) now", MarkupMode::Render),
+            vec!["see the docs now"]
+        );
+        let table = rows("| Name | Value |\n| --- | --- |\n| A | 1 |", MarkupMode::Render);
+        assert_eq!(table, vec!["Name \u{2502} Value", "A \u{2502} 1"]);
+        assert_eq!(
+            rows("```rust\nlet x = 1;\n```", MarkupMode::Render),
+            vec!["let x = 1;"]
+        );
+        assert!(style_at("**bold** and *italic*", "bold").add_modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            style_at("*italic*", "italic").fg,
+            theme::current().prose_color(true, false, false)
+        );
+    }
+
+    #[test]
+    fn prose_speech_macros_and_raw_mode_stay_available() {
+        let t = theme::current();
+        let lines = render("\"speech\" {{char}}", MarkupMode::Render);
+        let chars: Vec<StyledChar> = lines[0].clone();
+        let speech = chars.iter().find(|(c, _)| *c == 's').unwrap().1;
+        assert_eq!(speech.fg, t.prose_color(false, true, false));
+        let macro_start = "\"speech\" ".chars().count();
+        for &(c, st) in &chars[macro_start..] {
+            let _ = c;
+            assert_eq!(st, t.macro_style());
+        }
+        // Raw shows the markup literally.
+        assert_eq!(
+            rows("<b>bold</b> **x** ## head", MarkupMode::Raw),
+            vec!["<b>bold</b> **x** ## head"]
+        );
+        // Strip keeps the words and hides markup blocks whole.
+        assert_eq!(rows("<b>Hello</b> **x**", MarkupMode::Strip), vec!["Hello x"]);
+        assert_eq!(
+            rows("before<details><summary>Hidden</summary>x</details>after", MarkupMode::Strip),
+            vec!["beforeafter"]
+        );
+    }
+
+    #[test]
+    fn inline_elements_keep_words_spaced_and_streaming_partials_render() {
+        let glued = "<strong>Vale</strong><span>Day 1</span>";
+        assert_eq!(rows(glued, MarkupMode::Render), vec!["Vale Day 1"]);
+        let partial = render("<b>still typ", MarkupMode::Render);
+        assert_eq!(
+            partial.iter().map(|l| l.iter().map(|(c, _)| *c).collect::<String>()).collect::<Vec<_>>(),
+            vec!["still typ"]
+        );
+        assert!(partial[0][0].1.add_modifier.contains(Modifier::BOLD));
+        // Unclosed markdown markers remain literal rather than eating words.
+        assert_eq!(rows("2 * 3 = 6", MarkupMode::Render), vec!["2 * 3 = 6"]);
+        assert_eq!(rows("snake_case stays", MarkupMode::Render), vec!["snake_case stays"]);
+    }
+}

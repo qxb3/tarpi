@@ -500,10 +500,7 @@ pub struct RenderState {
     reasoning_ranges: Vec<(usize, usize, usize)>,
     pending_thinking_flipped: bool,
     pending_reasoning_range: Option<(usize, usize)>,
-    regex_cache: std::collections::HashMap<
-        (usize, u64),
-        (String, Vec<crate::regexscript::TextRange>),
-    >,
+    regex_cache: std::collections::HashMap<(usize, u64), String>,
 }
 
 
@@ -585,15 +582,11 @@ impl RenderState {
         self.regex_cache.clear();
     }
 
-    pub fn regex_cached(&self, key: (usize, u64)) -> Option<(String, Vec<crate::regexscript::TextRange>)> {
+    pub fn regex_cached(&self, key: (usize, u64)) -> Option<String> {
         self.regex_cache.get(&key).cloned()
     }
 
-    pub fn cache_regex(
-        &mut self,
-        key: (usize, u64),
-        value: (String, Vec<crate::regexscript::TextRange>),
-    ) {
+    pub fn cache_regex(&mut self, key: (usize, u64), value: String) {
         if self.regex_cache.len() > 512 {
             self.regex_cache.clear();
         }
@@ -908,7 +901,7 @@ use crate::formatting::Formatting;
         r.begin_frame();
         assert!(r.reasoning_ranges().is_empty());
         assert_eq!(r.pending_range(), None);
-        r.cache_regex((0, 1), ("x".into(), Vec::new()));
+        r.cache_regex((0, 1), "x".into());
         assert!(r.regex_cached((0, 1)).is_some());
         r.clear_regex_cache();
         assert!(r.regex_cached((0, 1)).is_none());

@@ -525,7 +525,7 @@ impl Tui {
             KeyCode::Right if shift => self.adjust(10),
             KeyCode::Left | KeyCode::Char('h') => self.adjust(-1),
             KeyCode::Right | KeyCode::Char('l') => self.adjust(1),
-            // Space flips a switch (e.g. Hide HTML/Markdown), like Enter
+            // Space flips a switch (e.g. Example messages), like Enter
             // and the arrows; on a text or choice row it does nothing.
             KeyCode::Char(' ') if !ctrl
                 && self.field().is_some_and(|fd| fd.kind == Kind::Toggle) => {
@@ -916,7 +916,10 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                     };
                     (s.to_string(), false)
                 }
-                _ if fd.key == "preset_display" || fd.key == "thinking_display" => {
+                _ if fd.key == "preset_display"
+                    || fd.key == "thinking_display"
+                    || fd.key == "markup_render" =>
+                {
                     // Stepped selectors, shown like the lorebook editor's
                     // pick rows: `‹ value ›` (arrows step, Enter steps —
                     // never a text editor).
@@ -1715,17 +1718,17 @@ mod tests {
 
     #[test]
     fn space_flips_a_switch() {
-        // Space toggles a switch on its row (Hide HTML/Markdown here),
-        // both ways, and leaves text/choice rows alone.
+        // Space toggles a switch on its row, both ways, and leaves
+        // text/choice rows alone.
         let mut t = Tui::new(Formatting::default());
-        select(&mut t, "hide_markup");
-        let fd = FIELDS.iter().find(|f| f.key == "hide_markup").unwrap();
-        assert_eq!(t.fmt.get(fd), json!(false), "default is off");
+        select(&mut t, "wrap");
+        let fd = FIELDS.iter().find(|f| f.key == "wrap").unwrap();
+        assert_eq!(t.fmt.get(fd), json!(true), "default is on");
         t.on_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
-        assert_eq!(t.fmt.get(fd), json!(true), "space turns it on");
+        assert_eq!(t.fmt.get(fd), json!(false), "space turns it off");
         assert!(matches!(t.modal, Modal::None), "space opens no editor");
         t.on_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
-        assert_eq!(t.fmt.get(fd), json!(false), "space turns it back off");
+        assert_eq!(t.fmt.get(fd), json!(true), "space turns it back on");
         // On a choice row, space does not step or open anything.
         select(&mut t, "thinking_display");
         let cd = FIELDS.iter().find(|f| f.key == "thinking_display").unwrap();
@@ -1928,7 +1931,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_display_and_thinking_blocks_show_as_selectors() {
+    fn preset_display_thinking_and_markup_render_show_as_selectors() {
         // Like the lorebook editor's pick rows: `‹ value ›`, stepped by
         // the arrows, Enter stepping too (never a text editor).
         let mut t = Tui::new(Formatting::default());
@@ -1941,12 +1944,24 @@ mod tests {
         };
         select(&mut t, "preset_display");
         assert!(shown(&t).contains("\u{2039} native \u{203a}"), "{}", shown(&t));
+        let fd = FIELDS.iter().find(|f| f.key == "preset_display").unwrap();
+        assert_eq!(fd.label, "Preset display");
         select(&mut t, "thinking_display");
         assert!(
             shown(&t).contains("\u{2039} collapsed \u{203a}"),
             "{}",
             shown(&t)
         );
+        select(&mut t, "markup_render");
+        assert!(shown(&t).contains("\u{2039} render \u{203a}"), "{}", shown(&t));
+        let md = FIELDS.iter().find(|f| f.key == "markup_render").unwrap();
+        t.adjust(1);
+        assert_eq!(t.fmt.get(md), json!("strip"));
+        t.adjust(1);
+        assert_eq!(t.fmt.get(md), json!("raw"));
+        t.adjust(1);
+        assert_eq!(t.fmt.get(md), json!("render"), "wraps around");
+        assert!(FIELDS.iter().all(|f| f.key != "hide_markup"));
     }
 
     #[test]

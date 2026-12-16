@@ -170,9 +170,9 @@ pub struct PowerUser {
     pub trim_sentences: bool,
     pub pin_examples: bool,
     pub strip_examples: bool,
-    /// Hide HTML/Markdown markup in the chat display (display only: the
-    /// stored text is untouched). Hand-edited files write `"on"` / `"true"`.
-    pub hide_markup: bool,
+    /// How HTML/Markdown markup is shown in the chat: `render` (default),
+    /// `strip` or `raw`. Legacy `hide_markup: true` reads as `strip`.
+    pub markup_render: crate::markup::MarkupMode,
     /// Add `Char:` before a reply. `context.always_force_name2` wins when it
     /// is set; `power_user.always_force_name2` is the fallback, and true is
     /// the default when neither exists.
@@ -225,7 +225,16 @@ impl PowerUser {
                 || jbool(pu, "trim_sentences", false),
             pin_examples: jbool(pu, "pin_examples", false),
             strip_examples: jbool(pu, "strip_examples", false),
-            hide_markup: jlenient_bool(pu, "hide_markup", false),
+            markup_render: {
+                let v = jstr(pu, "markup_render");
+                if !v.is_empty() {
+                    crate::markup::MarkupMode::from_setting(&v)
+                } else if jlenient_bool(pu, "hide_markup", false) {
+                    crate::markup::MarkupMode::Strip
+                } else {
+                    crate::markup::MarkupMode::Render
+                }
+            },
             always_force_name2: jbool(
                 ctx,
                 "always_force_name2",
@@ -664,7 +673,7 @@ mod tests {
         assert!(!pu.trim_sentences);
         assert!(!pu.pin_examples);
         assert!(!pu.strip_examples);
-        assert!(!pu.hide_markup);
+        assert_eq!(pu.markup_render, crate::markup::MarkupMode::Render);
         // No `always_force_name2` anywhere means "add the name".
         assert!(pu.always_force_name2);
     }
@@ -687,10 +696,38 @@ mod tests {
     }
 
     #[test]
-    fn hide_markup_accepts_the_string_form() {
-        assert!(power_user(&json!({"power_user": {"hide_markup": "on"}})).hide_markup);
-        assert!(power_user(&json!({"power_user": {"hide_markup": true}})).hide_markup);
-        assert!(!power_user(&json!({"power_user": {"hide_markup": "off"}})).hide_markup);
+    fn markup_render_reads_modes_and_the_legacy_hide_toggle() {
+        use crate::markup::MarkupMode;
+        assert_eq!(
+            power_user(&json!({"power_user": {"markup_render": "strip"}})).markup_render,
+            MarkupMode::Strip
+        );
+        assert_eq!(
+            power_user(&json!({"power_user": {"markup_render": "raw"}})).markup_render,
+            MarkupMode::Raw
+        );
+        assert_eq!(
+            power_user(&json!({"power_user": {"markup_render": "render"}})).markup_render,
+            MarkupMode::Render
+        );
+        // Legacy boolean/string forms still mean strip (or render when off).
+        assert_eq!(
+            power_user(&json!({"power_user": {"hide_markup": "on"}})).markup_render,
+            MarkupMode::Strip
+        );
+        assert_eq!(
+            power_user(&json!({"power_user": {"hide_markup": true}})).markup_render,
+            MarkupMode::Strip
+        );
+        assert_eq!(
+            power_user(&json!({"power_user": {"hide_markup": "off"}})).markup_render,
+            MarkupMode::Render
+        );
+        // The new key wins when both are present.
+        assert_eq!(
+            power_user(&json!({"power_user": {"hide_markup": true, "markup_render": "raw"}})).markup_render,
+            MarkupMode::Raw
+        );
     }
 
     #[test]
@@ -815,12 +852,12 @@ mod tests {
             "username": "Me",
             "unknown_tool_field": {"keep": true},
             "main_api": "openai",
-            "power_user": {"hide_markup": true}
+            "power_user": {"markup_render": "strip"}
         }));
         assert_eq!(s.api().main_api, "openai");
-        assert!(s.power_user().hide_markup);
-        s.raw_mut()["power_user"]["hide_markup"] = json!(false);
-        assert!(!s.power_user().hide_markup);
+        assert_eq!(s.power_user().markup_render, crate::markup::MarkupMode::Strip);
+        s.raw_mut()["power_user"]["markup_render"] = json!("raw");
+        assert_eq!(s.power_user().markup_render, crate::markup::MarkupMode::Raw);
         let v = s.into_value();
         assert_eq!(v["unknown_tool_field"]["keep"], json!(true));
     }
@@ -866,7 +903,7 @@ mod tests {
         let s = Settings::new(json!({
             "main_api": "openai",
             "power_user": {
-                "hide_markup": true,
+                "markup_render": "strip",
                 "unknown_power_user": {"nested": [1, 2]}
             },
             "unknown_section": 42

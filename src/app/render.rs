@@ -22,11 +22,18 @@ impl App {
         }
     }
 
-    /// Whether HTML/Markdown markup is hidden in the chat display
-    /// (`hide_markup` in `/formatting` Display). Display only: the stored
-    /// text is untouched and editing a message still shows the raw markup.
-    fn hide_markup(&self) -> bool {
-        self.runtime.config.power_user().hide_markup
+    /// How HTML/Markdown markup is shown in the chat (`markup_render` in
+    /// `/formatting` Display). `Preset display: raw` also shows the model's
+    /// text as-is, so it maps the default render mode to raw. Display only:
+    /// the stored text is untouched and editing a message still shows the
+    /// raw markup.
+    fn markup_mode(&self) -> crate::markup::MarkupMode {
+        let pu = self.runtime.config.power_user();
+        if pu.preset_display == "raw" && pu.markup_render == crate::markup::MarkupMode::Render {
+            crate::markup::MarkupMode::Raw
+        } else {
+            pu.markup_render
+        }
     }
 
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
@@ -65,13 +72,8 @@ impl App {
         if !expanded {
             return out;
         }
-        let stripped;
-        let reasoning: &str = if self.hide_markup() {
-            stripped = ui::strip_markup(reasoning);
-            &stripped
-        } else {
-            reasoning
-        };
+        let rendered = crate::markup::render_plain(reasoning, self.markup_mode());
+        let reasoning = rendered.as_str();
         let w = width.saturating_sub(4).max(8);
         for para in reasoning.lines() {
             for row in ui::wrap_rows(if para.is_empty() { " " } else { para }, w) {
@@ -116,13 +118,15 @@ impl App {
         let count = self.chat_session.chat.messages().len();
         // RP-preset display transforms, precomputed (they need `&mut self`
         // for the cache while the loop below borrows the messages). Empty
-        // unless a preset with display scripts is active: the loop then
-        // takes the classic path unchanged. `hide_markup` wins over them:
-        // the transforms would turn markup blocks (tracker comments)
-        // back into rendered panels, and hiding means gone, not rendered.
-        let hide_markup = self.hide_markup();
-        let display_texts: Vec<(String, Vec<crate::regexscript::TextRange>)> =
-            if hide_markup || self.chat_session.regex_engine.is_empty() || !self.preset_display_native() {
+        // unless a preset with display scripts is active and markup is
+        // being rendered: raw/strip modes show the stored text itself, and
+        // rendered transforms are parsed by the same HTML/Markdown renderer.
+        let mode = self.markup_mode();
+        let display_texts: Vec<String> =
+            if mode != crate::markup::MarkupMode::Render
+                || self.chat_session.regex_engine.is_empty()
+                || !self.preset_display_native()
+            {
                 Vec::new()
             } else {
                 let total_ns = self
@@ -173,34 +177,38 @@ impl App {
             let continuing = idx + 1 == count && cont.is_some();
             let my_display = ns_counter;
             ns_counter += 1;
+            let editing = editing_idx == Some(idx);
             // {{user}} / {{char}} / <USER> are shown as the names (the stored
             // text is left alone, so editing still shows what was written).
-            let (mut text, mut colors): (String, Vec<crate::regexscript::TextRange>) =
-                if let Some(hit) = display_texts.get(my_display) {
-                    hit.clone()
-                } else {
-                    let t = match &cont {
-                        Some((orig, chunk)) if continuing => prompt::subst_display(
-                            &prose::close_for_display(&chat::join_continuation(orig, chunk)),
-                            self.runtime.config.user_name(),
-                            &self.chat_session.character.name,
-                        ),
-                        _ => prompt::subst_display(
-                            chat::mes(m),
-                            self.runtime.config.user_name(),
-                            &self.chat_session.character.name,
-                        ),
-                    };
-                    (t, Vec::new())
-                };
-            // Hide HTML/Markdown for reading only. The message being
-            // edited keeps its raw markup here (and, of course, in the
-            // input box it was loaded into); colour ranges from a preset
-            // display transform no longer line up after stripping.
-            if hide_markup && editing_idx != Some(idx) {
-                text = ui::strip_markup(&text);
-                colors.clear();
-            }
+            // The message being edited always shows its raw stored markup,
+            // even when the chat renders or strips markup for reading.
+            let text: String = if editing {
+                prompt::subst_display(
+                    chat::mes(m),
+                    self.runtime.config.user_name(),
+                    &self.chat_session.character.name,
+                )
+            } else if let Some(hit) = display_texts.get(my_display) {
+                hit.clone()
+            } else {
+                match &cont {
+                    Some((orig, chunk)) if continuing => prompt::subst_display(
+                        &prose::close_for_display(&chat::join_continuation(orig, chunk)),
+                        self.runtime.config.user_name(),
+                        &self.chat_session.character.name,
+                    ),
+                    _ => prompt::subst_display(
+                        chat::mes(m),
+                        self.runtime.config.user_name(),
+                        &self.chat_session.character.name,
+                    ),
+                }
+            };
+            let msg_mode = if editing {
+                crate::markup::MarkupMode::Raw
+            } else {
+                mode
+            };
             let start = out.len();
             let branch = if idx == 0 { chat::branch_pos(m) } else { None };
             // The separator under this message: the configured line
@@ -230,7 +238,7 @@ impl App {
                     n
                 }
             };
-            let (mlines, header_len) = ui::message_lines_colored(
+            let (mlines, header_len) = ui::message_lines_with_mode(
                 is_user,
                 &msg_name,
                 &text,
@@ -238,9 +246,10 @@ impl App {
                 swipe,
                 branch,
                 continuing,
-                editing_idx == Some(idx),
+                editing,
                 sep,
-                &colors,
+                msg_mode,
+                &[],
                 &reasoning,
             );
             if !reasoning.is_empty() {
@@ -269,18 +278,13 @@ impl App {
                 } else {
                     shown
                 };
-                // Same display-only stripping as saved messages; what
-                // will be saved is still `p.text`, markup and all.
-                let text: String = if self.hide_markup() {
-                    ui::strip_markup(&raw_text)
-                } else {
-                    raw_text
-                };
-                let text = text.as_str();
+                // Same display-only mode as saved messages; what will be
+                // saved is still `p.text`, markup and all.
+                let text = raw_text.as_str();
                 let pending_reasoning = p.reasoning.clone();
                 let mid = self.reasoning_lines(render, None, &pending_reasoning, width);
                 let base = out.len();
-                let (mlines, header_len) = ui::message_lines_colored(
+                let (mlines, header_len) = ui::message_lines_with_mode(
                     false,
                     &self.chat_session.character.name.clone(),
                     text,
@@ -294,6 +298,7 @@ impl App {
                     // streaming reply (it would vanish when the reply
                     // lands as the last message).
                     self.chat_session.msg_sep,
+                    mode,
                     &[],
                     &mid,
                 );

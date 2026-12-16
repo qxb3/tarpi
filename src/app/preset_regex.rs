@@ -98,9 +98,10 @@ impl App {
     }
 
     /// One saved message's display text: name macros substituted, then
-    /// the preset's display scripts applied and their HTML converted to
-    /// terminal text with colour ranges. Cached per (index, text hash);
-    /// the stored chat text is never touched.
+    /// the preset's display scripts applied. The result may contain HTML
+    /// from the script replacements; the chat renderer turns it into
+    /// terminal styling. Cached per (index, text hash); the stored chat
+    /// text is never touched.
     pub(super) fn preset_display_text(
         &self,
         render: &mut RenderState,
@@ -108,10 +109,10 @@ impl App {
         raw: &str,
         is_user: bool,
         depth_from_end: usize,
-    ) -> (String, Vec<crate::regexscript::TextRange>) {
+    ) -> String {
         let text = prompt::subst_display(raw, self.runtime.config.user_name(), &self.chat_session.character.name);
         if self.chat_session.regex_engine.is_empty() || !self.preset_display_native() {
-            return (text, Vec::new());
+            return text;
         }
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -124,9 +125,8 @@ impl App {
         let transformed = self
             .chat_session.regex_engine
             .apply_display(&text, placement, Some(depth_from_end));
-        let rendered = crate::regexscript::html_to_text(&transformed);
-        render.cache_regex(key, rendered.clone());
-        rendered
+        render.cache_regex(key, transformed.clone());
+        transformed
     }
 
 }
