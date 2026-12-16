@@ -25,6 +25,7 @@ use crate::input::{Input, Mode};
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
 use crate::spell::Checker;
 use crate::theme;
+use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
 use crate::ui::{place_spell_menu, screen_panel, screen_title, SpellPlace};
 use anyhow::Result;
 use crossterm::event::{
@@ -1399,24 +1400,29 @@ impl Tui {
     }
 
     fn confirm_key(&mut self, what: Confirm, k: KeyEvent) {
-        let yes = matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y'));
+        let choice = confirm_choice(&k);
         match what {
-            Confirm::Leave(quit_all) => match k.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('s') => {
+            Confirm::Leave(quit_all) => match choice {
+                ConfirmChoice::Yes => {
                     if self.save() {
                         self.leave_book(quit_all);
                     }
                 }
-                KeyCode::Char('n') | KeyCode::Char('N') => self.leave_book(quit_all),
-                _ => {}
+                ConfirmChoice::No => self.leave_book(quit_all),
+                ConfirmChoice::Cancel if k.code == KeyCode::Char('s') => {
+                    if self.save() {
+                        self.leave_book(quit_all);
+                    }
+                }
+                ConfirmChoice::Cancel => {}
             },
             Confirm::DeleteBook => {
-                if yes {
+                if choice == ConfirmChoice::Yes {
                     self.delete_book();
                 }
             }
             Confirm::DeleteEntry(i) => {
-                if yes {
+                if choice == ConfirmChoice::Yes {
                     self.delete_entry(i);
                 }
             }
@@ -1424,24 +1430,17 @@ impl Tui {
     }
 
     fn chars_key(&mut self, list: Vec<(String, String, usize)>, mut i: usize, k: KeyEvent) {
-        let last = list.len().saturating_sub(1);
         let mut keep = true;
-        match k.code {
-            KeyCode::Esc | KeyCode::Char('q') => keep = false,
-            KeyCode::Up | KeyCode::Char('k') => i = i.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => i = (i + 1).min(last),
-            KeyCode::PageUp => i = i.saturating_sub(8),
-            KeyCode::PageDown => i = (i + 8).min(last),
-            KeyCode::Home => i = 0,
-            KeyCode::End => i = last,
-            KeyCode::Enter => {
-                if let Some((avatar, _, _)) = list.get(i) {
-                    let avatar = avatar.clone();
-                    self.import_character(&avatar);
-                }
-                keep = false;
+        if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+            keep = false;
+        } else if k.code == KeyCode::Enter {
+            if let Some((avatar, _, _)) = list.get(i) {
+                let avatar = avatar.clone();
+                self.import_character(&avatar);
             }
-            _ => {}
+            keep = false;
+        } else {
+            nav_selection(&k, &mut i, list.len(), 8, true);
         }
         if keep {
             self.modal = Modal::Chars(list, i);
@@ -1449,28 +1448,24 @@ impl Tui {
     }
 
     fn toggle_key(&mut self, list: Vec<(String, String)>, mut i: usize, k: KeyEvent) {
-        let last = list.len().saturating_sub(1);
         let mut keep = true;
-        match k.code {
-            KeyCode::Esc | KeyCode::Char('q') => keep = false,
-            KeyCode::Up | KeyCode::Char('k') => i = i.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => i = (i + 1).min(last),
-            KeyCode::PageUp => i = i.saturating_sub(8),
-            KeyCode::PageDown => i = (i + 8).min(last),
-            KeyCode::Home => i = 0,
-            KeyCode::End => i = last,
+        if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+            keep = false;
+        } else if matches!(
+            k.code,
             KeyCode::Enter
-            | KeyCode::Char(' ')
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Char('h')
-            | KeyCode::Char('l') => {
-                if let Some((avatar, _)) = list.get(i) {
-                    let avatar = avatar.clone();
-                    self.change(|b| b.toggle_character(&avatar));
-                }
+                | KeyCode::Char(' ')
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Char('h')
+                | KeyCode::Char('l')
+        ) {
+            if let Some((avatar, _)) = list.get(i) {
+                let avatar = avatar.clone();
+                self.change(|b| b.toggle_character(&avatar));
             }
-            _ => {}
+        } else {
+            nav_selection(&k, &mut i, list.len(), 8, true);
         }
         if keep {
             self.modal = Modal::Toggle(list, i);
@@ -2108,21 +2103,15 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     let h = inner.height as usize;
     let w = inner.width as usize;
     let count = t.row_count();
-    if t.follow {
-        let mut first = t.sel();
-        // Keep the heading of the group in view too.
-        if t.screen == Screen::Book && first > 0 {
-            if let Some(BRow::Header(_)) = t.book_rows().get(first - 1) {
-                first -= 1;
-            }
-        }
-        if first < t.scroll {
-            t.scroll = first;
-        } else if t.sel() >= t.scroll + h {
-            t.scroll = t.sel() + 1 - h;
+    let selected = t.sel();
+    let mut first = selected;
+    // Keep the heading of the group in view too.
+    if t.screen == Screen::Book && first > 0 {
+        if let Some(BRow::Header(_)) = t.book_rows().get(first - 1) {
+            first -= 1;
         }
     }
-    t.scroll = t.scroll.min(count.saturating_sub(h));
+    keep_row_visible(t.follow, &mut t.scroll, selected, first, count, h);
     let end = (t.scroll + h).min(count);
     let lines: Vec<Line> = match t.screen {
         Screen::Books => {

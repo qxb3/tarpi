@@ -1,0 +1,446 @@
+//! Process-wide services, per-round sessions, revision stamps, worker
+//! lanes and instrumentation.
+//!
+//! The spawn taxonomy (one strategy per task kind, deliberately —
+//! production code has no bare spawns; the audit gate enforces it):
+//! `Session::spawn` owns per-round jobs (cancelled + drained at round
+//! teardown, panics surfaced on the tick; it returns an `AbortHandle`
+//! for the one job a user can cancel directly, generation);
+//! `Services::spawn_service` owns process-lived loops (scanner,
+//! serve/connect sessions, model fetches — polled on the tick, with
+//! an `AbortHandle` variant for connect's loops); plain threads are
+//! the store workers and the fancy-regex pool, which run blocking
+//! bodies under `catch_unwind`.
+//!
+//! `Services` is created once in `main` (and by `serve`/`connect`): the
+//! shared HTTP client, lane semaphores, path-keyed writer registry and
+//! the model-list cache. `Session` is per chat round: a cancellation
+//! token and a `JoinSet` owning everything spawned for that round, so
+//! round teardown can cancel and drain deterministically.
+
+mod lanes;
+mod services;
+mod stats;
+mod worker;
+mod writer;
+
+pub use self::lanes::Lane;
+pub use self::services::{
+    describe_join_failure, Effect, FileSnapshots, Services, Session, Stamp, UiMsg,
+};
+pub use self::stats::Stats;
+pub use self::worker::StoreWorker;
+pub use self::writer::{
+    flush_outcome, FlushError, SnapshotData, WriterHandle,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::lanes::Lanes;
+    use super::services::ModelCache;
+    use crate::conn::{Connection, ModelEntry};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn stats_summary_counts_and_formats() {
+        let s = Stats::new();
+        s.record_draw(Duration::from_millis(4));
+        s.record_draw(Duration::from_millis(8));
+        s.inc_gen_chunk();
+        s.inc_gen_batch();
+        s.inc_stamp_drop();
+        let sum = s.summary();
+        assert!(sum.contains("draws=2"), "{sum}");
+        assert!(sum.contains("draw_ms_avg=6.00"), "{sum}");
+        assert!(sum.contains("draw_ms_max=8"), "{sum}");
+        assert!(sum.contains("gen_chunks_in=1"), "{sum}");
+        assert!(sum.contains("gen_batches_out=1"), "{sum}");
+        assert!(sum.contains("stamp_drops=1"), "{sum}");
+    }
+
+    #[test]
+    fn stamp_currency_ignores_job_id_only() {
+        let a = Stamp { session: 1, chat_rev: 2, settings_rev: 3, preset_rev: 4, conn_rev: 5, job_id: 9 };
+        let mut b = a;
+        b.job_id = 10;
+        assert!(a.is_current(&b));
+        b.chat_rev = 3;
+        assert!(!a.is_current(&b));
+        b.chat_rev = 2;
+        b.session = 2;
+        assert!(!a.is_current(&b));
+    }
+
+    #[tokio::test]
+    async fn session_drain_cancels_parked_tasks() {
+        let mut session = Session::new();
+        let tok = session.child();
+        session.spawn(async move {
+            tok.cancelled().await;
+        });
+        let aborted = session.drain(Duration::from_secs(2)).await;
+        assert_eq!(aborted, 0);
+        assert!(session.token.is_cancelled());
+        assert!(session.poll_finished().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_drain_obeys_virtual_time() {
+        // Paused clock: the 50 ms drain deadline elapses in virtual time
+        // without any real sleeping.
+        let mut session = Session::new();
+        session.spawn(async {
+            std::future::pending::<()>().await;
+        });
+        let t0 = std::time::Instant::now();
+        let aborted = session.drain(Duration::from_millis(50)).await;
+        assert_eq!(aborted, 1);
+        assert!(t0.elapsed() < Duration::from_secs(1), "virtual, not real, time");
+    }
+
+    #[tokio::test]
+    async fn session_drain_aborts_wedged_tasks() {
+        let mut session = Session::new();
+        session.spawn(async {
+            std::future::pending::<()>().await;
+        });
+        let aborted = session.drain(Duration::from_millis(50)).await;
+        assert_eq!(aborted, 1);
+    }
+
+    #[tokio::test]
+    async fn store_worker_survives_a_panicking_job() {
+        let w = StoreWorker::spawn("test-panic");
+        let r: Result<i32, crate::store::StorageError> = w.run(|| panic!("boom")).await;
+        assert!(r.is_err(), "the panicking job reports an error");
+        let ok = w.run(|| Ok(42)).await.unwrap();
+        assert_eq!(ok, 42, "the worker keeps serving after a panic");
+    }
+
+    #[tokio::test]
+    async fn flush_distinguishes_pending_from_failed_and_retries() {
+        let services = Services::new().unwrap();
+        let base = std::env::temp_dir().join(format!("tarpi-flush-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // The parent path is a regular file: the write cannot proceed.
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("chat.jsonl");
+        let w = services.writer_for(&path);
+        let rev = w.publish_bytes_auto(b"payload".to_vec());
+        let first = w.flush(rev, Duration::from_secs(5)).await;
+        assert!(
+            matches!(&first, Err(FlushError::Failed(_))),
+            "blocked write is Failed, got {first:?}"
+        );
+        // A rev that was never published is Pending, not Failed.
+        let pending = w.flush(999, Duration::from_millis(100)).await;
+        assert!(matches!(pending, Err(FlushError::Pending)), "got {pending:?}");
+        // Unblock: the retained snapshot retries and lands.
+        std::fs::remove_file(&blocker).unwrap();
+        std::fs::create_dir_all(&blocker).unwrap();
+        w.flush(rev, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"payload");
+        // And a later flush of the same rev is a clean Ok, not the stale error.
+        w.flush(rev, Duration::from_secs(1)).await.unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn models_for_cancelled_caller_does_not_wedge_the_marker() {
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let mut c = Connection::new("llamacpp", "t").unwrap();
+        c.url = "http://127.0.0.1:1".to_string();
+        let s2 = services.clone();
+        let c2 = c.clone();
+        let task = services
+            .spawn_service_handle(async move {
+                let _ = s2.models_for(&c2, 3).await;
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        task.abort();
+        // The fetch itself (a refused connection) fails fast; the marker
+        // must be cleared by the fetch task's drop guard either way, and
+        // the next call must fail promptly — not wedge for 30 s and then
+        // return an empty Ok.
+        let t0 = Instant::now();
+        let r = services.models_for(&c, 3).await;
+        assert!(r.is_err(), "refused fetch is an error, got {r:?}");
+        assert!(t0.elapsed() < Duration::from_secs(10), "promptly: {:?}", t0.elapsed());
+        // The drop guard clears the marker as the fetch task ends (just
+        // after it publishes); poll briefly instead of racing it. A
+        // second call now also refetches (errors are never fresh), so
+        // wait for that fetch's guard too.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if services.model_inflight.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "in-flight marker wedged");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn models_for_caller_triggering_refetch_gets_the_new_result() {
+        // Regression (stale-while-revalidate): with the server down the
+        // first call caches an error; when the server comes back, the
+        // *next* caller triggers the refetch and must receive that
+        // refetch's result — not the stale cached error it saw when it
+        // claimed. (The old wait loop matched revision+fetched_at and
+        // returned the stale entry immediately.)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener); // nothing listening yet: first call fails
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let mut c = Connection::new("chat", "t").unwrap();
+        c.url = format!("http://{addr}");
+        let first = services.models_for(&c, 11).await;
+        assert!(first.is_err(), "refused while down: {first:?}");
+        // Server comes up on the same port and answers /v1/models.
+        let server = services
+            .spawn_service_handle(async move {
+                let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { break };
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let body = r#"{"data":[{"id":"fresh-model"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            })
+            .unwrap();
+        let second = services.models_for(&c, 11).await;
+        let entries = second.expect("the refetching caller gets the new list, not the stale error");
+        assert_eq!(entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["fresh-model"]);
+        server.abort();
+    }
+
+    #[test]
+    fn model_cache_errors_are_never_fresh_successes_are() {
+        let mut c = ModelCache::default();
+        assert!(!c.fresh(1), "empty cache is not fresh");
+        c.conn_rev = 7;
+        c.fetched_at = Some(Instant::now());
+        c.error = None;
+        assert!(c.fresh(7), "fresh success");
+        assert!(!c.fresh(8), "wrong revision");
+        c.error = Some("boom".to_string());
+        assert!(!c.fresh(7), "an error is recorded for waiters, never served as fresh");
+    }
+
+    #[tokio::test]
+    async fn flush_all_writers_reports_unflushed_and_retries() {
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let base = std::env::temp_dir().join(format!("tarpi-flushall-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let bad = services.writer_for(&blocker.join("chat.jsonl"));
+        bad.publish_bytes_auto(b"stuck".to_vec());
+        let good_path = base.join("good.jsonl");
+        let good = services.writer_for(&good_path);
+        good.publish_bytes_auto(b"fine".to_vec());
+        let stuck = services.flush_all_writers(Duration::from_millis(400)).await;
+        assert_eq!(stuck, 1, "the blocked writer is reported, the good one landed");
+        assert_eq!(std::fs::read(&good_path).unwrap(), b"fine");
+        std::fs::remove_file(&blocker).unwrap();
+        std::fs::create_dir_all(&blocker).unwrap();
+        assert_eq!(services.flush_all_writers(Duration::from_secs(5)).await, 0);
+        assert_eq!(std::fs::read(blocker.join("chat.jsonl")).unwrap(), b"stuck");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn flush_all_waits_while_writes_make_progress() {
+        // `timeout` is an idle budget: as long as acks keep advancing,
+        // flush_all keeps waiting (a slow drain is not cut off at the
+        // total deadline); the blocked writer is only reported after
+        // a full idle window with no progress anywhere.
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let base = std::env::temp_dir().join(format!("tarpi-flushall-progress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let bad = services.writer_for(&blocker.join("chat.jsonl"));
+        bad.publish_bytes_auto(b"stuck".to_vec());
+        let good = services.writer_for(&base.join("good.jsonl"));
+        good.publish_bytes_auto(b"fine".to_vec());
+        // Simulate ongoing progress elsewhere: bump the good writer's
+        // ack for ~1.5 s (as if a long queue were draining).
+        let ack_tx = good.inner.ack_tx.clone();
+        let bumper = std::thread::spawn(move || {
+            for v in 2..40u64 {
+                ack_tx.send_replace(v);
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let t0 = Instant::now();
+        let stuck = services.flush_all_writers(Duration::from_millis(250)).await;
+        let elapsed = t0.elapsed();
+        bumper.join().unwrap();
+        assert_eq!(stuck, 1, "only the blocked writer remains");
+        assert!(
+            elapsed >= Duration::from_secs(1),
+            "flush_all outlived its 250ms timeout while progress continued: {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn supervised_panic_surfaces_on_poll() {
+        let services = Services::new().unwrap();
+        services.spawn_service(async {
+            panic!("boom");
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let errs = services.poll_service_jobs();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].contains("panicked (boom)"), "{}", errs[0]);
+        assert!(!errs[0].contains("task "), "no raw JoinError speak: {}", errs[0]);
+        assert!(services.poll_service_jobs().is_empty(), "reported once");
+    }
+
+    #[tokio::test]
+    async fn join_failures_read_human_and_cancellations_are_silent() {
+        // Cancelled: friendly verb phrase, never "task N was cancelled".
+        let h = tokio::spawn(async { std::future::pending::<()>().await });
+        h.abort();
+        let e = h.await.unwrap_err();
+        assert_eq!(describe_join_failure(e), "was cancelled");
+        // Panicked: payload is surfaced, task id is not.
+        let h = tokio::spawn(async { panic!("boom goes here") });
+        let e = h.await.unwrap_err();
+        let msg = describe_join_failure(e);
+        assert_eq!(msg, "panicked (boom goes here)");
+        assert!(!msg.contains("task"), "{msg}");
+        // Session poll: a deliberately aborted job (Esc-stop, teardown)
+        // is not reported as a failure at all.
+        let mut session = Session::new();
+        session.spawn(async {
+            std::future::pending::<()>().await;
+        });
+        session.tasks.abort_all();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(session.poll_finished().is_empty(), "cancelled jobs stay silent");
+    }
+
+    #[test]
+    fn lane_permits_match_plan_budgets() {
+        let lanes = Lanes::new();
+        assert_eq!(lanes.permits(Lane::Save), 2);
+        assert_eq!(lanes.permits(Lane::Prompt), 2);
+        assert_eq!(lanes.permits(Lane::Scan), 1);
+        assert_eq!(lanes.permits(Lane::Parse), 2);
+        assert_eq!(lanes.permits(Lane::External), 1);
+    }
+
+    #[tokio::test]
+    async fn model_cache_fresh_value_skips_the_network() {
+        let services = Services::new().unwrap();
+        let entries = Arc::new(vec![ModelEntry {
+            id: "cached-model".into(),
+            name: String::new(),
+            context: None,
+            price: String::new(),
+            efforts: Vec::new(),
+            reasoning: None,
+        }]);
+        services.model_cache.send(ModelCache {
+            seq: 1,
+            conn_rev: 7,
+            fetched_at: Some(Instant::now()),
+            entries: entries.clone(),
+            error: None,
+        }).unwrap();
+        // A connection that would fail any real request still gets the
+        // fresh cache value for rev 7 — no fetch attempted.
+        let c = Connection::new("llamacpp", "cache-test").unwrap();
+        let got = services.models_for(&c, 7).await.unwrap();
+        assert_eq!(got[0].id, "cached-model");
+    }
+
+    fn temp_file(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "tarpi-writer-test-{}-{}.txt",
+            tag,
+            std::process::id()
+        ))
+    }
+
+    #[tokio::test]
+    async fn writer_coalesces_snapshots_and_acks_the_newest() {
+        let services = Services::new().unwrap();
+        let path = temp_file("coalesce");
+        let _ = std::fs::remove_file(&path);
+        let w = services.writer_for(&path);
+        let w2 = services.writer_for(&path);
+        assert!(w.inner.path == w2.inner.path);
+        for i in 1..=5u64 {
+            w.publish_bytes(i, format!("value-{i}").into_bytes());
+        }
+        w.flush(5, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"value-5");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn writer_read_sees_its_own_pending_snapshot() {
+        let services = Services::new().unwrap();
+        let path = temp_file("readown");
+        let _ = std::fs::remove_file(&path);
+        let w = services.writer_for(&path);
+        w.publish_bytes(1, b"pending".to_vec());
+        let got = w.read().await.unwrap();
+        assert_eq!(got.as_deref(), Some(b"pending".as_slice()));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn writer_refuses_to_clobber_a_hand_edit() {
+        let services = Services::new().unwrap();
+        let path = temp_file("handedit");
+        let _ = std::fs::remove_file(&path);
+        let w = services.writer_for(&path);
+        w.publish_bytes(1, b"ours".to_vec());
+        w.flush(1, Duration::from_secs(5)).await.unwrap();
+        // An external edit lands between our writes.
+        std::thread::sleep(Duration::from_millis(5));
+        std::fs::write(&path, b"hand edited").unwrap();
+        w.publish_bytes(2, b"ours-again".to_vec());
+        let err = w.flush(2, Duration::from_millis(500)).await.unwrap_err();
+        assert!(
+            matches!(&err, FlushError::Failed(m) if m.to_string().contains("changed on disk")),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"hand edited");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn writer_publish_and_delete() {
+        let services = Services::new().unwrap();
+        let path = temp_file("modify");
+        let _ = std::fs::remove_file(&path);
+        let w = services.writer_for(&path);
+        let rev = w.publish_bytes_auto(b"created".to_vec());
+        w.flush(rev, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"created");
+        w.delete().await.unwrap();
+        assert!(!path.exists());
+    }
+}

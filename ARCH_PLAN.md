@@ -17,7 +17,7 @@ baseline plus every remaining issue raised, expressed as checkboxes at the botto
 - **Generic storage primitives:** `Store<T>` / `Stored` and `LineStore<T>` / `LineItem` share id
   rules, atomic writes and worker-backed async facades; local `slug` / `valid_id` / `unique_id`
   copies are gone.
-- **Verification:** 723 unit tests and 69 live harness scenarios pass.
+- **Verification:** 726 unit tests and 69 live harness scenarios pass.
 
 ## Remaining architecture findings
 
@@ -264,13 +264,13 @@ lists where the distinction matters.
 - [x] Add concurrency tests for `WriterHandle` + `StoreWorker` on the same store/file
 
 ### Finding 5 — Split large modules and share machinery
-- [ ] Split `textgen.rs` into template / instruct / classic prompt / preset prompt / chat
+- [x] Split `textgen.rs` into template / instruct / classic prompt / preset prompt / chat
       formatting / summary prompt modules
-- [ ] Split `services.rs` into stats / lanes / writer / store worker / services modules
-- [ ] Factor shared OpenAI-compatible provider helpers across openai, openrouter and
+- [x] Split `services.rs` into stats / lanes / writer / store worker / services modules
+- [x] Factor shared OpenAI-compatible provider helpers across openai, openrouter and
       chatcompletion
-- [ ] Extract shared TUI form/list/confirm/picker primitives for `fmttui`, `apitui`, `loretui`
-- [ ] Reduce `app/events.rs` and `app/preset_ui.rs` by moving workflow logic into focused modules
+- [x] Extract shared TUI form/list/confirm/picker primitives for `fmttui`, `apitui`, `loretui`
+- [x] Reduce `app/events.rs` and `app/preset_ui.rs` by moving workflow logic into focused modules
 
 ### Finding 6 — Encapsulate domain invariants
 - [ ] Make `ChatState` message/header mutation method-based with private fields where feasible

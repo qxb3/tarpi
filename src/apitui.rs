@@ -8,6 +8,7 @@
 use crate::conn::{self, Connection, Info, ModelEntry, ParamDef, ParamKind, Store};
 use crate::services::Services;
 use crate::theme;
+use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
 use std::sync::Arc;
 use anyhow::Result;
 use crossterm::event::{
@@ -1027,24 +1028,30 @@ impl Tui {
                 }
             }
             Modal::Confirm(what) => {
-                let yes = matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y'));
+                let choice = confirm_choice(&k);
                 match what {
-                    Confirm::Quit => match k.code {
-                        KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('s') => {
+                    Confirm::Quit => match choice {
+                        ConfirmChoice::Yes => {
                             self.save();
                             self.quit = !self.dirty;
                         }
-                        KeyCode::Char('n') | KeyCode::Char('N') => self.quit = true,
-                        KeyCode::Char('q') if ctrl => self.quit = true,
-                        _ => {}
+                        ConfirmChoice::No => self.quit = true,
+                        ConfirmChoice::Cancel if k.code == KeyCode::Char('s') => {
+                            self.save();
+                            self.quit = !self.dirty;
+                        }
+                        ConfirmChoice::Cancel if ctrl && k.code == KeyCode::Char('q') => {
+                            self.quit = true;
+                        }
+                        ConfirmChoice::Cancel => {}
                     },
                     Confirm::Delete => {
-                        if yes {
+                        if choice == ConfirmChoice::Yes {
                             self.delete_connection();
                         }
                     }
                     Confirm::ResetAll => {
-                        if yes {
+                        if choice == ConfirmChoice::Yes {
                             self.reset_all();
                         }
                     }
@@ -1053,19 +1060,15 @@ impl Tui {
             Modal::PickKind(mut i) => {
                 let kinds = conn::providers();
                 let mut keep = true;
-                match k.code {
-                    KeyCode::Esc => keep = false,
-                    KeyCode::Up | KeyCode::Char('k') => i = i.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        i = (i + 1).min(kinds.len().saturating_sub(1))
+                if k.code == KeyCode::Esc {
+                    keep = false;
+                } else if k.code == KeyCode::Enter {
+                    keep = false;
+                    if let Some(p) = kinds.get(i) {
+                        self.add_connection(p.kind());
                     }
-                    KeyCode::Enter => {
-                        keep = false;
-                        if let Some(p) = kinds.get(i) {
-                            self.add_connection(p.kind());
-                        }
-                    }
-                    _ => {}
+                } else {
+                    nav_selection(&k, &mut i, kinds.len(), 10, true);
                 }
                 if keep {
                     self.modal = Modal::PickKind(i);
@@ -1074,21 +1077,18 @@ impl Tui {
             Modal::PickPreset(mut i) => {
                 let count = self.presets().len();
                 let mut keep = true;
-                match k.code {
-                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('p') => keep = false,
-                    KeyCode::Up | KeyCode::Char('k') => i = i.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => i = (i + 1).min(count.saturating_sub(1)),
-                    KeyCode::Char(c @ '1'..='9') => {
-                        let n = c as usize - '1' as usize;
-                        if n < count {
-                            i = n;
-                        }
+                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('p')) {
+                    keep = false;
+                } else if let KeyCode::Char(c @ '1'..='9') = k.code {
+                    let n = c as usize - '1' as usize;
+                    if n < count {
+                        i = n;
                     }
-                    KeyCode::Enter => {
-                        keep = false;
-                        self.apply_preset(i);
-                    }
-                    _ => {}
+                } else if k.code == KeyCode::Enter {
+                    keep = false;
+                    self.apply_preset(i);
+                } else {
+                    nav_selection(&k, &mut i, count, 10, true);
                 }
                 if keep {
                     self.modal = Modal::PickPreset(i);
@@ -1099,7 +1099,6 @@ impl Tui {
                 mut sel,
             } => {
                 let ids = self.match_ids(&filter);
-                let last = ids.len().saturating_sub(1);
                 let mut keep = true;
                 match k.code {
                     KeyCode::Esc => keep = false,
@@ -1118,12 +1117,10 @@ impl Tui {
                             self.pick_model(&id);
                         }
                     }
-                    KeyCode::Up => sel = sel.saturating_sub(1),
-                    KeyCode::Down => sel = (sel + 1).min(last),
-                    KeyCode::PageUp => sel = sel.saturating_sub(10),
-                    KeyCode::PageDown => sel = (sel + 10).min(last),
-                    KeyCode::Home => sel = 0,
-                    KeyCode::End => sel = last,
+                    KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+                    | KeyCode::Home | KeyCode::End => {
+                        nav_selection(&k, &mut sel, ids.len(), 10, false);
+                    }
                     KeyCode::Char('u') if ctrl => {
                         filter.clear();
                         sel = 0;
@@ -1687,20 +1684,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 
     let h = inner.height as usize;
     let w = inner.width as usize;
-    let max_scroll = t.rows.len().saturating_sub(h);
-    if t.follow {
-        let mut first = t.row;
-        // Keep the heading of the group in view too.
-        if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_))) {
-            first -= 1;
-        }
-        if first < t.scroll {
-            t.scroll = first;
-        } else if t.row >= t.scroll + h {
-            t.scroll = t.row + 1 - h;
-        }
+    let mut first = t.row;
+    // Keep the heading of the group in view too.
+    if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_))) {
+        first -= 1;
     }
-    t.scroll = t.scroll.min(max_scroll);
+    keep_row_visible(t.follow, &mut t.scroll, t.row, first, t.rows.len(), h);
 
     let label_w = if w >= 56 {
         22

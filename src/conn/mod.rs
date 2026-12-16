@@ -20,6 +20,7 @@
 pub mod chatcompletion;
 pub mod llamacpp;
 pub mod ollama;
+mod openai_compat;
 pub mod openai;
 pub mod openrouter;
 

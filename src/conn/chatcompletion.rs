@@ -22,85 +22,6 @@ use serde_json::{json, Map, Value};
 /// Anything unusable degrades to a plain user message rather than failing
 /// the whole request; if nothing usable is left, one minimal user message
 /// keeps the request well-formed.
-fn sendable(messages: &[ChatMsg]) -> Vec<ChatMsg> {
-    let mut out: Vec<ChatMsg> = messages
-        .iter()
-        .filter(|m| !m.content.trim().is_empty())
-        .map(|m| {
-            let role = match m.role.as_str() {
-                "system" | "user" | "assistant" => m.role.clone(),
-                _ => "user".to_string(),
-            };
-            let name = m.name.clone().filter(|n| {
-                !n.is_empty()
-                    && n.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            });
-            ChatMsg {
-                role,
-                content: m.content.clone(),
-                name,
-            }
-        })
-        .collect();
-    if out.is_empty() {
-        out.push(ChatMsg {
-            role: "user".to_string(),
-            content: " ".to_string(),
-            name: None,
-        });
-    }
-    out
-}
-
-/// The text of a reply `content`: a plain string, or the list of content
-/// parts some servers (and hosted APIs fronting Anthropic-style models)
-/// answer with, `[{"type": "text", "text": "..."}]`. Anything else (a
-/// refusal, an image part) contributes nothing.
-fn content_text(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|p| match p.get("type").and_then(|t| t.as_str()) {
-                Some("text") | Some("output_text") | None => p
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .or_else(|| p.get("content").and_then(|c| c.as_str())),
-                _ => None,
-            })
-            .collect(),
-        _ => String::new(),
-    }
-}
-
-/// The reasoning in one streamed delta: a `reasoning_content`/`reasoning`
-/// string field, or `thinking`/`reasoning` content parts.
-fn reasoning_of(container: &Value) -> String {
-    for key in ["reasoning_content", "reasoning"] {
-        if let Some(s) = container.get(key).and_then(|v| v.as_str()) {
-            if !s.is_empty() {
-                return s.to_string();
-            }
-        }
-    }
-    let mut out = String::new();
-    if let Some(parts) = container.get("content").and_then(|c| c.as_array()) {
-        for part in parts {
-            let ty = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if ty == "thinking" || ty == "reasoning" {
-                for key in ["thinking", "text", "content", "reasoning"] {
-                    if let Some(s) = part.get(key).and_then(|v| v.as_str()) {
-                        out.push_str(s);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 pub struct Chat;
 
 impl Provider for Chat {
@@ -193,122 +114,74 @@ impl Provider for Chat {
     ) -> Value {
         // The OpenAI-compatible samplers and merging, with the messages in
         // the payload field (and protected from *Extra request fields*).
-        OpenAi.body_with(params, "messages", json!(sendable(messages)), stop)
+        OpenAi.body_with(
+            params,
+            "messages",
+            json!(super::openai_compat::sendable_messages(messages)),
+            stop,
+        )
     }
 
     fn parse_stream_line(&self, line: &str) -> Piece {
-        let payload = match line.strip_prefix("data:") {
-            Some(p) => p.trim(),
-            // Not an SSE data line: only a bare JSON error is of interest.
-            None => {
-                if line.starts_with('{') {
-                    if let Ok(v) = serde_json::from_str::<Value>(line) {
-                        if let Some(e) = self.error_in(&v) {
-                            return Piece::Error(e);
-                        }
-                    }
+        use super::openai_compat::{chat_delta, parse_sse, Sse};
+        match parse_sse(line) {
+            Sse::Skip => Piece::Skip,
+            Sse::Done => Piece::Done,
+            Sse::Error(e) => Piece::Error(e),
+            Sse::Json(v) => {
+                let delta = v.pointer("/choices/0/delta");
+                let text = delta
+                    .and_then(|d| d.pointer("/content"))
+                    .map(super::openai_compat::content_text)
+                    .unwrap_or_default();
+                if !text.is_empty() {
+                    return Piece::Text(text);
                 }
-                return Piece::Skip;
+                let (_, finished) = chat_delta(delta.unwrap_or(&Value::Null), &v);
+                if finished { Piece::Done } else { Piece::Skip }
             }
-        };
-        if payload.is_empty() {
-            return Piece::Skip;
         }
-        if payload == "[DONE]" {
-            return Piece::Done;
-        }
-        let v: Value = match serde_json::from_str(payload) {
-            Ok(v) => v,
-            Err(_) => return Piece::Skip,
-        };
-        if let Some(e) = self.error_in(&v) {
-            return Piece::Error(e);
-        }
-        let text = v
-            .pointer("/choices/0/delta/content")
-            .map(content_text)
-            .unwrap_or_default();
-        let text = text.as_str();
-        if !text.is_empty() {
-            return Piece::Text(text.to_string());
-        }
-        // The last chunk: no more text, a reason for stopping.
-        let finished = v
-            .pointer("/choices/0/finish_reason")
-            .map(|r| !r.is_null())
-            .unwrap_or(false);
-        if finished {
-            return Piece::Done;
-        }
-        Piece::Skip
     }
 
     fn parse_stream_line_pieces(&self, line: &str) -> Vec<Piece> {
-        let payload = match line.strip_prefix("data:") {
-            Some(p) => p.trim(),
-            None => {
-                if line.starts_with('{') {
-                    if let Ok(v) = serde_json::from_str::<Value>(line) {
-                        if let Some(e) = self.error_in(&v) {
-                            return vec![Piece::Error(e)];
-                        }
+        use super::openai_compat::{chat_delta, parse_sse, Sse};
+        match parse_sse(line) {
+            Sse::Skip => vec![Piece::Skip],
+            Sse::Done => vec![Piece::Done],
+            Sse::Error(e) => vec![Piece::Error(e)],
+            Sse::Json(v) => {
+                let mut pieces = Vec::new();
+                if let Some(delta) = v.pointer("/choices/0/delta") {
+                    let (p, finished) = chat_delta(delta, &v);
+                    pieces.extend(p);
+                    if finished && pieces.is_empty() {
+                        pieces.push(Piece::Done);
                     }
+                } else if v
+                    .pointer("/choices/0/finish_reason")
+                    .map(|r| !r.is_null())
+                    .unwrap_or(false)
+                {
+                    pieces.push(Piece::Done);
                 }
-                return vec![Piece::Skip];
-            }
-        };
-        if payload.is_empty() {
-            return vec![Piece::Skip];
-        }
-        if payload == "[DONE]" {
-            return vec![Piece::Done];
-        }
-        let v: Value = match serde_json::from_str(payload) {
-            Ok(v) => v,
-            Err(_) => return vec![Piece::Skip],
-        };
-        if let Some(e) = self.error_in(&v) {
-            return vec![Piece::Error(e)];
-        }
-        let mut pieces: Vec<Piece> = Vec::new();
-        if let Some(delta) = v.pointer("/choices/0/delta") {
-            let reason = reasoning_of(delta);
-            if !reason.is_empty() {
-                pieces.push(Piece::Reason(reason));
-            }
-            let text = delta
-                .pointer("/content")
-                .map(content_text)
-                .unwrap_or_default();
-            if !text.is_empty() {
-                pieces.push(Piece::Text(text));
+                if pieces.is_empty() {
+                    pieces.push(Piece::Skip);
+                }
+                pieces
             }
         }
-        let finished = v
-            .pointer("/choices/0/finish_reason")
-            .map(|r| !r.is_null())
-            .unwrap_or(false);
-        if finished && pieces.is_empty() {
-            pieces.push(Piece::Done);
-        }
-        if pieces.is_empty() {
-            pieces.push(Piece::Skip);
-        }
-        pieces
     }
 
     fn parse_reason_full(&self, body: &Value) -> String {
-        body.pointer("/choices/0/message")
-            .map(reasoning_of)
-            .unwrap_or_default()
+        super::openai_compat::chat_completion_reasoning(body)
     }
 
     fn parse_full(&self, body: &Value) -> Option<String> {
-        body.pointer("/choices/0/message/content").map(content_text)
+        super::openai_compat::chat_completion_text(body)
     }
 
     fn error_in(&self, body: &Value) -> Option<String> {
-        OpenAi.error_in(body)
+        super::openai_compat::error_message(body)
     }
 
     fn model_source(&self) -> Option<ModelSource> {
@@ -324,38 +197,17 @@ impl Provider for Chat {
     }
 
     fn parse_models(&self, body: &Value) -> Vec<ModelEntry> {
-        let Some(list) = body.get("data").and_then(|d| d.as_array()) else {
-            return Vec::new();
-        };
-        list.iter()
-            .filter_map(|m| {
-                let id = m.get("id")?.as_str()?.trim();
-                if id.is_empty() {
-                    return None;
-                }
-                // OpenAI-style lists carry `context_length`; vLLM spells
-                // it `max_model_len`.
-                let context = m
-                    .get("context_length")
+        super::openai_compat::model_entries(
+            body,
+            |_| true,
+            |m| {
+                m.get("context_length")
                     .and_then(|n| n.as_f64())
                     .or_else(|| m.get("max_model_len").and_then(|n| n.as_f64()))
                     .map(|n| n as i64)
-                    .filter(|n| *n > 0);
-                Some(ModelEntry {
-                    id: id.to_string(),
-                    name: m
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                    context,
-                    price: String::new(),
-                    efforts: super::efforts_of(m),
-                    reasoning: super::reasoning_of_entry(m),
-                })
-            })
-            .collect()
+            },
+            |_| String::new(),
+        )
     }
 
     fn info_paths(&self) -> &'static [&'static str] {

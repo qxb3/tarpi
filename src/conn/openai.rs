@@ -393,78 +393,38 @@ impl Provider for OpenAi {
     }
 
     fn parse_stream_line(&self, line: &str) -> Piece {
-        let payload = match line.strip_prefix("data:") {
-            Some(p) => p.trim(),
-            // Not an SSE data line: only a bare JSON error is of interest.
-            None => {
-                if line.starts_with('{') {
-                    if let Ok(v) = serde_json::from_str::<Value>(line) {
-                        if let Some(e) = self.error_in(&v) {
-                            return Piece::Error(e);
-                        }
-                    }
+        use super::openai_compat::{parse_sse, Sse};
+        match parse_sse(line) {
+            Sse::Skip => Piece::Skip,
+            Sse::Done => Piece::Done,
+            Sse::Error(e) => Piece::Error(e),
+            Sse::Json(v) => {
+                let text = v
+                    .pointer("/choices/0/text")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("");
+                if !text.is_empty() {
+                    return Piece::Text(text.to_string());
                 }
-                return Piece::Skip;
+                let finished = v
+                    .pointer("/choices/0/finish_reason")
+                    .map(|r| !r.is_null())
+                    .unwrap_or(false);
+                if finished {
+                    Piece::Done
+                } else {
+                    Piece::Skip
+                }
             }
-        };
-        if payload.is_empty() {
-            return Piece::Skip;
         }
-        if payload == "[DONE]" {
-            return Piece::Done;
-        }
-        let v: Value = match serde_json::from_str(payload) {
-            Ok(v) => v,
-            Err(_) => return Piece::Skip,
-        };
-        if let Some(e) = self.error_in(&v) {
-            return Piece::Error(e);
-        }
-        let text = v
-            .pointer("/choices/0/text")
-            .and_then(|c| c.as_str())
-            .unwrap_or("");
-        if !text.is_empty() {
-            return Piece::Text(text.to_string());
-        }
-        // The last chunk: no more text, a reason for stopping.
-        let finished = v
-            .pointer("/choices/0/finish_reason")
-            .map(|r| !r.is_null())
-            .unwrap_or(false);
-        if finished {
-            return Piece::Done;
-        }
-        Piece::Skip
     }
 
     fn parse_full(&self, body: &Value) -> Option<String> {
-        body.pointer("/choices/0/text")
-            .and_then(|c| c.as_str())
-            .map(|s| s.to_string())
+        super::openai_compat::completion_text(body)
     }
 
     fn error_in(&self, body: &Value) -> Option<String> {
-        // vLLM and others: {"object": "error", "message": "..."}; FastAPI
-        // servers: {"detail": "..."}.
-        if body.get("object").and_then(|o| o.as_str()) == Some("error") {
-            if let Some(m) = body.get("message").and_then(|m| m.as_str()) {
-                return Some(m.to_string());
-            }
-        }
-        if let Some(d) = body.get("detail").and_then(|d| d.as_str()) {
-            return Some(d.to_string());
-        }
-        match body.get("error")? {
-            Value::Null | Value::Bool(false) => None,
-            Value::String(s) => Some(s.clone()),
-            e => Some(
-                e.get("message")
-                    .and_then(|m| m.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| e.to_string()),
-            ),
-        }
+        super::openai_compat::error_message(body)
     }
 
     fn info_paths(&self) -> &'static [&'static str] {

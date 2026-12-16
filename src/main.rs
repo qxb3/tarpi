@@ -50,6 +50,7 @@ mod sysprompt;
 mod termcolors;
 mod textgen;
 mod theme;
+mod tui;
 mod tokens;
 mod ui;
 mod wire;

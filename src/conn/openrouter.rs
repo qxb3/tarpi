@@ -160,45 +160,24 @@ impl Provider for OpenRouter {
     }
 
     fn parse_models(&self, body: &Value) -> Vec<ModelEntry> {
-        let Some(list) = body.get("data").and_then(|d| d.as_array()) else {
-            return Vec::new();
-        };
-        list.iter()
-            .filter_map(|m| {
-                let id = m.get("id")?.as_str()?.trim();
-                if id.is_empty() {
-                    return None;
-                }
-                // Image-only generators and the like cannot complete text.
-                if let Some(outs) = m
-                    .pointer("/architecture/output_modalities")
+        super::openai_compat::model_entries(
+            body,
+            |m| {
+                m.pointer("/architecture/output_modalities")
                     .and_then(|o| o.as_array())
-                {
-                    if !outs.iter().any(|x| x.as_str() == Some("text")) {
-                        return None;
-                    }
-                }
-                let context = m
-                    .get("context_length")
+                    .map_or(true, |outs| outs.iter().any(|x| x.as_str() == Some("text")))
+            },
+            |m| {
+                m.get("context_length")
                     .and_then(|n| n.as_f64())
-                    .or_else(|| m.pointer("/top_provider/context_length").and_then(|n| n.as_f64()))
+                    .or_else(|| {
+                        m.pointer("/top_provider/context_length")
+                            .and_then(|n| n.as_f64())
+                    })
                     .map(|n| n as i64)
-                    .filter(|n| *n > 0);
-                Some(ModelEntry {
-                    id: id.to_string(),
-                    name: m
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string(),
-                    context,
-                    price: price_of(m.get("pricing")),
-                    efforts: super::efforts_of(m),
-                    reasoning: super::reasoning_of_entry(m),
-                })
-            })
-            .collect()
+            },
+            |m| price_of(m.get("pricing")),
+        )
     }
 }
 

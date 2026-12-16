@@ -6,6 +6,7 @@
 use crate::formatting::{self, Field, Formatting, Kind, Sec, FIELDS};
 use crate::input::{Input, Mode};
 use crate::theme;
+use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
 use crate::ui;
 use anyhow::Result;
 use crossterm::event::{
@@ -445,39 +446,37 @@ impl Tui {
                 }
             }
             Modal::Confirm(what) => {
-                let yes = matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y'));
+                let choice = confirm_choice(&k);
                 match what {
-                    Confirm::Quit => match k.code {
-                        KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('s') => {
+                    Confirm::Quit => match choice {
+                        ConfirmChoice::Yes => {
                             self.save();
                             self.quit = !self.dirty();
                         }
-                        KeyCode::Char('n') | KeyCode::Char('N') => self.quit = true,
-                        _ => {}
+                        ConfirmChoice::No => self.quit = true,
+                        ConfirmChoice::Cancel if k.code == KeyCode::Char('s') => {
+                            self.save();
+                            self.quit = !self.dirty();
+                        }
+                        ConfirmChoice::Cancel => {}
                     },
                     Confirm::ResetAll => {
-                        if yes {
+                        if choice == ConfirmChoice::Yes {
                             self.reset_all();
                         }
                     }
                 }
             }
             Modal::Presets(sec, mut i) => {
-                let last = formatting::presets(sec).len().saturating_sub(1);
+                let count = formatting::presets(sec).len();
                 let mut keep = true;
-                match k.code {
-                    KeyCode::Esc | KeyCode::Char('q') => keep = false,
-                    KeyCode::Up | KeyCode::Char('k') => i = i.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => i = (i + 1).min(last),
-                    KeyCode::PageUp => i = i.saturating_sub(8),
-                    KeyCode::PageDown => i = (i + 8).min(last),
-                    KeyCode::Home => i = 0,
-                    KeyCode::End => i = last,
-                    KeyCode::Enter => {
-                        self.apply_preset(sec, i);
-                        keep = false;
-                    }
-                    _ => {}
+                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    keep = false;
+                } else if k.code == KeyCode::Enter {
+                    self.apply_preset(sec, i);
+                    keep = false;
+                } else {
+                    nav_selection(&k, &mut i, count, 8, true);
                 }
                 if keep {
                     self.modal = Modal::Presets(sec, i);
@@ -1101,19 +1100,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 
     let h = inner.height as usize;
     let w = inner.width as usize;
-    if t.follow {
-        let mut first = t.row;
-        // Keep the heading of the group in view too.
-        if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_))) {
-            first -= 1;
-        }
-        if first < t.scroll {
-            t.scroll = first;
-        } else if t.row >= t.scroll + h {
-            t.scroll = t.row + 1 - h;
-        }
+    let mut first = t.row;
+    // Keep the heading of the group in view too.
+    if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_))) {
+        first -= 1;
     }
-    t.scroll = t.scroll.min(t.rows.len().saturating_sub(h));
+    keep_row_visible(t.follow, &mut t.scroll, t.row, first, t.rows.len(), h);
     let label_w = if w >= 56 {
         24
     } else {

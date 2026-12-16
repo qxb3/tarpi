@@ -42,6 +42,7 @@ ALLOW: list[tuple[str, str, str]] = [
     # std::fs: sync store bodies that run on lanes/workers/writer blocking
     # sections behind the async facades (never on the UI task).
     ("src/services.rs", "std::fs", "writer-actor blocking sections + stat guards"),
+    ("src/services/writer.rs", "std::fs", "writer-actor blocking sections + stat guards"),
     ("src/chatstore.rs", "std::fs", "sync bodies via writer/lane facades"),
     ("src/charstore.rs", "std::fs", "sync bodies on the charstore store worker"),
     ("src/config.rs", "std::fs", "sync bodies via writer facades + startup reads"),
@@ -63,6 +64,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/main.rs", "std::fs", "formatting-save job backup copy (spawn_blocking section)"),
     # std::thread: the bounded worker pools themselves.
     ("src/services.rs", "std::thread", "StoreWorker threads (one per store)"),
+    ("src/services/worker.rs", "std::thread", "StoreWorker threads (one per store)"),
     ("src/regexscript.rs", "std::thread", "fancy-regex pool threads (2)"),
     # std::sync::Mutex: short-held shared state, never across .await.
     ("src/connect.rs", "std::sync::Mutex", "pending-request map (D10, insert/remove only) + JoinSet registry"),
@@ -76,6 +78,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/sysprompt.rs", "std::sync::Mutex", "load_all (size, mtime) cache (lock dropped before reload)"),
     # std::sync::mpsc: the two bounded worker pools' queues.
     ("src/services.rs", "std::sync::mpsc", "StoreWorker job queues"),
+    ("src/services/worker.rs", "std::sync::mpsc", "StoreWorker job queues"),
     ("src/regexscript.rs", "std::sync::mpsc", "fancy pool job/reply channels"),
     # External commands: only as External-lane blocking jobs.
     ("src/clipboard.rs", "process::Command", "clipboard tools, External lane with timeout"),
