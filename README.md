@@ -198,7 +198,6 @@ tarpi connect [token]  # use the data of another machine       (short: c)
               click a message to edit it (edit mode: Ctrl+E or /edit)
  long chats   /summarize writes a summary branch; the original is kept
  editing      vim modes, :s find/replace, optional offline spell checker
- themes       one look: cyan borders and a boxed input (prose colours follow your terminal)
  sync         tarpi serve / tarpi connect: same chats, characters and lorebooks on every device
  anywhere     desktop terminals, and Termux on a phone (touch)
  files        chats are plain .jsonl, one message per line: nothing is locked in

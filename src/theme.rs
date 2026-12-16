@@ -340,7 +340,7 @@ pub fn scoped<R>(theme: Theme, f: impl FnOnce() -> R) -> R {
 }
 
 /// The theme the next frame draws with: the scoped theme when one is active,
-/// otherwise the default theme.
+/// otherwise the theme for the terminal palette.
 pub fn current() -> Theme {
     SCOPED
         .with(|c| c.get())
