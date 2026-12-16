@@ -979,6 +979,11 @@ impl Input {
         self.comments = on;
     }
 
+    /// Whether `//` and `/* */` comments are recognised and drawn muted here.
+    pub fn comments_enabled(&self) -> bool {
+        self.comments
+    }
+
     /// Type a character in INSERT mode. Typing the NORMAL-mode key sequence
     /// quickly removes the keys again and switches to NORMAL mode.
     pub fn type_char(&mut self, c: char) {

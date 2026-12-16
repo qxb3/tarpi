@@ -22,7 +22,7 @@ use crossterm::event::{
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::sync::Arc;
 
@@ -657,7 +657,11 @@ impl PresetsScreen {
     }
 
     async fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
-        if self.t.quit || self.t.text_edit.is_some() {
+        if self.t.quit {
+            return None;
+        }
+        if let Some(tb) = self.t.text_edit.as_mut() {
+            crate::fmttui::multi_edit_mouse(&mut tb.m, m);
             return None;
         }
         if let Some(be) = self.t.block_edit.as_mut() {
@@ -1865,12 +1869,12 @@ fn draw_block_page(f: &mut Frame, area: Rect, edit: &PresetScreen, be: &mut Bloc
             be.draft.content.clone()
         };
         let style = Style::default().fg(if empty { theme.muted } else { theme.soft });
-        f.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .style(style),
-            pv,
-        );
+        let lines = if empty {
+            vec![Line::from(Span::styled(text, style))]
+        } else {
+            crate::ui::text_preview_rows(&text, pv.width as usize, style, &[])
+        };
+        f.render_widget(Paragraph::new(lines), pv);
     }
 
     let footer = chunks[4];

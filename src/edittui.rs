@@ -6,7 +6,7 @@
 use crate::cardedit::{CardModal, Pick};
 use crate::character::Character;
 use crate::config::{self, FileConfig, VectorMemoryConfig};
-use crate::fmttui::{draw_multi, multi_edit_key, EditEnd, MultiEdit};
+use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
 use crate::input::{Input, Mode};
 use crate::note::{self, Note};
 use crate::persona;
@@ -15,7 +15,7 @@ use crate::services::Services;
 use crate::sysprompt;
 use crate::theme;
 use crate::tui::keep_row_visible;
-use crate::ui::{fit_cols, render_status_line};
+use crate::ui::{fit_cols, render_status_line, text_preview_rows};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
@@ -23,7 +23,7 @@ use crossterm::event::{
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use serde_json::Value;
 use std::sync::Arc;
@@ -311,7 +311,8 @@ impl Form {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
-        if self.text.is_some() {
+        if let Some(tb) = self.text.as_mut() {
+            multi_edit_mouse(&mut tb.m, m);
             return;
         }
         match m.kind {
@@ -389,11 +390,11 @@ impl Form {
         for i in self.scroll..end {
             let fld = &self.card.fields[i];
             let marker = if i == self.sel { "\u{203a} " } else { "  " };
-            let mut text = format!("{marker}{:<LABEL_W$} {}", fld.label, self.draw_value(i));
+            let prefix = format!("{marker}{:<LABEL_W$} ", fld.label);
+            let mut value = self.draw_value(i);
             if !fld.editable {
-                text.push_str(" (read only)");
+                value.push_str(" (read only)");
             }
-            let text = fit_cols(&text, w);
             let style = if i == self.sel {
                 Style::default()
                     .fg(theme.accent)
@@ -403,7 +404,35 @@ impl Form {
             } else {
                 Style::default().fg(theme.fg)
             };
-            lines.push(Line::from(Span::styled(text, style)));
+            let prefix_w = prefix.chars().count();
+            if prefix_w + 1 >= w {
+                lines.push(Line::from(Span::styled(
+                    fit_cols(&format!("{prefix}{value}"), w),
+                    style,
+                )));
+                continue;
+            }
+            let value_w = w - prefix_w;
+            let value = fit_cols(&value, value_w);
+            let pick = self.card.pick_of(i).is_some();
+            let comments = if !pick
+                && self.card.comments
+                && fld.key != "name"
+                && !field_single(fld.key)
+            {
+                crate::cardedit::comment_ranges(&value)
+            } else {
+                Vec::new()
+            };
+            let mut spans = vec![Span::styled(prefix, style)];
+            if pick {
+                spans.push(Span::styled(value, style));
+            } else if let Some(line) =
+                text_preview_rows(&value, value_w, style, &comments).into_iter().next()
+            {
+                spans.extend(line.spans);
+            }
+            lines.push(Line::from(spans));
         }
         f.render_widget(Paragraph::new(lines), inner);
 
@@ -426,12 +455,23 @@ impl Form {
                 _ => ("(no text)".to_string(), true),
             };
             let style = Style::default().fg(if empty { theme.muted } else { theme.soft });
-            f.render_widget(
-                Paragraph::new(text)
-                    .wrap(Wrap { trim: false })
-                    .style(style),
-                pv,
-            );
+            let notes = if !empty
+                && self.card.comments
+                && self.card.fields.get(self.sel).is_some_and(|f| {
+                    f.key != "name" && !field_single(f.key)
+                })
+                && self.card.pick_of(self.sel).is_none()
+            {
+                crate::cardedit::comment_ranges(&text)
+            } else {
+                Vec::new()
+            };
+            let lines = if empty {
+                vec![Line::from(Span::styled(text, style))]
+            } else {
+                text_preview_rows(&text, pv.width as usize, style, &notes)
+            };
+            f.render_widget(Paragraph::new(lines), pv);
         }
 
         let footer = chunks[4];
@@ -563,12 +603,7 @@ impl CharScreen {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Mouse(m) => {
                 if let Some(nf) = self.note_form.as_mut() {
-                    if !nf.text_active() {
-                        nf.on_mouse(m);
-                    }
-                    return None;
-                }
-                if self.form.text_active() {
+                    nf.on_mouse(m);
                     return None;
                 }
                 self.form.on_mouse(m);
@@ -1174,9 +1209,7 @@ impl PickScreen {
             return;
         }
         if let Some(PickMode::Form { form, .. }) = self.mode.as_mut() {
-            if !form.text_active() {
-                form.on_mouse(m);
-            }
+            form.on_mouse(m);
             return;
         }
         match m.kind {
@@ -1788,9 +1821,7 @@ impl NoteScreen {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
             Event::Mouse(m) => {
-                if !self.form.text_active() {
-                    self.form.on_mouse(m);
-                }
+                self.form.on_mouse(m);
                 None
             }
             Event::Paste(s) => {
@@ -1920,9 +1951,7 @@ impl MemoryScreen {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
             Event::Mouse(m) => {
-                if !self.form.text_active() {
-                    self.form.on_mouse(m);
-                }
+                self.form.on_mouse(m);
                 None
             }
             Event::Paste(s) => {

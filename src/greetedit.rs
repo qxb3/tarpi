@@ -26,8 +26,10 @@ pub struct GreetEdit {
     /// The button that is lit: `true` is *Save card* (the default, so Enter
     /// saves), `false` is *Cancel*.
     pub save_lit: bool,
-    /// First visible text row (`draw_greet_edit` keeps the cursor in view).
+    /// First visible text row (`draw_greet_edit` keeps the cursor in view
+    /// while `follow`; the wheel turns it off to scroll away).
     pub scroll: usize,
+    pub follow: bool,
     /// The text window and its two buttons at the last draw, for the mouse.
     pub window: Rect,
     pub save_area: Rect,
@@ -42,6 +44,7 @@ impl GreetEdit {
             edit,
             save_lit: true,
             scroll: 0,
+            follow: true,
             window: Rect::default(),
             save_area: Rect::default(),
             cancel_area: Rect::default(),
@@ -57,6 +60,7 @@ impl GreetEdit {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        self.follow = true;
         match k.code {
             KeyCode::Esc => Action::Cancel,
             KeyCode::Char('c') if ctrl => Action::Cancel,
@@ -84,14 +88,25 @@ impl GreetEdit {
     }
 
     pub fn on_mouse(&mut self, m: MouseEvent) -> Action {
-        if let MouseEventKind::Down(MouseButton::Left) = m.kind {
-            let pos = Position::new(m.column, m.row);
-            if self.save_area.contains(pos) {
-                return Action::Save;
+        match m.kind {
+            MouseEventKind::ScrollUp => {
+                self.follow = false;
+                self.scroll = self.scroll.saturating_sub(3);
             }
-            if self.cancel_area.contains(pos) {
-                return Action::Cancel;
+            MouseEventKind::ScrollDown => {
+                self.follow = false;
+                self.scroll = self.scroll.saturating_add(3);
             }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let pos = Position::new(m.column, m.row);
+                if self.save_area.contains(pos) {
+                    return Action::Save;
+                }
+                if self.cancel_area.contains(pos) {
+                    return Action::Cancel;
+                }
+            }
+            _ => {}
         }
         Action::None
     }

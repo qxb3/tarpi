@@ -61,11 +61,16 @@ pub(crate) struct MultiEdit {
     pub(crate) single: bool,
     /// The text when the window opened (Esc asks before dropping a change).
     orig: String,
-    /// First visible row (`draw_multi` keeps the cursor in view).
+    /// First visible row (`draw_multi` keeps the cursor in view while
+    /// `follow`; the wheel turns `follow` off so the view can scroll away).
     scroll: usize,
-    /// Text width and visible rows, set when drawing.
+    /// Keep the cursor in view on the next draw (true after keys, false
+    /// while the mouse wheel scrolls).
+    follow: bool,
+    /// Text width, visible rows and total wrapped rows, set when drawing.
     w: usize,
     h: usize,
+    total: usize,
     /// Esc was pressed with unaccepted changes; Esc again drops them.
     armed: bool,
     pub(crate) note: Option<(String, bool)>,
@@ -114,8 +119,10 @@ impl MultiEdit {
             single,
             orig: text,
             scroll: 0,
+            follow: true,
             w: 60,
             h: 10,
+            total: 0,
             armed: false,
             note: None,
             hint: None,
@@ -401,7 +408,7 @@ impl Tui {
     /// The selected text setting as it is typed (`\n` for a line break),
     /// wrapped to `width` columns, at most `max` rows; nothing for a switch, a
     /// choice or an empty text.
-    fn detail_lines(&self, width: usize, max: usize) -> Vec<String> {
+    fn detail_lines(&self, width: usize, max: usize) -> Vec<Line<'static>> {
         let Some(fd) = self.field() else {
             return Vec::new();
         };
@@ -420,24 +427,19 @@ impl Tui {
         if text.trim().is_empty() {
             return Vec::new();
         }
-        let rows: Vec<String> = text
-            .lines()
-            .flat_map(|line| {
-                let chars: Vec<char> = line.chars().collect();
-                wrap_rows(&chars, width.max(1))
-                    .into_iter()
-                    .map(|(a, b)| chars[a..b].iter().collect::<String>())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let width = width.max(1);
         // One short row is what the setting's own line already shows.
-        if rows.len() <= 1 && fd.key != "story_string" && rows.first().map_or(0, |r| dwidth(r)) + 30 <= width {
+        let first_w = dwidth(text.lines().next().unwrap_or(""));
+        if !text.contains('\n') && first_w <= width && fd.key != "story_string" && first_w + 30 <= width {
             return Vec::new();
         }
-        let mut out: Vec<String> = rows.iter().take(max).cloned().collect();
-        if rows.len() > max {
+        let base = Style::default().fg(theme::soft());
+        let lines = ui::text_preview_rows(&text, width, base, &[]);
+        let total = lines.len();
+        let mut out: Vec<Line<'static>> = lines.into_iter().take(max).collect();
+        if total > max {
             if let Some(last) = out.last_mut() {
-                *last = clip(&format!("{}\u{2026}", last), width);
+                last.spans.push(Span::styled("\u{2026}", base));
             }
         }
         out
@@ -590,6 +592,10 @@ impl Tui {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        if let Modal::Multi(edit) = &mut self.modal {
+            multi_edit_mouse(edit, m);
+            return;
+        }
         if !matches!(self.modal, Modal::None) {
             return;
         }
@@ -628,6 +634,30 @@ fn multi_vertical(m: &mut MultiEdit, dir: i32) {
     m.input.cursor = ui::vertical_target(&m.input.text, cur, m.w.max(1), dir);
 }
 
+/// Scroll a text window by `delta` display rows without moving the cursor.
+/// The next key press turns cursor-follow back on (`multi_edit_key`).
+pub(crate) fn multi_edit_scroll(m: &mut MultiEdit, delta: isize) {
+    let max = m.total.saturating_sub(m.h);
+    m.scroll = (m.scroll as isize + delta).clamp(0, max as isize) as usize;
+    m.follow = false;
+}
+
+/// Mouse wheel scrolling for a text window: returns true when it consumed the
+/// event. Every screen that hosts a `MultiEdit` routes wheel events here.
+pub(crate) fn multi_edit_mouse(m: &mut MultiEdit, ev: MouseEvent) -> bool {
+    match ev.kind {
+        MouseEventKind::ScrollUp => {
+            multi_edit_scroll(m, -3);
+            true
+        }
+        MouseEventKind::ScrollDown => {
+            multi_edit_scroll(m, 3);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// One key in a text window (the chat box's editor, vim modes and `:` line
 /// included). Shared by every window of this kind; the caller decides what
 /// accepting the text means (and can keep the window open with a note).
@@ -639,6 +669,7 @@ pub(crate) fn multi_edit_key(m: &mut MultiEdit, k: KeyEvent) -> EditEnd {
     let vim = m.input.vim_enabled();
     let mode = m.input.mode;
     m.note = None;
+    m.follow = true;
     let was_armed = std::mem::replace(&mut m.armed, false);
     let (mut accept, mut cancel) = (false, false);
 
@@ -789,6 +820,7 @@ pub(crate) fn clip(s: &str, w: usize) -> String {
 /// `buf` cut into screen rows of at most `w` columns, as `(start, end)`
 /// character ranges. There is always at least one row, and a last one for the
 /// cursor when the text fills its row exactly.
+#[cfg(test)]
 fn wrap_rows(buf: &[char], w: usize) -> Vec<(usize, usize)> {
     let w = w.max(1);
     let mut rows = Vec::new();
@@ -974,7 +1006,18 @@ pub(crate) fn draw_multi_marked(
     // A border costs two columns.
     let pad = 2;
     let iw = (w as usize).saturating_sub(pad).max(1);
-    let (lines, (cr, cc), starts) = ui::layout_input(&m.input.text, m.input.cursor, iw);
+    // While a `:s/pat/new` command is being typed, the view shows the
+    // prospective text and highlights the matches, like the card modal does.
+    let live = m.input.command_live();
+    let found = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
+    let replacing = live.as_ref().is_some_and(|l| l.text.is_some());
+    let view = live
+        .as_ref()
+        .and_then(|l| l.text.clone())
+        .unwrap_or_else(|| m.input.text.clone());
+    let view_chars: Vec<char> = view.chars().collect();
+    let cur = m.input.cursor.min(view_chars.len());
+    let (lines, (cr, cc), starts) = ui::layout_input(&view, cur, iw);
     // Text rows: what the text needs, at least one (a few more for the story
     // string, which is for long texts), at most what the screen has room for
     // next to the borders (2) and the row below the text (1).
@@ -985,31 +1028,45 @@ pub(crate) fn draw_multi_marked(
     f.render_widget(Clear, rect);
     m.w = iw;
     m.h = rows;
-    if cr < m.scroll {
-        m.scroll = cr;
-    } else if cr >= m.scroll + rows {
-        m.scroll = cr + 1 - rows;
+    m.total = lines.len();
+    if m.follow {
+        if cr < m.scroll {
+            m.scroll = cr;
+        } else if cr >= m.scroll + rows {
+            m.scroll = cr + 1 - rows;
+        }
     }
-    m.scroll = m.scroll.min(lines.len().saturating_sub(1));
+    m.scroll = m.scroll.min(lines.len().saturating_sub(rows));
     let sel = m.input.selection();
-    let hi = theme::current().highlight();
+    let hi = theme.highlight();
     let red = crate::termcolors::palette().red_color();
     let wrong = Style::default()
         .add_modifier(Modifier::UNDERLINED)
         .underline_color(red);
-    // `{{char}}`, `{{user}}` and the other template macros stand out in the
-    // theme's primary colour (the story strings of `/formatting` are full of
-    // them).
-    let macros = ui::macro_ranges(&m.input.text.chars().collect::<Vec<_>>());
-    let macro_style = theme::current().macro_style();
+    let found_style = theme.button_style(if replacing {
+        theme.success
+    } else {
+        theme.warning
+    });
+    // `//` and `/* */` comments of a card field are quiet; `{{char}}`,
+    // `{{user}}` and the other template macros stand out in the primary
+    // colour. Both are drawn in every modal text editor.
+    let comments = if m.input.comments_enabled() {
+        crate::cardedit::comment_ranges(&view)
+    } else {
+        Vec::new()
+    };
+    let note_style = Style::default().fg(theme.muted);
+    let macros = ui::macro_ranges(&view_chars);
+    let macro_style = theme.macro_style();
+    let any_style = sel.is_some()
+        || !found.is_empty()
+        || !comments.is_empty()
+        || !marks.is_empty()
+        || !macros.is_empty();
     let mut shown: Vec<Line> = Vec::new();
     for r in m.scroll..(m.scroll + rows).min(lines.len()) {
-        // Only a row with a selection, a mark or a macro needs its own spans.
-        let row_end = starts[r] + lines[r].chars().count();
-        let has_macro = macros
-            .iter()
-            .any(|&(a, b)| a < row_end && b > starts[r]);
-        if sel.is_some() || !marks.is_empty() || has_macro {
+        if any_style {
             let mut spans: Vec<Span> = Vec::new();
             let mut buf = String::new();
             let mut cur = Style::default();
@@ -1017,6 +1074,10 @@ pub(crate) fn draw_multi_marked(
                 let i = starts[r] + j;
                 let st = if sel.is_some_and(|(a, b)| i >= a && i < b) {
                     hi
+                } else if found.iter().any(|&(a, b)| i >= a && i < b) {
+                    found_style
+                } else if comments.iter().any(|&(a, b)| i >= a && i < b) {
+                    note_style
                 } else if marks.iter().any(|&(a, b)| i >= a && i < b) {
                     wrong
                 } else if macros.iter().any(|&(a, b)| i >= a && i < b) {
@@ -1060,21 +1121,25 @@ pub(crate) fn draw_multi_marked(
         }
     };
     let bstyle = match &m.note {
-        Some((_, true)) if !command => Style::default().fg(theme::error()),
-        Some((_, false)) if !command => Style::default().fg(theme::success()),
-        _ => Style::default().fg(theme::muted()),
+        Some((_, true)) if !command => Style::default().fg(theme.error),
+        Some((_, false)) if !command => Style::default().fg(theme.success),
+        _ => Style::default().fg(theme.muted),
     };
-        shown.push(Line::from(Span::styled(clip(&bottom, iw), bstyle)));
-        let mut block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(theme.border)
-            .border_style(Style::default().fg(theme.accent))
-            .title(format!(" {} ", title));
-        // The mode tag only exists with the vim modes on (config `vim.enabled`).
-        if vim {
-            block = block.title_bottom(Line::from(mode_tag(&m.input)));
-        }
-        f.render_widget(Paragraph::new(shown).block(block), rect);
+    shown.push(Line::from(Span::styled(clip(&bottom, iw), bstyle)));
+    let title = match ui::scroll_indicator(m.scroll, rows, lines.len()) {
+        Some(info) => format!("{title} \u{b7} {info}"),
+        None => title.to_string(),
+    };
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(theme.border)
+        .border_style(Style::default().fg(theme.accent))
+        .title(format!(" {} ", title));
+    // The mode tag only exists with the vim modes on (config `vim.enabled`).
+    if vim {
+        block = block.title_bottom(Line::from(mode_tag(&m.input)));
+    }
+    f.render_widget(Paragraph::new(shown).block(block), rect);
     let (ox, oy) = (1, 1);
     if command {
         let col = ox as usize + dwidth(m.input.command_text());
@@ -1083,13 +1148,17 @@ pub(crate) fn draw_multi_marked(
             rect.y + oy + rows as u16,
         ));
         (None, rect)
-    } else {
+    } else if cr >= m.scroll && cr < m.scroll + rows {
         let at = (
             rect.x + ox + cc.min(iw) as u16,
-            rect.y + oy + (cr - m.scroll.min(cr)) as u16,
+            rect.y + oy + (cr - m.scroll) as u16,
         );
         f.set_cursor_position(at);
         (Some(at), rect)
+    } else {
+        // The wheel scrolled the cursor out of view; it comes back on the
+        // next key press.
+        (None, rect)
     }
 }
 
@@ -1187,11 +1256,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if !detail.is_empty() {
         let lines: Vec<Line> = detail
             .into_iter()
-            .map(|l| {
-                Line::from(Span::styled(
-                    format!(" {}", l),
-                    Style::default().fg(theme::soft()),
-                ))
+            .map(|mut line| {
+                line.spans.insert(0, Span::raw(" "));
+                line
             })
             .collect();
         f.render_widget(Paragraph::new(lines), chunks[3]);
@@ -1405,6 +1472,67 @@ mod tests {
         assert_eq!(wrap_rows(&chars("abcdefg"), 5), vec![(0, 5), (5, 7)]);
         // a full row leaves a row for the cursor
         assert_eq!(wrap_rows(&chars("abcde"), 5), vec![(0, 5), (5, 5)]);
+    }
+
+    #[test]
+    fn modal_text_window_colours_comments_and_macros_and_scrolls() {
+        let mut text = "{{char}} // comment".to_string();
+        for i in 0..30 {
+            text.push_str(&format!("\nline {i}"));
+        }
+        let mut m = MultiEdit::open(&Input::default(), text, false);
+        m.input.set_comments(true);
+        let backend = ratatui::backend::TestBackend::new(80, 16);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let y = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("{{char}}"))
+            .expect("macro row");
+        let row = row_text(y);
+        let x = row.find("{{char}}").unwrap() as u16;
+        let t = theme::current();
+        assert_eq!(buf[(x, y)].fg, t.macro_style().fg.unwrap());
+        let c = row.find("//").unwrap() as u16;
+        assert_eq!(buf[(c, y)].fg, t.muted);
+        // The title carries the scroll position when the text overflows.
+        let title_row = (0..4)
+            .map(row_text)
+            .find(|r| r.contains("note"))
+            .expect("modal title row");
+        assert!(title_row.contains("1/"), "scroll indicator: {title_row:?}");
+        let before = m.scroll;
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(multi_edit_mouse(&mut m, wheel));
+        assert!(m.scroll > before);
+        assert!(!m.follow, "wheel scrolls away from the cursor");
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let top = (0..4)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .find(|r| r.contains("note"))
+            .expect("modal title row after scroll");
+        assert!(top.contains(&format!("{}", m.scroll + 1)), "new scroll indicator: {top:?}");
     }
 
     #[test]

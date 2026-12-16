@@ -1352,12 +1352,14 @@ pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRen
         crate::ui::layout_input(&e.edit.input.text, e.edit.input.cursor, iw.max(1));
     let rows = text_area.height as usize;
     let mut scroll = e.scroll;
-    if cr < scroll {
-        scroll = cr;
-    } else if cr >= scroll + rows {
-        scroll = cr + 1 - rows;
+    if e.follow {
+        if cr < scroll {
+            scroll = cr;
+        } else if cr >= scroll + rows {
+            scroll = cr + 1 - rows;
+        }
     }
-    scroll = scroll.min(lines.len().saturating_sub(1));
+    scroll = scroll.min(lines.len().saturating_sub(rows.max(1)));
     let sel = e.edit.input.selection();
     let hi = theme.highlight();
     let macros = crate::ui::macro_ranges(&e.edit.input.text.chars().collect::<Vec<_>>());
@@ -1403,10 +1405,12 @@ pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRen
         let col = rect.x + 1 + bottom_cols.min(rect.width.saturating_sub(2) as usize) as u16;
         f.set_cursor_position((col.min(rect.x + rect.width.saturating_sub(1)), rect.y + rect.height - 1));
     } else {
-        f.set_cursor_position((
-            text_area.x + cc.min(iw) as u16,
-            text_area.y + (cr - scroll.min(cr)) as u16,
-        ));
+        if cr >= scroll && cr < scroll + rows {
+            f.set_cursor_position((
+                text_area.x + cc.min(iw) as u16,
+                text_area.y + (cr - scroll) as u16,
+            ));
+        }
     }
     GreetEditRender {
         window: rect,

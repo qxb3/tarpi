@@ -202,6 +202,24 @@ pub fn input_row(
     Line::from(spans)
 }
 
+/// Wrap `text` to `width` columns and style it like the modal text editor:
+/// `base` for ordinary text, `comments` muted and `{{macros}}` in the theme's
+/// primary colour. The full-screen editors use this for their preview panes.
+pub fn text_preview_rows(
+    text: &str,
+    width: usize,
+    base: Style,
+    comments: &[(usize, usize)],
+) -> Vec<Line<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let macros = macro_ranges(&chars);
+    let (rows, _, starts) = layout_input(text, 0, width.max(1));
+    rows.iter()
+        .enumerate()
+        .map(|(r, row)| comment_row(row, starts[r], base, comments, &macros))
+        .collect()
+}
+
 /// One display row of a card field that is not being edited, with `//` and
 /// `/* */` notes drawn muted (`comment` holds their char ranges) and
 /// `{{macros}}` in the primary colour (`macros` holds their char ranges).

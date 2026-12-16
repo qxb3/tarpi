@@ -19,7 +19,8 @@
 
 use crate::app::SpellMenu;
 use crate::fmttui::{
-    centered, clip, draw_multi, draw_multi_marked, multi_edit_key, EditEnd, MultiEdit,
+    centered, clip, draw_multi, draw_multi_marked, multi_edit_key, multi_edit_mouse, EditEnd,
+    MultiEdit,
 };
 use crate::input::{Input, Mode};
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
@@ -1639,6 +1640,10 @@ impl Tui {
                 }
             }
         }
+        if let Modal::Edit(edit, _) = &mut self.modal {
+            multi_edit_mouse(edit, m);
+            return;
+        }
         if !matches!(self.modal, Modal::None) {
             return;
         }
@@ -2209,17 +2214,19 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if detail_h > 0 {
         let text = t.detail();
         if !text.trim().is_empty() {
-            f.render_widget(
-                Paragraph::new(text)
-                    .wrap(Wrap { trim: false })
-                    .style(Style::default().fg(theme::soft())),
-                Rect::new(
-                    chunks[3].x + 1,
-                    chunks[3].y,
-                    chunks[3].width.saturating_sub(2),
-                    chunks[3].height,
-                ),
+            let area = Rect::new(
+                chunks[3].x + 1,
+                chunks[3].y,
+                chunks[3].width.saturating_sub(2),
+                chunks[3].height,
             );
+            let lines = crate::ui::text_preview_rows(
+                &text,
+                area.width as usize,
+                Style::default().fg(theme::soft()),
+                &[],
+            );
+            f.render_widget(Paragraph::new(lines), area);
         }
     }
 
