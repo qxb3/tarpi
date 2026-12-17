@@ -91,6 +91,19 @@ pub fn sync_greetings(
     true
 }
 
+/// Put a newly written greeting into the chat: add a swipe to an existing
+/// greeting message, or create the chat's first message when the card had no
+/// greeting yet (the chat starts empty then).
+pub(super) fn apply_new_greeting(state: &mut ChatState, name: &str, text: &str) {
+    if let Some(m) = state.first_message_mut() {
+        chat::add_greeting_swipes(m, std::slice::from_ref(&text.to_string()));
+        let new_idx = m["swipes"].as_array().map(|a| a.len()).unwrap_or(1) - 1;
+        chat::set_swipe(m, new_idx);
+    } else {
+        state.push_message(chat::greeting_message(name, &[text.to_string()]));
+    }
+}
+
 impl App {
     /// Which card greeting message `idx` shows: only the very first chat
     /// message can be one. The text it shows is matched against the card's
@@ -249,17 +262,15 @@ impl App {
             self.set_status("finish what you are doing first, then /new-greeting", false);
             return;
         }
-        let Some(first) = self.chat_session.chat.messages().first() else {
-            self.set_status("this chat has no greeting to add to", false);
-            return;
-        };
-        if chat::is_user(first)
-            || chat::is_system(first)
-            || chat::is_generated(first)
-            || chat::branch_pos(first).is_some()
-        {
-            self.set_status("/new-greeting works on the chat's greeting, not on a reply or a summary", false);
-            return;
+        if let Some(first) = self.chat_session.chat.messages().first() {
+            if chat::is_user(first)
+                || chat::is_system(first)
+                || chat::is_generated(first)
+                || chat::branch_pos(first).is_some()
+            {
+                self.set_status("/new-greeting works on the chat's greeting, not on a reply or a summary", false);
+                return;
+            }
         }
         self.ui.windows.set_greet_edit(Some(crate::greetedit::GreetEdit::new(&self.chat_session.input)));
     }
@@ -288,12 +299,8 @@ impl App {
                 }
                 match self.write_greeting_to_card(GreetingSlot::New, &text).await {
                     Ok(()) => {
-                        if let Some(m) = self.chat_session.chat.first_message_mut() {
-                            chat::add_greeting_swipes(m, std::slice::from_ref(&text));
-                            let new_idx =
-                                m["swipes"].as_array().map(|a| a.len()).unwrap_or(1) - 1;
-                            chat::set_swipe(m, new_idx);
-                        }
+                        let name = self.chat_session.character.name.clone();
+                        apply_new_greeting(&mut self.chat_session.chat, &name, &text);
                         self.save().await;
                         self.set_status(
                             format!(
@@ -469,5 +476,42 @@ mod tests {
     #[test]
     fn a_comment_only_greeting_is_no_greeting() {
         assert!(make_greeting(&card("// note only", &[]), "U", "").is_none());
+    }
+
+    #[test]
+    fn a_new_greeting_creates_the_first_message_when_the_chat_is_empty() {
+        let mut st = ChatState::new_empty("Al.png", "Al", "Al01");
+        assert!(st.messages().is_empty());
+        apply_new_greeting(&mut st, "Al", "Hello from nowhere.");
+        assert_eq!(st.messages().len(), 1);
+        let m = &st.messages()[0];
+        assert_eq!(chat::mes(m), "Hello from nowhere.");
+        assert_eq!(m["name"], "Al");
+        assert_eq!(m["swipes"], serde_json::json!(["Hello from nowhere."]));
+        assert_eq!(m["swipe_id"], 0);
+    }
+
+    #[test]
+    fn a_new_greeting_becomes_the_current_swipe_of_an_existing_greeting() {
+        let mut st = ChatState::new_empty("Al.png", "Al", "Al01");
+        st.push_message(chat::greeting_message("Al", &["First.".to_string()]));
+        apply_new_greeting(&mut st, "Al", "Second.");
+        let m = &st.messages()[0];
+        assert_eq!(st.messages().len(), 1);
+        assert_eq!(chat::mes(m), "Second.");
+        assert_eq!(m["swipes"], serde_json::json!(["First.", "Second."]));
+        assert_eq!(m["swipe_id"], 1);
+    }
+
+    #[tokio::test]
+    async fn slash_new_greeting_opens_when_the_chat_has_no_greeting_yet() {
+        let chat = ChatState::new_empty("Al.png", "Al", "Al01");
+        let mut app = App::for_test(
+            serde_json::json!({}),
+            card("", &[]),
+            chat,
+        );
+        app.new_greeting().await;
+        assert!(app.ui.windows.greet_edit().is_some());
     }
 }
