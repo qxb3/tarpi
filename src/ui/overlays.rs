@@ -138,21 +138,25 @@ impl CommandMenu<'_> {
             )));
         }
         let inner = panel.frame(f, rect, theme);
-        let mut out_rows: Vec<Line<'static>> = Vec::new();
+        let hover = self.app.hover_pos();
         for (line_i, row) in menu.iter().enumerate().skip(first).take(shown_lines) {
             let y = inner.y + (line_i - first) as u16;
+            let row_rect = Rect::new(inner.x, y, inner.width, 1);
             match row {
                 MenuRow::Header(title) => {
-                    out_rows.push(Line::from(Span::styled(
-                        fit_cols(&format!("  {}", title.to_uppercase()), iw),
-                        Style::default()
-                            .fg(theme.muted)
-                            .add_modifier(Modifier::BOLD),
-                    )));
+                    f.render_widget(
+                        Paragraph::new(Line::from(Span::styled(
+                            fit_cols(&format!("  {}", title.to_uppercase()), iw),
+                            Style::default()
+                                .fg(theme.muted)
+                                .add_modifier(Modifier::BOLD),
+                        ))),
+                        row_rect,
+                    );
                 }
                 MenuRow::Entry(n) => {
                     let c = list[*n];
-                    out_rows.push(menu_line(
+                    let line = menu_line(
                         &label(c),
                         c.desc,
                         theme.fg,
@@ -160,12 +164,14 @@ impl CommandMenu<'_> {
                         iw,
                         *n == sel,
                         theme,
-                    ));
+                    );
+                    let mut button =
+                        Button::row(line).hovered(is_hovered(row_rect, hover));
+                    button.render(f, row_rect);
                     self.layout.comp_rows.push((y, c.name));
                 }
             }
         }
-        f.render_widget(Paragraph::new(out_rows), inner);
         self.layout.comp_area = rect;
     }
 }
@@ -228,10 +234,12 @@ impl CommandMenu<'_> {
             )));
         }
         let inner = panel.frame(f, rect, theme);
-        let mut rows: Vec<Line<'static>> = Vec::new();
+        let hover = self.app.hover_pos();
         for (n, e) in list.iter().enumerate().skip(first).take(shown) {
             let color = if e.is_dir { theme.accent } else { theme.fg };
-            rows.push(menu_line(
+            let y = inner.y + (n - first) as u16;
+            let row_rect = Rect::new(inner.x, y, inner.width, 1);
+            let line = menu_line(
                 &label(e),
                 &desc(e),
                 color,
@@ -239,10 +247,11 @@ impl CommandMenu<'_> {
                 iw,
                 n == sel,
                 theme,
-            ));
-            self.layout.path_rows.push((inner.y + (n - first) as u16, n));
+            );
+            let mut button = Button::row(line).hovered(is_hovered(row_rect, hover));
+            button.render(f, row_rect);
+            self.layout.path_rows.push((y, n));
         }
-        f.render_widget(Paragraph::new(rows), inner);
         self.layout.comp_area = rect;
     }
 }
@@ -314,7 +323,9 @@ impl SpellMenuView<'_> {
             Some(m) => m,
             None => return,
         };
-        if let Some((rect, hits)) = place_spell_menu(f, menu, place) {
+        if let Some((rect, hits)) =
+            place_spell_menu(f, menu, place, self.app.hover_pos())
+        {
             self.layout.spell_area = rect;
             self.layout.spell_rows = hits;
         }
@@ -327,6 +338,7 @@ pub fn place_spell_menu(
     f: &mut Frame,
     menu: &crate::app::SpellMenu,
     place: SpellPlace,
+    hover: Option<Position>,
 ) -> Option<(Rect, Vec<(u16, usize)>)> {
     let theme = theme::current();
     let screen = f.area();
@@ -394,21 +406,15 @@ pub fn place_spell_menu(
             Style::default().fg(theme.muted),
         )));
     let inner = panel.frame(f, rect, theme);
-    let mut rows: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<(u16, usize)> = Vec::new();
     for (n, s) in menu.sugg.iter().enumerate().skip(first).take(shown) {
-        rows.push(menu_line(
-            s,
-            "",
-            theme.accent,
-            0,
-            iw,
-            n == menu.sel,
-            theme,
-        ));
-        hits.push((inner.y + (n - first) as u16, n));
+        let y = inner.y + (n - first) as u16;
+        let row_rect = Rect::new(inner.x, y, inner.width, 1);
+        let line = menu_line(s, "", theme.accent, 0, iw, n == menu.sel, theme);
+        let mut button = Button::row(line).hovered(is_hovered(row_rect, hover));
+        button.render(f, row_rect);
+        hits.push((y, n));
     }
-    f.render_widget(Paragraph::new(rows), inner);
     Some((rect, hits))
 }
 
@@ -667,7 +673,12 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
 /// The `/search` window: a quiet full-screen shell over the current chat with
 /// a live query line, one row per matching message (speaker and context with
 /// the matched terms highlighted), selection and a jump hint footer.
-pub fn draw_search(f: &mut Frame, area: Rect, s: &ChatSearch) -> SearchRender {
+pub fn draw_search(
+    f: &mut Frame,
+    area: Rect,
+    s: &ChatSearch,
+    hover: Option<Position>,
+) -> SearchRender {
     let theme = theme::current();
     let mut out = SearchRender {
         rows: s.rows,
@@ -741,21 +752,23 @@ pub fn draw_search(f: &mut Frame, area: Rect, s: &ChatSearch) -> SearchRender {
     out.page = rows_n.max(1);
     out.sel = sel;
 
-    let mut lines: Vec<Line<'static>> = Vec::new();
     let dim = Style::default().fg(theme.muted);
     if s.query.trim().is_empty() {
-        lines.push(Line::from(Span::styled(
-            " type to search this chat",
-            dim,
-        )));
+        f.render_widget(
+            Paragraph::new(Span::styled(" type to search this chat", dim)),
+            content_area,
+        );
     } else if total == 0 {
-        lines.push(Line::from(Span::styled(
-            fit_cols(
-                &format!(" no messages match \"{}\"", s.query.trim()),
-                iw,
-            ),
-            dim,
-        )));
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                fit_cols(
+                    &format!(" no messages match \"{}\"", s.query.trim()),
+                    iw,
+                ),
+                dim,
+            )),
+            content_area,
+        );
     } else {
         for (i, hit) in s.hits.iter().enumerate().skip(first).take(rows_n) {
             let selected = i == sel;
@@ -767,9 +780,7 @@ pub fn draw_search(f: &mut Frame, area: Rect, s: &ChatSearch) -> SearchRender {
             );
             let lead_w = cols_of(&lead);
             let sep = if iw >= lead_w + 3 { "  " } else { "" };
-            let avail = iw
-                .saturating_sub(lead_w + cols_of(sep))
-                .max(1);
+            let avail = iw.saturating_sub(lead_w + cols_of(sep)).max(1);
             let (snip, marks) = hit.snippet(avail);
             let lead_style = if selected {
                 theme.menu_selected()
@@ -810,10 +821,17 @@ pub fn draw_search(f: &mut Frame, area: Rect, s: &ChatSearch) -> SearchRender {
                     base_style,
                 ));
             }
-            lines.push(Line::from(spans));
+            let row_rect = Rect::new(
+                content_area.x,
+                content_area.y + (i - first) as u16,
+                content_area.width,
+                1,
+            );
+            let mut button =
+                Button::row(Line::from(spans)).hovered(is_hovered(row_rect, hover));
+            button.render(f, row_rect);
         }
     }
-    f.render_widget(Paragraph::new(lines), content_area);
 
     // Footer: how to drive the window, and which results are showing.
     let footer = Rect::new(area.x, footer_y, area.width, 1);
@@ -891,6 +909,7 @@ fn draw_picker_rows(
     p: &Picker,
     vis: &[usize],
     out: &mut PickerRender,
+    hover: Option<Position>,
 ) {
     let theme = theme::current();
     let rows_n = list.height as usize;
@@ -915,12 +934,15 @@ fn draw_picker_rows(
 
     // Entries.
     let cols = list.width as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
     if vis.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  nothing to choose",
-            Style::default().fg(theme.muted),
-        )));
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "  nothing to choose",
+                Style::default().fg(theme.muted),
+            ))),
+            list,
+        );
+        return;
     }
     for (i, &idx) in vis.iter().enumerate().skip(first).take(rows_n) {
         let it = &p.items[idx];
@@ -935,7 +957,7 @@ fn draw_picker_rows(
             String::new()
         };
         // One quiet selection language: `›` marker + accent/bold label,
-        // quiet muted detail; no full-width reverse fill.
+        // quiet muted detail; a hovered row gets the shared button highlight.
         let base = if selected {
             theme.menu_selected()
         } else {
@@ -943,19 +965,26 @@ fn draw_picker_rows(
         };
         let dim = Style::default().fg(theme.muted);
         let pad = " ".repeat(cols.saturating_sub(used + cols_of(&detail)));
-        lines.push(Line::from(vec![
+        let line = Line::from(vec![
             Span::styled(left, base),
             Span::styled(detail, dim),
             Span::raw(pad),
-        ]));
+        ]);
+        let row_rect = Rect::new(list.x, list.y + (i - first) as u16, list.width, 1);
+        let mut button = Button::row(line).hovered(is_hovered(row_rect, hover));
+        button.render(f, row_rect);
     }
-    f.render_widget(Paragraph::new(lines), list);
 }
 
 /// The start-up character screen: no border, the TARPI mark centred in the
 /// middle of the screen (`ta` and `i` muted, `rp` bright), a gap under it,
 /// and the character list below. Esc quits instead of cancelling.
-fn draw_startup_picker(f: &mut Frame, area: Rect, p: &Picker) -> PickerRender {
+fn draw_startup_picker(
+    f: &mut Frame,
+    area: Rect,
+    p: &Picker,
+    hover: Option<Position>,
+) -> PickerRender {
     let theme = theme::current();
     let vis = p.visible();
     let mut out = PickerRender {
@@ -1068,7 +1097,7 @@ fn draw_startup_picker(f: &mut Frame, area: Rect, p: &Picker) -> PickerRender {
         .max(1) as u16;
     let list_x = area.x + area.width.saturating_sub(list_w) / 2;
     let list = Rect::new(list_x, list_y, list_w, list_h);
-    draw_picker_rows(f, list, p, &vis, &mut out);
+    draw_picker_rows(f, list, p, &vis, &mut out, hover);
 
     if foot_n > 0 {
         let lines: Vec<Line<'static>> = foot_lines
@@ -1095,9 +1124,15 @@ fn draw_startup_picker(f: &mut Frame, area: Rect, p: &Picker) -> PickerRender {
 /// entries, with the keys on the bottom edge.
 /// `full`: the start-up character screen (no border, the mark above the
 /// list) instead of a centred box, and Esc quits instead of cancelling.
-pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerRender {
+pub fn draw_picker(
+    f: &mut Frame,
+    area: Rect,
+    p: &Picker,
+    full: bool,
+    hover: Option<Position>,
+) -> PickerRender {
     if full {
-        return draw_startup_picker(f, area, p);
+        return draw_startup_picker(f, area, p, hover);
     }
     let theme = theme::current();
     let vis = p.visible();
@@ -1162,13 +1197,18 @@ pub fn draw_picker(f: &mut Frame, area: Rect, p: &Picker, full: bool) -> PickerR
             .collect();
         f.render_widget(Paragraph::new(lines), fr);
     }
-    draw_picker_rows(f, list, p, &vis, &mut out);
+    draw_picker_rows(f, list, p, &vis, &mut out, hover);
     out
 }
 
 // ------------------------------------------------------------ position
 
-pub fn draw_pos_edit(f: &mut Frame, area: Rect, e: &PosEdit) -> PosEditRender {
+pub fn draw_pos_edit(
+    f: &mut Frame,
+    area: Rect,
+    e: &PosEdit,
+    hover: Option<Position>,
+) -> PosEditRender {
         let theme = theme::current();
         let rows = e.rows();
         let w = area.width.min(64);
@@ -1205,8 +1245,7 @@ pub fn draw_pos_edit(f: &mut Frame, area: Rect, e: &PosEdit) -> PosEditRender {
         };
         let shown = (rows.len() as u16).min(inner.height);
 
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        for r in rows.iter().take(shown as usize) {
+        for (i, r) in rows.iter().take(shown as usize).enumerate() {
             let selected = *r == e.sel;
             let value = match r {
                 posedit::Row::Position => posedit::position_name(e.position),
@@ -1227,20 +1266,27 @@ pub fn draw_pos_edit(f: &mut Frame, area: Rect, e: &PosEdit) -> PosEditRender {
             } else {
                 Style::default()
             };
-            lines.push(Line::from(Span::styled(text, style)));
+            let row_rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+            let mut button = Button::row(Line::from(Span::styled(text, style)))
+                .hovered(is_hovered(row_rect, hover));
+            button.render(f, row_rect);
         }
         // An empty row, then what the chosen position does.
-        if inner.height as usize > lines.len() + 1 {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                fit_cols(
-                    &format!("  {}", posedit::position_note(e.position, e.depth, e.role)),
-                    cols,
-                ),
-                Style::default().fg(theme.muted),
-            )));
+        if inner.height as usize > rows.len() + 1 {
+            let note_y = inner.y + rows.len() as u16 + 1;
+            if note_y < inner.y + inner.height {
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        fit_cols(
+                            &format!("  {}", posedit::position_note(e.position, e.depth, e.role)),
+                            cols,
+                        ),
+                        Style::default().fg(theme.muted),
+                    )),
+                    Rect::new(inner.x, note_y, inner.width, 1),
+                );
+            }
         }
-        f.render_widget(Paragraph::new(lines), inner);
         out
 }
 // ----------------------------------------------------------------- asks

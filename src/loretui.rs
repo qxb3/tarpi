@@ -27,7 +27,10 @@ use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
 use crate::spell::Checker;
 use crate::theme;
 use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
-use crate::ui::{modal_backdrop, place_spell_menu, render_status_line, screen_panel, SpellPlace};
+use crate::ui::{
+    is_hovered, modal_backdrop, place_spell_menu, render_status_line, screen_panel, Button,
+    Component, SpellPlace,
+};
 use anyhow::Result;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -295,6 +298,8 @@ struct Tui {
     char_name: String,
     /// Spell checking of the text windows (`None`: switched off).
     spell: Option<LoreSpell>,
+    /// The pointer position from the last mouse event, for hover highlights.
+    hover: Option<Position>,
 }
 
 /// A list as it is typed in a window: the items joined with `, `. An item
@@ -439,6 +444,7 @@ impl Tui {
             avatar: avatar.to_string(),
             char_name: char_name.to_string(),
             spell: None,
+            hover: None,
         };
         t.cfg.copy_config(cfg);
         t.reload();
@@ -1623,6 +1629,10 @@ impl Tui {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        self.hover = Some(Position::new(m.column, m.row));
+        if matches!(m.kind, MouseEventKind::Moved) {
+            return;
+        }
         // A click on a suggestion of the spelling menu picks it.
         if let (Modal::Edit(w, _), Some(sp)) = (&mut self.modal, self.spell.as_mut()) {
             if sp.menu.is_some() {
@@ -2173,10 +2183,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     }
     keep_row_visible(t.follow, &mut t.scroll, selected, first, count, h);
     let end = (t.scroll + h).min(count);
-    let lines: Vec<Line> = match t.screen {
+    let modal_open = matches!(t.modal, Modal::None);
+    let mut draw_rows: Vec<(usize, Line<'static>)> = Vec::new();
+    match t.screen {
         Screen::Books => {
             if t.books.is_empty() {
-                vec![
+                let lines = vec![
                     Line::from(""),
                     Line::from(Span::styled(
                         "No lorebooks yet.".to_string(),
@@ -2190,25 +2202,39 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                         "  c  copy the lorebook that is inside a character's card".to_string(),
                         Style::default().fg(theme::muted()),
                     )),
-                ]
+                ];
+                f.render_widget(Paragraph::new(lines), inner);
             } else {
-                (t.scroll..end).map(|i| t.books_line(i, w)).collect()
+                for i in t.scroll..end {
+                    draw_rows.push((i, t.books_line(i, w)));
+                }
             }
         }
         Screen::Book => {
             let rows = t.book_rows();
-            (t.scroll..end)
-                .filter_map(|i| rows.get(i).map(|r| t.book_line(*r, i, w)))
-                .collect()
+            for i in t.scroll..end {
+                if let Some(r) = rows.get(i) {
+                    draw_rows.push((i, t.book_line(*r, i, w)));
+                }
+            }
         }
         Screen::Entry => {
             let fields = t.entry_fields();
-            (t.scroll..end)
-                .filter_map(|i| fields.get(i).map(|fl| t.field_line(*fl, i, w)))
-                .collect()
+            for i in t.scroll..end {
+                if let Some(fl) = fields.get(i) {
+                    draw_rows.push((i, t.field_line(*fl, i, w)));
+                }
+            }
         }
-    };
-    f.render_widget(Paragraph::new(lines), inner);
+    }
+    for (i, line) in draw_rows {
+        let y = inner.y + (i - t.scroll) as u16;
+        let row_rect = Rect::new(inner.x, y, inner.width, 1);
+        let clickable = modal_open && t.selectable(i);
+        let mut button =
+            Button::row(line).hovered(clickable && is_hovered(row_rect, t.hover));
+        button.render(f, row_rect);
+    }
 
     // ---- the text of the selected entry / the book's description
     if detail_h > 0 {
@@ -2319,7 +2345,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     // The suggestions sit at the text cursor.
                     if let (Some(menu), Some((cx, cy))) = (sp.menu.as_ref(), cursor) {
                         if let Some((rect, hits)) =
-                            place_spell_menu(f, menu, SpellPlace::At(cx, cy))
+                            place_spell_menu(f, menu, SpellPlace::At(cx, cy), t.hover)
                         {
                             sp.area = rect;
                             sp.rows = hits;

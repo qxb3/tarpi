@@ -42,7 +42,9 @@ pub use self::prose::{
 };
 pub use self::frame::*;
 pub use self::text::{fit_cols, macro_ranges, scroll_indicator, term_cols, wrap_rows};
-pub use self::widgets::{modal_backdrop, render_line, render_status_line, screen_panel};
+pub use self::widgets::{
+    is_hovered, modal_backdrop, render_line, render_status_line, screen_panel, Button, Component,
+};
 
 use self::overlays::{
     draw_greet_ask, draw_greet_edit, draw_image_modal, draw_import_ask, draw_lore_ask,
@@ -71,12 +73,13 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         return frame;
     }
     let active = app.ui.windows.active_modal();
+    let hover = app.hover_pos();
     // Start-up (see `App::startup_pick`): the character window is the whole
     // screen; no title bar, chat or input box around it.
     if app.ui.startup_pick && active == Some(ActiveModal::Picker) {
         let rect = ActiveModal::Picker.rect(area, area, true);
         if let Some((_, p)) = app.ui.windows.picker() {
-            frame.modal = ModalRender::Picker(draw_picker(f, rect, p, true));
+            frame.modal = ModalRender::Picker(draw_picker(f, rect, p, true, hover));
             return frame;
         }
     }
@@ -93,7 +96,6 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
 
     // ---- windows: one dispatch, same priority as key and mouse handling
     let modal = areas.modal;
-    let hover = app.hover_pos();
     let overlay_open = active.is_some();
     // A modal blocks the whole screen behind it with a terminal-derived
     // wash: chat, transcript and composer never peek around its edges.
@@ -153,7 +155,7 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         }
         Some(ActiveModal::ChatSearch) => {
             if let Some(s) = app.ui.windows.search() {
-                frame.modal = ModalRender::Search(draw_search(f, modal, s));
+                frame.modal = ModalRender::Search(draw_search(f, modal, s, hover));
             }
         }
         Some(ActiveModal::PromptView) => {
@@ -179,13 +181,13 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         }
         Some(ActiveModal::PosEdit) => {
             if let Some(e) = app.ui.windows.pos_edit() {
-                frame.modal = ModalRender::PosEdit(draw_pos_edit(f, modal, e));
+                frame.modal = ModalRender::PosEdit(draw_pos_edit(f, modal, e, hover));
             }
         }
         Some(ActiveModal::Picker) => {
             let rect = ActiveModal::Picker.rect(modal, area, app.ui.startup_pick);
             if let Some((_, p)) = app.ui.windows.picker() {
-                frame.modal = ModalRender::Picker(draw_picker(f, rect, p, app.ui.startup_pick));
+                frame.modal = ModalRender::Picker(draw_picker(f, rect, p, app.ui.startup_pick, hover));
             }
         }
         None => {}

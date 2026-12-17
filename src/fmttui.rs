@@ -7,7 +7,7 @@ use crate::formatting::{self, Field, Formatting, Kind, Sec, FIELDS};
 use crate::input::{Input, Mode};
 use crate::theme;
 use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
-use crate::ui;
+use crate::ui::{self, is_hovered, Button, Component};
 use anyhow::Result;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -161,6 +161,8 @@ struct Tui {
     /// an External-lane job.
     pending_clipboard: Option<String>,
     save_requested: bool,
+    /// The pointer position from the last mouse event, for hover highlights.
+    hover: Option<Position>,
 }
 
 impl Tui {
@@ -193,6 +195,7 @@ impl Tui {
             rows_rect: Rect::default(),
             pending_clipboard: None,
             save_requested: false,
+            hover: None,
         }
     }
 
@@ -596,6 +599,11 @@ impl Tui {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        let pos = Position::new(m.column, m.row);
+        self.hover = Some(pos);
+        if matches!(m.kind, MouseEventKind::Moved) {
+            return;
+        }
         if let Modal::Multi(edit) = &mut self.modal {
             multi_edit_mouse(edit, m);
             return;
@@ -613,7 +621,7 @@ impl Tui {
                 self.scroll += 3;
             }
             MouseEventKind::Down(MouseButton::Left)
-                if self.rows_rect.contains(Position::new(m.column, m.row)) =>
+                if self.rows_rect.contains(pos) =>
             {
                 let r = self.scroll + (m.row - self.rows_rect.y) as usize;
                 if matches!(self.rows.get(r), Some(Row::Field(_))) {
@@ -1288,10 +1296,16 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         (w / 2).saturating_sub(2).max(8)
     };
     let end = (t.scroll + h).min(t.rows.len());
-    let lines: Vec<Line> = (t.scroll..end)
-        .map(|i| row_line(t, i, w, label_w))
-        .collect();
-    f.render_widget(Paragraph::new(lines), inner);
+    let rows_open = matches!(t.modal, Modal::None);
+    for i in t.scroll..end {
+        let clickable = matches!(t.rows.get(i), Some(Row::Field(_)));
+        let line = row_line(t, i, w, label_w);
+        let y = inner.y + (i - t.scroll) as u16;
+        let row_rect = Rect::new(inner.x, y, inner.width, 1);
+        let mut button = Button::row(line)
+            .hovered(rows_open && clickable && is_hovered(row_rect, t.hover));
+        button.render(f, row_rect);
+    }
 
     // ---- full value of the selected text
     if !detail.is_empty() {

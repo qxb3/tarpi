@@ -4,13 +4,13 @@
 
 use super::frame::PresetRender;
 use super::text::{fit_cols, scroll_indicator};
-use super::widgets::render_status_line;
+use super::widgets::{is_hovered, render_status_line, Button, Component};
 use crate::app::{PresetScreen, PresetScreenKind};
 use crate::conn::Provider;
 use crate::preset::PromptBlock;
 use crate::theme;
 use ratatui::{
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
@@ -92,6 +92,7 @@ pub fn draw_preset_screen(
     fallback: Option<&crate::preset::Preset>,
     provider: Option<&dyn Provider>,
     form_rows: &[String],
+    hover: Option<Position>,
 ) -> PresetRender {
     // Borrow, don't clone: the screen's snapshot when present (viewing
     // without activating), else the active preset as fallback.
@@ -186,17 +187,20 @@ pub fn draw_preset_screen(
     }
     scroll = scroll.min(rows.len().saturating_sub(avail));
     let width = area.width.saturating_sub(2) as usize;
-    let mut lines: Vec<Line> = Vec::new();
+    let content_area = Rect::new(area.x + 1, content_y, width as u16, avail as u16);
     if rows.is_empty() {
-        lines.push(Line::from(Span::styled(
-            match screen.kind {
-                PresetScreenKind::Form => "the preset form",
-                PresetScreenKind::Blocks => "no blocks match",
-                PresetScreenKind::Vars => "this preset text sets no variables",
-                PresetScreenKind::Lint => "nothing to report",
-            },
-            Style::default().fg(theme.muted),
-        )));
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                match screen.kind {
+                    PresetScreenKind::Form => "the preset form",
+                    PresetScreenKind::Blocks => "no blocks match",
+                    PresetScreenKind::Vars => "this preset text sets no variables",
+                    PresetScreenKind::Lint => "nothing to report",
+                },
+                Style::default().fg(theme.muted),
+            )),
+            content_area,
+        );
     }
     for (i, row) in rows.iter().enumerate().skip(scroll).take(avail) {
         let marker = if i == sel { "\u{203a} " } else { "  " };
@@ -212,10 +216,17 @@ pub fn draw_preset_screen(
         } else {
             Style::default().fg(theme.fg)
         };
-        lines.push(Line::from(Span::styled(text, style)));
+        let row_rect = Rect::new(
+            content_area.x,
+            content_y + (i - scroll) as u16,
+            width as u16,
+            1,
+        );
+        let clickable = screen.kind == PresetScreenKind::Form;
+        let mut button = Button::row(Line::from(Span::styled(text, style)))
+            .hovered(clickable && is_hovered(row_rect, hover));
+        button.render(f, row_rect);
     }
-    let content_area = Rect::new(area.x + 1, content_y, width as u16, avail as u16);
-    f.render_widget(Paragraph::new(lines), content_area);
 
     let footer = Rect::new(area.x, footer_y, area.width, 1);
     let (footer_span, footer_style) = if let Some(id) = &screen.confirm_delete {

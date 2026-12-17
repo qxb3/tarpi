@@ -14,7 +14,7 @@ use crate::preset;
 use crate::services::Services;
 use crate::theme;
 use crate::tui::keep_row_visible;
-use crate::ui::{fit_cols, render_status_line};
+use crate::ui::{fit_cols, is_hovered, render_status_line, Button, Component};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
@@ -474,6 +474,8 @@ struct Tui {
     quit: bool,
     activated: Option<String>,
     edited_active: bool,
+    /// The pointer position from the last mouse event, for hover highlights.
+    hover: Option<Position>,
 }
 
 impl Tui {
@@ -613,6 +615,7 @@ impl PresetsScreen {
             quit: false,
             activated: None,
             edited_active: false,
+            hover: None,
         };
         t.rebuild_list();
         t.select_current();
@@ -685,6 +688,10 @@ impl PresetsScreen {
 
     async fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
         if self.t.quit {
+            return None;
+        }
+        self.t.hover = Some(Position::new(m.column, m.row));
+        if matches!(m.kind, MouseEventKind::Moved) {
             return None;
         }
         if let Some(tb) = self.t.text_edit.as_mut() {
@@ -1794,13 +1801,15 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         );
         return;
     }
+    let hover = t.hover;
     if let Some(edit) = t.edit.as_mut() {
         if let Some(be) = t.block_edit.as_mut() {
-            draw_block_page(f, area, edit, be);
+            draw_block_page(f, area, edit, be, hover);
         } else {
             let rows = edit.preset.as_ref().map(form_rows).unwrap_or_default();
             let provider = t.provider.map(|p| p as &dyn Provider);
-            let r = crate::ui::draw_preset_screen(f, area, edit, None, provider, &rows);
+            let r =
+                crate::ui::draw_preset_screen(f, area, edit, None, provider, &rows, hover);
             edit.page = r.page;
             edit.sel = r.sel;
             edit.scroll = r.scroll;
@@ -1815,7 +1824,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     draw_list(f, t);
 }
 
-fn draw_block_page(f: &mut Frame, area: Rect, edit: &PresetScreen, be: &mut BlockEdit) {
+fn draw_block_page(
+    f: &mut Frame,
+    area: Rect,
+    edit: &PresetScreen,
+    be: &mut BlockEdit,
+    hover: Option<Position>,
+) {
     let theme = theme::current();
     let preview_h = if area.height >= 18 { 4u16 } else { 0 };
     let chunks = Layout::vertical([
@@ -1869,7 +1884,6 @@ fn draw_block_page(f: &mut Frame, area: Rect, edit: &PresetScreen, be: &mut Bloc
     keep_row_visible(true, &mut be.scroll, be.sel, be.sel, count, inner_h);
     let end = (be.scroll + inner_h).min(count);
     let w = inner.width as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
     for (i, row) in rows
         .iter()
         .enumerate()
@@ -1885,9 +1899,13 @@ fn draw_block_page(f: &mut Frame, area: Rect, edit: &PresetScreen, be: &mut Bloc
         } else {
             Style::default().fg(theme.fg)
         };
-        lines.push(Line::from(Span::styled(text, style)));
+        let y = inner.y + (i - be.scroll) as u16;
+        let row_rect = Rect::new(inner.x, y, inner.width, 1);
+        let mut button =
+            Button::row(Line::from(Span::styled(text, style)))
+                .hovered(is_hovered(row_rect, hover));
+        button.render(f, row_rect);
     }
-    f.render_widget(Paragraph::new(lines), inner);
 
     if preview_h > 0 {
         let pv = Rect::new(
@@ -1977,8 +1995,8 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
     keep_row_visible(true, &mut t.scroll, sel, sel, count, h);
     let end = (t.scroll + h).min(count);
     let w = inner.width as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for (i, item) in t.items.iter().enumerate().skip(t.scroll).take(end.saturating_sub(t.scroll)) {
+    for i in t.scroll..end {
+        let item = &t.items[i];
         let selected = i == sel;
         let marker = if selected { "\u{203a} " } else { "  " };
         let star = if item.current { "* " } else { "" };
@@ -1997,13 +2015,16 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
         };
         let dim = Style::default().fg(theme.muted);
         let pad = " ".repeat(w.saturating_sub(used + detail.chars().count()));
-        lines.push(Line::from(vec![
+        let line = Line::from(vec![
             Span::styled(left, base),
             Span::styled(detail, dim),
             Span::raw(pad),
-        ]));
+        ]);
+        let y = inner.y + (i - t.scroll) as u16;
+        let row_rect = Rect::new(inner.x, y, inner.width, 1);
+        let mut button = Button::row(line).hovered(is_hovered(row_rect, t.hover));
+        button.render(f, row_rect);
     }
-    f.render_widget(Paragraph::new(lines), inner);
 
     let footer = chunks[3];
     if let Some(key) = &t.confirm {

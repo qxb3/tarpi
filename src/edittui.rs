@@ -15,7 +15,7 @@ use crate::services::Services;
 use crate::sysprompt;
 use crate::theme;
 use crate::tui::keep_row_visible;
-use crate::ui::{fit_cols, input_row, render_status_line, text_preview_rows};
+use crate::ui::{fit_cols, input_row, is_hovered, render_status_line, text_preview_rows, Button, Component};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
@@ -81,6 +81,8 @@ struct Form {
     note: Option<(String, bool)>,
     discard_armed: bool,
     text: Option<TextBox>,
+    /// The pointer position from the last mouse event, for hover highlights.
+    hover: Option<Position>,
 }
 
 impl Form {
@@ -102,6 +104,7 @@ impl Form {
             note: None,
             discard_armed: false,
             text: None,
+            hover: None,
         }
     }
 
@@ -311,6 +314,11 @@ impl Form {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        let pos = Position::new(m.column, m.row);
+        self.hover = Some(pos);
+        if matches!(m.kind, MouseEventKind::Moved) {
+            return;
+        }
         if let Some(tb) = self.text.as_mut() {
             multi_edit_mouse(&mut tb.m, m);
             return;
@@ -318,14 +326,11 @@ impl Form {
         match m.kind {
             MouseEventKind::ScrollUp => self.move_sel(-3),
             MouseEventKind::ScrollDown => self.move_sel(3),
-            MouseEventKind::Down(MouseButton::Left) => {
-                let pos = Position::new(m.column, m.row);
-                if self.rows_rect.contains(pos) {
-                    let idx = self.scroll + (m.row - self.rows_rect.y) as usize;
-                    self.set_sel(idx);
-                    self.discard_armed = false;
-                    self.note = None;
-                }
+            MouseEventKind::Down(MouseButton::Left) if self.rows_rect.contains(pos) => {
+                let idx = self.scroll + (pos.y - self.rows_rect.y) as usize;
+                self.set_sel(idx);
+                self.discard_armed = false;
+                self.note = None;
             }
             _ => {}
         }
@@ -386,7 +391,7 @@ impl Form {
         keep_row_visible(true, &mut self.scroll, self.sel, self.sel, count, h);
         let end = (self.scroll + h).min(count);
         let w = inner.width as usize;
-        let mut lines: Vec<Line<'static>> = Vec::new();
+        let rows_clickable = self.text.is_none();
         for i in self.scroll..end {
             let fld = &self.card.fields[i];
             let marker = if i == self.sel { "\u{203a} " } else { "  " };
@@ -405,36 +410,43 @@ impl Form {
                 Style::default().fg(theme.fg)
             };
             let prefix_w = prefix.chars().count();
-            if prefix_w + 1 >= w {
-                lines.push(Line::from(Span::styled(
+            let row_rect = Rect::new(inner.x, inner.y + (i - self.scroll) as u16, inner.width, 1);
+            let hovered = rows_clickable
+                && fld.editable
+                && is_hovered(row_rect, self.hover);
+            let line = if prefix_w + 1 >= w {
+                Line::from(Span::styled(
                     fit_cols(&format!("{prefix}{value}"), w),
                     style,
-                )));
-                continue;
-            }
-            let value_w = w - prefix_w;
-            let value = fit_cols(&value, value_w);
-            let pick = self.card.pick_of(i).is_some();
-            let comments = if !pick
-                && self.card.comments
-                && fld.key != "name"
-                && !field_single(fld.key)
-            {
-                crate::cardedit::comment_ranges(&value)
+                ))
             } else {
-                Vec::new()
+                let value_w = w - prefix_w;
+                let value = fit_cols(&value, value_w);
+                let pick = self.card.pick_of(i).is_some();
+                let comments = if !pick
+                    && self.card.comments
+                    && fld.key != "name"
+                    && !field_single(fld.key)
+                {
+                    crate::cardedit::comment_ranges(&value)
+                } else {
+                    Vec::new()
+                };
+                let mut spans = vec![Span::styled(prefix, style)];
+                if pick {
+                    spans.push(Span::styled(value, style));
+                } else if let Some(line) =
+                    text_preview_rows(&value, value_w, style, &comments)
+                        .into_iter()
+                        .next()
+                {
+                    spans.extend(line.spans);
+                }
+                Line::from(spans)
             };
-            let mut spans = vec![Span::styled(prefix, style)];
-            if pick {
-                spans.push(Span::styled(value, style));
-            } else if let Some(line) =
-                text_preview_rows(&value, value_w, style, &comments).into_iter().next()
-            {
-                spans.extend(line.spans);
-            }
-            lines.push(Line::from(spans));
+            let mut button = Button::row(line).hovered(hovered);
+            button.render(f, row_rect);
         }
-        f.render_widget(Paragraph::new(lines), inner);
 
         if preview_h > 0 {
             let pv = Rect::new(
@@ -899,6 +911,8 @@ pub struct PickScreen {
     changed: bool,
     discarded: bool,
     status: Option<(String, bool)>,
+    /// The pointer position from the last mouse event, for hover highlights.
+    hover: Option<Position>,
 }
 
 impl PickScreen {
@@ -922,6 +936,7 @@ impl PickScreen {
             changed: false,
             discarded: false,
             status: None,
+            hover: None,
         };
         s.reload().await;
         s.select_current();
@@ -1059,7 +1074,10 @@ impl PickScreen {
                 let _ = id;
                 form.draw(f, area, self.scope.section(), &name, right);
             }
-            Some(PickMode::Position { edit }) => draw_position(f, area, edit),
+            Some(PickMode::Position { edit }) => {
+                let hover = self.hover;
+                draw_position(f, area, edit, hover)
+            }
             None => self.draw_list(f, area),
         }
     }
@@ -1108,8 +1126,8 @@ impl PickScreen {
             keep_row_visible(true, &mut self.scroll, self.sel, self.sel, count, h);
             let end = (self.scroll + h).min(count);
             let w = inner.width as usize;
-            let mut lines: Vec<Line<'static>> = Vec::new();
-            for (i, item) in self.items.iter().enumerate().skip(self.scroll).take(end.saturating_sub(self.scroll)) {
+            for i in self.scroll..end {
+                let item = &self.items[i];
                 let selected = i == self.sel;
                 let marker = if selected { "\u{203a} " } else { "  " };
                 let star = if item.current { "* " } else { "" };
@@ -1128,13 +1146,16 @@ impl PickScreen {
                 };
                 let dim = Style::default().fg(theme.muted);
                 let pad = " ".repeat(w.saturating_sub(used + detail.chars().count()));
-                lines.push(Line::from(vec![
+                let line = Line::from(vec![
                     Span::styled(left, base),
                     Span::styled(detail, dim),
                     Span::raw(pad),
-                ]));
+                ]);
+                let row_rect = Rect::new(inner.x, inner.y + (i - self.scroll) as u16, inner.width, 1);
+                let mut button =
+                    Button::row(line).hovered(is_hovered(row_rect, self.hover));
+                button.render(f, row_rect);
             }
-            f.render_widget(Paragraph::new(lines), inner);
         }
 
         let footer = chunks[3];
@@ -1196,6 +1217,13 @@ impl PickScreen {
     }
 
     async fn on_mouse(&mut self, m: MouseEvent) {
+        self.hover = Some(Position::new(m.column, m.row));
+        if matches!(m.kind, MouseEventKind::Moved) {
+            if let Some(PickMode::Form { form, .. }) = self.mode.as_mut() {
+                form.hover = self.hover;
+            }
+            return;
+        }
         if matches!(self.mode, Some(PickMode::Position { .. })) {
             let act = match self.mode.as_mut() {
                 Some(PickMode::Position { edit }) => edit.on_mouse(m),
@@ -1673,7 +1701,12 @@ impl PickScreen {
     }
 }
 
-fn draw_position(f: &mut Frame, area: Rect, edit: &mut PosEdit) {
+fn draw_position(
+    f: &mut Frame,
+    area: Rect,
+    edit: &mut PosEdit,
+    hover: Option<Position>,
+) {
     let theme = theme::current();
     if area.width < 12 || area.height < 5 {
         f.render_widget(
@@ -1720,8 +1753,7 @@ fn draw_position(f: &mut Frame, area: Rect, edit: &mut PosEdit) {
     edit.rows_area = inner;
     let rows = edit.rows();
     let w = inner.width as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for r in &rows {
+    for (i, r) in rows.iter().enumerate() {
         let selected = edit.sel == *r;
         let marker = if selected { "\u{203a} " } else { "  " };
         let (label, value) = match r {
@@ -1737,20 +1769,26 @@ fn draw_position(f: &mut Frame, area: Rect, edit: &mut PosEdit) {
         } else {
             Style::default().fg(theme.fg)
         };
-        lines.push(Line::from(Span::styled(text, style)));
+        let row_rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+        let mut button = Button::row(Line::from(Span::styled(text, style)))
+            .hovered(is_hovered(row_rect, hover));
+        button.render(f, row_rect);
     }
     if rows.len() < inner.height as usize {
-        lines.push(Line::from(""));
-        let detail = fit_cols(
-            &posedit::position_note(edit.position, edit.depth, edit.role),
-            w,
-        );
-        lines.push(Line::from(Span::styled(
-            detail,
-            Style::default().fg(theme.soft),
-        )));
+        let note_y = inner.y + rows.len() as u16 + 1;
+        if note_y < inner.y + inner.height {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_cols(
+                        &posedit::position_note(edit.position, edit.depth, edit.role),
+                        w,
+                    ),
+                    Style::default().fg(theme.soft),
+                )),
+                Rect::new(inner.x, note_y, inner.width, 1),
+            );
+        }
     }
-    f.render_widget(Paragraph::new(lines), inner);
 
     let footer = chunks[3];
     if let Some(msg) = &edit.note {

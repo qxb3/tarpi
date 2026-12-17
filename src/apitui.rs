@@ -8,6 +8,7 @@
 use crate::conn::{self, Connection, Info, ModelEntry, ParamDef, ParamKind, Store};
 use crate::services::Services;
 use crate::theme;
+use crate::ui::{is_hovered, Button, Component};
 use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
 use std::sync::Arc;
 use anyhow::Result;
@@ -115,6 +116,8 @@ struct Tui {
     /// Where the model picker drew its list, and the first entry shown.
     pick_rect: Rect,
     pick_top: usize,
+    /// The pointer position from the last mouse event, for hover highlights.
+    hover: Option<Position>,
 }
 
 impl Tui {
@@ -160,6 +163,7 @@ impl Tui {
             conn_rev,
             pick_rect: Rect::default(),
             pick_top: 0,
+            hover: None,
         };
         t.rebuild();
         t
@@ -1304,6 +1308,11 @@ impl Tui {
     }
 
     fn on_mouse(&mut self, m: MouseEvent) {
+        let pos = Position::new(m.column, m.row);
+        self.hover = Some(pos);
+        if matches!(m.kind, MouseEventKind::Moved) {
+            return;
+        }
         if matches!(self.modal, Modal::PickModel { .. }) {
             self.on_mouse_picker(m);
             return;
@@ -1311,7 +1320,6 @@ impl Tui {
         if !matches!(self.modal, Modal::None) {
             return;
         }
-        let pos = Position::new(m.column, m.row);
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 self.follow = false;
@@ -1661,13 +1669,20 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     t.list_rect = list_area.unwrap_or_default();
     if let Some(la) = list_area {
         let w = la.width as usize;
-        let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-            "Connections",
-            Style::default()
-                .fg(theme::muted())
-                .add_modifier(Modifier::BOLD),
-        ))];
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "Connections",
+                Style::default()
+                    .fg(theme::muted())
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Rect::new(la.x, la.y, la.width, 1),
+        );
         for (i, c) in t.store.connections.iter().enumerate() {
+            let y = la.y + 1 + i as u16;
+            if y >= la.y + la.height {
+                break;
+            }
             let selected = i == t.cur;
             let active = c.name == t.store.active;
             // Active connection: a leading `*`; selection on the focused
@@ -1694,16 +1709,25 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             } else {
                 Style::default().fg(theme::fg())
             };
-            lines.push(Line::from(vec![
+            let line = Line::from(vec![
                 Span::styled(marker, marker_style),
                 Span::styled(name, style),
-            ]));
+            ]);
+            let row_rect = Rect::new(la.x, y, la.width, 1);
+            let mut button = Button::row(line)
+                .hovered(matches!(t.modal, Modal::None) && is_hovered(row_rect, t.hover));
+            button.render(f, row_rect);
         }
-        lines.push(Line::from(Span::styled(
-            "  + new",
-            Style::default().fg(theme::muted()),
-        )));
-        f.render_widget(Paragraph::new(lines), la);
+        let new_y = la.y + 1 + t.store.connections.len() as u16;
+        if new_y < la.y + la.height {
+            let row_rect = Rect::new(la.x, new_y, la.width, 1);
+            let mut button = Button::row(Line::from(Span::styled(
+                "  + new",
+                Style::default().fg(theme::muted()),
+            )))
+            .hovered(matches!(t.modal, Modal::None) && is_hovered(row_rect, t.hover));
+            button.render(f, row_rect);
+        }
     }
 
     let inner = set_area;
@@ -1738,8 +1762,17 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     t.track_w = track_w as u16;
 
     let end = (t.scroll + h).min(t.rows.len());
-    let lines: Vec<Line> = (t.scroll..end).map(|i| row_line(t, i, w, &cols)).collect();
-    f.render_widget(Paragraph::new(lines), inner);
+    let rows_open = matches!(t.modal, Modal::None);
+    for i in t.scroll..end {
+        let row = t.rows[i];
+        let line = row_line(t, i, w, &cols);
+        let y = inner.y + (i - t.scroll) as u16;
+        let row_rect = Rect::new(inner.x, y, inner.width, 1);
+        let clickable = !matches!(row, Row::Header(_) | Row::Blank);
+        let mut button = Button::row(line)
+            .hovered(rows_open && clickable && is_hovered(row_rect, t.hover));
+        button.render(f, row_rect);
+    }
 
     // ---- footer: editor, question, message or key hints
     let footer = chunks[4];
@@ -1923,7 +1956,23 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         };
         t.pick_top = top;
         t.pick_rect = parts[2];
-        f.render_widget(Paragraph::new(lines), parts[2]);
+        let hover_row = t
+            .hover
+            .filter(|p| parts[2].contains(*p))
+            .map(|p| (p.y.saturating_sub(parts[2].y)) as usize);
+        for (k, line) in lines.into_iter().enumerate() {
+            let row_rect = Rect::new(
+                parts[2].x,
+                parts[2].y + k as u16,
+                parts[2].width,
+                1,
+            );
+            if row_rect.y >= parts[2].y + parts[2].height {
+                break;
+            }
+            let mut button = Button::row(line).hovered(hover_row == Some(k));
+            button.render(f, row_rect);
+        }
 
         let (msg, color) = if t.models_loading && all == 0 {
             (

@@ -408,15 +408,25 @@ pub fn draw_card_modal(
         let end = (scroll + view_h).min(total);
         let visible: Vec<Line<'static>> = lines[scroll..end].to_vec();
         let mut hits: Vec<Hit> = Vec::new();
-        for (k, (field, row)) in owners[scroll..end].iter().enumerate() {
+        let text_area = Rect::new(body.x + 1, body.y, body.width - 1, body.height);
+        let clickable_cursor = m.input.mode != Mode::Command;
+        for (k, ((field, row), line)) in owners[scroll..end]
+            .iter()
+            .zip(visible)
+            .enumerate()
+        {
             hits.push(Hit {
                 y: body.y + k as u16,
                 field: *field,
                 row: *row,
             });
+            let row_rect = Rect::new(text_area.x, body.y + k as u16, text_area.width, 1);
+            let clickable = clickable_cursor
+                && m.fields.get(*field).is_some_and(|f| f.editable);
+            let mut button = Button::row(line)
+                .hovered(clickable && is_hovered(row_rect, hover));
+            button.render(f, row_rect);
         }
-        let text_area = Rect::new(body.x + 1, body.y, body.width - 1, body.height);
-        f.render_widget(Paragraph::new(visible), text_area);
 
         // The row above the buttons: the `:` command line, or a message.
         let note_rect = Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1);

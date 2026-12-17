@@ -1414,6 +1414,22 @@ pub fn sc_search_and_button_hover() {
         "search window shows its key hints",
     );
     s.capture("chat-search-results");
+    let result_row = s.text().lines().position(|l| l.contains("#25"));
+    let result_line = s
+        .text()
+        .lines()
+        .nth(result_row.unwrap_or(0))
+        .unwrap_or_default()
+        .to_string();
+    let result_col = char_col(&result_line, "#25").expect("second result label");
+    s.mouse_move((result_col + 1) as u16, (result_row.unwrap_or(0) + 1) as u16);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            hovered_cells(&s).iter().any(|c| c == "#")
+        }),
+        "hovering a search result row highlights it",
+    );
+    s.capture("chat-search-row-hover");
     s.key("Down");
     check(
         wait_until(Duration::from_secs(3), || {
@@ -1546,6 +1562,56 @@ pub fn sc_search_and_button_hover() {
             !hovered_cells(&s).iter().any(|c| c == "\u{2193}")
         }),
         "moving away clears the lines-below highlight",
+    );
+
+    // Picker rows are clickable elements too.
+    type_line(&s, "/chars");
+    check(s.wait_for("characters", "chars picker"), "/chars opens its picker");
+    let picker_row = s.text().lines().position(|l| l.contains("Tarpi"));
+    let picker_line = s
+        .text()
+        .lines()
+        .nth(picker_row.unwrap_or(0))
+        .unwrap_or_default()
+        .to_string();
+    let picker_col = char_col(&picker_line, "Tarpi").expect("picker row label");
+    s.mouse_move((picker_col + 1) as u16, (picker_row.unwrap_or(0) + 1) as u16);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            hovered_cells(&s).iter().any(|c| c == "T")
+        }),
+        "hovering a picker row highlights it",
+    );
+    s.capture("picker-row-hover");
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send")),
+        "Esc closes the picker",
+    );
+
+    // Manager rows use the same interactive-row component.
+    type_line(&s, "/api");
+    check(s.wait_for("Name", "api manager"), "/api opens with its setting rows");
+    let api_row = s.text().lines().position(|l| l.contains("Name"));
+    let api_line = s
+        .text()
+        .lines()
+        .nth(api_row.unwrap_or(0))
+        .unwrap_or_default()
+        .to_string();
+    let api_col = char_col(&api_line, "Name").expect("api row label");
+    s.mouse_move((api_col + 1) as u16, (api_row.unwrap_or(0) + 1) as u16);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            hovered_cells(&s).iter().any(|c| c == "N")
+        }),
+        "hovering an API manager row highlights it",
+    );
+    s.capture("api-row-hover");
+    s.key("q");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "q closes the API manager",
     );
     s.stop();
 }

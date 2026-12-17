@@ -22,12 +22,17 @@ pub fn is_hovered(rect: Rect, pointer: Option<Position>) -> bool {
     pointer.is_some_and(|p| rect.contains(p))
 }
 
+enum ButtonContent<'a> {
+    Label(&'a str),
+    Row(Line<'static>),
+}
+
 /// One button: a label with a primary or secondary tone, optional keyboard
 /// selection, and a hover highlight when the pointer is over it. Every button
-/// on the chat screen and its windows is drawn through this component so the
-/// hover look stays the same everywhere.
+/// and clickable row on the chat screen, its windows and the manager screens is
+/// drawn through this component so the hover look stays the same everywhere.
 pub struct Button<'a> {
-    label: &'a str,
+    content: ButtonContent<'a>,
     primary: Option<Color>,
     selected: bool,
     hovered: bool,
@@ -39,7 +44,7 @@ impl<'a> Button<'a> {
     /// accent colour).
     pub fn secondary(label: &'a str) -> Button<'a> {
         Button {
-            label,
+            content: ButtonContent::Label(label),
             primary: None,
             selected: false,
             hovered: false,
@@ -50,8 +55,21 @@ impl<'a> Button<'a> {
     /// A principal action button in `color` (Send, Save, ...).
     pub fn primary(label: &'a str, color: Color) -> Button<'a> {
         Button {
-            label,
+            content: ButtonContent::Label(label),
             primary: Some(color),
+            selected: false,
+            hovered: false,
+            align: Alignment::Left,
+        }
+    }
+
+    /// A clickable list/form row rendered from an already styled line. Hover
+    /// inverts the whole row uniformly so every clickable element gives the
+    /// same cue.
+    pub fn row(line: Line<'static>) -> Button<'a> {
+        Button {
+            content: ButtonContent::Row(line),
+            primary: None,
             selected: false,
             hovered: false,
             align: Alignment::Left,
@@ -94,8 +112,8 @@ impl<'a> Button<'a> {
         }
     }
 
-    fn padded(&self, width: usize) -> String {
-        let clipped = fit_cols(self.label, width);
+    fn padded(&self, label: &str, width: usize) -> String {
+        let clipped = fit_cols(label, width);
         let room = width.saturating_sub(cols_of(&clipped));
         let left = match self.align {
             Alignment::Left => 0,
@@ -105,6 +123,32 @@ impl<'a> Button<'a> {
         let right = room.saturating_sub(left);
         format!("{}{}{}", " ".repeat(left), clipped, " ".repeat(right))
     }
+
+    fn render_line(&self, width: usize, theme: Theme) -> Line<'static> {
+        match &self.content {
+            ButtonContent::Label(label) => Line::from(Span::styled(
+                self.padded(label, width),
+                self.style(theme),
+            )),
+            ButtonContent::Row(line) => {
+                if self.hovered {
+                    let raw: String = line
+                        .spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect();
+                    let shown = fit_cols(&raw, width);
+                    let pad = width.saturating_sub(cols_of(&shown));
+                    Line::from(Span::styled(
+                        format!("{}{}", shown, " ".repeat(pad)),
+                        theme.button_hover(theme.menu_selected()),
+                    ))
+                } else {
+                    line.clone()
+                }
+            }
+        }
+    }
 }
 
 impl Component for Button<'_> {
@@ -113,12 +157,9 @@ impl Component for Button<'_> {
             return;
         }
         let theme = theme::current();
-        let text = self.padded(area.width as usize);
+        let line = self.render_line(area.width as usize, theme);
         let area = Rect::new(area.x, area.y, area.width, 1);
-        f.render_widget(
-            Paragraph::new(Span::styled(text, self.style(theme))),
-            area,
-        );
+        f.render_widget(Paragraph::new(line), area);
     }
 }
 
@@ -357,8 +398,23 @@ mod tests {
     #[test]
     fn button_pads_its_label_across_the_whole_hit_area() {
         let b = Button::secondary("No").align(Alignment::Center);
-        assert_eq!(b.padded(6), "  No  ");
+        assert_eq!(b.padded("No", 6), "  No  ");
         let b = Button::secondary("Import").align(Alignment::Left);
-        assert_eq!(b.padded(10), "Import    ");
+        assert_eq!(b.padded("Import", 10), "Import    ");
+    }
+
+    #[test]
+    fn button_row_hover_inverts_the_whole_row() {
+        let t = Theme::default_theme();
+        let line = Line::from(vec![
+            Span::raw("ab"),
+            Span::styled("cd", Style::default().fg(t.muted)),
+        ]);
+        let idle = Button::row(line.clone()).render_line(5, t);
+        assert_eq!(idle.spans.len(), 2, "the idle row keeps its own spans");
+        let hovered = Button::row(line).hovered(true).render_line(5, t);
+        let text: String = hovered.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "abcd ", "hover covers the full clickable row");
+        assert_eq!(hovered.spans[0].style, t.button_hover(t.menu_selected()));
     }
 }

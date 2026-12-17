@@ -14,44 +14,99 @@ use super::chat;
 use super::ui;
 
 impl App {
-    /// The button rectangle under `pos` in the window currently showing, if
-    /// any. Used to skip redraws for pointer motion that cannot change a
-    /// button's hover look.
-    fn button_at(&self, pos: Position) -> Option<ratatui::layout::Rect> {
-        let hit = |r: ratatui::layout::Rect| -> Option<ratatui::layout::Rect> {
-            (r.width > 0 && r.height > 0 && r.contains(pos)).then_some(r)
+    /// A stable key for the clickable element under `pos` (a button, menu
+    /// row, picker row, etc.), if any. Pointer motion only redraws when this
+    /// changes, so hovering empty space or moving inside the same element is
+    /// free.
+    fn hover_key(&self, pos: Position) -> Option<(u8, u16, u16)> {
+        let button = |r: ratatui::layout::Rect| -> Option<(u8, u16, u16)> {
+            (r.width > 0 && r.height > 0 && r.contains(pos))
+                .then_some((1, r.x, r.y))
+        };
+        let spell_row = || -> Option<(u8, u16, u16)> {
+            if self.ui.layout.spell_area.contains(pos)
+                && self.ui.layout.spell_rows.iter().any(|(y, _)| *y == pos.y)
+            {
+                Some((4, pos.y, 0))
+            } else {
+                None
+            }
         };
         match self.ui.windows.active_modal() {
             None => {
                 if self.ui.startup_pick {
                     return None;
                 }
-                hit(self.ui.layout.send_btn)
-                    .or_else(|| hit(self.ui.layout.card_btn))
-                    .or_else(|| hit(self.ui.layout.scroll_below_area))
+                if let Some(k) = spell_row() {
+                    return Some(k);
+                }
+                if self.ui.layout.comp_area.contains(pos) {
+                    if self.ui.layout.comp_rows.iter().any(|(y, _)| *y == pos.y) {
+                        return Some((2, pos.y, 0));
+                    }
+                    if self.ui.layout.path_rows.iter().any(|(y, _)| *y == pos.y) {
+                        return Some((3, pos.y, 0));
+                    }
+                }
+                button(self.ui.layout.send_btn)
+                    .or_else(|| button(self.ui.layout.card_btn))
+                    .or_else(|| button(self.ui.layout.scroll_below_area))
             }
             Some(ActiveModal::ImportAsk) => self.ui.windows.import_ask().and_then(|a| {
-                hit(a.import_area).or_else(|| hit(a.cancel_area))
+                button(a.import_area).or_else(|| button(a.cancel_area))
             }),
             Some(ActiveModal::LoreAsk) => self.ui.windows.lore_ask().and_then(|a| {
-                hit(a.yes_area).or_else(|| hit(a.no_area))
+                button(a.yes_area).or_else(|| button(a.no_area))
             }),
             Some(ActiveModal::GreetAsk) => self.ui.windows.greet_ask().and_then(|a| {
-                hit(a.yes_area).or_else(|| hit(a.no_area))
+                button(a.yes_area).or_else(|| button(a.no_area))
             }),
             Some(ActiveModal::GreetEdit) => self.ui.windows.greet_edit().and_then(|g| {
-                hit(g.save_area).or_else(|| hit(g.cancel_area))
+                button(g.save_area).or_else(|| button(g.cancel_area))
             }),
-            Some(ActiveModal::CardModal) => self.ui.windows.card_modal().and_then(|m| {
-                hit(m.cancel_btn).or_else(|| hit(m.save_btn))
+            Some(ActiveModal::CardModal) => {
+                if let Some(k) = spell_row() {
+                    return Some(k);
+                }
+                self.ui.windows.card_modal().and_then(|m| {
+                    button(m.cancel_btn).or_else(|| button(m.save_btn)).or_else(|| {
+                        let row = m.hits.iter().find(|h| h.y == pos.y)?;
+                        let clickable = m.input.mode != crate::input::Mode::Command
+                            && m.fields.get(row.field).is_some_and(|f| f.editable);
+                        clickable.then_some((8, pos.y, 0))
+                    })
+                })
+            }
+            Some(ActiveModal::PosEdit) => self.ui.windows.pos_edit().and_then(|e| {
+                if !e.rows_area.contains(pos) {
+                    return None;
+                }
+                let row = (pos.y.saturating_sub(e.rows_area.y)) as usize;
+                (row < e.rows().len()).then_some((7, pos.y, 0))
+            }),
+            Some(ActiveModal::Picker) => self.ui.windows.picker().and_then(|(_, p)| {
+                if !p.rows.contains(pos) {
+                    return None;
+                }
+                let row = (pos.y.saturating_sub(p.rows.y)) as usize;
+                let idx = p.first + row;
+                (row < p.rows.height as usize && idx < p.items.len()).then_some((5, pos.y, 0))
+            }),
+            Some(ActiveModal::ChatSearch) => self.ui.windows.search().and_then(|s| {
+                if !s.rows.contains(pos) {
+                    return None;
+                }
+                let row = (pos.y.saturating_sub(s.rows.y)) as usize;
+                let idx = s.first + row;
+                (row < s.rows.height as usize && idx < s.hits.len()).then_some((6, pos.y, 0))
             }),
             Some(_) => None,
         }
     }
 
     /// Pointer motion without a button. Updates the stored hover position and
-    /// reports whether it changed which button is under the pointer (only
-    /// then does the screen need a new frame).
+    /// reports whether it changed which clickable element is under the pointer
+    /// (only then does the screen need a new frame).
     pub(crate) fn on_hover_move(&mut self, m: MouseEvent) -> bool {
         let old = self
             .ui
@@ -59,7 +114,7 @@ impl App {
             .hover()
             .map(|(c, r)| Position::new(c, r));
         let new = Position::new(m.column, m.row);
-        let changed = old.and_then(|p| self.button_at(p)) != self.button_at(new);
+        let changed = old.and_then(|p| self.hover_key(p)) != self.hover_key(new);
         self.ui.pointer.set_hover(Some((m.column, m.row)));
         changed
     }
