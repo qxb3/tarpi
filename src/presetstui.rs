@@ -1890,8 +1890,7 @@ fn draw_block_page(
         .skip(be.scroll)
         .take(end.saturating_sub(be.scroll))
     {
-        let marker = if i == be.sel { "\u{203a} " } else { "  " };
-        let text = fit_cols(&format!("{marker}{row}"), w);
+        let text = fit_cols(&format!("  {row}"), w);
         let style = if i == be.sel {
             Style::default()
                 .fg(theme.accent)
@@ -1901,9 +1900,9 @@ fn draw_block_page(
         };
         let y = inner.y + (i - be.scroll) as u16;
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
-        let mut button =
-            Button::row(Line::from(Span::styled(text, style)))
-                .hovered(is_hovered(row_rect, hover));
+        let mut button = Button::row(Line::from(Span::styled(text, style)))
+            .selected(i == be.sel)
+            .hovered(is_hovered(row_rect, hover));
         button.render(f, row_rect);
     }
 
@@ -1998,9 +1997,8 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
     for i in t.scroll..end {
         let item = &t.items[i];
         let selected = i == sel;
-        let marker = if selected { "\u{203a} " } else { "  " };
         let star = if item.current { "* " } else { "" };
-        let left = format!("{marker}{star}{}", item.label);
+        let left = format!("  {star}{}", item.label);
         let left = fit_cols(&left, w);
         let used = left.chars().count();
         let detail = if !item.detail.is_empty() && used + 4 < w {
@@ -2022,7 +2020,9 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
         ]);
         let y = inner.y + (i - t.scroll) as u16;
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
-        let mut button = Button::row(line).hovered(is_hovered(row_rect, t.hover));
+        let mut button = Button::row(line)
+            .selected(selected)
+            .hovered(is_hovered(row_rect, t.hover));
         button.render(f, row_rect);
     }
 

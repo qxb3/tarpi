@@ -131,7 +131,7 @@ impl<'a> Button<'a> {
                 self.style(theme),
             )),
             ButtonContent::Row(line) => {
-                if self.hovered {
+                if self.selected || self.hovered {
                     let raw: String = line
                         .spans
                         .iter()
@@ -141,7 +141,7 @@ impl<'a> Button<'a> {
                     let pad = width.saturating_sub(cols_of(&shown));
                     Line::from(Span::styled(
                         format!("{}{}", shown, " ".repeat(pad)),
-                        theme.button_hover(theme.menu_selected()),
+                        theme.row_selected(),
                     ))
                 } else {
                     line.clone()
@@ -274,9 +274,8 @@ pub fn menu_line(
     selected: bool,
     theme: Theme,
 ) -> Line<'static> {
-    // One quiet selection language everywhere: a `›` marker and accent/bold
-    // label; no filled row. Hints and details stay muted.
-    let marker = selection_marker(selected);
+    // Vertical list rows are selected by the shared row highlight; there is
+    // no cursor glyph. Hints and details stay muted.
     let name_style = if selected {
         theme.menu_selected()
     } else if color == theme.accent {
@@ -285,7 +284,7 @@ pub fn menu_line(
         Style::default().fg(color)
     };
     let hint_style = Style::default().fg(theme.muted);
-    let name_txt = fit_cols(&format!("{marker} {label}"), inner_w);
+    let name_txt = fit_cols(&format!("  {label}"), inner_w);
     let left = cols_of(&name_txt);
     // Pad the label column so the hints line up.
     let pad = (2 + label_w + 2).saturating_sub(left);
@@ -325,20 +324,6 @@ pub fn dialog_buttons(
         x += cols_of(label) as u16;
     }
     rects
-}
-
-/// The selection arrow before a list entry.
-pub fn cursor(selected: bool) -> &'static str {
-    selection_marker(selected)
-}
-
-/// The single list selection marker.
-pub fn selection_marker(selected: bool) -> &'static str {
-    if selected {
-        "\u{203a}"
-    } else {
-        " "
-    }
 }
 
 /// Shared status/footer line: left text, optional right-aligned note.

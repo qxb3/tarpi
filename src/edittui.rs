@@ -394,8 +394,7 @@ impl Form {
         let rows_clickable = self.text.is_none();
         for i in self.scroll..end {
             let fld = &self.card.fields[i];
-            let marker = if i == self.sel { "\u{203a} " } else { "  " };
-            let prefix = format!("{marker}{:<LABEL_W$} ", fld.label);
+            let prefix = format!("  {:<LABEL_W$} ", fld.label);
             let mut value = self.draw_value(i);
             if !fld.editable {
                 value.push_str(" (read only)");
@@ -444,7 +443,9 @@ impl Form {
                 }
                 Line::from(spans)
             };
-            let mut button = Button::row(line).hovered(hovered);
+            let mut button = Button::row(line)
+                .selected(i == self.sel)
+                .hovered(hovered);
             button.render(f, row_rect);
         }
 
@@ -1129,9 +1130,8 @@ impl PickScreen {
             for i in self.scroll..end {
                 let item = &self.items[i];
                 let selected = i == self.sel;
-                let marker = if selected { "\u{203a} " } else { "  " };
                 let star = if item.current { "* " } else { "" };
-                let left = format!("{marker}{star}{}", item.label);
+                let left = format!("  {star}{}", item.label);
                 let left = fit_cols(&left, w);
                 let used = left.chars().count();
                 let detail = if !item.detail.is_empty() && used + 4 < w {
@@ -1152,8 +1152,9 @@ impl PickScreen {
                     Span::raw(pad),
                 ]);
                 let row_rect = Rect::new(inner.x, inner.y + (i - self.scroll) as u16, inner.width, 1);
-                let mut button =
-                    Button::row(line).hovered(is_hovered(row_rect, self.hover));
+                let mut button = Button::row(line)
+                    .selected(selected)
+                    .hovered(is_hovered(row_rect, self.hover));
                 button.render(f, row_rect);
             }
         }
@@ -1755,13 +1756,12 @@ fn draw_position(
     let w = inner.width as usize;
     for (i, r) in rows.iter().enumerate() {
         let selected = edit.sel == *r;
-        let marker = if selected { "\u{203a} " } else { "  " };
         let (label, value) = match r {
             PosRow::Position => ("Position", arrows(&posedit::position_name(edit.position))),
             PosRow::Depth => ("Depth", edit.depth.to_string()),
             PosRow::Role => ("Role", posedit::role_name(edit.role).to_string()),
         };
-        let text = fit_cols(&format!("{marker}{:<12} {value}", label), w);
+        let text = fit_cols(&format!("  {:<12} {value}", label), w);
         let style = if selected {
             Style::default()
                 .fg(theme.accent)
@@ -1771,6 +1771,7 @@ fn draw_position(
         };
         let row_rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
         let mut button = Button::row(Line::from(Span::styled(text, style)))
+            .selected(selected)
             .hovered(is_hovered(row_rect, hover));
         button.render(f, row_rect);
     }

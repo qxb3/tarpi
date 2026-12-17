@@ -209,6 +209,14 @@ pub fn sc_startup_picker() {
     let (xdg, _) = make_xdg("startup", 3, None::<fn(&Path)>);
     let s = Sess::start(&xdg, &[], (100, 30));
     check(s.wait_for("Tarpi", "startup picker"), "no-arg launch shows character picker");
+    check(
+        s.reversed_rows().iter().any(|(_, text)| text.contains("Tarpi")),
+        "startup character row is highlighted on selection",
+    );
+    check(
+        !s.text().lines().any(|l| l.trim_start().starts_with('\u{203a}')),
+        "startup character list has no cursor glyph",
+    );
     s.capture("startup-character-picker");
     s.key("Enter");
     check(s.wait_for("SEND", "chat after pick"), "Enter in startup picker opens the chat");

@@ -32,16 +32,16 @@ fn line_containing(s: &Sess, needle: &str) -> Option<String> {
 }
 
 fn selected_line(s: &Sess) -> Option<String> {
-    s.text()
-        .lines()
-        .find(|l| l.contains("\u{203a} "))
-        .map(|l| l.trim().to_string())
+    s.reversed_rows()
+        .into_iter()
+        .map(|(_, text)| text.trim().to_string())
+        .find(|text| !text.is_empty())
 }
 
 fn has_selected(s: &Sess, label: &str) -> bool {
-    s.text()
-        .lines()
-        .any(|l| l.contains(&format!("\u{203a} {label}")))
+    s.reversed_rows()
+        .iter()
+        .any(|(_, text)| text.contains(label))
 }
 
 /// Walk a full-screen list with Up/Down until the selected row mentions
@@ -1612,6 +1612,34 @@ pub fn sc_search_and_button_hover() {
     check(
         wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
         "q closes the API manager",
+    );
+
+    // The `/` command menu selects its row with the same highlighted row, no
+    // cursor glyph.
+    s.send_settle("/", Duration::from_millis(60));
+    check(
+        s.wait_for("/help", "command menu"),
+        "/ opens the command menu",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.reversed_rows()
+                .iter()
+                .any(|(_, text)| text.contains("/help"))
+        }),
+        "command menu highlights its selected row",
+    );
+    check(
+        !s.text()
+            .lines()
+            .any(|l| l.trim_start().starts_with('\u{203a}')),
+        "command menu has no cursor glyph",
+    );
+    s.capture("command-menu-selected-row");
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || !s.text().contains("/help")),
+        "Esc closes the command menu",
     );
     s.stop();
 }

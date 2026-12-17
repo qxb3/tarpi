@@ -203,8 +203,7 @@ pub fn draw_preset_screen(
         );
     }
     for (i, row) in rows.iter().enumerate().skip(scroll).take(avail) {
-        let marker = if i == sel { "\u{203a} " } else { "  " };
-        let text = clip(&format!("{marker}{row}"), width);
+        let text = clip(&format!("  {row}"), width);
         let style = if i == sel {
             Style::default()
                 .fg(theme.accent)
@@ -224,6 +223,7 @@ pub fn draw_preset_screen(
         );
         let clickable = screen.kind == PresetScreenKind::Form;
         let mut button = Button::row(Line::from(Span::styled(text, style)))
+            .selected(i == sel)
             .hovered(clickable && is_hovered(row_rect, hover));
         button.render(f, row_rect);
     }

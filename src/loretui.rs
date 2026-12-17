@@ -1826,18 +1826,9 @@ fn pair_line(
     selected: bool,
     width: usize,
 ) -> Line<'static> {
-    // One quiet selection language: an accent marker and bold label, never a
-    // filled bar. Values keep the terminal foreground.
-    let marker = if selected { "\u{203a}" } else { " " };
+    // The selected row gets the shared highlighted-row background.
     let label_txt = format!("{:<w$}", clip(label, label_w), w = label_w);
     let v = clip(value, width.saturating_sub(label_w + 4));
-    let marker_style = if selected {
-        Style::default()
-            .fg(theme::accent())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-    };
     let label_style = if selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
@@ -1849,7 +1840,7 @@ fn pair_line(
         Style::default()
     };
     Line::from(vec![
-        Span::styled(format!("{marker} "), marker_style),
+        Span::raw("  "),
         Span::styled(label_txt, label_style),
         Span::styled(" ", Style::default()),
         Span::styled(v, vs),
@@ -1860,17 +1851,9 @@ impl Tui {
     fn books_line(&self, i: usize, width: usize) -> Line<'static> {
         let b = &self.books[i];
         let selected = i == self.sels[0];
-        let marker = if selected { "\u{203a} " } else { "  " };
         let mark = if b.enabled { "[x]" } else { "[ ]" };
-        // Columns: marker, enabled, name, entry count, scope.
+        // Columns: indent, enabled, name, entry count, scope.
         let name_w = (width / 2).clamp(8, 32);
-        let marker_style = if selected {
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
         let mark_style = if b.enabled {
             Style::default().fg(theme::success())
         } else {
@@ -1895,7 +1878,7 @@ impl Tui {
         );
         let _ = width;
         Line::from(vec![
-            Span::styled(marker, marker_style),
+            Span::raw("  "),
             Span::styled(mark, mark_style),
             Span::raw(" "),
             Span::styled(format!("{:<nw$}", clip(&b.name, name_w), nw = name_w), name_style),
@@ -1971,14 +1954,6 @@ impl Tui {
                 };
                 let label_w = (width / 3).clamp(10, 28);
                 let keys_w = width.saturating_sub(label_w + tag.chars().count() + 12);
-                let marker = if selected { "\u{203a} " } else { "  " };
-                let marker_style = if selected {
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
                 let mark_style = if e.enabled {
                     Style::default().fg(theme::success())
                 } else {
@@ -1993,7 +1968,7 @@ impl Tui {
                 };
                 let rest_style = Style::default().fg(theme::muted());
                 Line::from(vec![
-                    Span::styled(marker, marker_style),
+                    Span::raw("  "),
                     Span::styled(mark, mark_style),
                     Span::raw(" "),
                     Span::styled(
@@ -2231,8 +2206,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let y = inner.y + (i - t.scroll) as u16;
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
         let clickable = modal_open && t.selectable(i);
-        let mut button =
-            Button::row(line).hovered(clickable && is_hovered(row_rect, t.hover));
+        let mut button = Button::row(line)
+            .selected(clickable && i == selected)
+            .hovered(clickable && is_hovered(row_rect, t.hover));
         button.render(f, row_rect);
     }
 
@@ -2369,40 +2345,48 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         // One row of the window is the hint under the list.
         let vis = (inner.height as usize).saturating_sub(1).max(1);
         let start = if *sel >= vis { *sel + 1 - vis } else { 0 };
-        let mut lines: Vec<Line> = list
+        let mut shown = 0usize;
+        for (k, (i, (avatar, name))) in list
             .iter()
             .enumerate()
             .skip(start)
             .take(vis)
-            .map(|(i, (avatar, name))| {
-                let on = book.map(|b| b.has_character(avatar)).unwrap_or(false);
-                let marker = if i == *sel { "\u{203a}" } else { " " };
-                let style = if i == *sel {
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                } else if on {
-                    Style::default()
-                } else {
-                    Style::default().fg(theme::muted())
-                };
-                Line::from(Span::styled(
+            .enumerate()
+        {
+            let on = book.map(|b| b.has_character(avatar)).unwrap_or(false);
+            let style = if i == *sel {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else if on {
+                Style::default()
+            } else {
+                Style::default().fg(theme::muted())
+            };
+            let line = Line::from(Span::styled(
+                clip(
+                    &format!("  {} {}", if on { "[x]" } else { "[ ]" }, name),
+                    inner_w,
+                ),
+                style,
+            ));
+            let mut button = Button::row(line).selected(i == *sel);
+            button.render(f, Rect::new(inner.x, inner.y + k as u16, inner.width, 1));
+            shown = k + 1;
+        }
+        let hint_y = inner.y + shown as u16;
+        if hint_y < inner.y + inner.height {
+            f.render_widget(
+                Paragraph::new(Span::styled(
                     clip(
-                        &format!("{marker} {} {}", if on { "[x]" } else { "[ ]" }, name),
+                        " Enter / Space switch  \u{2191}\u{2193} select  Esc done",
                         inner_w,
                     ),
-                    style,
-                ))
-            })
-            .collect();
-        lines.push(Line::from(Span::styled(
-            clip(
-                " Enter / Space switch  \u{2191}\u{2193} select  Esc done",
-                inner_w,
-            ),
-            Style::default().fg(theme::muted()),
-        )));
-        f.render_widget(Paragraph::new(lines), inner);
+                    Style::default().fg(theme::muted()),
+                )),
+                Rect::new(inner.x, hint_y, inner.width, 1),
+            );
+        }
     }
 
     // ---- characters with a lorebook
@@ -2413,31 +2397,39 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let inner_w = inner.width as usize;
         let vis = (inner.height as usize).saturating_sub(1).max(1);
         let start = if *sel >= vis { *sel + 1 - vis } else { 0 };
-        let mut lines: Vec<Line> = list
+        let mut shown = 0usize;
+        for (k, (i, (_, name, n))) in list
             .iter()
             .enumerate()
             .skip(start)
             .take(vis)
-            .map(|(i, (_, name, n))| {
-                let marker = if i == *sel { "\u{203a}" } else { " " };
-                let style = if i == *sel {
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                Line::from(Span::styled(
-                    clip(&format!("{marker} {:<30} {} entries", clip(name, 30), n), inner_w),
-                    style,
-                ))
-            })
-            .collect();
-        lines.push(Line::from(Span::styled(
-            clip(" Enter copy it as a lorebook  Esc cancel", inner_w),
-            Style::default().fg(theme::muted()),
-        )));
-        f.render_widget(Paragraph::new(lines), inner);
+            .enumerate()
+        {
+            let style = if i == *sel {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let line = Line::from(Span::styled(
+                clip(&format!("  {:<30} {} entries", clip(name, 30), n), inner_w),
+                style,
+            ));
+            let mut button = Button::row(line).selected(i == *sel);
+            button.render(f, Rect::new(inner.x, inner.y + k as u16, inner.width, 1));
+            shown = k + 1;
+        }
+        let hint_y = inner.y + shown as u16;
+        if hint_y < inner.y + inner.height {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    clip(" Enter copy it as a lorebook  Esc cancel", inner_w),
+                    Style::default().fg(theme::muted()),
+                )),
+                Rect::new(inner.x, hint_y, inner.width, 1),
+            );
+        }
     }
 }
 

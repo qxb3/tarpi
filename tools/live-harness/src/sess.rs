@@ -175,6 +175,24 @@ impl Sess {
         self.screen.lock().unwrap().styled_cells()
     }
 
+    /// Screen rows that contain reverse-video cells (selected list rows,
+    /// highlighted controls): `(row index, row text)`.
+    pub fn reversed_rows(&self) -> Vec<(usize, String)> {
+        let snap = self.screen.lock().unwrap().snapshot();
+        snap.cells
+            .iter()
+            .enumerate()
+            .filter_map(|(y, row)| {
+                row.iter()
+                    .any(|c| c.style.reverse)
+                    .then(|| {
+                        let text: String = row.iter().map(|c| c.text.as_str()).collect();
+                        (y, text.trim_end().to_string())
+                    })
+            })
+            .collect()
+    }
+
     /// Save the current terminal screen when `--screenshots DIR` is active.
     pub fn capture(&self, name: &str) {
         if !crate::screenshot::enabled() {

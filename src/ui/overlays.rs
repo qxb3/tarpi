@@ -12,7 +12,7 @@ use ratatui::Frame;
 use super::help::SECTIONS;
 use super::text::{centered, cols_of, fit_cols, scroll_indicator, wrap_rows};
 use super::widgets::{
-    cursor, dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
+    dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
 };
 use super::frame::{
     AskRender, GreetEditRender, ImageRender, PickerRender, PosEditRender, PromptRender,
@@ -165,8 +165,9 @@ impl CommandMenu<'_> {
                         *n == sel,
                         theme,
                     );
-                    let mut button =
-                        Button::row(line).hovered(is_hovered(row_rect, hover));
+                    let mut button = Button::row(line)
+                        .selected(*n == sel)
+                        .hovered(is_hovered(row_rect, hover));
                     button.render(f, row_rect);
                     self.layout.comp_rows.push((y, c.name));
                 }
@@ -248,7 +249,9 @@ impl CommandMenu<'_> {
                 n == sel,
                 theme,
             );
-            let mut button = Button::row(line).hovered(is_hovered(row_rect, hover));
+            let mut button = Button::row(line)
+                .selected(n == sel)
+                .hovered(is_hovered(row_rect, hover));
             button.render(f, row_rect);
             self.layout.path_rows.push((y, n));
         }
@@ -411,7 +414,9 @@ pub fn place_spell_menu(
         let y = inner.y + (n - first) as u16;
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
         let line = menu_line(s, "", theme.accent, 0, iw, n == menu.sel, theme);
-        let mut button = Button::row(line).hovered(is_hovered(row_rect, hover));
+        let mut button = Button::row(line)
+            .selected(n == menu.sel)
+            .hovered(is_hovered(row_rect, hover));
         button.render(f, row_rect);
         hits.push((y, n));
     }
@@ -772,10 +777,9 @@ pub fn draw_search(
     } else {
         for (i, hit) in s.hits.iter().enumerate().skip(first).take(rows_n) {
             let selected = i == sel;
-            let marker = cursor(selected);
             let cap = iw.saturating_sub(3).min(30).max(1);
             let lead = fit_cols(
-                &format!("{marker} #{:<3} {}", hit.message + 1, hit.speaker),
+                &format!("  #{:<3} {}", hit.message + 1, hit.speaker),
                 cap,
             );
             let lead_w = cols_of(&lead);
@@ -827,8 +831,9 @@ pub fn draw_search(
                 content_area.width,
                 1,
             );
-            let mut button =
-                Button::row(Line::from(spans)).hovered(is_hovered(row_rect, hover));
+            let mut button = Button::row(Line::from(spans))
+                .selected(selected)
+                .hovered(is_hovered(row_rect, hover));
             button.render(f, row_rect);
         }
     }
@@ -948,7 +953,7 @@ fn draw_picker_rows(
         let it = &p.items[idx];
         let selected = i == sel;
         let star = if it.current { "* " } else { "" };
-        let left = format!("{} {}{}", cursor(selected), star, it.label);
+        let left = format!("  {}{}", star, it.label);
         let left = fit_cols(&left, cols);
         let used = cols_of(&left);
         let detail = if !it.detail.is_empty() && used + 4 < cols {
@@ -956,8 +961,8 @@ fn draw_picker_rows(
         } else {
             String::new()
         };
-        // One quiet selection language: `›` marker + accent/bold label,
-        // quiet muted detail; a hovered row gets the shared button highlight.
+        // The selected or hovered row gets the shared button-row highlight;
+        // detail stays quiet when unselected.
         let base = if selected {
             theme.menu_selected()
         } else {
@@ -971,7 +976,9 @@ fn draw_picker_rows(
             Span::raw(pad),
         ]);
         let row_rect = Rect::new(list.x, list.y + (i - first) as u16, list.width, 1);
-        let mut button = Button::row(line).hovered(is_hovered(row_rect, hover));
+        let mut button = Button::row(line)
+            .selected(selected)
+            .hovered(is_hovered(row_rect, hover));
         button.render(f, row_rect);
     }
 }
@@ -1086,7 +1093,7 @@ fn draw_startup_picker(
         .map(|&idx| {
             let it = &p.items[idx];
             let star = if it.current { "* " } else { "" };
-            cols_of(&format!("{} {}{}", cursor(true), star, it.label))
+            cols_of(&format!("  {}{}", star, it.label))
         })
         .max()
         .unwrap_or(0);
@@ -1254,8 +1261,7 @@ pub fn draw_pos_edit(
             };
             let text = fit_cols(
                 &format!(
-                    "{} {:<9}\u{2039} {} \u{203a}",
-                    cursor(selected),
+                    "  {:<9}\u{2039} {} \u{203a}",
                     r.label(),
                     value
                 ),
@@ -1268,6 +1274,7 @@ pub fn draw_pos_edit(
             };
             let row_rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
             let mut button = Button::row(Line::from(Span::styled(text, style)))
+                .selected(selected)
                 .hovered(is_hovered(row_rect, hover));
             button.render(f, row_rect);
         }

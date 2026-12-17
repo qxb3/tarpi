@@ -1440,7 +1440,6 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
         ));
     }
     let selected = idx == t.row && !t.focus_list;
-    let marker = if selected { "\u{203a} " } else { "  " };
     let label_style = if selected {
         Style::default()
             .fg(theme::accent())
@@ -1522,9 +1521,8 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
         Style::default()
     };
     let mut spans = vec![
-        Span::styled(marker.to_string(), label_style),
         Span::styled(
-            format!("{:<w$}", clip(&label, cols.label), w = cols.label),
+            format!("  {:<w$}", clip(&label, cols.label), w = cols.label),
             label_style,
         ),
         Span::raw(" "),
@@ -1685,17 +1683,10 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             }
             let selected = i == t.cur;
             let active = c.name == t.store.active;
-            // Active connection: a leading `*`; selection on the focused
-            // pane uses the single `›` marker or bold accent.
+            // Active connection: a leading `*`; the selected row gets the
+            // shared highlighted-row background instead of a cursor glyph.
             let (marker, marker_style) = if active {
                 ("* ", Style::default().fg(theme::success()))
-            } else if selected && t.focus_list {
-                (
-                    "\u{203a} ",
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD),
-                )
             } else {
                 ("  ", Style::default())
             };
@@ -1715,6 +1706,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             ]);
             let row_rect = Rect::new(la.x, y, la.width, 1);
             let mut button = Button::row(line)
+                .selected(selected && t.focus_list && matches!(t.modal, Modal::None))
                 .hovered(matches!(t.modal, Modal::None) && is_hovered(row_rect, t.hover));
             button.render(f, row_rect);
         }
@@ -1770,6 +1762,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
         let clickable = !matches!(row, Row::Header(_) | Row::Blank);
         let mut button = Button::row(line)
+            .selected(clickable && i == t.row && !t.focus_list)
             .hovered(rows_open && clickable && is_hovered(row_rect, t.hover));
         button.render(f, row_rect);
     }
@@ -1843,29 +1836,34 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         crate::ui::modal_backdrop(f, area);
         let inner = crate::ui::screen_panel(f, rect, "Presets (sampler settings)", true);
         let inner_w = inner.width as usize;
-        let lines: Vec<Line> = presets
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let marker = if i == *sel { "\u{203a}" } else { " " };
-                let star = if t.preset_is_current(p) { "* " } else { "" };
-                let text = format!("{marker} {}{:<9} {}", star, p.name, p.help);
-                let style = if i == *sel {
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                Line::from(Span::styled(clip(&text, inner_w), style))
-            })
-            .collect();
-        let mut lines = lines;
-        lines.push(Line::from(Span::styled(
-            clip(" Enter apply  Esc cancel  * = in use", inner_w),
-            Style::default().fg(theme::muted()),
-        )));
-        f.render_widget(Paragraph::new(lines), inner);
+        for (i, p) in presets.iter().enumerate() {
+            let y = inner.y + i as u16;
+            if y >= inner.y + inner.height {
+                break;
+            }
+            let star = if t.preset_is_current(p) { "* " } else { "" };
+            let text = format!("  {}{:<9} {}", star, p.name, p.help);
+            let style = if i == *sel {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let mut button = Button::row(Line::from(Span::styled(clip(&text, inner_w), style)))
+                .selected(i == *sel);
+            button.render(f, Rect::new(inner.x, y, inner.width, 1));
+        }
+        let hint_y = inner.y + presets.len() as u16;
+        if hint_y < inner.y + inner.height {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    clip(" Enter apply  Esc cancel  * = in use", inner_w),
+                    Style::default().fg(theme::muted()),
+                )),
+                Rect::new(inner.x, hint_y, inner.width, 1),
+            );
+        }
     }
 
     // ---- model picker
@@ -1933,9 +1931,8 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 let right_w = right.chars().count();
                 let show_right = right_w > 0 && w > right_w + 14;
                 let left_w = if show_right { w - right_w - 2 } else { w };
-                let marker = if i == sel { "\u{203a}" } else { " " };
                 let star = if m.id == current { "* " } else { "" };
-                let left = clip(&format!("{marker} {}{}", star, m.id), left_w);
+                let left = clip(&format!("  {}{}", star, m.id), left_w);
                 let left = format!("{:<lw$}", left, lw = left_w);
                 let base = if i == sel {
                     Style::default()
@@ -1956,6 +1953,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         };
         t.pick_top = top;
         t.pick_rect = parts[2];
+        let sel_eff = sel.min(total.saturating_sub(1));
         let hover_row = t
             .hover
             .filter(|p| parts[2].contains(*p))
@@ -1970,7 +1968,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             if row_rect.y >= parts[2].y + parts[2].height {
                 break;
             }
-            let mut button = Button::row(line).hovered(hover_row == Some(k));
+            let mut button = Button::row(line)
+                .selected(top + k == sel_eff)
+                .hovered(hover_row == Some(k));
             button.render(f, row_rect);
         }
 
@@ -2029,24 +2029,25 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let rect = centered(area, 34, kinds.len() as u16 + 4);
         crate::ui::modal_backdrop(f, area);
         let inner = crate::ui::screen_panel(f, rect, "New connection: kind", true);
-        let lines: Vec<Line> = kinds
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let style = if i == *sel {
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                Line::from(Span::styled(
-                    format!("{} {}", if i == *sel { "\u{203a}" } else { " " }, p.label()),
-                    style,
-                ))
-            })
-            .collect();
-        f.render_widget(Paragraph::new(lines), inner);
+        for (i, p) in kinds.iter().enumerate() {
+            let y = inner.y + i as u16;
+            if y >= inner.y + inner.height {
+                break;
+            }
+            let style = if i == *sel {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let mut button = Button::row(Line::from(Span::styled(
+                format!("  {}", p.label()),
+                style,
+            )))
+            .selected(i == *sel);
+            button.render(f, Rect::new(inner.x, y, inner.width, 1));
+        }
     }
 }
 

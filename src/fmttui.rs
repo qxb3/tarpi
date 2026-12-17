@@ -979,8 +979,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                 }
             };
             let selected = idx == t.row;
-            let marker = if selected { "\u{203a}" } else { " " };
-            let label = format!("{marker} {:<w$} ", clip(fd.label, label_w), w = label_w);
+            let label = format!("  {:<w$} ", clip(fd.label, label_w), w = label_w);
             let value = clip(&text, width.saturating_sub(label_w + 4));
             if selected {
                 let lstyle = Style::default()
@@ -1303,6 +1302,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let y = inner.y + (i - t.scroll) as u16;
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
         let mut button = Button::row(line)
+            .selected(clickable && i == t.row)
             .hovered(rows_open && clickable && is_hovered(row_rect, t.hover));
         button.render(f, row_rect);
     }
@@ -1385,36 +1385,47 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         // The list scrolls when the window is shorter than it.
         let vis = (rect.height as usize).saturating_sub(3).max(1);
         let start = if *sel >= vis { *sel + 1 - vis } else { 0 };
-        let mut lines: Vec<Line> = list
+        let mut shown = 0usize;
+        for (k, (i, p)) in list
             .iter()
             .enumerate()
             .skip(start)
             .take(vis)
-            .map(|(i, p)| {
-                let style = if i == *sel {
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                let marker = if i == *sel { "\u{203a}" } else { " " };
-                let star = if t.fmt.preset_is_current(p) { "* " } else { "" };
-                Line::from(Span::styled(
-                    clip(&format!("{marker} {}{:<14} {}", star, p.name, p.help), inner_w),
-                    style,
-                ))
-            })
-            .collect();
+            .enumerate()
+        {
+            let style = if i == *sel {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let star = if t.fmt.preset_is_current(p) { "* " } else { "" };
+            let line = Line::from(Span::styled(
+                clip(
+                    &format!("  {}{:<14} {}", star, p.name, p.help),
+                    inner_w,
+                ),
+                style,
+            ));
+            let mut button = Button::row(line).selected(i == *sel);
+            button.render(f, Rect::new(inner.x, inner.y + k as u16, inner.width, 1));
+            shown = k + 1;
+        }
         let note = match sec {
             Sec::Context => " Enter apply  Esc cancel  * = in use  (story string, separator and chat start change)",
             _ => " Enter apply  Esc cancel  * = in use  (the story string is kept)",
         };
-        lines.push(Line::from(Span::styled(
-            clip(note, inner_w),
-            Style::default().fg(theme::muted()),
-        )));
-        f.render_widget(Paragraph::new(lines), inner);
+        let note_y = inner.y + shown as u16;
+        if note_y < inner.y + inner.height {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    clip(note, inner_w),
+                    Style::default().fg(theme::muted()),
+                )),
+                Rect::new(inner.x, note_y, inner.width, 1),
+            );
+        }
     }
 }
 

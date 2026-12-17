@@ -12,7 +12,7 @@ use ratatui::Frame;
 use super::editor::{comment_row, input_row, layout_input};
 use super::text::{centered, cols_of, fit_cols};
 use super::frame::CardRender;
-use super::widgets::{cursor, is_hovered, Button, Component, Panel};
+use super::widgets::{is_hovered, Button, Component, Panel};
 use crate::cardedit::{CardModal, Hit};
 use crate::input::Mode;
 use crate::theme;
@@ -210,6 +210,7 @@ pub fn draw_card_modal(
         let mut cursor_line = 0usize;
         let mut cursor_col = 0usize;
         let mut cursor_row0 = false;
+        let mut selected_row_line: Option<usize> = None;
         let mut lineno = 0usize;
         let mut last_group = "";
 
@@ -224,7 +225,6 @@ pub fn draw_card_modal(
                 )));
                 owners.push((i, None));
             }
-            let marker = cursor(focused);
             let head_style = if focused {
                 theme.menu_selected()
             } else if fld.editable {
@@ -244,24 +244,30 @@ pub fn draw_card_modal(
                     Style::default()
                 };
                 lines.push(Line::from(vec![
-                    Span::styled(format!("{marker} {:<10}", fld.label), head_style),
+                    Span::styled(format!("  {:<10}", fld.label), head_style),
                     Span::raw("  "),
                     Span::styled(format!("\u{2039} {} \u{203a}", m.shown(i)), value_style),
                 ]));
+                if focused {
+                    selected_row_line = Some(lines.len() - 1);
+                }
                 owners.push((i, Some(0)));
                 continue;
             }
             let mut head = vec![Span::styled(
-                format!("{marker} {:<16}", fld.label),
+                format!("  {:<16}", fld.label),
                 head_style,
             )];
+            if focused {
+                selected_row_line = Some(lines.len());
+            }
             if !fld.editable {
                 head.push(Span::styled("(read only)".to_string(), dim));
             }
             // Validation/status sits beside the focused field, not on a
             // separate strip far below it.
             if focused && !m.note.is_empty() {
-                let used = cols_of(&format!("{marker} {:<16}", fld.label))
+                let used = cols_of(&format!("  {:<16}", fld.label))
                     + if fld.editable { 0 } else { 12 };
                 let room = (body.width as usize).saturating_sub(used + 2);
                 if room > 6 {
@@ -423,7 +429,9 @@ pub fn draw_card_modal(
             let row_rect = Rect::new(text_area.x, body.y + k as u16, text_area.width, 1);
             let clickable = clickable_cursor
                 && m.fields.get(*field).is_some_and(|f| f.editable);
+            let selected = selected_row_line == Some(scroll + k);
             let mut button = Button::row(line)
+                .selected(selected)
                 .hovered(clickable && is_hovered(row_rect, hover));
             button.render(f, row_rect);
         }

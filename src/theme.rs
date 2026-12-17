@@ -286,12 +286,18 @@ impl Theme {
         self.accent
     }
 
-    /// A selected row/tab/field in the quiet visual language: accent text and
-    /// bold weight (the caller adds the `›` marker).
+    /// Selected text of a tab, focused field or dialog button: accent text
+    /// and bold weight.
     pub fn menu_selected(&self) -> Style {
         Style::default()
             .fg(self.accent)
             .add_modifier(Modifier::BOLD)
+    }
+
+    /// A selected vertical list row: the same inverted accent highlight the
+    /// pointer gives hovered buttons and rows.
+    pub fn row_selected(&self) -> Style {
+        self.button_hover(self.menu_selected())
     }
 
     /// A matched term inside a `/search` result snippet: warning colour,
