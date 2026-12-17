@@ -20,7 +20,17 @@ thread pool, `unit`/`audit` sequential). Full suite (`--suite all`,
 the default) currently finishes in ~25 s on this machine.
 
 Layout: `screen.rs` terminal emulator, `sess.rs` PTY session with
-timestamped frame history, `fixture.rs` seeded XDG configs,
-`mock.rs` recording mock backends (core + preset variants + a
-SillyTavern mock for import-st), `scenarios.rs` core suite,
+timestamped frame history (including mouse click/drag/wheel helpers),
+`fixture.rs` seeded XDG configs, `mock.rs` recording mock backends (core +
+preset variants + a SillyTavern mock for import-st), `scenarios.rs` core
+suite, `ui_scenarios.rs` screenshot/screen coverage,
+`interaction_scenarios.rs` small-control interaction checks (slider drags,
+toggles, picker steps, digit editing, mouse clicks, save persistence), and
 `preset_scenarios.rs` preset suite, `main.rs` runner/selection.
+
+Run just the fine-grained interaction matrix:
+
+    cargo run -p live-harness --release -- --component interactions
+
+Those scenarios check both the rendered control (value/knob/toggle/selection)
+and the file or prompt written behind it.

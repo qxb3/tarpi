@@ -1397,7 +1397,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn png_with_card(card: &Value) -> Vec<u8> {
+pub(crate) fn png_with_card(card: &Value) -> Vec<u8> {
     // Minimal 8x8 RGB PNG built by hand: signature + IHDR + IDAT
     // (stored zlib blocks) + tEXt(chara) + IEND — what
     // tarpi's PNG card reader needs.
@@ -2085,6 +2085,17 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ("mouse", &["mouse_scroll", "input_paste_vim"]),
     ("terminal", &["resize_small", "help_quit", "startup_picker", "mouse_scroll"]),
     ("screens", &["ui_forms", "ui_lore", "ui_managers", "ui_startup_guide"]),
+    (
+        "interactions",
+        &[
+            "interact_api_controls",
+            "interact_formatting_controls",
+            "interact_note_memory_pickers",
+            "interact_persona_card_forms",
+            "interact_lore_controls",
+            "interact_chat_mouse_keys",
+        ],
+    ),
 ];
 
 pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {

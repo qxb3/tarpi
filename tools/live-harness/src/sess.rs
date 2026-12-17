@@ -251,6 +251,41 @@ impl Sess {
         }
     }
 
+    /// Left click at a 1-based terminal cell (SGR mouse coordinates).
+    pub fn click(&self, col: u16, row: u16) {
+        self.mouse_down(col, row);
+        self.mouse_up(col, row);
+    }
+
+    pub fn mouse_down(&self, col: u16, row: u16) {
+        self.send_settle(&format!("\x1b[<0;{col};{row}M"), Duration::from_millis(25));
+    }
+
+    pub fn mouse_drag_step(&self, col: u16, row: u16) {
+        self.send_settle(&format!("\x1b[<32;{col};{row}M"), Duration::from_millis(15));
+    }
+
+    pub fn mouse_up(&self, col: u16, row: u16) {
+        self.send_settle(&format!("\x1b[<0;{col};{row}m"), Duration::from_millis(35));
+    }
+
+    /// Drag horizontally on one row (1-based terminal cells), stepping
+    /// through intermediate columns like a real pointer.
+    pub fn drag(&self, from_col: u16, row: u16, to_col: u16) {
+        self.mouse_down(from_col, row);
+        let step: i32 = if to_col >= from_col { 2 } else { -2 };
+        let mut c = from_col as i32 + step;
+        loop {
+            if (step > 0 && c >= to_col as i32) || (step < 0 && c <= to_col as i32) {
+                break;
+            }
+            self.mouse_drag_step(c.max(1) as u16, row);
+            c += step;
+        }
+        self.mouse_drag_step(to_col, row);
+        self.mouse_up(to_col, row);
+    }
+
     pub fn resize(&self, cols: usize, rows: usize) {
         *self.pending_t0.lock().unwrap() = Some(Instant::now());
         let ws = libc::winsize {
