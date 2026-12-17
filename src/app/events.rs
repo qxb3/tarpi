@@ -138,6 +138,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clicking_an_inline_image_opens_the_fullscreen_picture_viewer() {
+        let mut a = app();
+        // Decode a tiny unique picture into the shared image cache.
+        let mut img = image::RgbImage::new(2, 2);
+        img.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let src = format!(
+            "data:image/png;name=clicktest;base64,{}",
+            crate::imgproto::b64(&png)
+        );
+        let _ = crate::inlineimg::resolve(&src);
+        let loaded = crate::inlineimg::decode_bytes(src.clone(), &png).unwrap();
+        crate::inlineimg::complete(&src, Ok(loaded));
+
+        a.chat_session.input.text.clear();
+        a.chat_session.input.cursor = 0;
+        a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        a.ui.layout.image_hits = vec![crate::inlineimg::ImageHit {
+            rect: ratatui::layout::Rect::new(4, 3, 10, 4),
+            key: src,
+            title: "bowl".to_string(),
+        }];
+        let mouse = |kind| crossterm::event::MouseEvent {
+            kind,
+            column: 6,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        };
+        use crossterm::event::{MouseButton, MouseEventKind};
+        a.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left))).await;
+        a.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left))).await;
+        let modal = a.ui.windows.image_modal().expect("image viewer opened");
+        assert_eq!(modal.title, "bowl");
+        // A click inside the viewer closes it again.
+        a.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left))).await;
+        assert!(a.ui.windows.image_modal().is_none());
+    }
+
+    #[tokio::test]
     async fn impersonation_streams_into_the_box_and_typing_is_disabled() {
         let mut a = app();
         a.chat_session.input.insert_str("my draft");

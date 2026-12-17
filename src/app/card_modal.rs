@@ -67,6 +67,17 @@ impl App {
     }
 
 
+    /// Open a clicked chat picture in the same full-screen viewer as
+    /// `/char-img`, reusing the already-decoded image from the cache.
+    pub(super) fn open_inline_image_modal(&mut self, key: &str, title: &str) {
+        if let Some(image) = crate::inlineimg::ready(key) {
+            let title = if title.trim().is_empty() { "image" } else { title };
+            self.ui
+                .windows
+                .set_image_modal(Some(ImageModal::from_loaded(title, image)));
+        }
+    }
+
     pub(super) async fn cancel_card_modal(&mut self) {
         let dirty = self.ui.windows.card_modal().map(|m| m.dirty()).unwrap_or(false);
         self.ui.windows.set_card_modal(None);

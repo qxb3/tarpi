@@ -15,6 +15,7 @@ use pulldown_cmark::{Options, Parser};
 use ratatui::style::{Color, Modifier, Style};
 use scraper::{Html, Node};
 
+use crate::inlineimg::{self, ImageSpec};
 use crate::theme::{self, Theme};
 
 /// A character with the style it is drawn in.
@@ -55,12 +56,58 @@ impl MarkupMode {
     }
 }
 
+/// A rendered message: styled lines plus the image elements that appeared in
+/// them in document order (each replaced by an [`inlineimg::IMAGE_MARKER`]
+/// line in `lines`).
+#[derive(Clone, Debug, Default)]
+pub struct RenderDoc {
+    pub lines: Vec<Vec<StyledChar>>,
+    pub images: Vec<ImageSpec>,
+}
+
+impl RenderDoc {
+    /// Replace image markers with their `[alt]` labels: the text-only view
+    /// used for tests, reasoning blocks and callers without image support.
+    pub fn text_only(self) -> Vec<Vec<StyledChar>> {
+        let mut images = self.images.into_iter();
+        self.lines
+            .into_iter()
+            .map(|line| {
+                if let Some(i) = inlineimg::marker_index(&line) {
+                    let style = line[i].1;
+                    let alt = images
+                        .next()
+                        .map(|spec| format!("[{}]", spec.label()))
+                        .unwrap_or_else(|| "[image]".to_string());
+                    let mut out = line[..i].to_vec();
+                    out.extend(alt.chars().map(|c| (c, style)));
+                    out.extend_from_slice(&line[i + 1..]);
+                    out
+                } else {
+                    line
+                }
+            })
+            .collect()
+    }
+}
+
 /// Render one message's text into styled lines according to `mode`.
 pub fn render(text: &str, mode: MarkupMode) -> Vec<Vec<StyledChar>> {
+    render_document(text, mode).text_only()
+}
+
+/// Render one message's text into styled lines and image specs.
+pub fn render_document(text: &str, mode: MarkupMode) -> RenderDoc {
     match mode {
-        MarkupMode::Render => render_rich(text),
-        MarkupMode::Strip => render_rich(&crate::ui::strip_markup(text)),
-        MarkupMode::Raw => render_raw(text),
+        MarkupMode::Render => render_rich_doc(text),
+        MarkupMode::Strip => RenderDoc {
+            lines: render_rich_doc(&crate::ui::strip_markup(text)).text_only(),
+            images: Vec::new(),
+        },
+        MarkupMode::Raw => RenderDoc {
+            lines: render_raw(text),
+            images: Vec::new(),
+        },
     }
 }
 
@@ -91,7 +138,49 @@ pub fn render_plain(text: &str, mode: MarkupMode) -> String {
         .join("\n")
 }
 
-fn render_rich(text: &str) -> Vec<Vec<StyledChar>> {
+/// Parser/writer state shared through one render pass: the image specs
+/// collected in document order, and whether images may be emitted (false
+/// inside table cells, where only the alt text fits).
+struct RenderCtx {
+    images: Vec<ImageSpec>,
+    allow_images: bool,
+}
+
+impl RenderCtx {
+    fn new() -> RenderCtx {
+        RenderCtx {
+            images: Vec::new(),
+            allow_images: true,
+        }
+    }
+
+    fn emit_image(&mut self, el: &scraper::node::Element) -> Option<ImageSpec> {
+        if !self.allow_images {
+            return None;
+        }
+        let src = el.attr("src").map(str::trim).filter(|s| !s.is_empty())?;
+        let spec = ImageSpec {
+            src: src.to_string(),
+            alt: el.attr("alt").unwrap_or("image").to_string(),
+            width: el.attr("width").and_then(parse_dimension),
+            height: el.attr("height").and_then(parse_dimension),
+        };
+        self.images.push(spec.clone());
+        Some(spec)
+    }
+}
+
+fn parse_dimension(raw: &str) -> Option<u32> {
+    let digits: String = raw
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let n = digits.parse::<u32>().ok()?;
+    (n > 0).then_some(n)
+}
+
+fn render_rich_doc(text: &str) -> RenderDoc {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -103,9 +192,13 @@ fn render_rich(text: &str) -> Vec<Vec<StyledChar>> {
 
     let document = Html::parse_fragment(&html);
     let theme = theme::current();
-    let mut lines = render_blocks(document.tree.root(), InlineStyle::default(), theme);
+    let mut ctx = RenderCtx::new();
+    let mut lines = render_blocks(document.tree.root(), InlineStyle::default(), theme, &mut ctx);
     normalize_lines(&mut lines);
-    lines
+    RenderDoc {
+        lines,
+        images: ctx.images,
+    }
 }
 
 /// Inline style flags collected while walking the DOM.
@@ -281,8 +374,9 @@ struct ProseState {
     quote_outer: bool,
 }
 
-struct InlineWriter {
+struct InlineWriter<'a> {
     theme: Theme,
+    ctx: &'a mut RenderCtx,
     lines: Vec<Vec<StyledChar>>,
     cur: Vec<StyledChar>,
     prose: ProseState,
@@ -291,15 +385,24 @@ struct InlineWriter {
     after_tag: bool,
 }
 
-impl InlineWriter {
-    fn new(theme: Theme) -> InlineWriter {
+impl<'a> InlineWriter<'a> {
+    fn new(theme: Theme, ctx: &'a mut RenderCtx) -> InlineWriter<'a> {
         InlineWriter {
             theme,
+            ctx,
             lines: Vec::new(),
             cur: Vec::new(),
             prose: ProseState::default(),
             after_tag: false,
         }
+    }
+
+    fn flush_before_block(&mut self) {
+        self.trim_line();
+        if !self.cur.is_empty() {
+            self.lines.push(std::mem::take(&mut self.cur));
+        }
+        self.after_tag = false;
     }
 
     fn trim_line(&mut self) {
@@ -507,12 +610,19 @@ impl InlineWriter {
                         self.after_tag = true;
                     }
                     "img" => {
-                        let alt = el
-                            .attr("alt")
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or("image");
-                        self.after_tag = true;
-                        self.text(&format!("[{alt}]"), style);
+                        if let Some(_spec) = self.ctx.emit_image(el) {
+                            self.flush_before_block();
+                            let marker_style = self.prose_style(style);
+                            self.lines.push(vec![(inlineimg::IMAGE_MARKER, marker_style)]);
+                            self.after_tag = true;
+                        } else {
+                            let alt = el
+                                .attr("alt")
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("image");
+                            self.after_tag = true;
+                            self.text(&format!("[{alt}]"), style);
+                        }
                     }
                     "input" => {
                         if el.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
@@ -527,7 +637,7 @@ impl InlineWriter {
                         self.lines.push(rule_line(self.theme));
                     }
                     _ if is_block_tag(name) => {
-                        let lines = render_block_element(node, style, self.theme);
+                        let lines = render_block_element(node, style, self.theme, self.ctx);
                         self.append_block(lines);
                     }
                     _ => {
@@ -549,8 +659,9 @@ fn render_inline_nodes(
     nodes: &[NodeRef<'_, Node>],
     style: InlineStyle,
     theme: Theme,
+    ctx: &mut RenderCtx,
 ) -> Vec<Vec<StyledChar>> {
-    let mut w = InlineWriter::new(theme);
+    let mut w = InlineWriter::new(theme, ctx);
     for &node in nodes {
         w.walk(node, style);
     }
@@ -584,6 +695,7 @@ fn render_blocks(
     parent: NodeRef<'_, Node>,
     base_style: InlineStyle,
     theme: Theme,
+    ctx: &mut RenderCtx,
 ) -> Vec<Vec<StyledChar>> {
     let mut out: Vec<Vec<StyledChar>> = Vec::new();
     let mut inline_nodes: Vec<NodeRef<'_, Node>> = Vec::new();
@@ -592,12 +704,12 @@ fn render_blocks(
             Node::Text(t) if t.trim().is_empty() && inline_nodes.is_empty() => {}
             Node::Element(el) if is_block_tag(el.name()) => {
                 if !inline_nodes.is_empty() {
-                    let lines = render_inline_nodes(&inline_nodes, base_style, theme);
+                    let lines = render_inline_nodes(&inline_nodes, base_style, theme, ctx);
                     append_lines(&mut out, lines);
                     inline_nodes.clear();
                 }
                 let name = el.name();
-                let lines = render_block_element(child, base_style, theme);
+                let lines = render_block_element(child, base_style, theme, ctx);
                 if lines.is_empty() {
                     continue;
                 }
@@ -615,7 +727,7 @@ fn render_blocks(
         }
     }
     if !inline_nodes.is_empty() {
-        let lines = render_inline_nodes(&inline_nodes, base_style, theme);
+        let lines = render_inline_nodes(&inline_nodes, base_style, theme, ctx);
         append_lines(&mut out, lines);
     }
     trim_blank_edges(&mut out);
@@ -649,45 +761,53 @@ fn render_block_element(
     node: NodeRef<'_, Node>,
     base_style: InlineStyle,
     theme: Theme,
+    ctx: &mut RenderCtx,
 ) -> Vec<Vec<StyledChar>> {
     let Some(el) = node.value().as_element() else {
         return Vec::new();
     };
     let name = el.name();
     match name {
-        "p" => render_blocks(node, base_style, theme),
+        "p" => render_blocks(node, base_style, theme, ctx),
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             let style = InlineStyle {
                 bold: true,
                 ..base_style
             };
-            render_blocks(node, style, theme)
+            render_blocks(node, style, theme, ctx)
         }
         "summary" => {
             let style = InlineStyle {
                 bold: true,
                 ..base_style
             };
-            render_blocks(node, style, theme)
+            render_blocks(node, style, theme, ctx)
         }
         "details" => {
             let style = InlineStyle {
                 dim: true,
                 ..base_style
             };
-            render_blocks(node, style, theme)
+            render_blocks(node, style, theme, ctx)
         }
         "blockquote" => {
-            let lines = render_blocks(node, base_style, theme);
+            let lines = render_blocks(node, base_style, theme, ctx);
             let st = Style::default().fg(theme.muted);
             prefix_lines(lines, "\u{2502} ", "\u{2502} ", st)
         }
-        "ul" | "ol" => render_list(node, base_style, theme),
-        "pre" => render_pre(node, base_style, theme),
-        "table" => render_table(node, base_style, theme),
+        "ul" | "ol" => render_list(node, base_style, theme, ctx),
+        "pre" => render_pre(node, base_style, theme, ctx),
+        "table" => render_table(node, base_style, theme, ctx),
         "hr" => vec![rule_line(theme)],
         "br" => vec![Vec::new()],
         "img" => {
+            if ctx.emit_image(el).is_some() {
+                let style = InlineStyle {
+                    bold: false,
+                    ..base_style
+                };
+                return vec![inlineimg::marker_line(char_style(&theme, style, false, false))];
+            }
             let alt = el
                 .attr("alt")
                 .filter(|s| !s.trim().is_empty())
@@ -696,7 +816,7 @@ fn render_block_element(
                 bold: false,
                 ..base_style
             };
-            let mut w = InlineWriter::new(theme);
+            let mut w = InlineWriter::new(theme, ctx);
             w.text(&format!("[{alt}]"), style);
             w.finish()
         }
@@ -704,7 +824,7 @@ fn render_block_element(
             if el.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
                 let checked = el.attr("checked").is_some();
                 let mark = if checked { "\u{2611}" } else { "\u{2610}" };
-                let mut w = InlineWriter::new(theme);
+                let mut w = InlineWriter::new(theme, ctx);
                 w.text(mark, base_style);
                 w.finish()
             } else {
@@ -712,7 +832,7 @@ fn render_block_element(
             }
         }
         _ if ignored_tag(name) => Vec::new(),
-        _ => render_blocks(node, base_style, theme),
+        _ => render_blocks(node, base_style, theme, ctx),
     }
 }
 
@@ -720,6 +840,7 @@ fn render_list(
     node: NodeRef<'_, Node>,
     base_style: InlineStyle,
     theme: Theme,
+    ctx: &mut RenderCtx,
 ) -> Vec<Vec<StyledChar>> {
     let Some(el) = node.value().as_element() else {
         return Vec::new();
@@ -741,7 +862,7 @@ fn render_list(
         if cel.name() != "li" {
             continue;
         }
-        let mut content = render_blocks(child, base_style, theme);
+        let mut content = render_blocks(child, base_style, theme, ctx);
         if content.is_empty() {
             content.push(Vec::new());
         }
@@ -763,6 +884,7 @@ fn render_pre(
     node: NodeRef<'_, Node>,
     base_style: InlineStyle,
     theme: Theme,
+    _ctx: &mut RenderCtx,
 ) -> Vec<Vec<StyledChar>> {
     let style = InlineStyle {
         code: true,
@@ -835,6 +957,7 @@ fn render_table(
     node: NodeRef<'_, Node>,
     base_style: InlineStyle,
     theme: Theme,
+    ctx: &mut RenderCtx,
 ) -> Vec<Vec<StyledChar>> {
     let sep_style = Style::default().fg(theme.muted);
     let mut out: Vec<Vec<StyledChar>> = Vec::new();
@@ -872,7 +995,10 @@ fn render_table(
             } else {
                 base_style
             };
-            let cell_lines = render_blocks(child, cell_style, theme);
+            let prev_allow = ctx.allow_images;
+            ctx.allow_images = false;
+            let cell_lines = render_blocks(child, cell_style, theme, ctx);
+            ctx.allow_images = prev_allow;
             let mut flat: Vec<StyledChar> = Vec::new();
             for (i, part) in cell_lines.iter().enumerate() {
                 if i > 0 {

@@ -1,0 +1,996 @@
+//! Images embedded in chat HTML / Markdown (`<img src=...>` and
+//! `![alt](url)`).
+//!
+//! The renderer is deliberately small and fast:
+//! - pictures are decoded off the UI thread, once, into a bounded cache
+//!   (source bytes, dimensions and decoded pixels are capped);
+//! - the source may be an `http(s)` URL, a `data:` URI, a `file://` URL or a
+//!   local path;
+//! - a terminal protocol payload is encoded lazily, only when the picture is
+//!   visible, and cached per size;
+//! - Block-protocol pictures are rendered as half-block cells and cached as a
+//!   colour grid, so rebuilding the chat frame does not resize or decode
+//!   anything;
+//! - the universal half-block fallback works in every terminal, including
+//!   tmux, SSH and Termux.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use image::{imageops::FilterType, RgbImage};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+
+use crate::imgproto::{self, Proto};
+
+/// Standalone line marker used between the markup parser and the chat
+/// layout; it is never shown on screen.
+pub const IMAGE_MARKER: char = '\u{FFFC}';
+
+/// Tallest inline picture, in terminal rows.
+pub const MAX_IMAGE_ROWS: u32 = 20;
+
+/// Bounds that keep a chat full of pictures lightweight.
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+const MAX_SOURCE_DIM: u32 = 8192;
+const MAX_STORED_DIM: u32 = 640;
+const MAX_CACHE_IMAGES: usize = 32;
+const MAX_SIZES_PER_IMAGE: usize = 4;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// One image element found in a message.
+#[derive(Clone, Debug, Default)]
+pub struct ImageSpec {
+    pub src: String,
+    pub alt: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl ImageSpec {
+    pub fn label(&self) -> &str {
+        let alt = self.alt.trim();
+        if alt.is_empty() {
+            "image"
+        } else {
+            alt
+        }
+    }
+}
+
+/// A picture reserved in the chat transcript for a graphics protocol: the
+/// lines for it are blank and the terminal draws over them after the frame.
+#[derive(Clone, Debug)]
+pub struct ImageSlot {
+    /// Line index inside the built message, counted from its header.
+    pub line: usize,
+    pub key: String,
+    pub title: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// Extra left indent (blockquote/list prefixes), in columns.
+    pub indent: u16,
+    /// `true`: blank rows to be covered by a terminal graphics protocol;
+    /// `false`: the half-block cells are already in the text lines.
+    pub graphic: bool,
+}
+
+/// Where the terminal should draw one inline picture, in screen cells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImagePlacement {
+    pub rect: Rect,
+    pub key: String,
+}
+
+/// A visible inline picture's clickable screen rectangle.
+#[derive(Clone, Debug)]
+pub struct ImageHit {
+    pub rect: Rect,
+    pub key: String,
+    pub title: String,
+}
+
+/// What the chat layout should put in place of one `<img>`.
+pub enum BlockRender {
+    /// Pending / failed image: keep the alt text.
+    Text(String),
+    /// Half-block cells: `(top pixel, bottom pixel)` per column.
+    Pixels {
+        cells: Arc<Vec<Vec<(Color, Color)>>>,
+    },
+    /// Blank rows; the terminal draws the picture over them.
+    Graphic { cols: u16, rows: u16, key: String },
+}
+
+pub fn marker_line(style: Style) -> Vec<(char, Style)> {
+    vec![(IMAGE_MARKER, style)]
+}
+
+pub fn marker_index(line: &[(char, Style)]) -> Option<usize> {
+    line.iter().position(|(c, _)| *c == IMAGE_MARKER)
+}
+
+#[allow(dead_code)]
+pub fn is_marker_line(line: &[(char, Style)]) -> bool {
+    marker_index(line).is_some()
+}
+
+#[derive(Clone)]
+#[allow(dead_code)]
+pub enum Status {
+    Ready(Arc<LoadedImage>),
+    Loading,
+    Failed(String),
+}
+
+enum EntryState {
+    Loading(Instant),
+    Ready(Arc<LoadedImage>),
+    Failed(String),
+}
+
+struct Entry {
+    state: Mutex<EntryState>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImageRequest {
+    pub key: String,
+    pub src: String,
+}
+
+struct Registry {
+    entries: HashMap<String, Arc<Entry>>,
+    order: VecDeque<String>,
+    pending: VecDeque<ImageRequest>,
+}
+
+fn registry() -> &'static Mutex<Registry> {
+    static REG: OnceLock<Mutex<Registry>> = OnceLock::new();
+    REG.get_or_init(|| {
+        Mutex::new(Registry {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            pending: VecDeque::new(),
+        })
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SizeKey {
+    max_pw: u32,
+    max_ph: u32,
+    center: bool,
+    upscale: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct EscapeKey {
+    proto: u8,
+    cols: u16,
+    rows: u16,
+    cw: u32,
+    ch: u32,
+    placement: u32,
+}
+
+/// A decoded, bounded picture shared by every message that references it.
+pub struct LoadedImage {
+    key: String,
+    png: Vec<u8>,
+    rgb: RgbImage,
+    blocks: Mutex<VecDeque<(SizeKey, Arc<Vec<Vec<(Color, Color)>>>)>>,
+    escapes: Mutex<VecDeque<(EscapeKey, Arc<Vec<u8>>)>>,
+    kitty_upload: Mutex<Option<Arc<Vec<u8>>>>,
+}
+
+impl LoadedImage {
+    fn cell_color(p: &image::Rgb<u8>) -> Color {
+        Color::Rgb(p[0], p[1], p[2])
+    }
+
+    /// Half-block grid fitted inside a pixel box. With `center`, the picture
+    /// is centred on a black canvas of exactly `max_pw` x `max_ph` pixels
+    /// (the `/char-img` square window); without it the grid shrinks to the
+    /// picture's own fitted size (inline chat images).
+    fn half_blocks(
+        &self,
+        max_pw: u32,
+        max_ph: u32,
+        center: bool,
+        upscale: bool,
+    ) -> Arc<Vec<Vec<(Color, Color)>>> {
+        let key = SizeKey {
+            max_pw: max_pw.max(1),
+            max_ph: max_ph.max(2),
+            center,
+            upscale,
+        };
+        if let Some(cached) = self
+            .blocks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+        {
+            return cached;
+        }
+        let (iw, ih) = self.rgb.dimensions();
+        let raw_scale = (key.max_pw as f32 / iw.max(1) as f32)
+            .min(key.max_ph as f32 / ih.max(1) as f32);
+        let scale = if key.upscale {
+            raw_scale
+        } else {
+            raw_scale.min(1.0)
+        };
+        let mut pw = ((iw as f32 * scale).round() as u32).clamp(1, key.max_pw);
+        let mut ph = ((ih as f32 * scale).round() as u32).clamp(1, key.max_ph);
+        if !key.center {
+            ph = ph.max(2);
+            if ph % 2 == 1 {
+                if ph < key.max_ph {
+                    ph += 1;
+                } else {
+                    ph -= 1;
+                }
+            }
+            ph = ph.max(2);
+        }
+        pw = pw.max(1);
+        let small = if (pw, ph) == (iw, ih) {
+            self.rgb.clone()
+        } else {
+            image::imageops::resize(&self.rgb, pw, ph, FilterType::Triangle)
+        };
+        let (out_w, out_h, canvas) = if key.center {
+            let mut sq = RgbImage::new(key.max_pw, key.max_ph);
+            let (ox, oy) = ((key.max_pw - pw) / 2, (key.max_ph - ph) / 2);
+            for (x, y, p) in small.enumerate_pixels() {
+                sq.put_pixel(x + ox, y + oy, *p);
+            }
+            (key.max_pw, key.max_ph, sq)
+        } else {
+            (pw, ph, small)
+        };
+        let rows = out_h / 2;
+        let mut cells: Vec<Vec<(Color, Color)>> = Vec::with_capacity(rows as usize);
+        for r in 0..rows {
+            let mut line = Vec::with_capacity(out_w as usize);
+            for x in 0..out_w {
+                let top = Self::cell_color(canvas.get_pixel(x, r * 2));
+                let bottom = Self::cell_color(canvas.get_pixel(x, r * 2 + 1));
+                line.push((top, bottom));
+            }
+            cells.push(line);
+        }
+        let grid = Arc::new(cells);
+        let mut cache = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_SIZES_PER_IMAGE {
+            cache.pop_front();
+        }
+        cache.push_back((key, grid.clone()));
+        grid
+    }
+
+    /// Half-block grid fitted inside `max_cols` x `max_rows` cells.
+    fn block_grid(
+        &self,
+        max_cols: u32,
+        max_rows: u32,
+    ) -> Arc<Vec<Vec<(Color, Color)>>> {
+        self.half_blocks(max_cols.max(1), (max_rows.max(1) * 2).max(2), false, false)
+    }
+
+    /// A centred picture inside a `cols` x `rows` cell canvas (the
+    /// `/char-img` and full-screen picture viewer; black bars around).
+    pub fn centered_blocks(
+        &self,
+        cols: u32,
+        rows: u32,
+        upscale: bool,
+    ) -> Arc<Vec<Vec<(Color, Color)>>> {
+        self.half_blocks(
+            cols.max(1),
+            (rows.max(1) * 2).max(2),
+            true,
+            upscale,
+        )
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        self.rgb.dimensions()
+    }
+
+    /// Cell size of a graphics-protocol placement fitted inside the box.
+    fn graphic_size(&self, max_cols: u32, max_rows: u32) -> (u16, u16) {
+        let (iw, ih) = self.rgb.dimensions();
+        fit_cells(iw, ih, max_cols, max_rows, false)
+    }
+
+    fn kitty_upload(&self) -> Arc<Vec<u8>> {
+        if let Some(data) = self
+            .kitty_upload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return data;
+        }
+        let data = Arc::new(imgproto::kitty_transmit(&self.png, image_id(&self.key)));
+        *self.kitty_upload.lock().unwrap_or_else(|e| e.into_inner()) = Some(data.clone());
+        data
+    }
+
+    fn escape_payload(
+        &self,
+        proto: Proto,
+        cols: u16,
+        rows: u16,
+        placement_id: u32,
+    ) -> Arc<Vec<u8>> {
+        let (cw, ch) = imgproto::cell_px();
+        let (cw_bits, ch_bits) = (cw.to_bits(), ch.to_bits());
+        let key = EscapeKey {
+            proto: proto as u8,
+            cols,
+            rows,
+            cw: cw_bits,
+            ch: ch_bits,
+            placement: if proto == Proto::Kitty { placement_id } else { 0 },
+        };
+        if let Some(cached) = self
+            .escapes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+        {
+            return cached;
+        }
+        let kitty_ids = if proto == Proto::Kitty {
+            Some((image_id(&self.key), placement_id.max(1)))
+        } else {
+            None
+        };
+        let payload = Arc::new(imgproto::payload(
+            proto,
+            &self.png,
+            &self.rgb,
+            cols,
+            rows,
+            (cw, ch),
+            kitty_ids,
+        ));
+        let mut cache = self.escapes.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_SIZES_PER_IMAGE {
+            cache.pop_front();
+        }
+        cache.push_back((key, payload.clone()));
+        payload
+    }
+
+    /// Escape bytes that place this picture at `rect` (cursor move included),
+    /// cached per protocol/size.
+    pub fn escape_at(&self, proto: Proto, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
+        if proto == Proto::Blocks || rect.width == 0 || rect.height == 0 {
+            return None;
+        }
+        let payload = self.escape_payload(proto, rect.width, rect.height, placement_id);
+        let mut out = format!("\x1b[{};{}H", rect.y + 1, rect.x + 1).into_bytes();
+        out.extend_from_slice(&payload);
+        Some(out)
+    }
+}
+
+fn image_id(key: &str) -> u32 {
+    // FNV-1a: stable across runs, so re-sending the same picture reuses its id.
+    let mut h: u32 = 2166136261;
+    for b in key.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    let id = h & 0x7fff_ffff;
+    if id == 0 {
+        1
+    } else {
+        id
+    }
+}
+
+/// Resolve a source to a decoded picture. A missing source is queued for a
+/// background load and resolves to [`Status::Loading`] until it lands.
+pub fn resolve(src: &str) -> Status {
+    let src = src.trim();
+    if src.is_empty() {
+        return Status::Failed("empty image source".to_string());
+    }
+    let key = src.to_string();
+    let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = reg.entries.get(&key).cloned() {
+        let mut state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &*state {
+            EntryState::Ready(img) => return Status::Ready(img.clone()),
+            EntryState::Failed(e) => return Status::Failed(e.clone()),
+            EntryState::Loading(started) => {
+                // A cancelled task must not leave an image loading forever.
+                if started.elapsed() < Duration::from_secs(30) {
+                    return Status::Loading;
+                }
+                *state = EntryState::Loading(Instant::now());
+                reg.pending.push_back(ImageRequest {
+                    key: key.clone(),
+                    src: key,
+                });
+                return Status::Loading;
+            }
+        }
+    }
+    let entry = Arc::new(Entry {
+        state: Mutex::new(EntryState::Loading(Instant::now())),
+    });
+    reg.entries.insert(key.clone(), entry);
+    reg.order.push_back(key.clone());
+    reg.pending.push_back(ImageRequest {
+        key: key.clone(),
+        src: key,
+    });
+    // Evict the oldest settled entries; never evict something still loading.
+    while reg.order.len() > MAX_CACHE_IMAGES {
+        let Some(oldest) = reg.order.front().cloned() else {
+            break;
+        };
+        let loading = reg
+            .entries
+            .get(&oldest)
+            .map(|e| matches!(*e.state.lock().unwrap_or_else(|x| x.into_inner()), EntryState::Loading(_)))
+            .unwrap_or(false);
+        if loading {
+            break;
+        }
+        reg.order.pop_front();
+        reg.entries.remove(&oldest);
+    }
+    Status::Loading
+}
+
+/// Requests queued by [`resolve`] during a frame; the app drains them and
+/// loads each one off the UI thread.
+pub fn take_requests() -> Vec<ImageRequest> {
+    let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    reg.pending.drain(..).collect()
+}
+
+/// Store the outcome of one request.
+pub fn complete(key: &str, result: Result<LoadedImage, String>) {
+    let entry = {
+        let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+        reg.entries.get(key).cloned()
+    };
+    let Some(entry) = entry else {
+        return;
+    };
+    let mut state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+    *state = match result {
+        Ok(img) => EntryState::Ready(Arc::new(img)),
+        Err(e) => EntryState::Failed(e),
+    };
+}
+
+pub fn render_block(spec: &ImageSpec, max_cols: usize, max_rows: usize) -> BlockRender {
+    let mut cols = max_cols.max(1) as u32;
+    let mut rows = max_rows.max(1).min(MAX_IMAGE_ROWS as usize) as u32;
+    if let Some(w) = spec.width.filter(|w| *w > 0) {
+        cols = cols.min(w);
+    }
+    if let Some(h) = spec.height.filter(|h| *h > 0) {
+        rows = rows.min(h);
+    }
+    let proto = imgproto::detect();
+    match resolve(&spec.src) {
+        Status::Ready(img) => match proto {
+            Proto::Blocks => {
+                let grid = img.block_grid(cols, rows);
+                BlockRender::Pixels { cells: grid }
+            }
+            _ => {
+                let (cols, rows) = img.graphic_size(cols, rows);
+                BlockRender::Graphic {
+                    cols,
+                    rows,
+                    key: img.key.clone(),
+                }
+            }
+        },
+        Status::Loading | Status::Failed(_) => {
+            BlockRender::Text(format!("[{}]", spec.label()))
+        }
+    }
+}
+
+/// Fit a `(w, h)` pixel picture inside `max_cols` x `max_rows` terminal cells,
+/// keeping its pixel aspect ratio. `upscale` allows enlarging small pictures
+/// (the `/char-img` window); inline chat images stay at most 1:1.
+pub fn fit_cells(iw: u32, ih: u32, max_cols: u32, max_rows: u32, upscale: bool) -> (u16, u16) {
+    let (cw, ch) = imgproto::cell_px();
+    let max_w = max_cols.max(1) as f32 * cw;
+    let max_h = max_rows.max(1) as f32 * ch;
+    let raw = (max_w / iw.max(1) as f32).min(max_h / ih.max(1) as f32);
+    let scale = if upscale { raw } else { raw.min(1.0) };
+    let cols = ((iw as f32 * scale / cw).round() as u32).clamp(1, max_cols.max(1));
+    let rows = ((ih as f32 * scale / ch).round() as u32).clamp(1, max_rows.max(1));
+    (cols as u16, rows as u16)
+}
+
+/// Return a ready picture from the cache without starting a load.
+pub fn ready(key: &str) -> Option<Arc<LoadedImage>> {
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = reg.entries.get(key)?.clone();
+    drop(reg);
+    let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+    match &*state {
+        EntryState::Ready(img) => Some(img.clone()),
+        _ => None,
+    }
+}
+
+/// Kitty upload bytes for a ready picture (sent once per terminal session).
+pub fn kitty_transmit_for(key: &str) -> Option<Arc<Vec<u8>>> {
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = reg.entries.get(key)?.clone();
+    drop(reg);
+    let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+    match &*state {
+        EntryState::Ready(img) => Some(img.kitty_upload()),
+        _ => None,
+    }
+}
+
+/// Tiny Kitty placement command for an already-uploaded picture.
+pub fn kitty_place_for(key: &str, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
+    let id = image_id(key);
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = reg.entries.get(key)?.clone();
+    drop(reg);
+    let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+    if !matches!(&*state, EntryState::Ready(_)) {
+        return None;
+    }
+    drop(state);
+    let mut out = format!("\x1b[{};{}H", rect.y + 1, rect.x + 1).into_bytes();
+    out.extend_from_slice(&imgproto::kitty_place(
+        rect.width,
+        rect.height,
+        id,
+        placement_id.max(1),
+    ));
+    Some(out)
+}
+
+/// Escape bytes that place a ready picture at `rect` (cursor move included).
+/// `placement_id` keeps repeated copies of one picture apart under Kitty.
+pub fn escape_for(
+    key: &str,
+    proto: Proto,
+    rect: Rect,
+    placement_id: u32,
+) -> Option<Vec<u8>> {
+    if proto == Proto::Blocks || rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let img = {
+        let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = reg.entries.get(key)?.clone();
+        drop(reg);
+        let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &*state {
+            EntryState::Ready(img) => img.clone(),
+            _ => return None,
+        }
+    };
+    img.escape_at(proto, rect, placement_id)
+}
+
+fn is_remote(src: &str) -> bool {
+    let lower = src.get(..8).unwrap_or("").to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn is_data(src: &str) -> bool {
+    src.get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+}
+
+fn read_source(src: &str) -> Result<Vec<u8>, String> {
+    if is_data(src) {
+        return decode_data_uri(src);
+    }
+    let lower = src.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Err("image fetch needs the UI runtime".to_string());
+    }
+    let path: PathBuf = if lower.starts_with("file://") {
+        let rest = &src[7..];
+        let rest = match rest.strip_prefix("localhost/") {
+            Some(r) => format!("/{r}"),
+            None => rest.to_string(),
+        };
+        PathBuf::from(percent_decode_str(&rest))
+    } else if let Some(scheme_end) = src.find("://") {
+        return Err(format!("unsupported image scheme {}", &src[..scheme_end]));
+    } else if let Some(rest) = src.strip_prefix("~/") {
+        let home = dirs::home_dir().unwrap_or_default();
+        home.join(rest)
+    } else {
+        PathBuf::from(src)
+    };
+    let file = std::fs::File::open(&path)
+        .map_err(|e| format!("image {}: {e}", path.display()))?;
+    if let Ok(meta) = file.metadata() {
+        if meta.len() as usize > MAX_IMAGE_BYTES {
+            return Err("image file too large".to_string());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("image read: {e}"))?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("image file too large".to_string());
+    }
+    Ok(bytes)
+}
+
+fn decode_data_uri(src: &str) -> Result<Vec<u8>, String> {
+    let rest = &src[5..];
+    let (meta, data) = rest
+        .split_once(',')
+        .ok_or_else(|| "malformed data URI".to_string())?;
+    let bytes = if meta.to_ascii_lowercase().contains(";base64") {
+        if data.len() > MAX_IMAGE_BYTES * 4 / 3 + 8 {
+            return Err("inline image too large".to_string());
+        }
+        imgproto::b64_decode(data).ok_or_else(|| "bad base64 in data URI".to_string())?
+    } else {
+        percent_decode_bytes(data.as_bytes())
+    };
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("inline image too large".to_string());
+    }
+    Ok(bytes)
+}
+
+fn percent_decode_bytes(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    let hex = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    while i < input.len() {
+        if input[i] == b'%' && i + 2 < input.len() {
+            if let (Some(a), Some(b)) = (hex(input[i + 1]), hex(input[i + 2])) {
+                out.push((a << 4) | b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    out
+}
+
+fn percent_decode_str(input: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(input.as_bytes())).into_owned()
+}
+
+/// Decode picture bytes into the shared bounded image representation (used
+/// by `/char-img` and the inline chat renderer).
+pub fn decode_bytes(key: String, bytes: &[u8]) -> Result<LoadedImage, String> {
+    decode_image(key, bytes.to_vec())
+}
+
+fn decode_image(key: String, bytes: Vec<u8>) -> Result<LoadedImage, String> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("image too large".to_string());
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("image format: {e}"))?;
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("image dimensions: {e}"))?;
+    if w == 0
+        || h == 0
+        || w > MAX_SOURCE_DIM
+        || h > MAX_SOURCE_DIM
+        || w as u64 * h as u64 > MAX_IMAGE_PIXELS
+    {
+        return Err("image dimensions too large".to_string());
+    }
+    let decoded = image::load_from_memory(&bytes).map_err(|e| format!("image decode: {e}"))?;
+    let rgba = decoded.to_rgba8();
+    let mut rgb = RgbImage::new(w, h);
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let a = p[3] as u32;
+        let c = |v: u8| ((v as u32 * a) / 255) as u8;
+        rgb.put_pixel(x, y, image::Rgb([c(p[0]), c(p[1]), c(p[2])]));
+    }
+    let downscaled = w > MAX_STORED_DIM || h > MAX_STORED_DIM;
+    if downscaled {
+        let scale = (MAX_STORED_DIM as f32 / w as f32)
+            .min(MAX_STORED_DIM as f32 / h as f32);
+        let nw = ((w as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
+        let nh = ((h as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
+        rgb = image::imageops::resize(&rgb, nw, nh, FilterType::Triangle);
+    }
+    let png = if bytes.starts_with(b"\x89PNG") && !downscaled {
+        bytes
+    } else {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(rgb.clone())
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Png,
+            )
+            .map_err(|e| format!("image encode: {e}"))?;
+        out
+    };
+    Ok(LoadedImage {
+        key,
+        png,
+        rgb,
+        blocks: Mutex::new(VecDeque::new()),
+        escapes: Mutex::new(VecDeque::new()),
+        kitty_upload: Mutex::new(None),
+    })
+}
+
+async fn fetch_remote(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let mut resp = tokio::time::timeout(
+        FETCH_TIMEOUT,
+        http.get(url).header("User-Agent", "tarpi").send(),
+    )
+    .await
+    .map_err(|_| "image fetch timed out".to_string())?
+    .map_err(|e| format!("image fetch: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("image HTTP {}", resp.status()));
+    }
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_IMAGE_BYTES {
+            return Err("image too large".to_string());
+        }
+    }
+    let mut out = Vec::new();
+    loop {
+        let next = tokio::time::timeout(FETCH_TIMEOUT, resp.chunk())
+            .await
+            .map_err(|_| "image fetch timed out".to_string())?;
+        match next {
+            Ok(Some(chunk)) => {
+                if out.len() + chunk.len() > MAX_IMAGE_BYTES {
+                    return Err("image too large".to_string());
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => return Err(format!("image fetch: {e}")),
+        }
+    }
+    Ok(out)
+}
+
+/// Fetch (if remote), decode and return a picture. Blocking work runs on the
+/// blocking pool so the UI loop stays responsive.
+pub async fn load_request(
+    http: &reqwest::Client,
+    req: ImageRequest,
+) -> Result<LoadedImage, String> {
+    let key = req.key.clone();
+    let bytes = if is_remote(&req.src) {
+        fetch_remote(http, &req.src).await?
+    } else {
+        return tokio::task::spawn_blocking(move || {
+            let bytes = read_source(&req.src)?;
+            decode_image(key, bytes)
+        })
+        .await
+        .map_err(|e| format!("image load {}", crate::services::describe_join_failure(e)))?;
+    };
+    tokio::task::spawn_blocking(move || decode_image(key, bytes))
+        .await
+        .map_err(|e| format!("image decode {}", crate::services::describe_join_failure(e)))?
+}
+
+/// Synchronous local/data decode, used when no UI inbox/runtime is attached
+/// (tests). Remote sources report an error instead of blocking.
+pub fn load_request_sync(req: ImageRequest) -> Result<LoadedImage, String> {
+    let bytes = read_source(&req.src)?;
+    decode_image(req.key, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png_data_uri(tag: &str) -> String {
+        let mut img = RgbImage::new(2, 2);
+        img.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        img.put_pixel(1, 0, image::Rgb([0, 255, 0]));
+        img.put_pixel(0, 1, image::Rgb([0, 0, 255]));
+        img.put_pixel(1, 1, image::Rgb([255, 255, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        format!("data:image/png;name={tag};base64,{}", imgproto::b64(&png))
+    }
+
+    fn load_now(src: &str) {
+        let _ = resolve(src);
+        let req = ImageRequest {
+            key: src.to_string(),
+            src: src.to_string(),
+        };
+        complete(src, load_request_sync(req));
+    }
+
+    #[test]
+    fn data_uri_loads_and_produces_cached_half_blocks() {
+        let src = png_data_uri("blocks");
+        load_now(&src);
+        let spec = ImageSpec {
+            src: src.clone(),
+            alt: "dot".to_string(),
+            width: None,
+            height: None,
+        };
+        let img = match resolve(&src) {
+            Status::Ready(img) => img,
+            _ => panic!("image did not become ready"),
+        };
+        assert_eq!(img.rgb.dimensions(), (2, 2));
+        let grid = img.block_grid(20, 10);
+        assert_eq!(grid.len(), 1);
+        assert_eq!(grid[0].len(), 2);
+        assert_eq!(grid[0][0], (Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 255)));
+        // Second call is cached (same Arc).
+        let again = img.block_grid(20, 10);
+        assert!(Arc::ptr_eq(&grid, &again));
+        // In the default (non-graphics) terminal the layout gets pixel cells.
+        if imgproto::detect() == Proto::Blocks {
+            match render_block(&spec, 40, MAX_IMAGE_ROWS as usize) {
+                BlockRender::Pixels { cells } => {
+                    assert_eq!(cells.len(), 1);
+                    assert_eq!(cells[0].len(), 2);
+                }
+                _ => panic!("expected pixel block"),
+            }
+        }
+    }
+
+    #[test]
+    fn bad_and_oversized_sources_fall_back_cleanly() {
+        let bad = ImageSpec {
+            src: "data:image/png;base64,not-an-image".to_string(),
+            alt: "broken".to_string(),
+            ..Default::default()
+        };
+        match render_block(&bad, 40, 20) {
+            BlockRender::Text(t) => assert_eq!(t, "[broken]"),
+            _ => panic!("bad image should fall back to alt text"),
+        }
+        assert!(matches!(read_source("ftp://example.com/x.png"), Err(_)));
+        let empty = ImageSpec::default();
+        match render_block(&empty, 40, 20) {
+            BlockRender::Text(t) => assert_eq!(t, "[image]"),
+            _ => panic!("empty src falls back"),
+        }
+    }
+
+
+    #[test]
+    fn loaded_image_escapes_for_each_graphics_protocol() {
+        let src = png_data_uri("escapes");
+        load_now(&src);
+        let rect = Rect::new(5, 4, 4, 3);
+        let kitty = escape_for(&src, Proto::Kitty, rect, 2).unwrap();
+        assert!(kitty.starts_with(b"\x1b[5;6H\x1b_Ga=T,f=100,i="));
+        assert!(String::from_utf8_lossy(&kitty).contains(",c=4,r=3,"));
+        assert!(kitty.ends_with(b"\x1b\\"));
+        let iterm = escape_for(&src, Proto::Iterm, rect, 2).unwrap();
+        assert!(iterm.starts_with(b"\x1b[5;6H\x1b]1337;File=inline=1;"));
+        let sixel = escape_for(&src, Proto::Sixel, rect, 2).unwrap();
+        assert!(sixel.starts_with(b"\x1b[5;6H\x1bPq"));
+        assert!(escape_for(&src, Proto::Blocks, rect, 2).is_none());
+        // Unknown keys never panic.
+        assert!(escape_for("data:image/png;base64,unknown", Proto::Kitty, rect, 1).is_none());
+    }
+
+    #[test]
+    fn kitty_upload_is_cached_and_placements_are_tiny() {
+        let src = png_data_uri("kitty-parts");
+        load_now(&src);
+        let a = kitty_transmit_for(&src).unwrap();
+        let b = kitty_transmit_for(&src).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        let text = String::from_utf8_lossy(&a);
+        assert!(text.contains("\x1b_Ga=t,f=100,i="));
+        let rect = Rect::new(1, 2, 6, 4);
+        let place = String::from_utf8_lossy(&kitty_place_for(&src, rect, 3).unwrap()).to_string();
+        assert!(place.starts_with("\x1b[3;2H\x1b_Ga=p,i="));
+        assert!(place.ends_with(",p=3,c=6,r=4,C=1,q=2\x1b\\"));
+        assert!(kitty_transmit_for("data:image/png;base64,unknown").is_none());
+    }
+
+    #[test]
+    fn markdown_image_lines_render_in_the_chat_layout() {
+        let src = png_data_uri("layout");
+        // Queue and finish the load before laying out the message.
+        load_now(&src);
+        let md = format!("before\n\n![dot]({src})\n\nafter");
+        let (lines, header, slots) = crate::ui::message_lines_with_images(
+            false,
+            "Bot",
+            &md,
+            30,
+            None,
+            None,
+            false,
+            false,
+            None,
+            crate::markup::MarkupMode::Render,
+            &[],
+            &[],
+        );
+        let text: String = lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("before") && text.contains("after"), "{text}");
+        assert_eq!(header, 1);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].title, "dot");
+        assert!(slots[0].rows >= 1 && slots[0].cols >= 1);
+        if imgproto::detect() == Proto::Blocks {
+            assert!(text.contains('\u{2580}'), "half-block rows missing: {text}");
+            assert!(!slots[0].graphic);
+        } else {
+            assert!(slots[0].graphic);
+        }
+    }
+
+    #[test]
+    fn html_and_markdown_images_carry_specs() {
+        let src = "data:image/png;base64,AAAA";
+        let md = format!("![a cat]({src})");
+        let doc = crate::markup::render_document(&md, crate::markup::MarkupMode::Render);
+        assert_eq!(doc.images.len(), 1);
+        assert_eq!(doc.images[0].src, src);
+        assert_eq!(doc.images[0].alt, "a cat");
+        assert!(doc.lines.iter().any(|l| is_marker_line(l)));
+        let html = format!("<p>before</p><img src=\"{src}\" alt=\"pic\" width=\"40\">");
+        let doc = crate::markup::render_document(&html, crate::markup::MarkupMode::Render);
+        assert_eq!(doc.images.len(), 1);
+        assert_eq!(doc.images[0].width, Some(40));
+        // The text-only compatibility API still shows alt text.
+        let plain = crate::markup::render(&md, crate::markup::MarkupMode::Render);
+        let text: String = plain
+            .iter()
+            .flat_map(|l| l.iter().map(|(c, _)| *c))
+            .collect();
+        assert_eq!(text, "[a cat]");
+    }
+}

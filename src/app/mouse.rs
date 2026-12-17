@@ -244,6 +244,20 @@ impl App {
     /// it for editing — but only in edit mode (`Ctrl+E` / `/edit`), so a
     /// stray click never hijacks the chat into an edit.
     pub(super) async fn tap_message(&mut self, col: u16, row: u16) {
+        // Clicking an inline picture opens it in the full-screen picture
+        // viewer (the same window `/char-img` uses).
+        let pos = Position::new(col, row);
+        if let Some(hit) = self
+            .ui
+            .layout
+            .image_hits
+            .iter()
+            .find(|hit| hit.rect.contains(pos))
+            .cloned()
+        {
+            self.open_inline_image_modal(&hit.key, &hit.title);
+            return;
+        }
         let line = self.ui.layout.view_start + row.saturating_sub(self.ui.layout.msg_area.y) as usize;
         // A click on the streaming reply's thinking block folds/unfolds
         // it too (it is not in `line_map`: it lands as a message when the

@@ -238,7 +238,7 @@ impl App {
                     n
                 }
             };
-            let (mlines, header_len) = ui::message_lines_with_mode(
+            let (mlines, header_len, mut image_slots) = ui::message_lines_with_images(
                 is_user,
                 &msg_name,
                 &text,
@@ -255,6 +255,10 @@ impl App {
             if !reasoning.is_empty() {
                 let s = start + header_len;
                 render.push_reasoning_range((idx, s, s + reasoning.len()));
+            }
+            for slot in &mut image_slots {
+                slot.line += start;
+                render.push_image_slot(slot.clone());
             }
             out.extend(mlines);
             map.push((idx, start, out.len()));
@@ -284,7 +288,7 @@ impl App {
                 let pending_reasoning = p.reasoning.clone();
                 let mid = self.reasoning_lines(render, None, &pending_reasoning, width);
                 let base = out.len();
-                let (mlines, header_len) = ui::message_lines_with_mode(
+                let (mlines, header_len, mut image_slots) = ui::message_lines_with_images(
                     false,
                     &self.chat_session.character.name.clone(),
                     text,
@@ -305,6 +309,10 @@ impl App {
                 if !mid.is_empty() {
                     let s = base + header_len;
                     render.set_pending_range((s, s + mid.len()));
+                }
+                for slot in &mut image_slots {
+                    slot.line += base;
+                    render.push_image_slot(slot.clone());
                 }
                 out.extend(mlines);
             }
@@ -349,7 +357,41 @@ impl App {
         let frame = crate::theme::scoped(theme, || ui::draw(f, self, &mut render));
         self.ui.render = render;
         self.apply_frame(&frame);
+        // Inline image requests were discovered while drawing: start their
+        // background loads now (the completion sends `InlineImageReady`).
+        self.pump_inline_images();
         frame
+    }
+
+    /// Drain image loads queued by the markup renderer. Local and data-URI
+    /// images decode on the Parse lane; remote URLs fetch with the shared
+    /// HTTP client. Without an inbox (tests) local loads run inline.
+    fn pump_inline_images(&mut self) {
+        let requests = crate::inlineimg::take_requests();
+        if requests.is_empty() {
+            return;
+        }
+        let Some(inbox) = self.runtime.inbox_tx.clone() else {
+            for req in requests {
+                let key = req.key.clone();
+                let res = crate::inlineimg::load_request_sync(req);
+                crate::inlineimg::complete(&key, res);
+            }
+            return;
+        };
+        for req in requests {
+            let key = req.key.clone();
+            let inbox = inbox.clone();
+            let services = self.runtime.services.clone();
+            let worker_services = services.clone();
+            services.spawn_service(async move {
+                let res = crate::inlineimg::load_request(&worker_services.http, req).await;
+                crate::inlineimg::complete(&key, res);
+                let _ = inbox
+                    .send(crate::services::UiMsg::InlineImageReady)
+                    .await;
+            });
+        }
     }
 
     /// Apply the measurements and view adjustments returned by one draw pass.

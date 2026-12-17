@@ -1424,35 +1424,57 @@ pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRen
 
 pub fn draw_image_modal(f: &mut Frame, area: Rect, m: &ImageModal) -> ImageRender {
     let theme = theme::current();
-    let pad_x = 2;
-    let chrome = theme.window_chrome(true, true);
-    let side = (area.width.saturating_sub(pad_x) as u32)
-        .min(area.height.saturating_sub(chrome) as u32 * 2)
-        .max(2)
-        & !1;
-    let rect = centered(area, side as u16 + pad_x, (side / 2) as u16 + chrome);
-    f.render_widget(Clear, rect);
-    let panel = Panel::new(m.title.clone()).bottom_line(Line::from(Span::styled(
-        " any key closes ",
-        theme.hint_style(),
-    )));
-    let inner = panel.frame(f, rect, theme);
+    if area.width == 0 || area.height == 0 {
+        return ImageRender { want: None };
+    }
+    // Full-screen viewer: the picture gets the whole terminal except one
+    // bottom row carrying the title and the close hint.
+    let hint_h: u16 = if area.height > 1 { 1 } else { 0 };
+    let image_area = Rect::new(
+        area.x,
+        area.y,
+        area.width,
+        area.height.saturating_sub(hint_h),
+    );
+    f.render_widget(Clear, area);
+    if hint_h > 0 {
+        let row = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+        let left = fit_cols(
+            &format!(" {} ", m.title),
+            area.width as usize,
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(left, theme.hint_style()))),
+            row,
+        );
+        let right = " any key closes ";
+        if cols_of(right) + 2 < area.width as usize {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(right, theme.hint_style())))
+                    .alignment(Alignment::Right),
+                row,
+            );
+        }
+    }
+    if image_area.width == 0 || image_area.height == 0 {
+        return ImageRender { want: None };
+    }
     if m.is_graphics() {
         return ImageRender {
-            want: Some(m.fit(inner)),
+            want: Some(m.fit(image_area)),
         };
     }
-    let lines: Vec<Line<'static>> = m
-        .rows(side)
-        .into_iter()
+    let cells = m.block_cells(image_area.width as u32, image_area.height as u32);
+    let lines: Vec<Line<'static>> = cells
+        .iter()
         .map(|r| {
             Line::from(
-                r.into_iter()
-                    .map(|(t, b)| Span::styled("\u{2580}", Style::default().fg(t).bg(b)))
+                r.iter()
+                    .map(|(t, b)| Span::styled("\u{2580}", Style::default().fg(*t).bg(*b)))
                     .collect::<Vec<_>>(),
             )
         })
         .collect();
-    f.render_widget(Paragraph::new(lines), inner);
+    f.render_widget(Paragraph::new(lines), image_area);
     ImageRender { want: None }
 }

@@ -36,7 +36,10 @@ pub use self::chat::draw_chat;
 pub use self::editor::{index_at, input_row, layout_input, text_preview_rows, vertical_target};
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
 pub use self::preset::draw_preset_screen;
-pub use self::prose::{branch_zone, message_lines_with_mode, strip_markup, swipe_zone};
+#[allow(unused_imports)]
+pub use self::prose::{
+    branch_zone, message_lines_with_images, message_lines_with_mode, strip_markup, swipe_zone,
+};
 pub use self::frame::*;
 pub use self::text::{fit_cols, macro_ranges, scroll_indicator, term_cols, wrap_rows};
 pub use self::widgets::{modal_backdrop, render_line, render_status_line, screen_panel};
@@ -95,6 +98,8 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
     // wash: chat, transcript and composer never peek around its edges.
     if overlay_open {
         modal_backdrop(f, area);
+        frame.layout.inline_images.clear();
+        frame.layout.image_hits.clear();
     }
     match active {
         Some(ActiveModal::ShowHelp) => {
@@ -151,7 +156,8 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         }
         Some(ActiveModal::ImageModal) => {
             if let Some(m) = app.ui.windows.image_modal() {
-                frame.modal = ModalRender::Image(draw_image_modal(f, modal, m));
+                // The picture viewer uses the whole terminal (full screen).
+                frame.modal = ModalRender::Image(draw_image_modal(f, area, m));
             }
         }
         Some(ActiveModal::CardModal) => {
@@ -252,6 +258,44 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn inline_chat_pictures_have_click_targets() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut img = image::RgbImage::new(4, 2);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb([(x * 60) as u8, 120, 200]);
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let src = format!(
+            "data:image/png;name=uihit;base64,{}",
+            crate::imgproto::b64(&png)
+        );
+        let _ = crate::inlineimg::resolve(&src);
+        let loaded = crate::inlineimg::decode_bytes(src.clone(), &png).unwrap();
+        crate::inlineimg::complete(&src, Ok(loaded));
+        let mut app = sample_app();
+        app.chat_session.chat.message_mut(0).unwrap()["mes"] =
+            serde_json::json!(format!("look\n\n![bowl]({src})"));
+        // One draw queues/loads in tests; the next lays the picture out.
+        let _ = screen(&mut app, 80, 30);
+        let _ = screen(&mut app, 80, 30);
+        let hit = app
+            .ui
+            .layout
+            .image_hits
+            .iter()
+            .find(|h| h.title == "bowl")
+            .expect("picture click target");
+        assert!(hit.rect.width > 0 && hit.rect.height > 0);
+        assert!(app.ui.layout.msg_area.contains(ratatui::layout::Position::new(
+            hit.rect.x,
+            hit.rect.y
+        )));
     }
 
     #[test]

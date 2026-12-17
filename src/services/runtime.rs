@@ -76,6 +76,9 @@ pub enum UiMsg {
         stamp: Stamp,
         result: Result<crate::charimg::ImageModal, String>,
     },
+    /// An inline chat image finished loading/decoding (the result is already
+    /// in the inline image cache; the UI only needs to redraw).
+    InlineImageReady,
     /// A background file-snapshot check finished (`None` = nothing on
     /// disk changed since the snapshots the UI already holds; `Some`
     /// carries the reloaded persona/sysprompt/active-preset).

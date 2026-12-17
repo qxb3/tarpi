@@ -511,6 +511,7 @@ pub struct RenderState {
     pending_thinking_flipped: bool,
     pending_reasoning_range: Option<(usize, usize)>,
     regex_cache: std::collections::HashMap<(usize, u64), String>,
+    inline_slots: Vec<crate::inlineimg::ImageSlot>,
 }
 
 
@@ -555,6 +556,15 @@ impl RenderState {
     pub fn begin_frame(&mut self) {
         self.reasoning_ranges.clear();
         self.pending_reasoning_range = None;
+        self.inline_slots.clear();
+    }
+
+    pub fn push_image_slot(&mut self, slot: crate::inlineimg::ImageSlot) {
+        self.inline_slots.push(slot);
+    }
+
+    pub fn image_slots(&self) -> &[crate::inlineimg::ImageSlot] {
+        &self.inline_slots
     }
 
     pub fn push_reasoning_range(&mut self, range: (usize, usize, usize)) {

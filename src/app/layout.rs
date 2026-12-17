@@ -56,6 +56,11 @@ pub struct Layout {
     pub input_w: usize,
     /// First chat line drawn (the chat's scroll offset in lines).
     pub view_start: usize,
+    /// Inline pictures the visible chat wants a graphics protocol to draw.
+    pub inline_images: Vec<crate::inlineimg::ImagePlacement>,
+    /// Clickable rectangles of visible inline pictures (both protocols, so
+    /// half-block images open in the picture window too).
+    pub image_hits: Vec<crate::inlineimg::ImageHit>,
 }
 
 impl Default for Layout {
@@ -85,6 +90,8 @@ impl Default for Layout {
             input_first_row: 0,
             input_w: 60,
             view_start: 0,
+            inline_images: Vec::new(),
+            image_hits: Vec::new(),
         }
     }
 }

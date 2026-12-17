@@ -159,6 +159,46 @@ impl MessageView<'_> {
         self.layout.msg_area = hit_area;
         self.layout.msg_text_x = mx;
         self.layout.view_start = start;
+        // Reserve terminal graphics placements for the visible part of the
+        // transcript. Pictures straddling the viewport edge appear once fully
+        // visible; Blocks protocol pictures are already in the text lines.
+        self.layout.inline_images.clear();
+        self.layout.image_hits.clear();
+        for slot in self.render.image_slots() {
+            let slot_end = slot.line + slot.rows as usize;
+            let x = mx + 2 + slot.indent;
+            let max_x = msg_area.x + msg_area.width;
+            if x >= max_x || slot.cols == 0 || slot.rows == 0 {
+                continue;
+            }
+            let cols = slot.cols.min(max_x - x);
+            // Clickable hit rectangle: clip the visible part of the picture.
+            let vis_start = slot.line.max(start);
+            let vis_end = slot_end.min(end);
+            if vis_start < vis_end {
+                let y = msg_area.y + (vis_start - start) as u16;
+                self.layout.image_hits.push(crate::inlineimg::ImageHit {
+                    rect: Rect::new(x, y, cols, (vis_end - vis_start) as u16),
+                    key: slot.key.clone(),
+                    title: slot.title.clone(),
+                });
+            }
+            if !slot.graphic {
+                continue;
+            }
+            if slot.line < start || slot_end > end {
+                continue;
+            }
+            let y = msg_area.y + (slot.line - start) as u16;
+            let row_end = msg_area.y + msg_area.height;
+            if y < msg_area.y || y + slot.rows > row_end {
+                continue;
+            }
+            self.layout.inline_images.push(crate::inlineimg::ImagePlacement {
+                rect: Rect::new(x, y, cols, slot.rows),
+                key: slot.key.clone(),
+            });
+        }
     }
 }
 

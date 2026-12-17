@@ -20,6 +20,8 @@ mod greetask;
 mod greetedit;
 mod health;
 mod history;
+mod imgproto;
+mod inlineimg;
 mod import;
 mod import_st;
 mod importask;
@@ -486,8 +488,9 @@ fn drain_effects(
     app: &mut App,
     term: &mut Term,
     inbox_tx: &tokio::sync::mpsc::Sender<crate::services::UiMsg>,
-) {
+) -> bool {
     use crate::services::{Effect, Lane, UiMsg};
+    let mut cleared = false;
     let effects = std::mem::take(&mut app.runtime.effects);
     for effect in effects {
         match effect {
@@ -499,6 +502,7 @@ fn drain_effects(
             }
             Effect::ClearScreen => {
                 let _ = term.clear();
+                cleared = true;
             }
             Effect::WriteBytes(bytes) => {
                 let w = term.backend_mut();
@@ -541,8 +545,8 @@ fn drain_effects(
             }
         }
     }
+    cleared
 }
-
 
 async fn run_tui(
     term: &mut Term,
@@ -568,6 +572,12 @@ async fn run_tui(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let img_proto = charimg::detect();
     let mut img_shown = false;
+    type InlineSig = (Vec<(ratatui::layout::Rect, String)>, (u32, u32));
+    let mut inline_sent: Option<InlineSig> = None;
+    // Kitty pictures uploaded to the terminal once; placements after that
+    // are tiny `a=p` commands, so scrolling does not resend image data.
+    let mut kitty_uploaded: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     // Draw coalescing: draw on dirty, at most one frame
     // per 33 ms for generation-driven updates; input/resize frames and
     // the first frame bypass the budget so keys always echo immediately.
@@ -587,7 +597,10 @@ async fn run_tui(
                     .push(Effect::WriteBytes(charimg::KITTY_DELETE.to_vec()));
             }
             app.runtime.effects.push(Effect::ClearScreen);
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
             img_shown = false;
             dirty = true;
             bypass = true;
@@ -630,25 +643,120 @@ async fn run_tui(
             last_draw = std::time::Instant::now();
             dirty = false;
             bypass = false;
-            // Terminal graphics are sent after the frame, over the blank cells.
-            let mut kitty_bytes: Option<Vec<u8>> = None;
-            if let Some(m) = app.ui.windows.image_modal_mut() {
-                if let Some(r) = m.want.take() {
-                    if m.placed != Some(r) {
+            // Inline chat pictures are drawn by the terminal over their
+            // reserved blank rows. Re-send only when the visible set or the
+            // terminal cell geometry changes.
+            let placements: Vec<crate::inlineimg::ImagePlacement> =
+                if matches!(screen, Screen::Chat)
+                    && app.ui.windows.active_modal().is_none()
+                    && !app.ui.startup_pick
+                {
+                    app.ui.layout.inline_images.clone()
+                } else {
+                    Vec::new()
+                };
+            let sig: InlineSig = (
+                placements
+                    .iter()
+                    .map(|p| (p.rect, p.key.clone()))
+                    .collect(),
+                imgproto::cell_px_key(),
+            );
+            let mut cleared_now = false;
+            if inline_sent.as_ref() != Some(&sig) {
+                let had_inline = inline_sent
+                    .as_ref()
+                    .is_some_and(|s| !s.0.is_empty());
+                match img_proto {
+                    charimg::Proto::Blocks => {}
+                    charimg::Proto::Kitty => {
                         let mut bytes = Vec::new();
-                        if m.proto == charimg::Proto::Kitty {
-                            bytes.extend_from_slice(charimg::KITTY_DELETE);
+                        // Upload each picture once; then replace only the
+                        // visible placements (image data stays in the terminal).
+                        for p in placements.iter() {
+                            if !kitty_uploaded.contains(&p.key) {
+                                if let Some(upload) =
+                                    crate::inlineimg::kitty_transmit_for(&p.key)
+                                {
+                                    bytes.extend_from_slice(&upload);
+                                    kitty_uploaded.insert(p.key.clone());
+                                }
+                            }
                         }
-                        bytes.extend(m.escape(r));
-                        kitty_bytes = Some(bytes);
-                        m.placed = Some(r);
-                        img_shown = true;
+                        // Remove old placements without freeing image data.
+                        bytes.extend_from_slice(b"\x1b_Ga=d,d=a,q=2\x1b\\");
+                        for (i, p) in placements.iter().enumerate() {
+                            if let Some(esc) =
+                                crate::inlineimg::kitty_place_for(&p.key, p.rect, i as u32 + 1)
+                            {
+                                bytes.extend_from_slice(&esc);
+                            }
+                        }
+                        if !bytes.is_empty() {
+                            app.runtime.effects.push(Effect::WriteBytes(bytes));
+                            drain_effects(app, term, inbox_tx);
+                        }
+                    }
+                    _ => {
+                        if placements.is_empty() && had_inline {
+                            // Sixel/iTerm2 have no delete-all sequence:
+                            // clear and redraw without the old picture.
+                            app.runtime.effects.push(Effect::ClearScreen);
+                            drain_effects(app, term, inbox_tx);
+                            dirty = true;
+                            bypass = true;
+                            cleared_now = true;
+                        } else if !placements.is_empty() {
+                            let mut bytes = Vec::new();
+                            for (i, p) in placements.iter().enumerate() {
+                                if let Some(esc) = crate::inlineimg::escape_for(
+                                    &p.key,
+                                    img_proto,
+                                    p.rect,
+                                    i as u32 + 1,
+                                ) {
+                                    bytes.extend_from_slice(&esc);
+                                }
+                            }
+                            if !bytes.is_empty() {
+                                app.runtime.effects.push(Effect::WriteBytes(bytes));
+                                drain_effects(app, term, inbox_tx);
+                            }
+                        }
                     }
                 }
+                inline_sent = Some(sig);
             }
-            if let Some(bytes) = kitty_bytes {
-                app.runtime.effects.push(Effect::WriteBytes(bytes));
-                drain_effects(app, term, inbox_tx);
+            // Terminal graphics for the /char-img window are sent after the
+            // frame, over the blank cells. Skip this pass after a clear: the
+            // forced redraw will place the window picture again.
+            if cleared_now {
+                if let Some(m) = app.ui.windows.image_modal_mut() {
+                    m.placed = None;
+                    let _ = m.want.take();
+                }
+                img_shown = false;
+            } else {
+                let mut kitty_bytes: Option<Vec<u8>> = None;
+                if let Some(m) = app.ui.windows.image_modal_mut() {
+                    if let Some(r) = m.want.take() {
+                        if m.placed != Some(r) {
+                            let mut bytes = Vec::new();
+                            if m.proto == charimg::Proto::Kitty {
+                                bytes.extend_from_slice(charimg::KITTY_DELETE);
+                                kitty_uploaded.clear();
+                            }
+                            bytes.extend(m.escape(r));
+                            kitty_bytes = Some(bytes);
+                            m.placed = Some(r);
+                            img_shown = true;
+                        }
+                    }
+                }
+                if let Some(bytes) = kitty_bytes {
+                    app.runtime.effects.push(Effect::WriteBytes(bytes));
+                    drain_effects(app, term, inbox_tx);
+                }
             }
         }
         // Draw coalescing wake-up: when a generation-driven frame is
@@ -680,6 +788,8 @@ async fn run_tui(
                                     if let Some(m) = app.ui.windows.image_modal_mut() {
                                         m.placed = None;
                                     }
+                                    inline_sent = None;
+                                    kitty_uploaded.clear();
                                     app.on_resize(rows);
                                 }
                                 e => app.on_event(e).await,
@@ -848,6 +958,11 @@ async fn run_tui(
                             bypass = true;
                         }
                     }
+                    Some(UiMsg::InlineImageReady) => {
+                        // The decoded picture is already in the cache.
+                        dirty = true;
+                        bypass = true;
+                    }
                     Some(UiMsg::RegexReady { stamp, engine }) => {
                         if app.apply_regex_ready(&stamp, engine) {
                             dirty = true;
@@ -940,7 +1055,10 @@ async fn run_tui(
                 dirty = true;
             }
         }
-        drain_effects(app, term, inbox_tx);
+        if drain_effects(app, term, inbox_tx) {
+            inline_sent = None;
+            kitty_uploaded.clear();
+        }
         if app.runtime.open_api {
             app.runtime.open_api = false;
             // The manager is clicked and dragged, so mouse reporting must
@@ -965,7 +1083,10 @@ async fn run_tui(
             }
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_formatting {
             app.runtime.open_formatting = false;
@@ -977,7 +1098,10 @@ async fn run_tui(
             screen = Screen::Formatting(crate::fmttui::FmtScreen::new(&app.chat_session.input));
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_lore {
             app.runtime.open_lore = false;
@@ -997,7 +1121,10 @@ async fn run_tui(
             ));
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_presets {
             app.runtime.open_presets = false;
@@ -1014,7 +1141,10 @@ async fn run_tui(
             ));
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_char {
             app.runtime.open_char = false;
@@ -1038,7 +1168,10 @@ async fn run_tui(
             );
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_persona {
             app.runtime.open_persona = false;
@@ -1059,7 +1192,10 @@ async fn run_tui(
             );
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_system {
             app.runtime.open_system = false;
@@ -1080,7 +1216,10 @@ async fn run_tui(
             );
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_note {
             app.runtime.open_note = false;
@@ -1095,7 +1234,10 @@ async fn run_tui(
             screen = Screen::Note(crate::edittui::NoteScreen::new(&cfg, &n));
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_memory {
             app.runtime.open_memory = false;
@@ -1112,7 +1254,10 @@ async fn run_tui(
             ));
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.open_config {
             app.runtime.open_config = false;
@@ -1131,7 +1276,10 @@ async fn run_tui(
             ));
             dirty = true;
             bypass = true;
-            drain_effects(app, term, inbox_tx);
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
         }
         if app.runtime.should_quit {
             break;

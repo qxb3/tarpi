@@ -14,6 +14,7 @@ pub use crate::markup::StyledChar;
 
 /// Split text into lines of styled chars using the Markdown/HTML renderer.
 /// Kept as the prose entry point for callers and tests.
+#[allow(dead_code)]
 pub fn style_text(text: &str) -> Vec<Vec<StyledChar>> {
     crate::markup::render(text, crate::markup::MarkupMode::Render)
 }
@@ -206,6 +207,7 @@ pub fn message_lines_colored(
 /// [`message_lines_colored`] with an explicit [`MarkupMode`] for the body
 /// (`render`, `strip` or `raw`).
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn message_lines_with_mode(
     is_user: bool,
     name: &str,
@@ -220,6 +222,29 @@ pub fn message_lines_with_mode(
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize) {
+    let (lines, header, _slots) = message_lines_inner(
+        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, colors, mid,
+    );
+    (lines, header)
+}
+
+/// [`message_lines_with_mode`] plus the reserved placements for images drawn
+/// by a terminal graphics protocol.
+#[allow(clippy::too_many_arguments)]
+pub fn message_lines_with_images(
+    is_user: bool,
+    name: &str,
+    text: &str,
+    width: usize,
+    swipe: Option<(usize, usize)>,
+    branch: Option<(usize, usize)>,
+    streaming: bool,
+    highlight: bool,
+    sep: Option<char>,
+    mode: crate::markup::MarkupMode,
+    colors: &[crate::regexscript::TextRange],
+    mid: &[Line<'static>],
+) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     message_lines_inner(
         is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, colors, mid,
     )
@@ -252,6 +277,9 @@ fn apply_colors(
         }
     };
     for c in text.chars() {
+        while si < styled.len() && styled[si].0 == crate::inlineimg::IMAGE_MARKER {
+            si += 1;
+        }
         if c == '\n' {
             continue;
         }
@@ -611,7 +639,11 @@ fn message_lines_inner(
     mode: crate::markup::MarkupMode,
     colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
-) -> (Vec<Line<'static>>, usize) {
+) -> (
+    Vec<Line<'static>>,
+    usize,
+    Vec<crate::inlineimg::ImageSlot>,
+) {
     let theme = theme::current();
     let dim = theme.muted_style();
     // Quiet role language: the speaker's name in the terminal's role colour
@@ -644,6 +676,7 @@ fn message_lines_inner(
     let header_len = out.len();
     let body_w = width.saturating_sub(2).max(1);
     let mut body: Vec<Line<'static>> = Vec::new();
+    let mut slots: Vec<crate::inlineimg::ImageSlot> = Vec::new();
     body.extend(mid.iter().cloned());
     if text.is_empty() && !streaming {
         body.push(Line::from(vec![
@@ -651,10 +684,9 @@ fn message_lines_inner(
             Span::styled("(empty message)".to_string(), dim),
         ]));
     } else {
-        let mut paras = match mode {
-            crate::markup::MarkupMode::Render => style_text(text),
-            _ => crate::markup::render(text, mode),
-        };
+        let doc = crate::markup::render_document(text, mode);
+        let mut paras = doc.lines;
+        let mut images = doc.images.into_iter();
         if !colors.is_empty() {
             apply_colors(text, &mut paras, colors);
         }
@@ -666,6 +698,80 @@ fn message_lines_inner(
             ]));
         } else {
             for para in &paras {
+                if let Some(marker) = crate::inlineimg::marker_index(para) {
+                    let prefix = &para[..marker];
+                    let prefix_cols: usize = prefix
+                        .iter()
+                        .map(|(c, _)| char_width(*c))
+                        .sum();
+                    let avail = body_w.saturating_sub(prefix_cols).max(1);
+                    let spec = images.next().unwrap_or_default();
+                    let marker_style = para[marker].1;
+                    match crate::inlineimg::render_block(
+                        &spec,
+                        avail,
+                        crate::inlineimg::MAX_IMAGE_ROWS as usize,
+                    ) {
+                        crate::inlineimg::BlockRender::Pixels { cells } => {
+                            let start_idx = body.len();
+                            let rows = cells.len() as u16;
+                            let cols = cells
+                                .first()
+                                .map(|r| r.len() as u16)
+                                .unwrap_or(0);
+                            for row in cells.iter() {
+                                let mut spans = vec![Span::raw("  ")];
+                                spans.extend(prefix.iter().map(|(c, st)| {
+                                    Span::styled(c.to_string(), *st)
+                                }));
+                                spans.extend(row.iter().map(|(top, bottom)| {
+                                    Span::styled(
+                                        "\u{2580}",
+                                        Style::default().fg(*top).bg(*bottom),
+                                    )
+                                }));
+                                body.push(Line::from(spans));
+                            }
+                            if cols > 0 && rows > 0 {
+                                slots.push(crate::inlineimg::ImageSlot {
+                                    line: header_len + start_idx,
+                                    key: spec.src.trim().to_string(),
+                                    title: spec.label().to_string(),
+                                    cols,
+                                    rows,
+                                    indent: prefix_cols as u16,
+                                    graphic: false,
+                                });
+                            }
+                        }
+                        crate::inlineimg::BlockRender::Graphic { cols, rows, key } => {
+                            let blank = " ".repeat(width.max(2));
+                            let start_idx = body.len();
+                            for _ in 0..rows {
+                                body.push(Line::from(blank.clone()));
+                            }
+                            slots.push(crate::inlineimg::ImageSlot {
+                                line: header_len + start_idx,
+                                key,
+                                title: spec.label().to_string(),
+                                cols,
+                                rows,
+                                indent: prefix_cols as u16,
+                                graphic: true,
+                            });
+                        }
+                        crate::inlineimg::BlockRender::Text(t) => {
+                            let mut chars: Vec<StyledChar> = prefix.to_vec();
+                            chars.extend(t.chars().map(|c| (c, marker_style)));
+                            for wrapped in wrap_styled(&chars, body_w) {
+                                let mut line = chars_to_line(&wrapped);
+                                line.spans.insert(0, Span::raw("  "));
+                                body.push(line);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 for wrapped in wrap_styled(para, body_w) {
                     let mut line = chars_to_line(&wrapped);
                     line.spans.insert(0, Span::raw("  "));
@@ -677,7 +783,7 @@ fn message_lines_inner(
     out.extend(body);
     // One blank row between messages (never a drawn separator rule).
     out.push(Line::from(""));
-    (out, header_len)
+    (out, header_len, slots)
 }
 
 #[cfg(test)]
