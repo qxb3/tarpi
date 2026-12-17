@@ -69,20 +69,22 @@ impl App {
         let header = if expanded { "  \u{25be} thinking" } else { "  \u{25b8} thinking" };
         let mut out: Vec<Line<'static>> =
             vec![Line::from(Span::styled(header.to_string(), style))];
-        if !expanded {
-            return out;
-        }
-        let rendered = crate::markup::render_plain(reasoning, self.markup_mode());
-        let reasoning = rendered.as_str();
-        let w = width.saturating_sub(4).max(8);
-        for para in reasoning.lines() {
-            for row in ui::wrap_rows(if para.is_empty() { " " } else { para }, w) {
-                out.push(Line::from(vec![
-                    Span::styled("  \u{2502} ", rule_style),
-                    Span::styled(row, style),
-                ]));
+        if expanded {
+            let rendered = crate::markup::render_plain(reasoning, self.markup_mode());
+            let reasoning = rendered.as_str();
+            let w = width.saturating_sub(4).max(8);
+            for para in reasoning.lines() {
+                for row in ui::wrap_rows(if para.is_empty() { " " } else { para }, w) {
+                    out.push(Line::from(vec![
+                        Span::styled("  \u{2502} ", rule_style),
+                        Span::styled(row, style),
+                    ]));
+                }
             }
         }
+        // One quiet row between thinking and the actual reply. It is part of
+        // the thinking block's click range, so clicking it folds/unfolds too.
+        out.push(Line::from(""));
         out
     }
 

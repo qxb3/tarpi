@@ -668,8 +668,26 @@ mod tests {
         // Formatting expanded: shown without any click.
         a.ui.render.clear_toggles();
         a.runtime.config.edit_power_user(|p| p.thinking_display = "expanded".to_string());
-        let text = lines_text(&a.build_lines(80));
+        let lines = a.build_lines(80);
+        let text = lines_text(&lines);
         assert!(text.contains("because reasons are deep"), "expanded mode: {text}");
+        // One blank row separates the thoughts from the reply, and clicking
+        // that row folds the block too.
+        let (_, _s, e) = a.ui.render.reasoning_at(0).expect("reasoning range");
+        let blank_row = lines[e - 1]
+            .spans
+            .iter()
+            .map(|sp| sp.content.to_string())
+            .collect::<String>();
+        assert_eq!(blank_row, "", "blank row below thinking");
+        assert!(lines[e].spans.iter().map(|sp| sp.content.to_string()).collect::<String>().contains("the reply"));
+        a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        a.tap_message(3, (e - 1) as u16).await;
+        let text = lines_text(&a.build_lines(80));
+        assert!(
+            !text.contains("because reasons are deep"),
+            "clicking the blank row collapses thinking: {text}"
+        );
 
         // Formatting hidden: nothing at all.
         a.runtime.config.edit_power_user(|p| p.thinking_display = "hidden".to_string());
