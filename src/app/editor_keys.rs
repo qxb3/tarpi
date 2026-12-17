@@ -12,7 +12,13 @@ impl App {
         // it, Esc / Backspace on an empty line leaves.
         if self.chat_session.input.mode == Mode::Command {
             match k.code {
-                KeyCode::Char('c') if ctrl => self.quit().await,
+                KeyCode::Char('c') if ctrl => {
+                    if self.chat_session.input.command_is_empty() {
+                        self.quit().await;
+                    } else {
+                        self.chat_session.input.command_clear();
+                    }
+                }
                 KeyCode::Char('u') if ctrl => self.chat_session.input.command_clear(),
                 KeyCode::Char('w') if ctrl => self.chat_session.input.command_delete_word(),
                 KeyCode::Char(c) if !ctrl && !alt => self.chat_session.input.command_push(c),
@@ -132,7 +138,17 @@ impl App {
         }
 
         match k.code {
-            KeyCode::Char('c') if ctrl => self.quit().await,
+            KeyCode::Char('c') if ctrl => {
+                if self.chat_session.input.text.is_empty() {
+                    self.quit().await;
+                } else {
+                    // Clear the draft like Ctrl+U (undoable) instead of
+                    // quitting tarpi; an empty box still quits.
+                    self.chat_session.hist.clear_pos();
+                    self.chat_session.input.clear_undoable();
+                    self.scroll_to_bottom();
+                }
+            }
             KeyCode::Char('d') if ctrl => {
                 if self.chat_session.input.is_empty() {
                     self.quit().await;

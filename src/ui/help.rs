@@ -36,6 +36,7 @@ pub const SECTIONS: &[HelpSection] = &[
             entry!("Ctrl+Left/Right", "previous / next summary branch (wraps)"),
             entry!("Tab", "spelling suggestions for the word under the cursor"),
             entry!("Esc", "stop generating / cancel an edit"),
+            entry!("Ctrl+C", "clear a non-empty box; quit when it is empty"),
             entry!("PgUp/PgDn, wheel", "scroll the chat (wheel over the box scrolls the box)"),
             entry!("click / tap", "fold thinking blocks; tap the swipe counter to flip swipes"),
         ],

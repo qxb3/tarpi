@@ -1562,6 +1562,10 @@ impl Input {
         self.cmd.clear();
     }
 
+    pub fn command_is_empty(&self) -> bool {
+        self.cmd.is_empty()
+    }
+
     /// Ctrl+W: delete the word before the end of the command line.
     pub fn command_delete_word(&mut self) {
         while self.cmd.ends_with(' ') {

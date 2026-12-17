@@ -344,6 +344,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ctrl_c_clears_a_non_empty_box_instead_of_quitting() {
+        let mut a = app();
+        a.chat_session.input.insert_str("a draft to keep");
+        a.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).await;
+        assert_eq!(a.chat_session.input.text, "");
+        assert!(!a.runtime.should_quit, "Ctrl+C cleared the box instead of quitting");
+        // An empty box still quits on Ctrl+C.
+        a.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).await;
+        assert!(a.runtime.should_quit);
+    }
+
+    #[tokio::test]
     async fn shift_enter_adds_a_new_line_in_normal_mode() {
         let mut a = app();
         a.chat_session.input.insert_str("ab");

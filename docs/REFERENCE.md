@@ -183,7 +183,7 @@ The count is exact when the connection's own tokenizer (llama.cpp's `/tokenize`)
 | PgUp / PgDn, wheel | Scroll the chat. The wheel over the text box scrolls only the box. Click the ↓ indicator in the status row (or type) to jump to the newest message. |
 | Tab | Spelling suggestions for the marked word at the cursor, when `spellcheck: true` (see [Configuration](#configuration)). |
 | F1 | Help window. Scroll it with ↑/↓, PgUp/PgDn, Home/End or the wheel; any other key closes it. |
-| Ctrl+C / Ctrl+D | Quit (Ctrl+C only hides an open menu instead). |
+| Ctrl+C / Ctrl+D | Quit; Ctrl+C clears a non-empty box (or command line) first, and only hides an open menu instead. |
 | Ctrl+A / Ctrl+W / Ctrl+U | Line start / delete word / clear the line. |
 | Ctrl+U / Ctrl+D | Half a box up/down; in forms, previous/next field. |
 

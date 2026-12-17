@@ -122,7 +122,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | Ctrl+E | edit mode on/off |
 | PgUp / PgDn, wheel | scroll |
 | F1 | help |
-| Ctrl+C / Ctrl+D | quit |
+| Ctrl+C / Ctrl+D | Ctrl+C clears a non-empty draft, otherwise quits; Ctrl+D quits when empty |
 
 Vim modes are on: type `qq` in INSERT to reach NORMAL. Turn them off with
 `vim: {enabled: false}` in `/config`.
