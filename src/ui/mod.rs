@@ -51,7 +51,7 @@ use self::overlays::{
     draw_pos_edit, draw_prompt, draw_search, CommandMenu, HelpOverlay, SpellMenuView,
 };
 
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::app::{ActiveModal, App, RenderState};
@@ -97,10 +97,17 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
     // ---- windows: one dispatch, same priority as key and mouse handling
     let modal = areas.modal;
     let overlay_open = active.is_some();
-    // A modal blocks the whole screen behind it with a terminal-derived
-    // wash: chat, transcript and composer never peek around its edges.
+    // A modal blocks the whole screen behind it. Full-screen text windows
+    // (/help, /prompt, /search) clear to the terminal's default background,
+    // matching the interior of every boxed modal; the boxed dialogs keep the
+    // subtler surface wash around their frames.
     if overlay_open {
-        modal_backdrop(f, area);
+        match active {
+            Some(ActiveModal::ShowHelp | ActiveModal::PromptView | ActiveModal::ChatSearch) => {
+                f.render_widget(Clear, area);
+            }
+            _ => modal_backdrop(f, area),
+        }
         frame.layout.inline_images.clear();
         frame.layout.image_hits.clear();
     }
@@ -619,6 +626,30 @@ mod tests {
         assert!(text.contains("Enter jump"), "footer shows the jump hint:\n{text}");
         let row = app.ui.windows.search().unwrap().rows;
         assert!(row.width > 0 && row.height > 0, "result list measured");
+    }
+
+    /// Full-screen text windows like /help use the same default background
+    /// as modal interiors, not the grey backdrop wash drawn around boxes.
+    #[test]
+    fn help_uses_the_modal_interior_background() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        let mut theme = app.ui.theme;
+        theme.surface = ratatui::style::Color::Rgb(17, 34, 51);
+        app.ui.theme = theme;
+        app.ui.windows.set_show_help(true);
+        let backend = TestBackend::new(80, 24);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        let buf = term.backend().buffer();
+        assert!(
+            buf.content.iter().all(|c| c.bg != theme.surface),
+            "/help should not paint the boxed-modal backdrop colour"
+        );
+        assert!(
+            buf.content.iter().any(|c| c.bg == ratatui::style::Color::Reset),
+            "/help cells keep the terminal default background"
+        );
     }
 
     #[test]
