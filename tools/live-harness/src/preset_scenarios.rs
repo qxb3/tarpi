@@ -1029,25 +1029,10 @@ fn sc_editmode() {
     let mock = MockServer::start("preset-llamacpp", 10);
     let (s, cfg) = launch("editmode", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
     check(click_screen_row(&s, "i did forget to eat", 5), "clicked the last message");
-    let changed = wait_until(Duration::from_millis(200), || {
-        let scr = screen_text(&s);
-        scr.contains("edit mode") || input_box_text(&scr).contains("i did forget to eat")
-    });
-    check(!changed, "a plain click changes neither mode nor the box");
-    let scr = screen_text(&s);
-    check(!scr.contains("edit mode"), "click alone does not enter edit mode");
-    check(
-        !input_box_text(&scr).contains("i did forget to eat"),
-        "click alone loads no edit",
-    );
-    send(&s, "\x05", 0.6);
-    check(wait_for(&s, "edit mode", "edit mode on"), "Ctrl+E turns edit mode on");
-    s.capture("chat-edit-mode-active");
-    check(click_screen_row(&s, "i did forget to eat", 5), "clicked again in edit mode");
     let loaded = wait_for_state(&s, Duration::from_secs(5), || {
         input_box_text(&screen_text(&s)).contains("i did forget to eat")
     });
-    check(loaded, "message loaded into the box for editing");
+    check(loaded, "clicking any message loads it into the box for editing");
     s.capture("chat-editing-message-preset");
     let scr = screen_text(&s);
     check(
@@ -1067,11 +1052,6 @@ fn sc_editmode() {
             .unwrap_or(false)
     });
     check(ok, "edit saved to the chat");
-    check(!screen_text(&s).contains("edit mode: click"), "saving turns edit mode off");
-    type_line(&s, "/edit");
-    check(wait_for(&s, "edit mode: click", "/edit on"), "/edit turns edit mode on");
-    send(&s, "\x05", 0.6);
-    check(!screen_text(&s).contains("edit mode: click"), "Ctrl+E turns it off again");
     s.stop();
 }
 

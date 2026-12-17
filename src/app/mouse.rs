@@ -240,9 +240,8 @@ impl App {
 
     /// A click or tap at (`col`, `row`) in the message area: the ‹n/m› counter
     /// on the last reply flips swipes (left half: previous, right half: next);
-    /// a thinking block collapses/expands; anywhere else on a message opens
-    /// it for editing — but only in edit mode (`Ctrl+E` / `/edit`), so a
-    /// stray click never hijacks the chat into an edit.
+    /// a thinking block collapses/expands; an inline picture opens full
+    /// screen; anywhere else on a message opens it for editing.
     pub(super) async fn tap_message(&mut self, col: u16, row: u16) {
         // Clicking an inline picture opens it in the full-screen picture
         // viewer (the same window `/char-img` uses).
@@ -325,8 +324,6 @@ impl App {
                 }
             }
         }
-        if self.chat_session.edit_mode {
-            self.begin_edit(idx);
-        }
+        self.begin_edit(idx);
     }
 }

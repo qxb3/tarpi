@@ -191,7 +191,6 @@ impl App {
                 scroll: 0,
                 next_nudge: None,
                 next_impersonate: false,
-                edit_mode: false,
                 editing: None,
                 preset,
                 regex_engine: std::sync::Arc::new(crate::regexscript::RegexEngine::default()),

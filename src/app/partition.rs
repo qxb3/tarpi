@@ -43,8 +43,6 @@ pub struct ChatSession {
     pub next_nudge: Option<String>,
     /// `/impersonate`: the next generation writes the user's message.
     pub next_impersonate: bool,
-    /// Edit mode (`Ctrl+E`, `/edit`): clicking a message edits it.
-    pub edit_mode: bool,
     /// A message being edited in the input box.
     pub editing: Option<Editing>,
     /// The active RP preset (`/presets`), loaded at startup and on every

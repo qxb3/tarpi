@@ -163,16 +163,9 @@ impl App {
             KeyCode::Char('r') if ctrl => self.regenerate(None).await,
             KeyCode::Char('k') if ctrl => self.continue_message().await,
             KeyCode::Char('a') if ctrl => self.chat_session.input.home(),
-            // Ctrl+E: edit mode (click-to-edit latch) — except while a
-            // message is being edited, where it keeps meaning line-end.
-            // In NORMAL mode control keys reach this arm too, so the same
-            // toggle works with vim modes on or off.
-            KeyCode::Char('e') if ctrl => {
-                if self.chat_session.editing.is_some() {
-                    self.chat_session.input.end()
-                } else {
-                    self.toggle_edit_mode()
-                }
+            // Ctrl+E: line end while editing a message.
+            KeyCode::Char('e') if ctrl && self.chat_session.editing.is_some() => {
+                self.chat_session.input.end()
             }
             KeyCode::Char('u') if ctrl => {
                 self.chat_session.hist.clear_pos();

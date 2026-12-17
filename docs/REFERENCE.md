@@ -86,7 +86,6 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/system` | Choose the system prompt. `+ new system prompt`, `e` edits, `d` deletes. **Off while a file preset is active** (see [System prompts](#system-prompts)). |
 | `/presets` | Choose an RP preset (SillyTavern Chat-Completion preset): Enter activates, `e` edits (form / blocks / variables / lint), `d` deletes (see [RP presets](#rp-presets)). |
 | `/impersonate` | Ask the model to write your next message, streaming into the input box (uses the active preset's impersonation prompt or a built-in default). Typing is disabled while it runs. Esc stops it, keeping what arrived. |
-| `/edit` or `/e` | Toggle edit mode (**Ctrl+E**): click a message to edit it. Saving or cancelling turns edit mode off. |
 | `/prompt` | Show the exact prompt the next reply will use (see [Prompt window](#prompt-window)). |
 | `/note` or `/an` | Edit this chat's Author's Note (see [Author's Note](#authors-note)). |
 | `/memory` | Vector memory settings (see [Vector memory](#vector-memory)). |
@@ -174,10 +173,10 @@ The count is exact when the connection's own tokenizer (llama.cpp's `/tokenize`)
 | Ctrl+R | Regenerate the last reply. The new reply replaces it and wipes all its swipes. |
 | Ctrl+P | Edit the character's last reply. |
 | Ctrl+O | Edit your own last message. |
-| Ctrl+E | Edit mode on/off. `/edit` does the same. |
+| Ctrl+E (editing) | Jump to the end of the line. |
 | Ctrl+S | While editing the character's greeting: also save the edit into the character card (see [Greetings and card save](#greetings-and-card-save)). |
 | Click in the input box | Move the cursor there (also while editing a message). |
-| Click a message | With edit mode on (**Ctrl+E** or `/edit`), edit that message in the input box (Enter saves, Esc cancels; your draft comes back). A click with edit mode off does nothing. |
+| Click a message | Edit that message in the input box (Enter saves, Esc cancels; your draft comes back). |
 | Left / Right | Previous / next swipe (→ past the last generates a new one). Only while the box is empty and nothing is being edited. In a new chat, while the greeting is the only message, they switch between the card's alternate greetings (wrapping). |
 | Ctrl+Left / Right | Previous / next summary branch (wraps), with an empty box and not editing. |
 | PgUp / PgDn, wheel | Scroll the chat. The wheel over the text box scrolls only the box. Click the ↓ indicator in the status row (or type) to jump to the newest message. |
@@ -878,7 +877,7 @@ tarpi shrinks to fit small terminals, down to about 10 columns by 6 rows. Below 
 
 **Phone / Termux.** tarpi notices it runs on Android.
 
-- **Tap a message** to edit it, as a click on desktop — first turn edit mode on with Ctrl+E or `/edit`. A tap with edit mode off does not edit.
+- **Tap a message** to edit it, as a click on desktop.
 - **Tap the `‹2/3›` counter** in the last reply's header to change swipes: left half previous, right half next (past the last generates a new one).
 - **Tap the text box** to open the keyboard. tarpi switches mouse reporting off for that moment and back on once the keyboard is up. If the keyboard doesn't show on the first tap, tap the box again.
 - Enter sends. For a new line, use Termux's extra-keys row: ALT then Enter, or CTRL then J. ESC on that row leaves INSERT mode, as does typing the NORMAL-mode keys (`qq`) quickly.

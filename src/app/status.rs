@@ -268,12 +268,6 @@ impl App {
             };
             return (how, false);
         }
-        if self.chat_session.edit_mode && self.chat_session.editing.is_none() {
-            return (
-                "edit mode: click a message to edit \u{b7} Ctrl+E off".to_string(),
-                false,
-            );
-        }
         // Nothing useful to add when idle: the box title already lists the
         // basic keys, and F1 has the rest.
         (String::new(), false)

@@ -141,10 +141,6 @@ impl App {
                     self.chat_session.input.clear();
                     self.runtime.open_presets = true;
                 }
-                "edit" | "e" => {
-                    self.chat_session.input.clear();
-                    self.enter_edit_mode();
-                }
                 "impersonate" | "imp" => {
                     if self.still_generating() {
                         return;

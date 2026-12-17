@@ -105,7 +105,6 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | `/deletebranch` | delete the branch that is showing |
 | `/new`, `/newchat` | new chat / replace this chat |
 | `/one-shot` | lock this chat permanently |
-| `/edit` | edit mode: click a message to edit |
 | `/quit` | exit |
 
 ## keys
@@ -119,7 +118,6 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | Ctrl+K | continue |
 | Left / Right | previous / next swipe (empty box) |
 | Ctrl+Left / Right | previous / next summary branch |
-| Ctrl+E | edit mode on/off |
 | PgUp / PgDn, wheel | scroll |
 | F1 | help |
 | Ctrl+C / Ctrl+D | Ctrl+C clears a non-empty draft, otherwise quits; Ctrl+D quits when empty |

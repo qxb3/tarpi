@@ -594,7 +594,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn edit_mode_latches_clicks_until_the_edit_ends() {
+    async fn clicking_any_message_edits_it_directly() {
         let mut a = app();
         a.chat_session.chat.push_message(chat::user_message("Boo", "first words"));
         a.chat_session.chat.push_message(chat::assistant_message("Al", "second words", "m", "t", "t"));
@@ -602,34 +602,18 @@ mod tests {
         a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
         let row_of = |a: &App| a.ui.layout.line_map.iter().find(|(i, _, _)| *i == 1).unwrap().1 as u16;
 
-        // A click without edit mode does not open an edit.
+        // A click on any message opens it for editing immediately.
         a.tap_message(5, row_of(&a)).await;
-        assert!(a.chat_session.editing.is_none(), "click alone must not edit");
-        assert!(!a.chat_session.edit_mode);
-
-        // Ctrl+E turns edit mode on; now the click edits.
-        a.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL))
-            .await;
-        assert!(a.chat_session.edit_mode);
-        a.tap_message(5, row_of(&a)).await;
-        assert!(a.chat_session.editing.is_some(), "click in edit mode opens the edit");
+        assert!(a.chat_session.editing.is_some(), "click opens the edit");
         assert_eq!(a.chat_session.input.text, "second words");
 
-        // Cancelling the edit turns edit mode off again.
+        // Cancelling restores the draft; clicking again still works.
         a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
         assert!(a.chat_session.editing.is_none());
-        assert!(!a.chat_session.edit_mode, "cancel turns edit mode off");
-
-        // /edit turns it on again; saving turns it off.
-        a.chat_session.input.text = "/edit".to_string();
-        a.chat_session.input.cursor = 5;
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.chat_session.edit_mode, "/edit enters edit mode");
         a.tap_message(5, row_of(&a)).await;
         assert!(a.chat_session.editing.is_some());
         a.chat_session.input.insert_str("!");
         a.commit_edit().await;
-        assert!(!a.chat_session.edit_mode, "saving turns edit mode off");
         assert_eq!(chat::mes(&a.chat_session.chat.messages()[1]), "second words!");
     }
 

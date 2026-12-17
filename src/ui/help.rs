@@ -38,13 +38,12 @@ pub const SECTIONS: &[HelpSection] = &[
             entry!("Esc", "stop generating / cancel an edit"),
             entry!("Ctrl+C", "clear a non-empty box; quit when it is empty"),
             entry!("PgUp/PgDn, wheel", "scroll the chat (wheel over the box scrolls the box)"),
-            entry!("click / tap", "fold thinking blocks; tap the swipe counter to flip swipes"),
         ],
     },
     HelpSection {
         title: "Editing",
         entries: &[
-            entry!("Ctrl+E", "edit mode on/off; click a message to edit it"),
+            entry!("click / tap", "edit a message; click an image to open it full screen; fold thinking"),
             entry!("Ctrl+E (editing)", "jump to the end of the line"),
             entry!("Ctrl+A / Ctrl+W / Ctrl+U", "line start / delete word / clear the line"),
             entry!("Ctrl+U / Ctrl+D", "half a box up/down; in forms previous/next field"),

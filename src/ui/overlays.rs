@@ -43,7 +43,7 @@ impl CommandMenu<'_> {
             "help" => "Help",
             "chats" | "char" | "chars" | "char-img" | "import" | "persona" | "system"
             | "presets" => "Characters",
-            "impersonate" | "edit" | "prompt" => "Writing",
+            "impersonate" | "prompt" => "Writing",
             "note" | "memory" | "api" | "formatting" | "lore" | "config" => "Tools",
             _ => "Chat",
         }

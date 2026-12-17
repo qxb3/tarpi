@@ -6,48 +6,6 @@ use super::Editing;
 use super::chat;
 
 impl App {
-    /// `Ctrl+E` / `/edit`: turn edit mode on or off. While it is on,
-    /// clicking a message opens it for editing; saving or cancelling that
-    /// edit turns it off again. While a message is being edited, `Ctrl+E`
-    /// keeps its line-end meaning.
-    pub(super) fn toggle_edit_mode(&mut self) {
-        if self.chat_session.editing.is_some() {
-            self.set_status(
-                "finish editing the message first (Enter save \u{b7} Esc cancel)",
-                false,
-            );
-            return;
-        }
-        self.chat_session.edit_mode = !self.chat_session.edit_mode;
-        self.set_status(
-            if self.chat_session.edit_mode {
-                "edit mode \u{2014} click a message to edit (Ctrl+E turns it off)"
-            } else {
-                "edit mode off"
-            },
-            false,
-        );
-    }
-
-    /// `/edit`: turn edit mode on (the latch turns off by itself when the
-    /// edit is saved or cancelled).
-    pub(super) fn enter_edit_mode(&mut self) {
-        if self.chat_session.editing.is_some() {
-            self.set_status(
-                "finish editing the message first (Enter save \u{b7} Esc cancel)",
-                false,
-            );
-            return;
-        }
-        if !self.chat_session.edit_mode {
-            self.chat_session.edit_mode = true;
-            self.set_status(
-                "edit mode \u{2014} click a message to edit (Ctrl+E turns it off)",
-                false,
-            );
-        }
-    }
-
     /// Ctrl+P (`user` false) / Ctrl+O (`user` true): edit the very last
     /// reply of the character / the very last message of your own.
     pub(super) fn edit_last(&mut self, user: bool) {
@@ -111,7 +69,6 @@ impl App {
 
     pub(super) fn cancel_edit(&mut self) {
         if let Some(e) = self.chat_session.editing.take() {
-            self.chat_session.edit_mode = false;
             self.restore_draft(e.draft);
             self.set_status("edit cancelled", false);
         }
@@ -121,7 +78,6 @@ impl App {
         let Some(e) = self.chat_session.editing.take() else {
             return;
         };
-        self.chat_session.edit_mode = false;
         let new_text = chat::tidy(&self.chat_session.input.text);
         let is_user = self
             .chat_session

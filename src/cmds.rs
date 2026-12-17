@@ -68,7 +68,6 @@ pub const COMMANDS: &[Cmd] = &[
     cmd("system", "", "choose, create or edit the system prompt"),
     cmd("presets", "", "choose or edit RP presets (SillyTavern presets)"),
     cmd("impersonate", "imp", "write your next message for you"),
-    cmd("edit", "e", "edit mode: click a message to edit it (Ctrl+E)"),
     cmd("prompt", "", "show the whole prompt of the next reply"),
     cmd("note", "an", "edit the Author's Note of this chat"),
     cmd("memory", "", "vector memory: recall older messages"),
