@@ -33,4 +33,5 @@ Run just the fine-grained interaction matrix:
     cargo run -p live-harness --release -- --component interactions
 
 Those scenarios check both the rendered control (value/knob/toggle/selection)
-and the file or prompt written behind it.
+and the file or prompt written behind it. The Voyage preset used by the
+`preset:*` scenarios is bundled at `tools/live-harness/fixtures/Voyage-Universal-v6.0.2.json`, so the full suite needs no file in `~/Downloads`.

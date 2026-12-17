@@ -13,9 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Bundled preset fixture: checked into the harness so the preset suite
+/// runs without depending on a file in the developer's Downloads folder.
 fn voyage_file() -> PathBuf {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    Path::new(&home).join("Downloads/Voyage-Universal-v6.0.2.json")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("Voyage-Universal-v6.0.2.json")
 }
 
 fn send(s: &Sess, text: &str, settle_secs: f64) {
