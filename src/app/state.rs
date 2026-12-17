@@ -502,6 +502,17 @@ impl TerminalState {
     }
 }
 
+/// One saved message's rendered lines, kept so redrawing the chat (typing,
+/// scrolling, hovering, a streaming reply) does not parse its Markup again.
+#[derive(Clone)]
+pub struct CachedMessage {
+    pub lines: Vec<ratatui::text::Line<'static>>,
+    pub header_len: usize,
+    /// Number of thinking-block lines placed between the header and the body.
+    pub reasoning_len: usize,
+    pub slots: Vec<crate::inlineimg::ImageSlot>,
+}
+
 /// Display-only render state: thinking-block flips, recorded line ranges and
 /// the preset display-transform cache. Nothing here is saved or sent.
 #[derive(Default)]
@@ -512,10 +523,51 @@ pub struct RenderState {
     pending_reasoning_range: Option<(usize, usize)>,
     regex_cache: std::collections::HashMap<(usize, u64), String>,
     inline_slots: Vec<crate::inlineimg::ImageSlot>,
+    /// Rendered saved messages and reasoning blocks, keyed by a hash of every
+    /// input that affects their drawn lines (width, mode, text, ...).
+    message_cache: std::collections::HashMap<u64, CachedMessage>,
+    reasoning_cache: std::collections::HashMap<u64, Vec<ratatui::text::Line<'static>>>,
+    /// The theme the caches were built under; a change clears both.
+    cache_theme: Option<crate::theme::Theme>,
 }
 
 
 impl RenderState {
+    /// Clear the render caches if the theme changed since they were built.
+    pub fn sync_render_theme(&mut self, theme: crate::theme::Theme) {
+        if self.cache_theme != Some(theme) {
+            self.cache_theme = Some(theme);
+            self.message_cache.clear();
+            self.reasoning_cache.clear();
+        }
+    }
+
+    pub fn cached_message(&self, key: u64) -> Option<&CachedMessage> {
+        self.message_cache.get(&key)
+    }
+
+    #[cfg(test)]
+    pub fn cached_message_count(&self) -> usize {
+        self.message_cache.len()
+    }
+
+    pub fn cache_message(&mut self, key: u64, value: CachedMessage) {
+        if self.message_cache.len() >= 512 {
+            self.message_cache.clear();
+        }
+        self.message_cache.insert(key, value);
+    }
+
+    pub fn cached_reasoning(&self, key: u64) -> Option<&Vec<ratatui::text::Line<'static>>> {
+        self.reasoning_cache.get(&key)
+    }
+
+    pub fn cache_reasoning(&mut self, key: u64, value: Vec<ratatui::text::Line<'static>>) {
+        if self.reasoning_cache.len() >= 512 {
+            self.reasoning_cache.clear();
+        }
+        self.reasoning_cache.insert(key, value);
+    }
     pub fn is_toggled(&self, idx: usize) -> bool {
         self.thinking_toggled.contains(&idx)
     }

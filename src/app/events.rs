@@ -1054,4 +1054,21 @@ mod tests {
         assert!(!a.apply_regex_ready(&stale, third));
         assert!(std::sync::Arc::ptr_eq(&a.chat_session.regex_engine, &other));
     }
+    #[test]
+    fn pointer_motion_only_redraws_when_a_button_hover_changes() {
+        let mut a = app();
+        a.ui.layout.send_btn = ratatui::layout::Rect::new(10, 20, 8, 1);
+        let moved = |x, y| crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Moved,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(!a.on_hover_move(moved(1, 1)), "motion in empty space needs no frame");
+        assert!(a.on_hover_move(moved(12, 20)), "entering the button highlights it");
+        assert!(!a.on_hover_move(moved(14, 20)), "motion inside the same button needs no frame");
+        assert!(a.on_hover_move(moved(1, 1)), "leaving the button clears the highlight");
+        assert_eq!(a.ui.pointer.hover(), Some((1, 1)));
+    }
+
 }

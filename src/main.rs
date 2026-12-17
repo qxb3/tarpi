@@ -781,8 +781,7 @@ async fn run_tui(
             msg = inbox_rx.recv() => {
                 match msg {
                     Some(UiMsg::Term(ev)) => {
-                        dirty = true;
-                        bypass = true;
+                        let mut needs_draw = true;
                         let mut closed: Option<Closed> = None;
                         match &mut screen {
                             Screen::Chat => match ev {
@@ -793,6 +792,16 @@ async fn run_tui(
                                     inline_sent = None;
                                     kitty_uploaded.clear();
                                     app.on_resize(rows);
+                                }
+                                Event::Mouse(m)
+                                    if matches!(
+                                        m.kind,
+                                        crossterm::event::MouseEventKind::Moved
+                                    ) =>
+                                {
+                                    // Pointer motion only redraws when a
+                                    // button's hover state changes.
+                                    needs_draw = app.on_hover_move(m);
                                 }
                                 e => app.on_event(e).await,
                             },
@@ -898,6 +907,10 @@ async fn run_tui(
                                     closed = Some(Closed::Config(s.exit()));
                                 }
                             }
+                        }
+                        if needs_draw {
+                            dirty = true;
+                            bypass = true;
                         }
                         if let Some(kind) = closed {
                             if let Some(tok) = screen_token.take() {

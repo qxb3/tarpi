@@ -14,6 +14,56 @@ use super::chat;
 use super::ui;
 
 impl App {
+    /// The button rectangle under `pos` in the window currently showing, if
+    /// any. Used to skip redraws for pointer motion that cannot change a
+    /// button's hover look.
+    fn button_at(&self, pos: Position) -> Option<ratatui::layout::Rect> {
+        let hit = |r: ratatui::layout::Rect| -> Option<ratatui::layout::Rect> {
+            (r.width > 0 && r.height > 0 && r.contains(pos)).then_some(r)
+        };
+        match self.ui.windows.active_modal() {
+            None => {
+                if self.ui.startup_pick {
+                    return None;
+                }
+                hit(self.ui.layout.send_btn)
+                    .or_else(|| hit(self.ui.layout.card_btn))
+                    .or_else(|| hit(self.ui.layout.scroll_below_area))
+            }
+            Some(ActiveModal::ImportAsk) => self.ui.windows.import_ask().and_then(|a| {
+                hit(a.import_area).or_else(|| hit(a.cancel_area))
+            }),
+            Some(ActiveModal::LoreAsk) => self.ui.windows.lore_ask().and_then(|a| {
+                hit(a.yes_area).or_else(|| hit(a.no_area))
+            }),
+            Some(ActiveModal::GreetAsk) => self.ui.windows.greet_ask().and_then(|a| {
+                hit(a.yes_area).or_else(|| hit(a.no_area))
+            }),
+            Some(ActiveModal::GreetEdit) => self.ui.windows.greet_edit().and_then(|g| {
+                hit(g.save_area).or_else(|| hit(g.cancel_area))
+            }),
+            Some(ActiveModal::CardModal) => self.ui.windows.card_modal().and_then(|m| {
+                hit(m.cancel_btn).or_else(|| hit(m.save_btn))
+            }),
+            Some(_) => None,
+        }
+    }
+
+    /// Pointer motion without a button. Updates the stored hover position and
+    /// reports whether it changed which button is under the pointer (only
+    /// then does the screen need a new frame).
+    pub(crate) fn on_hover_move(&mut self, m: MouseEvent) -> bool {
+        let old = self
+            .ui
+            .pointer
+            .hover()
+            .map(|(c, r)| Position::new(c, r));
+        let new = Position::new(m.column, m.row);
+        let changed = old.and_then(|p| self.button_at(p)) != self.button_at(new);
+        self.ui.pointer.set_hover(Some((m.column, m.row)));
+        changed
+    }
+
     pub(super) async fn on_mouse(&mut self, m: MouseEvent) {
         // Remember where the pointer is so buttons can highlight under it.
         self.ui.pointer.set_hover(Some((m.column, m.row)));

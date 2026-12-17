@@ -851,4 +851,31 @@ mod tests {
         app.ui.windows.set_show_help(false);
     }
 
+    /// Message lines are cached between frames and rebuilt when the message's
+    /// text changes, so redrawing a long chat does not re-parse its Markup.
+    #[test]
+    fn saved_message_lines_are_cached_until_the_text_changes() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        app.chat_session
+            .chat
+            .push_message(chat::user_message("User", "old *styled* words"));
+        let _ = screen(&mut app, 80, 24);
+        let cached = app.ui.render.cached_message_count();
+        assert!(cached >= 2, "saved messages cached: {cached}");
+        // A repeat frame reuses the cached lines without adding new entries.
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("old *styled* words") || text.contains("old styled words"));
+        assert_eq!(app.ui.render.cached_message_count(), cached);
+        // Editing the message changes the key and shows the new text.
+        app.chat_session
+            .chat
+            .message_mut(1)
+            .unwrap()["mes"] = serde_json::json!("updated *markup* words");
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("updated"), "new text drawn: {text}");
+        assert!(!text.contains("old styled"), "old cached text gone: {text}");
+        assert!(app.ui.render.cached_message_count() > cached);
+    }
+
 }

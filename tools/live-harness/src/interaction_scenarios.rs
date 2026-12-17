@@ -1518,6 +1518,35 @@ pub fn sc_search_and_button_hover() {
         wait_until(Duration::from_secs(3), || !hovered_cells(&s).iter().any(|c| c == "S")),
         "moving away clears the button highlight",
     );
+
+    // The "↓ n lines below" scroll indicator is a hoverable button too.
+    s.wheel(false, 10, 5, 6);
+    check(
+        s.wait_for("lines below", "scrolled up indicator"),
+        "scrolling up shows the lines-below indicator",
+    );
+    let mut below_at = None;
+    for (i, line) in s.text().lines().enumerate() {
+        if let Some(col) = char_col(line, "\u{2193}") {
+            below_at = Some((col as u16 + 1, i as u16 + 1));
+        }
+    }
+    let (col, row) = below_at.expect("lines-below indicator visible");
+    s.mouse_move(col, row);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            hovered_cells(&s).iter().any(|c| c == "\u{2193}")
+        }),
+        "hovering the lines-below indicator highlights it",
+    );
+    s.capture("lines-below-hover");
+    s.mouse_move(1, 1);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !hovered_cells(&s).iter().any(|c| c == "\u{2193}")
+        }),
+        "moving away clears the lines-below highlight",
+    );
     s.stop();
 }
 

@@ -10,7 +10,7 @@ use ratatui::Frame;
 use super::editor::{input_row, layout_input};
 use super::frame::FrameLayout;
 use super::text::{cols_of, fit_cols, group_digits};
-use super::widgets::{is_hovered, render_status_line, Button, Component};
+use super::widgets::{is_hovered, Button, Component};
 use crate::app::{App, ChatStats, Layout as AppLayout, RenderState};
 use crate::input::Mode;
 use crate::theme::{self, Role, Theme};
@@ -488,11 +488,6 @@ impl StatusBar<'_> {
         }
         let below = (self.app.chat_session.scroll > 0)
             .then(|| format!("\u{2193} {} lines below", self.app.chat_session.scroll));
-        let status_line = match (&below, status.is_empty()) {
-            (Some(b), true) => b.clone(),
-            (Some(b), false) => format!("{b}  \u{b7}  {status}"),
-            (None, _) => status.clone(),
-        };
 
         // The `:` command line takes over this row while it is open.
         if self.app.chat_session.input.mode == Mode::Command {
@@ -559,44 +554,77 @@ impl StatusBar<'_> {
         // Narrow screens hide the counters; the status message has the row.
         let show_stats = area.width >= 60;
 
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut tag_w = 0usize;
+        let has_status = !status.is_empty();
+        let has_any = below.is_some() || has_status;
+        let mut left_w = 0usize;
+        let mut cursor_x = area.x;
+
+        // The one-shot tag, when present, sits at the left before anything else.
+        let mut prefix: Vec<Span<'static>> = Vec::new();
         if self.app.chat_session.chat.is_one_shot() {
             let tag = "one-shot \u{b7} read-only";
-            tag_w += cols_of(tag);
-            spans.push(Span::styled(tag, theme.muted_style()));
-            if !status_line.is_empty() {
+            left_w += cols_of(tag);
+            prefix.push(Span::styled(tag, theme.muted_style()));
+            if has_any {
                 let sep = "  \u{b7}  ";
-                tag_w += cols_of(sep);
-                spans.push(Span::styled(sep, theme.muted_style()));
+                left_w += cols_of(sep);
+                prefix.push(Span::styled(sep, theme.muted_style()));
             }
         }
-        let left_w = tag_w + cols_of(&status_line);
+        if !prefix.is_empty() {
+            let w = left_w.min(area.width as usize) as u16;
+            f.render_widget(
+                Paragraph::new(Line::from(prefix)),
+                Rect::new(area.x, area.y, w, 1),
+            );
+            cursor_x += w;
+        }
+
+        // The "↓ n lines below" jump is a real button: hovering it lights it up.
+        if let Some(b) = &below {
+            let bw = (cols_of(b) as u16).min(area.width.saturating_sub(cursor_x - area.x));
+            let rect = Rect::new(cursor_x, area.y, bw, 1);
+            let mut button = Button::secondary(b)
+                .hovered(is_hovered(rect, self.app.hover_pos()));
+            button.render(f, rect);
+            layout.scroll_below_area = rect;
+            left_w += bw as usize;
+            cursor_x += bw;
+        }
+
         let rest_style = if is_err {
             theme.role_style(Role::Error)
         } else {
             theme.muted_style()
         };
-        if is_err && !status_line.is_empty() {
-            spans.push(Span::styled("! ", rest_style));
+        let mut tail: Vec<Span<'static>> = Vec::new();
+        if below.is_some() && has_status {
+            let sep = "  \u{b7}  ";
+            left_w += cols_of(sep);
+            tail.push(Span::styled(sep, theme.muted_style()));
         }
-        if let Some(b) = &below {
-            let bw = (cols_of(b) as u16).min(area.width.saturating_sub((tag_w + if is_err { 2 } else { 0 }) as u16));
-            layout.scroll_below_area = Rect::new(
-                area.x + (tag_w + if is_err { 2 } else { 0 }) as u16,
-                area.y,
-                bw,
-                area.height.min(1),
+        if has_status {
+            if is_err {
+                left_w += 2;
+                tail.push(Span::styled("! ", rest_style));
+            }
+            left_w += cols_of(&status);
+            tail.push(Span::styled(status, rest_style));
+        }
+        if !tail.is_empty() && cursor_x < area.x + area.width {
+            let avail = area.width.saturating_sub(cursor_x - area.x);
+            f.render_widget(
+                Paragraph::new(Line::from(tail)),
+                Rect::new(cursor_x, area.y, avail, 1),
             );
         }
-        spans.push(Span::styled(status_line, rest_style));
-        let right = if show_stats {
-            Some(Span::styled(stats, theme.muted_style()))
-        } else {
-            None
-        };
-        let _ = left_w;
-        render_status_line(f, area, spans, right);
+        if show_stats && left_w + 3 + cols_of(&stats) <= area.width as usize {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(stats, theme.muted_style())))
+                    .alignment(Alignment::Right),
+                area,
+            );
+        }
         None
     }
 }

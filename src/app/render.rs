@@ -6,16 +6,28 @@ use super::RenderState;
 use super::chat;
 use super::prompt;
 use super::prose;
+use super::state::CachedMessage;
 use super::ui;
 use ratatui::style::Style;
 use ratatui::text::Span;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+/// Does `text` contain Markdown/HTML image syntax? Messages with pictures
+/// bypass the render cache so an image that finishes loading is shown at once.
+fn has_image_syntax(text: &str) -> bool {
+    text.contains("![")
+        || text
+            .as_bytes()
+            .windows(4)
+            .any(|w| w.eq_ignore_ascii_case(b"<img"))
+}
 
 impl App {
     /// How thinking blocks are shown (`thinking_display` in
     /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
     fn thinking_mode(&self) -> &'static str {
-        let mode = self.runtime.config.power_user().thinking_display.clone();
-        match mode.as_str() {
+        match self.runtime.config.power_user().thinking_display.as_str() {
             "hidden" => "hidden",
             "expanded" => "expanded",
             _ => "collapsed",
@@ -43,7 +55,7 @@ impl App {
     /// preset that shows thoughts (the storage gate, see `show_reasoning`).
     fn reasoning_lines(
         &self,
-        render: &RenderState,
+        render: &mut RenderState,
         idx: Option<usize>,
         reasoning: &str,
         width: usize,
@@ -63,6 +75,16 @@ impl App {
             Some(i) => default_expanded ^ render.is_toggled(i),
             None => default_expanded ^ render.pending_flipped(),
         };
+        let markup = self.markup_mode();
+        let mut key_h = DefaultHasher::new();
+        reasoning.hash(&mut key_h);
+        expanded.hash(&mut key_h);
+        width.hash(&mut key_h);
+        markup.as_str().hash(&mut key_h);
+        let key = key_h.finish();
+        if let Some(hit) = render.cached_reasoning(key) {
+            return hit.clone();
+        }
         let theme = crate::theme::current();
         let style = Style::default().fg(theme.muted);
         let rule_style = Style::default().fg(theme.faint);
@@ -70,7 +92,7 @@ impl App {
         let mut out: Vec<Line<'static>> =
             vec![Line::from(Span::styled(header.to_string(), style))];
         if expanded {
-            let rendered = crate::markup::render_plain(reasoning, self.markup_mode());
+            let rendered = crate::markup::render_plain(reasoning, markup);
             let reasoning = rendered.as_str();
             let w = width.saturating_sub(4).max(8);
             for para in reasoning.lines() {
@@ -85,6 +107,7 @@ impl App {
         // One quiet row between thinking and the actual reply. It is part of
         // the thinking block's click range, so clicking it folds/unfolds too.
         out.push(Line::from(""));
+        render.cache_reasoning(key, out.clone());
         out
     }
 
@@ -106,6 +129,7 @@ impl App {
         width: usize,
     ) -> (Vec<Line<'static>>, Vec<(usize, usize, usize)>) {
         render.begin_frame();
+        render.sync_render_theme(crate::theme::current());
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
@@ -216,17 +240,7 @@ impl App {
             // The separator under this message: the configured line
             // under every message (or a blank row when it is off).
             let sep = self.chat_session.msg_sep;
-            let reasoning: Vec<Line<'static>> = if is_user {
-                Vec::new()
-            } else {
-                match chat::reasoning_of(m) {
-                    Some(r) => {
-                        let r = r.to_string();
-                        self.reasoning_lines(render, Some(idx), &r, width)
-                    }
-                    None => Vec::new(),
-                }
-            };
+            let stored_reasoning = if is_user { None } else { chat::reasoning_of(m) };
             let stored_name = chat::name(m);
             let msg_name: String = {
                 let n = stored_name.clone();
@@ -240,23 +254,83 @@ impl App {
                     n
                 }
             };
-            let (mlines, header_len, mut image_slots) = ui::message_lines_with_images(
-                is_user,
-                &msg_name,
-                &text,
-                width,
-                swipe,
-                branch,
-                continuing,
-                editing,
-                sep,
-                msg_mode,
-                &[],
-                &reasoning,
-            );
-            if !reasoning.is_empty() {
+            let markup = self.markup_mode();
+            let preset_shows = match &self.chat_session.preset {
+                Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
+                _ => true,
+            };
+            // Every input that changes this message's drawn lines goes into
+            // the key; a repeat frame (typing, scrolling, hovering, a
+            // streaming reply below) reuses the lines instead of parsing the
+            // whole chat's Markup again.
+            let mut key_h = DefaultHasher::new();
+            idx.hash(&mut key_h);
+            width.hash(&mut key_h);
+            text.hash(&mut key_h);
+            msg_name.hash(&mut key_h);
+            is_user.hash(&mut key_h);
+            swipe.hash(&mut key_h);
+            branch.hash(&mut key_h);
+            continuing.hash(&mut key_h);
+            editing.hash(&mut key_h);
+            sep.hash(&mut key_h);
+            msg_mode.as_str().hash(&mut key_h);
+            markup.as_str().hash(&mut key_h);
+            stored_reasoning.hash(&mut key_h);
+            self.thinking_mode().hash(&mut key_h);
+            preset_shows.hash(&mut key_h);
+            render.is_toggled(idx).hash(&mut key_h);
+            let cache_key = key_h.finish();
+            let cacheable = !has_image_syntax(&text);
+            let build = |render: &mut RenderState| {
+                let reasoning: Vec<Line<'static>> = match stored_reasoning {
+                    Some(r) => self.reasoning_lines(render, Some(idx), r, width),
+                    None => Vec::new(),
+                };
+                let reasoning_len = reasoning.len();
+                let (mlines, header_len, slots) = ui::message_lines_with_images(
+                    is_user,
+                    &msg_name,
+                    &text,
+                    width,
+                    swipe,
+                    branch,
+                    continuing,
+                    editing,
+                    sep,
+                    msg_mode,
+                    &[],
+                    &reasoning,
+                );
+                (mlines, header_len, reasoning_len, slots)
+            };
+            let (mlines, header_len, reasoning_len, mut image_slots) = if cacheable {
+                if let Some(hit) = render.cached_message(cache_key) {
+                    (
+                        hit.lines.clone(),
+                        hit.header_len,
+                        hit.reasoning_len,
+                        hit.slots.clone(),
+                    )
+                } else {
+                    let built = build(render);
+                    render.cache_message(
+                        cache_key,
+                        CachedMessage {
+                            lines: built.0.clone(),
+                            header_len: built.1,
+                            reasoning_len: built.2,
+                            slots: built.3.clone(),
+                        },
+                    );
+                    built
+                }
+            } else {
+                build(render)
+            };
+            if reasoning_len > 0 {
                 let s = start + header_len;
-                render.push_reasoning_range((idx, s, s + reasoning.len()));
+                render.push_reasoning_range((idx, s, s + reasoning_len));
             }
             for slot in &mut image_slots {
                 slot.line += start;
