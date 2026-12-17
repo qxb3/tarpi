@@ -164,24 +164,15 @@ impl Component for Button<'_> {
 }
 
 
-/// Full-screen modal wash: clear the whole screen and tint it with the
-/// terminal-derived surface so nothing behind the modal (chat, transcript,
-/// composer or manager) can show through. When the terminal did not report
-/// its background, clearing to the terminal's own default is the wash.
+/// Full-screen modal backdrop: clear the whole screen so nothing behind the
+/// modal (chat, transcript, composer or manager) can show through. It keeps
+/// the terminal's default background, the same background every modal window
+/// uses inside its frame.
 pub fn modal_backdrop(f: &mut Frame, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let theme = theme::current();
     f.render_widget(Clear, area);
-    if theme.surface != Color::Reset {
-        let row = Line::from(" ".repeat(area.width as usize));
-        let rows: Vec<Line<'static>> = (0..area.height).map(|_| row.clone()).collect();
-        f.render_widget(
-            Paragraph::new(rows).style(Style::default().bg(theme.surface)),
-            area,
-        );
-    }
 }
 /// A window: a plain border all the way around in the accent colour, with
 /// the title on its top edge and the hints on its bottom edge.
