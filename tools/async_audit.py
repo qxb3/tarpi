@@ -62,6 +62,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/serve.rs", "std::fs", "route bodies on supervised service tasks (hash reads)"),
     ("src/import.rs", "std::fs", "import job blocking body (owned JoinHandle)"),
     ("src/spell.rs", "std::fs", "dictionary loaded once at construction (startup)"),
+    ("src/inlineimg.rs", "std::fs", "local image file read inside spawn_blocking (sync test path only)"),
     ("src/pathcomp.rs", "std::fs", "completion directory probes (stat-sized, measured cheap)"),
     ("src/main.rs", "std::fs", "formatting-save job backup copy (spawn_blocking section)"),
     # std::thread: the bounded worker pools themselves.
