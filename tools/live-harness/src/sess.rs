@@ -261,6 +261,11 @@ impl Sess {
         self.send_settle(&format!("\x1b[<0;{col};{row}M"), Duration::from_millis(25));
     }
 
+    /// Pointer motion without a button (SGR any-event tracking, 1-based cell).
+    pub fn mouse_move(&self, col: u16, row: u16) {
+        self.send_settle(&format!("\x1b[<35;{col};{row}M"), Duration::from_millis(25));
+    }
+
     pub fn mouse_drag_step(&self, col: u16, row: u16) {
         self.send_settle(&format!("\x1b[<32;{col};{row}M"), Duration::from_millis(15));
     }

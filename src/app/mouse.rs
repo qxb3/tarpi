@@ -15,6 +15,8 @@ use super::ui;
 
 impl App {
     pub(super) async fn on_mouse(&mut self, m: MouseEvent) {
+        // Remember where the pointer is so buttons can highlight under it.
+        self.ui.pointer.set_hover(Some((m.column, m.row)));
         if let Some(modal) = self.ui.windows.active_modal() {
             self.on_modal_mouse(modal, m).await;
             return;
@@ -177,6 +179,36 @@ impl App {
                 if let Some((_, p)) = self.ui.windows.picker_mut() {
                     let act = p.on_mouse(m);
                     self.picker_action(act).await;
+                }
+            }
+            ActiveModal::ChatSearch => {
+                // The wheel moves through results; a click on a result jumps
+                // to that message.
+                match m.kind {
+                    MouseEventKind::ScrollUp => {
+                        if let Some(s) = self.ui.windows.search_mut() {
+                            s.move_by(-3);
+                        }
+                    }
+                    MouseEventKind::ScrollDown => {
+                        if let Some(s) = self.ui.windows.search_mut() {
+                            s.move_by(3);
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        let pos = Position::new(m.column, m.row);
+                        let jump = self.ui.windows.search().and_then(|s| {
+                            if !s.rows.contains(pos) {
+                                return None;
+                            }
+                            let idx = s.first + (m.row - s.rows.y) as usize;
+                            s.hits.get(idx).map(|h| h.message)
+                        });
+                        if let Some(message) = jump {
+                            self.search_jump_to(message);
+                        }
+                    }
+                    _ => {}
                 }
             }
             ActiveModal::PromptView => {

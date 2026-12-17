@@ -3,7 +3,7 @@
 //! memory, `/config`) as one scrollable form, with the focused field editable
 //! and Cancel / Save at the bottom.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -12,7 +12,7 @@ use ratatui::Frame;
 use super::editor::{comment_row, input_row, layout_input};
 use super::text::{centered, cols_of, fit_cols};
 use super::frame::CardRender;
-use super::widgets::{cursor, Panel};
+use super::widgets::{cursor, is_hovered, Button, Component, Panel};
 use crate::cardedit::{CardModal, Hit};
 use crate::input::Mode;
 use crate::theme;
@@ -65,6 +65,7 @@ pub fn draw_card_modal(
     m: &CardModal,
     spell: Option<&crate::spell::Checker>,
     rested: bool,
+    hover: Option<Position>,
 ) -> CardRender {
         let theme = theme::current();
         // `area` is the space between the title bar and the input box, margin
@@ -161,16 +162,14 @@ pub fn draw_card_modal(
         let btn_w = 12u16.min(inner.width / 2);
         let cancel_btn = Rect::new(inner.x + 1, btn_y, btn_w, 1);
         let save_btn = Rect::new(inner.x + inner.width - 1 - btn_w, btn_y, btn_w, 1);
-        f.render_widget(
-            Paragraph::new(format!("{:^1$}", "Cancel", btn_w as usize))
-                .style(theme.secondary_button()),
-            cancel_btn,
-        );
-        f.render_widget(
-            Paragraph::new(format!("{:^1$}", "Save", btn_w as usize))
-                .style(theme.button_style(theme.success)),
-            save_btn,
-        );
+        let mut cancel_button = Button::secondary("Cancel")
+            .align(Alignment::Center)
+            .hovered(is_hovered(cancel_btn, hover));
+        cancel_button.render(f, cancel_btn);
+        let mut save_button = Button::primary("Save", theme.success)
+            .align(Alignment::Center)
+            .hovered(is_hovered(save_btn, hover));
+        save_button.render(f, save_btn);
 
         // One column of padding on the left, one spare column on the right so
         // that a cursor at the end of a full row still has a place.

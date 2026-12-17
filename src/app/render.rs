@@ -350,6 +350,14 @@ impl App {
         }
     }
 
+    /// The pointer position for this frame's button hover checks.
+    pub fn hover_pos(&self) -> Option<ratatui::layout::Position> {
+        self.ui
+            .pointer
+            .hover()
+            .map(|(col, row)| ratatui::layout::Position::new(col, row))
+    }
+
     /// Draw one frame and apply its measured layout to this screen. The
     /// renderer itself only sees `&self` and its explicit render state.
     pub fn draw_frame(&mut self, f: &mut ratatui::Frame) -> crate::ui::FrameLayout {
@@ -439,6 +447,14 @@ impl App {
                 if let Some(e) = self.ui.windows.pos_edit_mut() {
                     e.window = r.window;
                     e.rows_area = r.rows_area;
+                }
+            }
+            ModalRender::Search(r) => {
+                if let Some(s) = self.ui.windows.search_mut() {
+                    s.rows = r.rows;
+                    s.first = r.first;
+                    s.page = r.page;
+                    s.sel = r.sel;
                 }
             }
             ModalRender::ImportAsk(r) => {

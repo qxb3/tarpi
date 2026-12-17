@@ -10,7 +10,7 @@ use ratatui::Frame;
 use super::editor::{input_row, layout_input};
 use super::frame::FrameLayout;
 use super::text::{cols_of, fit_cols, group_digits};
-use super::widgets::{render_status_line, Component};
+use super::widgets::{is_hovered, render_status_line, Button, Component};
 use crate::app::{App, ChatStats, Layout as AppLayout, RenderState};
 use crate::input::Mode;
 use crate::theme::{self, Role, Theme};
@@ -334,7 +334,15 @@ impl<'a> InputBox<'a> {
         if self.narrow { "Card" } else { " Card save " }
     }
 
-    /// Put a label on the composer's bottom border and return its click rect.
+    /// The click rect of a label on the composer's bottom border.
+    fn border_rect(area: Rect, start: usize, text: &str) -> Rect {
+        let y = area.y + area.height.saturating_sub(1);
+        let x = area.x + 1 + start as u16;
+        Rect::new(x, y, cols_of(text) as u16, 1)
+    }
+
+    /// Put a non-button label on the composer's bottom border and return its
+    /// rect.
     fn border_label(
         f: &mut Frame,
         area: Rect,
@@ -342,9 +350,7 @@ impl<'a> InputBox<'a> {
         text: &str,
         style: Style,
     ) -> Rect {
-        let y = area.y + area.height.saturating_sub(1);
-        let x = area.x + 1 + start as u16;
-        let r = Rect::new(x, y, cols_of(text) as u16, 1);
+        let r = Self::border_rect(area, start, text);
         f.render_widget(Paragraph::new(Span::styled(text.to_string(), style)), r);
         r
     }
@@ -396,9 +402,7 @@ impl InputBox<'_> {
         if inner_w == 0 {
             return;
         }
-        let action_style = Style::default()
-            .fg(self.action_color())
-            .add_modifier(Modifier::BOLD);
+        let hover = self.app.hover_pos();
         let mut action = self.action_label();
         if cols_of(action) > inner_w {
             let trimmed = action.trim();
@@ -410,7 +414,10 @@ impl InputBox<'_> {
         }
         let mut right = cols_of(action);
         let action_start = inner_w.saturating_sub(right);
-        let action_rect = Self::border_label(f, area, action_start, action, action_style);
+        let action_rect = Self::border_rect(area, action_start, action);
+        let mut action_button = Button::primary(action, self.action_color())
+            .hovered(is_hovered(action_rect, hover));
+        action_button.render(f, action_rect);
         layout.send_btn = action_rect;
         right = action_start;
 
@@ -421,13 +428,10 @@ impl InputBox<'_> {
             let padding = 1usize;
             if right >= cols_of(card) + padding + 2 {
                 let start = right - padding - cols_of(card);
-                let rect = Self::border_label(
-                    f,
-                    area,
-                    start,
-                    card,
-                    self.theme.menu_selected(),
-                );
+                let rect = Self::border_rect(area, start, card);
+                let mut card_button = Button::primary(card, self.theme.accent)
+                    .hovered(is_hovered(rect, hover));
+                card_button.render(f, rect);
                 layout.card_btn = rect;
                 right = start;
             }

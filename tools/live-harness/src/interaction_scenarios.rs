@@ -91,6 +91,12 @@ fn screen_row(s: &Sess, needle: &str) -> Option<u16> {
         .map(|i| i as u16 + 1)
 }
 
+/// Character (display-column) offset of `needle` in `line`, for terminal
+/// cells: `str::find` returns bytes and box-drawing borders are multi-byte.
+fn char_col(line: &str, needle: &str) -> Option<usize> {
+    line.find(needle).map(|byte| line[..byte].chars().count())
+}
+
 pub fn sc_api_controls() {
     let mock = MockServer::start("llamacpp", 10);
     let (s, cfg) = launch_chat(
@@ -1346,6 +1352,189 @@ pub fn sc_chat_mouse_keys() {
     s.stop();
 }
 
+/// The fixture gives every assistant message a generated marker; a greeting
+/// has none, so `/new-greeting` can open on the first message.
+fn plain_fixture_greeting(cfg: &Path) {
+    let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
+    let mut lines: Vec<Value> = std::fs::read_to_string(&p)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    if let Some(first) = lines.get_mut(1) {
+        first["extra"] = json!({});
+        first["swipes"] = json!([first["mes"].clone()]);
+        first["swipe_id"] = json!(0);
+        first["swipe_info"] = json!([{"extra": {}}]);
+    }
+    std::fs::write(
+        &p,
+        format!(
+            "{}\n",
+            lines
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    )
+    .unwrap();
+}
+
+/// Use the search window on the current chat, then check that buttons light
+/// up under the pointer (a live mouse-move event, not just a click).
+pub fn sc_search_and_button_hover() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, _cfg) = launch_chat(
+        "interactsearchhover",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| plain_fixture_greeting(cfg)),
+        (100, 30),
+        60,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    check(s.wait_for("SEND", "chat opens"), "chat opens for search");
+
+    // `/search <query>`: matching messages with context, selection moves.
+    type_line(&s, "/search config file");
+    check(
+        s.wait_for("4 matches", "search results"),
+        "/search lists the matching messages in this chat",
+    );
+    let text = s.text();
+    check(
+        text.contains("#13") && text.contains("#25") && text.contains("config file"),
+        "results show the message numbers and matching context",
+    );
+    check(
+        text.contains("Enter jump") && text.contains("Esc close"),
+        "search window shows its key hints",
+    );
+    s.capture("chat-search-results");
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s)
+                .map(|l| l.contains("#25"))
+                .unwrap_or(false)
+        }),
+        "Down moves the search selection to the next result",
+    );
+    s.capture("chat-search-second-selected");
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !s.text().contains("Enter jump")
+                && s.text().contains("forget to eat")
+                && s.text().contains("config file")
+        }),
+        "Enter closes /search and jumps the chat to the chosen message",
+    );
+    s.capture("chat-search-jumped");
+
+    // `/search` with no text opens ready to type; typing filters live, Esc closes.
+    type_line(&s, "/search");
+    check(
+        s.wait_for("type to search this chat", "empty search"),
+        "/search with no query waits for typing",
+    );
+    s.send_settle("forget", Duration::from_millis(60));
+    check(
+        s.wait_for("4 matches", "live search"),
+        "typing in the search window filters live",
+    );
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("type to search") && s.text().contains("Send")
+        }),
+        "Esc closes the search window back to the chat",
+    );
+
+    // Button hover: the greeting editor has Cancel and Save card buttons.
+    type_line(&s, "/new-greeting");
+    check(
+        s.wait_for("Save card", "greeting editor"),
+        "/new-greeting opens its editor with buttons",
+    );
+    let btn_row = s
+        .text()
+        .lines()
+        .position(|l| l.contains("Cancel") && l.contains("Save card"));
+    let btn_line = s
+        .text()
+        .lines()
+        .nth(btn_row.unwrap_or(0))
+        .unwrap_or_default()
+        .to_string();
+    let cancel_col = char_col(&btn_line, "Cancel").expect("Cancel button label");
+    let save_col = char_col(&btn_line, "Save card").expect("Save card button label");
+    s.mouse_move((cancel_col + 1) as u16, (btn_row.unwrap_or(0) + 1) as u16);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            hovered_cells(&s).iter().any(|c| c == "C")
+        }),
+        "hovering the Cancel button highlights it",
+    );
+    s.capture("dialog-button-hover-cancel");
+    s.mouse_move((save_col + 1) as u16, (btn_row.unwrap_or(0) + 1) as u16);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            let hov = hovered_cells(&s);
+            hov.iter().any(|c| c == "S") && !hov.iter().any(|c| c == "C")
+        }),
+        "moving the pointer to Save card moves the button highlight",
+    );
+    s.capture("dialog-button-hover-save");
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("Send") && !s.text().contains("Save card")
+        }),
+        "Esc closes the greeting editor",
+    );
+
+    // The composer's Send action is a button too.
+    let mut send_at = None;
+    for (i, line) in s.text().lines().enumerate() {
+        if let Some(col) = char_col(line, "Send") {
+            send_at = Some((col as u16 + 1, i as u16 + 1));
+        }
+    }
+    let (col, row) = send_at.expect("composer Send action visible");
+    s.mouse_move(col, row);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            hovered_cells(&s).iter().any(|c| c == "S")
+        }),
+        "hovering the composer Send action highlights it",
+    );
+    s.capture("composer-send-hover");
+    s.mouse_move(1, 1);
+    check(
+        wait_until(Duration::from_secs(3), || !hovered_cells(&s).iter().any(|c| c == "S")),
+        "moving away clears the button highlight",
+    );
+    s.stop();
+}
+
+/// Non-blank cells currently drawn with reverse video (a hovered button).
+fn hovered_cells(s: &Sess) -> Vec<String> {
+    s.styled_cells()
+        .into_iter()
+        .filter(|(_, style)| {
+            style
+                .split('|')
+                .nth(2)
+                .is_some_and(|flags| flags.contains('r'))
+        })
+        .map(|(text, _)| text)
+        .collect()
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("interact_api_controls", sc_api_controls),
@@ -1354,5 +1543,6 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_persona_card_forms", sc_persona_card_forms),
         ("interact_lore_controls", sc_lore_controls),
         ("interact_chat_mouse_keys", sc_chat_mouse_keys),
+        ("interact_search_and_button_hover", sc_search_and_button_hover),
     ]
 }

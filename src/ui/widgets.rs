@@ -2,7 +2,7 @@
 //! (a border all the way around), the buttons next to the input box, and
 //! the rows of the list menus.
 
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
@@ -15,6 +15,111 @@ use crate::theme::{self, Theme};
 /// where things went (for clicks). Everything on the chat screen is one.
 pub trait Component {
     fn render(&mut self, f: &mut Frame, area: Rect);
+}
+
+/// Whether a pointer at `pointer` is over `rect`.
+pub fn is_hovered(rect: Rect, pointer: Option<Position>) -> bool {
+    pointer.is_some_and(|p| rect.contains(p))
+}
+
+/// One button: a label with a primary or secondary tone, optional keyboard
+/// selection, and a hover highlight when the pointer is over it. Every button
+/// on the chat screen and its windows is drawn through this component so the
+/// hover look stays the same everywhere.
+pub struct Button<'a> {
+    label: &'a str,
+    primary: Option<Color>,
+    selected: bool,
+    hovered: bool,
+    align: Alignment,
+}
+
+impl<'a> Button<'a> {
+    /// A quiet secondary button (dim when idle, selected or hovered shows the
+    /// accent colour).
+    pub fn secondary(label: &'a str) -> Button<'a> {
+        Button {
+            label,
+            primary: None,
+            selected: false,
+            hovered: false,
+            align: Alignment::Left,
+        }
+    }
+
+    /// A principal action button in `color` (Send, Save, ...).
+    pub fn primary(label: &'a str, color: Color) -> Button<'a> {
+        Button {
+            label,
+            primary: Some(color),
+            selected: false,
+            hovered: false,
+            align: Alignment::Left,
+        }
+    }
+
+    /// The button is the one the keyboard (Enter / arrows) acts on.
+    pub fn selected(mut self, on: bool) -> Button<'a> {
+        self.selected = on;
+        self
+    }
+
+    /// The pointer is over this button.
+    pub fn hovered(mut self, on: bool) -> Button<'a> {
+        self.hovered = on;
+        self
+    }
+
+    /// How the label sits inside the button's rectangle.
+    pub fn align(mut self, align: Alignment) -> Button<'a> {
+        self.align = align;
+        self
+    }
+
+    /// The label's style in the current state.
+    pub fn style(&self, theme: Theme) -> Style {
+        let base = if self.selected {
+            theme.menu_selected()
+        } else if let Some(color) = self.primary {
+            theme.button_style(color)
+        } else if self.hovered {
+            theme.menu_selected()
+        } else {
+            theme.secondary_button()
+        };
+        if self.hovered {
+            theme.button_hover(base)
+        } else {
+            base
+        }
+    }
+
+    fn padded(&self, width: usize) -> String {
+        let clipped = fit_cols(self.label, width);
+        let room = width.saturating_sub(cols_of(&clipped));
+        let left = match self.align {
+            Alignment::Left => 0,
+            Alignment::Right => room,
+            _ => room / 2,
+        };
+        let right = room.saturating_sub(left);
+        format!("{}{}{}", " ".repeat(left), clipped, " ".repeat(right))
+    }
+}
+
+impl Component for Button<'_> {
+    fn render(&mut self, f: &mut Frame, area: Rect) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let theme = theme::current();
+        let text = self.padded(area.width as usize);
+        let area = Rect::new(area.x, area.y, area.width, 1);
+        f.render_widget(
+            Paragraph::new(Span::styled(text, self.style(theme))),
+            area,
+        );
+    }
 }
 
 
@@ -154,34 +259,30 @@ pub fn menu_line(
 
 /// A row of dialog buttons: `(label, selected)` pairs, centred in `inner`, on
 /// its last row. Returns the screen rectangle of each button.
-pub fn dialog_buttons(f: &mut Frame, inner: Rect, labels: &[(&str, bool)]) -> Vec<Rect> {
-    let theme = theme::current();
+pub fn dialog_buttons(
+    f: &mut Frame,
+    inner: Rect,
+    labels: &[(&str, bool)],
+    hover: Option<Position>,
+) -> Vec<Rect> {
     let text_w: usize =
         labels.iter().map(|(l, _)| cols_of(l)).sum::<usize>() + 2 * labels.len().saturating_sub(1);
     let x0 = inner.x + inner.width.saturating_sub(text_w as u16) / 2;
     let y = inner.y + inner.height.saturating_sub(1);
-    let mut spans: Vec<Span<'static>> =
-        vec![Span::raw(" ".repeat(x0.saturating_sub(inner.x) as usize))];
     let mut rects = Vec::new();
     let mut x = x0;
     for (i, (label, on)) in labels.iter().enumerate() {
         if i > 0 {
-            spans.push(Span::raw("  "));
             x += 2;
         }
-        let style = if *on {
-            theme.menu_selected()
-        } else {
-            Style::default().fg(theme.muted)
-        };
-        spans.push(Span::styled((*label).to_string(), style));
-        rects.push(Rect::new(x, y, cols_of(label) as u16, 1).intersection(inner));
+        let rect = Rect::new(x, y, cols_of(label) as u16, 1).intersection(inner);
+        let mut button = Button::secondary(label)
+            .selected(*on)
+            .hovered(is_hovered(rect, hover));
+        button.render(f, rect);
+        rects.push(rect);
         x += cols_of(label) as u16;
     }
-    f.render_widget(
-        Paragraph::new(Line::from(spans)),
-        Rect::new(inner.x, y, inner.width, 1),
-    );
     rects
 }
 
@@ -228,4 +329,36 @@ pub fn render_line(
         );
     }
     left_w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Modifier;
+
+    #[test]
+    fn button_hover_highlights_secondary_and_primary_actions() {
+        let t = Theme::default_theme();
+        let idle = Button::secondary("Cancel").style(t);
+        assert_eq!(idle, t.secondary_button());
+        let hovered = Button::secondary("Cancel").hovered(true).style(t);
+        assert_eq!(hovered, t.button_hover(t.menu_selected()));
+        assert!(hovered.add_modifier.contains(Modifier::REVERSED));
+        let primary = Button::primary("Save", t.success).hovered(true).style(t);
+        assert_eq!(
+            primary,
+            t.button_hover(t.button_style(t.success)),
+            "a primary button keeps its colour and gains the hover inversion"
+        );
+        let selected = Button::secondary("Yes").selected(true).hovered(true).style(t);
+        assert!(selected.add_modifier.contains(Modifier::REVERSED | Modifier::BOLD));
+    }
+
+    #[test]
+    fn button_pads_its_label_across_the_whole_hit_area() {
+        let b = Button::secondary("No").align(Alignment::Center);
+        assert_eq!(b.padded(6), "  No  ");
+        let b = Button::secondary("Import").align(Alignment::Left);
+        assert_eq!(b.padded(10), "Import    ");
+    }
 }

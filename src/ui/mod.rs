@@ -46,7 +46,7 @@ pub use self::widgets::{modal_backdrop, render_line, render_status_line, screen_
 
 use self::overlays::{
     draw_greet_ask, draw_greet_edit, draw_image_modal, draw_import_ask, draw_lore_ask,
-    draw_pos_edit, draw_prompt, CommandMenu, HelpOverlay, SpellMenuView,
+    draw_pos_edit, draw_prompt, draw_search, CommandMenu, HelpOverlay, SpellMenuView,
 };
 
 use ratatui::widgets::Paragraph;
@@ -93,6 +93,7 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
 
     // ---- windows: one dispatch, same priority as key and mouse handling
     let modal = areas.modal;
+    let hover = app.hover_pos();
     let overlay_open = active.is_some();
     // A modal blocks the whole screen behind it with a terminal-derived
     // wash: chat, transcript and composer never peek around its edges.
@@ -131,22 +132,28 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         }
         Some(ActiveModal::ImportAsk) => {
             if let Some(a) = app.ui.windows.import_ask() {
-                frame.modal = ModalRender::ImportAsk(draw_import_ask(f, modal, a));
+                frame.modal =
+                    ModalRender::ImportAsk(draw_import_ask(f, modal, a, hover));
             }
         }
         Some(ActiveModal::GreetAsk) => {
             if let Some(a) = app.ui.windows.greet_ask() {
-                frame.modal = ModalRender::GreetAsk(draw_greet_ask(f, modal, a));
+                frame.modal = ModalRender::GreetAsk(draw_greet_ask(f, modal, a, hover));
             }
         }
         Some(ActiveModal::GreetEdit) => {
             if let Some(g) = app.ui.windows.greet_edit() {
-                frame.modal = ModalRender::GreetEdit(draw_greet_edit(f, modal, g));
+                frame.modal = ModalRender::GreetEdit(draw_greet_edit(f, modal, g, hover));
             }
         }
         Some(ActiveModal::LoreAsk) => {
             if let Some(a) = app.ui.windows.lore_ask() {
-                frame.modal = ModalRender::LoreAsk(draw_lore_ask(f, modal, a));
+                frame.modal = ModalRender::LoreAsk(draw_lore_ask(f, modal, a, hover));
+            }
+        }
+        Some(ActiveModal::ChatSearch) => {
+            if let Some(s) = app.ui.windows.search() {
+                frame.modal = ModalRender::Search(draw_search(f, modal, s));
             }
         }
         Some(ActiveModal::PromptView) => {
@@ -166,7 +173,8 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
             let sp = if no_spell { None } else { app.ui.spell.checker() };
             let rested = app.spell_rested();
             if let Some(m) = app.ui.windows.card_modal() {
-                frame.modal = ModalRender::Card(draw_card_modal(f, modal, m, sp, rested));
+                frame.modal =
+                    ModalRender::Card(draw_card_modal(f, modal, m, sp, rested, hover));
             }
         }
         Some(ActiveModal::PosEdit) => {
@@ -582,6 +590,33 @@ mod tests {
         let r = view_draw(None);
         assert_eq!(r.x, 1, "fallback at the box's left edge");
         assert_eq!(r.y + r.height, 19, "fallback just above the box");
+    }
+
+    /// Search opens over the chat, shows matching messages with the term
+    /// highlighted, and Enter jumps to the selected message.
+    #[test]
+    fn search_window_shows_matches_and_jumps_to_the_message() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        app.chat_session
+            .chat
+            .push_message(chat::user_message("User", "the rainy season starts tomorrow"));
+        let hits = crate::search::find_in_chat(
+            &app.chat_session.chat,
+            app.runtime.config.user_name(),
+            &app.chat_session.character.name,
+            "rain",
+        );
+        let mut search = crate::search::ChatSearch::new("rain".to_string());
+        search.hits = hits;
+        app.ui.windows.set_search(Some(search));
+        let text = screen(&mut app, 80, 24);
+        assert!(text.contains("1 match"), "header shows result count:\n{text}");
+        assert!(text.contains("#2"), "result shows the message number:\n{text}");
+        assert!(text.contains("rainy season"), "result shows context:\n{text}");
+        assert!(text.contains("Enter jump"), "footer shows the jump hint:\n{text}");
+        let row = app.ui.windows.search().unwrap().rows;
+        assert!(row.width > 0 && row.height > 0, "result list measured");
     }
 
     #[test]

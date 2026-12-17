@@ -19,6 +19,7 @@ use super::Picker;
 use super::PosEdit;
 use super::PromptView;
 use super::SysEdit;
+use crate::search::ChatSearch;
 
 /// Which modal window is on top, in one priority order shared by key
 /// handling, mouse routing, rendering and the deferred-ask gate.
@@ -32,6 +33,7 @@ pub enum ActiveModal {
     CardModal,
     PosEdit,
     Picker,
+    ChatSearch,
     PromptView,
     ShowHelp,
 }
@@ -57,7 +59,8 @@ impl ActiveModal {
             ActiveModal::ImportAsk
             | ActiveModal::LoreAsk
             | ActiveModal::GreetAsk
-            | ActiveModal::Picker => PasteRoute::Swallow,
+            | ActiveModal::Picker
+            | ActiveModal::ChatSearch => PasteRoute::Swallow,
         }
     }
 
@@ -87,6 +90,7 @@ pub struct Windows {
     vector_edit: bool,
     config_edit: bool,
     prompt_view: Option<PromptView>,
+    search: Option<ChatSearch>,
     card_modal: Option<CardModal>,
     image_modal: Option<ImageModal>,
     show_help: bool,
@@ -247,6 +251,18 @@ impl Windows {
     pub fn set_prompt_view(&mut self, value: Option<PromptView>) {
         self.prompt_view = value;
     }
+    pub fn search(&self) -> Option<&ChatSearch> {
+        self.search.as_ref()
+    }
+    pub fn search_mut(&mut self) -> Option<&mut ChatSearch> {
+        self.search.as_mut()
+    }
+    pub fn take_search(&mut self) -> Option<ChatSearch> {
+        self.search.take()
+    }
+    pub fn set_search(&mut self, value: Option<ChatSearch>) {
+        self.search = value;
+    }
     pub fn card_modal(&self) -> Option<&CardModal> {
         self.card_modal.as_ref()
     }
@@ -306,6 +322,8 @@ impl Windows {
             Some(ActiveModal::PosEdit)
         } else if self.picker.is_some() {
             Some(ActiveModal::Picker)
+        } else if self.search.is_some() {
+            Some(ActiveModal::ChatSearch)
         } else if self.prompt_view.is_some() {
             Some(ActiveModal::PromptView)
         } else if self.show_help {

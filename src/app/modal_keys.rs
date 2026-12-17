@@ -51,6 +51,9 @@ impl App {
                     self.picker_action(act).await;
                 }
             }
+            ActiveModal::ChatSearch => {
+                self.search_key(k);
+            }
             ActiveModal::PromptView => {
                 self.prompt_key(k);
             }

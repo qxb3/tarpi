@@ -294,6 +294,20 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
+    /// A matched term inside a `/search` result snippet: warning colour,
+    /// bold and underlined so it stands out from the surrounding context.
+    pub fn search_match(&self) -> Style {
+        Style::default()
+            .fg(self.warning)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    }
+
+    /// A button under the pointer: its own text style, inverted so the
+    /// highlight is clear on both dark and light terminals.
+    pub fn button_hover(&self, base: Style) -> Style {
+        base.add_modifier(Modifier::REVERSED)
+    }
+
     /// Text selection (VISUAL mode / selecting a word): the one place a
     /// filled highlight is still used.
     pub fn highlight(&self) -> Style {

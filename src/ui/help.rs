@@ -73,6 +73,7 @@ pub const SECTIONS: &[HelpSection] = &[
             entry!("/new", "start a new chat with this character"),
             entry!("/newchat (/nc)", "delete THIS chat and start a new one"),
             entry!("/summarize (/summ)", "write a summary branch of the conversation"),
+            entry!("/search [text]", "find text in this chat; Enter jumps to a message"),
             entry!("/deletebranch (/db)", "delete the branch that is showing"),
             entry!("/one-shot", "lock this chat permanently (type it twice to confirm)"),
             entry!("/quit", "exit tarpi"),

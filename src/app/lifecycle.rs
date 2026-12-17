@@ -71,6 +71,9 @@ impl App {
     /// Turn the terminal's mouse reporting on or off.
     pub(super) fn set_mouse(&mut self, on: bool) {
         self.ui.terminal.set_mouse(on);
+        if !on {
+            self.ui.pointer.set_hover(None);
+        }
         // Terminal side effect: queued, executed by the loop owner.
         self.runtime.effects.push(crate::services::Effect::SetMouse(on));
     }

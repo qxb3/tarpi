@@ -36,6 +36,7 @@ pub enum ModalRender {
     Picker(PickerRender),
     Prompt(PromptRender),
     PosEdit(PosEditRender),
+    Search(SearchRender),
     ImportAsk(AskRender),
     LoreAsk(AskRender),
     GreetAsk(AskRender),
@@ -84,6 +85,14 @@ pub struct PresetRender {
 pub struct PosEditRender {
     pub window: Rect,
     pub rows_area: Rect,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchRender {
+    pub rows: Rect,
+    pub first: usize,
+    pub page: usize,
+    pub sel: usize,
 }
 
 #[derive(Debug, Clone, Default)]

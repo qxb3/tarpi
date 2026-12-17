@@ -69,6 +69,7 @@ pub const COMMANDS: &[Cmd] = &[
     cmd("presets", "", "choose or edit RP presets (SillyTavern presets)"),
     cmd("impersonate", "imp", "write your next message for you"),
     cmd("prompt", "", "show the whole prompt of the next reply"),
+    cmd_args("search", "find", "search this chat's messages"),
     cmd("note", "an", "edit the Author's Note of this chat"),
     cmd("memory", "", "vector memory: recall older messages"),
     cmd("api", "", "API connection and sampler settings"),

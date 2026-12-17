@@ -73,6 +73,7 @@ mod preset_regex;
 mod preset_ui;
 mod prompt_view;
 mod render;
+mod search;
 mod seed;
 mod spellcheck;
 mod state;

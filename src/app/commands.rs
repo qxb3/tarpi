@@ -114,6 +114,14 @@ impl App {
                     self.chat_session.input.clear();
                     self.show_prompt().await;
                 }
+                "search" | "find" => {
+                    let query = cmd
+                        .trim_start_matches(|c: char| !c.is_whitespace())
+                        .trim()
+                        .to_string();
+                    self.chat_session.input.clear();
+                    self.open_search(query);
+                }
                 "system" | "sys" | "sysprompt" | "system-prompt" => {
                     self.chat_session.input.clear();
                     // An active RP preset owns the system prompt (its

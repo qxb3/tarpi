@@ -2094,6 +2094,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "interact_persona_card_forms",
             "interact_lore_controls",
             "interact_chat_mouse_keys",
+            "interact_search_and_button_hover",
         ],
     ),
 ];

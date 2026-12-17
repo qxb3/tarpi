@@ -45,6 +45,7 @@ mod presetstui;
 mod prompt;
 mod prose;
 mod regexscript;
+mod search;
 mod serve;
 mod services;
 mod settings;
@@ -131,6 +132,7 @@ enum Arrival {
         "  /swipe [nudge]  new swipe of the last reply, optionally steered\n",
         "  /continue       continue the last reply (/c)\n",
         "  /undo [n]       delete the last message, or the last n (/u)\n",
+        "  /search [text]  find text in this chat; Enter jumps to a message\n",
         "  /help           all keys and commands\n",
         "\nSHARING BETWEEN DEVICES:\n",
         "  tarpi serve (s)         share your characters, chats and settings on the network\n",

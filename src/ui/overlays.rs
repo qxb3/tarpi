@@ -3,7 +3,7 @@
 //! `/chats`, `/persona`), the position window, the import and greeting
 //! questions, and the card picture.
 
-use ratatui::layout::{Alignment, Rect};
+use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -11,8 +11,13 @@ use ratatui::Frame;
 
 use super::help::SECTIONS;
 use super::text::{centered, cols_of, fit_cols, scroll_indicator, wrap_rows};
-use super::widgets::{cursor, dialog_buttons, menu_line, render_status_line, Panel};
-use super::frame::{AskRender, GreetEditRender, ImageRender, PickerRender, PosEditRender, PromptRender};
+use super::widgets::{
+    cursor, dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
+};
+use super::frame::{
+    AskRender, GreetEditRender, ImageRender, PickerRender, PosEditRender, PromptRender,
+    SearchRender,
+};
 use crate::app::{App, Layout as AppLayout, PromptView};
 use crate::charimg::ImageModal;
 use crate::greetask::GreetAsk;
@@ -21,6 +26,7 @@ use crate::importask::ImportAsk;
 use crate::loreask::LoreAsk;
 use crate::picker::Picker;
 use crate::posedit::{self, PosEdit};
+use crate::search::ChatSearch;
 use crate::theme;
 
 // ------------------------------------------------------------ list menus
@@ -290,6 +296,7 @@ impl SpellMenuView<'_> {
         if (in_window && at.is_none())
             || self.app.ui.windows.show_help()
             || self.app.ui.windows.prompt_view().is_some()
+            || self.app.ui.windows.search().is_some()
             || self.app.ui.windows.image_modal().is_some()
             || self.app.ui.windows.picker().is_some()
             || self.app.ui.windows.pos_edit().is_some()
@@ -653,6 +660,171 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
         page: rows,
         scroll,
     }
+}
+
+// ------------------------------------------------------------- /search
+
+/// The `/search` window: a quiet full-screen shell over the current chat with
+/// a live query line, one row per matching message (speaker and context with
+/// the matched terms highlighted), selection and a jump hint footer.
+pub fn draw_search(f: &mut Frame, area: Rect, s: &ChatSearch) -> SearchRender {
+    let theme = theme::current();
+    let mut out = SearchRender {
+        rows: s.rows,
+        first: s.first,
+        page: s.page.max(1),
+        sel: s.sel,
+    };
+    if area.width < 12 || area.height < 5 {
+        return out;
+    }
+    let iw = area.width.saturating_sub(2) as usize;
+    let total = s.hits.len();
+    let sel = s.sel.min(total.saturating_sub(1));
+
+    // Header: title and result count.
+    let header = Rect::new(area.x, area.y, area.width, 1);
+    let title = Span::styled(
+        " Search",
+        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+    );
+    let count = if s.query.trim().is_empty() {
+        " this chat ".to_string()
+    } else if total == 0 {
+        " no matches ".to_string()
+    } else {
+        format!(" {} match{} ", total, if total == 1 { "" } else { "es" })
+    };
+    let right = Some(Span::styled(count, Style::default().fg(theme.muted)));
+    render_status_line(f, header, vec![title], right);
+
+    // The live query line, with the cursor at the end. Long queries keep
+    // their tail visible.
+    let search_area = Rect::new(area.x, area.y + 1, area.width, 1);
+    let label = " Search  ";
+    let room = (area.width as usize).saturating_sub(cols_of(label) + 1);
+    let qchars: Vec<char> = s.query.chars().collect();
+    let shown: String = qchars[qchars.len().saturating_sub(room)..].iter().collect();
+    let spans = vec![
+        Span::styled(
+            label,
+            Style::default()
+                .fg(theme.muted)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(shown),
+        Span::styled(
+            "\u{258c}",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    f.render_widget(Paragraph::new(Line::from(spans)), search_area);
+
+    // Results: one row per matching message, kept in view around the
+    // selection.
+    let content_y = area.y + 3;
+    let footer_y = area.y + area.height - 1;
+    let rows_n = footer_y.saturating_sub(content_y) as usize;
+    let content_area = Rect::new(area.x + 1, content_y, iw as u16, rows_n as u16);
+    let mut first = s.first;
+    if sel < first {
+        first = sel;
+    }
+    if rows_n > 0 && sel >= first + rows_n {
+        first = sel + 1 - rows_n;
+    }
+    first = first.min(total.saturating_sub(rows_n));
+    out.rows = content_area;
+    out.first = first;
+    out.page = rows_n.max(1);
+    out.sel = sel;
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let dim = Style::default().fg(theme.muted);
+    if s.query.trim().is_empty() {
+        lines.push(Line::from(Span::styled(
+            " type to search this chat",
+            dim,
+        )));
+    } else if total == 0 {
+        lines.push(Line::from(Span::styled(
+            fit_cols(
+                &format!(" no messages match \"{}\"", s.query.trim()),
+                iw,
+            ),
+            dim,
+        )));
+    } else {
+        for (i, hit) in s.hits.iter().enumerate().skip(first).take(rows_n) {
+            let selected = i == sel;
+            let marker = cursor(selected);
+            let cap = iw.saturating_sub(3).min(30).max(1);
+            let lead = fit_cols(
+                &format!("{marker} #{:<3} {}", hit.message + 1, hit.speaker),
+                cap,
+            );
+            let lead_w = cols_of(&lead);
+            let sep = if iw >= lead_w + 3 { "  " } else { "" };
+            let avail = iw
+                .saturating_sub(lead_w + cols_of(sep))
+                .max(1);
+            let (snip, marks) = hit.snippet(avail);
+            let lead_style = if selected {
+                theme.menu_selected()
+            } else {
+                theme.muted_style()
+            };
+            let base_style = if selected {
+                Style::default().fg(theme.fg)
+            } else {
+                Style::default()
+            };
+            let mut spans = vec![
+                Span::styled(lead, lead_style),
+                Span::raw(sep.to_string()),
+            ];
+            let chars: Vec<char> = snip.chars().collect();
+            let mut pos = 0usize;
+            for (a, b) in marks {
+                let a = a.min(chars.len());
+                let b = b.min(chars.len());
+                if a > pos {
+                    spans.push(Span::styled(
+                        chars[pos..a].iter().collect::<String>(),
+                        base_style,
+                    ));
+                }
+                if b > a {
+                    spans.push(Span::styled(
+                        chars[a..b].iter().collect::<String>(),
+                        theme.search_match(),
+                    ));
+                }
+                pos = pos.max(b);
+            }
+            if pos < chars.len() {
+                spans.push(Span::styled(
+                    chars[pos..].iter().collect::<String>(),
+                    base_style,
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+    f.render_widget(Paragraph::new(lines), content_area);
+
+    // Footer: how to drive the window, and which results are showing.
+    let footer = Rect::new(area.x, footer_y, area.width, 1);
+    let left = vec![Span::styled(
+        " type to search \u{b7} \u{2191}\u{2193} choose \u{b7} Enter jump \u{b7} Esc close",
+        theme.hint_style(),
+    )];
+    let right = scroll_indicator(first, rows_n.max(1), total)
+        .map(|t| Span::styled(format!("{t} "), Style::default().fg(theme.muted)));
+    render_status_line(f, footer, left, right);
+    out
 }
 
 // -------------------------------------------------------------- pickers
@@ -1074,7 +1246,12 @@ pub fn draw_pos_edit(f: &mut Frame, area: Rect, e: &PosEdit) -> PosEditRender {
 // ----------------------------------------------------------------- asks
 
 /// The duplicate character question.
-pub fn draw_import_ask(f: &mut Frame, area: Rect, a: &ImportAsk) -> AskRender {
+pub fn draw_import_ask(
+    f: &mut Frame,
+    area: Rect,
+    a: &ImportAsk,
+    hover: Option<Position>,
+) -> AskRender {
     let theme = theme::current();
     let w = area.width.min(62);
     // The frame, the text, an empty row and the buttons.
@@ -1143,6 +1320,7 @@ pub fn draw_import_ask(f: &mut Frame, area: Rect, a: &ImportAsk) -> AskRender {
         f,
         inner,
         &[("  Import  ", a.import), ("  Cancel  ", !a.import)],
+        hover,
     );
     AskRender {
         window: rect,
@@ -1152,7 +1330,12 @@ pub fn draw_import_ask(f: &mut Frame, area: Rect, a: &ImportAsk) -> AskRender {
 }
 
 /// The lorebook question after an import.
-pub fn draw_lore_ask(f: &mut Frame, area: Rect, a: &LoreAsk) -> AskRender {
+pub fn draw_lore_ask(
+    f: &mut Frame,
+    area: Rect,
+    a: &LoreAsk,
+    hover: Option<Position>,
+) -> AskRender {
     let theme = theme::current();
     let w = area.width.min(60);
     // The frame, three lines of text, an empty row and the buttons.
@@ -1212,7 +1395,12 @@ pub fn draw_lore_ask(f: &mut Frame, area: Rect, a: &LoreAsk) -> AskRender {
         Paragraph::new(lines),
         Rect::new(inner.x, inner.y, inner.width, button_row),
     );
-    let rects = dialog_buttons(f, inner, &[("  Yes  ", a.yes), ("  No  ", !a.yes)]);
+    let rects = dialog_buttons(
+        f,
+        inner,
+        &[("  Yes  ", a.yes), ("  No  ", !a.yes)],
+        hover,
+    );
     AskRender {
         window: rect,
         yes_area: rects[0],
@@ -1221,7 +1409,12 @@ pub fn draw_lore_ask(f: &mut Frame, area: Rect, a: &LoreAsk) -> AskRender {
 }
 
 /// The delete-greeting question.
-pub fn draw_greet_ask(f: &mut Frame, area: Rect, a: &GreetAsk) -> AskRender {
+pub fn draw_greet_ask(
+    f: &mut Frame,
+    area: Rect,
+    a: &GreetAsk,
+    hover: Option<Position>,
+) -> AskRender {
     let theme = theme::current();
     let w = area.width.min(60);
     let h = (3 + theme.window_chrome(true, true) + 2)
@@ -1268,7 +1461,12 @@ pub fn draw_greet_ask(f: &mut Frame, area: Rect, a: &GreetAsk) -> AskRender {
         Paragraph::new(lines),
         Rect::new(inner.x, inner.y, inner.width, button_row),
     );
-    let rects = dialog_buttons(f, inner, &[("  Yes  ", a.yes), ("  No  ", !a.yes)]);
+    let rects = dialog_buttons(
+        f,
+        inner,
+        &[("  Yes  ", a.yes), ("  No  ", !a.yes)],
+        hover,
+    );
     AskRender {
         window: rect,
         yes_area: rects[0],
@@ -1277,7 +1475,12 @@ pub fn draw_greet_ask(f: &mut Frame, area: Rect, a: &GreetAsk) -> AskRender {
 }
 
 /// The `/new-greeting` window.
-pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRender {
+pub fn draw_greet_edit(
+    f: &mut Frame,
+    area: Rect,
+    e: &GreetEdit,
+    hover: Option<Position>,
+) -> GreetEditRender {
     let theme = theme::current();
     let w = area.width.min(90);
     let chrome = theme.window_chrome(true, true);
@@ -1324,24 +1527,17 @@ pub fn draw_greet_edit(f: &mut Frame, area: Rect, e: &GreetEdit) -> GreetEditRen
     let save_label = "  Save card  ";
     let cw = cols_of(cancel_label) as u16;
     let sw = cols_of(save_label) as u16;
-    let btn_style = |on: bool| {
-        if on {
-            theme.menu_selected()
-        } else {
-            theme.secondary_button()
-        }
-    };
     if inner.width > cw + sw {
         let cancel_rect = Rect::new(inner.x, btn_y, cw, 1);
         let save_rect = Rect::new(inner.x + inner.width - sw, btn_y, sw, 1);
-        f.render_widget(
-            Paragraph::new(Span::styled(cancel_label, btn_style(!e.save_lit))),
-            cancel_rect,
-        );
-        f.render_widget(
-            Paragraph::new(Span::styled(save_label, btn_style(e.save_lit))),
-            save_rect,
-        );
+        let mut cancel_button = Button::secondary(cancel_label)
+            .selected(!e.save_lit)
+            .hovered(is_hovered(cancel_rect, hover));
+        cancel_button.render(f, cancel_rect);
+        let mut save_button = Button::secondary(save_label)
+            .selected(e.save_lit)
+            .hovered(is_hovered(save_rect, hover));
+        save_button.render(f, save_rect);
         cancel_area = cancel_rect;
         save_area = save_rect;
     }

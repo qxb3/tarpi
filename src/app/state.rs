@@ -623,6 +623,7 @@ pub struct PointerState {
     input_scroll: Option<usize>,
     press: Option<(u16, u16)>,
     wheel_burst: Option<WheelBurst>,
+    hover: Option<(u16, u16)>,
 }
 
 
@@ -649,6 +650,15 @@ impl PointerState {
 
     pub fn clear_press(&mut self) {
         self.press = None;
+    }
+
+    /// The pointer position from the last mouse event, for button hover.
+    pub fn hover(&self) -> Option<(u16, u16)> {
+        self.hover
+    }
+
+    pub fn set_hover(&mut self, at: Option<(u16, u16)>) {
+        self.hover = at;
     }
 
     /// Decide what one phone wheel event does (see `App::wheel_gesture`).
