@@ -1,5 +1,5 @@
 //! The question `/import` asks when the card's name is already taken: import
-//! it anyway, under the next free numbered name (`Sofia-1`), or leave it out.
+//! it anyway, under the next free numbered name (`Tarpi-1`), or leave it out.
 //! State lives in `App::import_ask`, drawing in `ui::draw_import_ask`.
 //!
 //! Two buttons, *Import* and *Cancel*. Enter / `i` import, Esc / `c` / `q`
@@ -22,7 +22,7 @@ pub enum Action {
 pub struct ImportAsk {
     /// The name of the card, which another character already has.
     pub character: String,
-    /// The numbered name the duplicate gets (`Sofia-1`).
+    /// The numbered name the duplicate gets (`Tarpi-1`).
     pub new_name: String,
     /// The lorebook that comes with it: the name it will get, and its entries.
     pub lorebook: Option<(String, usize)>,
@@ -114,16 +114,16 @@ mod tests {
     fn ready() -> Ready {
         Ready {
             bytes: b"{}".to_vec(),
-            file_name: "Sofia.png".into(),
-            name: "Sofia".into(),
+            file_name: "Tarpi.png".into(),
+            name: "Tarpi".into(),
         }
     }
 
     fn ask() -> ImportAsk {
         ImportAsk::new(
-            "Sofia".into(),
-            "Sofia-1".into(),
-            Some(("Sofia lorebook-1".into(), 12)),
+            "Tarpi".into(),
+            "Tarpi-1".into(),
+            Some(("Tarpi lorebook-1".into(), 12)),
             ready(),
         )
     }

@@ -745,9 +745,9 @@ mod tests {
     fn names_and_the_user_dictionary_count() {
         let mut c = Checker::empty();
         c.user.insert("blorp".to_string());
-        assert_eq!(c.marks("Mirei and blorp"), vec![(0, 5)]);
-        c.set_names(&["Mirei", "Dr. Sofia (Boss)"]);
-        assert!(c.marks("Mirei and blorp and Sofia's boss").is_empty());
+        assert_eq!(c.marks("Tarpi and blorp"), vec![(0, 5)]);
+        c.set_names(&["Tarpi", "Dr. Tarpi (Boss)"]);
+        assert!(c.marks("Tarpi and blorp and Tarpi's boss").is_empty());
     }
 
     #[test]
@@ -776,8 +776,8 @@ mod tests {
     #[test]
     fn suggestions_know_names_and_user_words() {
         let mut c = Checker::empty();
-        c.set_names(&["Mirei"]);
-        assert!(c.suggest("Mirie", 6).contains(&"Mirei".to_string()));
+        c.set_names(&["Tarpi"]);
+        assert!(c.suggest("Trapi", 6).contains(&"Tarpi".to_string()));
     }
 
     #[test]

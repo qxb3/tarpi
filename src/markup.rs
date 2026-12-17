@@ -1110,7 +1110,7 @@ mod tests {
             <summary><div><strong>The Inn, Vale</strong><span>Day 1 | Morning</span></div></summary>\n\
             <div>\n\
             <details><summary>Scene Details</summary><div>\n\
-            <details><summary>NPCs:</summary><div>Mirei</div></details>\n\
+            <details><summary>NPCs:</summary><div>Tarpi</div></details>\n\
             <details><summary>Tasks:</summary><div>Do the thing</div></details>\n\
             </div></details>\n\
             </div></details>\n\
@@ -1119,7 +1119,7 @@ mod tests {
         let out = rows(html, MarkupMode::Render);
         let joined = out.join("\n");
         assert!(joined.contains("The Inn, Vale Day 1 | Morning"), "{out:?}");
-        for needle in ["Scene Details", "NPCs:", "Mirei", "Tasks:", "Do the thing", "Second paragraph stays."] {
+        for needle in ["Scene Details", "NPCs:", "Tarpi", "Tasks:", "Do the thing", "Second paragraph stays."] {
             assert!(joined.contains(needle), "{needle} missing in {out:?}");
         }
         let before_evening: Vec<&String> = out.iter().take_while(|l| !l.contains("Evening.")).collect();

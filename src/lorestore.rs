@@ -281,7 +281,7 @@ pub struct Book {
     raw: Map<String, Value>,
 }
 
-/// `Sofia.png` and `sofia` name the same character.
+/// `Tarpi.png` and `tarpi` name the same character.
 fn char_key(s: &str) -> String {
     let l = s.trim().to_lowercase();
     l.strip_suffix(".png").map(str::to_string).unwrap_or(l)
@@ -1195,24 +1195,24 @@ mod tests {
 
     #[test]
     fn a_card_gives_its_lorebook() {
-        let card = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": "Sofia",
-            "data": { "name": "Sofia", "description": "d", "character_book": {
+        let card = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": "Tarpi",
+            "data": { "name": "Tarpi", "description": "d", "character_book": {
                 "entries": [{ "keys": ["a"], "content": "x" }] } } });
         let imp = parse_import(&serde_json::to_vec(&card).unwrap(), "f").unwrap();
-        assert_eq!(imp.book.name, "Sofia lorebook");
+        assert_eq!(imp.book.name, "Tarpi lorebook");
         assert_eq!(imp.book.entries.len(), 1);
-        let bare = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": "Sofia",
-            "data": { "name": "Sofia", "description": "d" } });
+        let bare = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": "Tarpi",
+            "data": { "name": "Tarpi", "description": "d" } });
         assert!(parse_import(&serde_json::to_vec(&bare).unwrap(), "f").is_err());
     }
 
     #[test]
     fn a_card_file_import_does_not_take_the_file_name_as_its_character() {
-        let card = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": "Sofia",
-            "data": { "name": "Sofia", "description": "d", "character_book": {
+        let card = json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": "Tarpi",
+            "data": { "name": "Tarpi", "description": "d", "character_book": {
                 "entries": [{ "keys": ["a"], "content": "x" }] } } });
         // Imported from a file called `card.png`: the copy must not claim that
-        // file name as its character, or it never matches Sofia's own book.
+        // file name as its character, or it never matches Tarpi's own book.
         let imp = parse_import(&serde_json::to_vec(&card).unwrap(), "card").unwrap();
         assert_eq!(imp.book.source, "");
     }
@@ -1233,33 +1233,33 @@ mod tests {
 
     #[test]
     fn a_copy_replaces_the_card_book_only_for_its_own_character() {
-        let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
+        let card = json!({ "name": "Tarpi", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
-        // Switched on for Sofia, as `/lore` does.
-        copy.characters = vec!["Sofia".into()];
-        assert!(replaces_from(std::iter::once(&copy), "Sofia.png"));
+        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        // Switched on for Tarpi, as `/lore` does.
+        copy.characters = vec!["Tarpi".into()];
+        assert!(replaces_from(std::iter::once(&copy), "Tarpi.png"));
         assert!(!replaces_from(std::iter::once(&copy), "Ben.png"));
         // Off: the card's own book is used again.
         copy.enabled = false;
-        assert!(!replaces_from(std::iter::once(&copy), "Sofia.png"));
+        assert!(!replaces_from(std::iter::once(&copy), "Tarpi.png"));
         copy.enabled = true;
         // A copy made by the old code recorded the file name as its character.
         copy.source = "card".into();
-        assert!(!replaces_from(std::iter::once(&copy), "Sofia.png"));
+        assert!(!replaces_from(std::iter::once(&copy), "Tarpi.png"));
         // A plain book with no source never replaces a card's book.
         let plain = Book::new("Plain");
-        assert!(!replaces_from(std::iter::once(&plain), "Sofia.png"));
+        assert!(!replaces_from(std::iter::once(&plain), "Tarpi.png"));
         assert!(!replaces_from(std::iter::once(&copy), ""));
     }
 
     #[test]
     fn a_book_on_for_a_character_reaches_the_prompt_once() {
-        let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
+        let card = json!({ "name": "Tarpi", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
-        copy.characters = vec!["Sofia".into()];
-        let on = active_from(std::iter::once(&copy), "Sofia.png");
+        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        copy.characters = vec!["Tarpi".into()];
+        let on = active_from(std::iter::once(&copy), "Tarpi.png");
         assert_eq!(on.len(), 1);
         assert!(active_from(std::iter::once(&copy), "Ben.png").is_empty());
     }
@@ -1286,15 +1286,15 @@ mod tests {
 
     #[test]
     fn a_copy_with_the_wrong_source_is_repaired_from_its_card() {
-        let card = json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "character_book": {
+        let card = json!({ "name": "Tarpi", "avatar": "Tarpi.png", "data": { "character_book": {
             "entries": [{ "keys": ["a"], "content": "x" }] } } });
         let cards = vec![as_card(&card)];
         // A copy made by the old code: source is the file name, the fingerprint is the card's.
-        let mut old = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
+        let mut old = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
         old.source = "card".into();
-        assert_eq!(repaired_source(&old, &cards), Some("Sofia".to_string()));
+        assert_eq!(repaired_source(&old, &cards), Some("Tarpi".to_string()));
         // A right copy is left alone.
-        let right = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
+        let right = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
         assert_eq!(repaired_source(&right, &cards), None);
         // No card carries its book: nothing to repair from.
         assert_eq!(repaired_source(&old, &[]), None);
@@ -1313,22 +1313,22 @@ mod tests {
         let card = |who: &str| as_card(&json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": who,
             "data": { "name": who, "description": "d", "character_book": { "entries": [
                 { "keys": [who], "content": format!("about {}", who) }] } } }));
-        for who in ["Sofia", "Ben"] {
+        for who in ["Tarpi", "Ben"] {
             std::fs::write(
                 root.join("characters").join(format!("{}.json", who)),
                 serde_json::to_vec(&card(who).to_value()).unwrap(),
             )
             .unwrap();
         }
-        // A copy of Sofia's book made by the old code: its source is the file name.
-        let mut old = from_card(&card("Sofia"), "Sofia.png", "Sofia.png").unwrap().book;
+        // A copy of Tarpi's book made by the old code: its source is the file name.
+        let mut old = from_card(&card("Tarpi"), "Tarpi.png", "Tarpi.png").unwrap().book;
         old.source = "card".into();
         save(&mut old).unwrap();
         // A correct copy of Ben's book is left alone.
         let mut right = from_card(&card("Ben"), "Ben.png", "Ben.png").unwrap().book;
         save(&mut right).unwrap();
         assert_eq!(repair_sources_in(&root.join("lorebooks"), &charstore::list()), 1);
-        assert_eq!(load(&old.id).unwrap().0.source, "Sofia");
+        assert_eq!(load(&old.id).unwrap().0.source, "Tarpi");
         assert_eq!(load(&right.id).unwrap().0.source, "Ben");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1337,14 +1337,14 @@ mod tests {
     fn the_startup_repair_fixes_the_copies_in_the_lorebook_folder() {
         let d = std::env::temp_dir().join(format!("tarpi-startup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
-        let card = as_card(&json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "character_book": {
+        let card = as_card(&json!({ "name": "Tarpi", "avatar": "Tarpi.png", "data": { "character_book": {
             "entries": [{ "keys": ["a"], "content": "x" }] } } }));
-        let mut old = from_card(&card, "Sofia.png", "Sofia.png").unwrap().book;
-        old.id = "sofia-old".into();
+        let mut old = from_card(&card, "Tarpi.png", "Tarpi.png").unwrap().book;
+        old.id = "tarpi-old".into();
         old.source = "card".into();
         save_in(&d, &old).unwrap();
         assert_eq!(repair_at_startup(Some(d.clone()), std::slice::from_ref(&card)), 1);
-        assert_eq!(load_in(&d, "sofia-old").unwrap().0.source, "Sofia");
+        assert_eq!(load_in(&d, "tarpi-old").unwrap().0.source, "Tarpi");
         // No folder on this system: nothing to do, nothing fails.
         assert_eq!(repair_at_startup(None, std::slice::from_ref(&card)), 0);
         let _ = std::fs::remove_dir_all(&d);
@@ -1398,15 +1398,15 @@ mod tests {
     fn the_folder_decides_which_books_the_prompt_gets() {
         let d = std::env::temp_dir().join(format!("tarpi-active-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
-        let card = json!({ "name": "Sofia", "data": { "name": "Sofia", "character_book": { "entries": [
+        let card = json!({ "name": "Tarpi", "data": { "name": "Tarpi", "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap().book;
-        copy.id = "sofia".into();
-        copy.characters = vec!["Sofia".into()];
+        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        copy.id = "tarpi".into();
+        copy.characters = vec!["Tarpi".into()];
         save_in(&d, &copy).unwrap();
-        assert_eq!(active_books_in(&d, "Sofia.png").len(), 1);
+        assert_eq!(active_books_in(&d, "Tarpi.png").len(), 1);
         assert!(active_books_in(&d, "Ben.png").is_empty());
-        assert!(replaces_card_book_in(&d, "Sofia.png"));
+        assert!(replaces_card_book_in(&d, "Tarpi.png"));
         assert!(!replaces_card_book_in(&d, "Ben.png"));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1422,7 +1422,7 @@ mod tests {
     fn a_book_survives_saving_and_reading() {
         let mut b = Book::new("Test");
         b.active = true;
-        b.characters = vec!["Sofia".into()];
+        b.characters = vec!["Tarpi".into()];
         b.token_budget = 300;
         let mut e = Item::new();
         e.name = "Dragons".into();
@@ -1442,7 +1442,7 @@ mod tests {
             (DEPTH, 3, 2)
         );
         assert!(again.active);
-        assert_eq!(again.characters, vec!["Sofia"]);
+        assert_eq!(again.characters, vec!["Tarpi"]);
         assert_eq!(again.token_budget, 300);
     }
 
@@ -1450,10 +1450,10 @@ mod tests {
     fn a_disabled_book_applies_to_nobody() {
         let mut b = Book::new("Test");
         b.active = true;
-        b.characters = vec!["Sofia".into()];
-        assert!(b.applies_to("Sofia.png") && b.applies_to("Other.png"));
+        b.characters = vec!["Tarpi".into()];
+        assert!(b.applies_to("Tarpi.png") && b.applies_to("Other.png"));
         b.enabled = false;
-        assert!(!b.applies_to("Sofia.png") && !b.applies_to("Other.png"));
+        assert!(!b.applies_to("Tarpi.png") && !b.applies_to("Other.png"));
         let again = Book::from_value("", &b.to_value());
         assert!(!again.enabled);
         // A file from before the switch existed is on.
@@ -1463,12 +1463,12 @@ mod tests {
 
     #[test]
     fn a_book_copied_from_a_card_remembers_the_character() {
-        let card = json!({ "name": "Sofia", "data": { "character_book": { "entries": [
+        let card = json!({ "name": "Tarpi", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x", "enabled": true }
         ] } } });
-        let imp = from_card(&as_card(&card), "Sofia.png", "Sofia.png").unwrap();
-        assert_eq!(imp.book.source, "Sofia");
-        assert_eq!(Book::from_value("", &imp.book.to_value()).source, "Sofia");
+        let imp = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap();
+        assert_eq!(imp.book.source, "Tarpi");
+        assert_eq!(Book::from_value("", &imp.book.to_value()).source, "Tarpi");
     }
 
     #[test]
@@ -1508,13 +1508,13 @@ mod tests {
     #[test]
     fn a_book_is_on_for_everyone_or_for_listed_characters() {
         let mut b = Book::new("B");
-        assert!(!b.applies_to("Sofia.png"));
-        b.toggle_character("Sofia.png");
-        assert_eq!(b.characters, vec!["Sofia"]);
-        assert!(b.applies_to("sofia.png"));
+        assert!(!b.applies_to("Tarpi.png"));
+        b.toggle_character("Tarpi.png");
+        assert_eq!(b.characters, vec!["Tarpi"]);
+        assert!(b.applies_to("tarpi.png"));
         assert!(!b.applies_to("Other.png"));
         assert!(!b.applies_to(""));
-        b.toggle_character("SOFIA.png");
+        b.toggle_character("TARPI.png");
         assert!(b.characters.is_empty());
         b.active = true;
         assert!(b.applies_to("Other.png"));

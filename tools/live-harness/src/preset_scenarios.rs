@@ -66,8 +66,8 @@ fn launch<F: FnOnce(&Path)>(
 ) -> (Sess, PathBuf) {
     let (xdg, cfg) = fixture::make_xdg(tag, 97, setup);
     write_api_yaml(&cfg, kind, port);
-    let s = Sess::start(&xdg, &["Mirei", "Mirei01"], size);
-    s.wait_for_any_timeout(&["SEND", "Mirei"], Duration::from_secs(15), "launch");
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], size);
+    s.wait_for_any_timeout(&["SEND", "Tarpi"], Duration::from_secs(15), "launch");
     (s, cfg)
 }
 
@@ -142,14 +142,14 @@ fn write_mini_preset(cfg: &Path, active: bool) {
 }
 
 fn chat_lines(cfg: &Path) -> Vec<Value> {
-    fixture::chat_msgs(cfg, "Mirei", "Mirei01")
+    fixture::chat_msgs(cfg, "Tarpi", "Tarpi01")
 }
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_default()).unwrap_or(Value::Null)
 }
 
-const TRACKER_REPLY: &str = "<!--\n**scene**:\n* region: Vale\n* location: The Inn\n* date: Day 1\n* time: Night\n* weather: Rain\n* npcs: Mirei\n-->\n*She nods toward the door.* #7E8C54 \"Evening, traveler. Mind the rain.\"";
+const TRACKER_REPLY: &str = "<!--\n**scene**:\n* region: Vale\n* location: The Inn\n* date: Day 1\n* time: Night\n* weather: Rain\n* npcs: Tarpi\n-->\n*She nods toward the door.* #7E8C54 \"Evening, traveler. Mind the rain.\"";
 
 fn last_body_prompt(mock: &MockServer) -> String {
     mock.last_body()
@@ -204,7 +204,7 @@ fn sc_picker() {
         mock.port(),
         Some(|cfg: &Path| {
             seed_voyage(cfg);
-            let chat = cfg.join("chats/Mirei/Mirei01.jsonl");
+            let chat = cfg.join("chats/Tarpi/Tarpi01.jsonl");
             let lines: Vec<String> = std::fs::read_to_string(&chat)
                 .unwrap()
                 .lines()
@@ -257,9 +257,9 @@ fn sc_picker() {
     check(prompt.contains("Rule: reply structure"), "voyage rules in wire prompt");
     check(!prompt.contains("{{"), "no macro residue in wire prompt");
     let i_rule = prompt.find("reply structure").unwrap_or(usize::MAX);
-    let i_msg = prompt.find("Boo: hello there").unwrap_or(usize::MAX);
+    let i_msg = prompt.find("User: hello there").unwrap_or(usize::MAX);
     check(i_rule < i_msg, "rules precede the user message in the prompt");
-    let i_hist = prompt.find("Boo: hello there").unwrap_or(0);
+    let i_hist = prompt.find("User: hello there").unwrap_or(0);
     check(
         prompt.find("internally recall").unwrap_or(0) > i_hist,
         "recall block after history",
@@ -546,7 +546,7 @@ fn sc_chat() {
                 .get("content")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
-                .contains("point of view of Boo"),
+                .contains("point of view of User"),
         "impersonation prompt sent as final system control message",
     );
     s.stop();
@@ -923,7 +923,7 @@ fn sc_raw() {
             .unwrap();
             std::fs::write(cfg.join("presets/active"), "mini\n").unwrap();
             std::fs::write(cfg.join("formatting.yaml"), "display:\n  preset_display: raw\n").unwrap();
-            let chat = cfg.join("chats/Mirei/Mirei01.jsonl");
+            let chat = cfg.join("chats/Tarpi/Tarpi01.jsonl");
             let lines: Vec<String> = std::fs::read_to_string(&chat)
                 .unwrap()
                 .lines()

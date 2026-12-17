@@ -2472,7 +2472,7 @@ mod tests {
 
     /// A manager with one open book (nothing is written to disk).
     fn open() -> Tui {
-        let mut t = Tui::new(&Input::default(), "Sofia.png", "Sofia");
+        let mut t = Tui::new(&Input::default(), "Tarpi.png", "Tarpi");
         let b = Book::new("Test");
         t.saved = Some(b.clone());
         t.cur = Some(b);
@@ -2554,7 +2554,7 @@ mod tests {
             .position(|r| *r == BRow::Setting(BF::Characters))
             .unwrap();
         t.adjust_book(1);
-        assert_eq!(t.cur.as_ref().unwrap().characters, vec!["Sofia"]);
+        assert_eq!(t.cur.as_ref().unwrap().characters, vec!["Tarpi"]);
         t.adjust_book(1);
         assert!(t.cur.as_ref().unwrap().characters.is_empty());
     }

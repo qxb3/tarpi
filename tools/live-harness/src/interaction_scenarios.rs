@@ -100,7 +100,7 @@ pub fn sc_api_controls() {
         None,
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/api");
@@ -253,7 +253,7 @@ pub fn sc_formatting_controls() {
         None,
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/formatting");
@@ -484,7 +484,7 @@ pub fn sc_note_memory_pickers() {
         None,
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/note");
@@ -599,7 +599,7 @@ pub fn sc_note_memory_pickers() {
     );
     s.key("Esc");
     check(s.wait_for("SEND", "note closes to chat"), "Esc leaves the note screen back to chat");
-    let meta = fixture::header(&cfg, "Mirei", "Mirei01")
+    let meta = fixture::header(&cfg, "Tarpi", "Tarpi01")
         .get("chat_metadata")
         .cloned()
         .unwrap_or(Value::Null);
@@ -719,7 +719,7 @@ pub fn sc_persona_card_forms() {
         }),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
 
@@ -825,7 +825,7 @@ pub fn sc_persona_card_forms() {
         "Ctrl+S saves the edited Description",
     );
     let card = wait_until(Duration::from_secs(5), || {
-        read_file(&cfg, "characters/Mirei.json").contains("CARDEDIT-XYZ")
+        read_file(&cfg, "characters/Tarpi.json").contains("CARDEDIT-XYZ")
     });
     check(card, "edited Description persisted to the character card file");
 
@@ -888,7 +888,7 @@ pub fn sc_persona_card_forms() {
         "Ctrl+S saves the Character's note fields",
     );
     let note_saved = wait_until(Duration::from_secs(5), || {
-        let t = read_file(&cfg, "characters/Mirei.json");
+        let t = read_file(&cfg, "characters/Tarpi.json");
         t.contains("CARDNOTE-ABC")
             && serde_json::from_str::<Value>(&t)
                 .ok()
@@ -911,7 +911,7 @@ pub fn sc_lore_controls() {
         Some(&|cfg: &Path| seed_lorebook(cfg)),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/lore");
@@ -949,7 +949,7 @@ pub fn sc_lore_controls() {
     s.key("Right");
     check(
         wait_until(Duration::from_secs(3), || {
-            selected_line(&s).is_some_and(|l| l.contains("Mirei"))
+            selected_line(&s).is_some_and(|l| l.contains("Tarpi"))
         }),
         "Right adds this chat's character to the On for list",
     );
@@ -964,7 +964,7 @@ pub fn sc_lore_controls() {
     s.key("Right");
     check(
         wait_until(Duration::from_secs(3), || {
-            selected_line(&s).is_some_and(|l| l.contains("Mirei"))
+            selected_line(&s).is_some_and(|l| l.contains("Tarpi"))
         }),
         "Right adds the character back",
     );
@@ -1192,8 +1192,8 @@ pub fn sc_lore_controls() {
         tarpi
             .get("characters")
             .and_then(|v| v.as_array())
-            .is_some_and(|a| a.iter().any(|x| x.as_str().unwrap_or("").contains("Mirei"))),
-        "book On for character Mirei saved",
+            .is_some_and(|a| a.iter().any(|x| x.as_str().unwrap_or("").contains("Tarpi"))),
+        "book On for character Tarpi saved",
     );
     check(data.get("scan_depth").and_then(|v| v.as_i64()) == Some(9), "scan_depth 9 saved");
     check(data.get("token_budget").and_then(|v| v.as_i64()) == Some(500), "token_budget 500 saved");
@@ -1220,7 +1220,7 @@ pub fn sc_lore_controls() {
 fn seed_chat_with_image(cfg: &Path, png_path: &Path) {
     let png = crate::scenarios::png_with_card(&fixture::card_json());
     std::fs::write(png_path, png).unwrap();
-    let chat = cfg.join("chats/Mirei/Mirei01.jsonl");
+    let chat = cfg.join("chats/Tarpi/Tarpi01.jsonl");
     let mut lines: Vec<String> = std::fs::read_to_string(&chat)
         .unwrap()
         .lines()
@@ -1251,7 +1251,7 @@ pub fn sc_chat_mouse_keys() {
         Some(&|cfg: &Path| seed_chat_with_image(cfg, &png_path)),
         (100, 30),
         1,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     check(s.wait_for("Hello image", "chat opens"), "chat opens with the seeded message");
@@ -1299,7 +1299,7 @@ pub fn sc_chat_mouse_keys() {
     s.send_settle("\r", Duration::from_millis(80));
     check(
         wait_until(Duration::from_secs(5), || {
-            crate::fixture::chat_msgs(&cfg, "Mirei", "Mirei01")
+            crate::fixture::chat_msgs(&cfg, "Tarpi", "Tarpi01")
                 .into_iter()
                 .find(|m| m.get("mes").is_some())
                 .and_then(|m| m.get("mes").and_then(|v| v.as_str()).map(|s| s.to_string()))

@@ -687,11 +687,11 @@ mod tests {
     #[test]
     fn chub_urls_give_creator_and_name() {
         for u in [
-            "https://chub.ai/characters/user/sofia-1a2b3c",
-            "https://www.chub.ai/characters/user/sofia-1a2b3c?tab=x",
-            "https://chub.ai/user/sofia-1a2b3c",
+            "https://chub.ai/characters/user/tarpi-1a2b3c",
+            "https://www.chub.ai/characters/user/tarpi-1a2b3c?tab=x",
+            "https://chub.ai/user/tarpi-1a2b3c",
         ] {
-            assert_eq!(chub_full_path(u).unwrap(), "user/sofia-1a2b3c", "{}", u);
+            assert_eq!(chub_full_path(u).unwrap(), "user/tarpi-1a2b3c", "{}", u);
         }
         assert!(chub_full_path("https://chub.ai/characters/user").is_err());
     }
@@ -798,8 +798,8 @@ mod tests {
             Source::Url(_)
         ));
         assert_eq!(check_url("https://chub.ai/characters/u/n").unwrap(), Site::Chub);
-        assert_eq!(check_url("https://example.com/c/sofia.png").unwrap(), Site::Direct);
-        assert_eq!(check_url("https://example.com/c/sofia.json?x=1").unwrap(), Site::Direct);
+        assert_eq!(check_url("https://example.com/c/tarpi.png").unwrap(), Site::Direct);
+        assert_eq!(check_url("https://example.com/c/tarpi.json?x=1").unwrap(), Site::Direct);
     }
 
     #[test]

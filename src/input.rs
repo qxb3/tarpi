@@ -3002,7 +3002,7 @@ mod tests {
         assert_eq!((i.text.as_str(), i.cursor), ("", 0));
         // contractions and possessives stay single
         assert_eq!(typed("don't", true).text, "don't");
-        assert_eq!(typed("Sofia's", true).text, "Sofia's");
+        assert_eq!(typed("Tarpi's", true).text, "Tarpi's");
         // a contraction inside a quote still ends up right
         assert_eq!(typed("'I don't know'", true).text, "'I don't know'");
         // mixed with double quotes

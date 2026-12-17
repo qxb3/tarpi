@@ -76,7 +76,7 @@ pub fn sc_ui_forms() {
         Some(&|cfg: &Path| seed_ui_forms(cfg)),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
 
@@ -207,8 +207,8 @@ fn seed_ui_lore(cfg: &Path) {
     // A character card with an embedded character_book for the "copy from a
     // character" picker.
     write(
-        &cfg.join("characters/Sofia.json"),
-        &serde_json::to_string(&card_with_book("Sofia", "Sofia waves.", 2)).unwrap(),
+        &cfg.join("characters/Guest.json"),
+        &serde_json::to_string(&card_with_book("Guest", "Guest waves.", 2)).unwrap(),
     );
 }
 
@@ -221,7 +221,7 @@ pub fn sc_ui_lore() {
         Some(&|cfg: &Path| seed_ui_lore(cfg)),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
 
@@ -271,7 +271,7 @@ pub fn sc_ui_lore() {
     // Copy from a character's card.
     s.key("c");
     check(
-        s.wait_for_any(&["Lorebook of a character", "Sofia"], "chars picker").is_some(),
+        s.wait_for_any(&["Lorebook of a character", "Guest"], "chars picker").is_some(),
         "character lorebook picker opens",
     );
     s.capture("modal-lore-from-character");
@@ -450,7 +450,7 @@ pub fn sc_ui_managers() {
         Some(&|cfg: &Path| seed_ui_managers(cfg)),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
 

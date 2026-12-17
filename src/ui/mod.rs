@@ -765,7 +765,7 @@ mod tests {
         };
         let mut p = crate::picker::Picker::new(
             "choose a character",
-            vec![item("Tarpi.png", "Tarpi"), item("Sofia.png", "Sofia")],
+            vec![item("Tarpi.png", "Tarpi"), item("Guest.png", "Guest")],
         );
         p.footer = vec!["First time here? Press Enter on Tarpi to start chatting.".to_string()];
         app.ui.startup_pick = true;
@@ -773,7 +773,7 @@ mod tests {
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("█▀▀▀ █▀▀█"), "mark shown: {text}");
         assert!(text.contains("Tarpi"), "list shown: {text}");
-        assert!(text.contains("Sofia"), "list shown: {text}");
+        assert!(text.contains("Guest"), "list shown: {text}");
         assert!(text.contains("First time here?"), "guide shown: {text}");
         for border in ['┌', '┐', '└', '┘', '│', '─'] {
             assert!(!text.contains(border), "border {border} not drawn: {text}");

@@ -125,7 +125,7 @@ mod tests {
     }
 
     fn ask() -> LoreAsk {
-        LoreAsk::new("Sofia.png".into(), "Sofia".into(), "Sofia lorebook".into(), 12)
+        LoreAsk::new("Tarpi.png".into(), "Tarpi".into(), "Tarpi lorebook".into(), 12)
     }
 
     #[test]

@@ -483,12 +483,12 @@ mod tests {
         let raw = json!({
             "spec": "chara_card_v2",
             "spec_version": "2.0",
-            "name": "Sofia",
+            "name": "Tarpi",
             "description": "A baker.",
             "fav": true,
             "custom_top": {"keep": [1, 2, 3]},
             "data": {
-                "name": "Sofia",
+                "name": "Tarpi",
                 "description": "A baker.",
                 "alternate_greetings": ["Hi", "Hello"],
                 "tags": ["cozy"],
@@ -496,8 +496,8 @@ mod tests {
                 "extensions": {"depth_prompt": {"prompt": "Be kind", "depth": 2, "role": "user"}, "other": 7}
             }
         });
-        let mut card = Card::from_raw(&raw, "Sofia.png");
-        assert_eq!(card.name(), "Sofia");
+        let mut card = Card::from_raw(&raw, "Tarpi.png");
+        assert_eq!(card.name(), "Tarpi");
         assert!(card.fav());
         assert_eq!(card.character().alternate_greetings, vec!["Hi", "Hello"]);
         assert_eq!(card.character().depth_prompt.as_ref().unwrap().prompt, "Be kind");
@@ -505,7 +505,7 @@ mod tests {
         card.set_first_mes("New first");
         card.set_field("alternate_greetings", &json!(["One", "Two"]));
         let out = card.to_value();
-        assert_eq!(out["name"], json!("Sofia"));
+        assert_eq!(out["name"], json!("Tarpi"));
         assert_eq!(out["first_mes"], json!("New first"));
         assert_eq!(out["data"]["first_mes"], json!("New first"));
         assert_eq!(out["custom_top"], json!({"keep": [1, 2, 3]}));
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(out["data"]["extensions"]["depth_prompt"]["depth"], json!(2));
         assert_eq!(out["data"]["character_book"]["entries"][0]["content"], json!("fresh"));
         // A second parse of our own output is identical.
-        let again = Card::from_raw(&out, "Sofia.png");
+        let again = Card::from_raw(&out, "Tarpi.png");
         assert_eq!(again.character().first_mes, "New first");
         assert_eq!(again.character().alternate_greetings, vec!["One", "Two"]);
         assert_eq!(again.character_book(), card.character_book());

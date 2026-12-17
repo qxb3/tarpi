@@ -244,9 +244,9 @@ mod tests {
             render(DEFAULT_TEMPLATE, &one).unwrap(),
             "[Relevant memories from earlier in this chat:\nBob: hi]"
         );
-        let two = vec!["Bob: hi".to_string(), "Sofia: hello".to_string()];
+        let two = vec!["Bob: hi".to_string(), "Tarpi: hello".to_string()];
         let r = render("MEMORY START\n\n{{result}}\n\nMEMORY END", &two).unwrap();
-        assert_eq!(r, "MEMORY START\n\nBob: hi\nSofia: hello\n\nMEMORY END");
+        assert_eq!(r, "MEMORY START\n\nBob: hi\nTarpi: hello\n\nMEMORY END");
         let long = "x".repeat(MAX_CHARS + 50);
         let r = render("{{result}}", &[long]).unwrap();
         assert_eq!(r.len(), MAX_CHARS);

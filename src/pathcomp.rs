@@ -252,7 +252,7 @@ mod tests {
         fn new() -> Scratch {
             let dir = std::env::temp_dir().join(format!("tarpi-pathcomp-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(dir.join("cards")).unwrap();
-            for f in ["Sofia.png", "my card.json", "notes.txt", ".hidden.png"] {
+            for f in ["Tarpi.png", "my card.json", "notes.txt", ".hidden.png"] {
                 std::fs::write(dir.join(f), b"x").unwrap();
             }
             Scratch(dir)
@@ -277,7 +277,7 @@ mod tests {
     fn only_a_path_after_import_is_completed() {
         assert_eq!(typed_arg("/import "), Some(""));
         assert_eq!(typed_arg("/import ~/Dow"), Some("~/Dow"));
-        assert_eq!(typed_arg("/IMPORT   sofia"), Some("sofia"));
+        assert_eq!(typed_arg("/IMPORT   tarpi"), Some("tarpi"));
         assert_eq!(typed_arg("/import"), None);
         assert_eq!(typed_arg("/importer x"), None);
         assert_eq!(typed_arg("/imp"), None);
@@ -317,15 +317,15 @@ mod tests {
     fn folders_come_first_then_cards_and_other_files_are_left_out() {
         let s = Scratch::new();
         let list = entries(&s.arg(""));
-        assert_eq!(names(&list), vec!["cards", "my card.json", "Sofia.png"]);
+        assert_eq!(names(&list), vec!["cards", "my card.json", "Tarpi.png"]);
         assert!(list[0].is_dir && !list[1].is_dir);
     }
 
     #[test]
     fn the_name_typed_so_far_filters_ignoring_case() {
         let s = Scratch::new();
-        assert_eq!(names(&entries(&s.arg("so"))), vec!["Sofia.png"]);
-        assert_eq!(names(&entries(&s.arg("SO"))), vec!["Sofia.png"]);
+        assert_eq!(names(&entries(&s.arg("ta"))), vec!["Tarpi.png"]);
+        assert_eq!(names(&entries(&s.arg("TA"))), vec!["Tarpi.png"]);
         assert!(entries(&s.arg("zzz")).is_empty());
     }
 

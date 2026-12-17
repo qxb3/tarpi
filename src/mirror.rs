@@ -148,7 +148,7 @@ impl Scope {
         out
     }
 
-    /// Whether `path` (a file, or a folder written `chats/Sofia/`) is one of
+    /// Whether `path` (a file, or a folder written `chats/Tarpi/`) is one of
     /// the shared files in this scope.
     pub fn includes(&self, path: &str) -> bool {
         match category_of(path) {
@@ -166,7 +166,7 @@ impl Scope {
 /// One file in a listing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
-    /// Relative path, `/` separated (`chats/Sofia/Sofia01.jsonl`).
+    /// Relative path, `/` separated (`chats/Tarpi/Tarpi01.jsonl`).
     pub path: String,
     pub size: u64,
     /// Modification time, ms since the epoch.
@@ -236,8 +236,8 @@ pub fn valid_path(p: &str) -> bool {
 }
 
 /// A short plain description of a shared file for the logs (`tarpi serve`
-/// prints what the devices do): `chats/Sofia/Sofia03.jsonl` is "chat Sofia03
-/// with Sofia", `characters/Sofia.png` is "character Sofia".
+/// prints what the devices do): `chats/Tarpi/Tarpi03.jsonl` is "chat Tarpi03
+/// with Tarpi", `characters/Tarpi.png` is "character Tarpi".
 pub fn describe(path: &str) -> String {
     let parts: Vec<&str> = path.split('/').collect();
     let stem = |f: &str| f.rsplit_once('.').map(|(a, _)| a).unwrap_or(f).to_string();
@@ -620,8 +620,8 @@ pub fn plan(
 mod tests {
     #[test]
     fn files_are_described_in_words() {
-        assert_eq!(describe("chats/Sofia/Sofia03.jsonl"), "chat Sofia03 with Sofia");
-        assert_eq!(describe("characters/Sofia.png"), "character Sofia");
+        assert_eq!(describe("chats/Tarpi/Tarpi03.jsonl"), "chat Tarpi03 with Tarpi");
+        assert_eq!(describe("characters/Tarpi.png"), "character Tarpi");
         assert_eq!(describe("persona/Me.json"), "persona Me");
         assert_eq!(describe("lorebooks/dragons-3fa9c1.json"), "lorebook dragons-3fa9c1");
         assert_eq!(describe("system-prompt.jsonl"), "the system prompts");
@@ -655,8 +655,8 @@ mod tests {
 
     #[test]
     fn only_shared_paths_are_valid() {
-        assert!(valid_path("chats/Sofia/Sofia01.jsonl"));
-        assert!(valid_path("characters/Sofia.png"));
+        assert!(valid_path("chats/Tarpi/Tarpi01.jsonl"));
+        assert!(valid_path("characters/Tarpi.png"));
         assert!(valid_path("lorebooks/dragons-3fa9c1.json"));
         // a conflict copy of a lorebook is never shared
         assert!(!valid_path("lorebooks/dragons-3fa9c1.json.conflict-5"));
@@ -689,8 +689,8 @@ mod tests {
     fn a_scope_names_what_it_includes() {
         // `chat` is chats, characters, lorebooks and personas together.
         let chat = Scope::parse(&["chat".into()]).unwrap();
-        assert!(chat.includes("chats/Sofia/Sofia01.jsonl"));
-        assert!(chat.includes("characters/Sofia.png"));
+        assert!(chat.includes("chats/Tarpi/Tarpi01.jsonl"));
+        assert!(chat.includes("characters/Tarpi.png"));
         assert!(chat.includes("lorebooks/dragons-1.json"));
         assert!(chat.includes("persona/active"));
         assert!(!chat.includes("api.yaml"));
@@ -709,7 +709,7 @@ mod tests {
         assert!(all.includes("config.yaml"));
         assert!(all.includes("vector-memory.yaml"));
         // Unreadable folders are named by their prefix.
-        assert!(all.includes("chats/Sofia/"));
+        assert!(all.includes("chats/Tarpi/"));
 
         // The default offer is what servers have always shared.
         assert_eq!(Scope::LEGACY.names(), ["chat", "api", "system"]);
@@ -803,10 +803,10 @@ mod tests {
 
     #[test]
     fn skipped_entries_cover_files_and_folders() {
-        let s = vec!["chats/Sofia/".to_string(), "api.yaml".to_string()];
-        assert!(is_skipped(&s, "chats/Sofia/Sofia01.jsonl"));
+        let s = vec!["chats/Tarpi/".to_string(), "api.yaml".to_string()];
+        assert!(is_skipped(&s, "chats/Tarpi/Tarpi01.jsonl"));
         assert!(is_skipped(&s, "api.yaml"));
-        assert!(!is_skipped(&s, "chats/Sofia2/x.jsonl"));
+        assert!(!is_skipped(&s, "chats/Tarpi2/x.jsonl"));
         assert!(!is_skipped(&s, "chats/Other/x.jsonl"));
         assert!(!is_skipped(&s, "api.yaml.bak"));
         assert!(!is_skipped(&[], "api.yaml"));
@@ -863,8 +863,8 @@ mod tests {
     #[test]
     fn a_scanner_only_lists_its_scope() {
         let root = temp_root("scoped");
-        std::fs::create_dir_all(root.join("chats").join("Sofia")).unwrap();
-        std::fs::write(root.join("chats").join("Sofia").join("Sofia01.jsonl"), b"{}").unwrap();
+        std::fs::create_dir_all(root.join("chats").join("Tarpi")).unwrap();
+        std::fs::write(root.join("chats").join("Tarpi").join("Tarpi01.jsonl"), b"{}").unwrap();
         std::fs::write(root.join("api.yaml"), b"api").unwrap();
         std::fs::write(root.join("formatting.yaml"), b"fmt").unwrap();
         let mut sc = Scanner::new(root.clone(), Scope::parse(&["api".into()]).unwrap());
@@ -872,7 +872,7 @@ mod tests {
         assert_eq!(found, ["api.yaml"]);
         let mut sc = Scanner::new(root.clone(), Scope::LEGACY);
         let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
-        assert_eq!(found, ["api.yaml", "chats/Sofia/Sofia01.jsonl"]);
+        assert_eq!(found, ["api.yaml", "chats/Tarpi/Tarpi01.jsonl"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -881,9 +881,9 @@ mod tests {
     fn a_folder_that_cannot_be_listed_is_reported_not_forgotten() {
         use std::os::unix::fs::PermissionsExt;
         let root = temp_root("unreadable");
-        let chats = root.join("chats").join("Sofia");
+        let chats = root.join("chats").join("Tarpi");
         std::fs::create_dir_all(&chats).unwrap();
-        std::fs::write(chats.join("Sofia01.jsonl"), b"{}").unwrap();
+        std::fs::write(chats.join("Tarpi01.jsonl"), b"{}").unwrap();
         let mut sc = Scanner::new(root.clone(), Scope::ALL);
         assert_eq!(sc.scan().len(), 1);
         assert!(sc.unreadable().is_empty());
@@ -892,7 +892,7 @@ mod tests {
         // Running as root ignores the permissions: nothing to check then.
         if std::fs::read_dir(&chats).is_err() {
             assert!(sc.scan().is_empty());
-            assert!(is_skipped(&sc.unreadable(), "chats/Sofia/Sofia01.jsonl"));
+            assert!(is_skipped(&sc.unreadable(), "chats/Tarpi/Tarpi01.jsonl"));
         }
         std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(sc.scan().len(), 1);
@@ -903,9 +903,9 @@ mod tests {
     #[tokio::test]
     async fn scanner_actor_publishes_the_direct_scan_digest() {
         let root = temp_root("actor");
-        let chats = root.join("chats").join("Sofia");
+        let chats = root.join("chats").join("Tarpi");
         std::fs::create_dir_all(&chats).unwrap();
-        std::fs::write(chats.join("Sofia01.jsonl"), b"hello").unwrap();
+        std::fs::write(chats.join("Tarpi01.jsonl"), b"hello").unwrap();
 
         // The digest a direct scan computes is what the actor must publish.
         let direct = {
@@ -927,7 +927,7 @@ mod tests {
         assert_eq!(rx.borrow().digest, direct);
 
         // A change plus an explicit request republishes a new digest.
-        std::fs::write(chats.join("Sofia01.jsonl"), b"hello, changed").unwrap();
+        std::fs::write(chats.join("Tarpi01.jsonl"), b"hello, changed").unwrap();
         actor.request_scan();
         let changed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {

@@ -286,7 +286,7 @@ mod tests {
     async fn a_continuation_joins_at_a_word_boundary_and_auto_closes() {
         let mut a = app();
         a.chat_session.chat.push_message(chat::assistant_message(
-            "Sofia",
+            "Tarpi",
             "*Her breath hitches. Her*",
             "m",
             "t0",
@@ -596,7 +596,7 @@ mod tests {
     #[tokio::test]
     async fn clicking_any_message_edits_it_directly() {
         let mut a = app();
-        a.chat_session.chat.push_message(chat::user_message("Boo", "first words"));
+        a.chat_session.chat.push_message(chat::user_message("User", "first words"));
         a.chat_session.chat.push_message(chat::assistant_message("Al", "second words", "m", "t", "t"));
         a.build_lines(80);
         a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);

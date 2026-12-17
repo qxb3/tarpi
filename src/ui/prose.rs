@@ -831,19 +831,19 @@ mod separator_tests {
 
     #[test]
     fn the_name_is_plain_coloured_text_and_stays_beside_the_swipe_counter() {
-        let lines = message_lines(false, "Mirei", "hello there", 40, Some((0, 2)), None, false, false, None);
+        let lines = message_lines(false, "Tarpi", "hello there", 40, Some((0, 2)), None, false, false, None);
         let text: String = lines
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("Mirei"), "name present: {text:?}");
-        assert!(!text.contains(" Mirei "), "no badge padding: {text:?}");
+        assert!(text.contains("Tarpi"), "name present: {text:?}");
+        assert!(!text.contains(" Tarpi "), "no badge padding: {text:?}");
         assert!(text.contains("\u{2039}1/2\u{203a}"), "counter present: {text:?}");
-        assert!(text.find("Mirei").unwrap() < text.find("\u{2039}").unwrap(), "name before counter: {text:?}");
-        let lines = message_lines(false, "Mirei", "hello there", 40, None, None, false, false, None);
+        assert!(text.find("Tarpi").unwrap() < text.find("\u{2039}").unwrap(), "name before counter: {text:?}");
+        let lines = message_lines(false, "Tarpi", "hello there", 40, None, None, false, false, None);
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(rows[0], "Mirei", "header without a counter: {rows:?}");
+        assert_eq!(rows[0], "Tarpi", "header without a counter: {rows:?}");
         assert_eq!(rows[1], "  hello there", "body follows the header directly: {rows:?}");
         assert_eq!(lines.len(), 3, "header + body + blank row: {rows:?}");
     }
@@ -872,9 +872,9 @@ mod separator_tests {
         assert_eq!(head.style.fg, Some(theme.character));
         assert!(head.style.add_modifier.contains(Modifier::BOLD));
 
-        let lines = message_lines(true, "Boo", "hello there", 40, None, None, false, false, None);
+        let lines = message_lines(true, "User", "hello there", 40, None, None, false, false, None);
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(rows[0], "Boo", "persona name header: {rows:?}");
+        assert_eq!(rows[0], "User", "persona name header: {rows:?}");
         assert_eq!(rows[1], "  hello there");
         assert_eq!(lines.len(), 3, "header + body + blank: {rows:?}");
         assert_eq!(lines[0].spans[0].style.fg, Some(theme.user));
@@ -885,7 +885,7 @@ mod separator_tests {
         let mid = vec![Line::from("  \u{25b8} thinking"), Line::from("  \u{2502} a thought")];
         let (lines, header_len) = message_lines_colored(
             false,
-            "Mirei",
+            "Tarpi",
             "hello there",
             40,
             Some((0, 2)),
@@ -897,7 +897,7 @@ mod separator_tests {
             &mid,
         );
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(rows[0], "Mirei  \u{2039}1/2\u{203a}", "header first: {rows:?}");
+        assert_eq!(rows[0], "Tarpi  \u{2039}1/2\u{203a}", "header first: {rows:?}");
         assert_eq!(rows[1], "  \u{25b8} thinking", "thinking follows: {rows:?}");
         assert_eq!(rows[2], "  \u{2502} a thought");
         assert_eq!(rows[3], "  hello there", "body last: {rows:?}");

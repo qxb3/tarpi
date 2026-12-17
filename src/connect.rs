@@ -240,7 +240,7 @@ fn migrate_order(mut entries: Vec<Entry>) -> Vec<Entry> {
 }
 
 // Telling the server's log what this device just did ("opened chat
-// Sofia03 with Sofia") is `Services::report` now (no global
+// Tarpi03 with Tarpi") is `Services::report` now (no global
 // static; the sink is installed by `connect::run` and cleared when the
 // session finishes). Lines arrive in the order they were reported.
 
@@ -1257,11 +1257,11 @@ mod tests {
         let e = |p: &str| Entry { path: p.into(), size: 1, mtime: 1, hash: "h".into() };
         let ordered = migrate_order(vec![
             e("config.yaml"),
-            e("chats/Sofia/Sofia01.jsonl"),
+            e("chats/Tarpi/Tarpi01.jsonl"),
             e("api.yaml"),
         ]);
         let paths: Vec<&str> = ordered.iter().map(|x| x.path.as_str()).collect();
-        assert_eq!(paths, ["chats/Sofia/Sofia01.jsonl", "api.yaml", "config.yaml"]);
+        assert_eq!(paths, ["chats/Tarpi/Tarpi01.jsonl", "api.yaml", "config.yaml"]);
     }
 
     #[test]

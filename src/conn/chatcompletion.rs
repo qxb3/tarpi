@@ -239,7 +239,7 @@ mod tests {
         vec![
             ChatMsg {
                 role: "system".into(),
-                content: "You are Sofia.".into(),
+                content: "You are Tarpi.".into(),
                 name: None,
             },
             ChatMsg {
@@ -254,7 +254,7 @@ mod tests {
     fn the_body_carries_the_messages_and_the_standard_samplers() {
         let b = Chat.build_chat_body(&defaults(), &messages(), &["\nBob:".to_string()]);
         assert_eq!(b["messages"][0]["role"], "system");
-        assert_eq!(b["messages"][0]["content"], "You are Sofia.");
+        assert_eq!(b["messages"][0]["content"], "You are Tarpi.");
         assert_eq!(b["messages"][1]["role"], "user");
         assert_eq!(b["max_tokens"], 350);
         assert_eq!(b["stream"], true);
@@ -604,7 +604,7 @@ mod tests {
             request
         );
         assert!(request.contains("\"messages\""), "{}", request);
-        assert!(request.contains("You are Sofia."), "{}", request);
+        assert!(request.contains("You are Tarpi."), "{}", request);
         assert!(request.contains("\"stream_options\""), "{}", request);
     }
 

@@ -283,7 +283,7 @@ pub fn safe_name(char_name: &str) -> String {
     safe.trim().to_string()
 }
 
-/// Next free incremental chat name: `Sofia01`, `Sofia02`, ...
+/// Next free incremental chat name: `Tarpi01`, `Tarpi02`, ...
 pub fn next_chat_name(char_name: &str, existing: &[String]) -> String {
     let safe = safe_name(char_name);
     let lower = safe.to_lowercase();
@@ -1117,9 +1117,9 @@ mod tests {
 
     fn convo() -> Vec<Message> {
         vec![
-            greeting_message("Sofia", &["Hello".to_string(), "Hi there".to_string()]),
+            greeting_message("Tarpi", &["Hello".to_string(), "Hi there".to_string()]),
             user_message("Me", "one"),
-            assistant_message("Sofia", "two", "m", "t0", "t1"),
+            assistant_message("Tarpi", "two", "m", "t0", "t1"),
             user_message("Me", "three"),
         ]
     }
@@ -1160,14 +1160,14 @@ mod tests {
 
     #[test]
     fn only_a_model_reply_counts_as_generated() {
-        assert!(!is_generated(&greeting_message("Sofia", &["Hello".to_string()])));
+        assert!(!is_generated(&greeting_message("Tarpi", &["Hello".to_string()])));
         assert!(!is_generated(&user_message("Me", "one")));
-        assert!(is_generated(&assistant_message("Sofia", "two", "m", "t0", "t1")));
+        assert!(is_generated(&assistant_message("Tarpi", "two", "m", "t0", "t1")));
     }
 
     #[test]
     fn summary_branch_keeps_the_whole_conversation() {
-        let mut v = with_summary_branch(&convo(), "Sofia", "THE SUMMARY", "m", "t0", "t1");
+        let mut v = with_summary_branch(&convo(), "Tarpi", "THE SUMMARY", "m", "t0", "t1");
         assert_eq!(v.len(), 1);
         assert_eq!(mes(&v[0]), "THE SUMMARY");
         assert_eq!(branch_pos(&v[0]), Some((1, 2)));
@@ -1191,7 +1191,7 @@ mod tests {
 
     #[test]
     fn each_branch_keeps_its_own_messages() {
-        let mut v = with_summary_branch(&convo(), "Sofia", "S", "m", "t0", "t1");
+        let mut v = with_summary_branch(&convo(), "Tarpi", "S", "m", "t0", "t1");
         v.push(user_message("Me", "after the summary"));
         assert!(switch_branch(&mut v, 1));
         assert_eq!(v.len(), 4);
@@ -1203,11 +1203,11 @@ mod tests {
     #[test]
     fn every_summarize_adds_a_branch() {
         // From the conversation, then from the first summary, then from the conversation again.
-        let v1 = with_summary_branch(&convo(), "Sofia", "FIRST", "m", "t0", "t1");
+        let v1 = with_summary_branch(&convo(), "Tarpi", "FIRST", "m", "t0", "t1");
         assert_eq!(branch_pos(&v1[0]), Some((1, 2)));
         let mut v2 = v1.clone();
         v2.push(user_message("Me", "more"));
-        let v2 = with_summary_branch(&v2, "Sofia", "SECOND", "m", "t2", "t3");
+        let v2 = with_summary_branch(&v2, "Tarpi", "SECOND", "m", "t2", "t3");
         assert_eq!(v2.len(), 1);
         assert_eq!(mes(&v2[0]), "SECOND");
         assert_eq!(branch_pos(&v2[0]), Some((2, 3)));
@@ -1220,7 +1220,7 @@ mod tests {
         assert_eq!((mes(&v[0]), v.len()), ("Hello", 4));
 
         // Summarizing the conversation again adds a fourth branch; nothing is lost.
-        let mut v = with_summary_branch(&v, "Sofia", "THIRD", "m", "t4", "t5");
+        let mut v = with_summary_branch(&v, "Tarpi", "THIRD", "m", "t4", "t5");
         assert_eq!(branch_pos(&v[0]), Some((3, 4)));
         assert!(switch_branch(&mut v, 1)); // wraps to the conversation
         assert_eq!(v.len(), 4);
@@ -1234,7 +1234,7 @@ mod tests {
     #[test]
     fn the_older_two_branch_format_still_loads() {
         let full = convo();
-        let mut old = with_summary_branch(&full, "Sofia", "S", "m", "t0", "t1");
+        let mut old = with_summary_branch(&full, "Tarpi", "S", "m", "t0", "t1");
         let other = {
             let b = &old[0][BRANCH_KEY]["branches"][0];
             b.clone()
@@ -1248,8 +1248,8 @@ mod tests {
 
     #[test]
     fn deleting_a_branch_shows_the_previous_one() {
-        let v1 = with_summary_branch(&convo(), "Sofia", "FIRST", "m", "t0", "t1");
-        let mut v = with_summary_branch(&v1, "Sofia", "SECOND", "m", "t2", "t3");
+        let v1 = with_summary_branch(&convo(), "Tarpi", "FIRST", "m", "t0", "t1");
+        let mut v = with_summary_branch(&v1, "Tarpi", "SECOND", "m", "t2", "t3");
         assert_eq!(branch_pos(&v[0]), Some((2, 3)));
         assert_eq!(delete_branch(&mut v), Some((1, 2)));
         assert_eq!(mes(&v[0]), "FIRST");

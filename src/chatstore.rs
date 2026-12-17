@@ -1,7 +1,7 @@
 //! Chats: tarpi's own folder, `~/.config/tarpi/chats/`.
 //!
 //! One folder per character (named like the card's avatar without `.png`, e.g.
-//! `chats/Sofia/`), one `<chat>.jsonl` per chat. The files are the same
+//! `chats/Tarpi/`), one `<chat>.jsonl` per chat. The files are the same
 //! SillyTavern `.jsonl` format as before: the first line is the header
 //! (`chat_metadata`, ...), every other line a message. Lines are kept as raw
 //! JSON, so fields written by SillyTavern or extensions survive a round trip,

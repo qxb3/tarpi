@@ -79,7 +79,7 @@ mod tests {
             "output_suffix": "<|eot_id|>",
             "stop_sequence": "<|eot_id|>",
         }));
-        let g = guard_markers(&ins, "Bob", "Sofia");
+        let g = guard_markers(&ins, "Bob", "Tarpi");
         for want in ["\nassistant\n", "\nuser\n", "\nsystem\n", "\nBob:", "<|eot_id|>"] {
             assert!(g.iter().any(|m| m == want), "missing {want:?} in {g:?}");
         }
@@ -87,17 +87,17 @@ mod tests {
         let ins = Instruct::from_value(&json!({
             "enabled": true,
             "input_sequence": "<|im_start|>Bob",
-            "output_sequence": "<|im_start|>Sofia",
+            "output_sequence": "<|im_start|>Tarpi",
         }));
-        let g = guard_markers(&ins, "Bob", "Sofia");
-        assert!(!g.iter().any(|m| m == "\nBob\n" || m == "\nSofia\n"), "{g:?}");
+        let g = guard_markers(&ins, "Bob", "Tarpi");
+        assert!(!g.iter().any(|m| m == "\nBob\n" || m == "\nTarpi\n"), "{g:?}");
         // Tokens with no word beside them leave nothing to catch.
         let ins = Instruct::from_value(&json!({
             "enabled": true,
             "input_sequence": "[INST] ",
             "output_sequence": "<|assistant|>",
         }));
-        let g = guard_markers(&ins, "Bob", "Sofia");
+        let g = guard_markers(&ins, "Bob", "Tarpi");
         assert!(!g.iter().any(|m| m.starts_with('\n') && m.ends_with('\n')), "{g:?}");
     }
 
@@ -112,7 +112,7 @@ mod tests {
 
     fn card() -> Character {
         Character {
-            name: "Sofia".into(),
+            name: "Tarpi".into(),
             description: "A baker.".into(),
             ..Character::default()
         }
@@ -121,7 +121,7 @@ mod tests {
     fn history() -> Vec<chat::Message> {
         vec![
             chat::user_message("Bob", "Hi"),
-            chat::assistant_message("Sofia", "Hello", "m", "t", "t"),
+            chat::assistant_message("Tarpi", "Hello", "m", "t", "t"),
             chat::user_message("Bob", "Go on"),
         ]
     }
@@ -174,7 +174,7 @@ mod tests {
                 if i % 2 == 0 {
                     chat::user_message("Bob", &format!("m{}", i))
                 } else {
-                    chat::assistant_message("Sofia", &format!("m{}", i), "m", "t", "t")
+                    chat::assistant_message("Tarpi", &format!("m{}", i), "m", "t", "t")
                 }
             })
             .collect()
@@ -234,7 +234,7 @@ mod tests {
                 chars_per_token: 3.2,
                 continue_text: None,
                 nudge: Some("be brief".to_string()),
-                avatar: "Sofia.png".to_string(),
+                avatar: "Tarpi.png".to_string(),
                 preset: None,
                 impersonate: false,
                 regex_engine: None,
@@ -259,8 +259,8 @@ mod tests {
         let settings = settings("S {{description}}");
         let ch = card();
         let history = alternating(4);
-        let standalone = crate::lorestore::active_books("Sofia.png");
-        let card_copied = crate::lorestore::replaces_card_book("Sofia.png");
+        let standalone = crate::lorestore::active_books("Tarpi.png");
+        let card_copied = crate::lorestore::replaces_card_book("Tarpi.png");
         let borrowed = build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(&settings),
             ch: &ch,
@@ -292,7 +292,7 @@ mod tests {
             chars_per_token: 3.2,
             continue_text: None,
             nudge: Some("be brief".to_string()),
-            avatar: "Sofia.png".to_string(),
+            avatar: "Tarpi.png".to_string(),
             preset: None,
             impersonate: false,
             regex_engine: None,
@@ -313,7 +313,7 @@ mod tests {
         let (pre, post, hidden) = pages(&alternating(7));
         assert_eq!(pre, "A baker.\n");
         assert!(post.starts_with("Bob: m0\n"), "{}", post);
-        assert!(post.ends_with("Bob: m6\nSofia:"), "{}", post);
+        assert!(post.ends_with("Bob: m6\nTarpi:"), "{}", post);
         assert_eq!(hidden, 0);
     }
 
@@ -322,26 +322,26 @@ mod tests {
         let (pre, post, hidden) = pages(&alternating(23));
         assert_eq!(pre, "A baker.\n");
         assert_eq!(hidden, 3);
-        assert!(post.starts_with("Sofia: m3\n"), "{}", post);
+        assert!(post.starts_with("Tarpi: m3\n"), "{}", post);
         assert!(!post.contains("m2\n"), "{}", post);
-        assert!(post.ends_with("m22\nSofia:") || post.contains("m22\n"), "{}", post);
+        assert!(post.ends_with("m22\nTarpi:") || post.contains("m22\n"), "{}", post);
     }
 
     #[test]
     fn no_note_adds_nothing() {
         let p = build("{{description}}", &Note::default(), "", 0, &history());
         assert!(p.starts_with("A baker.\n"));
-        assert!(p.ends_with("Bob: Go on\nSofia:"));
+        assert!(p.ends_with("Bob: Go on\nTarpi:"));
     }
 
     #[test]
     fn the_note_goes_into_the_chat_at_its_depth() {
         let n = note("Keep it slow.", note::IN_CHAT, 1);
         let p = build("{{description}}", &n, "", 0, &history());
-        assert!(p.contains("Sofia: Hello\nKeep it slow.\nBob: Go on\nSofia:"), "{}", p);
+        assert!(p.contains("Tarpi: Hello\nKeep it slow.\nBob: Go on\nTarpi:"), "{}", p);
         let n = note("Keep it slow.", note::IN_CHAT, 0);
         let p = build("{{description}}", &n, "", 0, &history());
-        assert!(p.ends_with("Bob: Go on\nKeep it slow.\nSofia:"), "{}", p);
+        assert!(p.ends_with("Bob: Go on\nKeep it slow.\nTarpi:"), "{}", p);
     }
 
     #[test]
@@ -451,13 +451,13 @@ mod tests {
     fn a_lore_entry_fills_its_story_string_slot_when_its_key_is_said() {
         let entries = json!([
             { "keys": ["dragon"], "content": "Dragons hoard gold.", "position": "before_char" },
-            { "keys": ["dragon"], "content": "Sofia fears them.", "position": "after_char" },
+            { "keys": ["dragon"], "content": "Tarpi fears them.", "position": "after_char" },
             { "keys": ["unicorn"], "content": "Never shown." },
         ]);
         let story = "{{wiBefore}}|{{description}}|{{wiAfter}}";
         let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon")];
         let p = lore_prompt(entries, story, &h);
-        assert!(p.contains("Dragons hoard gold.|A baker.|Sofia fears them."), "{}", p);
+        assert!(p.contains("Dragons hoard gold.|A baker.|Tarpi fears them."), "{}", p);
         assert!(!p.contains("Never shown."), "{}", p);
     }
 
@@ -481,7 +481,7 @@ mod tests {
     fn lore_text_gets_its_macros_filled_in() {
         let entries = json!([{ "keys": [], "constant": true, "content": "{{char}} knows {{user}}." }]);
         let p = lore_prompt(entries, "{{wiBefore}}", &history());
-        assert!(p.contains("Sofia knows Bob."), "{}", p);
+        assert!(p.contains("Tarpi knows Bob."), "{}", p);
     }
 
     #[test]
@@ -535,23 +535,23 @@ mod tests {
         use crate::lorestore;
         let root = std::env::temp_dir().join(format!("tarpi-e2e-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let card_json = json!({ "name": "Sofia", "avatar": "Sofia.png", "data": { "name": "Sofia",
+        let card_json = json!({ "name": "Tarpi", "avatar": "Tarpi.png", "data": { "name": "Tarpi",
             "character_book": { "entries": [
                 { "keys": ["dragon"], "content": "Copy dragons hoard gold.", "position": "before_char" }] } } });
-        // A copy made by the old code: its source names the file, and it is on for Sofia.
-        let typed_card = crate::character::Card::from_raw(&card_json, "Sofia.png");
-        let mut copy = lorestore::from_card(&typed_card, "Sofia.png", "Sofia.png").unwrap().book;
-        copy.id = "sofia-copy".into();
+        // A copy made by the old code: its source names the file, and it is on for Tarpi.
+        let typed_card = crate::character::Card::from_raw(&card_json, "Tarpi.png");
+        let mut copy = lorestore::from_card(&typed_card, "Tarpi.png", "Tarpi.png").unwrap().book;
+        copy.id = "tarpi-copy".into();
         copy.source = "card".into();
-        copy.characters = vec!["Sofia".into()];
+        copy.characters = vec!["Tarpi".into()];
         lorestore::save_in(&root, &copy).unwrap();
         let books = || lorestore::list_in(&root).0;
-        assert!(!lorestore::replaces_from(books().iter(), "Sofia.png"));
+        assert!(!lorestore::replaces_from(books().iter(), "Tarpi.png"));
         assert_eq!(lorestore::repair_sources_in(&root, std::slice::from_ref(&typed_card)), 1);
         let after = books();
-        assert!(lorestore::replaces_from(after.iter(), "Sofia.png"));
+        assert!(lorestore::replaces_from(after.iter(), "Tarpi.png"));
         let mut ch = card();
-        ch.avatar = "Sofia.png".into();
+        ch.avatar = "Tarpi.png".into();
         ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({ "character_book": { "entries": [
             { "keys": ["dragon"], "content": "Card dragons hoard gold.", "position": "before_char" }] } }));
         let settings = settings("{{wiBefore}}|{{description}}");
@@ -568,8 +568,8 @@ mod tests {
             chars_per_token: 3.2,
             continue_text: None,
             nudge: None,
-            standalone: lorestore::active_from(after.iter(), "Sofia.png"),
-            card_copied: lorestore::replaces_from(after.iter(), "Sofia.png"),
+            standalone: lorestore::active_from(after.iter(), "Tarpi.png"),
+            card_copied: lorestore::replaces_from(after.iter(), "Tarpi.png"),
                 preset: None,
             impersonate: false,
             regex_engine: None,
@@ -636,7 +636,7 @@ mod tests {
         );
         // `/prompt` shows the same messages with their roles.
         assert!(p.prompt.starts_with("[system]\nA baker."), "{}", p.prompt);
-        assert!(!p.prompt.contains("Sofia:"), "{}", p.prompt);
+        assert!(!p.prompt.contains("Tarpi:"), "{}", p.prompt);
     }
 
     #[test]
@@ -676,7 +676,7 @@ mod tests {
         let s = chat_settings("{{wiBefore}}|{{description}}");
         let h: Vec<chat::Message> = vec![
             chat::user_message("Bob", "Tell me about the dragon"),
-            chat::assistant_message("Sofia", "Hello", "m", "t", "t"),
+            chat::assistant_message("Tarpi", "Hello", "m", "t", "t"),
             chat::user_message("Bob", "Go on"),
         ];
         let p = chat_prompt(&s, &ch, &h, &Note::default());
@@ -935,14 +935,14 @@ mod tests {
         // example_user + example_assistant) is 53 chars, the history message
         // 13. A budget of 21 * 3.2 = 67.2 fits the first block plus history
         // (68) and not both blocks (123).
-        let raw_examples = "<START>\nBob: one\nSofia: reply-one\n<START>\nBob: two\nSofia: reply-two";
+        let raw_examples = "<START>\nBob: one\nTarpi: reply-one\n<START>\nBob: two\nTarpi: reply-two";
         let (msgs, _) = build_chat_messages(
             "",
             raw_examples,
             false,
             &[hmsg("user", "Go on")],
             "Bob",
-            "Sofia",
+            "Tarpi",
             false,
             false,
             "",
@@ -977,7 +977,7 @@ mod tests {
             if i % 2 == 0 {
                 h.push(chat::user_message("Bob", &format!("message-{i}")));
             } else {
-                h.push(chat::assistant_message("Sofia", &format!("message-{i}"), "m", "t", "t"));
+                h.push(chat::assistant_message("Tarpi", &format!("message-{i}"), "m", "t", "t"));
             }
         }
         let t0 = std::time::Instant::now();
@@ -1015,7 +1015,7 @@ mod tests {
     #[test]
     fn a_summary_for_a_chat_connection_is_one_user_message() {
         let s = chat_settings("{{description}}");
-        let p = build_summary_prompt(&PromptConfig::from_settings(&s), "Bob", "Sofia", "Digest this chat.");
+        let p = build_summary_prompt(&PromptConfig::from_settings(&s), "Bob", "Tarpi", "Digest this chat.");
         assert_eq!(roles(&p), vec![("user", "Digest this chat.")]);
         assert_eq!(p.prompt, "Digest this chat.");
         assert!(p.stop.is_empty(), "{:?}", p.stop);
@@ -1130,7 +1130,7 @@ mod tests {
         assert!(at("[Start a new Chat]") < at("Bob: Hi"), "{t}");
         assert!(at("Bob: Go on") < at("POST_RULE"), "{t}");
         assert!(at("POST_RULE") < at("RECALL_RULE"), "{t}");
-        assert!(t.trim_end().ends_with("RECALL_RULE\nSofia:") || t.trim_end().ends_with("RECALL_RULESofia:"), "{t}");
+        assert!(t.trim_end().ends_with("RECALL_RULE\nTarpi:") || t.trim_end().ends_with("RECALL_RULETarpi:"), "{t}");
         assert!(p.warn.is_none(), "{:?}", p.warn);
     }
 
@@ -1261,7 +1261,7 @@ mod tests {
         let p = preset_build(&s, &card(), &[], &preset, None);
         assert!(p.prompt.contains("[Start a new Chat]"), "{}", p.prompt);
         // History ending with the character (a greeting) → send_if_empty.
-        let h: Vec<chat::Message> = vec![chat::assistant_message("Sofia", "Hello!", "m", "t", "t")];
+        let h: Vec<chat::Message> = vec![chat::assistant_message("Tarpi", "Hello!", "m", "t", "t")];
         let p2 = preset_build(&s, &card(), &h, &preset, None);
         assert!(p2.prompt.contains("IF_EMPTY_TEXT"), "{}", p2.prompt);
         // History ending with the user → not sent.
@@ -1300,12 +1300,12 @@ mod tests {
         let p = build(&settings("{{description}}"));
         assert!(p.prompt.contains("[Write as Bob.]"), "{}", p.prompt);
         assert!(p.prompt.trim_end().ends_with("Bob:"), "{}", p.prompt);
-        assert!(!p.prompt.trim_end().ends_with("Sofia:"), "{}", p.prompt);
+        assert!(!p.prompt.trim_end().ends_with("Tarpi:"), "{}", p.prompt);
         // Chat path: final message is a system impersonation control prompt.
         let pc = build(&chat_settings("{{description}}"));
         let r = roles(&pc);
         assert_eq!(r.last().unwrap(), &("system", "[Write as Bob.]"));
-        assert!(!r.iter().any(|(_, c)| c.ends_with("Sofia:")));
+        assert!(!r.iter().any(|(_, c)| c.ends_with("Tarpi:")));
     }
 
     #[test]
@@ -1435,7 +1435,7 @@ mod tests {
         // `mes`, never `extra.reasoning`.
         let mut s = settings("{{description}}");
         let preset = preset_of(mini_voyage());
-        let mut greeted = chat::assistant_message("Sofia", "Hello!", "m", "t", "t");
+        let mut greeted = chat::assistant_message("Tarpi", "Hello!", "m", "t", "t");
         chat::set_reasoning(&mut greeted, Some("SECRET_THOUGHT"));
         let h: Vec<chat::Message> = vec![
             greeted,
@@ -1461,7 +1461,7 @@ mod tests {
         // Prompt-side script ran on the user's message…
         assert!(p.prompt.contains("Bob: Hey"), "{}", p.prompt);
         // …the display script did not touch the prompt text.
-        assert!(p.prompt.contains("Sofia: Hello"), "{}", p.prompt);
+        assert!(p.prompt.contains("Tarpi: Hello"), "{}", p.prompt);
         assert!(!p.prompt.contains("Howdy"), "{}", p.prompt);
     }
 
@@ -1585,7 +1585,7 @@ mod tests {
     }
 
     fn simple_ch() -> Character {
-        Character { name: "Sofia".into(), mes_example: "<START>\n{{user}}: Q\n{{char}}: A".into(), ..Default::default() }
+        Character { name: "Tarpi".into(), mes_example: "<START>\n{{user}}: Q\n{{char}}: A".into(), ..Default::default() }
     }
 
     #[test]
@@ -1808,7 +1808,7 @@ mod tests {
         }));
         v["prompt_order"][0]["order"].as_array_mut().unwrap().insert(4, json!({"identifier":"fixeduser","enabled":true}));
         v["names_behavior"] = json!(2);
-        let mut h = vec![chat::user_message("Bob", "Hi"), chat::assistant_message("Sofia", "Hello", "m", "t", "t")];
+        let mut h = vec![chat::user_message("Bob", "Hi"), chat::assistant_message("Tarpi", "Hello", "m", "t", "t")];
         h[1]["name"] = json!("Mary Jane");
         let p = preset_build(&chat_settings("{{description}}"), &card(), &h, &preset_of(v.clone()), None);
         assert!(roles(&p).iter().any(|(role, c)| *role == "user" && *c == "FIXED"), "fixed block not prefixed: {:?}", roles(&p));
@@ -1816,7 +1816,7 @@ mod tests {
         // COMPLETION mode: name field on every history speaker, sanitized.
         v["names_behavior"] = json!(1);
         let long = format!("{}{}", "A", "b".repeat(80));
-        let mut h2 = vec![chat::user_message("Bob", "Hi"), chat::assistant_message("Sofia", "Hello", "m", "t", "t")];
+        let mut h2 = vec![chat::user_message("Bob", "Hi"), chat::assistant_message("Tarpi", "Hello", "m", "t", "t")];
         h2[0]["name"] = json!("Mary Jane");
         h2[1]["name"] = json!(long);
         let p = preset_build(&chat_settings("{{description}}"), &card(), &h2, &preset_of(v.clone()), None);
@@ -1830,7 +1830,7 @@ mod tests {
         assert!(nm.starts_with("Ab"));
         // Non-ASCII/astral characters count as UTF-16 code units like ST.
         let h4 = vec![{
-            let mut m = chat::assistant_message("Sofia", "Emoji", "m", "t", "t");
+            let mut m = chat::assistant_message("Tarpi", "Emoji", "m", "t", "t");
             m["name"] = json!("A😀B");
             m
         }];
@@ -2077,7 +2077,7 @@ mod tests {
         ]});
         let h = vec![
             chat::user_message("Bob", "one"),
-            chat::assistant_message("Sofia", "two", "m", "t", "t"),
+            chat::assistant_message("Tarpi", "two", "m", "t", "t"),
             chat::user_message("Bob", "three"),
         ];
         let p = preset_build(&settings("{{description}}"), &ch, &h, &preset_of(v), None);
@@ -2202,9 +2202,9 @@ mod tests {
         let n = Note { text: "NOTE".into(), position: note::IN_PROMPT, depth: 4, role: 0, interval: 1 };
         let h = vec![
             chat::user_message("Bob", "m0"),
-            chat::assistant_message("Sofia", "m1", "m", "t", "t"),
+            chat::assistant_message("Tarpi", "m1", "m", "t", "t"),
             chat::user_message("Bob", "m2"),
-            chat::assistant_message("Sofia", "m3", "m", "t", "t"),
+            chat::assistant_message("Tarpi", "m3", "m", "t", "t"),
         ];
         let p = build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(&s),
@@ -2252,7 +2252,7 @@ mod tests {
     fn depth_injection_extension_trim_is_separate_and_depth_clamps_to_history() {
         let mut msgs = vec![
             chat::user_message("Bob", "a"),
-            chat::assistant_message("Sofia", "b", "m", "t", "t"),
+            chat::assistant_message("Tarpi", "b", "m", "t", "t"),
         ]
         .iter()
         .map(|m| HMsg {
@@ -2271,7 +2271,7 @@ mod tests {
             Inject { depth: 999999, role: 0, text: "DEEP".into(), order: 100, extension: false },
         ];
         let t0 = std::time::Instant::now();
-        inject_into_chat(&mut msgs, &injects, "Bob", "Sofia");
+        inject_into_chat(&mut msgs, &injects, "Bob", "Tarpi");
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
         assert!(msgs.iter().any(|m| m.mes == "PRESET\nEXT"), "{:?}", msgs.iter().map(|m| &m.mes).collect::<Vec<_>>());
         assert!(msgs.iter().any(|m| m.mes == "DEEP"));

@@ -1,5 +1,5 @@
-//! Seeded XDG configs: the Mirei character, a 6-message chat, persona
-//! Boo. Ported from `tools/harness.py:write_fixture`.
+//! Seeded XDG configs: the Tarpi character, a 6-message chat, persona
+//! User. Ported from `tools/harness.py:write_fixture`.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -26,14 +26,14 @@ fn write(path: &Path, text: &str) {
 }
 
 pub fn card_json() -> Value {
-    let desc = "Mirei runs a late-night noodle stall in the rain. Dry humour, \
+    let desc = "Tarpi runs a late-night noodle stall in the rain. Dry humour, \
                 warm food, a past she does not talk about.";
     let first = "*She ladles broth without looking up.* You're early or I'm late. \
                  Sit. The rain is not paying rent.";
     json!({
         "spec": "chara_card_v2",
         "spec_version": "2.0",
-        "name": "Mirei",
+        "name": "Tarpi",
         "description": desc,
         "personality": "dry, observant, quietly kind",
         "scenario": "A back-alley noodle stall at 2am, rain on the awning.",
@@ -41,7 +41,7 @@ pub fn card_json() -> Value {
         "mes_example": "",
         "creator_notes": "harness fixture",
         "data": {
-            "name": "Mirei",
+            "name": "Tarpi",
             "description": desc,
             "personality": "dry, observant, quietly kind",
             "scenario": "A back-alley noodle stall at 2am, rain on the awning.",
@@ -80,7 +80,7 @@ const ASSISTANT: [&str; 5] = [
      before you notice the person.\"",
     "*She slides a small dish of pickles over without being asked.* On the house. \
      You look like someone who forgot to eat today.\n\n\"And before you say you \
-     are fine: the correct answer is 'yes, thank you, Mirei, you are very wise.'\"",
+     are fine: the correct answer is 'yes, thank you, Tarpi, you are very wise.'\"",
 ];
 
 const USER: [&str; 6] = [
@@ -106,7 +106,7 @@ pub fn write_fixture(xdg: &Path, messages: usize) {
         "chars_per_token: 3.2\nmsg_seperator:\n  enabled: true\n  char: \"\u{254c}\"\n",
     );
     write(
-        &cfg.join("characters/Mirei.json"),
+        &cfg.join("characters/Tarpi.json"),
         &serde_json::to_string_pretty(&card_json()).unwrap(),
     );
     // An API connection keeps the "no connection" hint off the status row.
@@ -115,14 +115,14 @@ pub fn write_fixture(xdg: &Path, messages: usize) {
         "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:8080/v1\n    api_key: sk-harness\n    params:\n      model: gpt-4o-mini\n",
     );
     write(
-        &cfg.join("persona/boo.yaml"),
-        "name: Boo\ntitle: The cool one\ndescription: \"\"\nposition: 0\ndepth: 2\nrole: 0\nlorebook: \"\"\n",
+        &cfg.join("persona/user.yaml"),
+        "name: User\ntitle: The cool one\ndescription: \"\"\nposition: 0\ndepth: 2\nrole: 0\nlorebook: \"\"\n",
     );
-    write(&cfg.join("persona/active"), "boo\n");
+    write(&cfg.join("persona/active"), "user\n");
 
     let mut lines: Vec<String> = vec![json!({
-        "user_name": "Boo",
-        "character_name": "Mirei",
+        "user_name": "User",
+        "character_name": "Tarpi",
         "create_date": "2026-11-01T21:12:00",
         "chat_metadata": {"integrity": "00000000-0000-4000-8000-000000000000"},
     })
@@ -137,7 +137,7 @@ pub fn write_fixture(xdg: &Path, messages: usize) {
     for (i, text) in texts.iter().enumerate() {
         let user = i % 2 == 0 && i > 0;
         let mut msg = json!({
-            "name": if user { "Boo" } else { "Mirei" },
+            "name": if user { "User" } else { "Tarpi" },
             "is_user": user,
             "is_system": false,
             "send_date": "2026-11-01T21:12:00",
@@ -159,7 +159,7 @@ pub fn write_fixture(xdg: &Path, messages: usize) {
         lines.push(msg.to_string());
     }
     write(
-        &cfg.join("chats/Mirei/Mirei01.jsonl"),
+        &cfg.join("chats/Tarpi/Tarpi01.jsonl"),
         &format!("{}\n", lines.join("\n")),
     );
 }

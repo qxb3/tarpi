@@ -154,7 +154,7 @@ mod tests {
     use super::*;
 
     fn chat() -> ChatState {
-        ChatState::new_empty("Sofia.png", "Sofia", "Sofia01")
+        ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01")
     }
 
     #[test]

@@ -1144,7 +1144,7 @@ mod tests {
         // No global flag: first match only.
         let s = script("t", "/o/", "0");
         let e = RegexEngine::from_scripts(&[s]);
-        assert_eq!(e.apply_display("foo boo", 2, Some(0)), "f0o boo");
+        assert_eq!(e.apply_display("foo user", 2, Some(0)), "f0o user");
     }
 
     #[test]
@@ -1297,7 +1297,7 @@ mod tests {
             <summary><div><strong>The Inn, Vale</strong><span>Day 1 | Morning</span></div></summary>\n\
             <div>\n\
             <details><summary>Scene Details</summary><div>\n\
-            <details><summary>NPCs:</summary><div>Mirei</div></details>\n\
+            <details><summary>NPCs:</summary><div>Tarpi</div></details>\n\
             <details><summary>Tasks:</summary><div>Do the thing</div></details>\n\
             </div></details>\n\
             </div></details>\n\
@@ -1308,7 +1308,7 @@ mod tests {
         assert!(!text[..card_end].contains("\n\n"), "no blank lines inside the card: {text:?}");
         assert!(text.contains("Vale Day 1"), "glued inline boundary spaced: {text:?}");
         assert!(text.contains("NPCs:"), "{text:?}");
-        assert!(text.contains("Mirei"), "{text:?}");
+        assert!(text.contains("Tarpi"), "{text:?}");
         assert!(text.contains("Tasks:"), "{text:?}");
         // The dim range still spans the card and nothing after it.
         let dim = ranges
@@ -1317,7 +1317,7 @@ mod tests {
             .max_by_key(|(s, e, _)| e - s)
             .expect("outer dim range");
         let plain: String = text.chars().filter(|c| *c != '\n').collect();
-        assert_eq!(&plain[dim.0..dim.1], "The Inn, Vale Day 1 | MorningScene DetailsNPCs:MireiTasks:Do the thing", "dim content: {:?}", &plain[dim.0..dim.1]);
+        assert_eq!(&plain[dim.0..dim.1], "The Inn, Vale Day 1 | MorningScene DetailsNPCs:TarpiTasks:Do the thing", "dim content: {:?}", &plain[dim.0..dim.1]);
         // The font range still covers exactly the quote.
         let font = ranges
             .iter()

@@ -324,7 +324,7 @@ fn print_chat_list(chats: &[ChatInfo], indent: &str) {
 
 // ------------------------------------------------------ chat name lookup
 
-/// Find a chat of one character by exact name, chat number (`3` -> `Sofia03`)
+/// Find a chat of one character by exact name, chat number (`3` -> `Tarpi03`)
 /// or a unique partial name.
 fn match_chat(char_name: &str, chats: &[ChatInfo], query: &str) -> Result<String> {
     let q = query.trim().trim_end_matches(".jsonl").to_string();

@@ -250,7 +250,7 @@ fn looks_like_card(v: &Value) -> bool {
 
 // ---- the folder ------------------------------------------------------------
 
-/// `Sofia.png` -> `Sofia`.
+/// `Tarpi.png` -> `Tarpi`.
 fn stem_of(avatar: &str) -> &str {
     avatar.strip_suffix(".png").unwrap_or(avatar)
 }
@@ -326,7 +326,7 @@ pub fn stem_for(name: &str, hint: &str) -> String {
     base
 }
 
-/// Whether a card already uses this file stem (`Sofia` for `Sofia.png`).
+/// Whether a card already uses this file stem (`Tarpi` for `Tarpi.png`).
 pub fn stem_taken(stem: &str) -> bool {
     exists(stem)
 }
@@ -347,7 +347,7 @@ pub fn name_taken(name: &str) -> bool {
 }
 
 /// The name and file stem a card that is imported again gets: `<name>-1`
-/// (`Sofia-1`, the name's spaces kept), or `-2`, `-3`, ... when that is taken
+/// (`Tarpi-1`, the name's spaces kept), or `-2`, `-3`, ... when that is taken
 /// too. `name` may be empty, as some cards are: the file stem is used then.
 pub fn duplicate_name_in(root: &StorageRoot, name: &str, hint: &str) -> (String, String) {
     let base = stem_for(name, hint);
@@ -530,7 +530,7 @@ pub struct Saved {
 
 /// Put a card file (PNG with a card, or card JSON) into the folder.
 ///
-/// The file is named after the character (`Sofia.png`, `Sofia-1.png` when
+/// The file is named after the character (`Tarpi.png`, `Tarpi-1.png` when
 /// taken; `hint` is the original file name, used when the card has no name).
 /// A card imported under a taken name gets that number in its name too, so the
 /// two are told apart in `/chars`. With `keep_stem` it gets exactly that name

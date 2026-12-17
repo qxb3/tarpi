@@ -41,7 +41,7 @@ pub fn launch_chat(
 }
 
 pub fn launch_chat_simple(tag: &str, mock: Option<&Arc<MockServer>>, kind: &str) -> (Sess, PathBuf) {
-    launch_chat(tag, mock, kind, None, (100, 30), 6, &["Mirei", "Mirei01"], "")
+    launch_chat(tag, mock, kind, None, (100, 30), 6, &["Tarpi", "Tarpi01"], "")
 }
 
 pub fn run_cli(args: &[&str], xdg: &Path) -> (i32, String, String) {
@@ -164,11 +164,11 @@ pub fn sc_cli_help_version() {
 pub fn sc_cli_list_and_errors() {
     let (xdg, _) = make_xdg("clilist", 2, None::<fn(&Path)>);
     let (rc, out, _err) = run_cli(&["-l"], &xdg);
-    check(rc == 0 && out.contains("Mirei"), "-l lists characters");
+    check(rc == 0 && out.contains("Tarpi"), "-l lists characters");
     crate::screenshot::capture_text("cli-list-characters", &out);
-    let (rc, out, _err) = run_cli(&["Mirei", "-l"], &xdg);
+    let (rc, out, _err) = run_cli(&["Tarpi", "-l"], &xdg);
     check(
-        rc == 0 && out.contains("Mirei01") && out.contains("messages"),
+        rc == 0 && out.contains("Tarpi01") && out.contains("messages"),
         "-l lists chats with counts",
     );
     crate::screenshot::capture_text("cli-list-chats", &out);
@@ -177,7 +177,7 @@ pub fn sc_cli_list_and_errors() {
         rc != 0 && format!("{out}{err}").contains("no character matches"),
         "unknown character errors",
     );
-    let (rc, out, err) = run_cli(&["Mirei", "99"], &xdg);
+    let (rc, out, err) = run_cli(&["Tarpi", "99"], &xdg);
     check(
         rc != 0 && format!("{out}{err}").contains("no chat number"),
         "unknown chat number errors",
@@ -186,20 +186,20 @@ pub fn sc_cli_list_and_errors() {
 
 pub fn sc_cli_chat_resolution() {
     let (xdg, _) = make_xdg("clires", 3, None::<fn(&Path)>);
-    let s = Sess::start(&xdg, &["Mirei", "1"], (100, 30));
-    check(s.wait_for("SEND", "chat 1 opens"), "chat by number (Mirei 1) opens");
+    let s = Sess::start(&xdg, &["Tarpi", "1"], (100, 30));
+    check(s.wait_for("SEND", "chat 1 opens"), "chat by number (Tarpi 1) opens");
     s.stop();
-    let s = Sess::start(&xdg, &["Mirei", "Mirei01"], (100, 30));
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
     check(s.wait_for("SEND", "chat by name"), "chat by name opens");
     s.stop();
 }
 
 pub fn sc_cli_new_chat() {
     let mock = MockServer::start("llamacpp", 10);
-    let (s, cfg) = launch_chat("clinew", Some(&mock), "llamacpp", None, (100, 30), 6, &["Mirei", "-n"], "");
+    let (s, cfg) = launch_chat("clinew", Some(&mock), "llamacpp", None, (100, 30), 6, &["Tarpi", "-n"], "");
     check(
-        cfg.join("chats/Mirei/Mirei02.jsonl").exists(),
-        "-n creates Mirei02 file",
+        cfg.join("chats/Tarpi/Tarpi02.jsonl").exists(),
+        "-n creates Tarpi02 file",
     );
     check(s.wait_for("SEND", "new chat screen"), "new chat screen opens");
     s.stop();
@@ -208,13 +208,13 @@ pub fn sc_cli_new_chat() {
 pub fn sc_startup_picker() {
     let (xdg, _) = make_xdg("startup", 3, None::<fn(&Path)>);
     let s = Sess::start(&xdg, &[], (100, 30));
-    check(s.wait_for("Mirei", "startup picker"), "no-arg launch shows character picker");
+    check(s.wait_for("Tarpi", "startup picker"), "no-arg launch shows character picker");
     s.capture("startup-character-picker");
     s.key("Enter");
     check(s.wait_for("SEND", "chat after pick"), "Enter in startup picker opens the chat");
     s.stop();
     let s = Sess::start(&xdg, &[], (100, 30));
-    s.wait_for_timeout("Mirei", Duration::from_secs(15), "startup picker 2", false);
+    s.wait_for_timeout("Tarpi", Duration::from_secs(15), "startup picker 2", false);
     s.key("Esc");
     let rc = s.wait_exit(Duration::from_secs(5));
     check(rc == Some(0), &format!("Esc in startup picker quits cleanly (rc={rc:?})"));
@@ -228,7 +228,7 @@ pub fn sc_backend_llama() {
     type_line(&s, "hello llama");
     check(s.wait_for("Llama says hi", "llama reply"), "llama.cpp streamed reply lands");
     wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Mirei", "Mirei01").get("mes").and_then(|v| v.as_str()) == Some("Llama says hi. *waves*")
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("mes").and_then(|v| v.as_str()) == Some("Llama says hi. *waves*")
     });
     // The token counter asks /tokenize after the reply lands.
     wait_until(Duration::from_secs(5), || paths(&mock).contains(&"/tokenize".to_string()));
@@ -245,7 +245,7 @@ pub fn sc_backend_llama() {
         !bodies.is_empty() && bodies.last().unwrap().get("prompt").and_then(|v| v.as_str()).unwrap_or("").contains("noodle stall"),
         "story string in wire prompt",
     );
-    let last = last_assistant(&cfg, "Mirei", "Mirei01");
+    let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
     check(jstr(&last, "mes") == "Llama says hi. *waves*", "reply persisted verbatim");
     check(!jstr(&last, "gen_started").is_empty() && !jstr(&last, "gen_finished").is_empty(), "gen timestamps recorded");
     s.stop();
@@ -258,7 +258,7 @@ pub fn sc_backend_openai() {
     type_line(&s, "hello openai");
     check(s.wait_for("OpenAI text reply", "openai reply"), "openai text-completion reply lands");
     wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Mirei", "Mirei01").get("mes").and_then(|v| v.as_str()) == Some("OpenAI text reply.")
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("mes").and_then(|v| v.as_str()) == Some("OpenAI text reply.")
     });
     let reqs: Vec<_> = mock.requests().into_iter().filter(|r| r.path == "/v1/completions").collect();
     check(!reqs.is_empty(), &format!("POST /v1/completions called ({:?})", paths(&mock)));
@@ -273,7 +273,7 @@ pub fn sc_backend_openai() {
         check(last.body.get("model").and_then(|v| v.as_str()) == Some("mock-text"), "configured model sent");
         check(last.body.get("prompt").is_some(), "text completion uses prompt field");
     }
-    check(jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "OpenAI text reply.", "reply persisted");
+    check(jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "OpenAI text reply.", "reply persisted");
     s.stop();
 }
 
@@ -282,7 +282,7 @@ pub fn sc_backend_openai_nonstream() {
     mock.set_scripted(vec!["Whole reply at once.".into()]);
     let (xdg, cfg) = make_xdg("openainonstream", 6, None::<fn(&Path)>);
     fixture::write_api(&cfg, "openai", mock.port(), "stream: false\n", None, "");
-    let s = Sess::start(&xdg, &["Mirei", "Mirei01"], (100, 30));
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
     s.wait_splash();
     type_line(&s, "no stream please");
     check(s.wait_for("Whole reply at once", "nonstream reply"), "non-streamed reply lands");
@@ -291,7 +291,7 @@ pub fn sc_backend_openai_nonstream() {
         !bodies.is_empty() && bodies.last().unwrap().get("stream") == Some(&json!(false)),
         "stream:false sent in body",
     );
-    check(jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Whole reply at once.", "non-streamed reply persisted");
+    check(jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Whole reply at once.", "non-streamed reply persisted");
     s.stop();
 }
 
@@ -303,7 +303,7 @@ pub fn sc_backend_chat() {
     type_line(&s, "hello chat");
     check(s.wait_for("Chat completion reply", "chat reply"), "chat-completions reply lands");
     wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Mirei", "Mirei01").get("mes").and_then(|v| v.as_str()) == Some("Chat completion reply.")
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("mes").and_then(|v| v.as_str()) == Some("Chat completion reply.")
     });
     let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(!bodies.is_empty(), &format!("POST /v1/chat/completions called ({:?})", paths(&mock)));
@@ -316,7 +316,7 @@ pub fn sc_backend_chat() {
         );
         check(msgs.iter().any(|m| jstr(m, "role") == "system"), "system/story message present");
     }
-    let last = last_assistant(&cfg, "Mirei", "Mirei01");
+    let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
     check(jstr(&last, "mes") == "Chat completion reply.", &format!("reply text clean of reasoning ({})", jstr(&last, "mes")));
     check(
         last.pointer("/extra/reasoning")
@@ -331,7 +331,7 @@ pub fn sc_backend_chat() {
 pub fn sc_backend_openrouter() {
     let mock = MockServer::start("openrouter", 10);
     mock.set_scripted(vec!["OpenRouter reply here.".into()]);
-    let (s, _cfg) = launch_chat("openrouter", Some(&mock), "openrouter", None, (100, 30), 6, &["Mirei", "Mirei01"], "/api");
+    let (s, _cfg) = launch_chat("openrouter", Some(&mock), "openrouter", None, (100, 30), 6, &["Tarpi", "Tarpi01"], "/api");
     type_line(&s, "hello router");
     check(s.wait_for("OpenRouter reply here", "or reply"), "openrouter reply lands");
     wait_until(Duration::from_secs(5), || paths(&mock).contains(&"/v1/key".to_string()));
@@ -353,7 +353,7 @@ pub fn sc_backend_ollama() {
     type_line(&s, "hello ollama");
     check(s.wait_for("Ollama local reply", "ollama reply"), "ollama NDJSON reply lands");
     wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Mirei", "Mirei01").get("mes").and_then(|v| v.as_str()) == Some("Ollama local reply.")
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("mes").and_then(|v| v.as_str()) == Some("Ollama local reply.")
     });
     let bodies = gen_bodies(&mock, "/api/generate");
     check(!bodies.is_empty(), &format!("POST /api/generate called ({:?})", paths(&mock)));
@@ -361,7 +361,7 @@ pub fn sc_backend_ollama() {
         check(last.get("model").and_then(|v| v.as_str()) == Some("mock-ollama:latest"), "ollama model sent");
         check(jstr(last, "prompt").contains("hello ollama"), "raw prompt sent to ollama");
     }
-    check(jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Ollama local reply.", "reply persisted");
+    check(jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Ollama local reply.", "reply persisted");
     s.stop();
 }
 
@@ -369,13 +369,13 @@ pub fn sc_backend_error_recovery() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_error(true);
     let (s, cfg) = launch_chat_simple("errrec", Some(&mock), "llamacpp");
-    let before = last_assistant(&cfg, "Mirei", "Mirei01").get("mes").cloned();
+    let before = last_assistant(&cfg, "Tarpi", "Tarpi01").get("mes").cloned();
     type_line(&s, "this will fail");
     let hit = s.wait_for_any(&["mock boom", "500", "error"], "error surfaces");
     check(hit.is_some(), "backend 500 surfaces on screen");
     s.capture("chat-backend-error");
     let bogus = wait_until(Duration::from_millis(300), || {
-        chat_msgs(&cfg, "Mirei", "Mirei01")
+        chat_msgs(&cfg, "Tarpi", "Tarpi01")
             .iter()
             .any(|m| jstr(m, "mes") == "Mock llamacpp reply.")
     });
@@ -387,7 +387,7 @@ pub fn sc_backend_error_recovery() {
     // The reply streams onto the screen before the writer actor has acked
     // the save; wait for the persisted chat line, like the other scenarios.
     let persisted = wait_until(Duration::from_secs(5), || {
-        jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Recovered reply."
+        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Recovered reply."
     });
     check(persisted, "recovery reply persisted");
     check(before.is_some(), "fixture intact");
@@ -398,7 +398,7 @@ pub fn sc_backend_unreachable() {
     let port = free_port(false);
     let (xdg, cfg) = make_xdg("unreach", 6, None::<fn(&Path)>);
     fixture::write_api(&cfg, "llamacpp", port, "", None, "");
-    let s = Sess::start(&xdg, &["Mirei", "Mirei01"], (100, 30));
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
     s.wait_splash();
     type_line(&s, "anyone there?");
     let hit = s.wait_for_any_timeout(&["refused", "connect", "error", "down"], Duration::from_secs(15), "unreachable error");
@@ -417,18 +417,18 @@ pub fn sc_send_persist() {
     type_line(&s, "persist me please");
     check(s.wait_for("Persisted reply", "reply"), "reply lands");
     let ok = wait_until(Duration::from_secs(5), || {
-        let users: Vec<_> = chat_msgs(&cfg, "Mirei", "Mirei01")
+        let users: Vec<_> = chat_msgs(&cfg, "Tarpi", "Tarpi01")
             .into_iter()
             .filter(|m| jbool(m, "is_user"))
             .collect();
         users.last().map(|m| jstr(m, "mes")) == Some("persist me please".to_string())
-            && jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Persisted reply."
+            && jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Persisted reply."
     });
     check(ok, "user message appended to jsonl");
     wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
     s.capture("main-chat");
-    let last = last_assistant(&cfg, "Mirei", "Mirei01");
-    check(jstr(&last, "name") == "Mirei" && !jbool(&last, "is_user"), "assistant identity recorded");
+    let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
+    check(jstr(&last, "name") == "Tarpi" && !jbool(&last, "is_user"), "assistant identity recorded");
     check(jstr(&last, "mes") == "Persisted reply.", "assistant text recorded");
     check(
         last.get("swipes") == Some(&json!(["Persisted reply."])),
@@ -444,12 +444,12 @@ pub fn sc_swipe_flip() {
     type_line(&s, "give me a take");
     check(s.wait_for("First take", "first reply"), "first reply lands");
     wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Mirei", "Mirei01").get("swipes") == Some(&json!(["First take."]))
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("swipes") == Some(&json!(["First take."]))
     });
     type_line(&s, "/swipe");
     check(s.wait_for("Second take", "second swipe"), "second swipe lands");
     let ok = wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Mirei", "Mirei01").get("swipes") == Some(&json!(["First take.", "Second take."]))
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("swipes") == Some(&json!(["First take.", "Second take."]))
     });
     check(ok, "both swipes stored");
     wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
@@ -472,18 +472,18 @@ pub fn sc_regen_continue() {
     type_line(&s, "say something");
     check(s.wait_for("Original reply", "orig"), "original reply lands");
     wait_until(Duration::from_secs(5), || {
-        jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Original reply."
+        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Original reply."
     });
     type_line(&s, "/regen");
     check(s.wait_for("Regenerated reply", "regen"), "regen reply lands");
     let ok = wait_until(Duration::from_secs(5), || {
-        jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Regenerated reply."
+        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Regenerated reply."
     });
     check(ok, "regen replaced the last reply");
     type_line(&s, "/continue");
     check(s.wait_for("continued bit", "continue"), "continue streams");
     let ok = wait_until(Duration::from_secs(5), || {
-        jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Regenerated reply. continued bit."
+        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Regenerated reply. continued bit."
     });
     check(ok, "continue appended to the same message");
     s.stop();
@@ -493,17 +493,17 @@ pub fn sc_undo() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["Undo test reply.".into()]);
     let (s, cfg) = launch_chat_simple("undo", Some(&mock), "llamacpp");
-    let n0 = chat_msgs(&cfg, "Mirei", "Mirei01").len();
+    let n0 = chat_msgs(&cfg, "Tarpi", "Tarpi01").len();
     type_line(&s, "undo me");
     check(s.wait_for("Undo test reply", "reply"), "reply lands for undo test");
-    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Mirei", "Mirei01").len() == n0 + 2);
-    check(ok, &format!("exchange appended 2 lines ({n0}->{})", chat_msgs(&cfg, "Mirei", "Mirei01").len()));
-    let n1 = chat_msgs(&cfg, "Mirei", "Mirei01").len();
+    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == n0 + 2);
+    check(ok, &format!("exchange appended 2 lines ({n0}->{})", chat_msgs(&cfg, "Tarpi", "Tarpi01").len()));
+    let n1 = chat_msgs(&cfg, "Tarpi", "Tarpi01").len();
     type_line(&s, "/undo");
-    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Mirei", "Mirei01").len() == n1 - 1);
+    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == n1 - 1);
     check(ok, "/undo removes the last message");
     type_line(&s, "/undo 1");
-    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Mirei", "Mirei01").len() == n0);
+    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == n0);
     check(ok, "/undo 1 removes the user message, back to seed");
     s.stop();
 }
@@ -512,7 +512,7 @@ pub fn sc_impersonate() {
     let mock = MockServer::start("chat", 120);
     mock.set_scripted(vec!["As if I would say that.".into()]);
     let (s, cfg) = launch_chat_simple("impers", Some(&mock), "chat");
-    let before = chat_msgs(&cfg, "Mirei", "Mirei01").len();
+    let before = chat_msgs(&cfg, "Tarpi", "Tarpi01").len();
     type_line(&s, "/impersonate");
     let streaming = wait_for_state(&s, Duration::from_secs(5), || {
         s.text().contains("IMPERSONATING")
@@ -520,7 +520,7 @@ pub fn sc_impersonate() {
     check(streaming, "impersonation shows the IMPERSONATING tag while streaming");
     s.capture("chat-impersonating-stream");
     check(s.wait_for("As if I would say that", "impersonation"), "impersonated text lands in the box");
-    check(chat_msgs(&cfg, "Mirei", "Mirei01").len() == before, "chat file untouched by impersonate");
+    check(chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == before, "chat file untouched by impersonate");
     check(s.text().contains("As if I would say that"), "impersonation visible in the input box");
     s.capture("chat-impersonation-result");
     s.stop();
@@ -537,9 +537,9 @@ pub fn sc_stop_generation() {
     s.capture("chat-streaming-generation");
     s.key("Esc");
     check(s.alive(), "tarpi alive after Esc-stop");
-    wait_until_file(cfg.join("chats/Mirei/Mirei01.jsonl"), Duration::from_secs(5));
+    wait_until_file(cfg.join("chats/Tarpi/Tarpi01.jsonl"), Duration::from_secs(5));
     wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
-    let msgs = chat_msgs(&cfg, "Mirei", "Mirei01");
+    let msgs = chat_msgs(&cfg, "Tarpi", "Tarpi01");
     check(!msgs.is_empty(), "chat file still valid jsonl after stop");
     mock.set_hold(false);
     mock.release();
@@ -561,13 +561,13 @@ pub fn sc_generation_survives_api() {
     // Live drain: the reply completes into the chat file while /api
     // is still open (the old modal loop froze gen processing).
     let landed = wait_until(Duration::from_secs(25), || {
-        jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Slow reply behind manager."
+        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Slow reply behind manager."
     });
     check(landed, "reply lands in the chat file while /api is still open (live drain)");
     s.key("q");
     check(s.wait_for("Slow reply behind manager", "reply after api"), "reply lands complete after manager closes");
     let ok = wait_until(Duration::from_secs(5), || {
-        jstr(&last_assistant(&cfg, "Mirei", "Mirei01"), "mes") == "Slow reply behind manager."
+        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Slow reply behind manager."
     });
     check(ok, "full reply persisted despite manager interlude");
     s.stop();
@@ -579,7 +579,7 @@ pub fn sc_prompt_window() {
     let (s, _cfg) = launch_chat_simple("promptwin", Some(&mock), "llamacpp");
     type_line(&s, "/prompt");
     check(s.wait_for("noodle stall", "prompt window"), "/prompt shows the built prompt (story string)");
-    check(s.wait_for("Mirei", "prompt window char"), "/prompt names the character");
+    check(s.wait_for("Tarpi", "prompt window char"), "/prompt names the character");
     s.capture("prompt-pre");
     let pre = s.text();
     s.key("Tab");
@@ -692,7 +692,7 @@ pub fn sc_spellcheck() {
         }),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     s.send_settle("teh wrld", Duration::from_millis(200));
@@ -724,7 +724,7 @@ pub fn sc_mouse_scroll() {
         None,
         (100, 24),
         97,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     let before = s.text();
@@ -800,20 +800,20 @@ pub fn sc_new_chat_command() {
     type_line(&s, "/new");
     check(s.wait_for("SEND", "new chat"), "/new opens a fresh chat");
     s.capture("chat-new-empty");
-    let ok = wait_until_file(cfg.join("chats/Mirei/Mirei02.jsonl"), Duration::from_secs(5));
-    check(ok, "/new created Mirei02");
-    let msgs = chat_msgs(&cfg, "Mirei", "Mirei02");
+    let ok = wait_until_file(cfg.join("chats/Tarpi/Tarpi02.jsonl"), Duration::from_secs(5));
+    check(ok, "/new created Tarpi02");
+    let msgs = chat_msgs(&cfg, "Tarpi", "Tarpi02");
     check(msgs.len() >= 2, &format!("new chat seeded with greeting ({})", msgs.len()));
     s.stop();
 }
 
 fn seed_second_chat(cfg: &Path) {
-    let src = cfg.join("chats/Mirei/Mirei01.jsonl");
+    let src = cfg.join("chats/Tarpi/Tarpi01.jsonl");
     let text = std::fs::read_to_string(&src).unwrap();
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
-    lines[1] = r#"{"name":"Mirei","is_user":false,"is_system":false,"send_date":"2026-11-01T21:12:00","mes":"Second chat greeting here.","extra":{}}"#.to_string();
+    lines[1] = r#"{"name":"Tarpi","is_user":false,"is_system":false,"send_date":"2026-11-01T21:12:00","mes":"Second chat greeting here.","extra":{}}"#.to_string();
     std::fs::write(
-        cfg.join("chats/Mirei/Mirei02.jsonl"),
+        cfg.join("chats/Tarpi/Tarpi02.jsonl"),
         format!("{}\n", lines[..2].join("\n")),
     )
     .unwrap();
@@ -828,17 +828,17 @@ pub fn sc_chats_picker() {
         Some(&|c: &Path| seed_second_chat(c)),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/chats");
-    check(s.wait_for("Mirei02", "chats list"), "/chats lists both chats");
+    check(s.wait_for("Tarpi02", "chats list"), "/chats lists both chats");
     s.capture("picker-chats");
     s.key("Up");
     s.key("Enter");
     check(s.wait_for("Second chat greeting here", "switched"), "Enter switches to the picked chat");
     type_line(&s, "/chats");
-    s.wait_for("Mirei02", "chats again");
+    s.wait_for("Tarpi02", "chats again");
     s.key("Down");
     s.key("d");
     let ask = s.wait_for_any(&["Delete", "delete"], "delete ask");
@@ -846,34 +846,34 @@ pub fn sc_chats_picker() {
     s.capture("picker-chats-delete-confirm");
     s.send_settle("y", Duration::from_millis(80));
     let ok = wait_until(Duration::from_secs(5), || {
-        !cfg.join("chats/Mirei/Mirei01.jsonl").exists()
+        !cfg.join("chats/Tarpi/Tarpi01.jsonl").exists()
     });
     check(ok, "chat file deleted after confirm");
     check(
-        cfg.join("chats/Mirei/Mirei02.jsonl").exists(),
+        cfg.join("chats/Tarpi/Tarpi02.jsonl").exists(),
         "current chat untouched by the delete",
     );
     s.stop();
 }
 
-fn seed_sofia(cfg: &Path) {
+fn seed_guest(cfg: &Path) {
     let mut card = fixture::card_json();
-    card["name"] = json!("Sofia");
-    card["first_mes"] = json!("Sofia greets you from her balcony.");
-    card["data"]["name"] = json!("Sofia");
-    card["data"]["first_mes"] = json!("Sofia greets you from her balcony.");
+    card["name"] = json!("Guest");
+    card["first_mes"] = json!("Guest greets you from her balcony.");
+    card["data"]["name"] = json!("Guest");
+    card["data"]["first_mes"] = json!("Guest greets you from her balcony.");
     std::fs::write(
-        cfg.join("characters/Sofia.json"),
+        cfg.join("characters/Guest.json"),
         serde_json::to_string(&card).unwrap(),
     )
     .unwrap();
-    std::fs::create_dir_all(cfg.join("chats/Sofia")).unwrap();
+    std::fs::create_dir_all(cfg.join("chats/Guest")).unwrap();
     let lines = [
-        json!({"user_name": "Boo", "character_name": "Sofia", "create_date": "2026-11-01T21:12:00", "chat_metadata": {}}),
-        json!({"name": "Sofia", "is_user": false, "is_system": false, "send_date": "2026-11-01T21:12:00", "mes": "Sofia greets you from her balcony.", "extra": {}}),
+        json!({"user_name": "User", "character_name": "Guest", "create_date": "2026-11-01T21:12:00", "chat_metadata": {}}),
+        json!({"name": "Guest", "is_user": false, "is_system": false, "send_date": "2026-11-01T21:12:00", "mes": "Guest greets you from her balcony.", "extra": {}}),
     ];
     std::fs::write(
-        cfg.join("chats/Sofia/Sofia01.jsonl"),
+        cfg.join("chats/Guest/Guest01.jsonl"),
         format!("{}\n", lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")),
     )
     .unwrap();
@@ -885,25 +885,25 @@ pub fn sc_chars_picker() {
         "chars",
         Some(&mock),
         "llamacpp",
-        Some(&|c: &Path| seed_sofia(c)),
+        Some(&|c: &Path| seed_guest(c)),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/chars");
-    check(s.wait_for("Sofia", "chars list"), "/chars lists Sofia");
+    check(s.wait_for("Guest", "chars list"), "/chars lists Guest");
     s.capture("picker-characters");
     s.key("d");
     let ask = s.wait_for_any(&["Delete", "delete"], "chars delete ask");
     check(ask.is_some(), "d asks before deleting a character");
     s.capture("picker-characters-delete-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(2), || s.text().contains("Sofia"));
-    s.key("Down");
+    wait_for_state(&s, Duration::from_secs(2), || s.text().contains("Guest"));
+    s.key("Home");
     s.key("Enter");
-    let hit = s.wait_for_any_timeout(&["Sofia greets", "sofia"], Duration::from_secs(10), "sofia chat");
-    check(hit.is_some(), "picking Sofia opens her chat");
+    let hit = s.wait_for_any_timeout(&["Guest greets", "guest"], Duration::from_secs(10), "guest chat");
+    check(hit.is_some(), "picking Guest opens her chat");
     s.stop();
 }
 
@@ -923,7 +923,7 @@ pub fn sc_persona_switch() {
         }),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/persona");
@@ -970,7 +970,7 @@ pub fn sc_system_prompt() {
         }),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/system");
@@ -1026,7 +1026,7 @@ pub fn sc_note() {
         s.key("Esc");
     }
     check(s.wait_splash_timeout(Duration::from_secs(6)), "back in the chat after the note form");
-    let meta = header(&cfg, "Mirei", "Mirei01")
+    let meta = header(&cfg, "Tarpi", "Tarpi01")
         .get("chat_metadata")
         .cloned()
         .unwrap_or(Value::Null);
@@ -1057,7 +1057,7 @@ pub fn sc_memory_recall() {
                 "enabled: true\nresults: 3\nrecent: 2\nmin_score: 15\ndepth: 4\nrole: system\n",
             )
             .unwrap();
-            let p = cfg.join("chats/Mirei/Mirei01.jsonl");
+            let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
             let mut lines: Vec<Value> = std::fs::read_to_string(&p)
                 .unwrap()
                 .lines()
@@ -1073,7 +1073,7 @@ pub fn sc_memory_recall() {
         }),
         (100, 30),
         20,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/memory");
@@ -1118,7 +1118,7 @@ pub fn sc_lore() {
         }),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/lore");
@@ -1212,13 +1212,13 @@ pub fn sc_char_card() {
     let (s, cfg) = launch_chat_simple("charcard", Some(&mock), "llamacpp");
     type_line(&s, "/char");
     check(s.wait_for("Description", "card form"), "/char opens the card form");
-    check(s.text().contains("Mirei"), "card form shows the character");
+    check(s.text().contains("Tarpi"), "card form shows the character");
     s.capture("form-character-card");
     s.key("Esc");
     s.key("Esc");
     check(s.wait_for("SEND", "back"), "Esc leaves the card form");
     let data: Value = serde_json::from_str(
-        &std::fs::read_to_string(cfg.join("characters/Mirei.json")).unwrap(),
+        &std::fs::read_to_string(cfg.join("characters/Tarpi.json")).unwrap(),
     )
     .unwrap();
     check(data.to_string().contains("noodle stall"), "card file intact after cancel");
@@ -1226,7 +1226,7 @@ pub fn sc_char_card() {
 }
 
 fn plain_greeting(cfg: &Path) {
-    let p = cfg.join("chats/Mirei/Mirei01.jsonl");
+    let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
     let mut lines: Vec<Value> = std::fs::read_to_string(&p)
         .unwrap()
         .lines()
@@ -1255,7 +1255,7 @@ pub fn sc_greetings() {
         Some(&|c: &Path| plain_greeting(c)),
         (100, 30),
         1,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/new-greeting");
@@ -1272,7 +1272,7 @@ pub fn sc_greetings() {
     check(hit.is_some(), "greeting save reports success");
     let ok = wait_until(Duration::from_secs(5), || {
         let data: Value = serde_json::from_str(
-            &std::fs::read_to_string(cfg.join("characters/Mirei.json")).unwrap_or_default(),
+            &std::fs::read_to_string(cfg.join("characters/Tarpi.json")).unwrap_or_default(),
         )
         .unwrap_or(Value::Null);
         let alts = data
@@ -1285,7 +1285,7 @@ pub fn sc_greetings() {
         alts.iter().any(|a| a.as_str().unwrap_or("").contains("seven seven seven"))
     });
     check(ok, "new greeting saved to the card");
-    let first = chat_msgs(&cfg, "Mirei", "Mirei01")
+    let first = chat_msgs(&cfg, "Tarpi", "Tarpi01")
         .into_iter()
         .find(|m| m.get("mes").is_some())
         .unwrap_or(Value::Null);
@@ -1361,10 +1361,10 @@ pub fn sc_import_card_tabmenu() {
 pub fn sc_import_duplicate_ask() {
     let mock = MockServer::start("llamacpp", 10);
     let (s, cfg) = launch_chat_simple("importdup", Some(&mock), "llamacpp");
-    let src_card = cfg.join("characters/Mirei.json");
+    let src_card = cfg.join("characters/Tarpi.json");
     type_line(&s, &format!("/import {}", src_card.display()));
     let hit = s.wait_for_any_timeout(
-        &["Mirei-1", "another Mirei", "name is taken", "already"],
+        &["Tarpi-1", "another Tarpi", "name is taken", "already"],
         Duration::from_secs(12),
         "duplicate ask",
     );
@@ -1477,7 +1477,7 @@ pub fn sc_import_png_card() {
     check(ok, "PNG card saved as .png avatar");
     type_line(&s, "/chars");
     check(s.wait_for("Pixel", "chars list"), "imported PNG card appears in /chars");
-    s.key("Down");
+    s.key("Home");
     s.key("Enter");
     let opened = wait_for_state(&s, Duration::from_secs(15), || {
         s.text().contains("Pixel waves in eight-bit glory.")
@@ -1526,7 +1526,7 @@ pub fn sc_import_lorebook() {
 
 pub fn sc_summarize_deletebranch() {
     let mock = MockServer::start("llamacpp", 10);
-    mock.set_scripted(vec!["The user was tired; Mirei fed them noodles and listened.".into()]);
+    mock.set_scripted(vec!["The user was tired; Tarpi fed them noodles and listened.".into()]);
     let (s, cfg) = launch_chat(
         "summarize",
         Some(&mock),
@@ -1534,18 +1534,18 @@ pub fn sc_summarize_deletebranch() {
         None,
         (100, 30),
         97,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
     type_line(&s, "/summarize");
     let hit = s.wait_for_any_timeout(&["summary branch", "summarized"], Duration::from_secs(40), "summary done");
     check(hit.is_some(), "/summarize completes and reports the branch");
     let ok = wait_until_file(
-        cfg.join("chats/Mirei/Mirei01_before-summary.jsonl"),
+        cfg.join("chats/Tarpi/Tarpi01_before-summary.jsonl"),
         Duration::from_secs(5),
     );
     check(ok, "pre-summary backup copy kept");
-    let msgs: Vec<Value> = chat_msgs(&cfg, "Mirei", "Mirei01")
+    let msgs: Vec<Value> = chat_msgs(&cfg, "Tarpi", "Tarpi01")
         .into_iter()
         .filter(|m| m.get("mes").is_some())
         .collect();
@@ -1556,7 +1556,7 @@ pub fn sc_summarize_deletebranch() {
     );
     s.capture("chat-summary-branch");
     type_line(&s, "/deletebranch");
-    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Mirei", "Mirei01").len() > 10);
+    let ok = wait_until(Duration::from_secs(5), || chat_msgs(&cfg, "Tarpi", "Tarpi01").len() > 10);
     check(ok, "/deletebranch restores the full conversation");
     s.stop();
 }
@@ -1572,18 +1572,18 @@ pub fn sc_one_shot() {
     let hit = s.wait_for_any(&["now one-shot", "one-shot"], "locked");
     check(hit.is_some(), "second /one-shot locks the chat");
     let locked = wait_until(Duration::from_secs(5), || {
-        header(&cfg, "Mirei", "Mirei01")
+        header(&cfg, "Tarpi", "Tarpi01")
             .pointer("/chat_metadata/tarpi_one_shot")
             == Some(&json!(true))
     });
     check(locked, "lock persisted in chat metadata");
     wait_for_state(&s, Duration::from_secs(5), || s.text().contains("one-shot \u{b7} read-only"));
     s.capture("chat-one-shot-locked");
-    let n = chat_msgs(&cfg, "Mirei", "Mirei01").len();
+    let n = chat_msgs(&cfg, "Tarpi", "Tarpi01").len();
     type_line(&s, "/undo");
     let hit = s.wait_for_any(&["one-shot"], "undo blocked");
     check(hit.is_some(), "/undo blocked with explanation");
-    check(chat_msgs(&cfg, "Mirei", "Mirei01").len() == n, "locked chat unchanged by /undo");
+    check(chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == n, "locked chat unchanged by /undo");
     s.stop();
 }
 
@@ -1592,7 +1592,7 @@ pub fn sc_no_connection() {
         std::fs::write(cfg.join("api.yaml"), "active: ''\nconnections: []\n").unwrap();
     }));
     let _ = cfg;
-    let s = Sess::start(&xdg, &["Mirei", "Mirei01"], (100, 30));
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
     s.wait_for_timeout("SEND", Duration::from_secs(15), "chat", false);
     type_line(&s, "hello?");
     let hit = s.wait_for_any_timeout(
@@ -1696,7 +1696,7 @@ pub fn sc_sync_migrate_conflict() {
         .join("target/live-harness")
         .join("full-syncmig-client");
     let _ = std::fs::remove_dir_all(&client_xdg);
-    std::fs::create_dir_all(client_xdg.join("tarpi/chats/Mirei")).unwrap();
+    std::fs::create_dir_all(client_xdg.join("tarpi/chats/Tarpi")).unwrap();
     std::fs::write(
         client_xdg.join("tarpi/config.yaml"),
         format!(
@@ -1706,14 +1706,14 @@ pub fn sc_sync_migrate_conflict() {
     )
     .unwrap();
     std::fs::write(
-        client_xdg.join("tarpi/chats/Mirei/Mirei01.jsonl"),
-        "{\"user_name\":\"Boo\",\"character_name\":\"Mirei\",\"chat_metadata\":{}}\n{\"name\":\"Boo\",\"is_user\":true,\"is_system\":false,\"send_date\":\"2026-01-01T00:00:00\",\"mes\":\"LOCALONLYTEXT\",\"extra\":{}}\n",
+        client_xdg.join("tarpi/chats/Tarpi/Tarpi01.jsonl"),
+        "{\"user_name\":\"User\",\"character_name\":\"Tarpi\",\"chat_metadata\":{}}\n{\"name\":\"User\",\"is_user\":true,\"is_system\":false,\"send_date\":\"2026-01-01T00:00:00\",\"mes\":\"LOCALONLYTEXT\",\"extra\":{}}\n",
     )
     .unwrap();
     let (rc, out, err) = run_cli(&["connect", "--migrate"], &client_xdg);
     check(rc == 0, &format!("connect --migrate exits 0 ({out}{err})"));
     let mut conflicts: Vec<PathBuf> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(client_xdg.join("tarpi/chats/Mirei")) {
+    if let Ok(rd) = std::fs::read_dir(client_xdg.join("tarpi/chats/Tarpi")) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if name.contains(".conflict-") {
@@ -1726,7 +1726,7 @@ pub fn sc_sync_migrate_conflict() {
         let text = std::fs::read_to_string(c).unwrap_or_default();
         check(text.contains("LOCALONLYTEXT"), "conflict copy holds the local-only text");
     }
-    let live = std::fs::read_to_string(client_xdg.join("tarpi/chats/Mirei/Mirei01.jsonl")).unwrap_or_default();
+    let live = std::fs::read_to_string(client_xdg.join("tarpi/chats/Tarpi/Tarpi01.jsonl")).unwrap_or_default();
     check(!live.contains("LOCALONLYTEXT"), "migrated server version in place");
     stop_proc(&mut srv.proc);
 }
@@ -1753,7 +1753,7 @@ pub fn sc_sync_live_connect() {
         args.push(&srv.token);
     }
     let s = Sess::start(&client_xdg, &args, (100, 30));
-    let hit = s.wait_for_any_timeout(&["Mirei", "SEND"], Duration::from_secs(25), "connected chat");
+    let hit = s.wait_for_any_timeout(&["Tarpi", "SEND"], Duration::from_secs(25), "connected chat");
     check(hit.is_some(), "connect opens the synced chat screen");
     wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
     s.key("Enter");
@@ -1763,7 +1763,7 @@ pub fn sc_sync_live_connect() {
     type_line(&s, "/quit");
     check(s.wait_exit(Duration::from_secs(8)) == Some(0), "connect client quits cleanly");
     let ok = wait_until(Duration::from_secs(15), || {
-        std::fs::read_to_string(srv.scfg.join("chats/Mirei/Mirei01.jsonl"))
+        std::fs::read_to_string(srv.scfg.join("chats/Tarpi/Tarpi01.jsonl"))
             .map(|t| t.contains("hello across the wire"))
             .unwrap_or(false)
     });
@@ -1783,7 +1783,7 @@ pub fn sc_quit_mid_generation() {
     type_line(&s, "/quit");
     let rc = s.wait_exit(Duration::from_secs(8));
     check(rc == Some(0), &format!("/quit mid-generation exits 0 promptly (rc={rc:?})"));
-    let msgs = chat_msgs(&cfg, "Mirei", "Mirei01");
+    let msgs = chat_msgs(&cfg, "Tarpi", "Tarpi01");
     check(!msgs.is_empty(), "chat file coherent after mid-generation quit");
     mock.release();
     s.stop();
@@ -1849,10 +1849,10 @@ pub fn sc_cli_list_favorites() {
     check(rc == 0, "-l with a favorite exits 0");
     check(out.contains("★ Zed"), "favorite card has a star in -l");
     crate::screenshot::capture_text("cli-list-favorites", &out);
-    let mirei = out.find("Mirei").unwrap_or(usize::MAX);
+    let tarpi = out.find("Tarpi").unwrap_or(usize::MAX);
     let zed = out.find("★ Zed").unwrap_or(usize::MAX);
-    check(mirei < zed, "-l sorts cards by name");
-    let (rc, out, _err) = run_cli(&["Mirei", "-l"], &xdg);
+    check(tarpi < zed, "-l sorts cards by name");
+    let (rc, out, _err) = run_cli(&["Tarpi", "-l"], &xdg);
     check(
         rc == 0 && out.contains("messages") && out.contains("kb"),
         "-l chat list shows message count and file size",
@@ -1919,14 +1919,14 @@ pub fn sc_small_input_editing() {
     check(s.wait_for("Small reply.", "small reply"), "small reply lands");
     check(
         wait_until(Duration::from_secs(5), || {
-            last_assistant(&cfg, "Mirei", "Mirei01")
+            last_assistant(&cfg, "Tarpi", "Tarpi01")
                 .get("mes")
                 .and_then(|v| v.as_str())
                 == Some("Small reply.")
         }),
         "small reply persisted",
     );
-    let before = last_assistant(&cfg, "Mirei", "Mirei01");
+    let before = last_assistant(&cfg, "Tarpi", "Tarpi01");
     s.send_settle("draft stays", Duration::from_millis(60));
     check(
         wait_for_state(&s, Duration::from_secs(5), || s.text().contains("draft stays")),
@@ -1947,7 +1947,7 @@ pub fn sc_small_input_editing() {
         "cancelling the edit restores the unsent draft",
     );
     check(
-        last_assistant(&cfg, "Mirei", "Mirei01").get("mes")
+        last_assistant(&cfg, "Tarpi", "Tarpi01").get("mes")
             == before.get("mes"),
         "cancelling the edit leaves the chat file untouched",
     );
@@ -1968,11 +1968,11 @@ pub fn sc_small_storage_and_pickers() {
             seed_second_chat(cfg);
             if let Ok(f) = std::fs::OpenOptions::new()
                 .write(true)
-                .open(cfg.join("chats/Mirei/Mirei02.jsonl"))
+                .open(cfg.join("chats/Tarpi/Tarpi02.jsonl"))
             {
                 let _ = f.set_modified(std::time::SystemTime::now() + Duration::from_secs(10));
             }
-            let p = cfg.join("chats/Mirei/Mirei01.jsonl");
+            let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
             let mut lines: Vec<Value> = std::fs::read_to_string(&p)
                 .unwrap()
                 .lines()
@@ -1990,7 +1990,7 @@ pub fn sc_small_storage_and_pickers() {
         }),
         (100, 30),
         6,
-        &["Mirei", "Mirei01"],
+        &["Tarpi", "Tarpi01"],
         "",
     );
 
@@ -1998,14 +1998,14 @@ pub fn sc_small_storage_and_pickers() {
     check(s.wait_for("Preserved reply.", "preserved reply"), "reply lands");
     check(
         wait_until(Duration::from_secs(5), || {
-            last_assistant(&cfg, "Mirei", "Mirei01")
+            last_assistant(&cfg, "Tarpi", "Tarpi01")
                 .get("mes")
                 .and_then(|v| v.as_str())
                 == Some("Preserved reply.")
         }),
         "reply persisted",
     );
-    let h = header(&cfg, "Mirei", "Mirei01");
+    let h = header(&cfg, "Tarpi", "Tarpi01");
     check(
         h.pointer("/chat_metadata/custom_meta/keep") == Some(&json!(7)),
         "unknown chat metadata survives a reply",
@@ -2014,7 +2014,7 @@ pub fn sc_small_storage_and_pickers() {
         h.get("custom_top").and_then(|v| v.as_str()) == Some("keep-top"),
         "unknown top-level header field survives a reply",
     );
-    let msgs = chat_msgs(&cfg, "Mirei", "Mirei01");
+    let msgs = chat_msgs(&cfg, "Tarpi", "Tarpi01");
     let first = msgs.iter().find(|m| m.get("mes").is_some()).unwrap();
     check(
         first.pointer("/extra/custom_msg").and_then(|v| v.as_str()) == Some("keepme"),
@@ -2023,7 +2023,7 @@ pub fn sc_small_storage_and_pickers() {
 
     // /chats: delete asks, n cancels, Esc closes the picker.
     type_line(&s, "/chats");
-    check(s.wait_for("Mirei02", "chats picker"), "/chats lists the other chat");
+    check(s.wait_for("Tarpi02", "chats picker"), "/chats lists the other chat");
     s.key("Home");
     s.key("Down");
     s.key("d");
@@ -2032,7 +2032,7 @@ pub fn sc_small_storage_and_pickers() {
     s.key("n");
     check(
         wait_until(Duration::from_secs(5), || {
-            cfg.join("chats/Mirei/Mirei02.jsonl").exists()
+            cfg.join("chats/Tarpi/Tarpi02.jsonl").exists()
         }),
         "cancelling the delete keeps the chat file",
     );
@@ -2046,14 +2046,14 @@ pub fn sc_small_storage_and_pickers() {
     check(s.wait_for("one-shot", "locked"), "second /one-shot locks");
     check(
         wait_until(Duration::from_secs(5), || {
-            header(&cfg, "Mirei", "Mirei01")
+            header(&cfg, "Tarpi", "Tarpi01")
                 .pointer("/chat_metadata/tarpi_one_shot")
                 == Some(&json!(true))
         }),
         "one-shot flag persisted",
     );
     check(
-        header(&cfg, "Mirei", "Mirei01")
+        header(&cfg, "Tarpi", "Tarpi01")
             .pointer("/chat_metadata/custom_meta/keep")
             == Some(&json!(7)),
         "unknown metadata still present after /one-shot",

@@ -617,7 +617,7 @@ mod tests {
         // cannot fetch, push or delete them.
         let offer = mirror::Scope::parse(&["chat".into(), "api".into()]).unwrap();
         let at = |path: &str| Message::new(1, json!({ "path": path }), Vec::new());
-        assert!(shared_path(&at("chats/Sofia/Sofia01.jsonl"), offer).is_ok());
+        assert!(shared_path(&at("chats/Tarpi/Tarpi01.jsonl"), offer).is_ok());
         assert!(shared_path(&at("api.yaml"), offer).is_ok());
         assert!(shared_path(&at("formatting.yaml"), offer).is_err());
         assert!(shared_path(&at("config.yaml"), offer).is_err());
