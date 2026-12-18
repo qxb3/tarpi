@@ -192,6 +192,63 @@ pub(crate) fn chat_delta(delta: &Value, body: &Value) -> (Vec<Piece>, bool) {
     (pieces, finished)
 }
 
+fn positive_count(v: &Value) -> Option<i64> {
+    let n = match v {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|x| x as i64)),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }?;
+    (n > 0).then_some(n)
+}
+
+/// The context window a model-list entry declares, under the spellings
+/// OpenAI-compatible servers use.
+pub(crate) fn context_of(m: &Value) -> Option<i64> {
+    for ptr in [
+        "/context_length",
+        "/max_model_len",
+        "/max_context_length",
+        "/context_window",
+        "/context_size",
+        "/max_sequence_length",
+        "/max_context",
+        "/top_provider/context_length",
+        "/meta/n_ctx_train",
+        "/meta/n_ctx",
+        "/details/context_length",
+    ] {
+        if let Some(n) = m.pointer(ptr).and_then(positive_count) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// The maximum reply tokens a model-list entry declares, under the spellings
+/// used by OpenAI-compatible, OpenRouter and other hosted model lists.
+pub(crate) fn max_output_of(m: &Value) -> Option<i64> {
+    for ptr in [
+        "/max_output_tokens",
+        "/max_completion_tokens",
+        "/max_output_len",
+        "/max_reply_tokens",
+        "/max_new_tokens",
+        "/top_provider/max_completion_tokens",
+        "/top_provider/max_output_tokens",
+        "/limits/max_output_tokens",
+        "/limits/max_completion_tokens",
+        "/capabilities/max_output_tokens",
+        "/max_tokens",
+        "/limits/max_tokens",
+        "/capabilities/max_tokens",
+    ] {
+        if let Some(n) = m.pointer(ptr).and_then(positive_count) {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// Model-list entries shared by the OpenAI-shaped providers. `accept` filters
 /// entries (e.g. image-only models); `context` reads the context length in
 /// the provider's spelling; `price` formats an optional price label.
@@ -219,6 +276,7 @@ pub(crate) fn model_entries(
                     .trim()
                     .to_string(),
                 context: context(m).filter(|n| *n > 0),
+                max_output: max_output_of(m),
                 price: price(m),
                 efforts: super::efforts_of(m),
                 reasoning: super::reasoning_of_entry(m),

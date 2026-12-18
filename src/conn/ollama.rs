@@ -565,7 +565,8 @@ impl Provider for Ollama {
                 Some(ModelEntry {
                     id: id.to_string(),
                     name: text_of_detail("family"),
-                    context: None,
+                    context: super::openai_compat::context_of(m),
+                    max_output: super::openai_compat::max_output_of(m),
                     price: bits.join(" \u{b7} "),
                     efforts: Vec::new(),
                     reasoning: None,

@@ -1650,7 +1650,18 @@ pub fn sc_api_models_per_connection() {
     let active = MockServer::start("chat", 10);
     active.set_models(&["active-only-model"]);
     let added = MockServer::start("chat", 10);
-    added.set_models(&["new-server-model", "new-server-other"]);
+    added.set_model_list(vec![
+        json!({
+            "id": "new-server-model",
+            "context_length": 524288,
+            "max_completion_tokens": 65536
+        }),
+        json!({
+            "id": "new-server-other",
+            "context_length": 524288,
+            "max_completion_tokens": 65536
+        }),
+    ]);
     let (s, cfg) = launch_chat(
         "interactapimodels",
         Some(&active),
@@ -1742,10 +1753,38 @@ pub fn sc_api_models_per_connection() {
         s.wait_for("model set to new-server-other", "new model picked"),
         "model from the new server is picked",
     );
+    // The model's fetched limits raise the Context size and Max reply tokens
+    // slider ceilings beyond their defaults.
+    check(
+        select_label(&s, "Context size", false),
+        "Context size row selected",
+    );
+    s.key("End");
+    check(
+        wait_row(&s, "Context size", "524288"),
+        "End on Context size reaches the fetched model's context ceiling",
+    );
+    check(
+        select_label(&s, "Max reply tokens", false),
+        "Max reply tokens row selected",
+    );
+    s.key("End");
+    check(
+        wait_row(&s, "Max reply tokens", "65536"),
+        "End on Max reply tokens reaches the fetched model's output ceiling",
+    );
     s.key("s");
     check(
         wait_file(&cfg, "api.yaml", "model: new-server-other"),
         "picked model for the new connection is saved",
+    );
+    check(
+        wait_file(&cfg, "api.yaml", "max_context: 524288"),
+        "context ceiling value is saved",
+    );
+    check(
+        wait_file(&cfg, "api.yaml", "max_tokens: 65536"),
+        "reply ceiling value is saved",
     );
     let yaml = read_file(&cfg, "api.yaml");
     check(

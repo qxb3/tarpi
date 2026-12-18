@@ -200,12 +200,7 @@ impl Provider for Chat {
         super::openai_compat::model_entries(
             body,
             |_| true,
-            |m| {
-                m.get("context_length")
-                    .and_then(|n| n.as_f64())
-                    .or_else(|| m.get("max_model_len").and_then(|n| n.as_f64()))
-                    .map(|n| n as i64)
-            },
+            super::openai_compat::context_of,
             |_| String::new(),
         )
     }
@@ -343,8 +338,8 @@ mod tests {
         assert_eq!(src.path, "/v1/models");
         // OpenAI spelling, vLLM spelling, and entries without an id.
         let body = json!({"data": [
-            {"id": "llama-3.1", "context_length": 131072},
-            {"id": "qwen2", "max_model_len": 32768},
+            {"id": "llama-3.1", "context_length": 131072, "max_output_tokens": 16384},
+            {"id": "qwen2", "max_model_len": 32768, "top_provider": {"max_completion_tokens": 8192}},
             {"name": "no id"},
             {"id": "  "},
             {"id": "named", "name": "Named Model"}
@@ -353,7 +348,9 @@ mod tests {
         let ids: Vec<&str> = l.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["llama-3.1", "qwen2", "named"]);
         assert_eq!(l[0].context, Some(131072));
+        assert_eq!(l[0].max_output, Some(16384));
         assert_eq!(l[1].context, Some(32768));
+        assert_eq!(l[1].max_output, Some(8192));
         assert_eq!(l[2].name, "Named Model");
         assert!(Chat.parse_models(&json!({"nope": []})).is_empty());
     }

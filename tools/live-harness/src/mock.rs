@@ -103,7 +103,11 @@ impl MockServer {
             .iter()
             .map(|id| json!({"id": id, "context_length": 4096}))
             .collect();
-        *self.state.model_list.lock().unwrap() = Some(list);
+        self.set_model_list(list);
+    }
+    /// Override `/v1/models` with full model objects (id, context, limits).
+    pub fn set_model_list(&self, entries: Vec<Value>) {
+        *self.state.model_list.lock().unwrap() = Some(entries);
     }
     pub fn set_error(&self, on: bool) {
         self.state.error.store(on, Ordering::SeqCst);

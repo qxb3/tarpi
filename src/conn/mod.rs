@@ -362,6 +362,8 @@ pub struct ModelEntry {
     pub id: String,
     pub name: String,
     pub context: Option<i64>,
+    /// Maximum reply/output tokens the list entry declares, if any.
+    pub max_output: Option<i64>,
     /// Price as shown to people (`$0.15/$0.60 per M`, `free`), empty if unknown.
     pub price: String,
     /// Reasoning-effort levels the list itself says the model takes

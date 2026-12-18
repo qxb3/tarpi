@@ -456,10 +456,9 @@ impl Provider for OpenAi {
                 .unwrap_or("")
                 .to_string()
         };
-        // vLLM reports the context length it serves.
-        let n_ctx = entry
-            .and_then(|m| m.get("max_model_len"))
-            .and_then(|n| n.as_i64());
+        // vLLM reports the context length it serves; other servers use
+        // `context_length` or a related spelling in their model list.
+        let n_ctx = entry.and_then(super::openai_compat::context_of);
         Info { model, n_ctx }
     }
 

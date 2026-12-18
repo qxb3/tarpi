@@ -167,15 +167,7 @@ impl Provider for OpenRouter {
                     .and_then(|o| o.as_array())
                     .is_none_or(|outs| outs.iter().any(|x| x.as_str() == Some("text")))
             },
-            |m| {
-                m.get("context_length")
-                    .and_then(|n| n.as_f64())
-                    .or_else(|| {
-                        m.pointer("/top_provider/context_length")
-                            .and_then(|n| n.as_f64())
-                    })
-                    .map(|n| n as i64)
-            },
+            super::openai_compat::context_of,
             |m| price_of(m.get("pricing")),
         )
     }
@@ -262,7 +254,7 @@ mod tests {
             { "id": "img/only", "name": "Painter",
               "architecture": { "output_modalities": ["image"] } },
             { "id": "free/m:free", "pricing": { "prompt": "0", "completion": "0" },
-              "top_provider": { "context_length": 8192 } },
+              "top_provider": { "context_length": 8192, "max_completion_tokens": 4096 } },
             { "id": "openrouter/auto", "pricing": { "prompt": "-1", "completion": "-1" } },
             { "name": "no id" }
         ]});
@@ -274,6 +266,7 @@ mod tests {
         assert_eq!(l[0].price, "$0.15/$0.6 per M");
         assert_eq!(l[1].price, "free");
         assert_eq!(l[1].context, Some(8192));
+        assert_eq!(l[1].max_output, Some(4096));
         assert_eq!(l[2].price, "");
     }
 

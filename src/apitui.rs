@@ -224,6 +224,7 @@ impl Tui {
         {
             self.row = if self.rows.len() > 1 { 1 } else { 0 };
         }
+        self.update_model_limits();
     }
 
     /// Forget any probe in flight for the previous test: its reply can no
@@ -308,6 +309,7 @@ impl Tui {
         // new address or key (those invalidate it in `commit_edit`).
         if d.key == "model" {
             self.invalidate_probe();
+            self.update_model_limits();
         }
     }
 
@@ -523,6 +525,7 @@ impl Tui {
             self.dirty = true;
         }
         self.invalidate_probe();
+        self.update_model_limits();
         self.say("every setting is back to its default", false);
     }
 
@@ -636,6 +639,61 @@ impl Tui {
         }
     }
 
+    /// Apply the selected model's fetched context/output limits to the
+    /// slider ceilings. Without a model entry (or after switching to an
+    /// unknown model) the provider's defaults are restored.
+    fn update_model_limits(&mut self) {
+        let Some(base) = self.conn().and_then(|c| c.provider()).map(|p| p.params()) else {
+            return;
+        };
+        let current = self.current_model();
+        let (context, max_output) = if current.is_empty() {
+            (None, None)
+        } else {
+            self.cached_models()
+                .and_then(|list| list.iter().find(|m| m.id == current))
+                .map(|m| {
+                    (
+                        m.context.filter(|n| *n > 0),
+                        m.max_output.filter(|n| *n > 0),
+                    )
+                })
+                .unwrap_or((None, None))
+        };
+        let reply_limit = |base_max: Option<f64>| match (max_output, context) {
+            (Some(out), Some(ctx)) => Some(out.min(ctx)),
+            (Some(out), None) => Some(out),
+            // No declared reply limit: never let the slider exceed the
+            // model's context (or its own default ceiling when the model
+            // has a much larger window).
+            (None, Some(ctx)) => base_max.map(|m| ctx.min(m as i64)),
+            (None, None) => None,
+        };
+        for (i, mut d) in base.into_iter().enumerate() {
+            let base_max = match d.kind {
+                ParamKind::Slider { max, .. } => Some(max),
+                _ => None,
+            };
+            let limit = if d.key == "max_context" {
+                context
+            } else if matches!(d.key, "max_tokens" | "n_predict" | "num_predict") {
+                reply_limit(base_max)
+            } else {
+                None
+            };
+            if let Some(limit) = limit {
+                if let ParamKind::Slider { min, max, step, .. } = &mut d.kind {
+                    if let Some(hi) = aligned_slider_max(*min, *step, limit) {
+                        *max = hi;
+                    }
+                }
+            }
+            if let Some(slot) = self.defs.get_mut(i) {
+                *slot = d;
+            }
+        }
+    }
+
     /// Context length of the current model, when the list knows it.
     fn model_ctx(&self) -> Option<i64> {
         let cur = self.current_model();
@@ -732,6 +790,7 @@ impl Tui {
                 self.pending_effort_steps = 0;
             }
         }
+        self.update_model_limits();
     }
 
     fn open_model_picker(&mut self) {
@@ -904,6 +963,7 @@ impl Tui {
                 if old != new {
                     self.invalidate_probe();
                     self.invalidate_models();
+                    self.update_model_limits();
                     self.prefetch_models();
                 }
             }
@@ -917,6 +977,7 @@ impl Tui {
                 if old != new {
                     self.invalidate_probe();
                     self.invalidate_models();
+                    self.update_model_limits();
                     self.prefetch_models();
                 }
             }
@@ -1460,6 +1521,20 @@ fn filter_models<'a>(list: &'a [ModelEntry], filter: &str) -> Vec<&'a ModelEntry
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .collect()
+}
+
+/// Largest slider value on the grid `(min, step)` that does not exceed
+/// `limit`; `None` when the limit is below the slider's minimum.
+fn aligned_slider_max(min: f64, step: f64, limit: i64) -> Option<f64> {
+    if limit <= 0 || step <= 0.0 {
+        return None;
+    }
+    let limit = limit as f64;
+    if limit < min {
+        return None;
+    }
+    let hi = min + ((limit - min) / step).floor() * step;
+    (hi >= min).then_some(hi)
 }
 
 /// `131072` -> `131k`, `1048576` -> `1M`.
@@ -2494,6 +2569,78 @@ mod tests {
         t.on_models(2, key_a, Ok(vec![entry("own", "")]));
         assert!(!t.models_loading);
         assert_eq!(t.cached_models().unwrap()[0].id, "own");
+    }
+
+    #[test]
+    fn fetched_model_limits_raise_the_slider_maxima() {
+        let mut c = conn::Connection::new("chat", "x").unwrap();
+        c.set("model", serde_json::json!("big-model"));
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        let slider_max = |t: &Tui, key: &str| {
+            t.defs
+                .iter()
+                .find(|d| d.key == key)
+                .and_then(|d| match d.kind {
+                    ParamKind::Slider { max, .. } => Some(max),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(slider_max(&t, "max_context"), 262144.0);
+        assert_eq!(slider_max(&t, "max_tokens"), 32768.0);
+        let key = t.models_key().unwrap();
+        t.models_req = 1;
+        t.models_loading = true;
+        t.on_models(
+            1,
+            key,
+            Ok(vec![
+                ModelEntry {
+                    id: "big-model".into(),
+                    context: Some(524288),
+                    max_output: Some(65536),
+                    ..ModelEntry::default()
+                },
+                ModelEntry {
+                    id: "small-model".into(),
+                    context: Some(16384),
+                    ..ModelEntry::default()
+                },
+                ModelEntry {
+                    id: "context-only".into(),
+                    context: Some(524288),
+                    ..ModelEntry::default()
+                },
+            ]),
+        );
+        assert_eq!(slider_max(&t, "max_context"), 524288.0);
+        assert_eq!(slider_max(&t, "max_tokens"), 65536.0);
+        // Another model's limits replace them; without a declared output
+        // limit the context window is the reply ceiling.
+        t.pick_model("small-model");
+        assert_eq!(slider_max(&t, "max_context"), 16384.0);
+        assert_eq!(slider_max(&t, "max_tokens"), 16384.0);
+        // A large context without a declared output cap raises only the
+        // context ceiling; the reply ceiling stays at its default maximum.
+        t.pick_model("context-only");
+        assert_eq!(slider_max(&t, "max_context"), 524288.0);
+        assert_eq!(slider_max(&t, "max_tokens"), 32768.0);
+        // An unknown model restores the provider's default ranges.
+        t.pick_model("unknown-model");
+        assert_eq!(slider_max(&t, "max_context"), 262144.0);
+        assert_eq!(slider_max(&t, "max_tokens"), 32768.0);
+        // End on the context slider reaches the fetched model's ceiling.
+        t.pick_model("big-model");
+        let ci = t.defs.iter().position(|d| d.key == "max_context").unwrap();
+        let cd = t.defs[ci];
+        t.set_param(ci, cd.snap(1_000_000.0));
+        assert_eq!(t.conn().unwrap().params["max_context"], serde_json::json!(524288));
     }
 
     #[test]

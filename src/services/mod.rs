@@ -470,6 +470,7 @@ mod tests {
             id: "cached-model".into(),
             name: String::new(),
             context: None,
+            max_output: None,
             price: String::new(),
             efforts: Vec::new(),
             reasoning: None,
