@@ -122,6 +122,10 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | F1 | help |
 | Ctrl+C / Ctrl+D | Ctrl+C clears a non-empty draft, otherwise quits; Ctrl+D quits when empty |
 
+These are the default keys; every chat shortcut can be remapped under
+`keybinds:` in `/config` (see `docs/REFERENCE.md`). Press `?` / F1 to see the
+keys currently in use.
+
 Vim modes are on: type `qq` in INSERT to reach NORMAL. Turn them off with
 `vim: {enabled: false}` in `/config`.
 

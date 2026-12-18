@@ -160,6 +160,8 @@ Every command tarpi understood (with its arguments) and every message you sent i
 
 ### Everyday keys
 
+The table below lists the default keys. Every chat shortcut is configurable under `keybinds:` in `/config` (see [Keybinds](#keybinds)); `?` / F1 shows the keys currently in use. The menu, path and history tables in this file likewise describe the default keys.
+
 The row under the input box shows the number of messages and the token count of the whole prompt (system prompt, card, persona, examples, instruct formatting and every message — **not** trimmed to the context window).
 
 The count is exact when the connection's own tokenizer (llama.cpp's `/tokenize`) has answered; it is asked in the background whenever the chat or settings change. Until then, or with no connection, it is an estimate (characters / `chars_per_token`) shown as `~1.2k`. Backends with no tokenizer route (OpenRouter, OpenAI) show the `usage` reported with each reply, exact until the chat changes. While a reply is being written, the row stays as it was.
@@ -928,14 +930,48 @@ msg_seperator:
   # The character the line is made of: exactly one character, in quotes
   char: "╌"
 
-# Chat shortcuts. Every action can be one key or a list; omitted actions keep
-# their defaults (the keys shown here). `none` disables an action.
+# Chat shortcuts (the values below are the defaults). Remove an action to keep
+# its default, use one key or a list, or `none` to disable it.
 keybinds:
-  # send: enter
-  # newline: shift+enter
-  # stop: esc
-  # edit_last: [ctrl+p, alt+p]
-  # help: none
+  # chat
+  send: enter
+  newline: shift+enter
+  stop: esc
+  quit_or_clear: ctrl+c
+  delete_or_quit: ctrl+d
+  continue: ctrl+k
+  regenerate: ctrl+r
+  edit_last: ctrl+p
+  edit_user: ctrl+o
+  save_card: ctrl+s
+  help: f1
+  # navigation
+  swipe_prev: left
+  swipe_next: right
+  branch_prev: ctrl+left
+  branch_next: ctrl+right
+  page_up: pageup
+  page_down: pagedown
+  history_prev: up
+  history_next: down
+  complete: tab
+  menu_next: down
+  menu_prev: [up, backtab]
+  # editing
+  line_start: [home, ctrl+a]
+  line_end: [end, ctrl+e]
+  word_left: alt+left
+  word_right: alt+right
+  cursor_left: left
+  cursor_right: right
+  cursor_up: up
+  cursor_down: down
+  backspace: backspace
+  delete: delete
+  clear_line: ctrl+u
+  delete_word: ctrl+w
+  half_page_up: ctrl+u
+  half_page_down: ctrl+d
 ```
 
 - **`chars_per_token`**: characters per token when tarpi has no exact count; used to decide how much old history fits.
@@ -946,7 +982,39 @@ keybinds:
 - **`vim.enabled: false`**: removes modes and the mode tag; the box is plain text editing (Left/Right move the cursor when there's a draft, Home/End and Alt+Left/Right jump, Up/Down move through multi-line drafts or walk history on a one-line draft).
 - **`vim.normal_mode_keys`**: any sequence of 2+ characters, e.g. `jk`, typed quickly (about 0.6 s) in INSERT; the keys are removed.
 - **`vim.leader`**: `<leader>` key (default `space`; a non-alphanumeric character such as `,` or `\`, or the word `space`).
-- **`keybinds:`**: remap any chat shortcut. Each action takes one key (`send: ctrl+enter`) or a list (`edit_last: [ctrl+p, alt+p]`); `none` disables it and any action left out keeps its built-in default. Chords use `ctrl`, `alt`, `shift` plus `enter`, `esc`, `tab`, arrows, `home`, `end`, `pgup`, `pgdn`, `backspace`, `delete`, `insert`, `f1`–`f24`, `space`, `plus`, or a single character. Invalid actions/keys are refused when `/config` saves, and `?` in the help reference shows the configured keys. The full default list is written to `config.yaml` by the first run.
+- **`keybinds:`**: remap any chat shortcut. Each action takes one key (`send: ctrl+enter`) or a list (`edit_last: [ctrl+p, alt+p]`); `none` disables it and any action left out keeps its built-in default. Chords are case-insensitive: `ctrl`, `alt`, `shift` plus `enter`, `esc`, `tab`, `backtab`, arrows, `home`, `end`, `pgup`, `pgdn`, `backspace`, `delete`, `insert`, `f1`–`f24`, `space`, `plus`, or a single character. Invalid actions/keys are refused when `/config` saves, with a suggested action for typos. `?` / F1 shows the configured keys. The full default list (also in the block above) is written to `config.yaml` by the first run. See [Keybinds](#keybinds) for every action.
+
+#### Keybinds
+
+Each keybind is named after what it does. Keys are resolved by context when actions share a key: `send` accepts an open menu, `stop` closes one, `complete`/`menu_next`/`menu_prev` drive the command, path and spelling menus, and `history_*`, `cursor_*`, `menu_*` and `swipe_*` apply in their own situations. The same actions also drive the help and `/search` windows. Aliases and typos: action names are case-insensitive and `-` is accepted in place of `_`.
+
+| Action | Default | What it does |
+| --- | --- | --- |
+| `send` | `enter` | Send the message, save an edit, or accept the highlighted menu entry. |
+| `newline` | `shift+enter` | Insert a new line in the composer. |
+| `stop` | `esc` | Stop generating, cancel an edit, leave VISUAL mode, or close a menu / help / search. |
+| `quit_or_clear` | `ctrl+c` | Clear a non-empty box or command line; quit when empty. |
+| `delete_or_quit` | `ctrl+d` | Delete at the cursor; quit when the box is empty. |
+| `continue` | `ctrl+k` | Continue the last reply. |
+| `regenerate` | `ctrl+r` | Regenerate the last reply. |
+| `edit_last` | `ctrl+p` | Edit the character's last reply. |
+| `edit_user` | `ctrl+o` | Edit your own last message. |
+| `save_card` | `ctrl+s` | Save an edited greeting to the character card. |
+| `help` | `f1` | Open the searchable help reference. |
+| `swipe_prev` / `swipe_next` | `left` / `right` | Previous / next swipe or greeting, with an empty box. |
+| `branch_prev` / `branch_next` | `ctrl+left` / `ctrl+right` | Previous / next summary branch, with an empty box. |
+| `page_up` / `page_down` | `pageup` / `pagedown` | Scroll the chat up / down. |
+| `history_prev` / `history_next` | `up` / `down` | Walk message and command history in the input box. |
+| `complete` | `tab` | Open or advance command completion / spelling suggestions. |
+| `menu_next` / `menu_prev` | `down` / `up, backtab` | Next / previous menu or suggestion entry. |
+| `line_start` / `line_end` | `home, ctrl+a` / `end, ctrl+e` | Start / end of the current line. |
+| `word_left` / `word_right` | `alt+left` / `alt+right` | Move one word left / right. |
+| `cursor_left` / `cursor_right` | `left` / `right` | Move the cursor left / right. |
+| `cursor_up` / `cursor_down` | `up` / `down` | Move the cursor up / down in a multi-line draft or NORMAL/VISUAL mode. |
+| `backspace` / `delete` | `backspace` / `delete` | Delete before / at the cursor. |
+| `clear_line` | `ctrl+u` | Clear the current draft or command line. |
+| `delete_word` | `ctrl+w` | Delete the word before the cursor. |
+| `half_page_up` / `half_page_down` | `ctrl+u` / `ctrl+d` | Move half a box up / down in NORMAL/VISUAL mode. |
 - **`msg_seperator`** (`msg_separator` works too): the row between messages. `enabled: true` draws a faint line of `char` (default `╌`); `false` leaves an empty row. No line under the very last message. `char` must be exactly one visible character, in quotes. Changes apply to the open chat at once. An existing `config.yaml` is not rewritten; add the section by hand.
 - **`mouse.open_keyboard_on_tap: false`**: tarpi no longer switches mouse reporting off when tapping the box (on a phone).
 - **`mouse.tap_to_move_cursor: false`**: taps don't move the cursor.

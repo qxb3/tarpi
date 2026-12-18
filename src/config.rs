@@ -461,53 +461,56 @@ msg_seperator:
   char: \"\u{254C}\"
 
 # Keyboard shortcuts for the chat screen (the keys below are the defaults).
-# Each action takes one key or a list of keys:
+# Every action is listed; change any key, leave an action out for its default,
+# or set it to `none` to disable it. One key or a list of keys works:
 #   send: ctrl+enter
 #   edit_last: [ctrl+p, alt+p]
-#   help: none              # disable an action
+#   help: none
 # Chords: ctrl / alt / shift + a key (enter, esc, tab, up, down, left,
 # right, home, end, pgup, pgdn, backspace, delete, insert, f1..f24, space,
-# plus, or one character). Leave any action out for its default.
+# plus, or one character). Keys resolve by context: send accepts an open
+# menu, stop closes one, and the arrow/menu actions follow the cursor, menu
+# or history depending on where you are. `?` / F1 shows the current keys.
 keybinds:
   # chat
-  send: enter
-  newline: shift+enter
-  stop: esc
-  quit_or_clear: ctrl+c
-  delete_or_quit: ctrl+d
-  continue: ctrl+k
-  regenerate: ctrl+r
-  edit_last: ctrl+p
-  edit_user: ctrl+o
-  save_card: ctrl+s
-  help: f1
+  send: enter                 # send message / save edit / accept a menu
+  newline: shift+enter        # insert a new line in the composer
+  stop: esc                   # stop generating / cancel edit / close menu
+  quit_or_clear: ctrl+c       # clear non-empty box; quit when empty
+  delete_or_quit: ctrl+d      # delete at cursor; quit when empty
+  continue: ctrl+k            # continue the last reply
+  regenerate: ctrl+r          # regenerate the last reply
+  edit_last: ctrl+p           # edit the character's last reply
+  edit_user: ctrl+o           # edit your own last message
+  save_card: ctrl+s           # save an edited greeting to the card
+  help: f1                    # open the help reference
   # navigation
-  swipe_prev: left
-  swipe_next: right
-  branch_prev: ctrl+left
-  branch_next: ctrl+right
-  page_up: pageup
-  page_down: pagedown
-  history_prev: up
-  history_next: down
-  complete: tab
-  menu_next: down
-  menu_prev: [up, backtab]
+  swipe_prev: left            # previous swipe/greeting (empty box)
+  swipe_next: right           # next swipe/greeting (empty box)
+  branch_prev: ctrl+left      # previous summary branch (empty box)
+  branch_next: ctrl+right     # next summary branch (empty box)
+  page_up: pageup             # scroll chat up
+  page_down: pagedown         # scroll chat down
+  history_prev: up            # older history entry
+  history_next: down          # newer history entry
+  complete: tab               # completion / spelling suggestions
+  menu_next: down             # next completion or suggestion entry
+  menu_prev: [up, backtab]    # previous completion or suggestion entry
   # editing
-  line_start: [home, ctrl+a]
-  line_end: [end, ctrl+e]
-  word_left: alt+left
-  word_right: alt+right
-  cursor_left: left
-  cursor_right: right
-  cursor_up: up
-  cursor_down: down
-  backspace: backspace
-  delete: delete
-  clear_line: ctrl+u
-  delete_word: ctrl+w
-  half_page_up: ctrl+u
-  half_page_down: ctrl+d
+  line_start: [home, ctrl+a]  # start of line
+  line_end: [end, ctrl+e]     # end of line
+  word_left: alt+left         # move one word left
+  word_right: alt+right       # move one word right
+  cursor_left: left           # cursor left
+  cursor_right: right         # cursor right
+  cursor_up: up               # cursor up (multi-line / NORMAL mode)
+  cursor_down: down           # cursor down (multi-line / NORMAL mode)
+  backspace: backspace        # delete before cursor
+  delete: delete              # delete at cursor
+  clear_line: ctrl+u          # clear the line
+  delete_word: ctrl+w         # delete the word before cursor
+  half_page_up: ctrl+u        # half a box up (NORMAL / VISUAL)
+  half_page_down: ctrl+d      # half a box down (NORMAL / VISUAL)
 ";
 
 /// `~/.config/tarpi`: where the settings that belong to this machine live
