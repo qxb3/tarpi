@@ -193,6 +193,57 @@ impl App {
         }
     }
 
+    /// The `/models` picker closed: save a picked model to the active
+    /// connection in `api.yaml` and apply it right away (so the next reply and
+    /// the Model setting in `/api` both show it). Cancelling changes nothing.
+    pub async fn models_closed(
+        &mut self,
+        res: anyhow::Result<crate::modelpick::ModelsExit>,
+        rows: u16,
+    ) {
+        self.on_resize(rows);
+        let exit = match res {
+            Ok(exit) => exit,
+            Err(e) => {
+                self.set_status(format!("/models: {:#}", e), true);
+                return;
+            }
+        };
+        let Some(id) = exit.model else {
+            if let Some((msg, err)) = exit.note {
+                self.set_status(msg, err);
+            }
+            return;
+        };
+        let saved = self
+            .save_active_model(&exit.connection, &id, exit.entry.as_ref())
+            .await;
+        match saved {
+            Ok(msg) => {
+                self.reload_connection().await;
+                self.set_status(msg, false);
+            }
+            Err(e) => self.set_status(format!("could not save the model: {:#}", e), true),
+        }
+    }
+
+    async fn save_active_model(
+        &mut self,
+        connection: &str,
+        id: &str,
+        entry: Option<&crate::conn::ModelEntry>,
+    ) -> anyhow::Result<String> {
+        let mut store = conn::Store::load_async(&self.runtime.services).await?;
+        let idx = store
+            .connections
+            .iter()
+            .position(|c| c.name == connection)
+            .ok_or_else(|| anyhow::anyhow!("connection '{}' is no longer in api.yaml", connection))?;
+        let msg = crate::modelpick::apply_model_choice(&mut store.connections[idx], id, entry);
+        store.save_async(&self.runtime.services).await?;
+        Ok(msg)
+    }
+
     /// Use `c` from now on (with `None` there is no way to generate).
     /// The title bar then shows the connection's backend and address.
     pub fn set_connection(&mut self, c: Option<conn::Connection>) {

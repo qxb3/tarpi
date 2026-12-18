@@ -1644,6 +1644,125 @@ pub fn sc_search_and_button_hover() {
     s.stop();
 }
 
+/// `/models` is a full-screen picker for the active connection; a pick is
+/// saved to `api.yaml` at once, shown in `/api` and used by the next reply.
+pub fn sc_models_command() {
+    let mock = MockServer::start("chat", 10);
+    mock.set_models(&["mock-model", "model-a", "model-b", "other"]);
+    let (s, cfg) = launch_chat(
+        "modelscmd",
+        Some(&mock),
+        "chat",
+        None,
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+
+    // Opening /models shows the full-screen picker directly (not /api).
+    type_line(&s, "/models");
+    check(
+        s.wait_for("Pick a model", "models screen"),
+        "/models opens the model picker without opening /api",
+    );
+    check(
+        s.wait_for("model-b", "models loaded"),
+        "/models loads the active connection's models",
+    );
+    check(
+        !s.text().contains("Connections"),
+        "/models is its own full-screen picker, not the API manager",
+    );
+    check(
+        s.text().contains("Filter:"),
+        "the full-screen picker has a filter line",
+    );
+    check(
+        s.text().contains("* mock-model"),
+        "the model in use is marked with a star",
+    );
+    s.capture("models-picker");
+
+    // Ctrl+R refetches the list from the server.
+    mock.set_models(&["mock-model", "model-a", "model-b", "other", "refreshed-model"]);
+    s.key("Ctrl+R");
+    check(
+        s.wait_for("refreshed-model", "models reloaded"),
+        "Ctrl+R refetches the model list",
+    );
+
+    // Esc cancels without writing api.yaml.
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send")),
+        "Esc returns from /models to the chat",
+    );
+    check(
+        read_file(&cfg, "api.yaml").contains("model: mock-model"),
+        "cancelling /models leaves api.yaml unchanged",
+    );
+
+    // Filter and pick: saved immediately, without /api or `s`.
+    type_line(&s, "/models");
+    check(
+        s.wait_for("Pick a model", "models screen again"),
+        "/models opens again",
+    );
+    check(s.wait_for("model-b", "models loaded again"), "models load again");
+    send(&s, "b", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            let t = s.text();
+            t.contains("model-b") && !t.contains("model-a")
+        }),
+        "typing filters the model list",
+    );
+    s.capture("models-picker-filtered");
+    s.key("Enter");
+    check(
+        s.wait_for("model set to model-b", "models picked"),
+        "Enter picks the model and returns to the chat",
+    );
+    check(
+        wait_file(&cfg, "api.yaml", "model: model-b"),
+        "/models saves the picked model to api.yaml at once",
+    );
+    check(
+        !read_file(&cfg, "api.yaml").contains("model: mock-model"),
+        "the old model is replaced in api.yaml",
+    );
+
+    // The Model setting in /api shows the /models choice.
+    type_line(&s, "/api");
+    check(s.wait_for("Connections", "api opens"), "/api opens the manager");
+    check(select_label(&s, "Model", true), "Model row selected in /api");
+    check(
+        wait_row(&s, "Model", "model-b"),
+        "the Model setting in /api shows the model picked in /models",
+    );
+    s.capture("models-api-model");
+    s.key("q");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "q returns to the chat",
+    );
+
+    // The next reply uses the model chosen in /models.
+    mock.set_scripted(vec!["reply from the new model".into()]);
+    type_line(&s, "After /models");
+    check(
+        s.wait_for("reply from the new model", "reply after models"),
+        "the next reply arrives",
+    );
+    let body = mock.last_body();
+    check(
+        body.get("model").and_then(|v| v.as_str()) == Some("model-b"),
+        "the next reply sends the model chosen in /models",
+    );
+    s.stop();
+}
+
 /// A newly added connection must fetch its own `/v1/models`, even while the
 /// active connection's list is already cached in the same `/api` screen.
 pub fn sc_api_models_per_connection() {
@@ -2393,6 +2512,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_chat_mouse_keys", sc_chat_mouse_keys),
         ("interact_search_and_button_hover", sc_search_and_button_hover),
         ("interact_api_models_per_connection", sc_api_models_per_connection),
+        ("interact_models_command", sc_models_command),
         ("interact_keybinds_all", sc_keybinds_all),
         ("interact_keybind_conflict_config", sc_keybind_conflict_config),
     ]

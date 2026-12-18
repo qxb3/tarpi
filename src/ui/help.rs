@@ -143,6 +143,7 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                 entry("/note (/an)", "edit this chat's Author's Note: text, position, depth, role, interval"),
                 entry("/memory", "vector memory: switch it on, recall older messages, where they go"),
                 entry("/api", "open the API connection and sampler settings (q returns)"),
+                entry("/models", "switch the active connection's model (full-screen picker; saved at once)"),
                 entry("/formatting", "edit the context and instruct templates (q returns)"),
                 entry("/lore", "manage lorebooks: write, edit, import, switch on (q returns)"),
                 entry("/config", "edit config.yaml in a window (keybinds are saved there too)"),

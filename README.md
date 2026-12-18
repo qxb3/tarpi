@@ -84,6 +84,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | command | what it does |
 | --- | --- |
 | `/api` | backend address, model, samplers |
+| `/models` | switch the active connection's model (saved at once) |
 | `/import <card>` | add a card, lorebook or preset |
 | `/chars` | switch character (`d` deletes) |
 | `/chats` | open, create or delete chats |

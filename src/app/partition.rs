@@ -133,6 +133,8 @@ pub struct Runtime {
     pub exit_to: Option<Exit>,
     /// Set by `/api`: open the API manager after this screen.
     pub open_api: bool,
+    /// Set by `/models`: open the active connection's model picker.
+    pub open_models: bool,
     /// Set by `/formatting`: open the formatting editor after this screen.
     pub open_formatting: bool,
     /// Set by `/lore`: open the lorebook manager after this screen.

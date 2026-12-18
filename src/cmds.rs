@@ -73,6 +73,7 @@ pub const COMMANDS: &[Cmd] = &[
     cmd("note", "an", "edit the Author's Note of this chat"),
     cmd("memory", "", "vector memory: recall older messages"),
     cmd("api", "", "API connection and sampler settings"),
+    cmd("models", "", "switch the active connection's model"),
     cmd("formatting", "", "context and instruct templates"),
     cmd("lore", "", "lorebooks: write, import, switch on"),
     cmd("config", "", "edit config.yaml (applied when saved)"),
@@ -166,6 +167,12 @@ mod tests {
     fn summ_finds_summarize() {
         assert_eq!(names("summ"), vec!["summarize"]);
         assert_eq!(names("SUM"), vec!["summarize"]);
+    }
+
+    #[test]
+    fn models_is_offered() {
+        assert_eq!(names("mod"), vec!["models"]);
+        assert_eq!(matches("models")[0].desc, "switch the active connection's model");
     }
 
     #[test]

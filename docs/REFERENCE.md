@@ -91,6 +91,7 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/memory` | Vector memory settings (see [Vector memory](#vector-memory)). |
 | `/lore` | Lorebook manager (see [Lorebooks](#lorebooks)). |
 | `/api` | API settings: server address, model and samplers. Quit with `q` / Esc to return to the chat; the next reply uses what you saved. |
+| `/models` | Switch the active connection's model in the same full-screen picker as `/api`. Picking saves to `api.yaml` at once and applies to the next reply; Esc cancels. Works on connections with a server model list (Chat completions, OpenRouter, Ollama). |
 | `/formatting` | Context template, instruct template and reply cleanup (see [Formatting](#formatting)). |
 | `/config` | Open `config.yaml` in a window. Ctrl+S (or `:w`) checks the YAML, writes it and applies it at once; the window stays open, `:wq` saves and closes. A YAML mistake is reported and nothing is written. Vim modes work here, with `#` comments drawn muted. Two settings, `serve_url` and `serve_trust_all`, are only read when `serve` / `connect` start. |
 | `/new` | Start a new chat with this character (keeps the current one). |
@@ -256,6 +257,8 @@ If you don't use vim, turn it off with `vim: {enabled: false}` in `/config`: the
 
 `/api` is where you tell tarpi which model to use and how it behaves. A full-screen manager opens over the chat. Quit with `q` / Esc to return exactly where you were: same chat, scroll position, draft and swipes. Saved changes apply at once and to the next reply. On a phone, mouse reporting is switched on while the manager is open and restored afterwards.
 
+The model picker is itself a full-screen view, shared by `/api` and `/models`. `/models` opens it directly for the active connection without opening the manager; picking a model saves `api.yaml` immediately, so the next reply uses it and `/api` shows the same **Model** setting. Esc cancels without saving. On a connection without a server model list (llama.cpp, OpenAI-compatible), `/models` reports that and points to `/api`.
+
 Connections are stored in `~/.config/tarpi/api.yaml`. Replies go straight to the backend: llama.cpp's `/completion`, `/v1/completions` for OpenAI-compatible, `/v1/chat/completions` for chat completions, `/api/generate` for Ollama. The token count in the status row comes from the backend's `/tokenize` when available (OpenAI-compatible and chat completions ask only when *Count tokens on the server* is on). There is no fallback to any other API. With no active connection, sending a message shows `no API connection` and nothing is generated.
 
 The first time you open `/api`, a `local` connection (llama.cpp at `http://127.0.0.1:8080`) is created. Press `n` to add another; it asks for its kind first: **llama.cpp**, **OpenAI-compatible**, **Chat completions**, **OpenRouter** or **Ollama**.
@@ -316,7 +319,7 @@ tarpi builds the whole prompt itself (context and instruct templates) and sends 
 Talks to `POST /v1/chat/completions`, offered by llama.cpp's `/v1`, LM Studio, vLLM, KoboldCpp and hosted APIs. Use it for models only served as chat models.
 
 - **Address, API key, `t`, samplers and presets** work as for [OpenAI-compatible connections](#openai-compatible-connections).
-- **Model:** select **Model** and press Enter. tarpi fetches `GET /v1/models` into the same filterable window as OpenRouter. If the list fails or is empty, Enter uses what you typed.
+- **Model:** select **Model** and press Enter (or run `/models`). tarpi fetches `GET /v1/models` into the same full-screen picker as OpenRouter. If the list fails or is empty, Enter uses what you typed.
 - **Reasoning effort:** the `‹ effort ›` selector under **Model** (←/→ or Home/End; Enter does not type a value). Levels come from the model's `/v1/models` entry (`reasoning_efforts`, `supported_parameters: reasoning`), else from known model families (GPT-5: `minimal`–`xhigh`, Claude: `low`–`max`), else `low`/`medium`/`high`; a model that declares no reasoning gets only `auto`. `auto` sends nothing; any other level is sent as `reasoning_effort`. Picking a model that doesn't take the current level clears it back to `auto`. OpenRouter connections have the same selector (sent as `reasoning: {"effort": ...}`).
 
 **No instruct template.** tarpi sends the chat as `messages`; the server writes the model's chat template around them, so *Instruct mode* in `/formatting` is ignored. Roles say who is speaking; the **context template (story string)** is still used in full.
@@ -331,7 +334,7 @@ Talks to `POST /v1/chat/completions`, offered by llama.cpp's `/v1`, LM Studio, v
 
 The OpenAI-compatible kind preconfigured for [openrouter.ai](https://openrouter.ai): address `https://openrouter.ai/api`, API key from openrouter.ai/keys. Replies use `/v1/completions`, so **only models that still offer plain text completion work**; a chat-only model returns an error that tarpi shows.
 
-**Picking a model.** Select **Model** and press Enter. The model list needs no key.
+**Picking a model.** Select **Model** and press Enter, or run `/models` to open the same full-screen picker for the active connection. The model list needs no key.
 
 - Type to filter; every word must appear in the model's id or name (any case).
 - Up/Down, PgUp/PgDn, Home/End, the wheel or a click pick; Esc cancels.
@@ -345,7 +348,7 @@ Press `c` after picking to copy the model's context length into *Context size*, 
 
 Uses Ollama's own API, `POST /api/generate` (default `http://127.0.0.1:11434`). An API key is only for a proxy or hosted Ollama. The prompt is sent **raw**: Ollama does not wrap it in the chat template a second time.
 
-- **Model:** select **Model** and press Enter. Fetches `GET /api/tags` into the filterable window, showing size, quantization and file size. If nothing matches, Enter uses what you typed. Ollama requires a model (`model is required`).
+- **Model:** select **Model** and press Enter (or run `/models`). Fetches `GET /api/tags` into the same full-screen picker, showing size, quantization and file size. If nothing matches, Enter uses what you typed. Ollama requires a model (`model is required`).
 - **Samplers** go under Ollama's names in `options`.
 - **Context size** is sent as `num_ctx` with every request. Ollama's default window is small and it cuts the *start* of a longer prompt silently. Keep it within what the model and your memory can hold. A different value than the model was loaded with makes Ollama reload it; `t` and `c` help.
 - **Keep model loaded** is `keep_alive` (`5m`, `1h`, `-1` forever, `0` unload at once; empty = Ollama's default, 5 minutes).

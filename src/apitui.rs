@@ -6,6 +6,7 @@
 //! connection needs no changes here.
 
 use crate::conn::{self, Connection, Info, ModelEntry, ModelListKey, ParamDef, ParamKind, Store};
+use crate::modelpick::{ModelOutcome, ModelPicker, ModelsMsg, ModelUpdate};
 use crate::services::Services;
 use crate::theme;
 use crate::ui::{is_hovered, Button, Component};
@@ -31,14 +32,6 @@ type Probe = std::result::Result<Info, String>;
 
 /// A test reply: the request number that asked for it, then the result.
 type ProbeMsg = (u64, Probe);
-
-/// A fetched model list: the request number, the connection identity the
-/// fetch was for, then the list (or a message to show).
-type ModelsMsg = (
-    u64,
-    ModelListKey,
-    std::result::Result<Vec<ModelEntry>, String>,
-);
 
 // ------------------------------------------------------------------- state
 
@@ -72,12 +65,9 @@ enum Modal {
     PickKind(usize),
     /// Choosing a preset (Normal, Creative, ...) for the selected connection.
     PickPreset(usize),
-    /// Choosing the model from the backend's own list (`Provider::model_source`):
-    /// the typed filter and the highlighted entry of the matches.
-    PickModel {
-        filter: Vec<char>,
-        sel: usize,
-    },
+    /// Choosing the model from the backend's own list (`Provider::model_source`).
+    /// The filter/list state lives in the reusable full-screen `ModelPicker`.
+    PickModel,
 }
 
 struct Tui {
@@ -109,26 +99,15 @@ struct Tui {
     tx: Sender<ProbeMsg>,
     /// Request number of the latest probe; replies for older ones are dropped.
     probe_req: u64,
-    /// The last model list fetched, with the connection identity it came
-    /// from. A different connection must never reuse it.
-    models: Option<(ModelListKey, Vec<ModelEntry>)>,
-    models_loading: bool,
-    models_err: Option<String>,
-    /// Request number of the latest model-list fetch; replies for older ones
-    /// (another connection, or before an address/key edit) are dropped.
-    models_req: u64,
+    /// Reusable full-screen model picker (also used by `/models`).
+    picker: ModelPicker,
     /// Left/Right presses on the reasoning-effort selector made before the
     /// model list arrived (its levels come from the list): replayed when
     /// the list lands so the first presses are not dropped.
     pending_effort_steps: i32,
-    mtx: Sender<ModelsMsg>,
     /// Shared services: the one HTTP client and the single-flight model
     /// cache (keyed by connection identity and `conn_rev`).
     services: Arc<Services>,
-    conn_rev: u64,
-    /// Where the model picker drew its list, and the first entry shown.
-    pick_rect: Rect,
-    pick_top: usize,
     /// The pointer position from the last mouse event, for hover highlights.
     hover: Option<Position>,
 }
@@ -168,16 +147,9 @@ impl Tui {
             track_w: 0,
             tx,
             probe_req: 0,
-            models: None,
-            models_loading: false,
-            models_err: None,
-            models_req: 0,
+            picker: ModelPicker::new(services.clone(), conn_rev, mtx),
             pending_effort_steps: 0,
-            mtx,
             services,
-            conn_rev,
-            pick_rect: Rect::default(),
-            pick_top: 0,
             hover: None,
         };
         t.rebuild();
@@ -239,9 +211,7 @@ impl Tui {
     /// The fetched list itself stays keyed by connection identity; a list for
     /// another connection simply will not match `cached_models`.
     fn invalidate_models(&mut self) {
-        self.models_req = self.models_req.wrapping_add(1);
-        self.models_loading = false;
-        self.models_err = None;
+        self.picker.invalidate();
         self.pending_effort_steps = 0;
     }
 
@@ -399,11 +369,8 @@ impl Tui {
     /// Start fetching the selected connection's model list when its kind
     /// has one and the list is not in hand yet (one fetch at a time).
     fn prefetch_models(&mut self) {
-        if self.model_source().is_some()
-            && self.cached_models().is_none()
-            && !self.models_loading
-        {
-            self.load_models(false);
+        if let Some(c) = self.conn().cloned() {
+            self.picker.prefetch(&c);
         }
     }
 
@@ -612,17 +579,14 @@ impl Tui {
 
     /// Identity of the selected connection's model list (provider kind,
     /// normalised address and API key), not merely its address.
+    #[cfg(test)]
     fn models_key(&self) -> Option<ModelListKey> {
         self.conn().map(|c| c.model_list_key())
     }
 
     /// The fetched list, if it is the selected connection's.
     fn cached_models(&self) -> Option<&Vec<ModelEntry>> {
-        let key = self.models_key()?;
-        match &self.models {
-            Some((k, list)) if *k == key => Some(list),
-            _ => None,
-        }
+        self.conn().and_then(|c| self.picker.cached_for(c))
     }
 
     /// The model the connection is set to (empty = none).
@@ -706,98 +670,31 @@ impl Tui {
             .and_then(|m| m.context)
     }
 
-    /// Ids of the models matching `filter`, in list order.
-    fn match_ids(&self, filter: &[char]) -> Vec<String> {
-        let text: String = filter.iter().collect();
-        match self.cached_models() {
-            Some(list) => filter_models(list, &text)
-                .into_iter()
-                .map(|m| m.id.clone())
-                .collect(),
-            None => Vec::new(),
-        }
-    }
-
-    /// Where the current model sits among the matches (0 if it is not there).
-    fn model_pos(&self, filter: &[char]) -> usize {
-        let cur = self.current_model();
-        self.match_ids(filter)
-            .iter()
-            .position(|id| *id == cur)
-            .unwrap_or(0)
-    }
-
-    /// Fetch the selected connection's model list. `force` bypasses a fresh
-    /// cached success (Ctrl+R in the picker); ordinary prefetches reuse it.
-    fn load_models(&mut self, force: bool) {
-        let Some(c) = self.conn().cloned() else {
-            return;
-        };
-        let key = c.model_list_key();
-        self.models_req = self.models_req.wrapping_add(1);
-        let req = self.models_req;
-        self.models_loading = true;
-        self.models_err = None;
-        let tx = self.mtx.clone();
-        let services = self.services.clone();
-        let conn_rev = self.conn_rev;
-        self.services.spawn_service(async move {
-            // Single-flighted through the services model cache.
-            let res = if force {
-                services.refresh_models(&c, conn_rev).await
-            } else {
-                services.models_for(&c, conn_rev).await
-            }
-            .map(|arc| (*arc).clone());
-            let _ = tx.send((req, key, res)).await;
-        });
-    }
-
     fn on_models(
         &mut self,
         req: u64,
         key: ModelListKey,
         res: std::result::Result<Vec<ModelEntry>, String>,
     ) {
-        // A reply for an older request or another connection must not touch
-        // the selected connection's list or loading state.
-        if req != self.models_req || self.models_key().as_ref() != Some(&key) {
-            return;
-        }
-        self.models_loading = false;
-        match res {
-            Ok(list) => {
-                self.models = Some((key, list));
-                self.models_err = None;
-                // Put the highlight on the model in use, unless the person
-                // already started typing or moving.
-                let pos = if let Modal::PickModel { filter, sel } = &self.modal {
-                    if filter.is_empty() && *sel == 0 {
-                        Some(self.model_pos(filter))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                if let (Some(p), Modal::PickModel { sel, .. }) = (pos, &mut self.modal) {
-                    *sel = p;
-                }
+        match self.picker.on_result(req, key, res) {
+            ModelUpdate::Stale => {}
+            ModelUpdate::Loaded => {
                 self.replay_pending_effort();
+                self.update_model_limits();
             }
-            Err(e) => {
-                self.models_err = Some(e);
+            ModelUpdate::Failed => {
                 self.pending_effort_steps = 0;
+                self.update_model_limits();
             }
         }
-        self.update_model_limits();
     }
 
     fn open_model_picker(&mut self) {
-        self.prefetch_models();
-        let filter: Vec<char> = Vec::new();
-        let sel = self.model_pos(&filter);
-        self.modal = Modal::PickModel { filter, sel };
+        let Some(c) = self.conn().cloned() else {
+            return;
+        };
+        self.picker.begin(&c, Vec::new());
+        self.modal = Modal::PickModel;
     }
 
     /// Store `id` as the model (from the list, or typed when nothing matched).
@@ -850,29 +747,9 @@ impl Tui {
     }
 
     fn on_mouse_picker(&mut self, m: MouseEvent) {
-        let Modal::PickModel { filter, sel } = std::mem::replace(&mut self.modal, Modal::None)
-        else {
-            return;
-        };
-        let ids = self.match_ids(&filter);
-        let last = ids.len().saturating_sub(1);
-        let mut sel = sel.min(last);
-        let mut keep = true;
-        match m.kind {
-            MouseEventKind::ScrollUp => sel = sel.saturating_sub(3),
-            MouseEventKind::ScrollDown => sel = (sel + 3).min(last),
-            MouseEventKind::Down(MouseButton::Left)
-                if self.pick_rect.contains(Position::new(m.column, m.row)) => {
-                    let idx = self.pick_top + (m.row - self.pick_rect.y) as usize;
-                    if let Some(id) = ids.get(idx) {
-                        keep = false;
-                        self.pick_model(id);
-                    }
-                }
-            _ => {}
-        }
-        if keep {
-            self.modal = Modal::PickModel { filter, sel };
+        if let ModelOutcome::Pick(id) = self.picker.mouse(&m) {
+            self.modal = Modal::None;
+            self.pick_model(&id);
         }
     }
 
@@ -1266,50 +1143,14 @@ impl Tui {
                     self.modal = Modal::PickPreset(i);
                 }
             }
-            Modal::PickModel {
-                mut filter,
-                mut sel,
-            } => {
-                let ids = self.match_ids(&filter);
-                let mut keep = true;
-                match k.code {
-                    KeyCode::Esc => keep = false,
-                    KeyCode::Enter => {
-                        let typed: String = filter.iter().collect();
-                        let typed = typed.trim();
-                        // The highlighted match, or (when nothing matches) what
-                        // was typed, so a model missing from the list still works.
-                        let chosen = match ids.get(sel) {
-                            Some(id) => Some(id.clone()),
-                            None if !typed.is_empty() => Some(typed.to_string()),
-                            None => None,
-                        };
-                        if let Some(id) = chosen {
-                            keep = false;
-                            self.pick_model(&id);
-                        }
-                    }
-                    KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
-                    | KeyCode::Home | KeyCode::End => {
-                        nav_selection(&k, &mut sel, ids.len(), 10, false);
-                    }
-                    KeyCode::Char('u') if ctrl => {
-                        filter.clear();
-                        sel = 0;
-                    }
-                    KeyCode::Char('r') if ctrl => self.load_models(true),
-                    KeyCode::Char(c) if !ctrl => {
-                        filter.push(c);
-                        sel = 0;
-                    }
-                    KeyCode::Backspace => {
-                        filter.pop();
-                        sel = 0;
-                    }
-                    _ => {}
-                }
-                if keep {
-                    self.modal = Modal::PickModel { filter, sel };
+            Modal::PickModel => {
+                let Some(c) = self.conn().cloned() else {
+                    return;
+                };
+                match self.picker.key(&k, &c) {
+                    ModelOutcome::None => self.modal = Modal::PickModel,
+                    ModelOutcome::Cancel => {}
+                    ModelOutcome::Pick(id) => self.pick_model(&id),
                 }
             }
             Modal::None => self.on_key_plain(k),
@@ -1416,10 +1257,7 @@ impl Tui {
                     *cur += 1;
                 }
             }
-            Modal::PickModel { filter, sel } => {
-                filter.extend(s.chars().filter(|c| !c.is_control()));
-                *sel = 0;
-            }
+            Modal::PickModel => self.picker.paste(s),
             _ => {}
         }
     }
@@ -1430,7 +1268,7 @@ impl Tui {
         if matches!(m.kind, MouseEventKind::Moved) {
             return;
         }
-        if matches!(self.modal, Modal::PickModel { .. }) {
+        if matches!(self.modal, Modal::PickModel) {
             self.on_mouse_picker(m);
             return;
         }
@@ -1509,20 +1347,6 @@ fn clip(s: &str, w: usize) -> String {
     out
 }
 
-/// The models whose id or name has every word of `filter` (any case).
-fn filter_models<'a>(list: &'a [ModelEntry], filter: &str) -> Vec<&'a ModelEntry> {
-    let words: Vec<String> = filter
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
-    list.iter()
-        .filter(|m| {
-            let hay = format!("{} {}", m.id, m.name).to_lowercase();
-            words.iter().all(|w| hay.contains(w.as_str()))
-        })
-        .collect()
-}
-
 /// Largest slider value on the grid `(min, step)` that does not exceed
 /// `limit`; `None` when the limit is below the slider's minimum.
 fn aligned_slider_max(min: f64, step: f64, limit: i64) -> Option<f64> {
@@ -1535,17 +1359,6 @@ fn aligned_slider_max(min: f64, step: f64, limit: i64) -> Option<f64> {
     }
     let hi = min + ((limit - min) / step).floor() * step;
     (hi >= min).then_some(hi)
-}
-
-/// `131072` -> `131k`, `1048576` -> `1M`.
-fn short_ctx(n: i64) -> String {
-    if n >= 1_000_000 {
-        format!("{}M", (n + 500_000) / 1_000_000)
-    } else if n >= 1000 {
-        format!("{}k", (n + 500) / 1000)
-    } else {
-        n.to_string()
-    }
 }
 
 /// Column layout of the settings pane.
@@ -1711,6 +1524,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     let area = f.area();
     if area.width < 30 || area.height < 8 {
         f.render_widget(Paragraph::new("too small"), area);
+        return;
+    }
+    if matches!(t.modal, Modal::PickModel) {
+        if let Some(c) = t.conn().cloned() {
+            t.picker.draw(f, area, &c, t.hover);
+        }
         return;
     }
     let chunks = Layout::vertical([
@@ -1997,163 +1816,6 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         }
     }
 
-    // ---- model picker
-    let picking = if let Modal::PickModel { filter, sel } = &t.modal {
-        Some((filter.iter().collect::<String>(), *sel))
-    } else {
-        None
-    };
-    if let Some((filter_s, sel)) = picking {
-        let rect = centered(area, 100, area.height.saturating_sub(2));
-        crate::ui::modal_backdrop(f, area);
-        let inner = crate::ui::screen_panel(f, rect, "Pick a model", true);
-        let parts = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(inner);
-
-        let head = " Filter: ";
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(head, Style::default().fg(theme::accent())),
-                Span::raw(filter_s.clone()),
-            ])),
-            parts[0],
-        );
-        let cx = parts[0].x + head.chars().count() as u16 + filter_s.chars().count() as u16;
-        f.set_cursor_position((
-            cx.min(parts[0].x + parts[0].width.saturating_sub(1)),
-            parts[0].y,
-        ));
-
-        let current = t.current_model();
-        let h = parts[2].height as usize;
-        let w = parts[2].width as usize;
-        let (lines, total, all, top) = {
-            let hits: Vec<&ModelEntry> = match t.cached_models() {
-                Some(l) => filter_models(l, &filter_s),
-                None => Vec::new(),
-            };
-            let all = t.cached_models().map(|l| l.len()).unwrap_or(0);
-            let total = hits.len();
-            let sel = sel.min(total.saturating_sub(1));
-            let mut top = t.pick_top;
-            if sel < top {
-                top = sel;
-            } else if h > 0 && sel >= top + h {
-                top = sel + 1 - h;
-            }
-            top = top.min(total.saturating_sub(h));
-            let mut lines: Vec<Line> = Vec::new();
-            for (i, m) in hits.iter().enumerate().skip(top).take(h) {
-                let mut right = String::new();
-                if let Some(n) = m.context {
-                    right.push_str(&format!("{} ctx", short_ctx(n)));
-                }
-                if !m.price.is_empty() {
-                    if !right.is_empty() {
-                        right.push_str("  ");
-                    }
-                    right.push_str(&m.price);
-                }
-                let right_w = right.chars().count();
-                let show_right = right_w > 0 && w > right_w + 14;
-                let left_w = if show_right { w - right_w - 2 } else { w };
-                let star = if m.id == current { "* " } else { "" };
-                let left = clip(&format!("  {}{}", star, m.id), left_w);
-                let left = format!("{:<lw$}", left, lw = left_w);
-                let base = if i == sel {
-                    Style::default()
-                        .fg(theme::accent())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                let dim = Style::default().fg(theme::muted());
-                let mut spans = vec![Span::styled(left, base)];
-                if show_right {
-                    spans.push(Span::styled("  ", base));
-                    spans.push(Span::styled(right, dim));
-                }
-                lines.push(Line::from(spans));
-            }
-            (lines, total, all, top)
-        };
-        t.pick_top = top;
-        t.pick_rect = parts[2];
-        let sel_eff = sel.min(total.saturating_sub(1));
-        let hover_row = t
-            .hover
-            .filter(|p| parts[2].contains(*p))
-            .map(|p| (p.y.saturating_sub(parts[2].y)) as usize);
-        for (k, line) in lines.into_iter().enumerate() {
-            let row_rect = Rect::new(
-                parts[2].x,
-                parts[2].y + k as u16,
-                parts[2].width,
-                1,
-            );
-            if row_rect.y >= parts[2].y + parts[2].height {
-                break;
-            }
-            let mut button = Button::row(line)
-                .selected(top + k == sel_eff)
-                .hovered(hover_row == Some(k));
-            button.render(f, row_rect);
-        }
-
-        let (msg, color) = if t.models_loading && all == 0 {
-            (
-                " loading the model list\u{2026}".to_string(),
-                theme::warning(),
-            )
-        } else if let (Some(e), 0) = (&t.models_err, all) {
-            (
-                format!(" could not load the list: {} (Ctrl+R retries)", e),
-                theme::error(),
-            )
-        } else if total == 0 && !filter_s.trim().is_empty() {
-            (
-                format!(" no match: Enter uses '{}' as typed", filter_s.trim()),
-                theme::warning(),
-            )
-        } else {
-            (
-                format!(
-                    " {} of {} models{}",
-                    total,
-                    all,
-                    if t.models_loading {
-                        " (refreshing\u{2026})"
-                    } else {
-                        ""
-                    }
-                ),
-                theme::muted(),
-            )
-        };
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                clip(&msg, parts[1].width as usize),
-                Style::default().fg(color),
-            )),
-            parts[1],
-        );
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                clip(
-                    " \u{2191}\u{2193} select  Enter pick  Esc cancel  Ctrl+U clear  Ctrl+R reload  * = in use",
-                    parts[3].width as usize,
-                ),
-                Style::default().fg(theme::muted()),
-            )),
-            parts[3],
-        );
-    }
-
     // ---- kind picker
     if let Modal::PickKind(sel) = &t.modal {
         let kinds = conn::providers();
@@ -2321,6 +1983,7 @@ impl ApiScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modelpick::{filter_models, short_ctx};
 
     fn entry(id: &str, name: &str) -> ModelEntry {
         ModelEntry {
@@ -2382,7 +2045,7 @@ mod tests {
         // The model's list entry declares only low/high: the selector
         // offers exactly those (no guessed suggestions appended).
         let key = t.models_key().unwrap();
-        t.models = Some((
+        t.picker.models = Some((
             key,
             vec![
                 ModelEntry {
@@ -2500,13 +2163,14 @@ mod tests {
         // Pretend the fetch is already in flight: no model list yet, so
         // the selector knows only the unset/default level (or the stored
         // one below); presses must wait for the list, not be dropped.
-        t.models_loading = true;
+        t.picker.loading = true;
         assert_eq!(t.current_effort(), "");
         t.adjust(1.0);
         t.adjust(1.0);
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "", "presses wait for the model list");
         let key = t.models_key().unwrap();
+        t.picker.expected_key = Some(key.clone());
         let listed = || {
             vec![ModelEntry {
                 id: "test-model".into(),
@@ -2518,8 +2182,8 @@ mod tests {
         assert_eq!(t.current_effort(), "high", "all queued presses replayed");
         // A stored level is the only choice while the list is missing;
         // the first press must still move once the list lands.
-        t.models = None;
-        t.models_loading = true;
+        t.picker.models = None;
+        t.picker.loading = true;
         t.set_param(eidx, Value::String("low".into()));
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "low");
@@ -2527,8 +2191,8 @@ mod tests {
         assert_eq!(t.current_effort(), "medium", "first press moves off the stored level");
         // A failed fetch drops the queued press instead of replaying it
         // against some later list.
-        t.models = None;
-        t.models_loading = true;
+        t.picker.models = None;
+        t.picker.loading = true;
         t.set_param(eidx, Value::String(String::new()));
         t.adjust(-1.0);
         t.on_models(0, key, Err("offline".into()));
@@ -2555,19 +2219,20 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
         let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
-        t.models_req = 2;
-        t.models_loading = true;
+        t.picker.req = 2;
+        t.picker.expected_key = Some(key_a.clone());
+        t.picker.loading = true;
         // An older request's reply is dropped without clearing loading.
         t.on_models(1, key_a.clone(), Ok(vec![entry("stale", "")]));
-        assert!(t.models_loading, "older request leaves loading alone");
+        assert!(t.picker.loading, "older request leaves loading alone");
         assert!(t.cached_models().is_none());
         // A reply for another connection is dropped too.
         t.on_models(2, key_b, Ok(vec![entry("other-connection", "")]));
-        assert!(t.models_loading, "other connection's reply ignored");
+        assert!(t.picker.loading, "other connection's reply ignored");
         assert!(t.cached_models().is_none());
         // The current request for the current connection lands.
         t.on_models(2, key_a, Ok(vec![entry("own", "")]));
-        assert!(!t.models_loading);
+        assert!(!t.picker.loading);
         assert_eq!(t.cached_models().unwrap()[0].id, "own");
     }
 
@@ -2595,8 +2260,9 @@ mod tests {
         assert_eq!(slider_max(&t, "max_context"), 262144.0);
         assert_eq!(slider_max(&t, "max_tokens"), 32768.0);
         let key = t.models_key().unwrap();
-        t.models_req = 1;
-        t.models_loading = true;
+        t.picker.req = 1;
+        t.picker.expected_key = Some(key.clone());
+        t.picker.loading = true;
         t.on_models(
             1,
             key,

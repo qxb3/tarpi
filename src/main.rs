@@ -36,6 +36,7 @@ mod markup;
 mod loretui;
 mod memory;
 mod mirror;
+mod modelpick;
 mod note;
 mod pathcomp;
 mod persona;
@@ -118,6 +119,7 @@ enum Arrival {
         "  /one-shot       lock this chat: no editing, undo, regen, swipes, branches\n",
         "  /memory         vector memory: recall older messages of the chat\n",
         "  /api            API settings (address, model and sampler); back to the chat on quit\n",
+        "  /models         switch the active connection's model (a window; saved at once)\n",
         "  /formatting     context and instruct templates (story string, prefixes, suffixes)\n",
         "  /lore           lorebooks: write, import, edit and switch them on (a window)\n",
         "  /config         edit config.yaml in a window; applied as soon as you save\n",
@@ -456,6 +458,7 @@ enum Screen {
     Note(crate::edittui::NoteScreen),
     Memory(crate::edittui::MemoryScreen),
     Config(crate::edittui::ConfigScreen),
+    Models(crate::modelpick::ModelsScreen),
 }
 
 /// Own the terminal event stream and forward events into the UI inbox:
@@ -568,6 +571,7 @@ async fn run_tui(
         Note(crate::edittui::NoteExit),
         Memory(crate::edittui::MemoryExit),
         Config(crate::edittui::ConfigExit),
+        Models(crate::modelpick::ModelsExit),
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     // A stall must not produce a burst of back-to-back ticks trying to
@@ -639,6 +643,9 @@ async fn run_tui(
                     term.draw(|f| s.draw(f))?;
                 }
                 Screen::Config(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Models(s) => {
                     term.draw(|f| s.draw(f))?;
                 }
             }
@@ -908,6 +915,12 @@ async fn run_tui(
                                     closed = Some(Closed::Config(s.exit()));
                                 }
                             }
+                            Screen::Models(s) => {
+                                s.on_event(ev);
+                                if s.is_done() {
+                                    closed = Some(Closed::Models(s.exit()));
+                                }
+                            }
                         }
                         if needs_draw {
                             dirty = true;
@@ -937,6 +950,7 @@ async fn run_tui(
                                 Closed::Note(exit) => app.note_closed(exit, rows).await,
                                 Closed::Memory(exit) => app.memory_closed(exit, rows),
                                 Closed::Config(exit) => app.config_closed(exit, rows),
+                                Closed::Models(exit) => app.models_closed(Ok(exit), rows).await,
                             }
                             // Do not fire the ticks that piled up while a manager was open.
                             tick.reset();
@@ -986,9 +1000,16 @@ async fn run_tui(
                         }
                     }
                     Some(UiMsg::ApiModels(req, key, res)) => {
-                        if let Screen::Api(s) = &mut screen {
-                            s.on_models(req, key, res);
-                            dirty = true;
+                        match &mut screen {
+                            Screen::Api(s) => {
+                                s.on_models(req, key, res);
+                                dirty = true;
+                            }
+                            Screen::Models(s) => {
+                                s.on_models(req, key, res);
+                                dirty = true;
+                            }
+                            _ => {}
                         }
                     }
                     Some(UiMsg::ClipboardDone(Ok((how, n)))) => {
@@ -1095,6 +1116,36 @@ async fn run_tui(
                 Err(e) => {
                     let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
                     app.api_closed(Err(e), rows).await;
+                }
+            }
+            dirty = true;
+            bypass = true;
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
+        }
+        if app.runtime.open_models {
+            app.runtime.open_models = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            match crate::modelpick::ModelsScreen::new(
+                app.runtime.services.clone(),
+                app.connection_rev(),
+            ) {
+                Ok(mut s) => {
+                    let tok = app.runtime.session.child();
+                    for fut in s.forwarders(inbox_tx.clone(), tok.clone()) {
+                        app.runtime.session.spawn(fut);
+                    }
+                    screen_token = Some(tok);
+                    screen = Screen::Models(s);
+                }
+                Err(e) => {
+                    let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
+                    app.models_closed(Err(e), rows).await;
                 }
             }
             dirty = true;

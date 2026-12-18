@@ -177,6 +177,10 @@ impl App {
                     self.chat_session.input.clear();
                     self.runtime.open_api = true;
                 }
+                "models" => {
+                    self.chat_session.input.clear();
+                    self.runtime.open_models = true;
+                }
                 "formatting" | "format" => {
                     self.chat_session.input.clear();
                     self.runtime.open_formatting = true;

@@ -240,6 +240,7 @@ impl App {
                 should_quit: false,
                 exit_to: None,
                 open_api: false,
+                open_models: false,
                 open_formatting: false,
                 open_lore: false,
                 open_presets: false,
