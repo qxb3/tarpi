@@ -65,10 +65,9 @@ enum PresetField {
     SquashSystemMessages,
     ContinuePrefill,
     AssistantImpersonation,
-    ShowThoughts,
 }
 
-const PRESET_FIELDS: [PresetField; 17] = [
+const PRESET_FIELDS: [PresetField; 16] = [
     PresetField::Name,
     PresetField::ApplySamplers,
     PresetField::WiFormat,
@@ -85,7 +84,6 @@ const PRESET_FIELDS: [PresetField; 17] = [
     PresetField::SquashSystemMessages,
     PresetField::ContinuePrefill,
     PresetField::AssistantImpersonation,
-    PresetField::ShowThoughts,
 ];
 
 const PRESET_LABEL_W: usize = 34;
@@ -110,7 +108,6 @@ impl PresetField {
             PresetField::SquashSystemMessages => "Squash system messages",
             PresetField::ContinuePrefill => "Continue prefill",
             PresetField::AssistantImpersonation => "Assistant impersonation",
-            PresetField::ShowThoughts => "Show thoughts (reasoning)",
         }
     }
 
@@ -121,7 +118,6 @@ impl PresetField {
                 | PresetField::NamesBehavior
                 | PresetField::SquashSystemMessages
                 | PresetField::ContinuePrefill
-                | PresetField::ShowThoughts
         )
     }
 
@@ -154,7 +150,6 @@ impl PresetField {
                 if p.continue_prefill { "on" } else { "off" }.to_string()
             }
             PresetField::AssistantImpersonation => norm_text(&p.assistant_impersonation),
-            PresetField::ShowThoughts => if p.show_thoughts { "on" } else { "off" }.to_string(),
         }
     }
 
@@ -178,10 +173,6 @@ impl PresetField {
             PresetField::ContinuePrefill => arrows(&choice_word(
                 ON_OFF,
                 if p.continue_prefill { "on" } else { "off" },
-            )),
-            PresetField::ShowThoughts => arrows(&choice_word(
-                ON_OFF,
-                if p.show_thoughts { "on" } else { "off" },
             )),
             _ => inline_preview(&self.raw(p)),
         }
@@ -216,7 +207,6 @@ impl PresetField {
             PresetField::SquashSystemMessages => p.squash_system_messages = t.trim() == "on",
             PresetField::ContinuePrefill => p.continue_prefill = t.trim() == "on",
             PresetField::AssistantImpersonation => p.assistant_impersonation = t,
-            PresetField::ShowThoughts => p.show_thoughts = t.trim() == "on",
         }
         Ok(())
     }
@@ -240,10 +230,6 @@ impl PresetField {
             }
             PresetField::ContinuePrefill => {
                 p.continue_prefill = !p.continue_prefill;
-                true
-            }
-            PresetField::ShowThoughts => {
-                p.show_thoughts = !p.show_thoughts;
                 true
             }
             _ => false,
@@ -2074,14 +2060,7 @@ mod tests {
         assert!(PresetField::NamesBehavior.step(&mut p, -1));
         assert_eq!(p.names_behavior, -1);
 
-        // show_thoughts is exposed and toggles.
-        assert!(PRESET_FIELDS.contains(&PresetField::ShowThoughts));
         assert!(PRESET_FIELDS.contains(&PresetField::AssistantImpersonation));
-        p.show_thoughts = true;
-        assert!(PresetField::ShowThoughts.step(&mut p, 1));
-        assert!(!p.show_thoughts);
-        PresetField::ShowThoughts.set(&mut p, "on").unwrap();
-        assert!(p.show_thoughts);
     }
 
     #[test]

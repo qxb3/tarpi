@@ -112,7 +112,6 @@ fn mini_preset() -> Value {
     json!({
         "name": "MiniVoyage",
         "impersonation_prompt": "[Write your next reply from the point of view of {{user}}.]",
-        "show_thoughts": true,
         "prompts": [
             {"identifier": "vars", "name": "Variables", "role": "system",
              "content": "{{ .setting_scene = 0 }}", "marker": false},

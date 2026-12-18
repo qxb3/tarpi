@@ -317,19 +317,6 @@ impl App {
         Some(out)
     }
 
-    /// Whether reasoning is kept and shown: under a file RP preset,
-    /// its `show_thoughts`; with no preset — or the built-in `none`
-    /// preset, which is the classic prompt in preset clothing —
-    /// provider-reported reasoning is kept and shown per the
-    /// thinking-display setting (it must not vanish just because no
-    /// file preset is active).
-    pub(super) fn show_reasoning(&self) -> bool {
-        match &self.chat_session.preset {
-            Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
-            _ => true,
-        }
-    }
-
     /// An impersonation is in flight (its prompt is still building, or
     /// its stream is running): the input box belongs to it until it
     /// lands, so typing there is disabled (Esc still stops it).
@@ -604,11 +591,10 @@ impl App {
     }
 
     /// Attach this reply's reasoning to the last message (the current
-    /// swipe), per the preset's `show_thoughts` (or, with no preset / the
-    /// built-in none preset, per thinking-display: provider reasoning is
-    /// kept and the renderer decides whether to show it).
+    /// swipe). Provider reasoning is always kept; `/formatting`'s thinking
+    /// display decides whether and how it is shown.
     fn attach_reasoning(&mut self, reasoning: &str) {
-        let value = if self.show_reasoning() && !reasoning.trim().is_empty() {
+        let value = if !reasoning.trim().is_empty() {
             Some(reasoning)
         } else {
             None

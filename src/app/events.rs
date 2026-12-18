@@ -573,9 +573,8 @@ mod tests {
 
     #[tokio::test]
     async fn reasoning_is_stored_under_the_none_preset() {
-        // The built-in `none` preset is the classic prompt: it must
-        // not veto provider-reported reasoning the way a file preset
-        // with show_thoughts=false does.
+        // The built-in `none` preset must not veto provider-reported
+        // reasoning: display is controlled by `/formatting` for all presets.
         let mut a = app();
         a.chat_session.preset = Some(crate::preset::none_preset());
         let mut p = pending_with(&[("the reply", 1)]);
@@ -596,33 +595,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reasoning_is_stored_only_when_the_preset_shows_thoughts() {
-        for show in [true, false] {
-            let mut a = app();
-            let mut preset = crate::preset::Preset::default();
-            preset.name = "T".into();
-            preset.show_thoughts = show;
-            a.chat_session.preset = Some(preset);
-            let mut p = pending_with(&[("the reply", 1)]);
-            p.reveal(0, Instant::now());
-            a.runtime.jobs.set_pending(p);
-            a.on_gen_event((
-                a.runtime.jobs.id(),
-                GenEvent::Reason("because reasons".into()),
-            ))
-            .await;
-            a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
-            let last = a.chat_session.chat.messages().last().expect("reply landed");
-            let stored = crate::chat::reasoning_of(last).map(str::to_string);
-            if show {
-                assert_eq!(stored.as_deref(), Some("because reasons"));
-            } else {
-                assert_eq!(
-                    stored, None,
-                    "thoughts hidden by the preset must not be stored"
-                );
-            }
-        }
+    async fn reasoning_is_stored_under_a_file_preset() {
+        let mut a = app();
+        let mut preset = crate::preset::Preset::default();
+        preset.name = "T".into();
+        a.chat_session.preset = Some(preset);
+        let mut p = pending_with(&[("the reply", 1)]);
+        p.reveal(0, Instant::now());
+        a.runtime.jobs.set_pending(p);
+        a.on_gen_event((
+            a.runtime.jobs.id(),
+            GenEvent::Reason("because reasons".into()),
+        ))
+        .await;
+        a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
+        let last = a.chat_session.chat.messages().last().expect("reply landed");
+        assert_eq!(
+            crate::chat::reasoning_of(last),
+            Some("because reasons"),
+            "file presets store provider reasoning too"
+        );
     }
 
     #[tokio::test]
@@ -746,7 +738,6 @@ mod tests {
         let mut a = app();
         let mut p = crate::preset::Preset::default();
         p.name = "T".into();
-        p.show_thoughts = true;
         a.chat_session.preset = Some(p);
         let mut m = chat::assistant_message("Al", "the reply", "m", "t", "t");
         chat::set_reasoning(&mut m, Some("because reasons are deep"));
@@ -819,7 +810,6 @@ mod tests {
         let mut a = app();
         let mut p = crate::preset::Preset::default();
         p.name = "T".into();
-        p.show_thoughts = true;
         a.chat_session.preset = Some(p);
         let mut m = chat::assistant_message("Al", "the reply body", "m", "t", "t");
         chat::add_swipe(&mut m, "another swipe", "m", "t", "t");
@@ -991,7 +981,6 @@ mod tests {
         let mut a = app();
         let mut p = crate::preset::Preset::default();
         p.name = "T".into();
-        p.show_thoughts = true;
         a.chat_session.preset = Some(p);
         let mut p = pending_with(&[("the streamed reply", 1)]);
         p.reasoning = "streamed thoughts".to_string();

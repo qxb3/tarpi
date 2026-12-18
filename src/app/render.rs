@@ -51,8 +51,7 @@ impl App {
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
     /// a one-line `▸ thinking…` header when collapsed (the formatting
     /// default, or flipped by clicking the block), the header plus the
-    /// wrapped thoughts when expanded, nothing when hidden. Only under a
-    /// preset that shows thoughts (the storage gate, see `show_reasoning`).
+    /// wrapped thoughts when expanded, nothing when hidden.
     fn reasoning_lines(
         &self,
         render: &mut RenderState,
@@ -61,13 +60,7 @@ impl App {
         width: usize,
     ) -> Vec<Line<'static>> {
         let mode = self.thinking_mode();
-        // The built-in `none` preset is the classic prompt, not a
-        // thoughts veto: provider reasoning shows per thinking-display.
-        let preset_shows = match &self.chat_session.preset {
-            Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
-            _ => true,
-        };
-        if mode == "hidden" || !preset_shows || reasoning.trim().is_empty() {
+        if mode == "hidden" || reasoning.trim().is_empty() {
             return Vec::new();
         }
         let default_expanded = mode == "expanded";
@@ -263,10 +256,6 @@ impl App {
                 }
             };
             let markup = self.markup_mode();
-            let preset_shows = match &self.chat_session.preset {
-                Some(p) if p.id != crate::preset::NONE_ID => p.show_thoughts,
-                _ => true,
-            };
             // Every input that changes this message's drawn lines goes into
             // the key; a repeat frame (typing, scrolling, hovering, a
             // streaming reply below) reuses the lines instead of parsing the
@@ -286,7 +275,6 @@ impl App {
             markup.as_str().hash(&mut key_h);
             stored_reasoning.hash(&mut key_h);
             self.thinking_mode().hash(&mut key_h);
-            preset_shows.hash(&mut key_h);
             render.is_toggled(idx).hash(&mut key_h);
             let cache_key = key_h.finish();
             let cacheable = !has_image_syntax(&text);

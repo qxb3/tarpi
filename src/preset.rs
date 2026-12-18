@@ -52,8 +52,8 @@ pub const NONE_ID: &str = "none";
 /// The built-in default preset: the classic-prompt pieces as stock marker
 /// blocks (the system prompt and post-history come from `/system` and the
 /// card only because the `main`/`jailbreak` blocks are empty, exactly as
-/// the classic builder fills them). Switching it on stamps no samplers
-/// and stores no reasoning, like the classic prompt.
+/// the classic builder fills them). Switching it on stamps no samplers,
+/// like the classic prompt.
 fn starter_blocks() -> Vec<PromptBlock> {
     fn marker(identifier: &str, name: &str) -> PromptBlock {
         let editable_system = matches!(identifier, "main" | "jailbreak");
@@ -196,7 +196,6 @@ pub fn none_preset() -> Preset {
         wi_format: "{0}".to_string(),
         scenario_format: "{{scenario}}".to_string(),
         personality_format: "{{personality}}".to_string(),
-        show_thoughts: false,
         apply_samplers: false,
         // The classic builder never emits a new-chat prompt.
         new_chat_prompt: String::new(),
@@ -415,7 +414,6 @@ pub struct Preset {
     pub names_behavior: i64,
     pub continue_prefill: bool,
     pub squash_system_messages: bool,
-    pub show_thoughts: bool,
     pub stream_openai: bool,
     /// tarpi's own switch (not an ST field): applying this preset writes its
     /// sampler fields into the active connection (see `sampler_map`).
@@ -450,7 +448,6 @@ impl Default for Preset {
             names_behavior: 0,
             continue_prefill: false,
             squash_system_messages: false,
-            show_thoughts: true,
             stream_openai: false,
             apply_samplers: true,
             regex_scripts: Vec::new(),
@@ -506,7 +503,6 @@ const KNOWN_TOP: &[&str] = &[
     "names_behavior",
     "continue_prefill",
     "squash_system_messages",
-    "show_thoughts",
     "stream_openai",
     "tarpi_apply_samplers",
     "name",
@@ -712,6 +708,9 @@ impl Preset {
         };
         let mut extra = extras_of(v, KNOWN_TOP);
         extra.remove("extensions");
+        // Retired preset-local reasoning toggle: reasoning is now stored and
+        // shown per `/formatting`'s Thinking blocks setting for every preset.
+        extra.remove("show_thoughts");
         Preset {
             id: String::new(),
             name,
@@ -731,7 +730,6 @@ impl Preset {
             names_behavior: ji64(v, "names_behavior", 0),
             continue_prefill: jbool(v, "continue_prefill", false),
             squash_system_messages: jbool(v, "squash_system_messages", false),
-            show_thoughts: jbool(v, "show_thoughts", true),
             stream_openai: jbool(v, "stream_openai", false),
             apply_samplers: jbool(v, "tarpi_apply_samplers", true),
             regex_scripts,
@@ -799,7 +797,6 @@ impl Preset {
             "squash_system_messages".into(),
             json!(self.squash_system_messages),
         );
-        m.insert("show_thoughts".into(), json!(self.show_thoughts));
         m.insert("stream_openai".into(), json!(self.stream_openai));
         m.insert("tarpi_apply_samplers".into(), json!(self.apply_samplers));
         Value::Object(m)
@@ -2543,7 +2540,7 @@ mod tests {
             .ordered_blocks()
             .iter()
             .any(|(b, _)| b.identifier == "chatHistory"));
-        assert!(!none.show_thoughts && !none.apply_samplers);
+        assert!(!none.apply_samplers);
         // Not deletable, and refusing leaves no trace.
         assert!(remove_in(&dir, NONE_ID).is_err());
         // Saving edits is its backing store: load prefers it, the file
