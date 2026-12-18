@@ -711,7 +711,7 @@ fn field_help(f: Field) -> &'static str {
         Field::Margin => "Relative margin in percentage points. 0: use Min score as an absolute cutoff. Above 0: anchor on the best entry and accept entries within this many points of it (Min score is ignored). Left / Right steps by 5, Enter types a number.",
         Field::Results => "At most this many semantic-only lorebook entries a book may add to one prompt. Entries that match by key are still always included. Left / Right steps by 1, Enter types a number.",
         Field::TimeoutMs => "How long one embeddings request may take, in milliseconds (100 to 120000). On timeout or error tarpi falls back to keyword matching.",
-        Field::MemoryEnabled => "On: vector memory recall compares messages by meaning through its embedding connection, independently of the Lorebooks Enabled switch. Off: it uses its offline word matching. Results, Skip, Match, Depth, Role and Template stay in /memory. On error or timeout it falls back to word matching. Left / Right switches it.",
+        Field::MemoryEnabled => "On: vector memory recall compares messages by meaning through its embedding connection, independently of the Lorebooks Enabled switch. Embeddings replace word matching; they are never combined. Off, or on error/timeout, it falls back to offline word matching. Results, Skip, Match, Depth, Role and Template stay in /memory. Left / Right switches it.",
         Field::MemoryUseLorebook => "On: vector memory shares the Lorebooks URL, API key and model. Those rows are set to the Lorebooks values and locked; Timeout stays separate. Off: the copied values stay editable as a separate vector memory connection. Left / Right switches it.",
         Field::MemoryUrl => "Vector memory embeddings server URL (base or full /v1/embeddings endpoint). Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
         Field::MemoryApiKey => "Optional bearer token for a hosted vector memory embeddings endpoint. Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
@@ -945,11 +945,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         if info_y < inner.y + inner.height {
             let lines = vec![
                 Line::from(Span::styled(
-                    "  On: recall compares messages by meaning through the selected HTTP connection.",
+                    "  On: recall compares messages by meaning through the selected HTTP connection, replacing word matching.",
                     dim,
                 )),
                 Line::from(Span::styled(
-                    "  Off, unavailable or failing: it falls back to offline word matching.",
+                    "  Off, unavailable or failing: it falls back to offline word matching (never both at once).",
                     dim,
                 )),
                 Line::from(Span::styled(

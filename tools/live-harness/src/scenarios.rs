@@ -1766,65 +1766,48 @@ pub fn sc_embedding_lore() {
     s.stop();
 }
 
-pub fn sc_embedding_memory() {
-    let mock = MockServer::start("llamacpp", 10);
-    mock.set_scripted(vec!["Embedding memory reply.".into()]);
-    let port = mock.port();
-    let (s, _cfg) = launch_chat(
-        "embedmem",
-        Some(&mock),
-        "llamacpp",
-        Some(&|cfg: &Path| {
-            std::fs::write(
-                cfg.join("vector-memory.yaml"),
-                "enabled: true\nresults: 1\nrecent: 2\nmin_score: 30\ndepth: 4\nrole: system\ntemplate: \"EMBED-MEMORY {{result}}\"\n",
-            )
-            .unwrap();
-            std::fs::write(
-                cfg.join("embeddings.yaml"),
-                format!(
-                    "enabled: true\nurl: http://127.0.0.1:{port}/v1/embeddings\napi_key: \"\"\nmodel: mock-embed\nmin_score: 10\nmargin: 0\nresults: 1\ntimeout_ms: 5000\n"
-                ),
-            )
-            .unwrap();
-            let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
-            let mut lines: Vec<Value> = std::fs::read_to_string(&p)
-                .unwrap()
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect();
-            if lines.len() >= 5 {
-                lines[1]["mes"] = json!("Hello there.");
-                lines[2]["mes"] = json!("Good evening.");
-                lines[3]["mes"] =
-                    json!("The silver accordion dragon danced at dawn over the harbour.");
-                lines[4]["mes"] = json!("Nice weather.");
-            }
-            std::fs::write(
-                &p,
-                format!(
-                    "{}\n",
-                    lines
-                        .iter()
-                        .map(|l| l.to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            )
-            .unwrap();
-        }),
-        (100, 30),
-        4,
-        &["Tarpi", "Tarpi01"],
-        "",
-    );
-    type_line(&s, "dragon");
-    check(
-        s.wait_for("Embedding memory reply.", "embedding memory reply"),
-        "reply arrives with embedding vector memory enabled",
-    );
-    let emb = gen_bodies(&mock, "/v1/embeddings");
+fn seed_embedding_memory(cfg: &Path, port: u16, lorebook_enabled: bool) {
+    std::fs::write(
+        cfg.join("vector-memory.yaml"),
+        "enabled: true\nresults: 1\nrecent: 2\nmin_score: 30\ndepth: 4\nrole: system\ntemplate: \"EMBED-MEMORY {{result}}\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cfg.join("embeddings.yaml"),
+        format!(
+            "enabled: {lorebook_enabled}\nmemory_use_lorebook: true\nurl: http://127.0.0.1:{port}/v1/embeddings\napi_key: \"\"\nmodel: mock-embed\nmin_score: 10\nmargin: 0\nresults: 1\ntimeout_ms: 5000\n"
+        ),
+    )
+    .unwrap();
+    let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
+    let mut lines: Vec<Value> = std::fs::read_to_string(&p)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    if lines.len() >= 5 {
+        lines[1]["mes"] = json!("Hello there.");
+        lines[2]["mes"] = json!("Good evening.");
+        lines[3]["mes"] = json!("The silver accordion dragon danced at dawn over the harbour.");
+        lines[4]["mes"] = json!("Nice weather.");
+    }
+    std::fs::write(
+        &p,
+        format!(
+            "{}\n",
+            lines
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    )
+    .unwrap();
+}
+
+fn check_embedding_memory_prompt(mock: &MockServer, prompt: &str) {
+    let emb = gen_bodies(mock, "/v1/embeddings");
     check(
         !emb.is_empty(),
         "embedding memory endpoint received requests",
@@ -1857,14 +1840,77 @@ pub fn sc_embedding_memory() {
             "recent messages in Skip are not embedded for recall",
         );
     }
-    let bodies = gen_bodies(&mock, "/completion");
-    let prompt = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
     check(
         prompt.contains("EMBED-MEMORY")
             && prompt.contains("The silver accordion dragon danced at dawn over the harbour."),
         "embedding-recalled memory reached the chat prompt",
     );
+    check(
+        prompt.matches("EMBED-MEMORY").count() == 1,
+        "embedding memory is injected once, without a duplicate word-match note",
+    );
+}
+
+pub fn sc_embedding_memory() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Embedding memory reply.".into()]);
+    let port = mock.port();
+    let (s, _cfg) = launch_chat(
+        "embedmem",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_embedding_memory(cfg, port, true)),
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "dragon");
+    check(
+        s.wait_for("Embedding memory reply.", "embedding memory reply"),
+        "reply arrives with embedding vector memory enabled",
+    );
+    let bodies = gen_bodies(&mock, "/completion");
+    let prompt = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    check_embedding_memory_prompt(&mock, &prompt);
     s.stop();
+
+    // Vector memory embeddings also run when Lorebooks Enabled is off; it does
+    // not depend on lorebook semantic matching being switched on.
+    let mock2 = MockServer::start("llamacpp", 10);
+    mock2.set_scripted(vec!["Independent memory reply.".into()]);
+    let port2 = mock2.port();
+    let (s2, _cfg2) = launch_chat(
+        "embedmem2",
+        Some(&mock2),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_embedding_memory(cfg, port2, false)),
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s2, "dragon");
+    check(
+        s2.wait_for("Independent memory reply.", "independent memory reply"),
+        "reply arrives with vector memory embeddings but Lorebooks disabled",
+    );
+    let bodies2 = gen_bodies(&mock2, "/completion");
+    let prompt2 = bodies2
+        .last()
+        .map(|b| jstr(b, "prompt"))
+        .unwrap_or_default();
+    check(
+        prompt2.contains("EMBED-MEMORY")
+            && prompt2.contains("The silver accordion dragon danced at dawn over the harbour."),
+        "vector memory still embeds when Lorebooks Enabled is off",
+    );
+    check(
+        prompt2.matches("EMBED-MEMORY").count() == 1,
+        "standalone vector memory is injected once without a duplicate word-match note",
+    );
+    check_embedding_memory_prompt(&mock2, &prompt2);
+    s2.stop();
 }
 
 pub fn sc_api_manager() {

@@ -97,17 +97,18 @@ impl App {
                     .acquire(crate::services::Lane::Prompt, &services.stats)
                     .await;
                 let embedding_cfg = match inputs.embedding_config.clone() {
-                    Some(cfg) => Some(cfg),
-                    None => {
-                        let cfg = crate::embeddings::load_config_in(&services.root());
-                        cfg.ready().then_some(cfg)
-                    }
+                    Some(cfg) => cfg,
+                    None => crate::embeddings::load_config_in(&services.root()),
                 };
                 let mut embedding_error = None;
-                if let Some(cfg) = embedding_cfg {
+                // Lorebooks and vector memory have separate on/off switches and
+                // connections. `prepare` checks the Lorebooks Enabled switch,
+                // while `prepare_memory` checks Use embeddings + its connection,
+                // so either one can run without the other.
+                if embedding_cfg.ready() || embedding_cfg.memory_ready() {
                     let history = crate::embeddings::probe_history(
                         &inputs.history,
-                        cfg.query_mode,
+                        embedding_cfg.query_mode,
                         inputs.continue_text.as_deref(),
                         inputs.empty_send,
                     );
@@ -120,23 +121,20 @@ impl App {
                         continue_text: inputs.continue_text.clone(),
                         empty_send: inputs.empty_send,
                     };
-                    let vm = cfg
-                        .memory_enabled
-                        .then(|| crate::config::load_vector_memory_in(&services.root()));
-                    let lore_fut = crate::embeddings::prepare(&services, &cfg, probe);
+                    let lore_fut = crate::embeddings::prepare(&services, &embedding_cfg, probe);
                     let memory_fut = async {
-                        match &vm {
-                            Some(vm) => {
-                                crate::embeddings::prepare_memory(
-                                    &services,
-                                    &cfg,
-                                    vm,
-                                    &inputs.history,
-                                    inputs.continue_text.as_deref(),
-                                )
-                                .await
-                            }
-                            None => Ok(None),
+                        if embedding_cfg.memory_ready() {
+                            let vm = crate::config::load_vector_memory_in(&services.root());
+                            crate::embeddings::prepare_memory(
+                                &services,
+                                &embedding_cfg,
+                                &vm,
+                                &inputs.history,
+                                inputs.continue_text.as_deref(),
+                            )
+                            .await
+                        } else {
+                            Ok(None)
                         }
                     };
                     let (lore_res, memory_res) = tokio::join!(lore_fut, memory_fut);
