@@ -1766,6 +1766,107 @@ pub fn sc_embedding_lore() {
     s.stop();
 }
 
+pub fn sc_embedding_memory() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Embedding memory reply.".into()]);
+    let port = mock.port();
+    let (s, _cfg) = launch_chat(
+        "embedmem",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            std::fs::write(
+                cfg.join("vector-memory.yaml"),
+                "enabled: true\nresults: 1\nrecent: 2\nmin_score: 30\ndepth: 4\nrole: system\ntemplate: \"EMBED-MEMORY {{result}}\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                cfg.join("embeddings.yaml"),
+                format!(
+                    "enabled: true\nurl: http://127.0.0.1:{port}/v1/embeddings\napi_key: \"\"\nmodel: mock-embed\nmin_score: 10\nmargin: 0\nresults: 1\ntimeout_ms: 5000\n"
+                ),
+            )
+            .unwrap();
+            let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
+            let mut lines: Vec<Value> = std::fs::read_to_string(&p)
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            if lines.len() >= 5 {
+                lines[1]["mes"] = json!("Hello there.");
+                lines[2]["mes"] = json!("Good evening.");
+                lines[3]["mes"] =
+                    json!("The silver accordion dragon danced at dawn over the harbour.");
+                lines[4]["mes"] = json!("Nice weather.");
+            }
+            std::fs::write(
+                &p,
+                format!(
+                    "{}\n",
+                    lines
+                        .iter()
+                        .map(|l| l.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            )
+            .unwrap();
+        }),
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "dragon");
+    check(
+        s.wait_for("Embedding memory reply.", "embedding memory reply"),
+        "reply arrives with embedding vector memory enabled",
+    );
+    let emb = gen_bodies(&mock, "/v1/embeddings");
+    check(
+        !emb.is_empty(),
+        "embedding memory endpoint received requests",
+    );
+    check(
+        emb.iter()
+            .any(|b| b.get("input") == Some(&json!(["dragon Nice weather."]))),
+        "vector memory embeds the latest-two-message query",
+    );
+    let doc_req = emb.iter().find(|b| {
+        b.get("input").and_then(Value::as_array).is_some_and(|a| {
+            a.iter().any(|v| {
+                v.as_str() == Some("The silver accordion dragon danced at dawn over the harbour.")
+            })
+        })
+    });
+    check(
+        doc_req.is_some(),
+        "vector memory embeds older chat messages",
+    );
+    if let Some(req) = doc_req {
+        let inputs: Vec<&str> = req["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        check(
+            !inputs.contains(&"Nice weather."),
+            "recent messages in Skip are not embedded for recall",
+        );
+    }
+    let bodies = gen_bodies(&mock, "/completion");
+    let prompt = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    check(
+        prompt.contains("EMBED-MEMORY")
+            && prompt.contains("The silver accordion dragon danced at dawn over the harbour."),
+        "embedding-recalled memory reached the chat prompt",
+    );
+    s.stop();
+}
+
 pub fn sc_api_manager() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["After manager reply.".into()]);
@@ -3008,6 +3109,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "memory",
             "lore",
             "embedding_lore",
+            "embedding_memory",
             "persona",
             "system_prompt",
             "small_input_editing",
@@ -3046,7 +3148,11 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ),
     (
         "embeddings",
-        &["embedding_lore", "interact_embedding_controls"],
+        &[
+            "embedding_lore",
+            "embedding_memory",
+            "interact_embedding_controls",
+        ],
     ),
     (
         "interactions",
@@ -3108,6 +3214,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("memory", sc_memory_recall),
         ("lore", sc_lore),
         ("embedding_lore", sc_embedding_lore),
+        ("embedding_memory", sc_embedding_memory),
         ("api_manager", sc_api_manager),
         ("formatting_manager", sc_formatting_manager),
         ("config_editor", sc_config_editor),

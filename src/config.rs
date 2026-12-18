@@ -660,8 +660,9 @@ impl StorageRoot {
         self.data.as_ref().map(|d| d.join("vector-memory.yaml"))
     }
 
-    /// `embeddings.yaml`: the HTTP embedding endpoint used by lorebook
-    /// semantic matching (`/embedding`). Lives in the shared data root so
+    /// `embeddings.yaml`: the HTTP embedding endpoint settings used by
+    /// lorebook semantic matching and vector memory (`/embedding`). Lives in
+    /// the shared data root so
     /// `serve` / `connect` sync it with the other `system` files.
     pub fn embeddings_path(&self) -> Option<PathBuf> {
         self.data.as_ref().map(|d| d.join("embeddings.yaml"))

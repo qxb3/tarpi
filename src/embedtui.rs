@@ -1,11 +1,12 @@
 //! `/embedding` (`/embed`): a full-screen manager for the HTTP embedding
 //! endpoint, opened from inside a chat like `/api` and `/lore`.
 //!
-//! The window has two sections: **Lorebooks** (semantic lorebook matching,
-//! working now) and **Vector memory** (reserved for embedding-based recall;
-//! vector memory still uses its existing word matching for now). Settings save
-//! straight to `~/.config/tarpi/embeddings.yaml`, and keyword matching always
-//! remains active whether embeddings are on, off, or failing.
+//! The window has two sections: **Lorebooks** (semantic lorebook matching) and
+//! **Vector memory** (embedding-based recall for older chat messages) with its
+//! own connection, or a tick to mirror and lock onto the Lorebooks one.
+//! Settings save straight to `~/.config/tarpi/embeddings.yaml`, and
+//! keyword/word matching remains active whether embeddings are on, off, or
+//! failing.
 
 use crate::embeddings::{self, EmbeddingConfig, EmbeddingProbe};
 use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
@@ -51,6 +52,12 @@ enum Field {
     Margin,
     Results,
     TimeoutMs,
+    MemoryEnabled,
+    MemoryUseLorebook,
+    MemoryUrl,
+    MemoryApiKey,
+    MemoryModel,
+    MemoryTimeoutMs,
 }
 
 const FIELDS: [Field; 13] = [
@@ -67,6 +74,15 @@ const FIELDS: [Field; 13] = [
     Field::Margin,
     Field::Results,
     Field::TimeoutMs,
+];
+
+const MEMORY_FIELDS: [Field; 6] = [
+    Field::MemoryEnabled,
+    Field::MemoryUseLorebook,
+    Field::MemoryUrl,
+    Field::MemoryApiKey,
+    Field::MemoryModel,
+    Field::MemoryTimeoutMs,
 ];
 
 struct Tui {
@@ -124,10 +140,15 @@ impl Tui {
         self.status = Some((msg.into(), is_error));
     }
 
+    fn fields(&self) -> &'static [Field] {
+        match self.scope {
+            Scope::Lorebooks => &FIELDS,
+            Scope::Memory => &MEMORY_FIELDS,
+        }
+    }
+
     fn field(&self) -> Option<Field> {
-        (self.scope == Scope::Lorebooks)
-            .then(|| FIELDS.get(self.sel).copied())
-            .flatten()
+        self.fields().get(self.sel).copied()
     }
 
     fn set_scope(&mut self, scope: Scope) {
@@ -178,10 +199,19 @@ impl Tui {
         let Some(f) = self.field() else {
             return;
         };
-        if matches!(
-            f,
-            Field::Url | Field::ApiKey | Field::Model | Field::QueryPrefix | Field::EntryPrefix
-        ) {
+        if field_locked(&self.emb, f)
+            || matches!(
+                f,
+                Field::Url
+                    | Field::ApiKey
+                    | Field::Model
+                    | Field::MemoryUrl
+                    | Field::MemoryApiKey
+                    | Field::MemoryModel
+                    | Field::QueryPrefix
+                    | Field::EntryPrefix
+            )
+        {
             return;
         }
         let next = stepped(f, &self.emb, dir);
@@ -192,9 +222,18 @@ impl Tui {
         let Some(f) = self.field() else {
             return;
         };
+        if field_locked(&self.emb, f) {
+            self.say("using the Lorebooks connection (locked)", false);
+            return;
+        }
         if matches!(
             f,
-            Field::Enabled | Field::Query | Field::Prefixes | Field::InputType
+            Field::Enabled
+                | Field::Query
+                | Field::Prefixes
+                | Field::InputType
+                | Field::MemoryEnabled
+                | Field::MemoryUseLorebook
         ) {
             self.adjust(1);
             return;
@@ -203,6 +242,9 @@ impl Tui {
             Field::Url => self.emb.url.clone(),
             Field::ApiKey => self.emb.api_key.clone(),
             Field::Model => self.emb.model.clone(),
+            Field::MemoryUrl => self.emb.memory_url.clone(),
+            Field::MemoryApiKey => self.emb.memory_api_key.clone(),
+            Field::MemoryModel => self.emb.memory_model.clone(),
             Field::QueryPrefix => match self.emb.prefix_mode {
                 embeddings::PrefixMode::Custom => self.emb.query_prefix.clone(),
                 _ => embeddings::effective_prefixes(&self.emb).0,
@@ -215,7 +257,13 @@ impl Tui {
             Field::Margin => self.emb.margin.to_string(),
             Field::Results => self.emb.results.to_string(),
             Field::TimeoutMs => self.emb.timeout_ms.to_string(),
-            Field::Enabled | Field::Query | Field::Prefixes | Field::InputType => return,
+            Field::MemoryTimeoutMs => self.emb.memory_timeout_ms.to_string(),
+            Field::Enabled
+            | Field::Query
+            | Field::Prefixes
+            | Field::InputType
+            | Field::MemoryEnabled
+            | Field::MemoryUseLorebook => return,
         };
         let mut m = MultiEdit::open(&self.cfg, text, true);
         m.hint = Some("Enter accept  Esc cancel");
@@ -315,11 +363,9 @@ impl Tui {
             return;
         }
         self.status = None;
-        if self.scope == Scope::Memory {
-            return;
-        }
         let page = self.rows_rect.height.max(1) as usize;
-        if nav_selection(&k, &mut self.sel, FIELDS.len(), page, true) {
+        let count = self.fields().len();
+        if nav_selection(&k, &mut self.sel, count, page, true) {
             self.follow = true;
             return;
         }
@@ -392,11 +438,11 @@ impl Tui {
             return;
         }
         match m.kind {
-            MouseEventKind::ScrollUp if self.scope == Scope::Lorebooks => {
+            MouseEventKind::ScrollUp => {
                 self.follow = false;
                 self.scroll = self.scroll.saturating_sub(3);
             }
-            MouseEventKind::ScrollDown if self.scope == Scope::Lorebooks => {
+            MouseEventKind::ScrollDown => {
                 self.follow = false;
                 self.scroll += 3;
             }
@@ -409,9 +455,9 @@ impl Tui {
                     self.set_scope(Scope::Memory);
                     return;
                 }
-                if self.scope == Scope::Lorebooks && self.rows_rect.contains(pos) {
+                if self.rows_rect.contains(pos) {
                     let r = self.scroll + (m.row - self.rows_rect.y) as usize;
-                    if r < FIELDS.len() {
+                    if r < self.fields().len() {
                         let was = self.sel == r;
                         self.sel = r;
                         self.follow = true;
@@ -428,7 +474,9 @@ impl Tui {
 
     fn header_status(&self) -> &'static str {
         match self.scope {
-            Scope::Memory => "not set up yet ",
+            Scope::Memory if !self.emb.memory_enabled => "word matching ",
+            Scope::Memory if self.emb.memory_configured() => "HTTP on ",
+            Scope::Memory => "setup incomplete ",
             Scope::Lorebooks if !self.emb.enabled => "keyword keys only ",
             Scope::Lorebooks if self.emb.ready() => "HTTP on ",
             Scope::Lorebooks => "setup incomplete ",
@@ -436,24 +484,29 @@ impl Tui {
     }
 
     fn help(&self) -> String {
-        match self.scope {
-            Scope::Lorebooks => self
-                .field()
-                .map(|f| field_help(f).to_string())
-                .unwrap_or_default(),
-            Scope::Memory => {
-                "Vector memory still uses its existing word-matching settings in /memory; embedding recall is not implemented yet."
-                    .to_string()
-            }
-        }
+        self.field()
+            .map(|f| field_help(f).to_string())
+            .unwrap_or_default()
     }
 }
 
 fn numeric_field(f: Field) -> bool {
     matches!(
         f,
-        Field::MinScore | Field::Margin | Field::Results | Field::TimeoutMs
+        Field::MinScore
+            | Field::Margin
+            | Field::Results
+            | Field::TimeoutMs
+            | Field::MemoryTimeoutMs
     )
+}
+
+fn field_locked(emb: &EmbeddingConfig, f: Field) -> bool {
+    emb.memory_use_lorebook
+        && matches!(
+            f,
+            Field::MemoryUrl | Field::MemoryApiKey | Field::MemoryModel | Field::MemoryTimeoutMs
+        )
 }
 
 /// Drop everything but digits.
@@ -488,6 +541,16 @@ fn updated(f: Field, text: &str, cur: &EmbeddingConfig) -> Result<EmbeddingConfi
         Field::Url => next.url = t,
         Field::ApiKey => next.api_key = t,
         Field::Model => next.model = t,
+        Field::MemoryUrl => next.memory_url = t,
+        Field::MemoryApiKey => next.memory_api_key = t,
+        Field::MemoryModel => next.memory_model = t,
+        Field::MemoryTimeoutMs => {
+            let n = parse_number(text, "memory timeout")?;
+            if !(100..=120_000).contains(&n) {
+                return Err("memory timeout: milliseconds from 100 to 120000".to_string());
+            }
+            next.memory_timeout_ms = n as u64;
+        }
         Field::QueryPrefix => {
             next.query_prefix = text.to_string();
             next.prefix_mode = embeddings::PrefixMode::Custom;
@@ -524,7 +587,12 @@ fn updated(f: Field, text: &str, cur: &EmbeddingConfig) -> Result<EmbeddingConfi
             }
             next.timeout_ms = n as u64;
         }
-        Field::Enabled | Field::Query | Field::Prefixes | Field::InputType => {}
+        Field::Enabled
+        | Field::Query
+        | Field::Prefixes
+        | Field::InputType
+        | Field::MemoryEnabled
+        | Field::MemoryUseLorebook => {}
     }
     Ok(next)
 }
@@ -543,6 +611,8 @@ fn stepped(f: Field, cur: &EmbeddingConfig, dir: i64) -> EmbeddingConfig {
     let mut next = cur.clone();
     match f {
         Field::Enabled => next.enabled = !next.enabled,
+        Field::MemoryEnabled => next.memory_enabled = !next.memory_enabled,
+        Field::MemoryUseLorebook => next.memory_use_lorebook = !next.memory_use_lorebook,
         Field::Query => {
             next.query_mode = cycle(
                 &[embeddings::QueryMode::Latest, embeddings::QueryMode::Recent],
@@ -583,7 +653,18 @@ fn stepped(f: Field, cur: &EmbeddingConfig, dir: i64) -> EmbeddingConfig {
             next.timeout_ms =
                 ((next.timeout_ms as i64 + dir.signum() * 500).clamp(100, 120_000)) as u64
         }
-        Field::Url | Field::ApiKey | Field::Model | Field::QueryPrefix | Field::EntryPrefix => {}
+        Field::MemoryTimeoutMs => {
+            next.memory_timeout_ms =
+                ((next.memory_timeout_ms as i64 + dir.signum() * 500).clamp(100, 120_000)) as u64
+        }
+        Field::Url
+        | Field::ApiKey
+        | Field::Model
+        | Field::QueryPrefix
+        | Field::EntryPrefix
+        | Field::MemoryUrl
+        | Field::MemoryApiKey
+        | Field::MemoryModel => {}
     }
     next
 }
@@ -603,6 +684,12 @@ fn field_label(f: Field) -> &'static str {
         Field::Margin => "Relative margin (%)",
         Field::Results => "Max extra entries",
         Field::TimeoutMs => "Timeout (ms)",
+        Field::MemoryEnabled => "Use embeddings",
+        Field::MemoryUseLorebook => "Use Lorebook conn.",
+        Field::MemoryUrl => "URL",
+        Field::MemoryApiKey => "API key",
+        Field::MemoryModel => "Model",
+        Field::MemoryTimeoutMs => "Timeout (ms)",
     }
 }
 
@@ -621,6 +708,12 @@ fn field_help(f: Field) -> &'static str {
         Field::Margin => "Relative margin in percentage points. 0: use Min score as an absolute cutoff. Above 0: anchor on the best entry and accept entries within this many points of it (Min score is ignored). Left / Right steps by 5, Enter types a number.",
         Field::Results => "At most this many semantic-only lorebook entries a book may add to one prompt. Entries that match by key are still always included. Left / Right steps by 1, Enter types a number.",
         Field::TimeoutMs => "How long one embeddings request may take, in milliseconds (100 to 120000). On timeout or error tarpi falls back to keyword matching.",
+        Field::MemoryEnabled => "On: vector memory recall compares messages by meaning through its embedding connection, independently of the Lorebooks Enabled switch. Off: it uses its offline word matching. Results, Skip, Match, Depth, Role and Template stay in /memory. On error or timeout it falls back to word matching. Left / Right switches it.",
+        Field::MemoryUseLorebook => "On: vector memory shares the Lorebooks connection (URL, API key, model, timeout). Those rows mirror the Lorebooks values and are locked. Off: use a separate vector memory connection set on the rows below. Left / Right switches it.",
+        Field::MemoryUrl => "Vector memory embeddings server URL (base or full /v1/embeddings endpoint). Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
+        Field::MemoryApiKey => "Optional bearer token for a hosted vector memory embeddings endpoint. Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
+        Field::MemoryModel => "Embedding model name for vector memory. Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
+        Field::MemoryTimeoutMs => "How long one vector memory embeddings request may take, in milliseconds (100 to 120000). Locked while Use Lorebook conn. is on; untick it to edit. Left / Right steps by 500, Enter types a number.",
     }
 }
 
@@ -665,6 +758,8 @@ fn field_value(emb: &EmbeddingConfig, f: Field) -> (String, bool) {
     let (qpre, epre) = embeddings::effective_prefixes(emb);
     match f {
         Field::Enabled => (on_off(emb.enabled).to_string(), false),
+        Field::MemoryEnabled => (on_off(emb.memory_enabled).to_string(), false),
+        Field::MemoryUseLorebook => (on_off(emb.memory_use_lorebook).to_string(), false),
         Field::Url => {
             if emb.url.trim().is_empty() {
                 ("(not set)".to_string(), true)
@@ -717,20 +812,59 @@ fn field_value(emb: &EmbeddingConfig, f: Field) -> (String, bool) {
         Field::Margin => (arrows(&format!("{}%", emb.margin)), false),
         Field::Results => (arrows(&format!("{} per book", emb.results)), false),
         Field::TimeoutMs => (arrows(&format!("{} ms", emb.timeout_ms)), false),
+        Field::MemoryUrl => {
+            let v = emb.memory_connection_url();
+            if v.trim().is_empty() {
+                ("(not set)".to_string(), true)
+            } else {
+                (one_line(v), false)
+            }
+        }
+        Field::MemoryApiKey => {
+            let key = emb.memory_connection_api_key();
+            if key.trim().is_empty() {
+                ("(not set)".to_string(), true)
+            } else {
+                ("*".repeat(key.chars().count().min(16)), false)
+            }
+        }
+        Field::MemoryModel => {
+            let v = emb.memory_connection_model();
+            if v.trim().is_empty() {
+                ("(not set)".to_string(), true)
+            } else {
+                (one_line(v), false)
+            }
+        }
+        Field::MemoryTimeoutMs => {
+            let v = format!("{} ms", emb.memory_connection_timeout_ms());
+            if field_locked(emb, f) {
+                (v, false)
+            } else {
+                (arrows(&v), false)
+            }
+        }
     }
 }
 
 fn field_line(emb: &EmbeddingConfig, f: Field, selected: bool, width: usize) -> Line<'static> {
     const LABEL_W: usize = 22;
-    let (v, empty) = field_value(emb, f);
+    let (mut v, empty) = field_value(emb, f);
+    let locked = field_locked(emb, f);
+    if locked {
+        v = format!("{v} (locked)");
+    }
     let label_txt = format!("{:<w$}", clip(field_label(f), LABEL_W), w = LABEL_W);
     let v = clip(&v, width.saturating_sub(LABEL_W + 4));
-    let label_style = if selected {
+    let mut label_style = if selected {
         Style::default().add_modifier(Modifier::BOLD)
     } else {
         Style::default()
     };
-    let value_style = if empty {
+    if locked {
+        label_style = label_style.fg(theme::muted());
+    }
+    let value_style = if empty || locked {
         Style::default().fg(theme::muted())
     } else {
         Style::default()
@@ -800,33 +934,44 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     t.rows_rect = inner;
     let h = inner.height as usize;
     let w = inner.width as usize;
-    match t.scope {
-        Scope::Lorebooks => {
-            keep_row_visible(t.follow, &mut t.scroll, t.sel, t.sel, FIELDS.len(), h);
-            let end = (t.scroll + h).min(FIELDS.len());
-            for (i, &fld) in FIELDS.iter().enumerate().take(end).skip(t.scroll) {
-                let row_rect = Rect::new(inner.x, inner.y + (i - t.scroll) as u16, inner.width, 1);
-                let mut button = Button::row(field_line(&t.emb, fld, i == t.sel, w))
-                    .selected(i == t.sel)
-                    .hovered(is_hovered(row_rect, t.hover));
-                button.render(f, row_rect);
-            }
-        }
-        Scope::Memory => {
+    let fields = t.fields();
+    keep_row_visible(t.follow, &mut t.scroll, t.sel, t.sel, fields.len(), h);
+    let end = (t.scroll + h).min(fields.len());
+    for (i, &fld) in fields.iter().enumerate().take(end).skip(t.scroll) {
+        let row_rect = Rect::new(inner.x, inner.y + (i - t.scroll) as u16, inner.width, 1);
+        let mut button = Button::row(field_line(&t.emb, fld, i == t.sel, w))
+            .selected(i == t.sel)
+            .hovered(is_hovered(row_rect, t.hover));
+        button.render(f, row_rect);
+    }
+    if t.scope == Scope::Memory {
+        let info_y = inner.y + fields.len() as u16 + 1;
+        if info_y < inner.y + inner.height {
             let lines = vec![
-                Line::from(Span::styled("  Vector memory", bold)),
-                Line::from(""),
-                Line::from("  Embedding recall for vector memory is not implemented yet."),
                 Line::from(Span::styled(
-                    "  Vector memory still uses its existing word matching.",
+                    "  On: recall compares messages by meaning through the selected HTTP connection.",
                     dim,
                 )),
                 Line::from(Span::styled(
-                    "  Its embedding settings will appear on this tab later.",
+                    "  Off, unavailable or failing: it falls back to offline word matching.",
+                    dim,
+                )),
+                Line::from(Span::styled(
+                    "  Use Lorebook conn. mirrors the Lorebooks URL, API key, model and timeout; those rows are locked.",
+                    dim,
+                )),
+                Line::from(Span::styled(
+                    "  Untick it to set a separate vector memory connection. Memory tuning stays in /memory.",
                     dim,
                 )),
             ];
-            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+            let info = Rect::new(
+                inner.x,
+                info_y,
+                inner.width,
+                (inner.y + inner.height).saturating_sub(info_y),
+            );
+            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), info);
         }
     }
 
@@ -866,7 +1011,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             Scope::Lorebooks => {
                 " \u{2191}\u{2193} select  Enter edit/toggle  \u{2190}\u{2192} change  t test  Tab/1-2 section  q quit"
             }
-            Scope::Memory => " Tab / Shift+Tab or 1 / 2 section  q quit",
+            Scope::Memory => {
+                " \u{2191}\u{2193} select  Enter edit/toggle  \u{2190}\u{2192} change  Tab/1-2 section  q quit"
+            }
         };
         f.render_widget(
             Paragraph::new(Span::styled(clip(hints, area.width as usize), dim)),
@@ -1090,16 +1237,97 @@ mod tests {
     }
 
     #[test]
-    fn tab_switches_to_vector_memory_placeholder_and_back() {
+    fn tab_switches_to_vector_memory_and_toggles_embedding_use() {
         let mut t = open();
         t.on_key(key(KeyCode::Tab));
         assert_eq!(t.scope, Scope::Memory);
+        assert_eq!(t.field(), Some(Field::MemoryEnabled));
         let text = screen_text(&mut t);
-        assert!(text.contains("not implemented yet"), "{text}");
-        assert!(text.contains("existing word matching"), "{text}");
+        assert!(text.contains("Use embeddings"), "{text}");
+        assert!(text.contains("Use Lorebook conn."), "{text}");
+        assert!(text.contains("Memory tuning stays in /memory"), "{text}");
+        assert!(
+            text.contains("falls back to offline word matching"),
+            "{text}"
+        );
+        assert!(t.emb.memory_enabled);
+        t.on_key(key(KeyCode::Right));
+        assert!(!t.emb.memory_enabled);
+        t.on_key(key(KeyCode::Left));
+        assert!(t.emb.memory_enabled);
         t.on_key(key(KeyCode::Tab));
         assert_eq!(t.scope, Scope::Lorebooks);
         assert!(t.field().is_some());
+    }
+
+    #[test]
+    fn memory_connection_tick_mirrors_lorebook_values_and_locks_rows() {
+        let emb = EmbeddingConfig {
+            url: "http://lorebook.test/v1".into(),
+            api_key: "lorebook-key".into(),
+            model: "lorebook-model".into(),
+            timeout_ms: 5000,
+            memory_use_lorebook: true,
+            memory_url: "http://memory.test/v1".into(),
+            memory_api_key: "memory-key".into(),
+            memory_model: "memory-model".into(),
+            memory_timeout_ms: 2500,
+            ..EmbeddingConfig::default()
+        };
+        let mut t = Tui::with_config(&Input::default(), emb);
+        t.on_key(key(KeyCode::Char('2')));
+        let text = screen_text(&mut t);
+        assert!(text.contains("lorebook.test/v1 (locked)"), "{text}");
+        assert!(text.contains("lorebook-model (locked)"), "{text}");
+        assert!(text.contains("5000 ms (locked)"), "{text}");
+        assert!(!text.contains("memory.test"), "{text}");
+
+        // Locked connection rows ignore arrows, clicks and Enter editing.
+        t.sel = 2; // memory URL
+        t.on_key(key(KeyCode::Right));
+        t.on_key(key(KeyCode::Enter));
+        assert!(t.edit.is_none());
+        assert_eq!(
+            t.status,
+            Some(("using the Lorebooks connection (locked)".to_string(), false))
+        );
+        assert_eq!(t.emb.memory_url, "http://memory.test/v1");
+        t.sel = 5; // memory timeout
+        t.on_key(key(KeyCode::Right));
+        assert_eq!(t.emb.memory_timeout_ms, 2500);
+
+        // Unticking reveals the separate connection fields and unlocks them.
+        t.sel = 1;
+        t.on_key(key(KeyCode::Right));
+        assert!(!t.emb.memory_use_lorebook);
+        let text = screen_text(&mut t);
+        assert!(text.contains("memory.test/v1"), "{text}");
+        assert!(text.contains("memory-model"), "{text}");
+        assert!(text.contains("2500 ms"), "{text}");
+        assert!(!text.contains("(locked)"), "{text}");
+        t.sel = 5;
+        t.on_key(key(KeyCode::Right));
+        assert_eq!(t.emb.memory_timeout_ms, 3000);
+        t.sel = 2;
+        t.on_key(key(KeyCode::Enter));
+        assert!(t.edit.is_some());
+        assert_eq!(t.edit.as_ref().map(|(_, f)| *f), Some(Field::MemoryUrl));
+    }
+
+    #[test]
+    fn memory_header_uses_its_own_connection_not_the_lorebook_enabled_tick() {
+        let emb = EmbeddingConfig {
+            enabled: false,
+            memory_enabled: true,
+            url: "http://embed.test/v1".into(),
+            model: "embed-model".into(),
+            ..EmbeddingConfig::default()
+        };
+        let mut t = Tui::with_config(&Input::default(), emb);
+        t.on_key(key(KeyCode::Char('2')));
+        let text = screen_text(&mut t);
+        assert!(text.contains("HTTP on"), "{text}");
+        assert!(!text.contains("setup incomplete"), "{text}");
     }
 
     #[test]
@@ -1276,6 +1504,7 @@ mod tests {
         assert_eq!(stepped(Field::Margin, &margin, -1).margin, 0);
         let toggled = stepped(Field::Enabled, &base, 1);
         assert!(toggled.enabled);
+        assert!(!stepped(Field::MemoryEnabled, &base, 1).memory_enabled);
         assert_eq!(
             stepped(Field::Query, &base, 1).query_mode,
             embeddings::QueryMode::Recent

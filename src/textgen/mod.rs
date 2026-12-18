@@ -261,6 +261,7 @@ mod tests {
                 empty_send: false,
                 embedding_config: None,
                 semantic: None,
+                semantic_memory: None,
             })
         };
         let a = build(&hidden);
@@ -329,6 +330,7 @@ mod tests {
             empty_send: false,
             embedding_config: None,
             semantic: None,
+            semantic_memory: None,
         });
         assert_eq!(borrowed.prompt, owned.prompt);
         assert_eq!(borrowed.stop, owned.stop);

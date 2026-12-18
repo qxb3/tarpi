@@ -4,9 +4,11 @@
 //!
 //! The three parts of a vector memory, kept as small as they can be:
 //!
-//! 1. **embed**: text becomes a fixed-size vector. Here that is a hashed
-//!    bag of words (each word adds to one of `DIM` slots, then the vector is
-//!    scaled to length 1). It needs no model, no network and no extra crate.
+//! 1. **embed**: text becomes a fixed-size vector. The offline fallback is a
+//!    hashed bag of words (each word adds to one of `DIM` slots, then the
+//!    vector is scaled to length 1), needing no model, network or extra
+//!    crate. When HTTP embeddings are enabled, `embeddings::prepare_memory`
+//!    embeds the same messages through the configured endpoint instead.
 //! 2. **store**: the chat file *is* the store. The vectors are cheap to make,
 //!    so they are made again for every reply and nothing is saved.
 //! 3. **retrieve**: cosine similarity between the query vector and every
@@ -18,7 +20,9 @@
 //! tokens. `textgen::build_prompt` injects what comes back (see
 //! the `/memory` window, saved in `vector-memory.yaml`).
 //!
-//! This file has no dependencies besides `std`.
+//! This file has no dependencies besides `std` and the chat message helpers.
+
+use crate::chat;
 
 /// Size of a vector. Bigger means fewer words sharing a slot.
 pub const DIM: usize = 256;
@@ -98,6 +102,69 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// The chat messages a vector-memory lookup reads: the non-system history
+/// texts to compare, the same messages as `Name: text` for the note, and the
+/// query built from the latest two turns (plus any text being continued).
+#[derive(Debug, Clone, Default)]
+pub struct MemorySource {
+    pub texts: Vec<String>,
+    pub said: Vec<String>,
+    pub query: String,
+}
+
+/// Extract the memory-recall inputs from chat history.
+pub fn source(history: &[chat::Message], continue_text: Option<&str>) -> MemorySource {
+    // What is compared is the text alone: a speaker's name in front of every
+    // message would make all of that speaker's messages match any question
+    // that mentions the name. The name only goes into the note.
+    let mut texts = Vec::new();
+    let mut said = Vec::new();
+    for m in history.iter().filter(|m| !chat::is_system(m)) {
+        let text = chat::mes(m);
+        texts.push(text.to_string());
+        let name = chat::name(m);
+        if name.is_empty() {
+            said.push(text.to_string());
+        } else {
+            said.push(format!("{}: {}", name, text));
+        }
+    }
+    let mut query: Vec<&str> = history
+        .iter()
+        .rev()
+        .filter(|m| !chat::is_system(m))
+        .take(2)
+        .map(chat::mes)
+        .collect();
+    if let Some(t) = continue_text {
+        query.push(t);
+    }
+    MemorySource {
+        texts,
+        said,
+        query: query.join(" "),
+    }
+}
+
+/// Pick the resulting message indexes from `(index, cosine score)` pairs:
+/// best `top_k` above `min_score`, oldest first in the final list.
+pub fn pick_hits(mut scored: Vec<(usize, f32)>, top_k: usize, min_score: f32) -> Vec<usize> {
+    if top_k == 0 {
+        return Vec::new();
+    }
+    scored.retain(|(_, s)| *s >= min_score && *s > 0.0);
+    // Best first; a tie goes to the newer message.
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.0.cmp(&a.0))
+    });
+    scored.truncate(top_k);
+    let mut idx: Vec<usize> = scored.into_iter().map(|(i, _)| i).collect();
+    idx.sort_unstable();
+    idx
+}
+
 /// The `top_k` messages closest to `query`, as indexes into `messages`,
 /// oldest first. The latest `skip_recent` messages are not searched, and a
 /// message scoring below `min_score` is left out.
@@ -113,22 +180,12 @@ pub fn recall(
         return Vec::new();
     }
     let q = embed(query);
-    let mut scored: Vec<(usize, f32)> = messages[..searched]
+    let scored: Vec<(usize, f32)> = messages[..searched]
         .iter()
         .enumerate()
         .map(|(i, m)| (i, cosine(&q, &embed(m))))
-        .filter(|(_, s)| *s >= min_score && *s > 0.0)
         .collect();
-    // Best first; a tie goes to the newer message.
-    scored.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(b.0.cmp(&a.0))
-    });
-    scored.truncate(top_k);
-    let mut idx: Vec<usize> = scored.into_iter().map(|(i, _)| i).collect();
-    idx.sort_unstable();
-    idx
+    pick_hits(scored, top_k, min_score)
 }
 
 /// What a memory block looks like until the user writes their own: `{{result}}`
@@ -284,6 +341,23 @@ mod tests {
         assert_eq!(
             render("  ", &one).unwrap(),
             render(DEFAULT_TEMPLATE, &one).unwrap()
+        );
+    }
+
+    #[test]
+    fn source_extracts_texts_names_and_the_latest_two_message_query() {
+        let history = vec![
+            crate::chat::user_message("Bob", "first"),
+            crate::chat::assistant_message("Tarpi", "second", "m", "t", "t"),
+            crate::chat::user_message("Bob", "third"),
+        ];
+        let s = source(&history, Some("continued"));
+        assert_eq!(s.texts, ["first", "second", "third"]);
+        assert_eq!(s.said, ["Bob: first", "Tarpi: second", "Bob: third"]);
+        assert_eq!(s.query, "third second continued");
+        assert_eq!(
+            pick_hits(vec![(2, 0.4), (1, 0.9), (0, 0.8)], 1, 0.5),
+            vec![1]
         );
     }
 

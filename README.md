@@ -92,7 +92,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | `/system` | system prompt |
 | `/presets` | RP presets (SillyTavern Chat Completion presets) |
 | `/lore` | lorebooks |
-| `/embedding` (`/embed`) | HTTP embeddings for lorebooks (vector memory reserved for later) |
+| `/embedding` (`/embed`) | HTTP embeddings for lorebooks and vector memory |
 | `/memory` | vector memory |
 | `/note` | this chat's Author's Note |
 | `/formatting` | context and instruct templates |
@@ -221,7 +221,8 @@ device's own `api.yaml`.
   unused (the context template still applies).
 - Lorebooks use plain-text keys and no recursion; optional HTTP embeddings
   can add semantic matches (set up in `/embedding` or `/embed`). Vector
-  memory is still a word match, not embeddings.
+  memory can share the embeddings endpoint or set its own connection, with
+  offline word matching as its fallback.
 - RP presets use the global prompt order only.
 - Token counts used for trimming are estimates until the backend reports
   exact numbers.

@@ -1,22 +1,24 @@
 //! HTTP embeddings for semantic lorebook matching.
 //!
 //! This module only talks to an OpenAI-compatible `/v1/embeddings` endpoint.
-//! It is deliberately independent of the chat connection and of vector memory:
-//! lorebook entries keep their normal keyword/constant triggers, and when
-//! embeddings are enabled an entry can also fire when its enriched content is
-//! close in meaning to the current chat turn.
+//! It is independent of the chat connection: lorebook entries keep their
+//! normal keyword/constant triggers, and when embeddings are enabled an entry
+//! can also fire when its enriched content is close in meaning to the current
+//! chat turn. Vector memory can share that endpoint, or use a separate
+//! connection, for older-message recall; it falls back to its offline word
+//! match when disabled, incomplete or failing.
 //!
 //! Settings live in `~/.config/tarpi/embeddings.yaml` and are edited from the
-//! `/embedding` window (`/embed` shorthand). Entry and prompt-query vectors are
-//! cached in memory (LRU, shared `Arc` arrays) by endpoint + model + role +
-//! prefix + input type + final enriched/chunk text. `/embedding` calibration
-//! still sends its query directly to test the endpoint. An unavailable or
-//! failing endpoint simply leaves keyword matching in place and the main chat
-//! shows why.
+//! `/embedding` window (`/embed` shorthand). Entry, query and memory-message
+//! vectors are cached in memory (LRU, shared `Arc` arrays) by endpoint, model,
+//! role, prefix, input type and final enriched/chunk text. `/embedding`
+//! calibration still sends its query directly to test the endpoint. An
+//! unavailable or failing endpoint simply leaves keyword/word matching in
+//! place and the main chat shows why.
 
 use crate::character::Character;
 use crate::chat;
-use crate::config::StorageRoot;
+use crate::config::{StorageRoot, VectorMemoryConfig};
 use crate::lorebook::Lorebook;
 use crate::services::Services;
 use anyhow::{Context, Result};
@@ -96,6 +98,20 @@ pub enum InputTypeMode {
 pub struct EmbeddingConfig {
     /// Use the endpoint for semantic lorebook matching. Off by default.
     pub enabled: bool,
+    /// Also use the endpoint for vector-memory recall (`/memory`). Default
+    /// true; off keeps vector memory on its offline word matching.
+    pub memory_enabled: bool,
+    /// Vector memory shares the Lorebooks connection (URL, API key, model,
+    /// timeout). Default true; false uses the separate `memory_*` fields.
+    pub memory_use_lorebook: bool,
+    /// Separate URL for vector memory when `memory_use_lorebook` is false.
+    pub memory_url: String,
+    /// Separate bearer token for vector memory.
+    pub memory_api_key: String,
+    /// Separate model name for vector memory.
+    pub memory_model: String,
+    /// Separate request timeout for vector memory, in milliseconds.
+    pub memory_timeout_ms: u64,
     /// Base URL (`http://host:port/v1` or `http://host:port`) or a full
     /// `/v1/embeddings` endpoint.
     pub url: String,
@@ -129,6 +145,12 @@ impl Default for EmbeddingConfig {
     fn default() -> Self {
         EmbeddingConfig {
             enabled: false,
+            memory_enabled: true,
+            memory_use_lorebook: true,
+            memory_url: String::new(),
+            memory_api_key: String::new(),
+            memory_model: String::new(),
+            memory_timeout_ms: 5000,
             url: String::new(),
             api_key: String::new(),
             model: String::new(),
@@ -146,11 +168,6 @@ impl Default for EmbeddingConfig {
 }
 
 impl EmbeddingConfig {
-    /// Resolved HTTP endpoint from the configured base or full URL.
-    pub fn endpoint(&self) -> String {
-        endpoint_url(&self.url)
-    }
-
     /// URL and model are present, whether or not matching is enabled.
     pub fn configured(&self) -> bool {
         !self.url.trim().is_empty() && !self.model.trim().is_empty()
@@ -159,6 +176,49 @@ impl EmbeddingConfig {
     /// All required settings are present and matching is switched on.
     pub fn ready(&self) -> bool {
         self.enabled && self.configured()
+    }
+
+    pub fn memory_connection_url(&self) -> &str {
+        if self.memory_use_lorebook {
+            &self.url
+        } else {
+            &self.memory_url
+        }
+    }
+
+    pub fn memory_connection_api_key(&self) -> &str {
+        if self.memory_use_lorebook {
+            &self.api_key
+        } else {
+            &self.memory_api_key
+        }
+    }
+
+    pub fn memory_connection_model(&self) -> &str {
+        if self.memory_use_lorebook {
+            &self.model
+        } else {
+            &self.memory_model
+        }
+    }
+
+    pub fn memory_connection_timeout_ms(&self) -> u64 {
+        if self.memory_use_lorebook {
+            self.timeout_ms
+        } else {
+            self.memory_timeout_ms
+        }
+    }
+
+    /// Vector memory has a usable URL and model on its selected connection.
+    pub fn memory_configured(&self) -> bool {
+        !self.memory_connection_url().trim().is_empty()
+            && !self.memory_connection_model().trim().is_empty()
+    }
+
+    /// Memory embeddings are switched on and their connection is complete.
+    pub fn memory_ready(&self) -> bool {
+        self.memory_enabled && self.memory_configured()
     }
 
     fn to_yaml(&self) -> String {
@@ -274,7 +334,7 @@ fn input_type_values(model: &str) -> Option<(&'static str, &'static str)> {
 
 #[cfg(test)]
 fn wants_input_type(cfg: &EmbeddingConfig) -> bool {
-    role_input_type(cfg, EmbedRole::Query).is_some()
+    role_input_type_for(cfg, &cfg.url, &cfg.model, EmbedRole::Query).is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,10 +352,16 @@ impl EmbedRole {
     }
 }
 
-fn role_prefix(cfg: &EmbeddingConfig, role: EmbedRole) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmbedTarget {
+    Lorebooks,
+    Memory,
+}
+
+fn role_prefix_for(cfg: &EmbeddingConfig, model: &str, role: EmbedRole) -> String {
     match cfg.prefix_mode {
         PrefixMode::Auto => {
-            let (q, e) = auto_prefixes(&cfg.model);
+            let (q, e) = auto_prefixes(model);
             match role {
                 EmbedRole::Query => q.to_string(),
                 EmbedRole::Document => e.to_string(),
@@ -309,15 +375,20 @@ fn role_prefix(cfg: &EmbeddingConfig, role: EmbedRole) -> String {
     }
 }
 
-fn role_input_type(cfg: &EmbeddingConfig, role: EmbedRole) -> Option<&'static str> {
+fn role_input_type_for(
+    cfg: &EmbeddingConfig,
+    url: &str,
+    model: &str,
+    role: EmbedRole,
+) -> Option<&'static str> {
     if cfg.input_type == InputTypeMode::Off {
         return None;
     }
     let auto = cfg.input_type == InputTypeMode::Auto;
-    if auto && !is_openrouter_url(&cfg.url) {
+    if auto && !is_openrouter_url(url) {
         return None;
     }
-    let values = input_type_values(&cfg.model);
+    let values = input_type_values(model);
     if auto && values.is_none() {
         return None;
     }
@@ -326,6 +397,11 @@ fn role_input_type(cfg: &EmbeddingConfig, role: EmbedRole) -> Option<&'static st
         EmbedRole::Query => query,
         EmbedRole::Document => document,
     })
+}
+
+#[cfg(test)]
+fn role_input_type(cfg: &EmbeddingConfig, role: EmbedRole) -> Option<&'static str> {
+    role_input_type_for(cfg, &cfg.url, &cfg.model, role)
 }
 
 fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
@@ -364,17 +440,39 @@ struct CacheKey {
 struct RoleSpec {
     endpoint: String,
     model: String,
+    api_key: String,
+    timeout_ms: u64,
     prefix: String,
     input_type: Option<&'static str>,
     scope: CacheKey,
 }
 
 impl RoleSpec {
-    fn new(cfg: &EmbeddingConfig, role: EmbedRole) -> RoleSpec {
-        let endpoint = cfg.endpoint();
-        let model = cfg.model.trim().to_string();
-        let prefix = role_prefix(cfg, role);
-        let input_type = role_input_type(cfg, role);
+    fn new(cfg: &EmbeddingConfig, target: EmbedTarget, role: EmbedRole) -> RoleSpec {
+        let (url, api_key, model, timeout_ms) = match target {
+            EmbedTarget::Lorebooks => (
+                cfg.url.as_str(),
+                cfg.api_key.as_str(),
+                cfg.model.as_str(),
+                cfg.timeout_ms,
+            ),
+            EmbedTarget::Memory if cfg.memory_use_lorebook => (
+                cfg.url.as_str(),
+                cfg.api_key.as_str(),
+                cfg.model.as_str(),
+                cfg.timeout_ms,
+            ),
+            EmbedTarget::Memory => (
+                cfg.memory_url.as_str(),
+                cfg.memory_api_key.as_str(),
+                cfg.memory_model.as_str(),
+                cfg.memory_timeout_ms,
+            ),
+        };
+        let endpoint = endpoint_url(url);
+        let model = model.trim().to_string();
+        let prefix = role_prefix_for(cfg, &model, role);
+        let input_type = role_input_type_for(cfg, url, &model, role);
         let parts = [
             endpoint.as_str(),
             model.as_str(),
@@ -390,6 +488,8 @@ impl RoleSpec {
         RoleSpec {
             endpoint,
             model,
+            api_key: api_key.trim().to_string(),
+            timeout_ms,
             prefix,
             input_type,
             scope,
@@ -501,6 +601,15 @@ impl EmbeddingCache {
             .map
             .len()
     }
+}
+
+/// Embedding-recall result for vector memory, passed to the synchronous
+/// prompt builder. `injection` is `None` when embedding recall ran and found
+/// no match (so the builder must not fall back to word matching for that
+/// prompt).
+#[derive(Clone, Debug, Default)]
+pub struct SemanticMemory {
+    pub injection: Option<(usize, u8, String)>,
 }
 
 /// Precomputed semantic scores available to the synchronous prompt builder.
@@ -895,13 +1004,15 @@ pub async fn calibrate(
         embed_texts_role(
             &services.http,
             cfg,
-            std::slice::from_ref(&query_input),
+            EmbedTarget::Lorebooks,
             EmbedRole::Query,
+            std::slice::from_ref(&query_input),
         ),
         embed_cached(
             &services.http,
             &services.embeddings,
             cfg,
+            EmbedTarget::Lorebooks,
             EmbedRole::Document,
             &flat,
         )
@@ -1005,6 +1116,7 @@ pub async fn prepare(
             &services.http,
             &services.embeddings,
             cfg,
+            EmbedTarget::Lorebooks,
             EmbedRole::Document,
             &flat,
         ),
@@ -1012,6 +1124,7 @@ pub async fn prepare(
             &services.http,
             &services.embeddings,
             cfg,
+            EmbedTarget::Lorebooks,
             EmbedRole::Query,
             &query_texts,
         )
@@ -1043,6 +1156,99 @@ pub async fn prepare(
         margin: (cfg.margin.min(100) as f32) / 100.0,
         max_results: cfg.results,
     }))
+}
+
+/// Prepare embedding-backed vector-memory recall for one prompt. `Ok(None)`
+/// means vector memory should use its offline word recall (embeddings off,
+/// memory embeddings switched off, or nothing to search); `Ok(Some(_))` is
+/// the recall result, whose `injection` may still be `None` when no old
+/// message cleared the threshold.
+pub async fn prepare_memory(
+    services: &Services,
+    cfg: &EmbeddingConfig,
+    vm: &VectorMemoryConfig,
+    history: &[chat::Message],
+    continue_text: Option<&str>,
+) -> Result<Option<SemanticMemory>, String> {
+    if !cfg.memory_ready() || !vm.enabled || vm.results == 0 {
+        return Ok(None);
+    }
+    let source = crate::memory::source(history, continue_text);
+    let searched = source.texts.len().saturating_sub(vm.recent.max(2));
+    if searched == 0 || source.query.trim().is_empty() {
+        return Ok(Some(SemanticMemory { injection: None }));
+    }
+    let mut docs: Vec<(usize, Vec<String>)> = Vec::new();
+    for (index, text) in source.texts[..searched].iter().enumerate() {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let chunks = chunk_text_with_limit(text, MAX_EMBED_CHARS);
+        if !chunks.is_empty() {
+            docs.push((index, chunks));
+        }
+    }
+    if docs.is_empty() {
+        return Ok(Some(SemanticMemory { injection: None }));
+    }
+    let mut flat = Vec::new();
+    let mut spans = Vec::with_capacity(docs.len());
+    for (index, chunks) in docs {
+        let start = flat.len();
+        flat.extend(chunks);
+        spans.push((index, start, flat.len()));
+    }
+    let query_input = truncate_embed_tail(&source.query);
+    let query_texts = [query_input];
+    let (vectors, query_vectors) = tokio::try_join!(
+        embed_cached(
+            &services.http,
+            &services.embeddings,
+            cfg,
+            EmbedTarget::Memory,
+            EmbedRole::Document,
+            &flat,
+        ),
+        embed_cached(
+            &services.http,
+            &services.embeddings,
+            cfg,
+            EmbedTarget::Memory,
+            EmbedRole::Query,
+            &query_texts,
+        )
+    )?;
+    let query_vector = query_vectors
+        .into_iter()
+        .next()
+        .ok_or_else(|| "embedding response had no vector".to_string())?;
+    if let Some(vector) = vectors.iter().find(|v| v.len() != query_vector.len()) {
+        return Err(format!(
+            "embedding dimensions do not match: query has {}, memory has {}",
+            query_vector.len(),
+            vector.len()
+        ));
+    }
+    let scored: Vec<(usize, f32)> = spans
+        .into_iter()
+        .filter_map(|(index, start, end)| {
+            let best = vectors[start..end]
+                .iter()
+                .filter_map(|v| similarity(query_vector.as_ref(), v.as_ref()))
+                .fold(f32::NEG_INFINITY, f32::max);
+            best.is_finite().then_some((index, best))
+        })
+        .collect();
+    let hits = crate::memory::pick_hits(scored, vm.results, vm.min_score.min(100) as f32 / 100.0);
+    let lines: Vec<String> = hits.into_iter().map(|i| source.said[i].clone()).collect();
+    let injection = crate::memory::render(&vm.template, &lines).map(|text| {
+        (
+            vm.depth,
+            crate::note::parse_role(&vm.role).unwrap_or(0),
+            text,
+        )
+    });
+    Ok(Some(SemanticMemory { injection }))
 }
 
 #[derive(Default)]
@@ -1230,13 +1436,14 @@ async fn embed_cached(
     http: &reqwest::Client,
     cache: &EmbeddingCache,
     cfg: &EmbeddingConfig,
+    target: EmbedTarget,
     role: EmbedRole,
     texts: &[String],
 ) -> Result<Vec<Arc<[f32]>>, String> {
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let spec = RoleSpec::new(cfg, role);
+    let spec = RoleSpec::new(cfg, target, role);
     let mut out: Vec<Option<Arc<[f32]>>> = vec![None; texts.len()];
     let mut miss_texts: Vec<&str> = Vec::new();
     let mut key_to_miss: HashMap<CacheKey, usize> = HashMap::new();
@@ -1258,7 +1465,7 @@ async fn embed_cached(
         }
     }
     if !miss_texts.is_empty() {
-        let got = embed_texts_spec(http, cfg, &spec, &miss_texts).await?;
+        let got = embed_texts_spec(http, &spec, &miss_texts).await?;
         if got.len() != miss_texts.len() {
             return Err("embedding response missing".to_string());
         }
@@ -1287,7 +1494,6 @@ async fn embed_cached(
 /// the role prefix and optional `input_type`, then parse the returned vectors.
 async fn embed_texts_spec(
     http: &reqwest::Client,
-    cfg: &EmbeddingConfig,
     spec: &RoleSpec,
     texts: &[&str],
 ) -> Result<Vec<Vec<f32>>, String> {
@@ -1304,7 +1510,7 @@ async fn embed_texts_spec(
             }
         })
         .collect();
-    let timeout = Duration::from_millis(cfg.timeout_ms.clamp(100, 120_000));
+    let timeout = Duration::from_millis(spec.timeout_ms.clamp(100, 120_000));
     let mut out = Vec::with_capacity(prepared.len());
     for chunk in prepared.chunks(BATCH_SIZE) {
         let mut body = json!({
@@ -1315,9 +1521,8 @@ async fn embed_texts_spec(
             body["input_type"] = json!(kind);
         }
         let mut req = http.post(&spec.endpoint).timeout(timeout).json(&body);
-        let key = cfg.api_key.trim();
-        if !key.is_empty() {
-            req = req.bearer_auth(key);
+        if !spec.api_key.is_empty() {
+            req = req.bearer_auth(&spec.api_key);
         }
         let resp = req
             .send()
@@ -1348,15 +1553,16 @@ async fn embed_texts_spec(
 async fn embed_texts_role(
     http: &reqwest::Client,
     cfg: &EmbeddingConfig,
-    texts: &[String],
+    target: EmbedTarget,
     role: EmbedRole,
+    texts: &[String],
 ) -> Result<Vec<Vec<f32>>, String> {
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let spec = RoleSpec::new(cfg, role);
+    let spec = RoleSpec::new(cfg, target, role);
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-    embed_texts_spec(http, cfg, &spec, &refs).await
+    embed_texts_spec(http, &spec, &refs).await
 }
 
 /// Send query texts to the configured endpoint (test-friendly wrapper; prompt
@@ -1367,7 +1573,7 @@ pub async fn embed_texts(
     cfg: &EmbeddingConfig,
     texts: &[String],
 ) -> Result<Vec<Vec<f32>>, String> {
-    embed_texts_role(http, cfg, texts, EmbedRole::Query).await
+    embed_texts_role(http, cfg, EmbedTarget::Lorebooks, EmbedRole::Query, texts).await
 }
 
 fn error_detail(body: &str) -> String {
@@ -1469,6 +1675,12 @@ mod tests {
         assert!(!load_config_in(&root).enabled);
         let cfg = EmbeddingConfig {
             enabled: true,
+            memory_enabled: false,
+            memory_use_lorebook: false,
+            memory_url: "http://127.0.0.1:9090/v1".into(),
+            memory_api_key: "memory-secret".into(),
+            memory_model: "other-embed".into(),
+            memory_timeout_ms: 900,
             url: "http://127.0.0.1:8081/v1".into(),
             api_key: "secret".into(),
             model: "nomic-embed-text".into(),
@@ -1498,6 +1710,7 @@ mod tests {
         assert_eq!(cfg.entry_prefix, "");
         assert_eq!(cfg.input_type, InputTypeMode::Auto);
         assert_eq!(cfg.margin, 0);
+        assert!(cfg.memory_enabled);
     }
 
     #[test]
@@ -1848,7 +2061,9 @@ mod tests {
             model: "m".into(),
             ..EmbeddingConfig::default()
         };
-        let key = |cfg: &EmbeddingConfig, role, text| RoleSpec::new(cfg, role).cache_key(text);
+        let key = |cfg: &EmbeddingConfig, role, text| {
+            RoleSpec::new(cfg, EmbedTarget::Lorebooks, role).cache_key(text)
+        };
         let base = key(&cfg, EmbedRole::Document, "enriched chunk");
         assert_eq!(base, key(&cfg, EmbedRole::Document, "enriched chunk"));
         assert_ne!(base, key(&cfg, EmbedRole::Query, "enriched chunk"));
@@ -1867,6 +2082,57 @@ mod tests {
         let mut model = cfg.clone();
         model.model = "other".into();
         assert_ne!(base, key(&model, EmbedRole::Document, "enriched chunk"));
+    }
+
+    #[test]
+    fn memory_connection_follows_tick_or_uses_its_own_fields() {
+        let mut cfg = EmbeddingConfig {
+            url: "http://lorebook.test/v1".into(),
+            api_key: "lb-key".into(),
+            model: "lb-model".into(),
+            timeout_ms: 5000,
+            memory_url: "http://memory.test/v1".into(),
+            memory_api_key: "mem-key".into(),
+            memory_model: "mem-model".into(),
+            memory_timeout_ms: 2500,
+            memory_use_lorebook: true,
+            ..EmbeddingConfig::default()
+        };
+        let shared = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
+        assert_eq!(shared.endpoint, "http://lorebook.test/v1/embeddings");
+        assert_eq!(shared.model, "lb-model");
+        assert_eq!(shared.api_key, "lb-key");
+        assert_eq!(shared.timeout_ms, 5000);
+        assert_eq!(cfg.memory_connection_url(), "http://lorebook.test/v1");
+        assert_eq!(cfg.memory_connection_model(), "lb-model");
+        assert_eq!(cfg.memory_connection_api_key(), "lb-key");
+        assert_eq!(cfg.memory_connection_timeout_ms(), 5000);
+        assert!(cfg.memory_configured());
+
+        cfg.memory_use_lorebook = false;
+        let own = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
+        assert_eq!(own.endpoint, "http://memory.test/v1/embeddings");
+        assert_eq!(own.model, "mem-model");
+        assert_eq!(own.api_key, "mem-key");
+        assert_eq!(own.timeout_ms, 2500);
+        assert_eq!(cfg.memory_connection_url(), "http://memory.test/v1");
+        assert_eq!(cfg.memory_connection_model(), "mem-model");
+        assert_eq!(cfg.memory_connection_api_key(), "mem-key");
+        assert_eq!(cfg.memory_connection_timeout_ms(), 2500);
+        assert!(cfg.memory_configured());
+        assert_ne!(shared.scope, own.scope);
+        // The lorebook target is unaffected by the memory connection.
+        let lore = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
+        assert_eq!(lore.endpoint, "http://lorebook.test/v1/embeddings");
+        assert_eq!(lore.model, "lb-model");
+
+        let mut missing = cfg.clone();
+        missing.memory_url.clear();
+        assert!(!missing.memory_configured());
+        assert!(!missing.memory_ready());
+        missing.memory_use_lorebook = true;
+        assert!(missing.memory_configured());
+        assert!(missing.memory_ready());
     }
 
     fn cached_vector(value: f32) -> Arc<[f32]> {
@@ -2174,12 +2440,24 @@ mod tests {
             ..EmbeddingConfig::default()
         };
         let http = reqwest::Client::new();
-        embed_texts_role(&http, &cfg, &["hello".to_string()], EmbedRole::Query)
-            .await
-            .unwrap();
-        embed_texts_role(&http, &cfg, &["doc".to_string()], EmbedRole::Document)
-            .await
-            .unwrap();
+        embed_texts_role(
+            &http,
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            &["hello".to_string()],
+        )
+        .await
+        .unwrap();
+        embed_texts_role(
+            &http,
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Document,
+            &["doc".to_string()],
+        )
+        .await
+        .unwrap();
         let bodies = server.await.unwrap();
         assert!(
             bodies[0].contains("\"input\":[\"Q: hello\"]"),
@@ -2201,6 +2479,117 @@ mod tests {
             "{}",
             bodies[1]
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_memory_uses_semantic_embeddings_and_honors_the_toggles() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                let (pos, len) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    assert!(n > 0, "client closed before request body");
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= pos + 4 + len {
+                            break (pos, len);
+                        }
+                    }
+                };
+                let body: Value = serde_json::from_slice(&buf[pos + 4..pos + 4 + len]).unwrap();
+                assert_eq!(body["model"], "memory-model", "separate memory model used");
+                let inputs = body["input"].as_array().cloned().unwrap_or_default();
+                let data: Vec<Value> = inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, input)| {
+                        let text = input.as_str().unwrap_or("");
+                        let vector = if text.contains("automobile") || text.contains("car") {
+                            vec![1.0, 0.0]
+                        } else {
+                            vec![0.0, 1.0]
+                        };
+                        json!({"index": i, "embedding": vector})
+                    })
+                    .collect();
+                let payload = json!({"data": data}).to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let services = Services::new().unwrap();
+        let cfg = EmbeddingConfig {
+            enabled: true,
+            url: "http://127.0.0.1:1/v1".into(),
+            model: "lore-model".into(),
+            memory_use_lorebook: false,
+            memory_url: format!("http://{addr}/v1"),
+            memory_api_key: "memory-token".into(),
+            memory_model: "memory-model".into(),
+            memory_timeout_ms: 2000,
+            ..EmbeddingConfig::default()
+        };
+        let vm = VectorMemoryConfig {
+            enabled: true,
+            results: 1,
+            recent: 2,
+            min_score: 50,
+            depth: 3,
+            role: "user".into(),
+            template: "MEMORY: {{result}}".into(),
+        };
+        let history = vec![
+            chat::user_message("Bob", "I own an automobile."),
+            chat::user_message("Bob", "recent one"),
+            chat::user_message("Bob", "recent two"),
+            chat::user_message("Bob", "car?"),
+        ];
+        let mut memory_off = cfg.clone();
+        memory_off.memory_enabled = false;
+        assert!(
+            prepare_memory(&services, &memory_off, &vm, &history, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "memory_enabled off leaves word matching in charge"
+        );
+        let mut vm_off = vm.clone();
+        vm_off.enabled = false;
+        assert!(prepare_memory(&services, &cfg, &vm_off, &history, None)
+            .await
+            .unwrap()
+            .is_none());
+        let got = prepare_memory(&services, &cfg, &vm, &history, None)
+            .await
+            .unwrap()
+            .expect("semantic memory result");
+        assert_eq!(
+            got.injection,
+            Some((
+                3,
+                crate::note::parse_role("user").unwrap(),
+                "MEMORY: Bob: I own an automobile.".to_string()
+            ))
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -2253,6 +2642,7 @@ mod tests {
             &http,
             &cache,
             &cfg,
+            EmbedTarget::Lorebooks,
             EmbedRole::Query,
             &["a".to_string(), "a".to_string(), "b".to_string()],
         )
@@ -2266,6 +2656,7 @@ mod tests {
             &http,
             &cache,
             &cfg,
+            EmbedTarget::Lorebooks,
             EmbedRole::Query,
             &["b".to_string(), "a".to_string()],
         )

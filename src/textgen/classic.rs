@@ -127,6 +127,9 @@ pub struct PromptInputs {
     /// Precomputed vectors filled in by the async prompt worker before the
     /// blocking builder runs. `None` leaves keyword-only activation.
     pub semantic: Option<crate::embeddings::SemanticLore>,
+    /// Precomputed embedding-backed vector-memory recall, when enabled and
+    /// available. `None` falls back to the offline word match.
+    pub semantic_memory: Option<crate::embeddings::SemanticMemory>,
 }
 
 /// [`build_prompt`] over owned inputs (same logic, owned args).
@@ -152,7 +155,11 @@ pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
         dry_run: inputs.dry_run,
         empty_send: inputs.empty_send,
     };
-    build_prompt_inner(&args, inputs.semantic.as_ref())
+    build_prompt_inner(
+        &args,
+        inputs.semantic.as_ref(),
+        inputs.semantic_memory.as_ref(),
+    )
 }
 
 /// How many messages from the end of the prompt the `/prompt` window's
@@ -231,65 +238,43 @@ pub(super) fn lore_raw_entries(
 
 /// The vector-memory recall rendered with its template (macros not yet
 /// filled in): `(depth, role, text)`. `None` when vector memory is off or
-/// recalls nothing.
-pub(super) fn vector_memory_raw(a: &TgArgs) -> Option<(usize, u8, String)> {
+/// recalls nothing. A precomputed embedding recall takes precedence over
+/// the offline word match (including when it found no hits).
+pub(super) fn vector_memory_raw(
+    a: &TgArgs,
+    semantic_memory: Option<&crate::embeddings::SemanticMemory>,
+) -> Option<(usize, u8, String)> {
+    if let Some(semantic) = semantic_memory {
+        return semantic.injection.clone();
+    }
     let vm = crate::config::load_vector_memory();
     if !vm.enabled {
         return None;
     }
-    // What is compared is the text alone: a speaker's name in front of
-    // every message would make all of that speaker's messages match any
-    // question that mentions the name. The name only goes into the note.
-    let texts: Vec<String> = a
-        .history
-        .iter()
-        .filter(|m| !chat::is_system(m))
-        .map(|m| chat::mes(m).to_string())
-        .collect();
-    let said: Vec<String> = a
-        .history
-        .iter()
-        .filter(|m| !chat::is_system(m))
-        .map(|m| {
-            let n = chat::name(m);
-            if n.is_empty() {
-                chat::mes(m).to_string()
-            } else {
-                format!("{}: {}", n, chat::mes(m))
-            }
-        })
-        .collect();
-    // The query is the latest two messages (or the reply being continued).
-    let mut query: Vec<&str> = a
-        .history
-        .iter()
-        .rev()
-        .filter(|m| !chat::is_system(m))
-        .take(2)
-        .map(chat::mes)
-        .collect();
-    if let Some(t) = a.continue_text {
-        query.push(t);
-    }
+    let source = crate::memory::source(a.history, a.continue_text);
     // The two messages the query is made of are never searched, whatever
     // Skip says: they would come back as the best match for themselves.
     let hits = crate::memory::recall(
-        &texts,
-        &query.join(" "),
+        &source.texts,
+        &source.query,
         vm.results,
         vm.recent.max(2),
         vm.min_score.min(100) as f32 / 100.0,
     );
-    let lines: Vec<String> = hits.into_iter().map(|i| said[i].clone()).collect();
+    let lines: Vec<String> = hits.into_iter().map(|i| source.said[i].clone()).collect();
     let text = crate::memory::render(&vm.template, &lines)?;
     Some((vm.depth, note::parse_role(&vm.role).unwrap_or(0), text))
 }
 
 pub fn build_prompt(a: &TgArgs) -> TgPrompt {
-    build_prompt_inner(a, None)
+    build_prompt_inner(a, None, None)
 }
 
-fn build_prompt_inner(a: &TgArgs, semantic: Option<&crate::embeddings::SemanticLore>) -> TgPrompt {
+fn build_prompt_inner(
+    a: &TgArgs,
+    semantic: Option<&crate::embeddings::SemanticLore>,
+    semantic_memory: Option<&crate::embeddings::SemanticMemory>,
+) -> TgPrompt {
     let cfg = a.config;
     let pu_view = &cfg.power;
     let pi = &pu_view.persona;
@@ -358,7 +343,17 @@ fn build_prompt_inner(a: &TgArgs, semantic: Option<&crate::embeddings::SemanticL
 
     // ---- an RP preset owns the prompt's shape from here on.
     if let Some(preset) = a.preset {
-        return build_preset_prompt(a, preset, &ins, &ch, &ctx, chat, is_instruct, semantic);
+        return build_preset_prompt(
+            a,
+            preset,
+            &ins,
+            &ch,
+            &ctx,
+            chat,
+            is_instruct,
+            semantic,
+            semantic_memory,
+        );
     }
 
     // ---- examples
@@ -616,7 +611,7 @@ fn build_prompt_inner(a: &TgArgs, semantic: Option<&crate::embeddings::SemanticL
 
     // ---- vector memory: older messages close in meaning to the latest ones
     // (off unless switched on in the `/memory` window)
-    if let Some((depth, role, raw)) = vector_memory_raw(a) {
+    if let Some((depth, role, raw)) = vector_memory_raw(a, semantic_memory) {
         let text = subst(&raw, &ctx);
         if !text.trim().is_empty() {
             injects.push(Inject {
@@ -1018,7 +1013,7 @@ pub fn trim_to_end_sentence(input: &str) -> String {
 #[cfg(test)]
 mod semantic_tests {
     use super::*;
-    use crate::embeddings::{content_key, SemanticLore};
+    use crate::embeddings::{content_key, SemanticLore, SemanticMemory};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -1064,7 +1059,7 @@ mod semantic_tests {
             dry_run: false,
             empty_send: false,
         };
-        let plain = build_prompt_inner(&args, None);
+        let plain = build_prompt_inner(&args, None, None);
         assert!(!plain.prompt.contains(lore), "{}", plain.prompt);
         let semantic = SemanticLore {
             scores: HashMap::from([(content_key(lore), 1.0)]),
@@ -1072,7 +1067,7 @@ mod semantic_tests {
             margin: 0.0,
             max_results: 1,
         };
-        let with_semantic = build_prompt_inner(&args, Some(&semantic));
+        let with_semantic = build_prompt_inner(&args, Some(&semantic), None);
         assert!(
             with_semantic.prompt.contains(lore),
             "{}",
@@ -1086,5 +1081,56 @@ mod semantic_tests {
             "{:?}",
             with_semantic.messages
         );
+    }
+
+    #[test]
+    fn chat_prompt_uses_precomputed_semantic_memory() {
+        let settings = json!({
+            "main_api": "textgenerationwebui",
+            "max_context": 100000,
+            "amount_gen": 100,
+            "textgenerationwebui_settings": { "type": "chat" },
+            "power_user": { "context": { "story_string": "{{description}}" } },
+        });
+        let ch = Character {
+            name: "Tarpi".into(),
+            description: "A baker.".into(),
+            ..Character::default()
+        };
+        let history = vec![chat::user_message("Bob", "hello")];
+        let args = TgArgs {
+            config: &PromptConfig::from_settings(&settings),
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &history,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
+            preset: None,
+            impersonate: false,
+            regex_engine: None,
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            dry_run: false,
+            empty_send: false,
+        };
+        let recalled = SemanticMemory {
+            injection: Some((4, 0, "EMBED-MEMORY-99".to_string())),
+        };
+        let with_memory = build_prompt_inner(&args, None, Some(&recalled));
+        assert!(with_memory.prompt.contains("EMBED-MEMORY-99"));
+        assert!(with_memory
+            .messages
+            .iter()
+            .any(|m| m.content.contains("EMBED-MEMORY-99")));
+        // An embedding recall with no match must not fall back to words.
+        let empty = SemanticMemory { injection: None };
+        let no_memory = build_prompt_inner(&args, None, Some(&empty));
+        assert!(!no_memory.prompt.contains("EMBED-MEMORY-99"));
     }
 }

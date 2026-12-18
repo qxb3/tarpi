@@ -180,6 +180,7 @@ pub(super) fn build_preset_prompt(
     chat: bool,
     is_instruct: bool,
     semantic: Option<&crate::embeddings::SemanticLore>,
+    semantic_memory: Option<&crate::embeddings::SemanticMemory>,
 ) -> TgPrompt {
     let cfg = a.config;
     let pu_view = &cfg.power;
@@ -689,7 +690,7 @@ pub(super) fn build_preset_prompt(
                 extension: true,
             });
         }
-        if let Some((depth, role, raw)) = vector_memory_raw(a) {
+        if let Some((depth, role, raw)) = vector_memory_raw(a, semantic_memory) {
             let text = subst_clean(&raw, ctx, &mut snap);
             if !text.trim().is_empty() {
                 injects.push(Inject {

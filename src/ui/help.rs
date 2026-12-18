@@ -256,7 +256,7 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                 ),
                 entry(
                     "/embedding (/embed)",
-                    "HTTP embedding setup for lorebooks; vector memory is reserved for later",
+                    "HTTP embedding setup for lorebooks and vector memory",
                 ),
                 entry(
                     "/config",

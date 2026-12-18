@@ -59,6 +59,7 @@ impl App {
             // embeddings.yaml for a message.
             embedding_config: None,
             semantic: None,
+            semantic_memory: None,
         }
     }
 
@@ -119,9 +120,37 @@ impl App {
                         continue_text: inputs.continue_text.clone(),
                         empty_send: inputs.empty_send,
                     };
-                    match crate::embeddings::prepare(&services, &cfg, probe).await {
+                    let vm = cfg
+                        .memory_enabled
+                        .then(|| crate::config::load_vector_memory_in(&services.root()));
+                    let lore_fut = crate::embeddings::prepare(&services, &cfg, probe);
+                    let memory_fut = async {
+                        match &vm {
+                            Some(vm) => {
+                                crate::embeddings::prepare_memory(
+                                    &services,
+                                    &cfg,
+                                    vm,
+                                    &inputs.history,
+                                    inputs.continue_text.as_deref(),
+                                )
+                                .await
+                            }
+                            None => Ok(None),
+                        }
+                    };
+                    let (lore_res, memory_res) = tokio::join!(lore_fut, memory_fut);
+                    match lore_res {
                         Ok(semantic) => inputs.semantic = semantic,
                         Err(e) => embedding_error = Some(e),
+                    }
+                    match memory_res {
+                        Ok(memory) => inputs.semantic_memory = memory,
+                        Err(e) => {
+                            if embedding_error.is_none() {
+                                embedding_error = Some(e);
+                            }
+                        }
                     }
                 }
                 let built =

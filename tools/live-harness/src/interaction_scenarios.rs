@@ -2958,8 +2958,119 @@ pub fn sc_embedding_controls() {
 
     s.key("2");
     check(
-        s.wait_for("not implemented yet", "embedding memory tab"),
+        s.wait_for("Use embeddings", "embedding memory tab"),
         "2 switches to the Vector memory tab",
+    );
+    check(
+        wait_row(&s, "Use embeddings", "on"),
+        "Use embeddings starts on for vector memory",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Use embeddings", "off"),
+        "Right switches vector memory embeddings off",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "memory_enabled: false"),
+        "memory_enabled false persisted",
+    );
+    s.key("Left");
+    check(
+        wait_row(&s, "Use embeddings", "on"),
+        "Left switches vector memory embeddings back on",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "memory_enabled: true"),
+        "memory_enabled true persisted",
+    );
+    check(
+        wait_row(&s, "Use Lorebook conn.", "on"),
+        "Use Lorebook conn. starts on for vector memory",
+    );
+    check(
+        wait_row(&s, "URL", "127.0.0.1")
+            && wait_row(&s, "URL", "(locked)")
+            && wait_row(&s, "Model", "mock-embed")
+            && wait_row(&s, "Model", "(locked)"),
+        "memory connection rows mirror Lorebooks values and are locked",
+    );
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            has_selected(&s, "Use Lorebook conn.")
+        }),
+        "Down selects Use Lorebook conn.",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Use Lorebook conn.", "off"),
+        "Right unticks Use Lorebook conn.",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "memory_use_lorebook: false"),
+        "memory_use_lorebook false persisted",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            line_containing(&s, "URL")
+                .is_some_and(|l| l.contains("(not set)") && !l.contains("(locked)"))
+        }),
+        "unticking unlocks the rows and shows the separate (empty) connection",
+    );
+    // Edit the separate vector-memory URL, then tick back to the Lorebooks
+    // connection so the UI mirrors and locks the shared values again.
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(5), || has_selected(&s, "URL")),
+        "Down selects the separate URL row",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "memory URL editor")
+            .is_some(),
+        "Enter opens the separate URL editor",
+    );
+    s.key("i");
+    send(&s, "http://127.0.0.1:9998/v1", 0.01);
+    s.key("Enter");
+    check(
+        wait_file(&cfg, "embeddings.yaml", "http://127.0.0.1:9998/v1"),
+        "separate memory URL persisted",
+    );
+    check(
+        wait_row(&s, "URL", "9998"),
+        "separate memory URL shown in the UI",
+    );
+    s.key("Up");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            has_selected(&s, "Use Lorebook conn.")
+        }),
+        "Up selects Use Lorebook conn. again",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Use Lorebook conn.", "on"),
+        "Right ticks Use Lorebook conn. back on",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "memory_use_lorebook: true"),
+        "memory_use_lorebook true persisted",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            line_containing(&s, "URL")
+                .is_some_and(|l| l.contains("127.0.0.1:") && l.contains("(locked)"))
+                && !line_containing(&s, "URL").unwrap().contains("9998")
+        }),
+        "reticking restores the locked Lorebooks connection values",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            line_containing(&s, "Model")
+                .is_some_and(|l| l.contains("mock-embed") && l.contains("(locked)"))
+        }),
+        "reticking locks the model row again",
     );
     s.key("1");
     check(
@@ -2970,7 +3081,7 @@ pub fn sc_embedding_controls() {
     );
     s.key("Tab");
     check(
-        s.wait_for("not implemented yet", "Tab memory tab"),
+        s.wait_for("Use embeddings", "Tab memory tab"),
         "Tab switches to Vector memory",
     );
     s.key("BackTab");
