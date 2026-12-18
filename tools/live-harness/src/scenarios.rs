@@ -2105,6 +2105,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "interact_search_and_button_hover",
             "interact_api_models_per_connection",
             "interact_keybinds_all",
+            "interact_keybind_conflict_config",
         ],
     ),
 ];

@@ -471,6 +471,7 @@ msg_seperator:
 # plus, or one character). Keys resolve by context: send accepts an open
 # menu, stop closes one, and the arrow/menu actions follow the cursor, menu
 # or history depending on where you are. `?` / F1 shows the current keys.
+# Conflicting keys (two actions active in the same context) are rejected.
 keybinds:
   # chat
   send: enter                 # send message / save edit / accept a menu
@@ -935,6 +936,25 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
 }
 
 
+/// Lightweight live status for the `/config` header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextStatus {
+    Valid,
+    KeybindConflict,
+    Error,
+}
+
+/// Classify the current `config.yaml` text for the live `/config` indicator.
+pub fn check_text(text: &str) -> TextStatus {
+    match parse_text(text) {
+        Ok(_) => TextStatus::Valid,
+        Err(e) if format!("{:#}", e).contains(crate::keybinds::CONFLICT_PREFIX) => {
+            TextStatus::KeybindConflict
+        }
+        Err(_) => TextStatus::Error,
+    }
+}
+
 /// `/config`: check `text` the way `load` checks the file, without writing
 /// anything. The error says what is wrong (YAML mistake, bad `vim` value).
 pub fn parse_text(text: &str) -> Result<FileConfig> {
@@ -1034,6 +1054,15 @@ mod tests {
         let err = parse_text("keybinds:\n  send: ctrl+\n").unwrap_err().to_string();
         assert!(err.contains("keybinds.send"), "{err}");
         assert!(err.contains("empty part around `+`"), "{err}");
+        // Keybind conflicts are invalid and classified for the /config header.
+        let conflict = "keybinds:\n  stop: ctrl+c\n";
+        let err = parse_text(conflict).unwrap_err().to_string();
+        assert!(err.contains("keybind conflict"), "{err}");
+        assert!(err.contains("quit_or_clear") && err.contains("stop"), "{err}");
+        assert_eq!(check_text(conflict), TextStatus::KeybindConflict);
+        assert_eq!(check_text("keybinds: [nope\n"), TextStatus::Error);
+        assert_eq!(check_text(TEMPLATE), TextStatus::Valid);
+        assert!(parse_text("keybinds:\n  quit_or_clear: none\n  stop: ctrl+c\n").is_ok());
     }
 
     #[test]

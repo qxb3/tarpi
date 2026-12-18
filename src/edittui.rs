@@ -2182,16 +2182,16 @@ impl ConfigScreen {
             ),
             Span::styled(" / config.yaml", Style::default().fg(theme.muted)),
         ];
-        let (word, color) = if config::parse_text(&self.input.text).is_ok() {
-            ("valid", theme.success)
-        } else {
-            ("error", theme.error)
+        let (status, color) = match config::check_text(&self.input.text) {
+            config::TextStatus::Valid => ("YAML valid", theme.success),
+            config::TextStatus::KeybindConflict => ("keybind conflict", theme.error),
+            config::TextStatus::Error => ("YAML error", theme.error),
         };
         let mut right = String::new();
         if self.dirty() {
             right.push_str("unsaved \u{b7} ");
         }
-        right.push_str(&format!("YAML {word} "));
+        right.push_str(&format!("{status} "));
         render_status_line(
             f,
             chunks[0],

@@ -352,6 +352,10 @@ fn action_def(action: Action) -> &'static ActionDef {
         .expect("every action has a definition")
 }
 
+fn action_name(action: Action) -> &'static str {
+    action_def(action).name
+}
+
 fn closest_action(name: &str) -> Option<&'static str> {
     fn distance(a: &str, b: &str) -> usize {
         let a: Vec<char> = a.chars().collect();
@@ -376,6 +380,32 @@ fn closest_action(name: &str) -> Option<&'static str> {
         .filter(|(d, _)| *d <= 3)
         .min_by_key(|(d, _)| *d)
         .map(|(_, name)| name)
+}
+
+/// Prefix used in validation errors so `/config` can show conflicts distinctly
+/// from YAML syntax errors.
+pub const CONFLICT_PREFIX: &str = "keybind conflict:";
+
+/// Actions that deliberately share a key because their contexts never overlap
+/// (for example swiping with an empty box versus moving the cursor).
+fn actions_can_share(a: Action, b: Action) -> bool {
+    if a == b {
+        return true;
+    }
+    use Action::*;
+    let group = |actions: &[Action]| actions.contains(&a) && actions.contains(&b);
+    if group(&[SwipePrev, CursorLeft])
+        || group(&[SwipeNext, CursorRight])
+        || group(&[HistoryPrev, MenuPrev, CursorUp])
+        || group(&[HistoryNext, MenuNext, CursorDown])
+        || group(&[Complete, MenuNext])
+    {
+        return true;
+    }
+    // Line editing is INSERT/COMMAND; half-page movement is NORMAL/VISUAL.
+    let insert_edit = |x| matches!(x, ClearLine | DeleteOrQuit);
+    let normal_half = |x| matches!(x, HalfPageUp | HalfPageDown);
+    (insert_edit(a) && normal_half(b)) || (normal_half(a) && insert_edit(b))
 }
 
 /// Resolved bindings for every action.
@@ -444,7 +474,35 @@ impl Keybinds {
             };
             binds.bindings.insert(def.action, chords);
         }
+        if let Some((a, b, chord)) = binds.conflict() {
+            return Err(format!(
+                "{CONFLICT_PREFIX} key `{}` is bound to both `{}` and `{}`; \
+                 pick a different key or set one to `none`",
+                chord.label(),
+                action_name(a),
+                action_name(b)
+            ));
+        }
         Ok(binds)
+    }
+
+    /// The first pair of actions whose shared key would be ambiguous in the
+    /// same context, if any. Context-exclusive overlaps (the built-in
+    /// defaults for swipe/cursor, history/menu/cursor, etc.) are allowed.
+    pub fn conflict(&self) -> Option<(Action, Action, KeyChord)> {
+        for (i, a) in ACTIONS.iter().enumerate() {
+            for chord in self.chords(a.action) {
+                for b in &ACTIONS[i + 1..] {
+                    if actions_can_share(a.action, b.action) {
+                        continue;
+                    }
+                    if self.chords(b.action).contains(chord) {
+                        return Some((a.action, b.action, *chord));
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn chords(&self, action: Action) -> &[KeyChord] {
@@ -587,6 +645,46 @@ mod tests {
         assert_eq!(kb.compact(Action::Help), "unbound");
         assert!(kb.chords(Action::Help).is_empty());
         assert_eq!(kb.compact(Action::Regenerate), "Ctrl+R", "omitted keeps default");
+    }
+
+    #[test]
+    fn defaults_have_no_keybind_conflicts() {
+        assert_eq!(Keybinds::default().conflict(), None);
+    }
+
+    #[test]
+    fn conflicting_overrides_are_rejected_with_both_actions() {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            keybinds: Option<BTreeMap<String, KeybindSpec>>,
+        }
+        let resolve = |yaml: &str| {
+            let w: Wrapper = serde_yaml::from_str(yaml).unwrap();
+            Keybinds::from_config(w.keybinds.as_ref())
+        };
+        // Direct clashes, and clashes with an unchanged default.
+        let e = resolve("keybinds:\n  stop: ctrl+c\n").unwrap_err();
+        assert!(e.starts_with(CONFLICT_PREFIX), "{e}");
+        assert!(e.contains("Ctrl+C"), "{e}");
+        assert!(e.contains("quit_or_clear") && e.contains("stop"), "{e}");
+        let e = resolve("keybinds:\n  regenerate: ctrl+k\n").unwrap_err();
+        assert!(e.contains("continue") && e.contains("regenerate"), "{e}");
+        let e = resolve("keybinds:\n  send: left\n").unwrap_err();
+        assert!(e.contains("send") && e.contains("swipe_prev"), "{e}");
+        // Context-exclusive actions may still share a key (defaults do:
+        // swipe/cursor, history/menu/cursor, INSERT editing/NORMAL half-page).
+        assert!(resolve(
+            "keybinds:\n  swipe_prev: f2\n  cursor_left: f2\n  history_prev: f3\n  menu_prev: f3\n  cursor_up: f3\n  clear_line: f4\n  half_page_up: f4\n  delete_or_quit: f5\n  half_page_down: f5\n"
+        )
+        .is_ok());
+        // Two actions active in the same context still conflict.
+        let e = resolve("keybinds:\n  clear_line: ctrl+d\n").unwrap_err();
+        assert!(e.contains("clear_line") && e.contains("delete_or_quit"), "{e}");
+        // Once the default conflict is removed, the same key is free.
+        assert!(resolve("keybinds:\n  quit_or_clear: none\n  stop: ctrl+c\n").is_ok());
+        // Repeats inside one action are deduplicated, not conflicts.
+        let kb = resolve("keybinds:\n  send: [f2, F2]\n").unwrap();
+        assert_eq!(kb.chords(Action::Send).len(), 1);
     }
 
     #[test]

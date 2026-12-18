@@ -8,7 +8,7 @@
 use crate::ctx::check;
 use crate::fixture;
 use crate::mock::MockServer;
-use crate::scenarios::{launch_chat, wait_for_state, wait_until};
+use crate::scenarios::{launch_chat, launch_chat_simple, wait_for_state, wait_until};
 use crate::sess::Sess;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -2312,6 +2312,53 @@ pub fn sc_keybinds_all() {
     s.stop();
 }
 
+/// `/config` flags conflicting keybinds in its header and refuses to save them.
+pub fn sc_keybind_conflict_config() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat_simple("keybindconflict", Some(&mock), "llamacpp");
+    let before = std::fs::read_to_string(cfg.join("config.yaml")).unwrap_or_default();
+    type_line(&s, "/config");
+    check(
+        s.wait_for("YAML valid", "config valid"),
+        "/config starts with the YAML valid indicator",
+    );
+    s.send_settle("G", Duration::from_millis(60));
+    s.send_settle("o", Duration::from_millis(60));
+    s.paste("keybinds:\n  stop: ctrl+c\n");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("keybind conflict")
+        }),
+        "conflicting keybinds replace 'YAML valid' with 'keybind conflict'",
+    );
+    s.key("Ctrl+S");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("not saved") && t.contains("keybind conflict")
+        }),
+        "saving a keybind conflict is refused with the conflicting actions",
+    );
+    check(
+        s.text().contains("quit_or_clear") && s.text().contains("stop"),
+        "the conflict error names both actions",
+    );
+    let after = std::fs::read_to_string(cfg.join("config.yaml")).unwrap_or_default();
+    check(after == before, "conflicting config was not written to disk");
+    s.key("Esc");
+    wait_for_state(&s, Duration::from_secs(2), || s.text().contains("NORMAL"));
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            s.text().contains("unsaved changes")
+        }),
+        "discarding the conflict edit asks first",
+    );
+    s.key("Esc");
+    check(s.wait_for("Send", "back to chat"), "discarding returns to chat");
+    s.stop();
+}
+
 /// Non-blank cells currently drawn with reverse video (a hovered button).
 fn hovered_cells(s: &Sess) -> Vec<String> {
     s.styled_cells()
@@ -2337,5 +2384,6 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_search_and_button_hover", sc_search_and_button_hover),
         ("interact_api_models_per_connection", sc_api_models_per_connection),
         ("interact_keybinds_all", sc_keybinds_all),
+        ("interact_keybind_conflict_config", sc_keybind_conflict_config),
     ]
 }
