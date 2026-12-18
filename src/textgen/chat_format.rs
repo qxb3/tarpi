@@ -2,6 +2,18 @@ use super::instruct::*;
 use super::template::*;
 use super::POST_MESSAGES;
 use crate::prompt::ChatMsg;
+
+/// Whether the last non-system history message is the character's reply.
+/// An empty send then needs a user turn in a chat-completion request: leaving
+/// the history ending on an assistant message makes many backends continue
+/// that message (or return nothing) instead of asking for the next reply.
+pub(super) fn last_is_character(history: &[crate::chat::Message]) -> bool {
+    history
+        .iter()
+        .rev()
+        .find(|m| !crate::chat::is_system(m))
+        .is_some_and(|m| !crate::chat::is_user(m))
+}
 /// Whether the story-string template itself places the example dialogue
 /// (`{{mesExamples}}` / `{{mesExamplesRaw}}` as a tag, not the word in prose:
 /// a substring test would also fire on `{{mesExamplesRaw}}` and on a passing

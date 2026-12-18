@@ -53,7 +53,8 @@ impl App {
         if text.is_empty() {
             // Like the web UI: an empty send adds nothing to the chat, it just
             // asks the character to reply. (Chat Completion adds the "Replace
-            // empty message" text from the prompt settings, see prompt.rs.)
+            // empty message" text from the prompt settings, or a short
+            // continuation cue when it is blank; see prompt.rs.)
             // This also retries when the last message is already the user's.
             self.start_generation(false).await;
             return;

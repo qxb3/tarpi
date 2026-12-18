@@ -873,9 +873,16 @@ mod tests {
         s["amount_gen"] = json!(250);
         let h = alternating(40);
         let p = chat_prompt(&s, &card(), &h, &Note::default());
-        assert!(p.messages.len() < h.len() + 1, "{}", p.messages.len());
+        assert!(p.messages.len() < h.len() + 2, "{}", p.messages.len());
         assert_eq!(p.messages[0].role, "system");
-        assert_eq!(p.messages.last().unwrap().content, "m39");
+        // The history ends on the character's reply, so the empty-send cue
+        // follows the newest kept history message.
+        let n = p.messages.len();
+        assert_eq!(
+            p.messages[n - 1].content,
+            crate::preset::DEFAULT_SEND_IF_EMPTY
+        );
+        assert_eq!(p.messages[n - 2].content, "m39");
     }
 
     #[test]
@@ -1439,6 +1446,74 @@ mod tests {
         // History ending with the user → not sent.
         let p3 = preset_build(&s, &card(), &history(), &preset, None);
         assert!(!p3.prompt.contains("IF_EMPTY_TEXT"), "{}", p3.prompt);
+        // Chat completion with a blank send_if_empty falls back to a user cue
+        // instead of ending the request on the character's assistant turn.
+        let cs = chat_settings("{{description}}");
+        let mut blank = mini_voyage();
+        blank["send_if_empty"] = json!("");
+        let h_char: Vec<chat::Message> =
+            vec![chat::assistant_message("Tarpi", "Hello!", "m", "t", "t")];
+        let pc = preset_build(&cs, &card(), &h_char, &preset_of(blank), None);
+        let r = roles(&pc);
+        let cue = r
+            .iter()
+            .position(|&(role, content)| {
+                role == "user" && content == crate::preset::DEFAULT_SEND_IF_EMPTY
+            })
+            .expect("empty-send continuation cue");
+        let hello = r
+            .iter()
+            .position(|&(role, content)| role == "assistant" && content == "Hello!")
+            .expect("character history turn");
+        assert!(hello < cue, "cue must follow the character turn: {r:?}");
+        assert!(
+            r[cue + 1..].iter().all(|&(role, _)| role == "system"),
+            "only the preset's post-history system blocks follow: {r:?}"
+        );
+        // Text completion with the same blank setting keeps the old shape (no
+        // extra message appended after the character turn).
+        let pt = preset_build(&s, &card(), &h_char, &preset_of(mini_voyage()), None);
+        assert!(!pt.prompt.contains(crate::preset::DEFAULT_SEND_IF_EMPTY));
+    }
+
+    #[test]
+    fn a_classic_chat_empty_send_gets_a_user_continuation_cue() {
+        let s = chat_settings("{{description}}");
+        let ch = card();
+        let h = vec![chat::assistant_message("Tarpi", "Hello!", "m", "t", "t")];
+        let p = chat_prompt(&s, &ch, &h, &Note::default());
+        let r = roles(&p);
+        assert_eq!(
+            r[r.len() - 1],
+            ("user", crate::preset::DEFAULT_SEND_IF_EMPTY)
+        );
+        // A normal chat ending on the user's message is unchanged, and `/continue`
+        // still uses its own assistant-prefill + nudge shape.
+        let normal = chat_prompt(&s, &ch, &history(), &Note::default());
+        assert_eq!(roles(&normal).last(), Some(&("user", "Go on")));
+        let cont = build_prompt(&TgArgs {
+            config: &PromptConfig::from_settings(&s),
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &[chat::user_message("Bob", "Hi")],
+            chars_per_token: 3.2,
+            continue_text: Some("Hello there."),
+            nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
+            preset: None,
+            impersonate: false,
+            regex_engine: None,
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            dry_run: false,
+        });
+        assert!(!roles(&cont)
+            .iter()
+            .any(|(_, c)| *c == crate::preset::DEFAULT_SEND_IF_EMPTY));
     }
 
     #[test]

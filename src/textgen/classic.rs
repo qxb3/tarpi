@@ -653,6 +653,22 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             force_avatar,
         });
     }
+    if chat
+        && a.continue_text.is_none()
+        && a.nudge.is_none()
+        && !a.impersonate
+        && last_is_character(a.history)
+    {
+        msgs.push(HMsg {
+            name: Some(user.to_string()),
+            is_user: true,
+            narrator: false,
+            role: "user",
+            mes: crate::preset::DEFAULT_SEND_IF_EMPTY.to_string(),
+            injected: true,
+            force_avatar: false,
+        });
+    }
     inject_into_chat(&mut msgs, &injects, user, chn);
     if !post_history.trim().is_empty() {
         // Tarpi's jailbreak: an instruction from nobody in particular, so it

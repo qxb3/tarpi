@@ -567,19 +567,26 @@ pub(super) fn build_preset_prompt(
         text_examples = te;
         chat_example_blocks = cb;
     }
-    if !preset.send_if_empty.trim().is_empty()
-        && a.continue_text.is_none()
+    let send_if_empty_raw = if a.continue_text.is_none()
         && a.nudge.is_none()
-        && a.history
-            .iter()
-            .rev()
-            .find(|m| !chat::is_system(m))
-            .map(|m| !chat::is_user(m))
-            .unwrap_or(false)
+        && !a.impersonate
+        && last_is_character(a.history)
     {
+        let configured = preset.send_if_empty.trim();
+        if !configured.is_empty() {
+            Some(configured)
+        } else if chat {
+            Some(crate::preset::DEFAULT_SEND_IF_EMPTY)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(raw) = send_if_empty_raw {
         let mut snap = state.snapshot();
         let text = engine.apply_prompt_state(
-            &subst_clean(&preset.send_if_empty, ctx, &mut snap),
+            &subst_clean(raw, ctx, &mut snap),
             1,
             Some(0),
             ctx,
