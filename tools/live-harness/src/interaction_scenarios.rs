@@ -3013,9 +3013,13 @@ pub fn sc_embedding_controls() {
     check(
         wait_until(Duration::from_secs(5), || {
             line_containing(&s, "URL")
-                .is_some_and(|l| l.contains("(not set)") && !l.contains("(locked)"))
+                .is_some_and(|l| l.contains("127.0.0.1:") && !l.contains("(locked)"))
         }),
-        "unticking unlocks the rows and shows the separate (empty) connection",
+        "unticking unlocks the rows with the Lorebook connection values copied in",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "memory_model: mock-embed"),
+        "copied memory connection fields are persisted",
     );
     // Edit the separate vector-memory URL, then tick back to the Lorebooks
     // connection so the UI mirrors and locks the shared values again.

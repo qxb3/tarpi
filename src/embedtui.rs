@@ -3,7 +3,7 @@
 //!
 //! The window has two sections: **Lorebooks** (semantic lorebook matching) and
 //! **Vector memory** (embedding-based recall for older chat messages) with its
-//! own connection, or a tick to mirror and lock onto the Lorebooks one.
+//! own connection, or a tick to copy and lock onto the Lorebooks one.
 //! Settings save straight to `~/.config/tarpi/embeddings.yaml`, and
 //! keyword/word matching remains active whether embeddings are on, off, or
 //! failing.
@@ -114,6 +114,8 @@ impl Tui {
     }
 
     fn with_config(cfg: &Input, emb: EmbeddingConfig) -> Tui {
+        let mut emb = emb;
+        emb.sync_memory_connection();
         let mut t = Tui {
             cfg: Input::default(),
             scope: Scope::Lorebooks,
@@ -178,7 +180,8 @@ impl Tui {
         self.set_scope(SCOPES[next]);
     }
 
-    fn save(&mut self, next: EmbeddingConfig) -> Result<(), String> {
+    fn save(&mut self, mut next: EmbeddingConfig) -> Result<(), String> {
+        next.sync_memory_connection();
         if next == self.emb {
             return Ok(());
         }
@@ -709,7 +712,7 @@ fn field_help(f: Field) -> &'static str {
         Field::Results => "At most this many semantic-only lorebook entries a book may add to one prompt. Entries that match by key are still always included. Left / Right steps by 1, Enter types a number.",
         Field::TimeoutMs => "How long one embeddings request may take, in milliseconds (100 to 120000). On timeout or error tarpi falls back to keyword matching.",
         Field::MemoryEnabled => "On: vector memory recall compares messages by meaning through its embedding connection, independently of the Lorebooks Enabled switch. Off: it uses its offline word matching. Results, Skip, Match, Depth, Role and Template stay in /memory. On error or timeout it falls back to word matching. Left / Right switches it.",
-        Field::MemoryUseLorebook => "On: vector memory shares the Lorebooks connection (URL, API key, model, timeout). Those rows mirror the Lorebooks values and are locked. Off: use a separate vector memory connection set on the rows below. Left / Right switches it.",
+        Field::MemoryUseLorebook => "On: vector memory shares the Lorebooks connection (URL, API key, model, timeout). Those rows are set to the Lorebooks values and locked. Off: the copied values stay editable as a separate vector memory connection on the rows below. Left / Right switches it.",
         Field::MemoryUrl => "Vector memory embeddings server URL (base or full /v1/embeddings endpoint). Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
         Field::MemoryApiKey => "Optional bearer token for a hosted vector memory embeddings endpoint. Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
         Field::MemoryModel => "Embedding model name for vector memory. Locked while Use Lorebook conn. is on; untick it to edit. Enter edits it.",
@@ -957,11 +960,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     dim,
                 )),
                 Line::from(Span::styled(
-                    "  Use Lorebook conn. mirrors the Lorebooks URL, API key, model and timeout; those rows are locked.",
+                    "  Use Lorebook conn. sets URL, API key, model and timeout to the Lorebooks values; those rows are locked.",
                     dim,
                 )),
                 Line::from(Span::styled(
-                    "  Untick it to set a separate vector memory connection. Memory tuning stays in /memory.",
+                    "  Untick it to edit those copied values as a separate connection. Memory tuning stays in /memory.",
                     dim,
                 )),
             ];
@@ -1275,6 +1278,11 @@ mod tests {
             ..EmbeddingConfig::default()
         };
         let mut t = Tui::with_config(&Input::default(), emb);
+        // The separate fields are set to the Lorebook connection while ticked.
+        assert_eq!(t.emb.memory_url, "http://lorebook.test/v1");
+        assert_eq!(t.emb.memory_api_key, "lorebook-key");
+        assert_eq!(t.emb.memory_model, "lorebook-model");
+        assert_eq!(t.emb.memory_timeout_ms, 5000);
         t.on_key(key(KeyCode::Char('2')));
         let text = screen_text(&mut t);
         assert!(text.contains("lorebook.test/v1 (locked)"), "{text}");
@@ -1291,23 +1299,23 @@ mod tests {
             t.status,
             Some(("using the Lorebooks connection (locked)".to_string(), false))
         );
-        assert_eq!(t.emb.memory_url, "http://memory.test/v1");
+        assert_eq!(t.emb.memory_url, "http://lorebook.test/v1");
         t.sel = 5; // memory timeout
         t.on_key(key(KeyCode::Right));
-        assert_eq!(t.emb.memory_timeout_ms, 2500);
+        assert_eq!(t.emb.memory_timeout_ms, 5000);
 
-        // Unticking reveals the separate connection fields and unlocks them.
+        // Unticking keeps the copied Lorebook values and unlocks them.
         t.sel = 1;
         t.on_key(key(KeyCode::Right));
         assert!(!t.emb.memory_use_lorebook);
         let text = screen_text(&mut t);
-        assert!(text.contains("memory.test/v1"), "{text}");
-        assert!(text.contains("memory-model"), "{text}");
-        assert!(text.contains("2500 ms"), "{text}");
+        assert!(text.contains("lorebook.test/v1"), "{text}");
+        assert!(text.contains("lorebook-model"), "{text}");
+        assert!(text.contains("5000 ms"), "{text}");
         assert!(!text.contains("(locked)"), "{text}");
         t.sel = 5;
         t.on_key(key(KeyCode::Right));
-        assert_eq!(t.emb.memory_timeout_ms, 3000);
+        assert_eq!(t.emb.memory_timeout_ms, 5500);
         t.sel = 2;
         t.on_key(key(KeyCode::Enter));
         assert!(t.edit.is_some());

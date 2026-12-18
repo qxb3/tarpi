@@ -221,6 +221,18 @@ impl EmbeddingConfig {
         self.memory_enabled && self.memory_configured()
     }
 
+    /// When `Use Lorebook conn.` is on, keep the separate memory connection
+    /// fields set to whatever the Lorebooks connection holds. Unticking the
+    /// switch then starts from those values instead of an empty connection.
+    pub fn sync_memory_connection(&mut self) {
+        if self.memory_use_lorebook {
+            self.memory_url = self.url.clone();
+            self.memory_api_key = self.api_key.clone();
+            self.memory_model = self.model.clone();
+            self.memory_timeout_ms = self.timeout_ms;
+        }
+    }
+
     fn to_yaml(&self) -> String {
         let body = serde_yaml::to_string(self).unwrap_or_default();
         format!(
@@ -243,13 +255,16 @@ pub fn endpoint_url(raw: &str) -> String {
 }
 
 fn parse_config(text: &str) -> EmbeddingConfig {
-    if text
+    let mut cfg = if text
         .lines()
         .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
     {
-        return EmbeddingConfig::default();
-    }
-    serde_yaml::from_str(text).unwrap_or_default()
+        EmbeddingConfig::default()
+    } else {
+        serde_yaml::from_str(text).unwrap_or_default()
+    };
+    cfg.sync_memory_connection();
+    cfg
 }
 
 pub fn load_config_in(root: &StorageRoot) -> EmbeddingConfig {
@@ -270,6 +285,8 @@ pub fn save_config_in(root: &StorageRoot, cfg: &EmbeddingConfig) -> Result<()> {
     let path = root
         .embeddings_path()
         .context("no config directory on this system")?;
+    let mut cfg = cfg.clone();
+    cfg.sync_memory_connection();
     crate::store::write_atomic(&path, cfg.to_yaml().as_bytes(), None)
 }
 
@@ -1711,6 +1728,10 @@ mod tests {
         assert_eq!(cfg.input_type, InputTypeMode::Auto);
         assert_eq!(cfg.margin, 0);
         assert!(cfg.memory_enabled);
+        assert!(cfg.memory_use_lorebook);
+        assert_eq!(cfg.memory_url, "http://127.0.0.1:8081/v1");
+        assert_eq!(cfg.memory_model, "nomic-embed-text");
+        assert_eq!(cfg.memory_timeout_ms, 1000);
     }
 
     #[test]
@@ -2082,6 +2103,37 @@ mod tests {
         let mut model = cfg.clone();
         model.model = "other".into();
         assert_ne!(base, key(&model, EmbedRole::Document, "enriched chunk"));
+    }
+
+    #[test]
+    fn sync_memory_connection_copies_lorebook_values_while_ticked() {
+        let mut cfg = EmbeddingConfig {
+            url: "http://lorebook.test/v1".into(),
+            api_key: "lb-key".into(),
+            model: "lb-model".into(),
+            timeout_ms: 5000,
+            memory_use_lorebook: true,
+            ..EmbeddingConfig::default()
+        };
+        cfg.sync_memory_connection();
+        assert_eq!(cfg.memory_url, cfg.url);
+        assert_eq!(cfg.memory_api_key, cfg.api_key);
+        assert_eq!(cfg.memory_model, cfg.model);
+        assert_eq!(cfg.memory_timeout_ms, cfg.timeout_ms);
+
+        // Editing the Lorebooks connection keeps the snapshot current.
+        cfg.url = "http://new.test/v1".into();
+        cfg.model = "new-model".into();
+        cfg.sync_memory_connection();
+        assert_eq!(cfg.memory_url, "http://new.test/v1");
+        assert_eq!(cfg.memory_model, "new-model");
+
+        // Unticking keeps the copied values as the starting point.
+        cfg.memory_use_lorebook = false;
+        cfg.url = "http://other.test/v1".into();
+        cfg.sync_memory_connection();
+        assert_eq!(cfg.memory_url, "http://new.test/v1");
+        assert_eq!(cfg.memory_model, "new-model");
     }
 
     #[test]
