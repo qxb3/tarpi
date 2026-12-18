@@ -417,7 +417,7 @@ sync:
   # `tarpi connect` syncs what the server offers and cannot choose more.
   # Each name is a kind of file: chat (chats, characters, lorebooks and
   # personas together), api (api.yaml), formatting (formatting.yaml),
-  # system (system-prompt.jsonl and vector-memory.yaml), config
+  # system (system-prompt.jsonl, vector-memory.yaml and embeddings.yaml), config
   # (config.yaml), preset (presets/*.json; which preset is active stays
   # per machine). Left out, a server shares chat, api and system, as it
   # always has; formatting.yaml and config.yaml then stay on each machine.
@@ -661,10 +661,10 @@ impl StorageRoot {
     }
 
     /// `embeddings.yaml`: the HTTP embedding endpoint used by lorebook
-    /// semantic matching. Kept beside the local config, not in config.yaml;
-    /// set up in `/embedding` (`/embed`).
+    /// semantic matching (`/embedding`). Lives in the shared data root so
+    /// `serve` / `connect` sync it with the other `system` files.
     pub fn embeddings_path(&self) -> Option<PathBuf> {
-        self.local.as_ref().map(|d| d.join("embeddings.yaml"))
+        self.data.as_ref().map(|d| d.join("embeddings.yaml"))
     }
 }
 
@@ -1193,6 +1193,10 @@ mod tests {
         assert_eq!(
             root.formatting_path(),
             Some(PathBuf::from("/tmp/a/formatting.yaml"))
+        );
+        assert_eq!(
+            root.embeddings_path(),
+            Some(PathBuf::from("/tmp/a/embeddings.yaml"))
         );
         let shared = root
             .clone()

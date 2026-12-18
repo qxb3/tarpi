@@ -6,8 +6,8 @@
 //! grouped into the `sync: items:` categories a serving machine chooses
 //! between (see [`Scope`]): `chat` (`characters/`, `chats/`, `persona/`,
 //! `lorebooks/`), `api` (`api.yaml`), `formatting` (`formatting.yaml`),
-//! `system` (`system-prompt.jsonl`, `vector-memory.yaml`), `config`
-//! (`config.yaml`) and `preset` (`presets/*.json`; the `presets/active`
+//! `system` (`system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`),
+//! `config` (`config.yaml`) and `preset` (`presets/*.json`; the `presets/active`
 //! pointer stays on each machine). Only the serving machine's list counts:
 //! device syncs what the server offers and cannot ask for more. Left out
 //! (the default), a server shares `chat`, `api` and `system` as it always
@@ -36,6 +36,7 @@ const DIRS: &[&str] = &["characters", "chats", "persona", "lorebooks"];
 const FILES: &[&str] = &[
     "system-prompt.jsonl",
     "vector-memory.yaml",
+    "embeddings.yaml",
     "api.yaml",
     "formatting.yaml",
     "config.yaml",
@@ -57,7 +58,7 @@ fn category_of(path: &str) -> Option<Category> {
         "characters" | "chats" | "lorebooks" | "persona" => Some(Category::Chat),
         "api.yaml" => Some(Category::Api),
         "formatting.yaml" => Some(Category::Formatting),
-        "system-prompt.jsonl" | "vector-memory.yaml" => Some(Category::System),
+        "system-prompt.jsonl" | "vector-memory.yaml" | "embeddings.yaml" => Some(Category::System),
         "config.yaml" => Some(Category::Config),
         "presets" => Some(Category::Preset),
         _ => None,
@@ -248,6 +249,7 @@ pub fn describe(path: &str) -> String {
         ["lorebooks", .., file] => format!("lorebook {}", stem(file)),
         ["system-prompt.jsonl"] => "the system prompts".to_string(),
         ["vector-memory.yaml"] => "the vector memory settings".to_string(),
+        ["embeddings.yaml"] => "the embedding settings".to_string(),
         ["api.yaml"] => "the API connections".to_string(),
         ["formatting.yaml"] => "the formatting".to_string(),
         ["config.yaml"] => "the configuration".to_string(),
@@ -686,6 +688,8 @@ mod tests {
         assert!(valid_path("api.yaml"));
         assert!(valid_path("vector-memory.yaml"));
         assert_eq!(describe("vector-memory.yaml"), "the vector memory settings");
+        assert!(valid_path("embeddings.yaml"));
+        assert_eq!(describe("embeddings.yaml"), "the embedding settings");
         assert!(valid_path("config.yaml"));
         assert_eq!(describe("config.yaml"), "the configuration");
         assert!(!valid_path("serve-token"));
@@ -737,6 +741,8 @@ mod tests {
         assert!(all.includes("formatting.yaml"));
         assert!(all.includes("config.yaml"));
         assert!(all.includes("vector-memory.yaml"));
+        assert!(all.includes("embeddings.yaml"));
+        assert!(Scope::LEGACY.includes("embeddings.yaml"));
         // Unreadable folders are named by their prefix.
         assert!(all.includes("chats/Tarpi/"));
 
@@ -898,6 +904,18 @@ mod tests {
         let mut sc = Scanner::new(root.clone(), Scope::ALL);
         assert!(sc.scan().is_empty());
         assert!(sc.unreadable().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn embeddings_settings_sync_with_the_system_scope() {
+        let root = temp_root("embeddings-sync");
+        std::fs::write(root.join("embeddings.yaml"), b"enabled: true\n").unwrap();
+        let mut sc = Scanner::new(root.clone(), Scope::parse(&["system".into()]).unwrap());
+        let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
+        assert_eq!(found, ["embeddings.yaml"]);
+        let mut sc = Scanner::new(root.clone(), Scope::parse(&["chat".into()]).unwrap());
+        assert!(sc.scan().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

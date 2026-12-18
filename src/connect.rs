@@ -1,6 +1,7 @@
 //! `tarpi connect [token]`: use the chats, characters, personas, lorebooks,
-//! system prompts and API connection of the machine that runs `tarpi
-//! serve` (`serve_url` in `config.yaml`), from this device. It first asks the
+//! system prompts, vector memory/embedding settings and API connection of the
+//! machine that runs `tarpi serve` (`serve_url` in `config.yaml`), from this
+//! device. It first asks the
 //! server whether it wants a token (that is the server's `serve_trust_all`),
 //! and only asks for one when it does.
 //!
@@ -71,7 +72,7 @@ use tokio::sync::oneshot;
     about = "Chat with the characters and chats of the machine named by `serve_url` (under `sync:`) in config.yaml",
     long_about = "Connect to the machine that runs `tarpi serve` (its address is `serve_url` \
                   in ~/.config/tarpi/config.yaml) and use its characters, chats, personas, \
-                  lorebooks, system prompts, vector memory settings and API connection from this device. \
+                  lorebooks, system prompts, vector memory settings, embedding settings and API connection from this device. \
                   What is shared is the serving machine's choice (`sync: items:` in ITS config.yaml: \
                   chat, api, formatting, system, config; left out, chat, api and system): this device \
                   syncs what the server offers and cannot choose more. A copy of \

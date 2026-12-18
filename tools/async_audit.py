@@ -65,7 +65,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/inlineimg.rs", "std::fs", "local image file read inside spawn_blocking (sync test path only)"),
     ("src/pathcomp.rs", "std::fs", "completion directory probes (stat-sized, measured cheap)"),
     ("src/main.rs", "std::fs", "formatting-save job backup copy (spawn_blocking section)"),
-    ("src/embeddings.rs", "std::fs", "tiny local embeddings.yaml read for the /lore-managed settings"),
+    ("src/embeddings.rs", "std::fs", "tiny embeddings.yaml config read for /embedding settings"),
     # std::thread: the bounded worker pools themselves.
     ("src/services.rs", "std::thread", "StoreWorker threads (one per store)"),
     ("src/services/worker.rs", "std::thread", "StoreWorker threads (one per store)"),

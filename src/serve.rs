@@ -670,6 +670,9 @@ mod tests {
         assert!(shared_path(&at("api.yaml"), offer).is_ok());
         assert!(shared_path(&at("formatting.yaml"), offer).is_err());
         assert!(shared_path(&at("config.yaml"), offer).is_err());
+        assert!(shared_path(&at("embeddings.yaml"), offer).is_err());
+        let system = mirror::Scope::parse(&["system".into()]).unwrap();
+        assert!(shared_path(&at("embeddings.yaml"), system).is_ok());
         assert!(shared_path(&at("command_history"), offer).is_err());
         assert!(shared_path(&at("../etc/passwd"), offer).is_err());
     }
