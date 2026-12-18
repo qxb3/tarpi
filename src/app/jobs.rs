@@ -50,9 +50,10 @@ pub struct Jobs {
 impl Jobs {
     // ---- the reply being written -------------------------------------------
 
-    /// Whether a reply is being written right now.
+    /// Whether a reply is being written or its prompt/embedding preparation
+    /// is still running. The UI treats both as the same processing state.
     pub fn is_generating(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.pending_prompt.is_some()
     }
 
     /// The reply being written, if any.
@@ -93,7 +94,7 @@ impl Jobs {
     /// Start a reply: the reply and its abort handle are set together, so no
     /// handler can see one without the other.
     pub fn begin(&mut self, pending: Pending, handle: AbortHandle) {
-        debug_assert!(!self.is_generating(), "a reply is already running");
+        debug_assert!(self.pending.is_none(), "a reply is already running");
         self.pending = Some(pending);
         self.gen_handle = Some(handle);
     }
@@ -287,6 +288,34 @@ mod tests {
         assert!(jobs.pending_prompt().is_none());
         assert!(jobs.summary_job().is_none());
         assert!(!jobs.is_importing());
+    }
+
+    #[test]
+    fn a_prompt_being_prepared_counts_as_generating() {
+        let mut jobs = Jobs::default();
+        jobs.set_pending_prompt(PendingGen {
+            stamp: crate::services::Stamp {
+                session: 1,
+                chat_rev: 1,
+                settings_rev: 1,
+                preset_rev: 1,
+                conn_rev: 1,
+                job_id: 1,
+            },
+            conn: crate::conn::Connection::new("llamacpp", "test").unwrap(),
+            replace_last: false,
+            reset: false,
+            continue_from: None,
+            impersonate: false,
+            box_before: String::new(),
+        });
+        assert!(
+            jobs.is_generating(),
+            "embedding/prompt prep is busy UI state"
+        );
+        assert!(jobs.pending().is_none());
+        jobs.drop_prompt_jobs();
+        assert!(!jobs.is_generating());
     }
 
     #[test]

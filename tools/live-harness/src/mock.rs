@@ -29,6 +29,7 @@ struct State {
     delay_ms: Mutex<u64>,
     error: AtomicBool,
     embedding_error: AtomicBool,
+    embedding_hold: AtomicBool,
     hold: AtomicBool,
     release: AtomicBool,
     model_list: Mutex<Option<Vec<Value>>>,
@@ -71,6 +72,7 @@ impl MockServer {
                 delay_ms: Mutex::new(delay_ms),
                 error: AtomicBool::new(false),
                 embedding_error: AtomicBool::new(false),
+                embedding_hold: AtomicBool::new(false),
                 hold: AtomicBool::new(false),
                 release: AtomicBool::new(false),
                 model_list: Mutex::new(None),
@@ -117,6 +119,10 @@ impl MockServer {
     /// Make `/v1/embeddings` return an API error without affecting chat.
     pub fn set_embedding_error(&self, on: bool) {
         self.state.embedding_error.store(on, Ordering::SeqCst);
+    }
+    /// Hold `/v1/embeddings` responses until released (for responsive-UI checks).
+    pub fn set_embedding_hold(&self, on: bool) {
+        self.state.embedding_hold.store(on, Ordering::SeqCst);
     }
     pub fn set_hold(&self, on: bool) {
         self.state.hold.store(on, Ordering::SeqCst);
@@ -515,6 +521,9 @@ impl MockServer {
                 &json!({"error": {"message": "mock embedding failure"}}),
             );
             return;
+        }
+        while self.state.embedding_hold.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
         }
         let inputs = body
             .get("input")

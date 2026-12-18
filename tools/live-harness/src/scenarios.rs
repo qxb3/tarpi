@@ -1705,6 +1705,64 @@ pub fn sc_embedding_lore() {
         }),
         "main chat keeps showing the embedding failure indicator",
     );
+
+    // Slow embedding request: it is part of the normal processing UI and
+    // the screen stays responsive to typing while the request is pending.
+    mock.set_embedding_error(false);
+    mock.set_embedding_hold(true);
+    mock.set_scripted(vec!["Slow embedding reply.".into()]);
+    type_line(&s, "slow noodle");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("generating\u{2026}") && s.text().contains("Stop")
+        }),
+        "pending embedding shows the generating status and Stop action",
+    );
+    s.send_settle("draft while embedding", Duration::from_millis(30));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("draft while embedding")
+        }),
+        "typing stays responsive while embedding is pending",
+    );
+    check(
+        s.text().contains("generating\u{2026}"),
+        "still shows generating while the embedding request is pending",
+    );
+    s.key("Ctrl+U");
+    wait_for_state(&s, Duration::from_secs(5), || {
+        !s.text().contains("draft while embedding")
+    });
+    mock.set_embedding_hold(false);
+    check(
+        s.wait_for("Slow embedding reply.", "slow embedding reply"),
+        "reply arrives after the slow embedding request completes",
+    );
+
+    // Stop/Esc cancels the pending embedding before generation starts.
+    let completions = gen_bodies(&mock, "/completion").len();
+    mock.set_embedding_hold(true);
+    mock.set_scripted(vec!["Should not be generated.".into()]);
+    type_line(&s, "cancel noodle");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("generating\u{2026}") && s.text().contains("Stop")
+        }),
+        "second pending embedding shows the processing state",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("stopped", "stop pending embedding"),
+        "Esc stops a pending embedding request",
+    );
+    mock.set_embedding_hold(false);
+    check(
+        !wait_until(Duration::from_millis(400), || {
+            gen_bodies(&mock, "/completion").len() > completions
+                || s.text().contains("Should not be generated.")
+        }),
+        "stopped embedding never starts generation",
+    );
     s.stop();
 }
 

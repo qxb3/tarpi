@@ -36,8 +36,6 @@ impl App {
             }
             _ => (history_all.to_vec(), None),
         };
-        let embed_cfg = crate::embeddings::load_config_in(&self.runtime.services.root());
-        let embedding_config = embed_cfg.ready().then_some(embed_cfg);
         textgen::PromptInputs {
             config: self.runtime.config.prompt().clone(),
             ch: self.chat_session.character.clone(),
@@ -57,7 +55,9 @@ impl App {
             global_variables: self.runtime.config.global_variables().to_vec(),
             dry_run: false,
             empty_send,
-            embedding_config,
+            // Loaded in the prompt worker so the UI thread never blocks on
+            // embeddings.yaml for a message.
+            embedding_config: None,
             semantic: None,
         }
     }
@@ -70,9 +70,8 @@ impl App {
             return;
         };
         let services = self.runtime.services.clone();
-        self.runtime
-            .jobs
-            .set_prompt_token(self.runtime.session.child());
+        let prompt_token = self.runtime.session.child();
+        self.runtime.jobs.set_prompt_token(prompt_token.clone());
         // Wait (before taking a lane permit, so the engine build itself
         // can progress) for the engine built for this preset revision:
         // a prompt dispatched during the deferred startup compile still
@@ -80,63 +79,77 @@ impl App {
         let mut engine_rx = self.chat_session.engine_watch.subscribe();
         let target_rev = stamp.preset_rev;
         self.runtime.session.spawn(async move {
-            let mut inputs = inputs;
-            {
-                let cur = engine_rx.borrow().clone();
-                if cur.0 < target_rev {
-                    let _ = engine_rx.wait_for(|(rev, _)| *rev >= target_rev).await;
+            let work = async move {
+                let mut inputs = inputs;
+                {
+                    let cur = engine_rx.borrow().clone();
+                    if cur.0 < target_rev {
+                        let _ = engine_rx.wait_for(|(rev, _)| *rev >= target_rev).await;
+                    }
+                    let ready = engine_rx.borrow().clone();
+                    if ready.0 >= target_rev {
+                        inputs.regex_engine = Some(ready.1);
+                    }
                 }
-                let ready = engine_rx.borrow().clone();
-                if ready.0 >= target_rev {
-                    inputs.regex_engine = Some(ready.1);
-                }
-            }
-            let _permit = services
-                .lanes
-                .acquire(crate::services::Lane::Prompt, &services.stats)
-                .await;
-            let mut embedding_error = None;
-            if let Some(cfg) = inputs.embedding_config.clone() {
-                let history = crate::embeddings::probe_history(
-                    &inputs.history,
-                    cfg.query_mode,
-                    inputs.continue_text.as_deref(),
-                    inputs.empty_send,
-                );
-                let probe = crate::embeddings::EmbeddingProbe {
-                    avatar: inputs.avatar.clone(),
-                    ch: inputs.ch.clone(),
-                    user_name: inputs.user_name.clone(),
-                    persona: inputs.persona.clone(),
-                    history,
-                    continue_text: inputs.continue_text.clone(),
-                    empty_send: inputs.empty_send,
+                let _permit = services
+                    .lanes
+                    .acquire(crate::services::Lane::Prompt, &services.stats)
+                    .await;
+                let embedding_cfg = match inputs.embedding_config.clone() {
+                    Some(cfg) => Some(cfg),
+                    None => {
+                        let cfg = crate::embeddings::load_config_in(&services.root());
+                        cfg.ready().then_some(cfg)
+                    }
                 };
-                match crate::embeddings::prepare(&services, &cfg, probe).await {
-                    Ok(semantic) => inputs.semantic = semantic,
-                    Err(e) => embedding_error = Some(e),
+                let mut embedding_error = None;
+                if let Some(cfg) = embedding_cfg {
+                    let history = crate::embeddings::probe_history(
+                        &inputs.history,
+                        cfg.query_mode,
+                        inputs.continue_text.as_deref(),
+                        inputs.empty_send,
+                    );
+                    let probe = crate::embeddings::EmbeddingProbe {
+                        avatar: inputs.avatar.clone(),
+                        ch: inputs.ch.clone(),
+                        user_name: inputs.user_name.clone(),
+                        persona: inputs.persona.clone(),
+                        history,
+                        continue_text: inputs.continue_text.clone(),
+                        empty_send: inputs.empty_send,
+                    };
+                    match crate::embeddings::prepare(&services, &cfg, probe).await {
+                        Ok(semantic) => inputs.semantic = semantic,
+                        Err(e) => embedding_error = Some(e),
+                    }
                 }
-            }
-            let built =
-                tokio::task::spawn_blocking(move || textgen::build_prompt_owned(&inputs)).await;
-            match built {
-                Ok(tp) => {
-                    let _ = inbox
-                        .send(crate::services::UiMsg::PromptReady {
-                            stamp,
-                            prompt: Box::new(tp),
-                            embedding_error,
-                        })
-                        .await;
+                let built =
+                    tokio::task::spawn_blocking(move || textgen::build_prompt_owned(&inputs)).await;
+                match built {
+                    Ok(tp) => {
+                        let _ = inbox
+                            .send(crate::services::UiMsg::PromptReady {
+                                stamp,
+                                prompt: Box::new(tp),
+                                embedding_error,
+                            })
+                            .await;
+                    }
+                    Err(e) => {
+                        let _ = inbox
+                            .send(crate::services::UiMsg::JobFailed(format!(
+                                "prompt build {}",
+                                crate::services::describe_join_failure(e)
+                            )))
+                            .await;
+                    }
                 }
-                Err(e) => {
-                    let _ = inbox
-                        .send(crate::services::UiMsg::JobFailed(format!(
-                            "prompt build {}",
-                            crate::services::describe_join_failure(e)
-                        )))
-                        .await;
-                }
+            };
+            tokio::select! {
+                biased;
+                _ = prompt_token.cancelled() => {}
+                _ = work => {}
             }
         });
     }
@@ -527,6 +540,7 @@ impl App {
             impersonate,
             box_before,
         });
+        self.ui.status = None;
         self.dispatch_prompt_job(inputs, stamp);
     }
 
@@ -625,6 +639,7 @@ impl App {
     }
 
     pub(super) async fn cancel_generation(&mut self) {
+        let had_reply = self.runtime.jobs.pending().is_some();
         // A prompt build still in flight is dropped with the generation.
         self.runtime.jobs.drop_prompt_jobs();
         if let Some(h) = self.runtime.jobs.take_handle() {
@@ -632,7 +647,11 @@ impl App {
         }
         // Any events still in flight belong to the old id and will be ignored.
         self.runtime.jobs.bump_id();
-        self.finish_generation(Outcome::Stopped).await;
+        if had_reply {
+            self.finish_generation(Outcome::Stopped).await;
+        } else {
+            self.set_status("stopped", false);
+        }
     }
 
     /// Attach this reply's reasoning to the last message (the current
