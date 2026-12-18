@@ -77,6 +77,17 @@ impl App {
         }
     }
 
+    /// The embedding manager (`/embedding`, `/embed`) was closed: prompt
+    /// building reloads `embeddings.yaml`, so saved settings apply from the
+    /// next reply on.
+    pub fn embedding_closed(&mut self, rows: u16) {
+        self.on_resize(rows);
+        self.set_status(
+            "back in the chat, using your embedding settings".to_string(),
+            false,
+        );
+    }
+
     /// The preset manager (`/presets`) was closed: apply any activation or
     /// edits to the active preset from the next reply on.
     pub async fn presets_closed(

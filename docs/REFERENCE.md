@@ -14,7 +14,7 @@ The full manual. For install and a quick start, see the [README](../README.md).
 - [Formatting](#formatting) · [Personas](#personas) · [Prompt window](#prompt-window) · [Author's Note](#authors-note) · [System prompts](#system-prompts) · [RP presets](#rp-presets)
 - [Characters](#characters)
   - [Character window](#character-window) · [Greetings and card save](#greetings-and-card-save) · [Importing](#importing-characters) · [Deleting](#deleting-characters) · [Copying from SillyTavern](#copying-from-sillytavern)
-- [Lorebooks](#lorebooks) · [Vector memory](#vector-memory)
+- [Lorebooks](#lorebooks) · [Embedding setup](#embedding-setup) · [Vector memory](#vector-memory)
 - [Chats](#chats) · [Regeneration and nudges](#regeneration-and-nudges) · [Summarizing a long chat](#summarizing-a-long-chat)
 - [Sharing between devices](#sharing-between-devices)
 - [Placeholders and macros](#placeholders-and-macros) · [Prose colours](#prose-colours) · [Small screens and phones](#small-screens-and-phones)
@@ -90,6 +90,7 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/note` or `/an` | Edit this chat's Author's Note (see [Author's Note](#authors-note)). |
 | `/memory` | Vector memory settings (see [Vector memory](#vector-memory)). |
 | `/lore` | Lorebook manager (see [Lorebooks](#lorebooks)). |
+| `/embedding` or `/embed` | HTTP embedding setup for lorebooks (and, later, vector memory; see [Embedding setup](#embedding-setup)). |
 | `/api` | API settings: server address, model and samplers. Quit with `q` / Esc to return to the chat; the next reply uses what you saved. |
 | `/models` | Switch the active connection's model in the same full-screen picker as `/api`. Picking saves to `api.yaml` at once and applies to the next reply; Esc cancels. Works on connections with a server model list (Chat completions, OpenRouter, Ollama). |
 | `/formatting` | Context template, instruct template and reply cleanup (see [Formatting](#formatting)). |
@@ -520,7 +521,7 @@ The story string and `/formatting`'s context template are not used while a prese
 
 **Samplers.** Activating a preset also writes its sampler fields (`temperature`, `top_p`, `top_k`, `top_a`, `min_p`, `typical_p`, repetition / frequency / presence penalties, `seed`, `openai_max_context`, `openai_max_tokens`, `stream_openai`) into the *active* connection (`/api`), snapped to that kind's ranges; the status line says how many were set, clamped or dropped (full notes in the lint tab). Turn it off with **Apply samplers on activation** in the preset's form. Fields with no home on a kind (`n`, a named logit-bias preset, `verbosity` with no extras bucket) are reported as dropped, never silently sent. On Chat completions and OpenRouter connections, a preset's `reasoning_effort` (when not `auto`) sets that connection's *Reasoning effort*; elsewhere `reasoning_effort` / `verbosity` (when not `auto`) and an embedded `logit_bias` are merged into *Extra request fields*. The `/api` heading shows `· samplers by preset <name>` until you change a sampler by hand. Switching the preset off does not undo sampler values.
 
-**Continue, empty sends, impersonate.** With a preset, `/continue` follows its `continue_prefill` / `continue_nudge_prompt` / `continue_postfix`; an empty send when the last message is the character's uses `send_if_empty` when set (on chat completions, a blank `send_if_empty` falls back to a short continuation cue so the request ends with a user turn); a chat with no history yet gets `new_chat_prompt`. `/impersonate` streams your next message into the input box (nothing is saved to the chat; a failure puts your previous draft back). The active preset's impersonation prompt is used when it has one, else a built-in default.
+**Continue, empty sends, impersonate.** With a preset, `/continue` follows its `continue_prefill` / `continue_nudge_prompt` / `continue_postfix`; an actual empty send when the last message is the character's uses `send_if_empty` when set (on chat completions, a blank `send_if_empty` falls back to a short continuation cue so the request ends with a user turn). `/prompt` previews do not add that synthetic empty-send cue, and when it is sent it comes last after depth-based lore/notes, which stay placed against the real chat history; a chat with no history yet gets `new_chat_prompt`. `/impersonate` streams your next message into the input box (nothing is saved to the chat; a failure puts your previous draft back). The active preset's impersonation prompt is used when it has one, else a built-in default.
 
 **Reasoning / thoughts.** Under a preset, reasoning is separated from the reply: chat backends' reasoning deltas and `...` spans on text backends are stored on the message. **Thinking blocks** in `/formatting` (Display): `hidden`, `collapsed` (default: a `▸ thinking…` header) or `expanded` (dimmed above the reply). Click a header to fold it. Reasoning never becomes part of the sent history. Without a preset, ` thinking` text stays ordinary reply text.
 
@@ -664,6 +665,17 @@ Three screens: the book list, a book (settings and entries), and an entry.
 
 ---
 
+## Embedding setup
+
+`/embedding` (or `/embed`) opens the HTTP embedding settings window. Two sections, switched with Tab / Shift+Tab:
+
+- **Lorebooks** works now: optional semantic matching alongside normal keyword triggers. *Enabled* switches it on; *URL* is an OpenAI-compatible embeddings base URL (e.g. `http://127.0.0.1:8081/v1`, resolved to `/v1/embeddings`) or a full `/embeddings` endpoint; *API key* is an optional bearer token for hosted servers; *Model* is the embedding model name; *Min score (%)* is the minimum cosine similarity; *Max extra entries* caps semantic-only additions per book; *Timeout (ms)* caps one request. Rows save immediately to `~/.config/tarpi/embeddings.yaml`. Left / Right changes values, Enter edits text/numbers; **`t`** sends a real test request to the configured endpoint and reports either the vector dimensions and time or the exact HTTP/API error (so a bad key, URL or model is visible here instead of silently falling back to keyword matching).
+- **Vector memory** is reserved for embedding-based recall later. It is not implemented yet: vector memory still uses its existing word matching and `/memory` settings, and nothing in this window changes it.
+
+When enabled, active lorebooks' non-constant entries are embedded in batches and cached in memory by endpoint + model + entry text (the first 2,000 characters are sent). Each prompt embeds the recent message window once as a query; entries above *Min score* can be added, up to *Max extra entries* per book, alongside entries that matched by key. The normal token budget and insertion order still apply. If the endpoint is offline, times out, or returns bad data, the prompt simply uses keyword/constant entries only and the main chat's status row shows `embedding failed, using keywords only: ...` (like a token-count failure). Keyword matching remains active whether embeddings are on, off, or failing.
+
+---
+
 ## Vector memory
 
 When a chat gets long, tarpi can dig out old messages that match what you just said and add them to the prompt. Off by default. `/memory` opens a window of rows; change a row with ←/→ (or type digits on a number row), Ctrl+S saves (`:wq` saves and closes, Esc cancels).
@@ -682,7 +694,7 @@ If the template has no `{{result}}`, the messages are added on a new line after 
 
 Settings live in `~/.config/tarpi/vector-memory.yaml` (shared by `serve` / `connect`). Deleting the file turns it off and restores defaults. There is no setting in `config.yaml`.
 
-Before each reply tarpi turns every message of the chat (except the latest *Skip* ones) into a vector: a hashed bag of words, offline, no model and no download. It compares them with your latest two messages (cosine similarity) and adds the best matches, in story order, as one note built from the Template. Each memory is cut at 600 characters. Nothing is stored: the chat file is the memory, and `/prompt` shows what was added. Only message text is compared, not who said it. A curly apostrophe counts as straight and `dragon's` counts as `dragon`. Limit: it matches words, not meaning, so "car" does not find "automobile".
+Before each reply tarpi turns every message of the chat (except the latest *Skip* ones) into a vector: a hashed bag of words, offline, no model and no download. It compares them with your latest two messages (cosine similarity) and adds the best matches, in story order, as one note built from the Template. Each memory is cut at 600 characters. Nothing is stored: the chat file is the memory, and `/prompt` shows what was added. Only message text is compared, not who said it. A curly apostrophe counts as straight and `dragon's` counts as `dragon`. Limit: it matches words, not meaning, so "car" does not find "automobile". The Vector memory section of `/embedding` is a placeholder for future embedding-based recall and does not change this yet.
 
 ---
 
@@ -1032,7 +1044,7 @@ Each keybind is named after what it does. Keys are resolved by context when acti
 
 - **Backends:** llama.cpp, any OpenAI-compatible `/v1/completions` server (OpenRouter included), a `/v1/chat/completions` server, and Ollama's `/api/generate`. On a chat completions connection *Instruct mode* does not apply (the server applies the model's chat template; the context template still does). No other server is contacted except `tarpi serve` (for `connect`), a SillyTavern server (for `import-st`), and links given to `/import`.
 - **Sync:** `connect` syncs whole files; no merging inside a chat. The link is encrypted by default, but without a token a server can't be told from an impostor. An open chat is not reloaded when another device changes it.
-- **Lorebooks** use plain-text keys and are deliberately minimal (see [Lorebooks](#lorebooks)). Vector memory is a simple word match (see [Vector memory](#vector-memory)). No group chats or tool calling.
+- **Lorebooks** use plain-text keys and are deliberately minimal (see [Lorebooks](#lorebooks)); optional HTTP embeddings add semantic matching (set up in `/embedding` or `/embed`). Vector memory is still a simple word match (see [Vector memory](#vector-memory)). No group chats or tool calling.
 - **RP presets** use the global prompt order only: no per-character orders, no group chats, no media inlining; block injection triggers are skipped. Applying a preset's samplers touches only the active connection.
 - **Token counts** used to trim history are an estimate (`chars_per_token`). The totals in the status row are exact once the connection's tokenizer has answered; without a tokenizer route (OpenRouter, Ollama, OpenAI) they are the `usage` reported with each reply, exact until the chat changes.
 - **Unfinished prose** is closed while streaming: an open `*narration`, `**bold` or `"speech` is shown with its closing marker added, and the model's own closer takes its place. Nothing is added for a trailing `*`, `2 * 3`, bullets, a `*` inside a word, or past a blank line. When a reply ends with markers still open, they are closed in the saved text too (Ctrl+K takes them off before continuing).

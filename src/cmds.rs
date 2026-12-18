@@ -177,6 +177,12 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     cmd(
         SECTION_TOOLS,
+        "embedding",
+        "embed",
+        "HTTP embeddings for lorebooks and vector memory",
+    ),
+    cmd(
+        SECTION_TOOLS,
         "config",
         "",
         "edit config.yaml (applied when saved)",
@@ -316,6 +322,14 @@ mod tests {
     }
 
     #[test]
+    fn embedding_command_has_embed_alias() {
+        assert_eq!(names("emb"), vec!["embedding"]);
+        assert_eq!(names("embed"), vec!["embedding"]);
+        assert_eq!(names("embedding"), vec!["embedding"]);
+        assert_eq!(matches("embed")[0].alias, "embed");
+    }
+
+    #[test]
     fn sections_are_contiguous_and_cover_every_command() {
         let mut seen: Vec<&'static str> = Vec::new();
         let mut last = "";
@@ -366,6 +380,7 @@ mod tests {
                 "models",
                 "formatting",
                 "lore",
+                "embedding",
                 "config"
             ]
         );

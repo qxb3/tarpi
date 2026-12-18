@@ -179,6 +179,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         })
         .prompt
     }
@@ -217,6 +218,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         (
             tp.prompt[..tp.split].to_string(),
@@ -256,6 +258,9 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                empty_send: false,
+                embedding_config: None,
+                semantic: None,
             })
         };
         let a = build(&hidden);
@@ -301,6 +306,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         let owned = build_prompt_owned(&PromptInputs {
             config: PromptConfig::from_settings(&settings),
@@ -320,6 +326,9 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
+            embedding_config: None,
+            semantic: None,
         });
         assert_eq!(borrowed.prompt, owned.prompt);
         assert_eq!(borrowed.stop, owned.stop);
@@ -469,6 +478,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         })
         .prompt
     }
@@ -562,6 +572,7 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                empty_send: false,
             })
             .prompt
         };
@@ -628,6 +639,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         })
         .prompt;
         let _ = std::fs::remove_dir_all(&root);
@@ -644,6 +656,16 @@ mod tests {
     }
 
     fn chat_prompt(settings: &Value, ch: &Character, h: &[chat::Message], note: &Note) -> TgPrompt {
+        chat_prompt_with(settings, ch, h, note, false)
+    }
+
+    fn chat_prompt_with(
+        settings: &Value,
+        ch: &Character,
+        h: &[chat::Message],
+        note: &Note,
+        empty_send: bool,
+    ) -> TgPrompt {
         build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(settings),
             ch,
@@ -663,6 +685,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send,
         })
     }
 
@@ -823,6 +846,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         // ST sends the continued message as an assistant turn followed by a
         // system continue-nudge control message.
@@ -861,6 +885,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         assert_eq!(p.messages.last().unwrap().role, "system");
         assert!(p.messages.last().unwrap().content.contains("make it funny"));
@@ -875,14 +900,16 @@ mod tests {
         let p = chat_prompt(&s, &card(), &h, &Note::default());
         assert!(p.messages.len() < h.len() + 2, "{}", p.messages.len());
         assert_eq!(p.messages[0].role, "system");
-        // The history ends on the character's reply, so the empty-send cue
-        // follows the newest kept history message.
-        let n = p.messages.len();
+        // Previewing a chat ending on the character's reply adds no cue.
+        assert_eq!(p.messages.last().unwrap().content, "m39");
+        // An actual empty send appends the cue after the newest kept reply.
+        let sent = chat_prompt_with(&s, &card(), &h, &Note::default(), true);
+        let n = sent.messages.len();
         assert_eq!(
-            p.messages[n - 1].content,
+            sent.messages[n - 1].content,
             crate::preset::DEFAULT_SEND_IF_EMPTY
         );
-        assert_eq!(p.messages[n - 2].content, "m39");
+        assert_eq!(sent.messages[n - 2].content, "m39");
     }
 
     #[test]
@@ -1184,6 +1211,17 @@ mod tests {
         preset: &crate::preset::Preset,
         continue_text: Option<&str>,
     ) -> TgPrompt {
+        preset_build_with(settings, ch, h, preset, continue_text, false)
+    }
+
+    fn preset_build_with(
+        settings: &Value,
+        ch: &Character,
+        h: &[chat::Message],
+        preset: &crate::preset::Preset,
+        continue_text: Option<&str>,
+        empty_send: bool,
+    ) -> TgPrompt {
         build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(settings),
             ch,
@@ -1203,6 +1241,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send,
         })
     }
 
@@ -1439,9 +1478,16 @@ mod tests {
         // Empty history → the new-chat marker is sent.
         let p = preset_build(&s, &card(), &[], &preset, None);
         assert!(p.prompt.contains("[Start a new Chat]"), "{}", p.prompt);
-        // History ending with the character (a greeting) → send_if_empty.
+        // History ending with the character only gets send_if_empty when the
+        // user actually sent an empty input; `/prompt` preview does not.
         let h: Vec<chat::Message> = vec![chat::assistant_message("Tarpi", "Hello!", "m", "t", "t")];
-        let p2 = preset_build(&s, &card(), &h, &preset, None);
+        let preview = preset_build(&s, &card(), &h, &preset, None);
+        assert!(
+            !preview.prompt.contains("IF_EMPTY_TEXT"),
+            "{}",
+            preview.prompt
+        );
+        let p2 = preset_build_with(&s, &card(), &h, &preset, None, true);
         assert!(p2.prompt.contains("IF_EMPTY_TEXT"), "{}", p2.prompt);
         // History ending with the user → not sent.
         let p3 = preset_build(&s, &card(), &history(), &preset, None);
@@ -1453,7 +1499,11 @@ mod tests {
         blank["send_if_empty"] = json!("");
         let h_char: Vec<chat::Message> =
             vec![chat::assistant_message("Tarpi", "Hello!", "m", "t", "t")];
-        let pc = preset_build(&cs, &card(), &h_char, &preset_of(blank), None);
+        let pc_preview = preset_build(&cs, &card(), &h_char, &preset_of(blank.clone()), None);
+        assert!(!roles(&pc_preview)
+            .iter()
+            .any(|(_, c)| *c == crate::preset::DEFAULT_SEND_IF_EMPTY));
+        let pc = preset_build_with(&cs, &card(), &h_char, &preset_of(blank), None, true);
         let r = roles(&pc);
         let cue = r
             .iter()
@@ -1472,7 +1522,7 @@ mod tests {
         );
         // Text completion with the same blank setting keeps the old shape (no
         // extra message appended after the character turn).
-        let pt = preset_build(&s, &card(), &h_char, &preset_of(mini_voyage()), None);
+        let pt = preset_build_with(&s, &card(), &h_char, &preset_of(mini_voyage()), None, true);
         assert!(!pt.prompt.contains(crate::preset::DEFAULT_SEND_IF_EMPTY));
     }
 
@@ -1481,7 +1531,14 @@ mod tests {
         let s = chat_settings("{{description}}");
         let ch = card();
         let h = vec![chat::assistant_message("Tarpi", "Hello!", "m", "t", "t")];
-        let p = chat_prompt(&s, &ch, &h, &Note::default());
+        // A `/prompt` preview (not an empty send) with history ending on the
+        // character does not pretend the user sent an empty message.
+        let preview = chat_prompt(&s, &ch, &h, &Note::default());
+        assert!(!roles(&preview)
+            .iter()
+            .any(|(_, c)| *c == crate::preset::DEFAULT_SEND_IF_EMPTY));
+        // An actual empty send gets the synthetic continuation cue last.
+        let p = chat_prompt_with(&s, &ch, &h, &Note::default(), true);
         let r = roles(&p);
         assert_eq!(
             r[r.len() - 1],
@@ -1510,10 +1567,90 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         assert!(!roles(&cont)
             .iter()
             .any(|(_, c)| *c == crate::preset::DEFAULT_SEND_IF_EMPTY));
+    }
+
+    #[test]
+    fn empty_send_cue_does_not_shift_classic_depth_injections() {
+        let s = chat_settings("{{description}}");
+        let mut ch = card();
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [
+                { "keys": ["sister"], "content": "Luna is the younger sister.",
+                  "extensions": { "position": 4, "depth": 1, "role": 2 } },
+            ] }
+        }));
+        let h = vec![
+            chat::user_message("Bob", "sister"),
+            chat::assistant_message("Tarpi", "Who?", "m", "t", "t"),
+        ];
+        let preview = chat_prompt(&s, &ch, &h, &Note::default());
+        assert_eq!(
+            roles(&preview),
+            vec![
+                ("system", "A baker."),
+                ("user", "sister"),
+                ("assistant", "Luna is the younger sister."),
+                ("assistant", "Who?"),
+            ]
+        );
+        let sent = chat_prompt_with(&s, &ch, &h, &Note::default(), true);
+        assert_eq!(
+            roles(&sent),
+            vec![
+                ("system", "A baker."),
+                ("user", "sister"),
+                ("assistant", "Luna is the younger sister."),
+                ("assistant", "Who?"),
+                ("user", crate::preset::DEFAULT_SEND_IF_EMPTY),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_send_cue_does_not_shift_preset_depth_injections() {
+        let cs = chat_settings("{{description}}");
+        let mut ch = card();
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [
+                { "keys": ["sister"], "content": "Luna is the younger sister.",
+                  "extensions": { "position": 4, "depth": 1, "role": 2 } },
+            ] }
+        }));
+        let h = vec![
+            chat::user_message("Bob", "sister"),
+            chat::assistant_message("Tarpi", "Who?", "m", "t", "t"),
+        ];
+        let preview = preset_build(&cs, &ch, &h, &preset_of(mini_voyage()), None);
+        let r = roles(&preview);
+        let luna = r
+            .iter()
+            .position(|(_, c)| *c == "Luna is the younger sister.")
+            .expect("depth lore present");
+        let who = r.iter().position(|(_, c)| *c == "Who?").expect("reply");
+        assert!(luna < who, "depth 1 stays before newest real turn: {r:?}");
+        assert!(!r
+            .iter()
+            .any(|(_, c)| *c == crate::preset::DEFAULT_SEND_IF_EMPTY));
+        let sent = preset_build_with(&cs, &ch, &h, &preset_of(mini_voyage()), None, true);
+        let r = roles(&sent);
+        let luna = r
+            .iter()
+            .position(|(_, c)| *c == "Luna is the younger sister.")
+            .expect("depth lore present");
+        let who = r.iter().position(|(_, c)| *c == "Who?").expect("reply");
+        let cue = r
+            .iter()
+            .position(|(_, c)| *c == crate::preset::DEFAULT_SEND_IF_EMPTY)
+            .expect("empty-send cue");
+        assert!(
+            luna < who && who < cue,
+            "lore stays put and cue is last: {r:?}"
+        );
     }
 
     #[test]
@@ -1541,6 +1678,7 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                empty_send: false,
             })
         };
         // Plain text path: impersonation segment, then the user's cue.
@@ -1593,6 +1731,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         assert!(!roles(&pcl).iter().any(|(_, c)| *c == "PREFILLED_START"));
         assert!(
@@ -1648,6 +1787,7 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                empty_send: false,
             })
         };
         // Text path: default prompt segment, then the user's cue.
@@ -1684,6 +1824,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         assert!(p.prompt.contains("point of view of Bob"), "{}", p.prompt);
         assert!(p.prompt.trim_end().ends_with("Bob:"), "{}", p.prompt);
@@ -1777,6 +1918,7 @@ mod tests {
             local_variables,
             global_variables,
             dry_run,
+            empty_send: false,
         })
     }
 
@@ -2140,6 +2282,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         let r = roles(&p);
         assert!(
@@ -2471,6 +2614,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         let t = &p.prompt;
         let at = |x: &str| t.find(x).unwrap_or_else(|| panic!("missing {x}: {t}"));
@@ -2531,6 +2675,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         let t = &p.prompt;
         let at = |x: &str| t.find(x).unwrap_or_else(|| panic!("missing {x}: {t}"));
@@ -2914,6 +3059,7 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            empty_send: false,
         });
         assert!(
             roles(&p)

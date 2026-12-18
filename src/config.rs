@@ -659,6 +659,13 @@ impl StorageRoot {
     pub fn vector_memory_path(&self) -> Option<PathBuf> {
         self.data.as_ref().map(|d| d.join("vector-memory.yaml"))
     }
+
+    /// `embeddings.yaml`: the HTTP embedding endpoint used by lorebook
+    /// semantic matching. Kept beside the local config, not in config.yaml;
+    /// set up in `/embedding` (`/embed`).
+    pub fn embeddings_path(&self) -> Option<PathBuf> {
+        self.local.as_ref().map(|d| d.join("embeddings.yaml"))
+    }
 }
 
 /// `global-variables.json` under the shared data root: ST-style global

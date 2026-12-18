@@ -25,6 +25,7 @@ impl App {
         continue_last: bool,
         nudge: Option<String>,
         impersonate: bool,
+        empty_send: bool,
     ) -> textgen::PromptInputs {
         let history_all: Vec<chat::Message> = self.chat_session.chat.messages()
             [..history_end.min(self.chat_session.chat.messages().len())]
@@ -35,6 +36,8 @@ impl App {
             }
             _ => (history_all.to_vec(), None),
         };
+        let embed_cfg = crate::embeddings::load_config_in(&self.runtime.services.root());
+        let embedding_config = embed_cfg.ready().then_some(embed_cfg);
         textgen::PromptInputs {
             config: self.runtime.config.prompt().clone(),
             ch: self.chat_session.character.clone(),
@@ -53,6 +56,9 @@ impl App {
             local_variables: self.chat_session.chat.header().variables(),
             global_variables: self.runtime.config.global_variables().to_vec(),
             dry_run: false,
+            empty_send,
+            embedding_config,
+            semantic: None,
         }
     }
 
@@ -89,6 +95,23 @@ impl App {
                 .lanes
                 .acquire(crate::services::Lane::Prompt, &services.stats)
                 .await;
+            if let Some(cfg) = inputs.embedding_config.clone() {
+                match crate::embeddings::prepare(
+                    &services,
+                    &cfg,
+                    &inputs.avatar,
+                    &inputs.ch,
+                    &inputs.history,
+                    inputs.continue_text.as_deref(),
+                )
+                .await
+                {
+                    Ok(semantic) => inputs.semantic = semantic,
+                    Err(e) => {
+                        let _ = inbox.send(crate::services::UiMsg::EmbeddingError(e)).await;
+                    }
+                }
+            }
             let built =
                 tokio::task::spawn_blocking(move || textgen::build_prompt_owned(&inputs)).await;
             match built {
@@ -402,6 +425,7 @@ impl App {
         // A nudge belongs to this one call, whether or not it gets to run.
         let nudge = self.chat_session.next_nudge.take();
         let impersonate = std::mem::take(&mut self.chat_session.next_impersonate);
+        let empty_send = std::mem::take(&mut self.chat_session.next_empty_send);
         if self.is_generating() {
             return;
         }
@@ -456,7 +480,8 @@ impl App {
             if self.chat_session.engine_deferred {
                 self.refresh_regex_engine();
             }
-            let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
+            let inputs =
+                self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
             let tp = textgen::build_prompt_owned(&inputs);
             match self.direct_from_prompt(&c, &tp) {
                 Ok(direct) => self.spawn_generation(
@@ -472,7 +497,7 @@ impl App {
             return;
         }
         let stamp = self.stamp();
-        let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate);
+        let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
         self.runtime.jobs.set_pending_prompt(PendingGen {
             stamp,
             conn: c,

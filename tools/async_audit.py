@@ -65,6 +65,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/inlineimg.rs", "std::fs", "local image file read inside spawn_blocking (sync test path only)"),
     ("src/pathcomp.rs", "std::fs", "completion directory probes (stat-sized, measured cheap)"),
     ("src/main.rs", "std::fs", "formatting-save job backup copy (spawn_blocking section)"),
+    ("src/embeddings.rs", "std::fs", "tiny local embeddings.yaml read for the /lore-managed settings"),
     # std::thread: the bounded worker pools themselves.
     ("src/services.rs", "std::thread", "StoreWorker threads (one per store)"),
     ("src/services/worker.rs", "std::thread", "StoreWorker threads (one per store)"),
@@ -79,6 +80,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/persona.rs", "std::sync::Mutex", "load_all metadata-fingerprint cache (lock dropped before reload)"),
     ("src/preset.rs", "std::sync::Mutex", "preset list metadata-fingerprint cache (lock dropped before reload)"),
     ("src/sysprompt.rs", "std::sync::Mutex", "load_all (size, mtime) cache (lock dropped before reload)"),
+    ("src/embeddings.rs", "std::sync::Mutex", "embedding vector cache (short sections, never across await)"),
     # std::sync::mpsc: the two bounded worker pools' queues.
     ("src/services.rs", "std::sync::mpsc", "StoreWorker job queues"),
     ("src/services/worker.rs", "std::sync::mpsc", "StoreWorker job queues"),

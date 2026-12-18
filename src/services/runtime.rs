@@ -62,6 +62,8 @@ pub enum UiMsg {
         ModelListKey,
         Result<Vec<crate::conn::ModelEntry>, String>,
     ),
+    /// `/embedding` screen test result: request number and dimensions/time (or error).
+    EmbeddingTest(u64, Result<crate::embeddings::EmbeddingTestResult, String>),
     /// An External-lane clipboard job finished: (tool, char count) or the error.
     ClipboardDone(Result<(&'static str, usize), String>),
     /// A lane formatting-save finished.
@@ -108,6 +110,9 @@ pub enum UiMsg {
     ImportAskDone(crate::import::AskOutcome),
     JobFailed(String),
     TokenError(String),
+    /// An embedding request failed while building a prompt; keyword matching
+    /// continues and the chat shows this reason on its status row.
+    EmbeddingError(String),
 }
 
 /// Reloaded file snapshots from a background check (see
@@ -275,6 +280,8 @@ type ModelInflight = Arc<StdMutex<HashMap<(ModelListKey, u64), (u64, Instant)>>>
 /// `serve`/`connect`); cloned `Arc` into every round.
 pub struct Services {
     pub http: reqwest::Client,
+    /// In-memory HTTP embedding vectors for lorebook semantic matching.
+    pub(crate) embeddings: crate::embeddings::EmbeddingCache,
     /// Where this process's stores live (local config + shared data root).
     root: StdMutex<crate::config::StorageRoot>,
     pub lanes: Lanes,
@@ -309,6 +316,7 @@ impl Services {
         let (model_cache, keepalive) = watch::channel(ModelCache::default());
         Ok(Services {
             http: conn::build_client()?,
+            embeddings: crate::embeddings::EmbeddingCache::default(),
             root: StdMutex::new(crate::config::storage_root()),
             lanes: Lanes::new(),
             stats: Arc::new(Stats::new()),

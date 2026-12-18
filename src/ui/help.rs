@@ -255,6 +255,10 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "manage lorebooks: write, edit, import, switch on (q returns)",
                 ),
                 entry(
+                    "/embedding (/embed)",
+                    "HTTP embedding setup for lorebooks; vector memory is reserved for later",
+                ),
+                entry(
                     "/config",
                     "edit config.yaml in a window (keybinds are saved there too)",
                 ),

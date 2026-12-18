@@ -56,6 +56,7 @@ impl App {
             // empty message" text from the prompt settings, or a short
             // continuation cue when it is blank; see prompt.rs.)
             // This also retries when the last message is already the user's.
+            self.chat_session.next_empty_send = true;
             self.start_generation(false).await;
             return;
         }
@@ -192,6 +193,10 @@ impl App {
                 "lore" | "lorebook" | "lorebooks" | "world-info" | "worldinfo" => {
                     self.chat_session.input.clear();
                     self.runtime.open_lore = true;
+                }
+                "embedding" | "embeddings" | "embed" => {
+                    self.chat_session.input.clear();
+                    self.runtime.open_embeddings = true;
                 }
                 "regen" | "regenerate" | "reroll" => {
                     // Anything after the command is a nudge for this reply.

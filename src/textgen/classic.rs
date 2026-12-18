@@ -53,6 +53,9 @@ pub struct TgArgs<'a> {
     /// True for `/prompt`/token inspection: ST does not squash system
     /// messages or otherwise mutate the live request shape on a dry run.
     pub dry_run: bool,
+    /// The user actually sent an empty input box: on a chat completion the
+    /// prompt gets the send-if-empty continuation cue as the final user turn.
+    pub empty_send: bool,
 }
 
 pub struct TgPrompt {
@@ -117,11 +120,18 @@ pub struct PromptInputs {
     pub local_variables: Vec<(String, String)>,
     pub global_variables: Vec<(String, String)>,
     pub dry_run: bool,
+    pub empty_send: bool,
+    /// HTTP embedding settings for semantic lorebook matching, loaded when
+    /// the prompt snapshot was taken (`None`: keyword matching only).
+    pub embedding_config: Option<crate::embeddings::EmbeddingConfig>,
+    /// Precomputed vectors filled in by the async prompt worker before the
+    /// blocking builder runs. `None` leaves keyword-only activation.
+    pub semantic: Option<crate::embeddings::SemanticLore>,
 }
 
 /// [`build_prompt`] over owned inputs (same logic, owned args).
 pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
-    build_prompt(&TgArgs {
+    let args = TgArgs {
         config: &inputs.config,
         ch: &inputs.ch,
         user_name: &inputs.user_name,
@@ -140,7 +150,9 @@ pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
         local_variables: inputs.local_variables.clone(),
         global_variables: inputs.global_variables.clone(),
         dry_run: inputs.dry_run,
-    })
+        empty_send: inputs.empty_send,
+    };
+    build_prompt_inner(&args, inputs.semantic.as_ref())
 }
 
 /// How many messages from the end of the prompt the `/prompt` window's
@@ -154,7 +166,11 @@ pub const POST_MESSAGES: usize = 20;
 /// variable state). Budgeting here matches the classic builder exactly.
 pub(super) type LoreParts = (Vec<String>, Vec<String>, Vec<(usize, u8, String)>);
 
-pub(super) fn lore_raw_entries(a: &TgArgs, ch: &Character) -> LoreParts {
+pub(super) fn lore_raw_entries(
+    a: &TgArgs,
+    ch: &Character,
+    semantic: Option<&crate::embeddings::SemanticLore>,
+) -> LoreParts {
     let mut before: Vec<String> = Vec::new();
     let mut after: Vec<String> = Vec::new();
     let mut depth: Vec<(usize, u8, String)> = Vec::new();
@@ -196,7 +212,7 @@ pub(super) fn lore_raw_entries(a: &TgArgs, ch: &Character) -> LoreParts {
         (max_ctx.saturating_sub(amount) / 4).max(1)
     };
     for book in books {
-        for e in book.activate_within(&scanned, lore_cpt, room) {
+        for e in book.activate_within_semantic(&scanned, lore_cpt, room, semantic) {
             room = room
                 .saturating_sub(crate::prompt::est_tokens(&e.content, lore_cpt))
                 .max(1);
@@ -270,6 +286,10 @@ pub(super) fn vector_memory_raw(a: &TgArgs) -> Option<(usize, u8, String)> {
 }
 
 pub fn build_prompt(a: &TgArgs) -> TgPrompt {
+    build_prompt_inner(a, None)
+}
+
+fn build_prompt_inner(a: &TgArgs, semantic: Option<&crate::embeddings::SemanticLore>) -> TgPrompt {
     let cfg = a.config;
     let pu_view = &cfg.power;
     let pi = &pu_view.persona;
@@ -338,7 +358,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
 
     // ---- an RP preset owns the prompt's shape from here on.
     if let Some(preset) = a.preset {
-        return build_preset_prompt(a, preset, &ins, &ch, &ctx, chat, is_instruct);
+        return build_preset_prompt(a, preset, &ins, &ch, &ctx, chat, is_instruct, semantic);
     }
 
     // ---- examples
@@ -407,7 +427,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     // messages. Substitution and dedup happen here (post-substitution, as
     // always); an RP preset substitutes at its markers instead (see
     // `build_preset_prompt`).
-    let (wi_before_raw, wi_after_raw, lore_depth_raw) = lore_raw_entries(a, &ch);
+    let (wi_before_raw, wi_after_raw, lore_depth_raw) = lore_raw_entries(a, &ch, semantic);
     let mut wi_before: Vec<String> = Vec::new();
     let mut wi_after: Vec<String> = Vec::new();
     let mut lore_injects: Vec<Inject> = Vec::new();
@@ -653,7 +673,11 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             force_avatar,
         });
     }
-    if chat
+    inject_into_chat(&mut msgs, &injects, user, chn);
+    // The empty-send cue is a synthetic tail turn, appended after depth
+    // injection so depth-based entries stay placed against the real history.
+    if a.empty_send
+        && chat
         && a.continue_text.is_none()
         && a.nudge.is_none()
         && !a.impersonate
@@ -669,7 +693,6 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             force_avatar: false,
         });
     }
-    inject_into_chat(&mut msgs, &injects, user, chn);
     if !post_history.trim().is_empty() {
         // Tarpi's jailbreak: an instruction from nobody in particular, so it
         // is a system message in a chat request (not one of your messages).
@@ -989,5 +1012,79 @@ pub fn trim_to_end_sentence(input: &str) -> String {
             .collect::<String>()
             .trim_end()
             .to_string(),
+    }
+}
+
+#[cfg(test)]
+mod semantic_tests {
+    use super::*;
+    use crate::embeddings::{content_key, SemanticLore};
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn chat_prompt_adds_semantic_lore_entries_without_keywords() {
+        let settings = json!({
+            "main_api": "textgenerationwebui",
+            "max_context": 100000,
+            "amount_gen": 100,
+            "textgenerationwebui_settings": { "type": "chat" },
+            "power_user": { "context": { "story_string": "{{description}}\n{{wiBefore}}" } },
+        });
+        let lore = "The captain is secretly the queen's brother.";
+        let mut ch = Character {
+            name: "Tarpi".into(),
+            description: "A baker.".into(),
+            ..Character::default()
+        };
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": {
+                "entries": [{ "keys": ["captain"], "content": lore }]
+            }
+        }));
+        let history = vec![chat::user_message("Bob", "the officer bowed")];
+        let args = TgArgs {
+            config: &PromptConfig::from_settings(&settings),
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &history,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
+            preset: None,
+            impersonate: false,
+            regex_engine: None,
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            dry_run: false,
+            empty_send: false,
+        };
+        let plain = build_prompt_inner(&args, None);
+        assert!(!plain.prompt.contains(lore), "{}", plain.prompt);
+        let semantic = SemanticLore {
+            query: vec![1.0, 0.0],
+            vectors: HashMap::from([(content_key(lore), vec![1.0, 0.0])]),
+            min_score: 0.5,
+            max_results: 1,
+        };
+        let with_semantic = build_prompt_inner(&args, Some(&semantic));
+        assert!(
+            with_semantic.prompt.contains(lore),
+            "{}",
+            with_semantic.prompt
+        );
+        assert!(
+            with_semantic
+                .messages
+                .iter()
+                .any(|m| m.content.contains(lore)),
+            "{:?}",
+            with_semantic.messages
+        );
     }
 }

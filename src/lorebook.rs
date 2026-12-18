@@ -12,6 +12,7 @@
 //! sticky / cooldown / delay, inclusion groups, per-entry scan depth and
 //! lorebook files of their own. A key is plain text.
 
+use crate::embeddings::{content_key, similarity, SemanticLore};
 use crate::jv::*;
 use crate::prompt::est_tokens;
 use serde_json::Value;
@@ -229,19 +230,70 @@ impl Lorebook {
     /// Like `activate`, with `room` tokens as the budget of a book that sets
     /// none of its own (`token_budget` 0), so that a big book cannot crowd the
     /// chat out of the prompt. `room` 0 means no limit.
+    #[cfg(test)]
     pub fn activate_within(
         &self,
         messages: &[String],
         chars_per_token: f32,
         room: usize,
     ) -> Vec<&Entry> {
+        self.activate_within_semantic(messages, chars_per_token, room, None)
+    }
+
+    /// Like [`Self::activate_within`], plus optional semantic matches from
+    /// HTTP embeddings: keyword/constant entries always fire as before, and a
+    /// book may add up to `semantic.max_results` entries whose content vector
+    /// is close enough to the query. The token budget and insertion order are
+    /// still applied to the combined set.
+    pub fn activate_within_semantic(
+        &self,
+        messages: &[String],
+        chars_per_token: f32,
+        room: usize,
+        semantic: Option<&SemanticLore>,
+    ) -> Vec<&Entry> {
         let from = messages.len().saturating_sub(self.scan_depth);
         let text = fold(&messages[from..].join("\n"));
         let lower = text.to_lowercase();
+        let keyword: Vec<bool> = self
+            .entries
+            .iter()
+            .map(|e| e.fires(&text, &lower))
+            .collect();
+        let mut semantic_on = vec![false; self.entries.len()];
+        if let Some(sem) = semantic {
+            if self.scan_depth > 0
+                && sem.max_results > 0
+                && sem.min_score > 0.0
+                && !sem.query.is_empty()
+            {
+                let mut scored: Vec<(usize, f32)> = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, e)| !keyword[*i] && !e.constant)
+                    .filter_map(|(i, e)| {
+                        let vector = sem.vectors.get(&content_key(&e.content))?;
+                        let score = similarity(&sem.query, vector)?;
+                        (score >= sem.min_score && score > 0.0).then_some((i, score))
+                    })
+                    .collect();
+                scored.sort_by(|a, b| {
+                    b.1.partial_cmp(&a.1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(a.0.cmp(&b.0))
+                });
+                for (i, _) in scored.into_iter().take(sem.max_results) {
+                    semantic_on[i] = true;
+                }
+            }
+        }
         let mut on: Vec<&Entry> = self
             .entries
             .iter()
-            .filter(|e| e.fires(&text, &lower))
+            .enumerate()
+            .filter(|(i, _e)| keyword[*i] || semantic_on[*i])
+            .map(|(_, e)| e)
             .collect();
         let budget = if self.token_budget > 0 {
             self.token_budget
@@ -537,5 +589,120 @@ mod tests {
             "entries": [{ "keys": ["a"], "content": text }] } }))
         .unwrap();
         assert_eq!(b.activate_within(&m, 3.2, 5).len(), 1);
+    }
+
+    fn semantic_book(entries: Value) -> Lorebook {
+        book(entries)
+    }
+
+    fn semantic(
+        query: &[f32],
+        entries: &[(&str, &[f32])],
+        min_score: f32,
+        max: usize,
+    ) -> SemanticLore {
+        let mut vectors = std::collections::HashMap::new();
+        for (content, vector) in entries {
+            vectors.insert(content_key(content), vector.to_vec());
+        }
+        SemanticLore {
+            query: query.to_vec(),
+            vectors,
+            min_score,
+            max_results: max,
+        }
+    }
+
+    #[test]
+    fn semantic_matching_adds_entries_without_keywords() {
+        let content = "The captain is secretly the queen's brother.";
+        let b = semantic_book(json!([
+            { "keys": ["captain"], "content": content },
+            { "keys": ["dragon"], "content": "Unrelated dragon lore." }
+        ]));
+        let sem = semantic(&[1.0, 0.0], &[(content, &[0.9, 0.1])], 0.5, 3);
+        let on = b.activate_within_semantic(&msgs(&["the officer bowed"]), 3.2, 0, Some(&sem));
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].content, content);
+    }
+
+    #[test]
+    fn keyword_matching_still_works_with_semantic_enabled() {
+        let content = "The captain is secretly the queen's brother.";
+        let b = semantic_book(json!([{ "keys": ["captain"], "content": content }]));
+        // Semantic vector is unrelated, but the key still activates the entry.
+        let sem = semantic(&[1.0, 0.0], &[(content, &[0.0, 1.0])], 0.5, 3);
+        let on = b.activate_within_semantic(&msgs(&["the captain waved"]), 3.2, 0, Some(&sem));
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].content, content);
+    }
+
+    #[test]
+    fn semantic_matching_respects_threshold_and_max_results() {
+        let a = "Plain prose about a king.";
+        let btext = "Plain prose about a queen.";
+        let c = "Plain prose about a castle.";
+        let book = semantic_book(json!([
+            { "keys": ["never"], "content": a },
+            { "keys": ["never"], "content": btext },
+            { "keys": ["never"], "content": c }
+        ]));
+        let sem = semantic(
+            &[1.0, 0.0],
+            &[(a, &[0.9, 0.1]), (btext, &[0.8, 0.2]), (c, &[0.1, 0.9])],
+            0.5,
+            1,
+        );
+        let on = book.activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&sem));
+        assert_eq!(on.len(), 1, "only the best semantic match when max is 1");
+        assert_eq!(on[0].content, a);
+        // Below threshold and missing/wrong-size vectors are ignored.
+        let low = semantic(&[1.0, 0.0], &[(a, &[0.2, 0.8])], 0.5, 3);
+        assert!(book
+            .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&low))
+            .is_empty());
+        let mismatch = semantic(&[1.0, 0.0], &[(a, &[1.0])], 0.5, 3);
+        assert!(book
+            .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&mismatch))
+            .is_empty());
+    }
+
+    #[test]
+    fn semantic_entries_still_respect_scan_depth_and_budget() {
+        let content = "A long lore entry about the hidden kingdom.";
+        let b = semantic_book(json!([
+            { "keys": ["never"], "content": content },
+            { "keys": ["never"], "content": "Another entry that is big enough to exceed the budget.", "insertion_order": 50 }
+        ]));
+        let sem = semantic(
+            &[1.0, 0.0],
+            &[
+                (content, &[1.1, 0.0]),
+                (
+                    "Another entry that is big enough to exceed the budget.",
+                    &[1.0, 0.0],
+                ),
+            ],
+            0.5,
+            2,
+        );
+        let on = b.activate_within_semantic(&msgs(&["x"]), 3.2, 5, Some(&sem));
+        assert!(
+            on.len() <= 1,
+            "small room keeps only one entry: {:?}",
+            on.len()
+        );
+        // scan_depth 0 searches nothing, so even a perfect semantic match is off.
+        let zero = Lorebook::from_card_data(&json!({
+            "character_book": {
+                "scan_depth": 0,
+                "entries": [{ "keys": ["x"], "content": content }]
+            }
+        }))
+        .unwrap();
+        let sem = semantic(&[1.0, 0.0], &[(content, &[1.0, 0.0])], 0.5, 2);
+        assert!(zero
+            .activate_within_semantic(&msgs(&["x"]), 3.2, 0, Some(&sem))
+            .is_empty());
     }
 }

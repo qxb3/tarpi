@@ -170,7 +170,7 @@ fn eval_examples(
 /// ST-style names behavior/history, depth injection order groups, control
 /// prompts, budgeting and stop strings. The classic text-completion path is
 /// still built from the same segments when the connection is not a chat kind.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn build_preset_prompt(
     a: &TgArgs,
     preset: &crate::preset::Preset,
@@ -179,6 +179,7 @@ pub(super) fn build_preset_prompt(
     ctx: &Ctx,
     chat: bool,
     is_instruct: bool,
+    semantic: Option<&crate::embeddings::SemanticLore>,
 ) -> TgPrompt {
     let cfg = a.config;
     let pu_view = &cfg.power;
@@ -237,7 +238,7 @@ pub(super) fn build_preset_prompt(
         owned_engine = crate::regexscript::RegexEngine::from_preset(preset);
         &owned_engine
     };
-    let (wi_before_raw, wi_after_raw, lore_depth_raw) = lore_raw_entries(a, ch);
+    let (wi_before_raw, wi_after_raw, lore_depth_raw) = lore_raw_entries(a, ch, semantic);
     let user_msgs = a
         .history
         .iter()
@@ -567,7 +568,8 @@ pub(super) fn build_preset_prompt(
         text_examples = te;
         chat_example_blocks = cb;
     }
-    let send_if_empty_raw = if a.continue_text.is_none()
+    let send_if_empty_raw = if a.empty_send
+        && a.continue_text.is_none()
         && a.nudge.is_none()
         && !a.impersonate
         && last_is_character(a.history)
@@ -583,7 +585,7 @@ pub(super) fn build_preset_prompt(
     } else {
         None
     };
-    if let Some(raw) = send_if_empty_raw {
+    let send_if_empty_msg = if let Some(raw) = send_if_empty_raw {
         let mut snap = state.snapshot();
         let text = engine.apply_prompt_state(
             &subst_clean(raw, ctx, &mut snap),
@@ -592,8 +594,10 @@ pub(super) fn build_preset_prompt(
             ctx,
             &mut snap,
         );
-        if !text.trim().is_empty() {
-            hist_msgs.push(HMsg {
+        if text.trim().is_empty() {
+            None
+        } else {
+            Some(HMsg {
                 name: Some(user.to_string()),
                 is_user: true,
                 narrator: false,
@@ -601,9 +605,11 @@ pub(super) fn build_preset_prompt(
                 mes: text,
                 injected: true,
                 force_avatar: false,
-            });
+            })
         }
-    }
+    } else {
+        None
+    };
 
     // ST inserts new_chat_prompt at the start of chatHistory on every
     // request (not only when history is empty); it is exempt from squashing.
@@ -744,6 +750,11 @@ pub(super) fn build_preset_prompt(
     }
     if seen_history {
         inject_into_chat(&mut hist_msgs, &injects, user, chn);
+    }
+    // Synthetic empty-send tail turn: appended after depth injection so
+    // depth-based entries stay placed against the real history.
+    if let Some(msg) = send_if_empty_msg {
+        hist_msgs.push(msg);
     }
 
     // ---- continue / impersonation / prefill / nudge control prompts.

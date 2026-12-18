@@ -15,6 +15,8 @@ mod config;
 mod conn;
 mod connect;
 mod edittui;
+mod embeddings;
+mod embedtui;
 mod fmttui;
 mod formatting;
 mod gen;
@@ -123,6 +125,7 @@ enum Arrival {
         "  /models         switch the active connection's model (a window; saved at once)\n",
         "  /formatting     context and instruct templates (story string, prefixes, suffixes)\n",
         "  /lore           lorebooks: write, import, edit and switch them on (a window)\n",
+        "  /embedding      HTTP embeddings for lorebooks and vector memory (/embed)\n",
         "  /config         edit config.yaml in a window; applied as soon as you save\n",
         "  /char           view and edit this character's card\n",
         "  /char-img       show the card's picture in a square window\n",
@@ -447,6 +450,7 @@ enum Screen {
     Api(crate::apitui::ApiScreen),
     Formatting(crate::fmttui::FmtScreen),
     Lore(crate::loretui::LoreScreen),
+    Embedding(crate::embedtui::EmbeddingScreen),
     Presets(crate::presetstui::PresetsScreen),
     Char(crate::edittui::CharScreen),
     Pick(crate::edittui::PickScreen),
@@ -563,6 +567,7 @@ async fn run_tui(
         Api,
         Formatting,
         Lore,
+        Embedding,
         Presets(crate::presetstui::PresetExit),
         Char(crate::edittui::CharExit),
         Pick(crate::edittui::PickExit, crate::edittui::PickScope),
@@ -625,6 +630,9 @@ async fn run_tui(
                     term.draw(|f| s.draw(f))?;
                 }
                 Screen::Lore(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::Embedding(s) => {
                     term.draw(|f| s.draw(f))?;
                 }
                 Screen::Presets(s) => {
@@ -857,6 +865,12 @@ async fn run_tui(
                                     closed = Some(Closed::Lore);
                                 }
                             }
+                            Screen::Embedding(s) => {
+                                s.on_event(ev);
+                                if s.is_done() {
+                                    closed = Some(Closed::Embedding);
+                                }
+                            }
                             Screen::Presets(s) => {
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
@@ -933,6 +947,7 @@ async fn run_tui(
                                 Closed::Api => app.api_closed(Ok(()), rows).await,
                                 Closed::Formatting => app.formatting_closed(Ok(()), rows),
                                 Closed::Lore => app.lore_closed(Ok(()), rows),
+                                Closed::Embedding => app.embedding_closed(rows),
                                 Closed::Presets(exit) => {
                                     app.presets_closed(Ok(exit), rows).await
                                 }
@@ -960,6 +975,12 @@ async fn run_tui(
                     Some(UiMsg::ApiProbe(req, res)) => {
                         if let Screen::Api(s) = &mut screen {
                             s.on_probe(req, res);
+                            dirty = true;
+                        }
+                    }
+                    Some(UiMsg::EmbeddingTest(req, res)) => {
+                        if let Screen::Embedding(s) = &mut screen {
+                            s.on_test(req, res);
                             dirty = true;
                         }
                     }
@@ -1017,6 +1038,13 @@ async fn run_tui(
                     Some(UiMsg::TokenError(e)) => {
                         app.show_status(
                             format!("token count failed, using the estimate: {e}"),
+                            true,
+                        );
+                        dirty = true;
+                    }
+                    Some(UiMsg::EmbeddingError(e)) => {
+                        app.show_status(
+                            format!("embedding failed, using keywords only: {e}"),
                             true,
                         );
                         dirty = true;
@@ -1177,6 +1205,25 @@ async fn run_tui(
                 &avatar,
                 &name,
                 spellcheck,
+            ));
+            dirty = true;
+            bypass = true;
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
+        }
+        if app.runtime.open_embeddings {
+            app.runtime.open_embeddings = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::Embedding(crate::embedtui::EmbeddingScreen::new(
+                &app.chat_session.input,
+                app.runtime.services.clone(),
+                inbox_tx.clone(),
             ));
             dirty = true;
             bypass = true;

@@ -92,6 +92,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | `/system` | system prompt |
 | `/presets` | RP presets (SillyTavern Chat Completion presets) |
 | `/lore` | lorebooks |
+| `/embedding` (`/embed`) | HTTP embeddings for lorebooks (vector memory reserved for later) |
 | `/memory` | vector memory |
 | `/note` | this chat's Author's Note |
 | `/formatting` | context and instruct templates |
@@ -168,6 +169,7 @@ vector-memory.yaml     vector memory settings (/memory)
 persona/               personas
 characters/            Name.png / Name.json
 lorebooks/             lorebooks
+embeddings.yaml        HTTP embeddings (/embedding)
 presets/               RP presets
 chats/<Name>/*.jsonl   one folder per character
 ```
@@ -217,8 +219,9 @@ device's own `api.yaml`.
 - No tool calling or group chats. On a Chat completions connection the
   server applies the model's chat template, so tarpi's instruct template is
   unused (the context template still applies).
-- Lorebooks use plain-text keys and no recursion; vector memory is a word
-  match, not embeddings.
+- Lorebooks use plain-text keys and no recursion; optional HTTP embeddings
+  can add semantic matches (set up in `/embedding` or `/embed`). Vector
+  memory is still a word match, not embeddings.
 - RP presets use the global prompt order only.
 - Token counts used for trimming are estimates until the backend reports
   exact numbers.

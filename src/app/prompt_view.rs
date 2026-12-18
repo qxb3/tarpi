@@ -21,15 +21,25 @@ impl App {
         // build on the Prompt lane from an owned snapshot; the
         // window opens when the stamped result lands (apply_prompt_ready).
         let stamp = self.stamp();
-        let mut inputs =
-            self.prompt_inputs(self.chat_session.chat.messages().len(), false, None, false);
+        let mut inputs = self.prompt_inputs(
+            self.chat_session.chat.messages().len(),
+            false,
+            None,
+            false,
+            false,
+        );
         inputs.dry_run = true;
         if self.runtime.inbox_tx.is_none() {
             if self.chat_session.engine_deferred {
                 self.refresh_regex_engine();
             }
-            let mut inputs =
-                self.prompt_inputs(self.chat_session.chat.messages().len(), false, None, false);
+            let mut inputs = self.prompt_inputs(
+                self.chat_session.chat.messages().len(),
+                false,
+                None,
+                false,
+                false,
+            );
             inputs.dry_run = true;
             let tp = textgen::build_prompt_owned(&inputs);
             self.apply_prompt_view(&tp);
