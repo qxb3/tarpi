@@ -601,7 +601,7 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
     let max_scroll = wrapped.len().saturating_sub(rows);
     let scroll = view.scroll.min(max_scroll);
 
-    // Header: title, quiet tabs with marker, right-aligned size metadata.
+    // Header: title, numbered page tabs, right-aligned size metadata.
     let header = Rect::new(area.x, area.y, area.width, 1);
     let on = theme.menu_selected();
     let tab_style = |i: usize| {
@@ -611,16 +611,15 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
             Style::default().fg(theme.muted)
         }
     };
-    let mark = |i: usize| if view.tab == i { "\u{203a} " } else { "  " };
     let left = vec![
         Span::styled(
             " Prompt",
             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(format!("{}pre-prompt", mark(0)), tab_style(0)),
+        Span::styled("1 pre-prompt", tab_style(0)),
         Span::raw("   "),
-        Span::styled(format!("{}post-prompt", mark(1)), tab_style(1)),
+        Span::styled("2 post-prompt", tab_style(1)),
     ];
     let stats = view
         .title
@@ -646,7 +645,7 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
 
     let footer = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
     let left = vec![Span::styled(
-        " Tab page \u{b7} \u{2191}\u{2193} scroll \u{b7} Esc close",
+        " Tab/1-2 page \u{b7} \u{2191}\u{2193} scroll \u{b7} Esc close",
         Style::default().fg(theme.muted),
     )];
     let right = scroll_indicator(scroll, rows, wrapped.len())

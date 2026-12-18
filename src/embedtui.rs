@@ -751,8 +751,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     }
     let help_h = if area.height >= 14 { 2 } else { 1 };
     let chunks = Layout::vertical([
-        Constraint::Length(1), // header
-        Constraint::Length(1), // section tabs
+        Constraint::Length(1), // header: title + section tabs
         Constraint::Length(1), // breathing room under the header
         Constraint::Min(3),    // body
         Constraint::Length(help_h),
@@ -765,17 +764,20 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         .fg(theme::fg())
         .add_modifier(Modifier::BOLD);
     let dim = Style::default().fg(theme::muted());
-    let title = vec![Span::styled(" Embeddings", bold)];
+    let mut title = vec![Span::styled(" Embeddings", bold)];
     let right = Span::styled(t.header_status(), dim);
-    render_status_line(f, chunks[0], title, Some(right));
 
-    // ---- section tabs
-    let mut spans = vec![Span::raw("  ")];
-    let mut x = chunks[1].x + 2;
+    // ---- section tabs, inline in the header row
+    let mut x = chunks[0].x + " Embeddings".chars().count() as u16 + 2;
+    title.push(Span::raw("  "));
     for (i, scope) in SCOPES.iter().enumerate() {
+        if i > 0 {
+            title.push(Span::raw("   "));
+            x += 3;
+        }
         let label = SCOPE_LABELS[i];
         let w = label.chars().count() as u16;
-        t.tab_rects[i] = Rect::new(x, chunks[1].y, w, 1);
+        t.tab_rects[i] = Rect::new(x, chunks[0].y, w, 1);
         let style = if *scope == t.scope {
             Style::default()
                 .fg(theme::accent())
@@ -783,20 +785,17 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         } else {
             dim
         };
-        if i > 0 {
-            spans.push(Span::raw("   "));
-        }
-        spans.push(Span::styled(label, style));
-        x += w + 3;
+        title.push(Span::styled(label, style));
+        x += w;
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), chunks[1]);
+    render_status_line(f, chunks[0], title, Some(right));
 
     // ---- body
     let inner = Rect::new(
-        chunks[3].x + 1,
-        chunks[3].y,
-        chunks[3].width.saturating_sub(2),
-        chunks[3].height,
+        chunks[2].x + 1,
+        chunks[2].y,
+        chunks[2].width.saturating_sub(2),
+        chunks[2].height,
     );
     t.rows_rect = inner;
     let h = inner.height as usize;
@@ -836,11 +835,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         Paragraph::new(format!(" {}", t.help()))
             .wrap(Wrap { trim: true })
             .style(dim),
-        chunks[4],
+        chunks[3],
     );
 
     // ---- footer: message or key hints
-    let footer = chunks[6];
+    let footer = chunks[5];
     if t.testing.is_some() {
         f.render_widget(
             Paragraph::new(Span::styled(
@@ -1078,9 +1077,10 @@ mod tests {
         let text = screen_text(&mut t);
         let rows: Vec<&str> = text.lines().collect();
         assert!(rows[0].contains("Embeddings"), "{text}");
-        assert!(rows[1].contains("Lorebooks"), "{text}");
-        assert!(rows[2].trim().is_empty(), "gap under tabs/header: {text}");
-        assert!(rows[3].contains("Enabled"), "{text}");
+        assert!(rows[0].contains("1 Lorebooks"), "{text}");
+        assert!(rows[0].contains("2 Vector memory"), "{text}");
+        assert!(rows[1].trim().is_empty(), "gap under header: {text}");
+        assert!(rows[2].contains("Enabled"), "{text}");
         let footer = rows.len() - 1;
         assert!(!rows[footer].trim().is_empty(), "{text}");
         assert!(

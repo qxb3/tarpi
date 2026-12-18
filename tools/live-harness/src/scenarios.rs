@@ -861,6 +861,10 @@ pub fn sc_prompt_window() {
         s.wait_for("Tarpi", "prompt window char"),
         "/prompt names the character",
     );
+    check(
+        s.text().contains("1 pre-prompt") && s.text().contains("2 post-prompt"),
+        "/prompt shows the numbered 1/2 page tabs",
+    );
     s.capture("prompt-pre");
     let pre = s.text();
     s.key("Tab");
