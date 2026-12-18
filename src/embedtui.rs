@@ -848,11 +848,8 @@ fn field_value(emb: &EmbeddingConfig, f: Field) -> (String, bool) {
 
 fn field_line(emb: &EmbeddingConfig, f: Field, selected: bool, width: usize) -> Line<'static> {
     const LABEL_W: usize = 22;
-    let (mut v, empty) = field_value(emb, f);
+    let (v, empty) = field_value(emb, f);
     let locked = field_locked(emb, f);
-    if locked {
-        v = format!("{v} (locked)");
-    }
     let label_txt = format!("{:<w$}", clip(field_label(f), LABEL_W), w = LABEL_W);
     let v = clip(&v, width.saturating_sub(LABEL_W + 4));
     let mut label_style = if selected {
@@ -1283,10 +1280,10 @@ mod tests {
         assert_eq!(t.emb.memory_timeout_ms, 2500);
         t.on_key(key(KeyCode::Char('2')));
         let text = screen_text(&mut t);
-        assert!(text.contains("lorebook.test/v1 (locked)"), "{text}");
-        assert!(text.contains("lorebook-model (locked)"), "{text}");
+        assert!(text.contains("lorebook.test/v1"), "{text}");
+        assert!(text.contains("lorebook-model"), "{text}");
         assert!(text.contains("2500 ms"), "{text}");
-        assert!(!text.contains("2500 ms (locked)"), "{text}");
+        assert!(!text.contains("(locked)"), "{text}");
         assert!(!text.contains("memory.test"), "{text}");
 
         // Locked connection rows ignore arrows, clicks and Enter editing.
@@ -1313,7 +1310,6 @@ mod tests {
         assert!(text.contains("lorebook.test/v1"), "{text}");
         assert!(text.contains("lorebook-model"), "{text}");
         assert!(text.contains("3000 ms"), "{text}");
-        assert!(!text.contains("(locked)"), "{text}");
         t.sel = 2;
         t.on_key(key(KeyCode::Enter));
         assert!(t.edit.is_some());

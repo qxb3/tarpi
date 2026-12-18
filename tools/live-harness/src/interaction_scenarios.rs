@@ -2989,17 +2989,15 @@ pub fn sc_embedding_controls() {
     );
     check(
         wait_row(&s, "URL", "127.0.0.1")
-            && wait_row(&s, "URL", "(locked)")
             && wait_row(&s, "Model", "mock-embed")
-            && wait_row(&s, "Model", "(locked)"),
-        "memory connection rows mirror Lorebooks values and are locked",
+            && !s.text().contains("(locked)"),
+        "memory connection rows mirror Lorebooks values without a locked suffix",
     );
     check(
         wait_until(Duration::from_secs(5), || {
-            line_containing(&s, "Timeout (ms)")
-                .is_some_and(|l| l.contains("5000 ms") && !l.contains("(locked)"))
+            line_containing(&s, "Timeout (ms)").is_some_and(|l| l.contains("5000 ms"))
         }),
-        "memory timeout stays separate and unlocked while Use Lorebook conn. is on",
+        "memory timeout stays separate while Use Lorebook conn. is on",
     );
     check(
         select_label(&s, "Timeout (ms)", true),
@@ -3042,8 +3040,7 @@ pub fn sc_embedding_controls() {
     );
     check(
         wait_until(Duration::from_secs(5), || {
-            line_containing(&s, "URL")
-                .is_some_and(|l| l.contains("127.0.0.1:") && !l.contains("(locked)"))
+            line_containing(&s, "URL").is_some_and(|l| l.contains("127.0.0.1:"))
         }),
         "unticking unlocks the rows with the Lorebook connection values copied in",
     );
@@ -3094,17 +3091,15 @@ pub fn sc_embedding_controls() {
     check(
         wait_until(Duration::from_secs(5), || {
             line_containing(&s, "URL")
-                .is_some_and(|l| l.contains("127.0.0.1:") && l.contains("(locked)"))
-                && !line_containing(&s, "URL").unwrap().contains("9998")
+                .is_some_and(|l| l.contains("127.0.0.1:") && !l.contains("9998"))
         }),
-        "reticking restores the locked Lorebooks connection values",
+        "reticking restores the Lorebooks connection values",
     );
     check(
         wait_until(Duration::from_secs(5), || {
-            line_containing(&s, "Model")
-                .is_some_and(|l| l.contains("mock-embed") && l.contains("(locked)"))
+            line_containing(&s, "Model").is_some_and(|l| l.contains("mock-embed"))
         }),
-        "reticking locks the model row again",
+        "reticking restores the model row",
     );
     s.key("1");
     check(
