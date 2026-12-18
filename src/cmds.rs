@@ -8,6 +8,15 @@
 //! listed, so `/char` offers `/char`, `/chars` and `/char-img` and nothing
 //! else.
 
+/// Section a command belongs to in the grouped `/` menu. The table is
+/// ordered by section, so each header appears once (see
+/// `sections_are_contiguous_and_cover_every_command` below).
+pub const SECTION_HELP: &str = "Help";
+pub const SECTION_CHARACTERS: &str = "Characters";
+pub const SECTION_WRITING: &str = "Writing";
+pub const SECTION_TOOLS: &str = "Tools";
+pub const SECTION_CHAT: &str = "Chat";
+
 /// One entry of the completion menu.
 pub struct Cmd {
     /// What the command is called, without the slash.
@@ -19,6 +28,8 @@ pub struct Cmd {
     /// Takes something after it (`/import <card>`, `/regen [nudge]`, `/undo [n]`):
     /// choosing it from the menu leaves a space for that instead of running it.
     pub args: bool,
+    /// Group heading in the `/` menu.
+    pub section: &'static str,
 }
 
 impl Cmd {
@@ -33,70 +44,196 @@ impl Cmd {
     }
 }
 
-const fn cmd(name: &'static str, alias: &'static str, desc: &'static str) -> Cmd {
+const fn cmd(
+    section: &'static str,
+    name: &'static str,
+    alias: &'static str,
+    desc: &'static str,
+) -> Cmd {
     Cmd {
         name,
         alias,
         desc,
         args: false,
+        section,
     }
 }
 
-const fn cmd_args(name: &'static str, alias: &'static str, desc: &'static str) -> Cmd {
+const fn cmd_args(
+    section: &'static str,
+    name: &'static str,
+    alias: &'static str,
+    desc: &'static str,
+) -> Cmd {
     Cmd {
         name,
         alias,
         desc,
         args: true,
+        section,
     }
 }
 
 /// In the order the menu shows them (for a given prefix, the ones whose
 /// *name* starts with it come first, then the ones found by their short form).
+/// Sections are contiguous so the grouped menu shows every heading once.
 pub const COMMANDS: &[Cmd] = &[
-    cmd("help", "h", "all keys and commands"),
-    cmd("chats", "", "open, create or delete chats"),
-    cmd("char", "", "view and edit this character's card"),
-    cmd("chars", "", "switch to another character"),
-    cmd("char-img", "", "show the card's picture"),
+    cmd(SECTION_HELP, "help", "h", "all keys and commands"),
+    cmd(
+        SECTION_CHARACTERS,
+        "chats",
+        "",
+        "open, create or delete chats",
+    ),
+    cmd(
+        SECTION_CHARACTERS,
+        "char",
+        "",
+        "view and edit this character's card",
+    ),
+    cmd(
+        SECTION_CHARACTERS,
+        "chars",
+        "",
+        "switch to another character",
+    ),
+    cmd(
+        SECTION_CHARACTERS,
+        "char-img",
+        "",
+        "show the card's picture",
+    ),
     cmd_args(
+        SECTION_CHARACTERS,
         "import",
         "",
         "add a character card, lorebook or preset: file, link or JSON",
     ),
-    cmd("persona", "", "choose who you are in the chat"),
-    cmd("system", "", "choose, create or edit the system prompt"),
-    cmd("presets", "", "choose or edit RP presets (SillyTavern presets)"),
-    cmd("impersonate", "imp", "write your next message for you"),
-    cmd("prompt", "", "show the whole prompt of the next reply"),
-    cmd_args("search", "find", "search this chat's messages"),
-    cmd("note", "an", "edit the Author's Note of this chat"),
-    cmd("memory", "", "vector memory: recall older messages"),
-    cmd("api", "", "API connection and sampler settings"),
-    cmd("models", "", "switch the active connection's model"),
-    cmd("formatting", "", "context and instruct templates"),
-    cmd("lore", "", "lorebooks: write, import, switch on"),
-    cmd("config", "", "edit config.yaml (applied when saved)"),
-    cmd("new", "", "new chat with this character"),
-    cmd("newchat", "nc", "delete this chat, start a new one"),
-    cmd_args("regen", "", "regenerate the last reply [nudge]"),
-    cmd_args("swipe", "", "write a new swipe of the last reply [nudge]"),
-    cmd("continue", "c", "continue the last reply"),
-    cmd_args("undo", "u", "delete the last message [n]"),
-    cmd("summarize", "summ", "summary of the chat as a new branch"),
-    cmd("deletebranch", "db", "delete the branch that is showing"),
     cmd(
+        SECTION_CHARACTERS,
+        "persona",
+        "",
+        "choose who you are in the chat",
+    ),
+    cmd(
+        SECTION_CHARACTERS,
+        "system",
+        "",
+        "choose, create or edit the system prompt",
+    ),
+    cmd(
+        SECTION_CHARACTERS,
+        "presets",
+        "",
+        "choose or edit RP presets (SillyTavern presets)",
+    ),
+    cmd(
+        SECTION_WRITING,
+        "impersonate",
+        "imp",
+        "write your next message for you",
+    ),
+    cmd(
+        SECTION_WRITING,
+        "prompt",
+        "",
+        "show the whole prompt of the next reply",
+    ),
+    cmd(
+        SECTION_TOOLS,
+        "note",
+        "an",
+        "edit the Author's Note of this chat",
+    ),
+    cmd(
+        SECTION_TOOLS,
+        "memory",
+        "",
+        "vector memory: recall older messages",
+    ),
+    cmd(
+        SECTION_TOOLS,
+        "api",
+        "",
+        "API connection and sampler settings",
+    ),
+    cmd(
+        SECTION_TOOLS,
+        "models",
+        "",
+        "switch the active connection's model",
+    ),
+    cmd(
+        SECTION_TOOLS,
+        "formatting",
+        "",
+        "context and instruct templates",
+    ),
+    cmd(
+        SECTION_TOOLS,
+        "lore",
+        "",
+        "lorebooks: write, import, switch on",
+    ),
+    cmd(
+        SECTION_TOOLS,
+        "config",
+        "",
+        "edit config.yaml (applied when saved)",
+    ),
+    cmd(
+        SECTION_CHAT,
+        "search",
+        "find",
+        "search this chat's messages",
+    ),
+    cmd(SECTION_CHAT, "new", "", "new chat with this character"),
+    cmd(
+        SECTION_CHAT,
+        "newchat",
+        "nc",
+        "delete this chat, start a new one",
+    ),
+    cmd_args(
+        SECTION_CHAT,
+        "regen",
+        "",
+        "regenerate the last reply [nudge]",
+    ),
+    cmd_args(
+        SECTION_CHAT,
+        "swipe",
+        "",
+        "write a new swipe of the last reply [nudge]",
+    ),
+    cmd(SECTION_CHAT, "continue", "c", "continue the last reply"),
+    cmd_args(SECTION_CHAT, "undo", "u", "delete the last message [n]"),
+    cmd(
+        SECTION_CHAT,
+        "summarize",
+        "summ",
+        "summary of the chat as a new branch",
+    ),
+    cmd(
+        SECTION_CHAT,
+        "deletebranch",
+        "db",
+        "delete the branch that is showing",
+    ),
+    cmd(
+        SECTION_CHAT,
         "new-greeting",
         "ng",
         "add an alternate greeting and edit it",
     ),
     cmd(
+        SECTION_CHAT,
         "del-greeting",
         "dg",
         "delete the greeting that is showing (asks first)",
     ),
-    cmd("one-shot", "", "lock this chat (permanent)"),
-    cmd("quit", "q", "exit"),
+    cmd(SECTION_CHAT, "one-shot", "", "lock this chat (permanent)"),
+    cmd(SECTION_CHAT, "quit", "q", "exit"),
 ];
 
 /// The command word being typed, if `text` is one: it starts with `/` and has
@@ -172,7 +309,67 @@ mod tests {
     #[test]
     fn models_is_offered() {
         assert_eq!(names("mod"), vec!["models"]);
-        assert_eq!(matches("models")[0].desc, "switch the active connection's model");
+        assert_eq!(
+            matches("models")[0].desc,
+            "switch the active connection's model"
+        );
+    }
+
+    #[test]
+    fn sections_are_contiguous_and_cover_every_command() {
+        let mut seen: Vec<&'static str> = Vec::new();
+        let mut last = "";
+        for c in COMMANDS {
+            if c.section != last {
+                assert!(
+                    !seen.contains(&c.section),
+                    "section {:?} is split at /{}",
+                    c.section,
+                    c.name
+                );
+                seen.push(c.section);
+                last = c.section;
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                SECTION_HELP,
+                SECTION_CHARACTERS,
+                SECTION_WRITING,
+                SECTION_TOOLS,
+                SECTION_CHAT
+            ]
+        );
+        let section_of = |name: &str| {
+            COMMANDS
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.section)
+                .unwrap_or("")
+        };
+        assert_eq!(section_of("search"), SECTION_CHAT);
+        assert_eq!(section_of("models"), SECTION_TOOLS);
+        let in_section = |sec: &str| {
+            COMMANDS
+                .iter()
+                .filter(|c| c.section == sec)
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            in_section(SECTION_TOOLS),
+            [
+                "note",
+                "memory",
+                "api",
+                "models",
+                "formatting",
+                "lore",
+                "config"
+            ]
+        );
+        assert!(in_section(SECTION_CHAT).starts_with(&["search", "new", "newchat"]));
     }
 
     #[test]

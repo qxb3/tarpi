@@ -43,19 +43,6 @@ pub struct CommandMenu<'a> {
 }
 
 impl CommandMenu<'_> {
-    /// Section a command belongs to in the grouped `/` menu (contiguous in
-    /// the command table, so headers only appear where a group changes).
-    fn command_section(name: &str) -> &'static str {
-        match name {
-            "help" => "Help",
-            "chats" | "char" | "chars" | "char-img" | "import" | "persona" | "system"
-            | "presets" => "Characters",
-            "impersonate" | "prompt" => "Writing",
-            "note" | "memory" | "api" | "formatting" | "lore" | "config" => "Tools",
-            _ => "Chat",
-        }
-    }
-
     pub fn render(&mut self, f: &mut Frame, _area: Rect) {
         self.layout.comp_area = Rect::default();
         self.layout.comp_rows.clear();
@@ -99,7 +86,7 @@ impl CommandMenu<'_> {
         if grouped {
             let mut last = "";
             for (n, c) in list.iter().enumerate() {
-                let sec = Self::command_section(c.name);
+                let sec = c.section;
                 if sec != last {
                     menu.push(MenuRow::Header(sec));
                     last = sec;
