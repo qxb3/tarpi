@@ -2994,12 +2994,42 @@ pub fn sc_embedding_controls() {
             && wait_row(&s, "Model", "(locked)"),
         "memory connection rows mirror Lorebooks values and are locked",
     );
-    s.key("Down");
     check(
         wait_until(Duration::from_secs(5), || {
-            has_selected(&s, "Use Lorebook conn.")
+            line_containing(&s, "Timeout (ms)")
+                .is_some_and(|l| l.contains("5000 ms") && !l.contains("(locked)"))
         }),
-        "Down selects Use Lorebook conn.",
+        "memory timeout stays separate and unlocked while Use Lorebook conn. is on",
+    );
+    check(
+        select_label(&s, "Timeout (ms)", true),
+        "Timeout row selected on vector memory tab",
+    );
+    s.key("Right");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            selected_line(&s).is_some_and(|l| l.contains("Timeout (ms)") && l.contains("5500 ms"))
+        }),
+        "Right steps the separate memory timeout",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "memory_timeout_ms: 5500"),
+        "memory_timeout_ms 5500 persisted",
+    );
+    let yaml = read_file(&cfg, "embeddings.yaml");
+    let lines: Vec<&str> = yaml.lines().map(str::trim).collect();
+    check(
+        lines.contains(&"timeout_ms: 5000") && !lines.contains(&"timeout_ms: 5500"),
+        "Lorebooks timeout is unchanged by the memory timeout",
+    );
+    s.key("Left");
+    check(
+        wait_file(&cfg, "embeddings.yaml", "memory_timeout_ms: 5000"),
+        "memory timeout restored to 5000",
+    );
+    check(
+        select_label(&s, "Use Lorebook conn.", false),
+        "Use Lorebook conn. row selected with Up",
     );
     s.key("Right");
     check(

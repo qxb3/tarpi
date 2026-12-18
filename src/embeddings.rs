@@ -101,8 +101,9 @@ pub struct EmbeddingConfig {
     /// Also use the endpoint for vector-memory recall (`/memory`). Default
     /// true; off keeps vector memory on its offline word matching.
     pub memory_enabled: bool,
-    /// Vector memory shares the Lorebooks connection (URL, API key, model,
-    /// timeout). Default true; false uses the separate `memory_*` fields.
+    /// Vector memory shares the Lorebooks connection URL, API key and model.
+    /// Default true; false uses the separate `memory_*` fields. The request
+    /// timeout is always its own `memory_timeout_ms`.
     pub memory_use_lorebook: bool,
     /// Separate URL for vector memory when `memory_use_lorebook` is false.
     pub memory_url: String,
@@ -202,12 +203,10 @@ impl EmbeddingConfig {
         }
     }
 
+    /// Vector memory timeout is independent of the Lorebooks timeout, even
+    /// when the Lorebook connection is shared.
     pub fn memory_connection_timeout_ms(&self) -> u64 {
-        if self.memory_use_lorebook {
-            self.timeout_ms
-        } else {
-            self.memory_timeout_ms
-        }
+        self.memory_timeout_ms
     }
 
     /// Vector memory has a usable URL and model on its selected connection.
@@ -221,15 +220,15 @@ impl EmbeddingConfig {
         self.memory_enabled && self.memory_configured()
     }
 
-    /// When `Use Lorebook conn.` is on, keep the separate memory connection
-    /// fields set to whatever the Lorebooks connection holds. Unticking the
+    /// When `Use Lorebook conn.` is on, keep the separate memory URL, API key
+    /// and model set to whatever the Lorebooks connection holds. Unticking the
     /// switch then starts from those values instead of an empty connection.
+    /// The memory timeout stays independent and is never overwritten.
     pub fn sync_memory_connection(&mut self) {
         if self.memory_use_lorebook {
             self.memory_url = self.url.clone();
             self.memory_api_key = self.api_key.clone();
             self.memory_model = self.model.clone();
-            self.memory_timeout_ms = self.timeout_ms;
         }
     }
 
@@ -477,7 +476,7 @@ impl RoleSpec {
                 cfg.url.as_str(),
                 cfg.api_key.as_str(),
                 cfg.model.as_str(),
-                cfg.timeout_ms,
+                cfg.memory_timeout_ms,
             ),
             EmbedTarget::Memory => (
                 cfg.memory_url.as_str(),
@@ -1731,7 +1730,7 @@ mod tests {
         assert!(cfg.memory_use_lorebook);
         assert_eq!(cfg.memory_url, "http://127.0.0.1:8081/v1");
         assert_eq!(cfg.memory_model, "nomic-embed-text");
-        assert_eq!(cfg.memory_timeout_ms, 1000);
+        assert_eq!(cfg.memory_timeout_ms, 5000);
     }
 
     #[test]
@@ -2106,12 +2105,13 @@ mod tests {
     }
 
     #[test]
-    fn sync_memory_connection_copies_lorebook_values_while_ticked() {
+    fn sync_memory_connection_copies_lorebook_values_while_keeping_timeout() {
         let mut cfg = EmbeddingConfig {
             url: "http://lorebook.test/v1".into(),
             api_key: "lb-key".into(),
             model: "lb-model".into(),
             timeout_ms: 5000,
+            memory_timeout_ms: 1234,
             memory_use_lorebook: true,
             ..EmbeddingConfig::default()
         };
@@ -2119,14 +2119,17 @@ mod tests {
         assert_eq!(cfg.memory_url, cfg.url);
         assert_eq!(cfg.memory_api_key, cfg.api_key);
         assert_eq!(cfg.memory_model, cfg.model);
-        assert_eq!(cfg.memory_timeout_ms, cfg.timeout_ms);
+        assert_eq!(cfg.memory_timeout_ms, 1234, "timeout stays separate");
 
-        // Editing the Lorebooks connection keeps the snapshot current.
+        // Editing the Lorebooks connection keeps the snapshot current without
+        // touching the memory timeout.
         cfg.url = "http://new.test/v1".into();
         cfg.model = "new-model".into();
+        cfg.timeout_ms = 9000;
         cfg.sync_memory_connection();
         assert_eq!(cfg.memory_url, "http://new.test/v1");
         assert_eq!(cfg.memory_model, "new-model");
+        assert_eq!(cfg.memory_timeout_ms, 1234);
 
         // Unticking keeps the copied values as the starting point.
         cfg.memory_use_lorebook = false;
@@ -2134,6 +2137,7 @@ mod tests {
         cfg.sync_memory_connection();
         assert_eq!(cfg.memory_url, "http://new.test/v1");
         assert_eq!(cfg.memory_model, "new-model");
+        assert_eq!(cfg.memory_timeout_ms, 1234);
     }
 
     #[test]
@@ -2154,11 +2158,14 @@ mod tests {
         assert_eq!(shared.endpoint, "http://lorebook.test/v1/embeddings");
         assert_eq!(shared.model, "lb-model");
         assert_eq!(shared.api_key, "lb-key");
-        assert_eq!(shared.timeout_ms, 5000);
+        assert_eq!(
+            shared.timeout_ms, 2500,
+            "timeout stays separate even when sharing the Lorebook connection"
+        );
         assert_eq!(cfg.memory_connection_url(), "http://lorebook.test/v1");
         assert_eq!(cfg.memory_connection_model(), "lb-model");
         assert_eq!(cfg.memory_connection_api_key(), "lb-key");
-        assert_eq!(cfg.memory_connection_timeout_ms(), 5000);
+        assert_eq!(cfg.memory_connection_timeout_ms(), 2500);
         assert!(cfg.memory_configured());
 
         cfg.memory_use_lorebook = false;
