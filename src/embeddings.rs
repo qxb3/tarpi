@@ -301,10 +301,6 @@ pub fn save_config_in(root: &StorageRoot, cfg: &EmbeddingConfig) -> Result<()> {
     crate::store::write_atomic(&path, cfg.to_yaml().as_bytes(), None)
 }
 
-pub fn save_config(cfg: &EmbeddingConfig) -> Result<()> {
-    save_config_in(&crate::config::storage_root(), cfg)
-}
-
 /// Model-family query/document text prefixes. Prefixes belong to the model
 /// input contract and are never inferred for unknown families.
 pub fn auto_prefixes(model: &str) -> (&'static str, &'static str) {

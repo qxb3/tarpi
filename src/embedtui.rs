@@ -89,6 +89,9 @@ struct Tui {
     cfg: Input,
     scope: Scope,
     emb: EmbeddingConfig,
+    /// Where to persist changes. `None` for unit tests: never touches the
+    /// user's real settings file.
+    save_root: Option<crate::config::StorageRoot>,
     sel: usize,
     scroll: usize,
     follow: bool,
@@ -109,17 +112,27 @@ struct Tui {
 }
 
 impl Tui {
-    fn new(cfg: &Input) -> Tui {
-        Self::with_config(cfg, embeddings::load_config())
+    fn new(cfg: &Input, root: &crate::config::StorageRoot) -> Tui {
+        Self::build(cfg, embeddings::load_config_in(root), Some(root.clone()))
     }
 
+    #[cfg(test)]
     fn with_config(cfg: &Input, emb: EmbeddingConfig) -> Tui {
+        Self::build(cfg, emb, None)
+    }
+
+    fn build(
+        cfg: &Input,
+        emb: EmbeddingConfig,
+        save_root: Option<crate::config::StorageRoot>,
+    ) -> Tui {
         let mut emb = emb;
         emb.sync_memory_connection();
         let mut t = Tui {
             cfg: Input::default(),
             scope: Scope::Lorebooks,
             emb,
+            save_root,
             sel: 0,
             scroll: 0,
             follow: true,
@@ -185,7 +198,9 @@ impl Tui {
         if next == self.emb {
             return Ok(());
         }
-        embeddings::save_config(&next).map_err(|e| format!("{:#}", e))?;
+        if let Some(root) = &self.save_root {
+            embeddings::save_config_in(root, &next).map_err(|e| format!("{:#}", e))?;
+        }
         self.cancel_test();
         self.emb = next;
         Ok(())
@@ -1125,8 +1140,9 @@ impl EmbeddingScreen {
         inbox: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
         probe: EmbeddingProbe,
     ) -> EmbeddingScreen {
+        let t = Tui::new(cfg, &services.root());
         EmbeddingScreen {
-            t: Tui::new(cfg),
+            t,
             services,
             inbox,
             probe: Some(probe),
@@ -1330,6 +1346,20 @@ mod tests {
         let text = screen_text(&mut t);
         assert!(text.contains("embeddings on"), "{text}");
         assert!(!text.contains("setup incomplete"), "{text}");
+    }
+
+    #[test]
+    fn screen_saves_to_its_storage_root_and_never_the_global_file() {
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-embedtui-save-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let mut t = Tui::new(&Input::default(), &root);
+        t.on_key(key(KeyCode::Right));
+        assert!(t.emb.enabled);
+        let saved = std::fs::read_to_string(dir.join("embeddings.yaml")).unwrap();
+        assert!(saved.contains("enabled: true"), "{saved}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
