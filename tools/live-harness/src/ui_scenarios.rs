@@ -425,6 +425,102 @@ pub fn sc_ui_lore() {
     s.stop();
 }
 
+fn seed_ui_colors(cfg: &Path) {
+    let mut card = fixture::card_json();
+    let desc = "Occupation: {{user}}'s coworker. *She smiles.* \"Hello {{user}}.\"";
+    card["description"] = json!(desc);
+    card["data"]["description"] = json!(desc);
+    write(
+        &cfg.join("characters/Tarpi.json"),
+        &serde_json::to_string(&card).unwrap(),
+    );
+    let book = json!({
+        "name": "Colour Lore",
+        "description": "Notes about {{user}} and *the stall*, with \"quotes\".",
+        "entries": [{
+            "comment": "Colour entry", "enabled": true, "keys": ["noodle"],
+            "content": "Occupation: {{user}}'s coworker. *Soft narration* and \"quiet speech\".",
+            "insertion_order": 10, "position": "before_char",
+            "extensions": {"position": 0, "depth": 4, "role": 0},
+        }],
+        "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}},
+    });
+    write(
+        &cfg.join("lorebooks/colours.json"),
+        &serde_json::to_string(&book).unwrap(),
+    );
+}
+
+/// Macro and prose colours in the composer, character card and lorebook text,
+/// with screenshots for visual inspection.
+pub fn sc_ui_colors() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, _cfg) = launch_chat(
+        "uicolors",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_ui_colors(cfg)),
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+
+    // Composer: macro and prose colours while typing.
+    s.paste("Occupation: {{user}}'s coworker. *soft* \"talk\"");
+    check(
+        s.wait_for("Occupation: {{user}}", "composer colours"),
+        "typed text with macro and prose is shown",
+    );
+    s.capture("colors-input");
+    s.key("Ctrl+U");
+    wait_for_state(&s, Duration::from_secs(2), || {
+        !s.text().contains("Occupation:")
+    });
+
+    // /char card fields: description with macro and prose.
+    type_line(&s, "/char");
+    check(s.wait_for("Description", "card opens"), "/char opens the card form");
+    check(
+        s.wait_for("Occupation: {{user}}", "card macro row"),
+        "card description with macro is shown",
+    );
+    s.capture("colors-card");
+    s.key("Esc");
+    wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send"));
+
+    // /prompt: macros and prose in the prompt viewer too.
+    type_line(&s, "/prompt");
+    check(s.wait_for("pre-prompt", "prompt viewer"), "/prompt opens");
+    s.capture("colors-prompt");
+    s.key("Esc");
+    wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send"));
+
+    // /lore: entry detail and its text editor.
+    type_line(&s, "/lore");
+    check(s.wait_for("Colour Lore", "lore books"), "/lore lists the book");
+    s.key("Enter");
+    check(s.wait_for("Colour entry", "lore book"), "lore book opens");
+    s.key("End");
+    s.key("Enter");
+    check(
+        s.wait_for("Occupation: {{user}}", "lore entry"),
+        "lore entry opens with its text",
+    );
+    s.capture("colors-lore-entry");
+    s.key("End");
+    s.key("Enter");
+    check(
+        s.wait_for("Ctrl+S accept", "lore editor"),
+        "lore entry text editor opens",
+    );
+    s.capture("colors-lore-edit");
+    s.key("Esc");
+    s.key("Esc");
+    s.key("q");
+    s.stop();
+}
+
 fn seed_ui_managers(cfg: &Path) {
     write(
         &cfg.join("system-prompt.jsonl"),
@@ -604,6 +700,7 @@ pub fn sc_ui_startup_guide() {
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("ui_forms", sc_ui_forms),
+        ("ui_colors", sc_ui_colors),
         ("ui_lore", sc_ui_lore),
         ("ui_managers", sc_ui_managers),
         ("ui_startup_guide", sc_ui_startup_guide),

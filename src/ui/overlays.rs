@@ -11,7 +11,8 @@ use ratatui::Frame;
 
 use super::help;
 use crate::keybinds::Keybinds;
-use super::text::{centered, cols_of, fit_cols, scroll_indicator, wrap_rows};
+use super::editor::comment_row;
+use super::text::{centered, cols_of, fit_cols, scroll_indicator, text_styles, wrap_rows};
 use super::widgets::{
     dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
 };
@@ -647,7 +648,10 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
         .iter()
         .skip(scroll)
         .take(rows)
-        .map(|l| Line::from(l.clone()))
+        .map(|l| {
+            let styles = text_styles(&l.chars().collect::<Vec<_>>());
+            comment_row(l, 0, Style::default(), &[], &styles)
+        })
         .collect();
     f.render_widget(Paragraph::new(shown), content_area);
 

@@ -865,7 +865,7 @@ tarpi uses your terminal's own colours, so it looks right on light and dark term
 - `"speech"` is the theme's yellow. Speech inside narration (`*he said "hi"*`) is plain speech colour, no blending.
 - Narration inside speech (`"well *sigh* ok"`) is bold and a lighter shade of the speech colour (the yellow lifted 45% towards the terminal's text colour). The rest of the quote is not bold.
 - `` `code` `` hides its backticks and sits on a background 5% lighter than the terminal's (5% darker on a light theme). Inside it everything is literal: `*`, `**` and quotes are not styled. Use more backticks (`` ``a ` b`` ``) for a backtick inside. An unclosed `` ` `` in a paragraph is shown as a plain backtick; while streaming, an open code span is closed for you.
-- `{{char}}`, `{{user}}` and other `{{macros}}` (in messages and text windows) get the theme's primary colour, adjusted towards black or white when it would wash out. A macro is one token, so `*` or `"` inside it doesn't change surrounding styles.
+- `{{char}}`, `{{user}}` and other `{{macros}}` (in messages and text windows) get the theme's primary colour, bold and adjusted towards black or white when it would wash out. A macro is one token, so `*` or `"` inside it doesn't change surrounding styles.
 
 The chat input box, character card fields, lorebook text and the other editable text windows use the same macro and prose colours while keeping the markup characters visible, so `*narration*`, `"speech"`, `` `code` `` and `{{macros}}` are easy to spot before sending or saving.
 

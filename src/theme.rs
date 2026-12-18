@@ -275,9 +275,12 @@ impl Theme {
     }
 
     /// A `{{macro}}` template placeholder in prose and the editors: a
-    /// foreground colour of its own, away from the text around it.
+    /// foreground colour of its own, away from the text around it, and bold so
+    /// it stays distinct even when the terminal's accent colour is faint.
     pub fn macro_style(&self) -> Style {
-        Style::default().fg(self.macro_color())
+        Style::default()
+            .fg(self.macro_color())
+            .add_modifier(Modifier::BOLD)
     }
 
     fn macro_color(&self) -> Color {

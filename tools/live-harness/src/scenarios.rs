@@ -2092,7 +2092,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     ("input", &["input_paste_vim", "command_menu_history", "spellcheck", "mouse_scroll", "help_quit", "small_input_editing"]),
     ("mouse", &["mouse_scroll", "input_paste_vim"]),
     ("terminal", &["resize_small", "help_quit", "startup_picker", "mouse_scroll"]),
-    ("screens", &["ui_forms", "ui_lore", "ui_managers", "ui_startup_guide"]),
+    ("screens", &["ui_forms", "ui_colors", "ui_lore", "ui_managers", "ui_startup_guide"]),
     (
         "interactions",
         &[
