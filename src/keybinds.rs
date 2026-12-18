@@ -153,7 +153,8 @@ impl KeyChord {
         let Some(key) = Key::from_code(event.code) else {
             return false;
         };
-        let mut mods = event.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
+        let mut mods =
+            event.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
         let mut key = key;
         if key == Key::BackTab {
             mods.remove(KeyModifiers::SHIFT);
@@ -296,55 +297,232 @@ pub enum Action {
 }
 
 /// Description of one action for validation, docs and the help overlay.
-#[allow(dead_code)]
 pub struct ActionDef {
     pub action: Action,
     pub name: &'static str,
-    pub group: &'static str,
     pub desc: &'static str,
     pub defaults: &'static [&'static str],
 }
 
 pub const ACTIONS: &[ActionDef] = &[
-    ActionDef { action: Action::Send, name: "send", group: "Chat", desc: "send the message / save an edit / accept a menu item", defaults: &["enter"] },
-    ActionDef { action: Action::Newline, name: "newline", group: "Chat", desc: "insert a new line in the composer", defaults: &["shift+enter"] },
-    ActionDef { action: Action::Stop, name: "stop", group: "Chat", desc: "stop generating / cancel an edit / close a menu", defaults: &["esc"] },
-    ActionDef { action: Action::QuitOrClear, name: "quit_or_clear", group: "Chat", desc: "clear a non-empty box; quit when it is empty", defaults: &["ctrl+c"] },
-    ActionDef { action: Action::DeleteOrQuit, name: "delete_or_quit", group: "Chat", desc: "delete at the cursor; quit when the box is empty", defaults: &["ctrl+d"] },
-    ActionDef { action: Action::Continue, name: "continue", group: "Chat", desc: "continue the last reply", defaults: &["ctrl+k"] },
-    ActionDef { action: Action::Regenerate, name: "regenerate", group: "Chat", desc: "regenerate the last reply", defaults: &["ctrl+r"] },
-    ActionDef { action: Action::EditLast, name: "edit_last", group: "Chat", desc: "edit the character's last reply", defaults: &["ctrl+p"] },
-    ActionDef { action: Action::EditUser, name: "edit_user", group: "Chat", desc: "edit your own last message", defaults: &["ctrl+o"] },
-    ActionDef { action: Action::SaveCard, name: "save_card", group: "Chat", desc: "save an edited greeting to the card", defaults: &["ctrl+s"] },
-    ActionDef { action: Action::Help, name: "help", group: "Chat", desc: "open the help reference", defaults: &["f1"] },
-    ActionDef { action: Action::SwipePrev, name: "swipe_prev", group: "Navigation", desc: "previous swipe or greeting with an empty box", defaults: &["left"] },
-    ActionDef { action: Action::SwipeNext, name: "swipe_next", group: "Navigation", desc: "next swipe or greeting with an empty box", defaults: &["right"] },
-    ActionDef { action: Action::BranchPrev, name: "branch_prev", group: "Navigation", desc: "previous summary branch with an empty box", defaults: &["ctrl+left"] },
-    ActionDef { action: Action::BranchNext, name: "branch_next", group: "Navigation", desc: "next summary branch with an empty box", defaults: &["ctrl+right"] },
-    ActionDef { action: Action::PageUp, name: "page_up", group: "Navigation", desc: "scroll the chat up", defaults: &["pageup"] },
-    ActionDef { action: Action::PageDown, name: "page_down", group: "Navigation", desc: "scroll the chat down", defaults: &["pagedown"] },
-    ActionDef { action: Action::HistoryPrev, name: "history_prev", group: "Navigation", desc: "older message/command in history", defaults: &["up"] },
-    ActionDef { action: Action::HistoryNext, name: "history_next", group: "Navigation", desc: "newer message/command in history", defaults: &["down"] },
-    ActionDef { action: Action::Complete, name: "complete", group: "Navigation", desc: "open or advance completion / spelling suggestions", defaults: &["tab"] },
-    ActionDef { action: Action::MenuNext, name: "menu_next", group: "Navigation", desc: "next completion or suggestion entry", defaults: &["down"] },
-    ActionDef { action: Action::MenuPrev, name: "menu_prev", group: "Navigation", desc: "previous completion or suggestion entry", defaults: &["up", "backtab"] },
-    ActionDef { action: Action::LineStart, name: "line_start", group: "Editing", desc: "move to the start of the line", defaults: &["home", "ctrl+a"] },
-    ActionDef { action: Action::LineEnd, name: "line_end", group: "Editing", desc: "move to the end of the line", defaults: &["end", "ctrl+e"] },
-    ActionDef { action: Action::WordLeft, name: "word_left", group: "Editing", desc: "move one word left", defaults: &["alt+left"] },
-    ActionDef { action: Action::WordRight, name: "word_right", group: "Editing", desc: "move one word right", defaults: &["alt+right"] },
-    ActionDef { action: Action::CursorLeft, name: "cursor_left", group: "Editing", desc: "move the cursor left", defaults: &["left"] },
-    ActionDef { action: Action::CursorRight, name: "cursor_right", group: "Editing", desc: "move the cursor right", defaults: &["right"] },
-    ActionDef { action: Action::CursorUp, name: "cursor_up", group: "Editing", desc: "move the cursor up in a multi-line draft", defaults: &["up"] },
-    ActionDef { action: Action::CursorDown, name: "cursor_down", group: "Editing", desc: "move the cursor down in a multi-line draft", defaults: &["down"] },
-    ActionDef { action: Action::Backspace, name: "backspace", group: "Editing", desc: "delete before the cursor", defaults: &["backspace"] },
-    ActionDef { action: Action::Delete, name: "delete", group: "Editing", desc: "delete at the cursor", defaults: &["delete"] },
-    ActionDef { action: Action::ClearLine, name: "clear_line", group: "Editing", desc: "clear the line", defaults: &["ctrl+u"] },
-    ActionDef { action: Action::DeleteWord, name: "delete_word", group: "Editing", desc: "delete the word before the cursor", defaults: &["ctrl+w"] },
-    ActionDef { action: Action::HalfPageUp, name: "half_page_up", group: "Editing", desc: "move half a box up in NORMAL/VISUAL", defaults: &["ctrl+u"] },
-    ActionDef { action: Action::HalfPageDown, name: "half_page_down", group: "Editing", desc: "move half a box down in NORMAL/VISUAL", defaults: &["ctrl+d"] },
+    ActionDef {
+        action: Action::Send,
+        name: "send",
+        desc: "send the message / save an edit / accept a menu item",
+        defaults: &["enter"],
+    },
+    ActionDef {
+        action: Action::Newline,
+        name: "newline",
+        desc: "insert a new line in the composer",
+        defaults: &["shift+enter"],
+    },
+    ActionDef {
+        action: Action::Stop,
+        name: "stop",
+        desc: "stop generating / cancel an edit / close a menu",
+        defaults: &["esc"],
+    },
+    ActionDef {
+        action: Action::QuitOrClear,
+        name: "quit_or_clear",
+        desc: "clear a non-empty box; quit when it is empty",
+        defaults: &["ctrl+c"],
+    },
+    ActionDef {
+        action: Action::DeleteOrQuit,
+        name: "delete_or_quit",
+        desc: "delete at the cursor; quit when the box is empty",
+        defaults: &["ctrl+d"],
+    },
+    ActionDef {
+        action: Action::Continue,
+        name: "continue",
+        desc: "continue the last reply",
+        defaults: &["ctrl+k"],
+    },
+    ActionDef {
+        action: Action::Regenerate,
+        name: "regenerate",
+        desc: "regenerate the last reply",
+        defaults: &["ctrl+r"],
+    },
+    ActionDef {
+        action: Action::EditLast,
+        name: "edit_last",
+        desc: "edit the character's last reply",
+        defaults: &["ctrl+p"],
+    },
+    ActionDef {
+        action: Action::EditUser,
+        name: "edit_user",
+        desc: "edit your own last message",
+        defaults: &["ctrl+o"],
+    },
+    ActionDef {
+        action: Action::SaveCard,
+        name: "save_card",
+        desc: "save an edited greeting to the card",
+        defaults: &["ctrl+s"],
+    },
+    ActionDef {
+        action: Action::Help,
+        name: "help",
+        desc: "open the help reference",
+        defaults: &["f1"],
+    },
+    ActionDef {
+        action: Action::SwipePrev,
+        name: "swipe_prev",
+        desc: "previous swipe or greeting with an empty box",
+        defaults: &["left"],
+    },
+    ActionDef {
+        action: Action::SwipeNext,
+        name: "swipe_next",
+        desc: "next swipe or greeting with an empty box",
+        defaults: &["right"],
+    },
+    ActionDef {
+        action: Action::BranchPrev,
+        name: "branch_prev",
+        desc: "previous summary branch with an empty box",
+        defaults: &["ctrl+left"],
+    },
+    ActionDef {
+        action: Action::BranchNext,
+        name: "branch_next",
+        desc: "next summary branch with an empty box",
+        defaults: &["ctrl+right"],
+    },
+    ActionDef {
+        action: Action::PageUp,
+        name: "page_up",
+        desc: "scroll the chat up",
+        defaults: &["pageup"],
+    },
+    ActionDef {
+        action: Action::PageDown,
+        name: "page_down",
+        desc: "scroll the chat down",
+        defaults: &["pagedown"],
+    },
+    ActionDef {
+        action: Action::HistoryPrev,
+        name: "history_prev",
+        desc: "older message/command in history",
+        defaults: &["up"],
+    },
+    ActionDef {
+        action: Action::HistoryNext,
+        name: "history_next",
+        desc: "newer message/command in history",
+        defaults: &["down"],
+    },
+    ActionDef {
+        action: Action::Complete,
+        name: "complete",
+        desc: "open or advance completion / spelling suggestions",
+        defaults: &["tab"],
+    },
+    ActionDef {
+        action: Action::MenuNext,
+        name: "menu_next",
+        desc: "next completion or suggestion entry",
+        defaults: &["down"],
+    },
+    ActionDef {
+        action: Action::MenuPrev,
+        name: "menu_prev",
+        desc: "previous completion or suggestion entry",
+        defaults: &["up", "backtab"],
+    },
+    ActionDef {
+        action: Action::LineStart,
+        name: "line_start",
+        desc: "move to the start of the line",
+        defaults: &["home", "ctrl+a"],
+    },
+    ActionDef {
+        action: Action::LineEnd,
+        name: "line_end",
+        desc: "move to the end of the line",
+        defaults: &["end", "ctrl+e"],
+    },
+    ActionDef {
+        action: Action::WordLeft,
+        name: "word_left",
+        desc: "move one word left",
+        defaults: &["alt+left"],
+    },
+    ActionDef {
+        action: Action::WordRight,
+        name: "word_right",
+        desc: "move one word right",
+        defaults: &["alt+right"],
+    },
+    ActionDef {
+        action: Action::CursorLeft,
+        name: "cursor_left",
+        desc: "move the cursor left",
+        defaults: &["left"],
+    },
+    ActionDef {
+        action: Action::CursorRight,
+        name: "cursor_right",
+        desc: "move the cursor right",
+        defaults: &["right"],
+    },
+    ActionDef {
+        action: Action::CursorUp,
+        name: "cursor_up",
+        desc: "move the cursor up in a multi-line draft",
+        defaults: &["up"],
+    },
+    ActionDef {
+        action: Action::CursorDown,
+        name: "cursor_down",
+        desc: "move the cursor down in a multi-line draft",
+        defaults: &["down"],
+    },
+    ActionDef {
+        action: Action::Backspace,
+        name: "backspace",
+        desc: "delete before the cursor",
+        defaults: &["backspace"],
+    },
+    ActionDef {
+        action: Action::Delete,
+        name: "delete",
+        desc: "delete at the cursor",
+        defaults: &["delete"],
+    },
+    ActionDef {
+        action: Action::ClearLine,
+        name: "clear_line",
+        desc: "clear the line",
+        defaults: &["ctrl+u"],
+    },
+    ActionDef {
+        action: Action::DeleteWord,
+        name: "delete_word",
+        desc: "delete the word before the cursor",
+        defaults: &["ctrl+w"],
+    },
+    ActionDef {
+        action: Action::HalfPageUp,
+        name: "half_page_up",
+        desc: "move half a box up in NORMAL/VISUAL",
+        defaults: &["ctrl+u"],
+    },
+    ActionDef {
+        action: Action::HalfPageDown,
+        name: "half_page_down",
+        desc: "move half a box down in NORMAL/VISUAL",
+        defaults: &["ctrl+d"],
+    },
 ];
 
-#[allow(dead_code)]
 fn action_def(action: Action) -> &'static ActionDef {
     ACTIONS
         .iter()
@@ -441,7 +619,11 @@ impl Keybinds {
                     .unwrap_or_default();
                 return Err(format!(
                     "unknown keybind `{raw_name}`{hint}; known actions: {}",
-                    ACTIONS.iter().map(|d| d.name).collect::<Vec<_>>().join(", ")
+                    ACTIONS
+                        .iter()
+                        .map(|d| d.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             };
             let values = spec.values();
@@ -518,7 +700,6 @@ impl Keybinds {
     }
 
     /// Readable label for messages and help (`Ctrl+R`, `Up / Shift+Tab`).
-    #[allow(dead_code)]
     pub fn label(&self, action: Action) -> String {
         let chords = self.chords(action);
         if chords.is_empty() {
@@ -544,11 +725,6 @@ impl Keybinds {
                 .collect::<Vec<_>>()
                 .join("/")
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn definition(action: Action) -> &'static ActionDef {
-        action_def(action)
     }
 }
 
@@ -581,7 +757,16 @@ mod tests {
 
     #[test]
     fn rejects_bad_chords_clearly() {
-        for bad in ["", "ctrl", "ctrl+", "ctrl++", "ctrl+wat", "ctrl+notakey", "f99", "f0"] {
+        for bad in [
+            "",
+            "ctrl",
+            "ctrl+",
+            "ctrl++",
+            "ctrl+wat",
+            "ctrl+notakey",
+            "f99",
+            "f0",
+        ] {
             assert!(KeyChord::parse(bad).is_err(), "{bad:?} should fail");
         }
     }
@@ -606,7 +791,12 @@ mod tests {
             assert!(names.insert(def.name), "duplicate action {}", def.name);
             assert!(!def.defaults.is_empty(), "{} has no default", def.name);
             for raw in def.defaults {
-                assert!(KeyChord::parse(raw).is_ok(), "{}.{} bad default {raw}", def.name, def.name);
+                assert!(
+                    KeyChord::parse(raw).is_ok(),
+                    "{}.{} bad default {raw}",
+                    def.name,
+                    def.name
+                );
             }
         }
     }
@@ -648,7 +838,11 @@ mod tests {
         assert_eq!(kb.compact(Action::EditLast), "Alt+P/F6");
         assert_eq!(kb.compact(Action::Help), "unbound");
         assert!(kb.chords(Action::Help).is_empty());
-        assert_eq!(kb.compact(Action::Regenerate), "Ctrl+R", "omitted keeps default");
+        assert_eq!(
+            kb.compact(Action::Regenerate),
+            "Ctrl+R",
+            "omitted keeps default"
+        );
     }
 
     #[test]
@@ -671,8 +865,14 @@ mod tests {
         assert!(e.starts_with(CONFLICT_PREFIX), "{e}");
         assert!(e.contains("Ctrl+C"), "{e}");
         assert!(e.contains("quit_or_clear") && e.contains("stop"), "{e}");
-        assert!(e.contains("clear a non-empty box; quit when it is empty"), "{e}");
-        assert!(e.contains("stop generating / cancel an edit / close a menu"), "{e}");
+        assert!(
+            e.contains("clear a non-empty box; quit when it is empty"),
+            "{e}"
+        );
+        assert!(
+            e.contains("stop generating / cancel an edit / close a menu"),
+            "{e}"
+        );
         assert!(e.contains("one would make the other unreachable"), "{e}");
         assert!(e.contains("set one action to `none`"), "{e}");
         let e = resolve("keybinds:\n  regenerate: ctrl+k\n").unwrap_err();
@@ -687,7 +887,10 @@ mod tests {
         .is_ok());
         // Two actions active in the same context still conflict.
         let e = resolve("keybinds:\n  clear_line: ctrl+d\n").unwrap_err();
-        assert!(e.contains("clear_line") && e.contains("delete_or_quit"), "{e}");
+        assert!(
+            e.contains("clear_line") && e.contains("delete_or_quit"),
+            "{e}"
+        );
         // Once the default conflict is removed, the same key is free.
         assert!(resolve("keybinds:\n  quit_or_clear: none\n  stop: ctrl+c\n").is_ok());
         // Repeats inside one action are deduplicated, not conflicts.

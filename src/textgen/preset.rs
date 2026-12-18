@@ -1,3 +1,8 @@
+use super::chat_format::*;
+use super::classic::*;
+use super::instruct::*;
+use super::summary::*;
+use super::template::*;
 use super::POST_MESSAGES;
 use crate::character::Character;
 use crate::chat;
@@ -5,16 +10,6 @@ use crate::note;
 use crate::preset::{PromptBlock, MAX_INJECTION_DEPTH};
 use crate::prompt::{strip_unknown_macros, subst, subst_s, ChatMsg, Ctx, MacroState};
 use crate::settings::SysPromptSettings;
-#[allow(unused_imports)]
-use super::template::*;
-#[allow(unused_imports)]
-use super::instruct::*;
-#[allow(unused_imports)]
-use super::classic::*;
-#[allow(unused_imports)]
-use super::chat_format::*;
-#[allow(unused_imports)]
-use super::summary::*;
 
 fn sys_hmsg(text: String) -> HMsg {
     HMsg {
@@ -331,15 +326,7 @@ pub(super) fn build_preset_prompt(
                 let original = subst_clean(&block.content, ctx, &mut state);
                 let text = if is_none_preset {
                     if original.trim().is_empty() {
-                        legacy_piece(
-                            &mut state,
-                            ctx,
-                            ch,
-                            sysp,
-                            sys_enabled,
-                            prefer_char_jb,
-                            true,
-                        )
+                        legacy_piece(&mut state, ctx, ch, sysp, sys_enabled, prefer_char_jb, true)
                     } else {
                         original
                     }
@@ -365,7 +352,15 @@ pub(super) fn build_preset_prompt(
             }
             "charDescription" => {
                 let text = subst_clean(&ch.description, ctx, &mut state);
-                emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
+                emit_block(
+                    &mut segs,
+                    &mut depth_blocks,
+                    &mut seq,
+                    block,
+                    text,
+                    user,
+                    chn,
+                );
             }
             "charPersonality" | "scenario" => {
                 let (raw, fmt) = if id == "charPersonality" {
@@ -386,13 +381,29 @@ pub(super) fn build_preset_prompt(
                         }
                         subst_clean(fmt, &c2, &mut state)
                     };
-                    emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
+                    emit_block(
+                        &mut segs,
+                        &mut depth_blocks,
+                        &mut seq,
+                        block,
+                        text,
+                        user,
+                        chn,
+                    );
                 }
             }
             "personaDescription" => {
                 if a.persona_position == 0 {
                     let text = subst_clean(a.persona, ctx, &mut state);
-                    emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
+                    emit_block(
+                        &mut segs,
+                        &mut depth_blocks,
+                        &mut seq,
+                        block,
+                        text,
+                        user,
+                        chn,
+                    );
                 }
             }
             "worldInfoBefore" | "worldInfoAfter" => {
@@ -419,7 +430,15 @@ pub(super) fn build_preset_prompt(
                     let joined = parts.join("\n");
                     let formatted = format_world_info(&preset.wi_format, &joined);
                     let text = subst_clean(&formatted, ctx, &mut state);
-                    emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
+                    emit_block(
+                        &mut segs,
+                        &mut depth_blocks,
+                        &mut seq,
+                        block,
+                        text,
+                        user,
+                        chn,
+                    );
                 }
             }
             "dialogueExamples" => {
@@ -438,7 +457,15 @@ pub(super) fn build_preset_prompt(
                     continue;
                 }
                 let text = subst_clean(&block.content, ctx, &mut state);
-                emit_block(&mut segs, &mut depth_blocks, &mut seq, block, text, user, chn);
+                emit_block(
+                    &mut segs,
+                    &mut depth_blocks,
+                    &mut seq,
+                    block,
+                    text,
+                    user,
+                    chn,
+                );
             }
         }
     }
@@ -668,7 +695,7 @@ pub(super) fn build_preset_prompt(
     if !note_full.trim().is_empty()
         && matches!(a.note.position, note::BEFORE_PROMPT | note::IN_PROMPT)
     {
-        if let Some((role, depth, order, emitted)) = main_abs.clone() {
+        if let Some((role, depth, order, emitted)) = main_abs {
             let pos = main_depth_pos.unwrap_or(injects.len());
             let at = if a.note.position == note::BEFORE_PROMPT {
                 pos
@@ -681,14 +708,14 @@ pub(super) fn build_preset_prompt(
                 Inject {
                     depth,
                     role: role_num(&role),
-                    text: note_full.clone(),
+                    text: note_full,
                     order,
                     extension: false,
                 },
             );
         } else {
             let role = role_name(a.note.role);
-            let h = role_hmsg(role, note_full.clone(), user, chn);
+            let h = role_hmsg(role, note_full, user, chn);
             match a.note.position {
                 note::BEFORE_PROMPT => {
                     let at = main_anchor.unwrap_or(0).min(segs.len());
@@ -973,24 +1000,17 @@ pub(super) fn build_preset_prompt(
         } else {
             // History is added first: trim the oldest history to fit the
             // budget, then let examples use the leftover space.
-            while (fixed_chars + hist_chars_kept) as f32 > budget
-                && hist_from < hist_chat.len()
-            {
+            while (fixed_chars + hist_chars_kept) as f32 > budget && hist_from < hist_chat.len() {
                 hist_chars_kept -= hist_chars[hist_from];
                 hist_from += 1;
             }
-            while (fixed_chars + hist_chars_kept + ex_chars_kept) as f32 > budget
-                && ex_kept > 0
-            {
+            while (fixed_chars + hist_chars_kept + ex_chars_kept) as f32 > budget && ex_kept > 0 {
                 ex_kept -= 1;
                 ex_chars_kept -= ex_chars[ex_kept];
             }
         }
         let warn = if (fixed_chars as f32) > budget {
-            Some(
-                "the preset's own blocks fill the context: older chat was cut to fit"
-                    .to_string(),
-            )
+            Some("the preset's own blocks fill the context: older chat was cut to fit".to_string())
         } else {
             None
         };
@@ -1032,12 +1052,13 @@ pub(super) fn build_preset_prompt(
         if preset.squash_system_messages && !a.dry_run {
             let mut squashed: Vec<(ChatMsg, bool, bool, usize)> = Vec::new();
             let mut last_squashable = false;
-            for ((m, exempt, is_hist), orig_idx) in out_msgs.into_iter().zip(std::mem::take(&mut orig_indexes)) {
+            for ((m, exempt, is_hist), orig_idx) in
+                out_msgs.into_iter().zip(std::mem::take(&mut orig_indexes))
+            {
                 if m.role == "system" && m.content.is_empty() {
                     continue;
                 }
-                let should_squash =
-                    m.role == "system" && m.name.is_none() && !exempt;
+                let should_squash = m.role == "system" && m.name.is_none() && !exempt;
                 if should_squash && last_squashable {
                     if let Some((prev, _, _, _)) = squashed.last_mut() {
                         prev.content.push('\n');
@@ -1059,13 +1080,13 @@ pub(super) fn build_preset_prompt(
             }
             let _ = new_idx;
         }
-        let history_start = out_msgs
-            .iter()
-            .position(|(_, _, h)| *h)
-            .unwrap_or_else(|| {
-                let anchor = history_fallback.unwrap_or(orig_indexes.len());
-                orig_indexes.iter().position(|i| *i >= anchor).unwrap_or(out_msgs.len())
-            });
+        let history_start = out_msgs.iter().position(|(_, _, h)| *h).unwrap_or_else(|| {
+            let anchor = history_fallback.unwrap_or(orig_indexes.len());
+            orig_indexes
+                .iter()
+                .position(|i| *i >= anchor)
+                .unwrap_or(out_msgs.len())
+        });
         let messages: Vec<ChatMsg> = out_msgs.into_iter().map(|(m, _, _)| m).collect();
         if let Some(w) = engine.poll_big_input_warning() {
             // surface once via the warn line
@@ -1073,8 +1094,7 @@ pub(super) fn build_preset_prompt(
                 Some(prev) => format!("{prev}; {w}"),
                 None => w,
             });
-            let (prompt, split, view, hidden) =
-                render_chat_messages(&messages, history_start);
+            let (prompt, split, view, hidden) = render_chat_messages(&messages, history_start);
             return finish(prompt, messages, split, view, hidden, warn, extra_fields);
         }
         let (prompt, split, view, hidden) = render_chat_messages(&messages, history_start);
@@ -1092,10 +1112,7 @@ pub(super) fn build_preset_prompt(
     for seg in &segs {
         match seg {
             Seg::Fixed(h) => flat.push((PieceKind::Fixed, h.clone())),
-            Seg::Examples => flat.push((
-                PieceKind::Examples,
-                sys_hmsg(String::new()),
-            )),
+            Seg::Examples => flat.push((PieceKind::Examples, sys_hmsg(String::new()))),
             Seg::History => {
                 if let Some(nc) = &new_chat_text {
                     flat.push((PieceKind::Fixed, sys_hmsg(nc.clone())));
@@ -1207,15 +1224,11 @@ pub(super) fn build_preset_prompt(
             hist_from += 1;
         }
     } else {
-        while (fixed_chars + hist_kept_chars) as f32 > budget_chars
-            && hist_from < hist_lens.len()
-        {
+        while (fixed_chars + hist_kept_chars) as f32 > budget_chars && hist_from < hist_lens.len() {
             hist_kept_chars -= hist_lens[hist_from];
             hist_from += 1;
         }
-        while (fixed_chars + hist_kept_chars + ex_kept_chars) as f32 > budget_chars
-            && ex_kept > 0
-        {
+        while (fixed_chars + hist_kept_chars + ex_kept_chars) as f32 > budget_chars && ex_kept > 0 {
             ex_kept -= 1;
             ex_kept_chars -= text_examples[ex_kept].chars().count();
         }

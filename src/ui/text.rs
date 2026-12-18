@@ -1,11 +1,32 @@
 //! Small text helpers shared by the components: terminal widths, cutting and
-//! wrapping to fit, digit grouping and centring a box.
+//! wrapping to fit, newline normalisation and centring a box.
 
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use unicode_width::UnicodeWidthChar;
 
 use crate::theme;
+
+/// `‹ value ›`, the Left / Right selector used by form screens.
+pub fn arrows(v: &str) -> String {
+    format!("\u{2039} {} \u{203a}", v)
+}
+
+/// Normalise CRLF and lone CR line endings to LF.
+pub fn norm_text(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// One-line preview of editable text: newlines shown as `\n`, blank as
+/// `(empty)`.
+pub fn inline_preview(s: &str) -> String {
+    let t = norm_text(s);
+    if t.trim().is_empty() {
+        "(empty)".to_string()
+    } else {
+        t.replace('\n', "\\n")
+    }
+}
 
 /// Display width of one character in terminal columns.
 pub fn char_width(c: char) -> usize {
@@ -270,13 +291,7 @@ fn can_close_marker(text: &[char], i: usize, run: usize, marker: char) -> bool {
     true
 }
 
-fn emphasis_close(
-    text: &[char],
-    from: usize,
-    marker: char,
-    run: usize,
-    is_macro: &[bool],
-) -> bool {
+fn emphasis_close(text: &[char], from: usize, marker: char, run: usize, is_macro: &[bool]) -> bool {
     let mut j = from;
     while j < text.len() {
         if text[j] == '\n' {
@@ -400,7 +415,9 @@ mod tests {
         // `*narration*` is bold in the narration colour; the markers too.
         let soft = "plain *".chars().count();
         assert_eq!(styles[soft].fg, t.prose_color(true, false, false));
-        assert!(styles[soft].add_modifier.contains(ratatui::style::Modifier::BOLD));
+        assert!(styles[soft]
+            .add_modifier
+            .contains(ratatui::style::Modifier::BOLD));
         assert_eq!(styles[soft], styles[soft + 3]);
         // Speech is yellow; its quotes are included.
         let talk = "plain *soft* \"".chars().count();
@@ -414,7 +431,9 @@ mod tests {
         // A lone asterisk (maths, bullets) does not start narration.
         for s in ["2 * 3 = 6", "* bullet", "snake_case_name"] {
             assert!(
-                text_styles(&chars(s)).iter().all(|st| *st == Style::default()),
+                text_styles(&chars(s))
+                    .iter()
+                    .all(|st| *st == Style::default()),
                 "{s:?} should stay plain"
             );
         }
@@ -422,7 +441,9 @@ mod tests {
         let nested = text_styles(&chars("\"well *sigh* ok\""));
         let sigh = "\"well *".chars().count();
         assert_eq!(nested[sigh].fg, t.prose_color(true, true, true));
-        assert!(nested[sigh].add_modifier.contains(ratatui::style::Modifier::BOLD));
+        assert!(nested[sigh]
+            .add_modifier
+            .contains(ratatui::style::Modifier::BOLD));
         // Backtick code uses the code background and keeps `*` literal.
         let code = text_styles(&chars("`*x*`"));
         assert_eq!(code[1].bg, Some(t.code_bg()));

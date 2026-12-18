@@ -1,14 +1,14 @@
 //! The `/system` window and its form.
 
+use super::persona;
+use super::sysprompt;
 use super::App;
 use super::CardModal;
-use super::NEW_SYSPROMPT;
 use super::PickItem;
 use super::PickKind;
 use super::Picker;
 use super::SysEdit;
-use super::persona;
-use super::sysprompt;
+use super::NEW_SYSPROMPT;
 
 impl App {
     /// `/system`: choose the system prompt, make a new one (the first row),
@@ -50,7 +50,9 @@ impl App {
                 false,
             ));
         }
-        self.ui.windows.set_picker(Some((PickKind::SysPrompts, picker)));
+        self.ui
+            .windows
+            .set_picker(Some((PickKind::SysPrompts, picker)));
     }
 
     /// Open the system prompt form for `id`, or an empty one for a new prompt.
@@ -98,7 +100,14 @@ impl App {
             return;
         }
         let existing = self.ui.windows.sys_edit().and_then(|e| e.id.clone());
-        let (saved, msg) = match sysprompt::put_async(&self.runtime.services, existing.as_deref(), &name, &content, &post_history).await
+        let (saved, msg) = match sysprompt::put_async(
+            &self.runtime.services,
+            existing.as_deref(),
+            &name,
+            &content,
+            &post_history,
+        )
+        .await
         {
             Ok(p) if existing.is_some() => (p, format!("saved system prompt {}", name)),
             Ok(p) => (p, format!("created system prompt {}", name)),
@@ -134,7 +143,9 @@ impl App {
     /// Delete a system prompt chosen in the `/system` window; the window stays
     /// open. The one in use can't be deleted.
     pub(super) async fn sysprompt_delete(&mut self, key: &str) {
-        let in_use = sysprompt::current_in(&self.runtime.services.root()).map(|p| p.id == key).unwrap_or(false);
+        let in_use = sysprompt::current_in(&self.runtime.services.root())
+            .map(|p| p.id == key)
+            .unwrap_or(false);
         let note = if in_use {
             (
                 "that system prompt is in use \u{2014} switch to another one first".to_string(),
@@ -159,7 +170,10 @@ impl App {
     /// Make `id` the system prompt in use: remembered in tarpi's
     /// `system-prompt.jsonl` and used by this chat from the next message on.
     pub(super) async fn switch_sysprompt(&mut self, id: &str) {
-        if sysprompt::current_in(&self.runtime.services.root()).map(|p| p.id == id).unwrap_or(false) {
+        if sysprompt::current_in(&self.runtime.services.root())
+            .map(|p| p.id == id)
+            .unwrap_or(false)
+        {
             return;
         }
         let p = match sysprompt::activate_async(&self.runtime.services, id).await {

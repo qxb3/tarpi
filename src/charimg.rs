@@ -64,13 +64,8 @@ impl ImageModal {
     /// graphics protocol: its aspect ratio kept, centred.
     pub fn fit(&self, inner: Rect) -> Rect {
         let (iw, ih) = self.image.dimensions();
-        let (cols, rows) = crate::inlineimg::fit_cells(
-            iw,
-            ih,
-            inner.width as u32,
-            inner.height as u32,
-            true,
-        );
+        let (cols, rows) =
+            crate::inlineimg::fit_cells(iw, ih, inner.width as u32, inner.height as u32, true);
         let cols = cols.min(inner.width);
         let rows = rows.min(inner.height);
         Rect::new(
@@ -98,10 +93,7 @@ mod tests {
         }
         let mut out = Vec::new();
         image::DynamicImage::ImageRgb8(img)
-            .write_to(
-                &mut std::io::Cursor::new(&mut out),
-                image::ImageFormat::Png,
-            )
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
     }

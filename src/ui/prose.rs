@@ -12,13 +12,6 @@ use crate::theme;
 /// A character with the style it is drawn in.
 pub use crate::markup::StyledChar;
 
-/// Split text into lines of styled chars using the Markdown/HTML renderer.
-/// Kept as the prose entry point for callers and tests.
-#[allow(dead_code)]
-pub fn style_text(text: &str) -> Vec<Vec<StyledChar>> {
-    crate::markup::render(text, crate::markup::MarkupMode::Render)
-}
-
 fn trim_trailing_spaces(line: &mut Vec<StyledChar>) {
     while let Some((c, _)) = line.last() {
         if *c == ' ' {
@@ -164,31 +157,7 @@ pub fn message_lines(
     _highlight: bool,
     sep: Option<char>,
 ) -> Vec<Line<'static>> {
-    message_lines_inner(is_user, name, text, width, swipe, branch, streaming, _highlight, sep, crate::markup::MarkupMode::Render, &[], &[]).0
-}
-
-/// [`message_lines`] with extra colour/dim ranges over the text's
-/// characters (counting every char except `\n` as one position and `\t`
-/// as four), and `mid` lines (a thinking block) drawn between the counter
-/// header and the body. Returns the lines and how many of them precede the
-/// body (the header row, for locating the mid lines). Markup is rendered
-/// in the default `render` mode.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn message_lines_colored(
-    is_user: bool,
-    name: &str,
-    text: &str,
-    width: usize,
-    swipe: Option<(usize, usize)>,
-    branch: Option<(usize, usize)>,
-    streaming: bool,
-    _highlight: bool,
-    sep: Option<char>,
-    colors: &[crate::regexscript::TextRange],
-    mid: &[Line<'static>],
-) -> (Vec<Line<'static>>, usize) {
-    message_lines_with_mode(
+    message_lines_inner(
         is_user,
         name,
         text,
@@ -199,37 +168,14 @@ pub fn message_lines_colored(
         _highlight,
         sep,
         crate::markup::MarkupMode::Render,
-        colors,
-        mid,
+        &[],
     )
+    .0
 }
 
-/// [`message_lines_colored`] with an explicit [`MarkupMode`] for the body
-/// (`render`, `strip` or `raw`).
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-pub fn message_lines_with_mode(
-    is_user: bool,
-    name: &str,
-    text: &str,
-    width: usize,
-    swipe: Option<(usize, usize)>,
-    branch: Option<(usize, usize)>,
-    streaming: bool,
-    highlight: bool,
-    sep: Option<char>,
-    mode: crate::markup::MarkupMode,
-    colors: &[crate::regexscript::TextRange],
-    mid: &[Line<'static>],
-) -> (Vec<Line<'static>>, usize) {
-    let (lines, header, _slots) = message_lines_inner(
-        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, colors, mid,
-    );
-    (lines, header)
-}
-
-/// [`message_lines_with_mode`] plus the reserved placements for images drawn
-/// by a terminal graphics protocol.
+/// [`message_lines`] plus the reserved placements for images drawn by a
+/// terminal graphics protocol. `mid` lines (a thinking block) sit between
+/// the header and the body.
 #[allow(clippy::too_many_arguments)]
 pub fn message_lines_with_images(
     is_user: bool,
@@ -242,66 +188,11 @@ pub fn message_lines_with_images(
     highlight: bool,
     sep: Option<char>,
     mode: crate::markup::MarkupMode,
-    colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     message_lines_inner(
-        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, colors, mid,
+        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, mid,
     )
-}
-
-/// Recolour styled chars whose plain-text position falls in a range.
-/// The walk is parallel: styled chars are the plain chars minus consumed
-/// markdown markers, so a plain char with no styled counterpart prints
-/// nothing (its position simply passes).
-fn apply_colors(
-    text: &str,
-    paras: &mut [Vec<StyledChar>],
-    colors: &[crate::regexscript::TextRange],
-) {
-    use crate::regexscript::TextRangeKind;
-    let theme = theme::current();
-    let mut styled: Vec<&mut StyledChar> = paras.iter_mut().flat_map(|l| l.iter_mut()).collect();
-    let mut si = 0usize;
-    let mut pos = 0usize;
-    let paint = |sc: &mut StyledChar, pos: usize| {
-        for (s, e, kind) in colors {
-            if pos >= *s && pos < *e {
-                match kind {
-                    TextRangeKind::Fg(c) => sc.1 = sc.1.fg(*c),
-                    TextRangeKind::Dim => {
-                        sc.1 = sc.1.fg(theme.muted).add_modifier(Modifier::DIM)
-                    }
-                }
-            }
-        }
-    };
-    for c in text.chars() {
-        while si < styled.len() && styled[si].0 == crate::inlineimg::IMAGE_MARKER {
-            si += 1;
-        }
-        if c == '\n' {
-            continue;
-        }
-        if c == '\t' {
-            for _ in 0..4 {
-                if si < styled.len() && styled[si].0 == ' ' {
-                    paint(styled[si], pos);
-                    si += 1;
-                }
-                pos += 1;
-            }
-            continue;
-        }
-        if c.is_control() {
-            continue;
-        }
-        if si < styled.len() && styled[si].0 == c {
-            paint(styled[si], pos);
-            si += 1;
-        }
-        pos += 1;
-    }
 }
 
 /// Strip HTML tags and Markdown markup from `text`, keeping the words:
@@ -329,8 +220,10 @@ fn skip_element(chars: &[char], from: usize, name: &str) -> Option<usize> {
                 while j < chars.len() && chars[j].is_ascii_alphanumeric() {
                     j += 1;
                 }
-                let tag_name: String =
-                    chars[name_start..j].iter().collect::<String>().to_lowercase();
+                let tag_name: String = chars[name_start..j]
+                    .iter()
+                    .collect::<String>()
+                    .to_lowercase();
                 if let Some(rel) = chars[i..].iter().position(|&x| x == '>') {
                     let after = i + rel + 1;
                     if tag_name == name {
@@ -383,7 +276,10 @@ fn strip_html_tags(text: &str) -> String {
                 while j < chars.len() && (chars[j].is_ascii_alphanumeric()) {
                     j += 1;
                 }
-                let name: String = chars[name_start..j].iter().collect::<String>().to_lowercase();
+                let name: String = chars[name_start..j]
+                    .iter()
+                    .collect::<String>()
+                    .to_lowercase();
                 match chars[i..].iter().position(|&x| x == '>') {
                     Some(rel) => {
                         let after = i + rel + 1;
@@ -398,8 +294,7 @@ fn strip_html_tags(text: &str) -> String {
                                 || name == "script"
                                 || name == "details"
                                 || (tag_text.contains("tracker")
-                                    && (tag_text.contains("class=")
-                                        || tag_text.contains("id="))));
+                                    && (tag_text.contains("class=") || tag_text.contains("id="))));
                         if drop_contents {
                             match skip_element(&chars, after, &name) {
                                 Some(end) => i = end,
@@ -475,19 +370,19 @@ fn strip_markdown(text: &str) -> String {
         // List marker (bullet or numbered), keeping any indent's text.
         let lead_end = l.len() - l.trim_start().len();
         let rest = &l[lead_end..];
-        let after_marker: Option<&str> = if rest.starts_with("- ")
-            || rest.starts_with("* ")
-            || rest.starts_with("+ ")
-        {
-            Some(&rest[2..])
-        } else {
-            let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-            if digits > 0 && (rest[digits..].starts_with(". ") || rest[digits..].starts_with(") ")) {
-                Some(&rest[digits + 2..])
+        let after_marker: Option<&str> =
+            if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
+                Some(&rest[2..])
             } else {
-                None
-            }
-        };
+                let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+                if digits > 0
+                    && (rest[digits..].starts_with(". ") || rest[digits..].starts_with(") "))
+                {
+                    Some(&rest[digits + 2..])
+                } else {
+                    None
+                }
+            };
         let l = after_marker.unwrap_or(l);
         out.push((strip_inline(l), false));
     }
@@ -527,10 +422,7 @@ fn strip_inline(line: &str) -> String {
     while i < chars.len() {
         let c = chars[i];
         // Escaped punctuation: `\*` shows as `*`.
-        if c == '\\'
-            && i + 1 < chars.len()
-            && chars[i + 1].is_ascii_punctuation()
-        {
+        if c == '\\' && i + 1 < chars.len() && chars[i + 1].is_ascii_punctuation() {
             out.push(chars[i + 1]);
             i += 2;
             continue;
@@ -623,8 +515,8 @@ fn strip_inline(line: &str) -> String {
     out
 }
 
-/// The body of [`message_lines`], with optional colour ranges (see
-/// [`message_lines_colored`]).
+/// The body of [`message_lines`]: header, optional thinking block, prose
+/// and the trailing blank row.
 #[allow(clippy::too_many_arguments)]
 fn message_lines_inner(
     is_user: bool,
@@ -637,13 +529,8 @@ fn message_lines_inner(
     _highlight: bool,
     _sep: Option<char>,
     mode: crate::markup::MarkupMode,
-    colors: &[crate::regexscript::TextRange],
     mid: &[Line<'static>],
-) -> (
-    Vec<Line<'static>>,
-    usize,
-    Vec<crate::inlineimg::ImageSlot>,
-) {
+) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     let theme = theme::current();
     let dim = theme.muted_style();
     // Quiet role language: the speaker's name in the terminal's role colour
@@ -685,11 +572,8 @@ fn message_lines_inner(
         ]));
     } else {
         let doc = crate::markup::render_document(text, mode);
-        let mut paras = doc.lines;
+        let paras = doc.lines;
         let mut images = doc.images.into_iter();
-        if !colors.is_empty() {
-            apply_colors(text, &mut paras, colors);
-        }
         let empty = paras.len() == 1 && paras[0].is_empty();
         if empty && !streaming && !text.is_empty() {
             body.push(Line::from(vec![
@@ -700,10 +584,7 @@ fn message_lines_inner(
             for para in &paras {
                 if let Some(marker) = crate::inlineimg::marker_index(para) {
                     let prefix = &para[..marker];
-                    let prefix_cols: usize = prefix
-                        .iter()
-                        .map(|(c, _)| char_width(*c))
-                        .sum();
+                    let prefix_cols: usize = prefix.iter().map(|(c, _)| char_width(*c)).sum();
                     let avail = body_w.saturating_sub(prefix_cols).max(1);
                     let spec = images.next().unwrap_or_default();
                     let marker_style = para[marker].1;
@@ -715,20 +596,16 @@ fn message_lines_inner(
                         crate::inlineimg::BlockRender::Pixels { cells } => {
                             let start_idx = body.len();
                             let rows = cells.len() as u16;
-                            let cols = cells
-                                .first()
-                                .map(|r| r.len() as u16)
-                                .unwrap_or(0);
+                            let cols = cells.first().map(|r| r.len() as u16).unwrap_or(0);
                             for row in cells.iter() {
                                 let mut spans = vec![Span::raw("  ")];
-                                spans.extend(prefix.iter().map(|(c, st)| {
-                                    Span::styled(c.to_string(), *st)
-                                }));
+                                spans.extend(
+                                    prefix
+                                        .iter()
+                                        .map(|(c, st)| Span::styled(c.to_string(), *st)),
+                                );
                                 spans.extend(row.iter().map(|(top, bottom)| {
-                                    Span::styled(
-                                        "\u{2580}",
-                                        Style::default().fg(*top).bg(*bottom),
-                                    )
+                                    Span::styled("\u{2580}", Style::default().fg(*top).bg(*bottom))
                                 }));
                                 body.push(Line::from(spans));
                             }
@@ -802,15 +679,30 @@ mod separator_tests {
             let lines = message_lines(false, "Tarpi", "hi", 20, None, None, false, false, sep);
             let rows: Vec<String> = lines.iter().map(row_text).collect();
             assert_eq!(rows[0], "Tarpi", "header: {rows:?}");
-            assert_eq!(rows[1], "  hi", "body aligned under a two-cell gutter: {rows:?}");
+            assert_eq!(
+                rows[1], "  hi",
+                "body aligned under a two-cell gutter: {rows:?}"
+            );
             assert_eq!(rows.last().unwrap(), "", "trailing blank row: {rows:?}");
-            assert!(!rows.iter().any(|r| r.contains('\u{254c}') || r.contains('=')));
+            assert!(!rows
+                .iter()
+                .any(|r| r.contains('\u{254c}') || r.contains('=')));
         }
     }
 
     #[test]
     fn a_wide_character_stays_inside_the_measure() {
-        let lines = message_lines(false, "Tarpi", "\u{ff5c}\u{ff5c}hi", 8, None, None, false, false, None);
+        let lines = message_lines(
+            false,
+            "Tarpi",
+            "\u{ff5c}\u{ff5c}hi",
+            8,
+            None,
+            None,
+            false,
+            false,
+            None,
+        );
         for line in &lines {
             let text = row_text(line);
             assert!(cols_of(&text) <= 8, "row overflows the measure: {text:?}");
@@ -831,7 +723,17 @@ mod separator_tests {
 
     #[test]
     fn the_name_is_plain_coloured_text_and_stays_beside_the_swipe_counter() {
-        let lines = message_lines(false, "Tarpi", "hello there", 40, Some((0, 2)), None, false, false, None);
+        let lines = message_lines(
+            false,
+            "Tarpi",
+            "hello there",
+            40,
+            Some((0, 2)),
+            None,
+            false,
+            false,
+            None,
+        );
         let text: String = lines
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
@@ -839,18 +741,39 @@ mod separator_tests {
             .join("\n");
         assert!(text.contains("Tarpi"), "name present: {text:?}");
         assert!(!text.contains(" Tarpi "), "no badge padding: {text:?}");
-        assert!(text.contains("\u{2039}1/2\u{203a}"), "counter present: {text:?}");
-        assert!(text.find("Tarpi").unwrap() < text.find("\u{2039}").unwrap(), "name before counter: {text:?}");
-        let lines = message_lines(false, "Tarpi", "hello there", 40, None, None, false, false, None);
+        assert!(
+            text.contains("\u{2039}1/2\u{203a}"),
+            "counter present: {text:?}"
+        );
+        assert!(
+            text.find("Tarpi").unwrap() < text.find("\u{2039}").unwrap(),
+            "name before counter: {text:?}"
+        );
+        let lines = message_lines(
+            false,
+            "Tarpi",
+            "hello there",
+            40,
+            None,
+            None,
+            false,
+            false,
+            None,
+        );
         let rows: Vec<String> = lines.iter().map(row_text).collect();
         assert_eq!(rows[0], "Tarpi", "header without a counter: {rows:?}");
-        assert_eq!(rows[1], "  hello there", "body follows the header directly: {rows:?}");
+        assert_eq!(
+            rows[1], "  hello there",
+            "body follows the header directly: {rows:?}"
+        );
         assert_eq!(lines.len(), 3, "header + body + blank row: {rows:?}");
     }
 
     #[test]
     fn a_streaming_message_has_no_ellipsis_row() {
-        let lines = message_lines(false, "Tarpi", "hi there", 40, None, None, true, false, None);
+        let lines = message_lines(
+            false, "Tarpi", "hi there", 40, None, None, true, false, None,
+        );
         let text: String = lines
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
@@ -863,7 +786,17 @@ mod separator_tests {
     #[test]
     fn every_message_heads_with_its_speakers_coloured_name() {
         let theme = theme::current();
-        let lines = message_lines(false, "Tarpi", "hello there", 40, None, None, false, false, None);
+        let lines = message_lines(
+            false,
+            "Tarpi",
+            "hello there",
+            40,
+            None,
+            None,
+            false,
+            false,
+            None,
+        );
         let rows: Vec<String> = lines.iter().map(row_text).collect();
         assert_eq!(rows[0], "Tarpi", "character name header: {rows:?}");
         assert_eq!(rows[1], "  hello there");
@@ -872,7 +805,17 @@ mod separator_tests {
         assert_eq!(head.style.fg, Some(theme.character));
         assert!(head.style.add_modifier.contains(Modifier::BOLD));
 
-        let lines = message_lines(true, "User", "hello there", 40, None, None, false, false, None);
+        let lines = message_lines(
+            true,
+            "User",
+            "hello there",
+            40,
+            None,
+            None,
+            false,
+            false,
+            None,
+        );
         let rows: Vec<String> = lines.iter().map(row_text).collect();
         assert_eq!(rows[0], "User", "persona name header: {rows:?}");
         assert_eq!(rows[1], "  hello there");
@@ -882,8 +825,11 @@ mod separator_tests {
 
     #[test]
     fn thinking_sits_between_the_name_and_the_body_without_extra_blank_rows() {
-        let mid = vec![Line::from("  \u{25b8} thinking"), Line::from("  \u{2502} a thought")];
-        let (lines, header_len) = message_lines_colored(
+        let mid = vec![
+            Line::from("  \u{25b8} thinking"),
+            Line::from("  \u{2502} a thought"),
+        ];
+        let (lines, header_len, _) = message_lines_with_images(
             false,
             "Tarpi",
             "hello there",
@@ -893,15 +839,22 @@ mod separator_tests {
             false,
             false,
             None,
-            &[],
+            crate::markup::MarkupMode::Render,
             &mid,
         );
         let rows: Vec<String> = lines.iter().map(row_text).collect();
-        assert_eq!(rows[0], "Tarpi  \u{2039}1/2\u{203a}", "header first: {rows:?}");
+        assert_eq!(
+            rows[0], "Tarpi  \u{2039}1/2\u{203a}",
+            "header first: {rows:?}"
+        );
         assert_eq!(rows[1], "  \u{25b8} thinking", "thinking follows: {rows:?}");
         assert_eq!(rows[2], "  \u{2502} a thought");
         assert_eq!(rows[3], "  hello there", "body last: {rows:?}");
-        assert_eq!(rows.last().unwrap(), "", "blank row between messages: {rows:?}");
+        assert_eq!(
+            rows.last().unwrap(),
+            "",
+            "blank row between messages: {rows:?}"
+        );
         assert_eq!(header_len, 1, "header_len points at the thinking rows");
     }
 
@@ -917,12 +870,18 @@ mod separator_tests {
         assert_eq!(strip_markup("1 < 2 and 3 > 2"), "1 < 2 and 3 > 2");
         assert_eq!(strip_markup("<div>line<br>next</div>"), "linenext");
         // Markdown: block markers and inline delimiters go, words stay.
-        assert_eq!(strip_markup("# Title\n\nSome **bold** and *italic* text."), "Title\n\nSome bold and italic text.");
+        assert_eq!(
+            strip_markup("# Title\n\nSome **bold** and *italic* text."),
+            "Title\n\nSome bold and italic text."
+        );
         assert_eq!(strip_markup("- one\n- two"), "one\ntwo");
         assert_eq!(strip_markup("1. one\n2. two"), "one\ntwo");
         assert_eq!(strip_markup("> quoted words"), "quoted words");
         assert_eq!(strip_markup("---"), "");
-        assert_eq!(strip_markup("see [the docs](https://example.com) now"), "see the docs now");
+        assert_eq!(
+            strip_markup("see [the docs](https://example.com) now"),
+            "see the docs now"
+        );
         assert_eq!(strip_markup("run `make test` now"), "run make test now");
         assert_eq!(strip_markup("```rust\nlet x = 1;\n```"), "let x = 1;");
         assert_eq!(strip_markup("**unclosed"), "**unclosed");
@@ -932,7 +891,9 @@ mod separator_tests {
         // Markup blocks hide whole, contents included — a tracker panel
         // is gone, not stripped to its text.
         assert_eq!(
-            strip_markup("before<details><summary>Scene</summary><div>Region: Vale</div></details>after"),
+            strip_markup(
+                "before<details><summary>Scene</summary><div>Region: Vale</div></details>after"
+            ),
             "beforeafter"
         );
         assert_eq!(

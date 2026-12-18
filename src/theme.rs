@@ -86,12 +86,10 @@ fn channel_linear(v: u8) -> f32 {
 
 /// WCAG contrast ratio between two RGB colours.
 pub fn contrast_ratio(a: Rgb, b: Rgb) -> f32 {
-    let la = 0.2126 * channel_linear(a.0)
-        + 0.7152 * channel_linear(a.1)
-        + 0.0722 * channel_linear(a.2);
-    let lb = 0.2126 * channel_linear(b.0)
-        + 0.7152 * channel_linear(b.1)
-        + 0.0722 * channel_linear(b.2);
+    let la =
+        0.2126 * channel_linear(a.0) + 0.7152 * channel_linear(a.1) + 0.0722 * channel_linear(a.2);
+    let lb =
+        0.2126 * channel_linear(b.0) + 0.7152 * channel_linear(b.1) + 0.0722 * channel_linear(b.2);
     let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
 }
@@ -125,7 +123,11 @@ fn readable_on(c: Rgb, bg: Rgb) -> Rgb {
 /// it meets `min_ratio` contrast against `bg`.
 fn ensure_contrast(mut c: Rgb, bg: Rgb, min_ratio: f32) -> Rgb {
     c = readable_on(c, bg);
-    let target = if lum(bg) > 128.0 { (0, 0, 0) } else { (255, 255, 255) };
+    let target = if lum(bg) > 128.0 {
+        (0, 0, 0)
+    } else {
+        (255, 255, 255)
+    };
     let mut t = 0.0f32;
     while contrast_ratio(c, bg) < min_ratio && t < 1.0 {
         t = (t + 0.04).min(1.0);
@@ -413,7 +415,16 @@ mod tests {
     use super::*;
 
     #[allow(clippy::too_many_arguments)]
-    fn palette(fg: Rgb, bg: Rgb, cyan: Rgb, yellow: Rgb, red: Rgb, green: Rgb, blue: Rgb, magenta: Rgb) -> Palette {
+    fn palette(
+        fg: Rgb,
+        bg: Rgb,
+        cyan: Rgb,
+        yellow: Rgb,
+        red: Rgb,
+        green: Rgb,
+        blue: Rgb,
+        magenta: Rgb,
+    ) -> Palette {
         Palette {
             fg,
             fg_real: true,
@@ -464,13 +475,22 @@ mod tests {
     fn theme_is_terminal_derived_not_a_fixed_palette() {
         let d = Theme::from_palette(dark());
         let l = Theme::from_palette(light());
-        assert_ne!(d.muted, l.muted, "light and dark derive different quiet text");
-        assert_ne!(d.surface, l.surface, "surfaces adapt to the terminal background");
+        assert_ne!(
+            d.muted, l.muted,
+            "light and dark derive different quiet text"
+        );
+        assert_ne!(
+            d.surface, l.surface,
+            "surfaces adapt to the terminal background"
+        );
         assert_eq!(d.border, BorderType::Plain);
         assert_eq!(d.fg, Color::Reset);
         // Prose still follows the terminal.
         let p = termcolors::palette();
-        assert_eq!(d.prose_color(true, false, false), p.prose_color(true, false, false));
+        assert_eq!(
+            d.prose_color(true, false, false),
+            p.prose_color(true, false, false)
+        );
     }
 
     #[test]

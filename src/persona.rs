@@ -14,9 +14,9 @@ use crate::config::{self, StorageRoot};
 use crate::jv::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
+use serde_json::Value;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,7 +87,9 @@ impl crate::store::Stored for Persona {
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
-        Ok(serde_yaml::to_string(self).context("writing persona")?.into_bytes())
+        Ok(serde_yaml::to_string(self)
+            .context("writing persona")?
+            .into_bytes())
     }
 
     fn id(&self) -> &str {
@@ -185,15 +187,12 @@ pub fn active_id() -> Option<String> {
 /// The persona that is active right now: the chosen one, else the first one.
 pub fn current_in(root: &StorageRoot) -> Persona {
     let all = list_in(root);
-    let id = crate::store::ActivePointer::new(
-        root.persona_dir()
-            .unwrap_or_default()
-            .join("active"),
-    )
-    .read()
-    .ok()
-    .flatten()
-    .filter(|id| crate::store::valid_id_strict(id));
+    let id =
+        crate::store::ActivePointer::new(root.persona_dir().unwrap_or_default().join("active"))
+            .read()
+            .ok()
+            .flatten()
+            .filter(|id| crate::store::valid_id_strict(id));
     all.iter()
         .find(|p| Some(&p.id) == id.as_ref())
         .or_else(|| all.first())
@@ -300,11 +299,7 @@ pub async fn put_async(
     let description = description.to_string();
     store
         .mutate_async(&services.store_worker("persona"), move |store| {
-            let all: Vec<Persona> = store
-                .load_all()
-                .into_iter()
-                .map(|(_, p)| p)
-                .collect();
+            let all: Vec<Persona> = store.load_all().into_iter().map(|(_, p)| p).collect();
             put_with(store, &all, id.as_deref(), &name, &title, &description)
         })
         .await
@@ -318,7 +313,6 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
         .delete_async(&services.store_worker("persona"), id)
         .await
 }
-
 
 /// What [`import`] did with one persona.
 #[derive(Debug)]
@@ -489,17 +483,13 @@ mod contract_tests {
 
     #[test]
     fn persona_store_meets_the_store_contract() {
-        let dir = std::env::temp_dir().join(format!("tarpi-contract-persona-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-contract-persona-{}", uuid::Uuid::new_v4()));
         let p = Persona {
             id: "contract".into(),
             name: "Contract".into(),
             ..Default::default()
         };
-        crate::store::contract::store_contract(
-            &dir,
-            "yaml",
-            crate::store::IdRule::Strict,
-            p,
-        );
+        crate::store::contract::store_contract(&dir, "yaml", crate::store::IdRule::Strict, p);
     }
 }

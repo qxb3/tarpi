@@ -13,9 +13,9 @@
 //! inside a character card (a `.json` or `.png` file, or a character already
 //! in tarpi). `active_books` is what `textgen` asks for when it builds a prompt.
 
+use crate::cache::CacheMap;
 use crate::character::Card;
 use crate::charstore;
-use crate::cache::CacheMap;
 use crate::config;
 use crate::jv::*;
 use crate::lorebook::{strings, Entry as LoreEntry, Lorebook, Place};
@@ -170,7 +170,11 @@ impl Item {
         o.insert("case_sensitive".into(), json!(self.case_sensitive));
         o.insert(
             "position".into(),
-            json!(if self.place == AFTER { "after_char" } else { "before_char" }),
+            json!(if self.place == AFTER {
+                "after_char"
+            } else {
+                "before_char"
+            }),
         );
         let mut ext = o
             .get("extensions")
@@ -380,10 +384,10 @@ impl Book {
         self.enabled
             && (self.active
                 || (!avatar.trim().is_empty()
-                && self
-                    .characters
-                    .iter()
-                    .any(|c| char_key(c) == char_key(avatar))))
+                    && self
+                        .characters
+                        .iter()
+                        .any(|c| char_key(c) == char_key(avatar))))
     }
 
     /// Is this book the copy of the lorebook in this character's card
@@ -428,7 +432,9 @@ impl Book {
 
     /// Is the character in the book's list?
     pub fn has_character(&self, avatar: &str) -> bool {
-        self.characters.iter().any(|c| char_key(c) == char_key(avatar))
+        self.characters
+            .iter()
+            .any(|c| char_key(c) == char_key(avatar))
     }
 
     /// Add or take out a character (a card file name) from the list.
@@ -587,9 +593,13 @@ pub fn load(id: &str) -> Result<(Book, String)> {
 /// `load`, reading the book `id` from the folder `d`.
 fn load_in(d: &Path, id: &str) -> Result<(Book, String)> {
     let store = lore_store(d);
-    let bytes = store
-        .read_bytes(id)
-        .map_err(|e| if crate::store::valid_id_path(id) { e } else { anyhow!("bad lorebook file name '{}'", id) })?;
+    let bytes = store.read_bytes(id).map_err(|e| {
+        if crate::store::valid_id_path(id) {
+            e
+        } else {
+            anyhow!("bad lorebook file name '{}'", id)
+        }
+    })?;
     Ok((store.decode(id, &bytes)?, crate::mirror::hash_bytes(&bytes)))
 }
 
@@ -645,10 +655,6 @@ pub fn save(book: &mut Book) -> Result<()> {
     store.save(book)
 }
 
-
-
-
-
 pub fn delete(id: &str) -> Result<()> {
     lore_store(&dir()?).delete(id)
 }
@@ -678,7 +684,9 @@ fn cached(path: &Path) -> Option<Arc<Book>> {
 /// The standalone lorebooks that are on for this character (a card file
 /// name), ready for the prompt builder. A book that cannot be read is skipped.
 pub fn active_books(avatar: &str) -> Vec<Lorebook> {
-    dir().map(|d| active_books_in(&d, avatar)).unwrap_or_default()
+    dir()
+        .map(|d| active_books_in(&d, avatar))
+        .unwrap_or_default()
 }
 
 /// `active_books`, reading the lorebook folder `d`.
@@ -694,7 +702,10 @@ pub(crate) fn active_books_in(d: &Path, avatar: &str) -> Vec<Lorebook> {
 }
 
 /// The books of `books` that are on for `avatar`, as the prompt builder reads them.
-pub(crate) fn active_from<'a>(books: impl Iterator<Item = &'a Book>, avatar: &str) -> Vec<Lorebook> {
+pub(crate) fn active_from<'a>(
+    books: impl Iterator<Item = &'a Book>,
+    avatar: &str,
+) -> Vec<Lorebook> {
     books
         .filter(|b| b.applies_to(avatar))
         .filter_map(|b| b.engine())
@@ -705,7 +716,9 @@ pub(crate) fn active_from<'a>(books: impl Iterator<Item = &'a Book>, avatar: &st
 /// the character) on for it? Then the card's book is left out of the prompt,
 /// so its entries are not sent twice.
 pub fn replaces_card_book(avatar: &str) -> bool {
-    dir().map(|d| replaces_card_book_in(&d, avatar)).unwrap_or(false)
+    dir()
+        .map(|d| replaces_card_book_in(&d, avatar))
+        .unwrap_or(false)
 }
 
 /// `replaces_card_book`, reading the lorebook folder `d`.
@@ -793,7 +806,11 @@ pub fn from_card(card: &Card, avatar: &str, fallback: &str) -> Result<Imported> 
     b.id = String::new();
     if jstr(book, "name").trim().is_empty() {
         let who = card.name().to_string();
-        let who = if who.trim().is_empty() { fallback.trim().to_string() } else { who };
+        let who = if who.trim().is_empty() {
+            fallback.trim().to_string()
+        } else {
+            who
+        };
         b.name = format!("{} lorebook", who.trim());
     }
     // A card's book is not one of tarpi's: it starts off.
@@ -802,9 +819,20 @@ pub fn from_card(card: &Card, avatar: &str, fallback: &str) -> Result<Imported> 
     b.characters.clear();
     // Only a card that is in the folder (its real avatar) is the source of
     // its book; a file named `card.png` is not the character `card`.
-    b.source = if avatar.trim().is_empty() { String::new() } else { char_key_name(avatar) };
-    b.source_hash = if b.source.is_empty() { String::new() } else { card_book_hash(book) };
-    Ok(Imported { book: b, notes: Vec::new() })
+    b.source = if avatar.trim().is_empty() {
+        String::new()
+    } else {
+        char_key_name(avatar)
+    };
+    b.source_hash = if b.source.is_empty() {
+        String::new()
+    } else {
+        card_book_hash(book)
+    };
+    Ok(Imported {
+        book: b,
+        notes: Vec::new(),
+    })
 }
 
 /// A fingerprint of the `character_book` of a card, noted in the copy that
@@ -899,7 +927,12 @@ fn is_regex_key(k: &str) -> bool {
 /// A SillyTavern World Info file: `entries` is an object of numbered entries.
 fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
     let mut list: Vec<&Value> = entries.values().filter(|e| e.is_object()).collect();
-    list.sort_by_key(|e| (ji64(e, "displayIndex", ji64(e, "uid", 0)), ji64(e, "uid", 0)));
+    list.sort_by_key(|e| {
+        (
+            ji64(e, "displayIndex", ji64(e, "uid", 0)),
+            ji64(e, "uid", 0),
+        )
+    });
     let (mut regex, mut prob, mut slots, mut timed) = (0, 0, 0, 0);
     // Not acted on: per-entry scan depth, whole-word matching, a character
     // filter (the entry is then on for every character), triggers, ignoring
@@ -931,13 +964,18 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
             scan += 1;
         }
         if e.get("characterFilter").is_some_and(|f| {
-            ["names", "tags"]
-                .iter()
-                .any(|k| f.get(*k).and_then(|x| x.as_array()).is_some_and(|a| !a.is_empty()))
+            ["names", "tags"].iter().any(|k| {
+                f.get(*k)
+                    .and_then(|x| x.as_array())
+                    .is_some_and(|a| !a.is_empty())
+            })
         }) {
             filtered += 1;
         }
-        if e.get("triggers").and_then(|t| t.as_array()).is_some_and(|a| !a.is_empty()) {
+        if e.get("triggers")
+            .and_then(|t| t.as_array())
+            .is_some_and(|a| !a.is_empty())
+        {
             trig += 1;
         }
         if jbool(e, "ignoreBudget", false) {
@@ -986,7 +1024,10 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
         notes.push(format!("{} with /regex/ keys (kept as plain text)", regex));
     }
     if prob > 0 {
-        notes.push(format!("{} with a probability (always on when a key matches)", prob));
+        notes.push(format!(
+            "{} with a probability (always on when a key matches)",
+            prob
+        ));
     }
     if slots > 0 {
         notes.push(format!(
@@ -995,10 +1036,16 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
         ));
     }
     if timed > 0 {
-        notes.push(format!("{} with sticky / cooldown / delay / groups (ignored)", timed));
+        notes.push(format!(
+            "{} with sticky / cooldown / delay / groups (ignored)",
+            timed
+        ));
     }
     if scan > 0 {
-        notes.push(format!("{} with a scan depth of their own (the book's is used)", scan));
+        notes.push(format!(
+            "{} with a scan depth of their own (the book's is used)",
+            scan
+        ));
     }
     if filtered > 0 {
         notes.push(format!(
@@ -1010,10 +1057,16 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
         notes.push(format!("{} with triggers (ignored)", trig));
     }
     if nobudget > 0 {
-        notes.push(format!("{} that ignore the token budget (counted like the others)", nobudget));
+        notes.push(format!(
+            "{} that ignore the token budget (counted like the others)",
+            nobudget
+        ));
     }
     if recur > 0 {
-        notes.push(format!("{} with recursion flags (there is no recursive scanning)", recur));
+        notes.push(format!(
+            "{} with recursion flags (there is no recursive scanning)",
+            recur
+        ));
     }
     Imported { book, notes }
 }
@@ -1023,9 +1076,7 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
 pub fn next_name(name: &str) -> String {
     let books = list().0;
     numbered_name(name, |n| {
-        books
-            .iter()
-            .any(|b| b.name.trim().eq_ignore_ascii_case(n))
+        books.iter().any(|b| b.name.trim().eq_ignore_ascii_case(n))
     })
 }
 
@@ -1113,7 +1164,10 @@ pub fn export_to(book: &Book, path_text: &str, st: bool) -> Result<PathBuf> {
     }
     let mut p = crate::import::expand_path(t);
     if p.is_dir() {
-        p = p.join(format!("{}.json", crate::store::slug(&book.name, "lorebook", 40)));
+        p = p.join(format!(
+            "{}.json",
+            crate::store::slug(&book.name, "lorebook", 40)
+        ));
     }
     let value = if st { to_st(book) } else { book.to_value() };
     let bytes = serde_json::to_vec_pretty(&value)?;
@@ -1124,7 +1178,11 @@ pub fn export_to(book: &Book, path_text: &str, st: bool) -> Result<PathBuf> {
     }
     // `create_new` makes the file only when there is none: one check and one
     // write in a single step, so nothing can slip in between them.
-    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&p)
+    {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             bail!("{} already exists: pick another name", p.display())
@@ -1228,14 +1286,19 @@ mod tests {
         assert!(imp.notes.iter().all(|n| !n.contains("whole")));
         let saved = Book::from_value("", &imp.book.to_value());
         assert!(saved.entries[1].whole_words);
-        assert_eq!(to_st(&saved)["entries"]["1"]["matchWholeWords"], json!(true));
+        assert_eq!(
+            to_st(&saved)["entries"]["1"]["matchWholeWords"],
+            json!(true)
+        );
     }
 
     #[test]
     fn a_copy_replaces_the_card_book_only_for_its_own_character() {
         let card = json!({ "name": "Tarpi", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png")
+            .unwrap()
+            .book;
         // Switched on for Tarpi, as `/lore` does.
         copy.characters = vec!["Tarpi".into()];
         assert!(replaces_from(std::iter::once(&copy), "Tarpi.png"));
@@ -1257,7 +1320,9 @@ mod tests {
     fn a_book_on_for_a_character_reaches_the_prompt_once() {
         let card = json!({ "name": "Tarpi", "data": { "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png")
+            .unwrap()
+            .book;
         copy.characters = vec!["Tarpi".into()];
         let on = active_from(std::iter::once(&copy), "Tarpi.png");
         assert_eq!(on.len(), 1);
@@ -1290,11 +1355,15 @@ mod tests {
             "entries": [{ "keys": ["a"], "content": "x" }] } } });
         let cards = vec![as_card(&card)];
         // A copy made by the old code: source is the file name, the fingerprint is the card's.
-        let mut old = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        let mut old = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png")
+            .unwrap()
+            .book;
         old.source = "card".into();
         assert_eq!(repaired_source(&old, &cards), Some("Tarpi".to_string()));
         // A right copy is left alone.
-        let right = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        let right = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png")
+            .unwrap()
+            .book;
         assert_eq!(repaired_source(&right, &cards), None);
         // No card carries its book: nothing to repair from.
         assert_eq!(repaired_source(&old, &[]), None);
@@ -1310,9 +1379,13 @@ mod tests {
         std::fs::create_dir_all(root.join("characters")).unwrap();
         std::fs::create_dir_all(root.join("lorebooks")).unwrap();
         crate::config::set_data_dir(root.clone());
-        let card = |who: &str| as_card(&json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": who,
+        let card = |who: &str| {
+            as_card(
+                &json!({ "spec": "chara_card_v2", "spec_version": "2.0", "name": who,
             "data": { "name": who, "description": "d", "character_book": { "entries": [
-                { "keys": [who], "content": format!("about {}", who) }] } } }));
+                { "keys": [who], "content": format!("about {}", who) }] } } }),
+            )
+        };
         for who in ["Tarpi", "Ben"] {
             std::fs::write(
                 root.join("characters").join(format!("{}.json", who)),
@@ -1321,13 +1394,18 @@ mod tests {
             .unwrap();
         }
         // A copy of Tarpi's book made by the old code: its source is the file name.
-        let mut old = from_card(&card("Tarpi"), "Tarpi.png", "Tarpi.png").unwrap().book;
+        let mut old = from_card(&card("Tarpi"), "Tarpi.png", "Tarpi.png")
+            .unwrap()
+            .book;
         old.source = "card".into();
         save(&mut old).unwrap();
         // A correct copy of Ben's book is left alone.
         let mut right = from_card(&card("Ben"), "Ben.png", "Ben.png").unwrap().book;
         save(&mut right).unwrap();
-        assert_eq!(repair_sources_in(&root.join("lorebooks"), &charstore::list()), 1);
+        assert_eq!(
+            repair_sources_in(&root.join("lorebooks"), &charstore::list()),
+            1
+        );
         assert_eq!(load(&old.id).unwrap().0.source, "Tarpi");
         assert_eq!(load(&right.id).unwrap().0.source, "Ben");
         let _ = std::fs::remove_dir_all(&root);
@@ -1337,13 +1415,18 @@ mod tests {
     fn the_startup_repair_fixes_the_copies_in_the_lorebook_folder() {
         let d = std::env::temp_dir().join(format!("tarpi-startup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
-        let card = as_card(&json!({ "name": "Tarpi", "avatar": "Tarpi.png", "data": { "character_book": {
-            "entries": [{ "keys": ["a"], "content": "x" }] } } }));
+        let card = as_card(
+            &json!({ "name": "Tarpi", "avatar": "Tarpi.png", "data": { "character_book": {
+            "entries": [{ "keys": ["a"], "content": "x" }] } } }),
+        );
         let mut old = from_card(&card, "Tarpi.png", "Tarpi.png").unwrap().book;
         old.id = "tarpi-old".into();
         old.source = "card".into();
         save_in(&d, &old).unwrap();
-        assert_eq!(repair_at_startup(Some(d.clone()), std::slice::from_ref(&card)), 1);
+        assert_eq!(
+            repair_at_startup(Some(d.clone()), std::slice::from_ref(&card)),
+            1
+        );
         assert_eq!(load_in(&d, "tarpi-old").unwrap().0.source, "Tarpi");
         // No folder on this system: nothing to do, nothing fails.
         assert_eq!(repair_at_startup(None, std::slice::from_ref(&card)), 0);
@@ -1400,7 +1483,9 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let card = json!({ "name": "Tarpi", "data": { "name": "Tarpi", "character_book": { "entries": [
             { "keys": ["a"], "content": "x" }] } } });
-        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png").unwrap().book;
+        let mut copy = from_card(&as_card(&card), "Tarpi.png", "Tarpi.png")
+            .unwrap()
+            .book;
         copy.id = "tarpi".into();
         copy.characters = vec!["Tarpi".into()];
         save_in(&d, &copy).unwrap();
@@ -1438,7 +1523,11 @@ mod tests {
         assert_eq!(again.entries.len(), 1);
         assert_eq!(again.entries[0].keys, vec!["dragon", "wyrm"]);
         assert_eq!(
-            (again.entries[0].place, again.entries[0].depth, again.entries[0].role),
+            (
+                again.entries[0].place,
+                again.entries[0].depth,
+                again.entries[0].role
+            ),
             (DEPTH, 3, 2)
         );
         assert!(again.active);
@@ -1457,7 +1546,8 @@ mod tests {
         let again = Book::from_value("", &b.to_value());
         assert!(!again.enabled);
         // A file from before the switch existed is on.
-        let old = json!({ "name": "Old", "entries": [], "extensions": { "tarpi": { "active": true } } });
+        let old =
+            json!({ "name": "Old", "entries": [], "extensions": { "tarpi": { "active": true } } });
         assert!(Book::from_value("o", &old).enabled);
     }
 
@@ -1538,7 +1628,10 @@ mod tests {
 
     #[test]
     fn ids_are_file_name_safe() {
-        assert_eq!(crate::store::slug("The Realm of  Aldor!", "lorebook", 40), "the-realm-of-aldor");
+        assert_eq!(
+            crate::store::slug("The Realm of  Aldor!", "lorebook", 40),
+            "the-realm-of-aldor"
+        );
         assert_eq!(crate::store::slug("???", "lorebook", 40), "lorebook");
     }
 
@@ -1556,14 +1649,19 @@ mod tests {
         assert!(!crate::store::valid_id_path(&"x".repeat(MAX_ID + 1)));
         assert!(crate::store::valid_id_path(&"x".repeat(MAX_ID)));
         // The id of a file is its name without `.json`, dots and all.
-        assert_eq!(usable_id(Path::new("/d/world.v2.json")).as_deref(), Some("world.v2"));
+        assert_eq!(
+            usable_id(Path::new("/d/world.v2.json")).as_deref(),
+            Some("world.v2")
+        );
         assert_eq!(usable_id(Path::new("/d/.x.json")), None);
     }
 
     #[test]
     fn a_book_that_is_gone_is_not_saved_back() {
         assert!(check_seen(Some("abc".into()), "abc").is_ok());
-        let changed = check_seen(Some("abd".into()), "abc").unwrap_err().to_string();
+        let changed = check_seen(Some("abd".into()), "abc")
+            .unwrap_err()
+            .to_string();
         assert!(changed.contains("changed"));
         // Deleted elsewhere: the old fingerprint can be anything, even empty
         // (the list's copy has none), and still nothing is written.
@@ -1591,7 +1689,9 @@ mod tests {
             as_card(&json!({ "name": who, "data": { "character_book": {
                 "name": "Lorebook", "entries": [{ "keys": ["a"], "content": "x" }] } } }))
         };
-        let a = from_card(&card("Anna"), "Anna.png", "Anna.png").unwrap().book;
+        let a = from_card(&card("Anna"), "Anna.png", "Anna.png")
+            .unwrap()
+            .book;
         let b = from_card(&card("Ben"), "Ben.png", "Ben.png").unwrap().book;
         // Same name, different characters.
         assert_eq!(a.name, b.name);
@@ -1614,7 +1714,9 @@ mod tests {
             as_card(&json!({ "name": "Anna", "data": { "character_book": {
                 "entries": [{ "keys": ["a"], "content": content }] } } }))
         };
-        let copy = from_card(&card("one"), "Anna.png", "Anna.png").unwrap().book;
+        let copy = from_card(&card("one"), "Anna.png", "Anna.png")
+            .unwrap()
+            .book;
         assert!(!copy.source_hash.is_empty());
         assert!(!copy.card_book_changed(&card("one")));
         assert!(copy.card_book_changed(&card("two")));
@@ -1676,7 +1778,11 @@ mod tests {
                    "characterFilter": { "isExclude": false, "names": [], "tags": [] } },
         } });
         let imp = parse_import(&serde_json::to_vec(&st).unwrap(), "f").unwrap();
-        let has = |w: &str| imp.notes.iter().any(|n| n.contains(w) && n.starts_with("1 "));
+        let has = |w: &str| {
+            imp.notes
+                .iter()
+                .any(|n| n.contains(w) && n.starts_with("1 "))
+        };
         assert!(has("scan depth"));
         assert!(has("certain characters"));
         assert!(has("triggers"));
@@ -1715,7 +1821,8 @@ mod tests {
 
     #[test]
     fn an_export_never_overwrites_a_file() {
-        let d = std::env::temp_dir().join(format!("tarpi-export-{}", uuid::Uuid::new_v4().simple()));
+        let d =
+            std::env::temp_dir().join(format!("tarpi-export-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&d).unwrap();
         let mut b = Book::new("My World");
         b.entries.push(Item::new());
@@ -1726,9 +1833,13 @@ mod tests {
         // The same again is refused and the file is as it was.
         b.name = "My World".into();
         b.description = "changed".into();
-        let again = export_to(&b, d.to_str().unwrap(), false).unwrap_err().to_string();
+        let again = export_to(&b, d.to_str().unwrap(), false)
+            .unwrap_err()
+            .to_string();
         assert!(again.contains("already exists"));
-        let explicit = export_to(&b, first.to_str().unwrap(), true).unwrap_err().to_string();
+        let explicit = export_to(&b, first.to_str().unwrap(), true)
+            .unwrap_err()
+            .to_string();
         assert!(explicit.contains("already exists"));
         assert_eq!(std::fs::read(&first).unwrap(), before);
         // A new name in the same folder is fine.
@@ -1740,7 +1851,10 @@ mod tests {
     #[test]
     fn new_ids_never_repeat_across_devices() {
         let d = std::env::temp_dir();
-        let (a, b) = (lore_store(&d).unique_random("dragons"), lore_store(&d).unique_random("dragons"));
+        let (a, b) = (
+            lore_store(&d).unique_random("dragons"),
+            lore_store(&d).unique_random("dragons"),
+        );
         assert!(a.starts_with("dragons-") && crate::store::valid_id_path(&a));
         assert_eq!(a.len(), "dragons-".len() + 6);
         assert_ne!(a, b);
@@ -1756,14 +1870,10 @@ mod contract_tests {
 
     #[test]
     fn lorebook_store_meets_the_store_contract() {
-        let dir = std::env::temp_dir().join(format!("tarpi-contract-lore-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-contract-lore-{}", uuid::Uuid::new_v4()));
         let mut book = Book::new("Contract");
         book.id = "contract".into();
-        crate::store::contract::store_contract(
-            &dir,
-            "json",
-            crate::store::IdRule::Path,
-            book,
-        );
+        crate::store::contract::store_contract(&dir, "json", crate::store::IdRule::Path, book);
     }
 }

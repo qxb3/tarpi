@@ -7,8 +7,8 @@
 //! stream goes on. When the model writes the real closer, there is simply
 //! nothing left to add: the TUI's marker is replaced by the model's.
 //!
-//! The parser follows the same rules as `ui::style_text`, with a few extra
-//! guards so it never adds noise:
+//! The parser follows the same marker rules as the markup renderer, with a few
+//! extra guards so it never adds noise:
 //!
 //! * A marker is only closed once something visible follows its opener
 //!   (a lone trailing `*` is not turned into `**`).
@@ -279,7 +279,10 @@ mod tests {
 
     #[test]
     fn closes_open_italic() {
-        assert_eq!(close_for_display("She smiles *and waves"), "She smiles *and waves*");
+        assert_eq!(
+            close_for_display("She smiles *and waves"),
+            "She smiles *and waves*"
+        );
     }
 
     #[test]
@@ -311,7 +314,7 @@ mod tests {
     fn lone_opener_adds_nothing() {
         assert_eq!(closers("She smiles *"), "");
         assert_eq!(closers("She smiles * "), "");
-        assert_eq!(closers("\"" ), "");
+        assert_eq!(closers("\""), "");
     }
 
     #[test]

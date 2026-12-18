@@ -176,7 +176,10 @@ pub fn make_xdg<F: FnOnce(&Path)>(
     setup: Option<F>,
 ) -> (PathBuf, PathBuf) {
     let _g = XDG_LOCK.lock().unwrap();
-    let xdg = root().join("target").join("live-harness").join(format!("full-{tag}"));
+    let xdg = root()
+        .join("target")
+        .join("live-harness")
+        .join(format!("full-{tag}"));
     write_fixture(&xdg, messages);
     let cfg = xdg.join("tarpi");
     if let Some(f) = setup {

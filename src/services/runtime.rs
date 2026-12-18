@@ -15,10 +15,9 @@ use crate::conn::{self, Connection, ModelEntry, ModelListKey};
 use crate::gen::GenMsg;
 
 use super::lanes::Lanes;
-use super::stats::{Stats};
+use super::stats::Stats;
 use super::worker::StoreWorker;
 use super::writer::WriterHandle;
-
 
 /// Revision stamp carried by every off-thread job. A result
 /// applies only if the revisions it read still match.
@@ -58,7 +57,11 @@ pub enum UiMsg {
     /// Probe/list replies carry the request number so a result for an old
     /// connection (or an older request on the same one) is ignored.
     ApiProbe(u64, Result<crate::conn::Info, String>),
-    ApiModels(u64, ModelListKey, Result<Vec<crate::conn::ModelEntry>, String>),
+    ApiModels(
+        u64,
+        ModelListKey,
+        Result<Vec<crate::conn::ModelEntry>, String>,
+    ),
     /// An External-lane clipboard job finished: (tool, char count) or the error.
     ClipboardDone(Result<(&'static str, usize), String>),
     /// A lane formatting-save finished.
@@ -230,7 +233,6 @@ impl Default for Session {
     }
 }
 
-
 /// Model-list cache value: keyed by the connection identity and revision it
 /// was fetched for, so a lagged reader resyncs from the value itself and one
 /// connection never serves another connection's list.
@@ -265,6 +267,10 @@ impl ModelCache {
     }
 }
 
+/// In-flight model-list fetch markers: `(connection key, conn_rev)` ->
+/// `(unique token, claimed-at)`.
+type ModelInflight = Arc<StdMutex<HashMap<(ModelListKey, u64), (u64, Instant)>>>;
+
 /// Process-wide services. Built once in `main` (and by
 /// `serve`/`connect`); cloned `Arc` into every round.
 pub struct Services {
@@ -282,8 +288,7 @@ pub struct Services {
     /// own marker from `Drop` (blocking lock on a never-across-an-await
     /// section), and the unique token stops a finishing fetch from clearing a
     /// newer fetch's marker for the same connection.
-    pub(super) model_inflight:
-        Arc<StdMutex<HashMap<(ModelListKey, u64), (u64, Instant)>>>,
+    pub(super) model_inflight: ModelInflight,
     /// Monotonic counter for model-fetch tokens and publish sequences.
     model_seq: Arc<AtomicU64>,
     writers: Arc<StdMutex<HashMap<PathBuf, WriterHandle>>>,
@@ -339,7 +344,6 @@ impl Services {
             .clone()
     }
 
-
     /// Spawn a long-lived service task under supervision: its
     /// handle is registered and polled on the UI tick; a panic surfaces
     /// as a status event instead of vanishing. No-op without a runtime
@@ -371,9 +375,8 @@ impl Services {
     /// Drain finished service tasks; panics become error strings.
     pub fn poll_service_jobs(&self) -> Vec<String> {
         use futures_util::FutureExt;
-        let taken: Vec<_> = std::mem::take(
-            &mut *self.task_handles.lock().unwrap_or_else(|e| e.into_inner()),
-        );
+        let taken: Vec<_> =
+            std::mem::take(&mut *self.task_handles.lock().unwrap_or_else(|e| e.into_inner()));
         let mut errs = Vec::new();
         let mut alive = Vec::new();
         for h in taken {
@@ -411,9 +414,8 @@ impl Services {
             .values()
             .cloned()
             .collect();
-        let ack_sum = |hs: &[WriterHandle]| -> u64 {
-            hs.iter().map(|h| *h.inner.ack_tx.borrow()).sum()
-        };
+        let ack_sum =
+            |hs: &[WriterHandle]| -> u64 { hs.iter().map(|h| *h.inner.ack_tx.borrow()).sum() };
         let mut progress = ack_sum(&handles);
         let mut idle_deadline = Instant::now() + timeout;
         loop {
@@ -479,7 +481,6 @@ impl Services {
             }
         }
     }
-
 
     /// The writer actor for `path`, creating it on first use.
     /// Local and synced writes to a path share this one actor.
@@ -549,7 +550,10 @@ impl Services {
         // connection and revision. A marker older than the fetch budget is
         // stale (its task died without clearing): steal it and fetch again.
         let (claim, token) = {
-            let mut guard = self.model_inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .model_inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let marker_key = (key.clone(), conn_rev);
             let fresh_marker = guard
                 .get(&marker_key)
@@ -575,11 +579,7 @@ impl Services {
                 // unique token) on every exit path — completion, error,
                 // panic — so it can never wedge, and a slow fetch can
                 // never clear a newer fetch's marker for the same key.
-                struct ClearOnDrop(
-                    Arc<StdMutex<HashMap<(ModelListKey, u64), (u64, Instant)>>>,
-                    (ModelListKey, u64),
-                    u64,
-                );
+                struct ClearOnDrop(ModelInflight, (ModelListKey, u64), u64);
                 impl Drop for ClearOnDrop {
                     fn drop(&mut self) {
                         if let Ok(mut g) = self.0.lock() {
@@ -640,4 +640,3 @@ impl Services {
         }
     }
 }
-

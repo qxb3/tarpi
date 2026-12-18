@@ -1,8 +1,10 @@
 //! Mouse and touch: clicks, taps on messages, the wheel and the finger-drag
 //! gesture that swipes a reply.
 
-use super::App;
+use super::chat;
+use super::ui;
 use super::ActiveModal;
+use super::App;
 use super::Duration;
 use super::Instant;
 use super::MouseButton;
@@ -10,8 +12,6 @@ use super::MouseEvent;
 use super::MouseEventKind;
 use super::Position;
 use super::WheelAction;
-use super::chat;
-use super::ui;
 
 impl App {
     /// A stable key for the clickable element under `pos` (a button, menu
@@ -20,8 +20,7 @@ impl App {
     /// free.
     fn hover_key(&self, pos: Position) -> Option<(u8, u16, u16)> {
         let button = |r: ratatui::layout::Rect| -> Option<(u8, u16, u16)> {
-            (r.width > 0 && r.height > 0 && r.contains(pos))
-                .then_some((1, r.x, r.y))
+            (r.width > 0 && r.height > 0 && r.contains(pos)).then_some((1, r.x, r.y))
         };
         let spell_row = || -> Option<(u8, u16, u16)> {
             if self.ui.layout.spell_area.contains(pos)
@@ -52,29 +51,39 @@ impl App {
                     .or_else(|| button(self.ui.layout.card_btn))
                     .or_else(|| button(self.ui.layout.scroll_below_area))
             }
-            Some(ActiveModal::ImportAsk) => self.ui.windows.import_ask().and_then(|a| {
-                button(a.import_area).or_else(|| button(a.cancel_area))
-            }),
-            Some(ActiveModal::LoreAsk) => self.ui.windows.lore_ask().and_then(|a| {
-                button(a.yes_area).or_else(|| button(a.no_area))
-            }),
-            Some(ActiveModal::GreetAsk) => self.ui.windows.greet_ask().and_then(|a| {
-                button(a.yes_area).or_else(|| button(a.no_area))
-            }),
-            Some(ActiveModal::GreetEdit) => self.ui.windows.greet_edit().and_then(|g| {
-                button(g.save_area).or_else(|| button(g.cancel_area))
-            }),
+            Some(ActiveModal::ImportAsk) => self
+                .ui
+                .windows
+                .import_ask()
+                .and_then(|a| button(a.import_area).or_else(|| button(a.cancel_area))),
+            Some(ActiveModal::LoreAsk) => self
+                .ui
+                .windows
+                .lore_ask()
+                .and_then(|a| button(a.yes_area).or_else(|| button(a.no_area))),
+            Some(ActiveModal::GreetAsk) => self
+                .ui
+                .windows
+                .greet_ask()
+                .and_then(|a| button(a.yes_area).or_else(|| button(a.no_area))),
+            Some(ActiveModal::GreetEdit) => self
+                .ui
+                .windows
+                .greet_edit()
+                .and_then(|g| button(g.save_area).or_else(|| button(g.cancel_area))),
             Some(ActiveModal::CardModal) => {
                 if let Some(k) = spell_row() {
                     return Some(k);
                 }
                 self.ui.windows.card_modal().and_then(|m| {
-                    button(m.cancel_btn).or_else(|| button(m.save_btn)).or_else(|| {
-                        let row = m.hits.iter().find(|h| h.y == pos.y)?;
-                        let clickable = m.input.mode != crate::input::Mode::Command
-                            && m.fields.get(row.field).is_some_and(|f| f.editable);
-                        clickable.then_some((8, pos.y, 0))
-                    })
+                    button(m.cancel_btn)
+                        .or_else(|| button(m.save_btn))
+                        .or_else(|| {
+                            let row = m.hits.iter().find(|h| h.y == pos.y)?;
+                            let clickable = m.input.mode != crate::input::Mode::Command
+                                && m.fields.get(row.field).is_some_and(|f| f.editable);
+                            clickable.then_some((8, pos.y, 0))
+                        })
                 })
             }
             Some(ActiveModal::PosEdit) => self.ui.windows.pos_edit().and_then(|e| {
@@ -108,11 +117,7 @@ impl App {
     /// reports whether it changed which clickable element is under the pointer
     /// (only then does the screen need a new frame).
     pub(crate) fn on_hover_move(&mut self, m: MouseEvent) -> bool {
-        let old = self
-            .ui
-            .pointer
-            .hover()
-            .map(|(c, r)| Position::new(c, r));
+        let old = self.ui.pointer.hover().map(|(c, r)| Position::new(c, r));
         let new = Position::new(m.column, m.row);
         let changed = old.and_then(|p| self.hover_key(p)) != self.hover_key(new);
         self.ui.pointer.set_hover(Some((m.column, m.row)));
@@ -131,10 +136,19 @@ impl App {
             // when it is over the box, the chat everywhere else.
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
-                if self.ui.layout.input_area.contains(Position::new(m.column, m.row)) {
+                if self
+                    .ui
+                    .layout
+                    .input_area
+                    .contains(Position::new(m.column, m.row))
+                {
                     let (total, visible) = self.ui.layout.input_rows;
                     let max = total.saturating_sub(visible);
-                    let base = self.ui.pointer.input_scroll().unwrap_or(self.ui.layout.input_first_row);
+                    let base = self
+                        .ui
+                        .pointer
+                        .input_scroll()
+                        .unwrap_or(self.ui.layout.input_first_row);
                     let next = if up {
                         base.saturating_sub(3)
                     } else {
@@ -145,8 +159,12 @@ impl App {
                     match self.wheel_gesture(m.column, m.row) {
                         WheelAction::Swipe(dir) => self.swipe(dir).await,
                         WheelAction::Ignore => {}
-                        WheelAction::Scroll if up => self.chat_session.scroll = self.chat_session.scroll.saturating_add(3),
-                        WheelAction::Scroll => self.chat_session.scroll = self.chat_session.scroll.saturating_sub(3),
+                        WheelAction::Scroll if up => {
+                            self.chat_session.scroll = self.chat_session.scroll.saturating_add(3)
+                        }
+                        WheelAction::Scroll => {
+                            self.chat_session.scroll = self.chat_session.scroll.saturating_sub(3)
+                        }
                     }
                 }
             }
@@ -168,18 +186,24 @@ impl App {
                 let pos = Position::new(m.column, m.row);
                 if self.ui.spell.has_menu() && self.ui.layout.spell_area.contains(pos) {
                     // A click on a suggestion puts it in.
-                    if let Some(&(_, i)) = self.ui.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
+                    if let Some(&(_, i)) =
+                        self.ui.layout.spell_rows.iter().find(|(y, _)| *y == m.row)
+                    {
                         self.spell_accept(i);
                     }
                     return;
                 }
                 if self.ui.layout.comp_area.contains(pos) {
                     // A click on a command of the menu fills it in.
-                    if let Some(&(_, name)) = self.ui.layout.comp_rows.iter().find(|(y, _)| *y == m.row) {
+                    if let Some(&(_, name)) =
+                        self.ui.layout.comp_rows.iter().find(|(y, _)| *y == m.row)
+                    {
                         if self.accept_completion(name) {
                             self.submit().await;
                         }
-                    } else if let Some(&(_, i)) = self.ui.layout.path_rows.iter().find(|(y, _)| *y == m.row) {
+                    } else if let Some(&(_, i)) =
+                        self.ui.layout.path_rows.iter().find(|(y, _)| *y == m.row)
+                    {
                         // ... and a click on a path of the `/import` menu.
                         self.accept_path(i);
                     }
@@ -217,8 +241,12 @@ impl App {
                         let row = self.ui.layout.input_first_row + (m.row - inner.y) as usize;
                         let col = (m.column - inner.x) as usize;
                         if self.chat_session.tap_move_cursor {
-                            self.chat_session.input.cursor =
-                                ui::index_at(&self.chat_session.input.text, self.ui.layout.input_w, row, col);
+                            self.chat_session.input.cursor = ui::index_at(
+                                &self.chat_session.input.text,
+                                self.ui.layout.input_w,
+                                row,
+                                col,
+                            );
                             self.chat_session.input.cancel_pending();
                             self.chat_session.input.clamp_normal();
                         }
@@ -231,7 +259,9 @@ impl App {
                             // keyboard. It comes back on by itself when the
                             // keyboard is up (see `on_resize`).
                             self.set_mouse(false);
-                            self.ui.terminal.set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
+                            self.ui
+                                .terminal
+                                .set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
                         }
                     }
                 }
@@ -366,9 +396,13 @@ impl App {
     /// follows) is ignored so that one drag flips exactly one swipe.
     pub(super) fn wheel_gesture(&mut self, col: u16, row: u16) -> WheelAction {
         let swipeable = self.swipe_bar_info().is_some();
-        let (action, restore_scroll) =
-            self.ui.pointer
-                .wheel_gesture(col, row, self.ui.terminal.touch(), self.chat_session.scroll, swipeable);
+        let (action, restore_scroll) = self.ui.pointer.wheel_gesture(
+            col,
+            row,
+            self.ui.terminal.touch(),
+            self.chat_session.scroll,
+            swipeable,
+        );
         if let Some(scroll) = restore_scroll {
             self.chat_session.scroll = scroll;
         }
@@ -394,7 +428,8 @@ impl App {
             self.open_inline_image_modal(&hit.key, &hit.title);
             return;
         }
-        let line = self.ui.layout.view_start + row.saturating_sub(self.ui.layout.msg_area.y) as usize;
+        let line =
+            self.ui.layout.view_start + row.saturating_sub(self.ui.layout.msg_area.y) as usize;
         // A click on the streaming reply's thinking block folds/unfolds
         // it too (it is not in `line_map`: it lands as a message when the
         // reply finishes, carrying the flip with it).
@@ -404,7 +439,10 @@ impl App {
                 return;
             }
         }
-        let Some(&(idx, start, _)) = self.ui.layout.line_map
+        let Some(&(idx, start, _)) = self
+            .ui
+            .layout
+            .line_map
             .iter()
             .find(|(_, s, e)| line >= *s && line < *e)
         else {

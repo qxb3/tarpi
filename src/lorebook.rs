@@ -151,7 +151,7 @@ impl Entry {
     fn key_in(&self, key: &str, text: &str, lower: &str) -> bool {
         let k = fold(key);
         let (hay, needle) = if self.case_sensitive {
-            (text, k.clone())
+            (text, k)
         } else {
             (lower, k.to_lowercase())
         };
@@ -163,7 +163,8 @@ impl Entry {
         hay.match_indices(needle.as_str()).any(|(i, _)| {
             let before = hay[..i].chars().next_back();
             let after = hay[i + needle.len()..].chars().next();
-            !before.is_some_and(|c| c.is_alphanumeric()) && !after.is_some_and(|c| c.is_alphanumeric())
+            !before.is_some_and(|c| c.is_alphanumeric())
+                && !after.is_some_and(|c| c.is_alphanumeric())
         })
     }
 
@@ -237,8 +238,16 @@ impl Lorebook {
         let from = messages.len().saturating_sub(self.scan_depth);
         let text = fold(&messages[from..].join("\n"));
         let lower = text.to_lowercase();
-        let mut on: Vec<&Entry> = self.entries.iter().filter(|e| e.fires(&text, &lower)).collect();
-        let budget = if self.token_budget > 0 { self.token_budget } else { room };
+        let mut on: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.fires(&text, &lower))
+            .collect();
+        let budget = if self.token_budget > 0 {
+            self.token_budget
+        } else {
+            room
+        };
         if budget > 0 {
             on.sort_by_key(|e| std::cmp::Reverse(e.order));
             let mut used = 0usize;
@@ -272,23 +281,33 @@ mod tests {
     }
 
     fn texts(b: &Lorebook, m: &[&str]) -> Vec<String> {
-        b.activate(&msgs(m), 3.2).iter().map(|e| e.content.clone()).collect()
+        b.activate(&msgs(m), 3.2)
+            .iter()
+            .map(|e| e.content.clone())
+            .collect()
     }
 
     #[test]
     fn a_card_without_a_book_has_none() {
         assert!(Lorebook::from_card_data(&json!({})).is_none());
-        assert!(Lorebook::from_card_data(&json!({ "character_book": { "entries": [] } })).is_none());
+        assert!(
+            Lorebook::from_card_data(&json!({ "character_book": { "entries": [] } })).is_none()
+        );
         // Only entries that are off or empty: nothing to keep.
         let off = json!([{ "keys": ["a"], "content": "x", "enabled": false },
                          { "keys": ["a"], "content": "  " }]);
-        assert!(Lorebook::from_card_data(&json!({ "character_book": { "entries": off } })).is_none());
+        assert!(
+            Lorebook::from_card_data(&json!({ "character_book": { "entries": off } })).is_none()
+        );
     }
 
     #[test]
     fn a_key_in_the_messages_turns_an_entry_on() {
         let b = book(json!([{ "keys": ["dragon"], "content": "Dragons hoard." }]));
-        assert_eq!(texts(&b, &["We saw a Dragon today"]), vec!["Dragons hoard."]);
+        assert_eq!(
+            texts(&b, &["We saw a Dragon today"]),
+            vec!["Dragons hoard."]
+        );
         assert!(texts(&b, &["Nothing here"]).is_empty());
     }
 
@@ -320,21 +339,51 @@ mod tests {
     #[test]
     fn secondary_logic_decides_how_the_secondary_keys_count() {
         let with = |logic: i64| {
-            book(json!([{ "keys": ["king"], "secondary_keys": ["crown", "throne"],
+            book(
+                json!([{ "keys": ["king"], "secondary_keys": ["crown", "throne"],
                           "selective": true, "content": "c",
-                          "extensions": { "selectiveLogic": logic } }]))
+                          "extensions": { "selectiveLogic": logic } }]),
+            )
         };
         let both = ["the king: crown and throne"];
         let one = ["the king: crown"];
         let none = ["the king"];
         // 0: any one of them
-        assert_eq!((texts(&with(0), &both).len(), texts(&with(0), &one).len(), texts(&with(0), &none).len()), (1, 1, 0));
+        assert_eq!(
+            (
+                texts(&with(0), &both).len(),
+                texts(&with(0), &one).len(),
+                texts(&with(0), &none).len()
+            ),
+            (1, 1, 0)
+        );
         // 3: every one of them
-        assert_eq!((texts(&with(3), &both).len(), texts(&with(3), &one).len(), texts(&with(3), &none).len()), (1, 0, 0));
+        assert_eq!(
+            (
+                texts(&with(3), &both).len(),
+                texts(&with(3), &one).len(),
+                texts(&with(3), &none).len()
+            ),
+            (1, 0, 0)
+        );
         // 2: none of them may appear
-        assert_eq!((texts(&with(2), &both).len(), texts(&with(2), &one).len(), texts(&with(2), &none).len()), (0, 0, 1));
+        assert_eq!(
+            (
+                texts(&with(2), &both).len(),
+                texts(&with(2), &one).len(),
+                texts(&with(2), &none).len()
+            ),
+            (0, 0, 1)
+        );
         // 1: blocked only when all of them appear
-        assert_eq!((texts(&with(1), &both).len(), texts(&with(1), &one).len(), texts(&with(1), &none).len()), (0, 1, 1));
+        assert_eq!(
+            (
+                texts(&with(1), &both).len(),
+                texts(&with(1), &one).len(),
+                texts(&with(1), &none).len()
+            ),
+            (0, 1, 1)
+        );
     }
 
     #[test]
@@ -430,7 +479,9 @@ mod tests {
 
     #[test]
     fn whole_words_only_when_asked() {
-        let b = book(json!([{ "keys": ["elf"], "content": "e", "extensions": { "matchWholeWords": true } }]));
+        let b = book(
+            json!([{ "keys": ["elf"], "content": "e", "extensions": { "matchWholeWords": true } }]),
+        );
         assert!(texts(&b, &["itself"]).is_empty());
         assert!(texts(&b, &["category"]).is_empty());
         assert_eq!(texts(&b, &["the elf king"]).len(), 1);
@@ -444,7 +495,9 @@ mod tests {
 
     #[test]
     fn a_phrase_key_only_needs_to_appear_with_whole_words() {
-        let b = book(json!([{ "keys": ["silver tower"], "content": "s", "extensions": { "matchWholeWords": true } }]));
+        let b = book(
+            json!([{ "keys": ["silver tower"], "content": "s", "extensions": { "matchWholeWords": true } }]),
+        );
         assert_eq!(texts(&b, &["the silver tower gate"]).len(), 1);
         // As in SillyTavern, a phrase is matched by plain inclusion.
         assert_eq!(texts(&b, &["the silver towers"]).len(), 1);

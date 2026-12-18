@@ -1,17 +1,20 @@
 //! Operations on the chat as a whole: the `/one-shot` lock, undo, new and
 //! deleted chats, regenerate, branches and swipes.
 
-use super::App;
-use super::ChatState;
 use super::chat;
 use super::chatstore;
 use super::make_greeting;
+use super::App;
+use super::ChatState;
 
 impl App {
     /// Is this chat `/one-shot`? Then say that `what` is off and return true.
     pub(super) fn one_shot_blocks(&mut self, what: &str) -> bool {
         if self.chat_session.chat.is_one_shot() {
-            self.set_status(format!("this chat is one-shot: {} is turned off", what), false);
+            self.set_status(
+                format!("this chat is one-shot: {} is turned off", what),
+                false,
+            );
             true
         } else {
             false
@@ -67,13 +70,21 @@ impl App {
             return;
         }
         if self.is_generating() {
-            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            let stop = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Stop);
             self.set_status(format!("stop the generation first ({stop})"), false);
             return;
         }
-        let branched =
-            !self.chat_session.chat.messages().is_empty() && chat::branch_pos(&self.chat_session.chat.messages()[0]).is_some();
-        let available = self.chat_session.chat.messages().len().saturating_sub(usize::from(branched));
+        let branched = !self.chat_session.chat.messages().is_empty()
+            && chat::branch_pos(&self.chat_session.chat.messages()[0]).is_some();
+        let available = self
+            .chat_session
+            .chat
+            .messages()
+            .len()
+            .saturating_sub(usize::from(branched));
         if available == 0 {
             if branched {
                 self.set_status(
@@ -95,7 +106,10 @@ impl App {
                 "deleted the last message".to_string()
             }
         } else if n < count {
-            format!("deleted the last {} messages (that was all there was to undo)", n)
+            format!(
+                "deleted the last {} messages (that was all there was to undo)",
+                n
+            )
         } else {
             format!("deleted the last {} messages", n)
         };
@@ -104,36 +118,62 @@ impl App {
 
     pub(super) async fn new_chat(&mut self) {
         if self.is_generating() {
-            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            let stop = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Stop);
             self.set_status(format!("stop the generation first ({stop})"), false);
             return;
         }
-        let ids: Vec<String> = match chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
-            Ok(list) => list.iter().map(|c| c.file_id.clone()).collect(),
-            Err(_) => vec![self.chat_session.chat.file().to_string()],
-        };
+        let ids: Vec<String> =
+            match chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar())
+                .await
+            {
+                Ok(list) => list.iter().map(|c| c.file_id.clone()).collect(),
+                Err(_) => vec![self.chat_session.chat.file().to_string()],
+            };
         let file = chat::next_chat_name(&self.chat_session.character.name, &ids);
-        let mut state = ChatState::new_empty(self.chat_session.chat.avatar(), self.chat_session.chat.char_name(), &file);
-        if let Some(g) = make_greeting(&self.chat_session.character, self.runtime.config.user_name(), self.runtime.config.persona_text()) {
+        let mut state = ChatState::new_empty(
+            self.chat_session.chat.avatar(),
+            self.chat_session.chat.char_name(),
+            &file,
+        );
+        if let Some(g) = make_greeting(
+            &self.chat_session.character,
+            self.runtime.config.user_name(),
+            self.runtime.config.persona_text(),
+        ) {
             state.push_message(g);
         }
         self.chat_session.chat = state;
         self.bind_chat_writer();
         self.chat_session.scroll = 0;
         self.save().await;
-        self.set_status(format!("started new chat: {}", self.chat_session.chat.file()), false);
+        self.set_status(
+            format!("started new chat: {}", self.chat_session.chat.file()),
+            false,
+        );
     }
 
     /// `/newchat` (`/nc`): deletes the chat file right away and
     /// starts a fresh chat.
     pub(super) async fn delete_chat(&mut self) {
         if self.is_generating() {
-            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            let stop = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Stop);
             self.set_status(format!("stop the generation first ({stop})"), false);
             return;
         }
         let file = self.chat_session.chat.file().to_string();
-        match chatstore::delete_async(&self.runtime.services, self.chat_session.chat.avatar(), &file).await {
+        match chatstore::delete_async(
+            &self.runtime.services,
+            self.chat_session.chat.avatar(),
+            &file,
+        )
+        .await
+        {
             Ok(()) => {
                 self.new_chat().await;
                 let now = self.chat_session.chat.file().to_string();
@@ -177,8 +217,17 @@ impl App {
             self.set_status("finish what you are doing first, then /deletebranch", false);
             return;
         }
-        let Some((cur, total)) = self.chat_session.chat.messages().first().and_then(chat::branch_pos) else {
-            self.set_status("there is no branch to delete: this chat has no summary branches", false);
+        let Some((cur, total)) = self
+            .chat_session
+            .chat
+            .messages()
+            .first()
+            .and_then(chat::branch_pos)
+        else {
+            self.set_status(
+                "there is no branch to delete: this chat has no summary branches",
+                false,
+            );
             return;
         };
         let was = cur + 1;
@@ -196,20 +245,32 @@ impl App {
                 left
             )
         } else {
-            format!("deleted branch {} of {}; the chat has no more branches", was, total)
+            format!(
+                "deleted branch {} of {}; the chat has no more branches",
+                was, total
+            )
         };
         self.save().await;
         // The full-chat copy `/summarize` kept goes with the branch: the newest
         // one, or all that are left when no branch remains.
         let mut gone: Vec<String> = Vec::new();
-        if let Ok(chats) = chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
+        if let Ok(chats) =
+            chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await
+        {
             let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
             let mut backups = chat::backups_of(self.chat_session.chat.file(), &ids);
             if left >= 2 {
                 backups = backups.into_iter().last().into_iter().collect();
             }
             for name in backups {
-                if chatstore::delete_async(&self.runtime.services, self.chat_session.chat.avatar(), &name).await.is_ok() {
+                if chatstore::delete_async(
+                    &self.runtime.services,
+                    self.chat_session.chat.avatar(),
+                    &name,
+                )
+                .await
+                .is_ok()
+                {
                     gone.push(name);
                 }
             }
@@ -238,9 +299,22 @@ impl App {
         }
         self.chat_session.scroll = 0;
         self.ui.reveal = Some(0);
-        if let Some((cur, total)) = self.chat_session.chat.messages().first().and_then(chat::branch_pos) {
-            let what = if cur == 0 { "the conversation" } else { "a summary" };
-            self.set_status(format!("summary branch {}/{}: {}", cur + 1, total, what), false);
+        if let Some((cur, total)) = self
+            .chat_session
+            .chat
+            .messages()
+            .first()
+            .and_then(chat::branch_pos)
+        {
+            let what = if cur == 0 {
+                "the conversation"
+            } else {
+                "a summary"
+            };
+            self.set_status(
+                format!("summary branch {}/{}: {}", cur + 1, total, what),
+                false,
+            );
         }
         self.save().await;
     }
@@ -258,7 +332,9 @@ impl App {
         let Some(last) = self.chat_session.chat.messages().last() else {
             return;
         };
-        if chat::is_user(last) || (self.chat_session.chat.messages().len() < 2 && !chat::is_generated(last)) {
+        if chat::is_user(last)
+            || (self.chat_session.chat.messages().len() < 2 && !chat::is_generated(last))
+        {
             self.set_status(
                 "nothing to swipe yet \u{2014} send a message first (Ctrl+\u{2192} cycles greetings)",
                 false,
@@ -309,11 +385,25 @@ impl App {
             self.save().await;
         } else if len >= 2 || chat::is_generated(m) {
             self.start_generation(true).await;
-        } else if self.chat_session.chat.messages().first().is_some_and(chat::is_summary_branch) {
-            let prev = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchPrev);
-            let next = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchNext);
+        } else if self
+            .chat_session
+            .chat
+            .messages()
+            .first()
+            .is_some_and(chat::is_summary_branch)
+        {
+            let prev = self
+                .chat_session
+                .keybinds
+                .compact(crate::keybinds::Action::BranchPrev);
+            let next = self
+                .chat_session
+                .keybinds
+                .compact(crate::keybinds::Action::BranchNext);
             self.set_status(
-                format!("the summary has no swipes \u{2014} {prev} / {next} switches summary branch"),
+                format!(
+                    "the summary has no swipes \u{2014} {prev} / {next} switches summary branch"
+                ),
                 false,
             );
         } else {

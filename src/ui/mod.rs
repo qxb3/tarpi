@@ -33,15 +33,19 @@ mod widgets;
 
 pub use self::card::draw_card_modal;
 pub use self::chat::draw_chat;
-pub use self::editor::{index_at, input_row, layout_input, text_preview_rows, vertical_target};
-pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
-pub use self::preset::draw_preset_screen;
-#[allow(unused_imports)]
-pub use self::prose::{
-    branch_zone, message_lines_with_images, message_lines_with_mode, strip_markup, swipe_zone,
+pub use self::editor::{
+    index_at, input_row_styled, layout_input, text_preview_rows, vertical_target,
 };
 pub use self::frame::*;
-pub use self::text::{fit_cols, scroll_indicator, term_cols, text_styles, wrap_rows};
+pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
+pub use self::preset::draw_preset_screen;
+pub use self::prose::{branch_zone, message_lines_with_images, strip_markup, swipe_zone};
+#[cfg(test)]
+pub use self::text::char_width;
+pub use self::text::{
+    arrows, centered, cols_of, fit_cols, inline_preview, norm_text, scroll_indicator, term_cols,
+    text_styles, wrap_rows,
+};
 pub use self::widgets::{
     is_hovered, modal_backdrop, render_line, render_status_line, screen_panel, Button, Component,
 };
@@ -113,9 +117,7 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
                 if let Some(entry) = app.chat_session.hist.get(i) {
                     if let Some(rest) = entry.trim().strip_prefix('/') {
                         let name = rest.split_whitespace().next().unwrap_or("");
-                        if !name.is_empty()
-                            && !recent.iter().any(|r| r == name)
-                        {
+                        if !name.is_empty() && !recent.iter().any(|r| r == name) {
                             recent.push(name.to_string());
                         }
                     }
@@ -136,8 +138,7 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         }
         Some(ActiveModal::ImportAsk) => {
             if let Some(a) = app.ui.windows.import_ask() {
-                frame.modal =
-                    ModalRender::ImportAsk(draw_import_ask(f, modal, a, hover));
+                frame.modal = ModalRender::ImportAsk(draw_import_ask(f, modal, a, hover));
             }
         }
         Some(ActiveModal::GreetAsk) => {
@@ -174,11 +175,14 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         Some(ActiveModal::CardModal) => {
             // The `/config` window (YAML) is never spell checked.
             let no_spell = app.ui.windows.config_edit();
-            let sp = if no_spell { None } else { app.ui.spell.checker() };
+            let sp = if no_spell {
+                None
+            } else {
+                app.ui.spell.checker()
+            };
             let rested = app.spell_rested();
             if let Some(m) = app.ui.windows.card_modal() {
-                frame.modal =
-                    ModalRender::Card(draw_card_modal(f, modal, m, sp, rested, hover));
+                frame.modal = ModalRender::Card(draw_card_modal(f, modal, m, sp, rested, hover));
             }
         }
         Some(ActiveModal::PosEdit) => {
@@ -189,7 +193,8 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         Some(ActiveModal::Picker) => {
             let rect = ActiveModal::Picker.rect(modal, area, app.ui.startup_pick);
             if let Some((_, p)) = app.ui.windows.picker() {
-                frame.modal = ModalRender::Picker(draw_picker(f, rect, p, app.ui.startup_pick, hover));
+                frame.modal =
+                    ModalRender::Picker(draw_picker(f, rect, p, app.ui.startup_pick, hover));
             }
         }
         None => {}
@@ -260,7 +265,10 @@ mod tests {
     fn screen(app: &mut App, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        term.draw(|f| {
+            app.draw_frame(f);
+        })
+        .unwrap();
         let buf = term.backend().buffer();
         let mut out = String::new();
         for y in 0..buf.area.height {
@@ -285,7 +293,7 @@ mod tests {
             .unwrap();
         let src = format!(
             "data:image/png;name=uihit;base64,{}",
-            crate::imgproto::b64(&png)
+            crate::base64::encode(&png)
         );
         let _ = crate::inlineimg::resolve(&src);
         let loaded = crate::inlineimg::decode_bytes(src.clone(), &png).unwrap();
@@ -304,10 +312,11 @@ mod tests {
             .find(|h| h.title == "bowl")
             .expect("picture click target");
         assert!(hit.rect.width > 0 && hit.rect.height > 0);
-        assert!(app.ui.layout.msg_area.contains(ratatui::layout::Position::new(
-            hit.rect.x,
-            hit.rect.y
-        )));
+        assert!(app
+            .ui
+            .layout
+            .msg_area
+            .contains(ratatui::layout::Position::new(hit.rect.x, hit.rect.y)));
     }
 
     #[test]
@@ -320,16 +329,7 @@ mod tests {
         let t = theme::current();
         // In the editors (the composer and the card fields).
         let text: Vec<char> = "hi {{char}} ok".chars().collect();
-        let line = super::editor::input_row(
-            "hi {{char}} ok",
-            0,
-            &text,
-            None,
-            &[],
-            false,
-            &[],
-            &[],
-        );
+        let line = super::editor::input_row("hi {{char}} ok", 0, &text, None, &[], false, &[], &[]);
         let span = line
             .spans
             .iter()
@@ -340,7 +340,10 @@ mod tests {
         assert!(span.style.bg.is_none());
         // In the prose of a message: the macro is one token, so a quote in it
         // does not start speech colouring.
-        let lines = super::prose::style_text("{{random::\"a\"}} \"speech\"");
+        let lines = crate::markup::render(
+            "{{random::\"a\"}} \"speech\"",
+            crate::markup::MarkupMode::Render,
+        );
         let chars = &lines[0];
         let end = "{{random::\"a\"}}".chars().count();
         for (c, st) in &chars[..end] {
@@ -349,16 +352,7 @@ mod tests {
         assert_eq!(chars[end + 1].1.fg, t.prose_color(false, true, false));
         // A `//` note still wins over a macro inside it.
         let note: Vec<char> = "{{char}}".chars().collect();
-        let line = super::editor::input_row(
-            "{{char}}",
-            0,
-            &note,
-            None,
-            &[],
-            false,
-            &[],
-            &[(0, 8)],
-        );
+        let line = super::editor::input_row("{{char}}", 0, &note, None, &[], false, &[], &[(0, 8)]);
         assert_eq!(line.spans[0].style, t.muted_style());
         // The chat composer colours prose and macros too.
         let line = super::editor::input_row(
@@ -385,10 +379,18 @@ mod tests {
         let mut app = sample_app();
         let mut ch = app.chat_session.character.clone();
         ch.description = "about *soft* \"talk\" {{char}}".to_string();
-        app.ui.windows.set_card_modal(Some(crate::cardedit::CardModal::new(&ch, &app.chat_session.input)));
+        app.ui
+            .windows
+            .set_card_modal(Some(crate::cardedit::CardModal::new(
+                &ch,
+                &app.chat_session.input,
+            )));
         let backend = TestBackend::new(100, 30);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        term.draw(|f| {
+            app.draw_frame(f);
+        })
+        .unwrap();
         let buf = term.backend().buffer().clone();
         let row_text = |y: u16| {
             (0..buf.area.width)
@@ -408,10 +410,14 @@ mod tests {
         assert_eq!(buf[(x, y)].bg, buf[(x - 1, y)].bg);
         // And in a chat message, through the whole draw pass.
         let mut app = sample_app();
-        app.chat_session.chat.message_mut(0).unwrap()["mes"] = serde_json::json!("roll {{roll:1d6}} now");
+        app.chat_session.chat.message_mut(0).unwrap()["mes"] =
+            serde_json::json!("roll {{roll:1d6}} now");
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        term.draw(|f| {
+            app.draw_frame(f);
+        })
+        .unwrap();
         let buf = term.backend().buffer().clone();
         let row_text = |y: u16| {
             (0..buf.area.width)
@@ -447,16 +453,8 @@ mod tests {
             );
             assert!(text.contains("Hello there"), "{}: no message", kind_name);
             // The empty box has no placeholder and shows no key hints.
-            assert!(
-                !text.contains("Ask anything"),
-                "{}: placeholder",
-                kind_name
-            );
-            assert!(
-                !text.contains("shift+enter"),
-                "{}: key hints",
-                kind_name
-            );
+            assert!(!text.contains("Ask anything"), "{}: placeholder", kind_name);
+            assert!(!text.contains("shift+enter"), "{}: key hints", kind_name);
             // The windows over the chat draw with the same theme, and none
             // of them panics at this size either.
             app.ui.windows.set_show_help(true);
@@ -489,11 +487,15 @@ mod tests {
         {
             let mut app = sample_app();
             app.chat_session.msg_sep = Some('\u{254c}');
-            app.chat_session.chat.push_message(chat::user_message("User", "my question"));
+            app.chat_session
+                .chat
+                .push_message(chat::user_message("User", "my question"));
             app.chat_session
                 .chat
                 .push_message(json!({"mes": "first reply", "is_user": false}));
-            app.runtime.jobs.set_pending(crate::app::Pending::streamed("streaming words"));
+            app.runtime
+                .jobs
+                .set_pending(crate::app::Pending::streamed("streaming words"));
             let lines = app.build_lines(40);
             let dump: Vec<String> = lines
                 .iter()
@@ -528,7 +530,10 @@ mod tests {
         app.ui.windows.set_greet_edit(Some(ge));
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        term.draw(|f| {
+            app.draw_frame(f);
+        })
+        .unwrap();
         let buf = term.backend().buffer().clone();
         let row_text = |y: u16| {
             (0..buf.area.width)
@@ -545,7 +550,11 @@ mod tests {
         let g = app.ui.windows.greet_edit().unwrap();
         assert!(g.window.y <= cancel_row && cancel_row < g.window.y + g.window.height);
         assert_eq!(g.cancel_area.y, cancel_row);
-        assert_eq!(g.cancel_area.x, g.window.x + 1, "cancel at the panel's left edge");
+        assert_eq!(
+            g.cancel_area.x,
+            g.window.x + 1,
+            "cancel at the panel's left edge"
+        );
         assert_eq!(g.save_area.y, save_row);
         assert_eq!(
             g.save_area.x + g.save_area.width,
@@ -557,13 +566,11 @@ mod tests {
     #[test]
     fn spell_menu_sits_at_the_chat_cursor() {
         let _guard = THEME_LOCK.lock().unwrap();
-        let menu = || {
-            crate::app::SpellMenu {
-                range: (6, 9),
-                word: "teh".to_string(),
-                sugg: vec!["the".to_string(), "tech".to_string()],
-                sel: 0,
-            }
+        let menu = || crate::app::SpellMenu {
+            range: (6, 9),
+            word: "teh".to_string(),
+            sugg: vec!["the".to_string(), "tech".to_string()],
+            sel: 0,
         };
         // Through the whole draw: the menu follows the cursor in the box,
         // instead of sitting at the box's left edge like the command menu.
@@ -581,7 +588,10 @@ mod tests {
         let cx = app.ui.layout.input_text_area.x + 9;
         let cy = app.ui.layout.input_text_area.y;
         assert_eq!(r.x, cx.min(80 - r.width), "left edge follows the cursor");
-        assert!(r.x > app.ui.layout.input_area.x + 2, "not pinned to the box's left edge");
+        assert!(
+            r.x > app.ui.layout.input_area.x + 2,
+            "not pinned to the box's left edge"
+        );
         assert!(
             r.y + r.height == cy || r.y == cy + 1,
             "menu hugs the cursor's row (above it, this low on screen)"
@@ -628,9 +638,10 @@ mod tests {
     fn search_window_shows_matches_and_jumps_to_the_message() {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();
-        app.chat_session
-            .chat
-            .push_message(chat::user_message("User", "the rainy season starts tomorrow"));
+        app.chat_session.chat.push_message(chat::user_message(
+            "User",
+            "the rainy season starts tomorrow",
+        ));
         let hits = crate::search::find_in_chat(
             &app.chat_session.chat,
             app.runtime.config.user_name(),
@@ -641,10 +652,22 @@ mod tests {
         search.hits = hits;
         app.ui.windows.set_search(Some(search));
         let text = screen(&mut app, 80, 24);
-        assert!(text.contains("1 match"), "header shows result count:\n{text}");
-        assert!(text.contains("#2"), "result shows the message number:\n{text}");
-        assert!(text.contains("rainy season"), "result shows context:\n{text}");
-        assert!(text.contains("Enter jump"), "footer shows the jump hint:\n{text}");
+        assert!(
+            text.contains("1 match"),
+            "header shows result count:\n{text}"
+        );
+        assert!(
+            text.contains("#2"),
+            "result shows the message number:\n{text}"
+        );
+        assert!(
+            text.contains("rainy season"),
+            "result shows context:\n{text}"
+        );
+        assert!(
+            text.contains("Enter jump"),
+            "footer shows the jump hint:\n{text}"
+        );
         let row = app.ui.windows.search().unwrap().rows;
         assert!(row.width > 0 && row.height > 0, "result list measured");
     }
@@ -662,14 +685,19 @@ mod tests {
             setup(&mut app);
             let backend = TestBackend::new(80, 24);
             let mut term = Terminal::new(backend).unwrap();
-            term.draw(|f| { app.draw_frame(f); }).unwrap();
+            term.draw(|f| {
+                app.draw_frame(f);
+            })
+            .unwrap();
             let buf = term.backend().buffer();
             assert!(
                 buf.content.iter().all(|c| c.bg != theme.surface),
                 "modal should not paint a tinted backdrop"
             );
             assert!(
-                buf.content.iter().any(|c| c.bg == ratatui::style::Color::Reset),
+                buf.content
+                    .iter()
+                    .any(|c| c.bg == ratatui::style::Color::Reset),
                 "modal cells keep the terminal default background"
             );
         };
@@ -711,13 +739,20 @@ mod tests {
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("20 lines below"), "indicator drawn");
         let r = app.ui.layout.scroll_below_area;
-        assert_eq!((r.x, r.y, r.height), (0, 23, 1), "on the status row, at the left");
+        assert_eq!(
+            (r.x, r.y, r.height),
+            (0, 23, 1),
+            "on the status row, at the left"
+        );
         // "↓ 20 lines below" is 16 columns wide (the arrow is one column).
         assert_eq!(r.width, 16, "covers exactly the indicator text");
         // At the bottom there is nothing to click.
         let mut app = sample_app();
         screen(&mut app, 80, 24);
-        assert_eq!(app.ui.layout.scroll_below_area.width, 0, "no indicator, no click target");
+        assert_eq!(
+            app.ui.layout.scroll_below_area.width, 0,
+            "no indicator, no click target"
+        );
     }
 
     #[test]
@@ -750,7 +785,10 @@ mod tests {
         let mut app = sample_app();
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
-        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        term.draw(|f| {
+            app.draw_frame(f);
+        })
+        .unwrap();
         let shown = term.backend_mut().get_cursor_position().unwrap();
         // Move the input cursor, then impersonate: the terminal cursor
         // must not follow it (the test backend keeps reporting the last
@@ -760,14 +798,20 @@ mod tests {
         let mut p = crate::app::Pending::streamed("hi");
         p.set_impersonation("");
         app.runtime.jobs.set_pending(p);
-        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        term.draw(|f| {
+            app.draw_frame(f);
+        })
+        .unwrap();
         assert_eq!(
             term.backend_mut().get_cursor_position().unwrap(),
             shown,
             "no cursor set while the impersonation owns the box"
         );
         app.runtime.jobs.clear_pending();
-        term.draw(|f| { app.draw_frame(f); }).unwrap();
+        term.draw(|f| {
+            app.draw_frame(f);
+        })
+        .unwrap();
         assert_ne!(
             term.backend_mut().get_cursor_position().unwrap(),
             shown,
@@ -783,17 +827,27 @@ mod tests {
         app.chat_session.input.cursor = 5;
         app.chat_session.scroll = 1;
         let ch = app.chat_session.character.clone();
-        app.ui.windows.set_card_modal(Some(crate::cardedit::CardModal::new(
-            &ch,
-            &app.chat_session.input,
-        )));
+        app.ui
+            .windows
+            .set_card_modal(Some(crate::cardedit::CardModal::new(
+                &ch,
+                &app.chat_session.input,
+            )));
         let (text_w, view_h, hits_len, modal_scroll, cursor_xy, modal_input) = {
             let m = app.ui.windows.card_modal().unwrap();
-            (m.text_w, m.view_h, m.hits.len(), m.scroll, m.cursor_xy, m.input.text.clone())
+            (
+                m.text_w,
+                m.view_h,
+                m.hits.len(),
+                m.scroll,
+                m.cursor_xy,
+                m.input.text.clone(),
+            )
         };
         let messages = app
             .chat_session
-            .chat.messages()
+            .chat
+            .messages()
             .iter()
             .map(|m| chat::mes(m).to_string())
             .collect::<Vec<_>>();
@@ -819,18 +873,25 @@ mod tests {
         let buf2 = term.backend().buffer().clone();
         assert_eq!(buf1, buf2, "the second draw sees the same frame");
         assert_eq!(frame1.layout.msg_area, frame2.layout.msg_area);
-        assert_eq!(app.ui.layout.msg_area, layout_before.msg_area, "draw did not write layout");
+        assert_eq!(
+            app.ui.layout.msg_area, layout_before.msg_area,
+            "draw did not write layout"
+        );
         assert_eq!(app.chat_session.scroll, 1, "draw did not move scroll");
         let messages_after = app
             .chat_session
-            .chat.messages()
+            .chat
+            .messages()
             .iter()
             .map(|m| chat::mes(m).to_string())
             .collect::<Vec<_>>();
         assert_eq!(messages_after, messages, "draw did not edit the chat");
         {
             let m = app.ui.windows.card_modal().unwrap();
-            assert_eq!((m.text_w, m.view_h, m.hits.len(), m.scroll, m.cursor_xy), (text_w, view_h, hits_len, modal_scroll, cursor_xy));
+            assert_eq!(
+                (m.text_w, m.view_h, m.hits.len(), m.scroll, m.cursor_xy),
+                (text_w, view_h, hits_len, modal_scroll, cursor_xy)
+            );
             assert_eq!(m.input.text, modal_input);
         }
         // CardModalView returned its measurements in the frame instead.
@@ -846,7 +907,10 @@ mod tests {
         // for input handlers.
         app.apply_frame(&frame1);
         assert_eq!(app.ui.layout.msg_area, frame1.layout.msg_area);
-        assert!(!app.ui.layout.msg_area.is_empty(), "headless render measured the screen");
+        assert!(
+            !app.ui.layout.msg_area.is_empty(),
+            "headless render measured the screen"
+        );
         let m = app.ui.windows.card_modal().unwrap();
         assert!(m.text_w > 0);
         assert!(!m.hits.is_empty());
@@ -882,7 +946,9 @@ mod tests {
         );
         p.footer = vec!["First time here? Press Enter on Tarpi to start chatting.".to_string()];
         app.ui.startup_pick = true;
-        app.ui.windows.set_picker(Some((crate::app::PickKind::Characters, p)));
+        app.ui
+            .windows
+            .set_picker(Some((crate::app::PickKind::Characters, p)));
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("█▀▀▀ █▀▀█"), "mark shown: {text}");
         assert!(text.contains("Tarpi"), "list shown: {text}");
@@ -891,14 +957,24 @@ mod tests {
         for border in ['┌', '┐', '└', '┘', '│', '─'] {
             assert!(!text.contains(border), "border {border} not drawn: {text}");
         }
-        assert!(!text.contains("choose a character"), "no border title: {text}");
+        assert!(
+            !text.contains("choose a character"),
+            "no border title: {text}"
+        );
         let rows: Vec<&str> = text.lines().collect();
         let mark_y = rows
             .iter()
             .position(|r| r.contains("█▀▀▀ █▀▀█"))
             .expect("mark row");
-        let list_y = rows.iter().position(|r| r.contains("Tarpi")).expect("list row");
-        assert_eq!(list_y, mark_y + 3 + 2, "two blank rows between mark and list");
+        let list_y = rows
+            .iter()
+            .position(|r| r.contains("Tarpi"))
+            .expect("list row");
+        assert_eq!(
+            list_y,
+            mark_y + 3 + 2,
+            "two blank rows between mark and list"
+        );
         assert!(rows[mark_y + 3].trim().is_empty(), "space under the mark");
         assert!(rows[mark_y + 4].trim().is_empty(), "space under the mark");
     }
@@ -920,8 +996,14 @@ mod tests {
         }
         let filtered = screen(&mut app, 100, 30);
         assert!(filtered.contains("spell"), "query visible: {filtered}");
-        assert!(filtered.contains("suggestions"), "matching entry shown: {filtered}");
-        assert!(!filtered.contains("Ctrl+K"), "non-matching entry hidden: {filtered}");
+        assert!(
+            filtered.contains("suggestions"),
+            "matching entry shown: {filtered}"
+        );
+        assert!(
+            !filtered.contains("Ctrl+K"),
+            "non-matching entry hidden: {filtered}"
+        );
         // Clearing the query restores the full reference.
         app.ui.windows.help_clear();
         let full = screen(&mut app, 100, 30);
@@ -946,14 +1028,11 @@ mod tests {
         assert!(text.contains("old *styled* words") || text.contains("old styled words"));
         assert_eq!(app.ui.render.cached_message_count(), cached);
         // Editing the message changes the key and shows the new text.
-        app.chat_session
-            .chat
-            .message_mut(1)
-            .unwrap()["mes"] = serde_json::json!("updated *markup* words");
+        app.chat_session.chat.message_mut(1).unwrap()["mes"] =
+            serde_json::json!("updated *markup* words");
         let text = screen(&mut app, 80, 24);
         assert!(text.contains("updated"), "new text drawn: {text}");
         assert!(!text.contains("old styled"), "old cached text gone: {text}");
         assert!(app.ui.render.cached_message_count() > cached);
     }
-
 }

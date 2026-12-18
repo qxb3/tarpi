@@ -30,60 +30,18 @@ fn dir_in(root: &StorageRoot) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("no config directory on this system"))
 }
 
-#[allow(dead_code)]
-fn dir() -> Result<PathBuf> {
-    dir_in(&config::storage_root())
-}
-
-// ---- base64 and CRC (no extra crates) --------------------------------------
-
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn b64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len() / 3 * 4 + 4);
-    for ch in data.chunks(3) {
-        let b1 = *ch.get(1).unwrap_or(&0) as u32;
-        let b2 = *ch.get(2).unwrap_or(&0) as u32;
-        let n = ((ch[0] as u32) << 16) | (b1 << 8) | b2;
-        out.push(B64[((n >> 18) & 63) as usize] as char);
-        out.push(B64[((n >> 12) & 63) as usize] as char);
-        out.push(if ch.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if ch.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
-    }
-    out
-}
-
-fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in s.bytes() {
-        let v: u32 = match c {
-            b'A'..=b'Z' => (c - b'A') as u32,
-            b'a'..=b'z' => (c - b'a') as u32 + 26,
-            b'0'..=b'9' => (c - b'0') as u32 + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => break,
-            _ if c.is_ascii_whitespace() => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
+// ---- CRC (no extra crates) -------------------------------------------------
 
 fn crc32(data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
     for &b in data {
         c ^= b as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
     }
     !c
@@ -107,7 +65,12 @@ fn png_chunks(bytes: &[u8]) -> Option<Vec<Chunk>> {
     while pos + 12 <= bytes.len() {
         let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
             as usize;
-        let kind = [bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]];
+        let kind = [
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ];
         let start = pos + 8;
         let end = start.checked_add(len)?;
         let full_end = end.checked_add(4)?;
@@ -167,7 +130,7 @@ fn read_png_card(bytes: &[u8]) -> Result<(Value, bool)> {
     let text = ccv3
         .or(chara)
         .ok_or_else(|| anyhow!("this PNG has no embedded character card"))?;
-    let raw = b64_decode(&String::from_utf8_lossy(text))
+    let raw = crate::base64::decode(&String::from_utf8_lossy(text))
         .ok_or_else(|| anyhow!("the card data in this PNG is not valid base64"))?;
     let v: Value = serde_json::from_slice(&raw).context("the card data in this PNG is not JSON")?;
     Ok((v, had_v3))
@@ -212,12 +175,15 @@ fn rewrite_png(bytes: &[u8], card: &Value, with_v3: bool) -> Result<Vec<u8>> {
     let mut v2 = card.clone();
     v2["spec"] = json!("chara_card_v2");
     v2["spec_version"] = json!("2.0");
-    let mut fresh = text_chunk("chara", &b64_encode(&serde_json::to_vec(&v2)?));
+    let mut fresh = text_chunk("chara", &crate::base64::encode(&serde_json::to_vec(&v2)?));
     if with_v3 {
         let mut v3 = card.clone();
         v3["spec"] = json!("chara_card_v3");
         v3["spec_version"] = json!("3.0");
-        fresh.extend(text_chunk("ccv3", &b64_encode(&serde_json::to_vec(&v3)?)));
+        fresh.extend(text_chunk(
+            "ccv3",
+            &crate::base64::encode(&serde_json::to_vec(&v3)?),
+        ));
     }
     let mut out = PNG_SIG.to_vec();
     let mut done = false;
@@ -293,11 +259,6 @@ fn path_for_in(root: &StorageRoot, avatar: &str) -> Result<(PathBuf, bool)> {
         return Ok((js, false));
     }
     bail!("character '{}' is not in {}", avatar, d.display())
-}
-
-#[allow(dead_code)]
-fn path_for(avatar: &str) -> Result<(PathBuf, bool)> {
-    path_for_in(&config::storage_root(), avatar)
 }
 
 fn exists_in(root: &StorageRoot, stem: &str) -> bool {
@@ -463,11 +424,6 @@ pub fn set_field_in(root: &StorageRoot, avatar: &str, field: &str, value: &Value
     write_card_at(&path, png, had_v3, &bytes, &card)
 }
 
-#[allow(dead_code)]
-pub fn set_field(avatar: &str, field: &str, value: &Value) -> Result<()> {
-    set_field_in(&config::storage_root(), avatar, field, value)
-}
-
 /// Write `card` back to its file: PNG keeps its picture, JSON is pretty V2.
 pub fn write_card_in(root: &StorageRoot, card: &Card) -> Result<()> {
     let avatar = card.avatar();
@@ -479,11 +435,6 @@ pub fn write_card_in(root: &StorageRoot, card: &Card) -> Result<()> {
         false
     };
     write_card_at(&path, png, had_v3, &bytes, card)
-}
-
-#[allow(dead_code)]
-pub fn write_card(card: &Card) -> Result<()> {
-    write_card_in(&config::storage_root(), card)
 }
 
 fn write_card_at(path: &Path, png: bool, had_v3: bool, bytes: &[u8], card: &Card) -> Result<()> {
@@ -517,11 +468,6 @@ pub fn delete_in(root: &StorageRoot, avatar: &str) -> Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
-pub fn delete(avatar: &str) -> Result<()> {
-    delete_in(&config::storage_root(), avatar)
-}
-
 /// What [`save`] did.
 pub struct Saved {
     pub avatar: String,
@@ -536,7 +482,13 @@ pub struct Saved {
 /// two are told apart in `/chars`. With `keep_stem` it gets exactly that name
 /// instead and an existing card of that name is left alone, or replaced when
 /// `overwrite` is set.
-pub fn save_in(root: &StorageRoot, bytes: &[u8], hint: &str, keep_stem: Option<&str>, overwrite: bool) -> Result<Saved> {
+pub fn save_in(
+    root: &StorageRoot,
+    bytes: &[u8],
+    hint: &str,
+    keep_stem: Option<&str>,
+    overwrite: bool,
+) -> Result<Saved> {
     let png = bytes.starts_with(&PNG_SIG);
     let (raw, had_v3) = if png {
         read_png_card(bytes)?
@@ -670,10 +622,7 @@ pub async fn list_async(services: &crate::services::Services) -> Result<Vec<Card
         .map_err(anyhow::Error::from)
 }
 
-pub async fn get_async(
-    services: &crate::services::Services,
-    avatar: &str,
-) -> Result<Card> {
+pub async fn get_async(services: &crate::services::Services, avatar: &str) -> Result<Card> {
     let avatar = avatar.to_string();
     let root = services.root();
     services
@@ -683,11 +632,7 @@ pub async fn get_async(
         .map_err(anyhow::Error::from)
 }
 
-
-pub async fn delete_async(
-    services: &crate::services::Services,
-    avatar: &str,
-) -> Result<()> {
+pub async fn delete_async(services: &crate::services::Services, avatar: &str) -> Result<()> {
     let avatar = avatar.to_string();
     let root = services.root();
     services
@@ -709,15 +654,15 @@ pub async fn set_field_async(
     let root = services.root();
     services
         .charstore
-        .run(move || set_field_in(&root, &avatar, &field, &value).map_err(crate::store::StorageError::from_anyhow))
+        .run(move || {
+            set_field_in(&root, &avatar, &field, &value)
+                .map_err(crate::store::StorageError::from_anyhow)
+        })
         .await
         .map_err(anyhow::Error::from)
 }
 
-pub async fn write_card_async(
-    services: &crate::services::Services,
-    card: Card,
-) -> Result<()> {
+pub async fn write_card_async(services: &crate::services::Services, card: Card) -> Result<()> {
     let root = services.root();
     services
         .charstore
@@ -735,7 +680,6 @@ pub async fn ensure_default_async(services: &crate::services::Services) -> Resul
         .map_err(anyhow::Error::from)
 }
 
-
 pub fn ensure_default_in(root: &StorageRoot) -> Result<bool> {
     if !list_reporting_in(root).0.is_empty() {
         return Ok(false);
@@ -743,9 +687,4 @@ pub fn ensure_default_in(root: &StorageRoot) -> Result<bool> {
     let bytes = serde_json::to_vec_pretty(&default_card())?;
     save_in(root, &bytes, "Tarpi.json", Some(DEFAULT_STEM), false)?;
     Ok(true)
-}
-
-#[allow(dead_code)]
-pub fn ensure_default() -> Result<bool> {
-    ensure_default_in(&config::storage_root())
 }

@@ -75,7 +75,9 @@ impl App {
             self.ui.pointer.set_hover(None);
         }
         // Terminal side effect: queued, executed by the loop owner.
-        self.runtime.effects.push(crate::services::Effect::SetMouse(on));
+        self.runtime
+            .effects
+            .push(crate::services::Effect::SetMouse(on));
     }
 
     /// Wire the token actor's failure edge into the UI inbox.
@@ -129,8 +131,11 @@ impl App {
     /// in-place chat replacement such as `/new`).
     pub(crate) fn bind_chat_writer(&mut self) {
         self.runtime.chat_writer = self.runtime.services.writer_for(
-            &crate::chatstore::path_for(self.chat_session.chat.avatar(), self.chat_session.chat.file())
-                .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat_session.chat.file())),
+            &crate::chatstore::path_for(
+                self.chat_session.chat.avatar(),
+                self.chat_session.chat.file(),
+            )
+            .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat_session.chat.file())),
         );
         self.runtime.revisions.clear_dirty_chat();
     }
@@ -141,7 +146,8 @@ impl App {
     pub(crate) fn mark_dirty(&mut self) {
         let rev = self.runtime.revisions.bump_chat();
         let lines = self.chat_session.chat.lines();
-        self.runtime.chat_writer
+        self.runtime
+            .chat_writer
             .publish(rev, SnapshotData::ChatLines(std::sync::Arc::new(lines)));
     }
 
@@ -166,7 +172,10 @@ impl App {
                 self.set_status(format!("could not save chat: {e}"), true);
             }
             Err(crate::services::FlushError::Pending) => {
-                self.set_status("chat save still in progress (will finish writing)".to_string(), false);
+                self.set_status(
+                    "chat save still in progress (will finish writing)".to_string(),
+                    false,
+                );
             }
         }
     }
@@ -180,8 +189,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::ChatState;
     use crate::character::Character;
+    use crate::chat::ChatState;
 
     fn test_app() -> App {
         let chat = ChatState::from_parts(
@@ -199,10 +208,16 @@ mod tests {
         let mut a = test_app();
         a.set_mouse(true);
         assert!(a.ui.terminal.mouse());
-        assert_eq!(a.runtime.effects, vec![crate::services::Effect::SetMouse(true)]);
+        assert_eq!(
+            a.runtime.effects,
+            vec![crate::services::Effect::SetMouse(true)]
+        );
         a.set_mouse(false);
         assert!(!a.ui.terminal.mouse());
         assert_eq!(a.runtime.effects.len(), 2);
-        assert_eq!(a.runtime.effects[1], crate::services::Effect::SetMouse(false));
+        assert_eq!(
+            a.runtime.effects[1],
+            crate::services::Effect::SetMouse(false)
+        );
     }
 }

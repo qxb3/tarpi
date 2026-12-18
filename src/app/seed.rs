@@ -9,10 +9,8 @@
 //! seed and builds the `App`. `App::new` is read-then-assemble; `App::for_test`
 //! is defaults-then-assemble.
 
+use super::backend_info;
 use super::App;
-#[cfg(test)]
-use crate::settings::Settings;
-use tokio::sync::mpsc::Sender;
 use super::Backend;
 use super::Character;
 use super::ChatSession;
@@ -39,8 +37,10 @@ use super::TerminalState;
 use super::UiState;
 use super::Windows;
 use super::WriterHandle;
-use super::backend_info;
 use crate::formatting::Formatting;
+#[cfg(test)]
+use crate::settings::Settings;
+use tokio::sync::mpsc::Sender;
 
 /// The world-derived inputs of `App::assemble`.
 pub(super) struct Seed {
@@ -68,7 +68,10 @@ impl Seed {
         let root = services.root();
         let p = crate::persona::current_in(&root);
         let sys = crate::sysprompt::current_in(&root);
-        let formatting = Formatting::load_in(&root).ok().flatten().unwrap_or_default();
+        let formatting = Formatting::load_in(&root)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let pi = crate::settings::PersonaInjection {
             description: p.description.clone(),
             position: p.position,
@@ -88,7 +91,9 @@ impl Seed {
             persona_title: p.title.clone(),
             persona: pi.description,
             persona_position: pi.position,
-            preset: root.presets_dir().and_then(|d| crate::preset::current_in(&d)),
+            preset: root
+                .presets_dir()
+                .and_then(|d| crate::preset::current_in(&d)),
             persona_snapshot: p,
             sysprompt_snapshot: sys,
             formatting_snapshot: formatting,
@@ -133,9 +138,8 @@ impl Seed {
             runtime,
             hist: History::at(None),
             global_variables: Vec::new(),
-            chat_writer: services.writer_for(
-                &std::env::temp_dir().join(format!("tarpi-test-chat-{n}.jsonl")),
-            ),
+            chat_writer: services
+                .writer_for(&std::env::temp_dir().join(format!("tarpi-test-chat-{n}.jsonl"))),
             model,
             source,
             label,

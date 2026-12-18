@@ -3,7 +3,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-
 /// Counters behind `TARPI_ASYNC_STATS`: draw cost, generation
 /// batching, stamp drops, job failures, lane waits. Printed on quit.
 #[derive(Default)]
@@ -87,4 +86,3 @@ impl Stats {
         eprintln!("[async-stats] {}", self.summary());
     }
 }
-

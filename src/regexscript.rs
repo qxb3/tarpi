@@ -9,15 +9,11 @@
 //! under hard caps: a script that cannot compile, or blows a cap, is
 //! disabled with a note and the chat carries on.
 //!
-//! The HTML the scripts produce (Voyage's `<details>` tracker cards and
-//! `<font color>` dialogue) is converted to terminal text/spans by
-//! [`html_to_text`]: styles and scripts are dropped whole, block tags
-//! become lines (tracker content marked dim), font colours become ranges
-//! the prose renderer applies.
+//! HTML the scripts produce (Voyage's `<details>` tracker cards and
+//! `<font color>` dialogue) is rendered natively by the markup renderer.
 
 use crate::preset::{RegexScript, MAX_SCRIPTS};
 use crate::prompt::{subst_s, subst_s_with_post, Ctx, MacroState};
-use ratatui::style::Color;
 
 /// Caps: a hostile or broken preset
 /// cannot hang the TUI.
@@ -26,18 +22,6 @@ pub const MAX_INPUT_CHARS: usize = 65536;
 pub const MAX_REPLACEMENTS: usize = 1000;
 /// Fancy-regex fallback runs on its own thread with this budget.
 pub const FANCY_TIMEOUT_MS: u64 = 250;
-
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq)]
-pub enum TextRangeKind {
-    Fg(Color),
-    Dim,
-}
-
-/// `(start, end, kind)` over the plain text's characters, counting every
-/// character except `\n` as one position and `\t` as four — the same
-/// counting the prose renderer's colour pass uses.
-pub type TextRange = (usize, usize, TextRangeKind);
 
 enum Compiled {
     Linear(regex::Regex),
@@ -75,7 +59,6 @@ pub struct RegexEngine {
     scripts: Vec<Script>,
     pub errors: Vec<String>,
 }
-
 
 /// Parse an ST `findRegex` value: a `/pattern/flags` literal, or a bare
 /// pattern with no flags (Voyage's tracker-end script is written bare).
@@ -246,8 +229,8 @@ fn escape_regex_macro(s: &str) -> String {
             '\u{0b}' => out.push_str("\\v"),
             '\u{0c}' => out.push_str("\\f"),
             '\0' => out.push_str("\\0"),
-            '.' | '^' | '$' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '\\' | '/' | '|'
-            | '(' | ')' => {
+            '.' | '^' | '$' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '\\' | '/' | '|' | '('
+            | ')' => {
                 out.push('\\');
                 out.push(c);
             }
@@ -471,7 +454,9 @@ impl RegexEngine {
                     let named: Vec<(String, String)> = re
                         .capture_names()
                         .flatten()
-                        .filter_map(|n| cap.name(n).map(|g| (n.to_string(), g.as_str().to_string())))
+                        .filter_map(|n| {
+                            cap.name(n).map(|g| (n.to_string(), g.as_str().to_string()))
+                        })
                         .collect();
                     out.push_str(&expand_replacement(
                         &template,
@@ -539,11 +524,17 @@ impl RegexEngine {
 
     /// Display transforms: only `markdownOnly` scripts (ST calls
     /// `getRegexedString(..., { isMarkdown: true })`).
-    #[allow(dead_code)]
-    pub fn apply_display(&self, text: &str, placement: i64, depth_from_end: Option<usize>) -> String {
+    #[cfg(test)]
+    pub fn apply_display(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+    ) -> String {
         self.apply_display_with(text, placement, depth_from_end, &Ctx::default())
     }
 
+    #[cfg(test)]
     pub fn apply_display_with(
         &self,
         text: &str,
@@ -579,11 +570,17 @@ impl RegexEngine {
     /// Prompt transforms: only `promptOnly` scripts (ST calls
     /// `getRegexedString(..., { isPrompt: true })`). Placement 1 user,
     /// 2 AI, 5 world info, 6 reasoning.
-    #[allow(dead_code)]
-    pub fn apply_prompt(&self, text: &str, placement: i64, depth_from_end: Option<usize>) -> String {
+    #[cfg(test)]
+    pub fn apply_prompt(
+        &self,
+        text: &str,
+        placement: i64,
+        depth_from_end: Option<usize>,
+    ) -> String {
         self.apply_prompt_with(text, placement, depth_from_end, &Ctx::default())
     }
 
+    #[cfg(test)]
     pub fn apply_prompt_with(
         &self,
         text: &str,
@@ -619,7 +616,7 @@ impl RegexEngine {
     /// Stored-content transforms: scripts with neither `markdownOnly` nor
     /// `promptOnly` (ST runs these on send/edit/generation, outside display
     /// and prompt rendering). `is_edit` enforces `runOnEdit`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn apply_stored(
         &self,
         text: &str,
@@ -630,6 +627,7 @@ impl RegexEngine {
         self.apply_stored_with(text, placement, depth_from_end, is_edit, &Ctx::default())
     }
 
+    #[cfg(test)]
     pub fn apply_stored_with(
         &self,
         text: &str,
@@ -717,7 +715,15 @@ fn fancy_via_pool(
                     // a timeout miss (the circuit breaker then applies).
                     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut job_state = job.state.clone();
-                        fancy_replace_all(&job.re, &job.text, &job.template, job.global, &job.trim_strings, &job.ctx, &mut job_state)
+                        fancy_replace_all(
+                            &job.re,
+                            &job.text,
+                            &job.template,
+                            job.global,
+                            &job.trim_strings,
+                            &job.ctx,
+                            &mut job_state,
+                        )
                     }));
                     if let Ok(out) = out {
                         let _ = job.reply.send(out);
@@ -738,7 +744,9 @@ fn fancy_via_pool(
         reply: reply_tx,
     })
     .ok()?;
-    reply_rx.recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS)).ok()
+    reply_rx
+        .recv_timeout(std::time::Duration::from_millis(FANCY_TIMEOUT_MS))
+        .ok()
 }
 
 fn fancy_replace_all(
@@ -770,7 +778,10 @@ fn fancy_replace_all(
         let named: Vec<(String, String)> = re
             .capture_names()
             .flatten()
-            .filter_map(|n| caps.name(n).map(|g| (n.to_string(), g.as_str().to_string())))
+            .filter_map(|n| {
+                caps.name(n)
+                    .map(|g| (n.to_string(), g.as_str().to_string()))
+            })
             .collect();
         out.push_str(&expand_replacement(
             template,
@@ -786,7 +797,11 @@ fn fancy_replace_all(
         if !global {
             break;
         }
-        offset = if m.end() == m.start() { m.end() + 1 } else { m.end() };
+        offset = if m.end() == m.start() {
+            m.end() + 1
+        } else {
+            m.end()
+        };
         if offset > text.len() {
             break;
         }
@@ -795,276 +810,11 @@ fn fancy_replace_all(
     out
 }
 
-// ------------------------------------------------------------ HTML → terminal
-
-/// Convert the HTML a display script produced into terminal text plus
-/// colour/dim ranges: `<style>`/`<script>` and comments are dropped whole,
-/// block tags become line breaks (content inside `<details>` is marked
-/// dim), `<font color="#rrggbb">` becomes a colour range, other tags are
-/// unwrapped keeping their text.
-#[allow(dead_code)]
-pub fn html_to_text(html: &str) -> (String, Vec<TextRange>) {
-    let mut out = String::new();
-    let mut pos = 0usize; // counted positions (see TextRange)
-    let mut ranges: Vec<TextRange> = Vec::new();
-    let mut font_stack: Vec<(Option<Color>, usize)> = Vec::new();
-    let mut details_depth = 0usize;
-    let mut details_start: Vec<usize> = Vec::new();
-    let chars: Vec<char> = html.chars().collect();
-    let mut i = 0usize;
-    let mut last_out: Option<char> = None;
-    let mut after_tag = false;
-
-    let count_push = |out: &mut String, pos: &mut usize, last: &mut Option<char>, c: char| {
-        out.push(c);
-        *last = Some(c);
-        if c == '\t' {
-            *pos += 4;
-        } else if c != '\n' {
-            *pos += 1;
-        }
-    };
-
-    while i < chars.len() {
-        let c = chars[i];
-        if c != '<' {
-            // Entity?
-            if c == '&' {
-                if let Some((decoded, used)) = decode_entity(&chars[i..]) {
-                    for dc in decoded.chars() {
-                        if after_tag
-                            && dc.is_alphanumeric()
-                            && last_out.is_some_and(|l| l.is_alphanumeric())
-                        {
-                            count_push(&mut out, &mut pos, &mut last_out, ' ');
-                        }
-                        count_push(&mut out, &mut pos, &mut last_out, dc);
-                        after_tag = false;
-                    }
-                    i += used;
-                    continue;
-                }
-            }
-            if after_tag
-                && c.is_alphanumeric()
-                && last_out.is_some_and(|l| l.is_alphanumeric())
-            {
-                count_push(&mut out, &mut pos, &mut last_out, ' ');
-            }
-            count_push(&mut out, &mut pos, &mut last_out, c);
-            after_tag = false;
-            i += 1;
-            continue;
-        }
-        // A tag: find its end (comments run to -->).
-        if chars[i..].starts_with(&['<', '!', '-', '-']) {
-            match find_seq(&chars, i + 4, &['-', '-', '>']) {
-                Some(end) => {
-                    i = end + 3;
-                    after_tag = true;
-                    continue;
-                }
-                None => break,
-            }
-        }
-        let Some(rel) = chars[i..].iter().position(|&c| c == '>') else {
-            count_push(&mut out, &mut pos, &mut last_out, c);
-            i += 1;
-            continue;
-        };
-        let tag_raw: String = chars[i + 1..i + rel].iter().collect();
-        let tag = tag_raw.trim().to_lowercase();
-        let (closing, name_kind) = if let Some(rest) = tag.strip_prefix('/') {
-            (true, rest.trim().to_string())
-        } else {
-            (false, tag.clone())
-        };
-        let name = name_kind
-            .split(|c: char| c.is_whitespace() || c == '/')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        i += rel + 1;
-        after_tag = true;
-        match name.as_str() {
-            "style" | "script"
-                if !closing => {
-                    // Skip to the matching close tag.
-                    let closer = format!("</{name}>");
-                    let rest: String = chars[i..].iter().collect();
-                    match find_ci_str(&rest, &closer) {
-                        Some(at) => {
-                            i += rest[..at].chars().count() + closer.chars().count();
-                        }
-                        None => break,
-                    }
-                }
-            "font" => {
-                if closing {
-                    if let Some((color, start)) = font_stack.pop() {
-                        if let (Some(color), true) = (color, pos > start) {
-                            ranges.push((start, pos, TextRangeKind::Fg(color)));
-                        }
-                    }
-                } else {
-                    font_stack.push((parse_font_color(&tag), pos));
-                }
-            }
-            "details" => {
-                if closing {
-                    if let Some(start) = details_start.pop() {
-                        if pos > start {
-                            ranges.push((start, pos, TextRangeKind::Dim));
-                        }
-                    }
-                    details_depth = details_depth.saturating_sub(1);
-                    out.push('\n');
-                    last_out = Some('\n');
-                } else {
-                    details_depth += 1;
-                    details_start.push(pos);
-                    out.push('\n');
-                    last_out = Some('\n');
-                }
-            }
-            "br" => {
-                out.push('\n');
-                last_out = Some('\n');
-            }
-            "div" | "p" | "summary" | "li" | "tr" => {
-                out.push('\n');
-                last_out = Some('\n');
-            }
-            _ => {}
-        }
-        let _ = details_depth;
-    }
-    // Unclosed fonts/details still colour what they covered.
-    for (color, start) in font_stack.drain(..).rev() {
-        if let Some(color) = color {
-            if pos > start {
-                ranges.push((start, pos, TextRangeKind::Fg(color)));
-            }
-        }
-    }
-    for start in details_start.drain(..).rev() {
-        if pos > start {
-            ranges.push((start, pos, TextRangeKind::Dim));
-        }
-    }
-    let _ = pos;
-    compact_whitespace(&out, &ranges)
-}
-
-/// Compact the whitespace the unwrapped HTML leaves behind: runs of
-/// newlines/spaces collapse to one newline inside dimmed (tracker)
-/// regions and to at most two elsewhere (one blank line), leading and
-/// trailing runs are dropped, and ranges are remapped over the spaces
-/// removed (newlines are uncounted, so collapsing them never shifts a
-/// position). Tracker cards come out as tight lines instead of the
-/// airy stack of block boundaries plus source indentation.
-#[allow(dead_code)]
-fn compact_whitespace(text: &str, ranges: &[TextRange]) -> (String, Vec<TextRange>) {
-    let dims: Vec<(usize, usize)> = ranges
-        .iter()
-        .filter_map(|(s, e, k)| matches!(k, TextRangeKind::Dim).then_some((*s, *e)))
-        .collect();
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
-    let mut removals: Vec<(usize, usize)> = Vec::new(); // (counted pos at run start, spaces removed)
-    let mut pos = 0usize;
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\n' || c == ' ' {
-            let run_start = pos;
-            let mut newlines = 0usize;
-            let mut spaces = 0usize;
-            while i < chars.len() && (chars[i] == '\n' || chars[i] == ' ') {
-                if chars[i] == '\n' {
-                    newlines += 1;
-                } else {
-                    spaces += 1;
-                    pos += 1;
-                }
-                i += 1;
-            }
-            if newlines == 0 {
-                // Plain spaces between words: untouched.
-                for _ in 0..spaces {
-                    out.push(' ');
-                }
-                continue;
-            }
-            if out.is_empty() || i >= chars.len() {
-                removals.push((run_start, spaces));
-                continue;
-            }
-            let cap = if dims.iter().any(|(s, e)| run_start >= *s && run_start <= *e) {
-                1
-            } else {
-                2
-            };
-            for _ in 0..newlines.min(cap) {
-                out.push('\n');
-            }
-            if spaces > 0 {
-                removals.push((run_start, spaces));
-            }
-            continue;
-        }
-        out.push(c);
-        pos += if c == '\t' { 4 } else { 1 };
-        i += 1;
-    }
-    let map_pos = |p: usize| -> usize {
-        p - removals
-            .iter()
-            .filter(|(rp, _)| *rp < p)
-            .map(|(_, n)| *n)
-            .sum::<usize>()
-    };
-    let ranges2 = ranges
-        .iter()
-        .map(|(s, e, k)| (map_pos(*s), map_pos(*e), k.clone()))
-        .collect();
-    (out, ranges2)
-}
-
 pub(crate) fn find_seq(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
     if needle.is_empty() || chars.len() < needle.len() {
         return None;
     }
     (from..=chars.len() - needle.len()).find(|&i| &chars[i..i + needle.len()] == needle)
-}
-
-#[allow(dead_code)]
-fn find_ci_str(hay: &str, needle: &str) -> Option<usize> {
-    hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
-}
-
-#[allow(dead_code)]
-fn parse_font_color(tag: &str) -> Option<Color> {
-    // `font color="#rrggbb"` (quotes optional, single or double).
-    let lower = tag.to_lowercase();
-    let at = lower.find("color")?;
-    let rest = &lower[at + "color".len()..];
-    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
-    let rest = rest.trim_matches(|c| c == '"' || c == '\'');
-    let hex = rest.split(|c: char| c.is_whitespace() || c == '"').next()?;
-    let hex = hex.strip_prefix('#')?;
-    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-        Some(Color::Rgb(r, g, b))
-    } else if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        let d = |c: char| c.to_digit(16).map(|v| (v * 17) as u8);
-        let mut it = hex.chars();
-        Some(Color::Rgb(d(it.next()?)?, d(it.next()?)?, d(it.next()?)?))
-    } else {
-        None
-    }
 }
 
 pub(crate) fn decode_entity(chars: &[char]) -> Option<(String, usize)> {
@@ -1082,16 +832,13 @@ pub(crate) fn decode_entity(chars: &[char]) -> Option<(String, usize)> {
         "apos" | "#39" => "'".to_string(),
         "nbsp" => " ".to_string(),
         _ => {
-            if let Some(num) = body.strip_prefix('#') {
-                let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
-                    u32::from_str_radix(hex, 16).ok()?
-                } else {
-                    num.parse().ok()?
-                };
-                char::from_u32(code)?.to_string()
+            let num = body.strip_prefix('#')?;
+            let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                u32::from_str_radix(hex, 16).ok()?
             } else {
-                return None;
-            }
+                num.parse().ok()?
+            };
+            char::from_u32(code)?.to_string()
         }
     };
     Some((decoded, semi + 1))
@@ -1108,10 +855,13 @@ mod tests {
             "trimStrings": [], "placement": [2], "disabled": false,
             "markdownOnly": true, "promptOnly": false
         });
-        crate::preset::Preset::from_value(&json!({
-            "prompts": [],
-            "extensions": {"regex_scripts": [v]}
-        }), "T")
+        crate::preset::Preset::from_value(
+            &json!({
+                "prompts": [],
+                "extensions": {"regex_scripts": [v]}
+            }),
+            "T",
+        )
         .regex_scripts
         .into_iter()
         .next()
@@ -1169,7 +919,11 @@ mod tests {
 
     #[test]
     fn lookbehind_falls_back_to_fancy() {
-        let s = script("t", "/(?<!\\S)#([0-9a-f]{6})[ \\t]*(\"[^\"]*\")/gim", "<font color=\"#$1\">$2</font>");
+        let s = script(
+            "t",
+            "/(?<!\\S)#([0-9a-f]{6})[ \\t]*(\"[^\"]*\")/gim",
+            "<font color=\"#$1\">$2</font>",
+        );
         let e = RegexEngine::from_scripts(&[s]);
         assert!(e.errors.is_empty(), "{:?}", e.errors);
         assert_eq!(e.script_count(), 1);
@@ -1208,7 +962,10 @@ mod tests {
         // "hello"->"heo", "world"->"word"; the l's outside the match
         // (before/after the `!`s) are untouched — the old whole-input
         // pre-strip would have removed them everywhere.
-        assert_eq!(e.apply_display("l!hello@world!l", 2, Some(0)), "l!wordheo!l");
+        assert_eq!(
+            e.apply_display("l!hello@world!l", 2, Some(0)),
+            "l!wordheo!l"
+        );
     }
 
     #[test]
@@ -1227,7 +984,16 @@ mod tests {
         // The pool runs a normal fancy job.
         let re = fancy_regex::Regex::new(r"(\w+)@(\w+)").unwrap();
         assert_eq!(
-            fancy_via_pool(re, "a@b".to_string(), "$2@$1".to_string(), false, Vec::new(), Ctx::default(), MacroState::new()).as_deref(),
+            fancy_via_pool(
+                re,
+                "a@b".to_string(),
+                "$2@$1".to_string(),
+                false,
+                Vec::new(),
+                Ctx::default(),
+                MacroState::new()
+            )
+            .as_deref(),
             Some("b@a")
         );
         // With the breaker tripped (3 deadline misses), the script is
@@ -1238,7 +1004,10 @@ mod tests {
             .fancy_timeouts
             .store(MAX_FANCY_TIMEOUTS, std::sync::atomic::Ordering::Relaxed);
         let t0 = std::time::Instant::now();
-        assert_eq!(e.apply_display("say #ff0000 ok", 2, Some(0)), "say #ff0000 ok");
+        assert_eq!(
+            e.apply_display("say #ff0000 ok", 2, Some(0)),
+            "say #ff0000 ok"
+        );
         assert!(t0.elapsed() < std::time::Duration::from_millis(200));
     }
 
@@ -1259,72 +1028,6 @@ mod tests {
         let e = RegexEngine::from_scripts(&[s]);
         let big = "a".repeat(MAX_INPUT_CHARS + 1);
         assert_eq!(e.apply_display(&big, 2, Some(0)).len(), big.len());
-    }
-
-    #[test]
-    fn html_conversion_unwraps_and_colours() {
-        let html = "<style>.x{color:red}</style><details class=\"d\"><summary>Scene</summary><div>Region: Vale</div></details><font color=\"#7E8C54\">\"Hello.\"</font> &amp; bye";
-        let (text, ranges) = html_to_text(html);
-        assert!(!text.contains("color:red"), "{text}");
-        assert!(text.contains("Scene"), "{text}");
-        assert!(text.contains("Region: Vale"), "{text}");
-        assert!(text.contains("\"Hello.\" & bye"), "{text}");
-        let font = ranges
-            .iter()
-            .find(|(_, _, k)| matches!(k, TextRangeKind::Fg(Color::Rgb(0x7E, 0x8C, 0x54))))
-            .expect("font colour range");
-        assert_eq!(&text.chars().filter(|c| *c != '\n').collect::<String>()[font.0..font.1], "\"Hello.\"");
-        assert!(ranges.iter().any(|(_, _, k)| matches!(k, TextRangeKind::Dim)), "{ranges:?}");
-    }
-
-    #[test]
-    fn html_comments_and_unclosed_tags() {
-        let (text, _) = html_to_text("a <!-- hidden --> b <div>line");
-        assert_eq!(text, "a  b\nline");
-        let (text, ranges) = html_to_text("<font color=\"#f00\">red");
-        assert_eq!(text, "red");
-        assert_eq!(ranges, vec![(0, 3, TextRangeKind::Fg(Color::Rgb(255, 0, 0)))]);
-    }
-
-    #[test]
-    fn tracker_html_compacts_to_tight_lines() {
-        // Voyage-shaped HTML: nested details/divs with source newlines and
-        // indentation between every tag. The conversion must come out as
-        // tight lines (no blank lines inside the dimmed card), the glued
-        // inline boundaries gain a space, and the font range still covers
-        // exactly its quote afterwards.
-        let html = "<details class=\"voyage-main-header\">\n\
-            <summary><div><strong>The Inn, Vale</strong><span>Day 1 | Morning</span></div></summary>\n\
-            <div>\n\
-            <details><summary>Scene Details</summary><div>\n\
-            <details><summary>NPCs:</summary><div>Tarpi</div></details>\n\
-            <details><summary>Tasks:</summary><div>Do the thing</div></details>\n\
-            </div></details>\n\
-            </div></details>\n\
-            <div><font color=\"#ff0000\">\"Evening.\"</font> she said.\n\n\n\
-            Second paragraph stays.</div>";
-        let (text, ranges) = html_to_text(html);
-        let card_end = text.find("\"Evening.\"").unwrap();
-        assert!(!text[..card_end].contains("\n\n"), "no blank lines inside the card: {text:?}");
-        assert!(text.contains("Vale Day 1"), "glued inline boundary spaced: {text:?}");
-        assert!(text.contains("NPCs:"), "{text:?}");
-        assert!(text.contains("Tarpi"), "{text:?}");
-        assert!(text.contains("Tasks:"), "{text:?}");
-        // The dim range still spans the card and nothing after it.
-        let dim = ranges
-            .iter()
-            .filter(|(_, _, k)| matches!(k, TextRangeKind::Dim))
-            .max_by_key(|(s, e, _)| e - s)
-            .expect("outer dim range");
-        let plain: String = text.chars().filter(|c| *c != '\n').collect();
-        assert_eq!(&plain[dim.0..dim.1], "The Inn, Vale Day 1 | MorningScene DetailsNPCs:TarpiTasks:Do the thing", "dim content: {:?}", &plain[dim.0..dim.1]);
-        // The font range still covers exactly the quote.
-        let font = ranges
-            .iter()
-            .find(|(_, _, k)| matches!(k, TextRangeKind::Fg(Color::Rgb(255, 0, 0))))
-            .expect("font range");
-        assert_eq!(&plain[font.0..font.1], "\"Evening.\"");
-        assert!(text.contains("Second paragraph stays."), "{text:?}");
     }
 
     #[test]
@@ -1351,7 +1054,11 @@ mod tests {
         // size caps refuse it). Refuse it up front instead.
         assert_eq!(max_quantifier_bound(r"[\s\S]{0,30000}?"), 30000);
         assert_eq!(max_quantifier_bound(r"a{2,5}b{3}c{4,}"), 5);
-        assert_eq!(max_quantifier_bound(r"[{99999}]x"), 0, "in a class it is literal");
+        assert_eq!(
+            max_quantifier_bound(r"[{99999}]x"),
+            0,
+            "in a class it is literal"
+        );
         assert_eq!(max_quantifier_bound(r"no bounds"), 0);
         let s = script("big", r"/[\s\S]{0,30000}?END/g", "");
         let t = std::time::Instant::now();
@@ -1360,7 +1067,11 @@ mod tests {
             Ok(_) => panic!("oversized bound must be refused"),
         };
         assert!(err.contains("quantifier bound"), "{err}");
-        assert!(t.elapsed().as_millis() < 100, "refused fast: {:?}", t.elapsed());
+        assert!(
+            t.elapsed().as_millis() < 100,
+            "refused fast: {:?}",
+            t.elapsed()
+        );
         // Ordinary bounds still compile.
         assert!(compile_one(&script("ok", r"/a{0,2000}?b/g", "")).is_ok());
     }
@@ -1413,7 +1124,10 @@ mod tests {
         let e = RegexEngine::from_scripts(&[s]);
         // Find raw macro expands to user/char; trimStrings macros are
         // substituted before removing from the matched group.
-        assert_eq!(e.apply_display_with("hi Bo-Al!", 2, Some(0), &c), "hi <Bo->!");
+        assert_eq!(
+            e.apply_display_with("hi Bo-Al!", 2, Some(0), &c),
+            "hi <Bo->!"
+        );
         // Replacement macros are expanded after group substitution.
         let mut r = script("r", "/Bo/", "[{{char}}]");
         r.markdown_only = true;
@@ -1435,7 +1149,10 @@ mod tests {
         f.prompt_only = false;
         f.substitute_regex = 1;
         let e3 = RegexEngine::from_scripts(&[f]);
-        assert_eq!(e3.apply_display_with("y Bo Bo", 2, Some(0), &c), "y [Al] [Al]");
+        assert_eq!(
+            e3.apply_display_with("y Bo Bo", 2, Some(0), &c),
+            "y [Al] [Al]"
+        );
     }
 
     #[test]
@@ -1448,7 +1165,6 @@ mod tests {
         assert_eq!(e.apply_prompt("a dragon", 5, None), "a wyrm");
         assert_eq!(e.apply_prompt("a dragon", 4, None), "a dragon");
     }
-
 
     #[test]
     fn dynamic_substitute_regex_flags_and_variable_macros() {
@@ -1472,10 +1188,16 @@ mod tests {
         v.trim_strings = vec!["{{getvar::trim}}".into()];
         let e = RegexEngine::from_scripts(&[v]);
         let mut state = MacroState::from_lists(
-            &[("on".into(), "1".into()), ("v".into(), "V".into()), ("trim".into(), "x".into())],
+            &[
+                ("on".into(), "1".into()),
+                ("v".into(), "V".into()),
+                ("trim".into(), "x".into()),
+            ],
             &[],
         );
-        assert_eq!(e.apply_prompt_state("xax", 2, Some(0), &c, &mut state), "xON-Vx");
+        assert_eq!(
+            e.apply_prompt_state("xax", 2, Some(0), &c, &mut state),
+            "xON-Vx"
+        );
     }
-
 }

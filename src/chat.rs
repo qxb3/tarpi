@@ -97,7 +97,6 @@ impl std::ops::IndexMut<&str> for Message {
     }
 }
 
-
 /// Typed metadata of a chat header (`chat_metadata` inside the first line).
 ///
 /// Unknown fields stay inside the private wrapped value so a round trip keeps
@@ -147,7 +146,12 @@ impl ChatMetadata {
         if !self.inner.is_object() {
             self.inner = json!({});
         }
-        if !self.inner.get("chat_metadata").map(|m| m.is_object()).unwrap_or(false) {
+        if !self
+            .inner
+            .get("chat_metadata")
+            .map(|m| m.is_object())
+            .unwrap_or(false)
+        {
             self.inner["chat_metadata"] = json!({});
         }
         self.inner
@@ -157,7 +161,9 @@ impl ChatMetadata {
     }
 
     pub fn get_str(&self, key: &str) -> String {
-        self.meta().map(|m| jstr(&Value::Object(m.clone()), key)).unwrap_or_default()
+        self.meta()
+            .map(|m| jstr(&Value::Object(m.clone()), key))
+            .unwrap_or_default()
     }
 
     pub fn get_i64(&self, key: &str, default: i64) -> i64 {
@@ -173,18 +179,15 @@ impl ChatMetadata {
     }
 
     pub fn set_str(&mut self, key: &str, value: &str) {
-        self.ensure_metadata()
-            .insert(key.to_string(), json!(value));
+        self.ensure_metadata().insert(key.to_string(), json!(value));
     }
 
     pub fn set_i64(&mut self, key: &str, value: i64) {
-        self.ensure_metadata()
-            .insert(key.to_string(), json!(value));
+        self.ensure_metadata().insert(key.to_string(), json!(value));
     }
 
     pub fn set_bool(&mut self, key: &str, value: bool) {
-        self.ensure_metadata()
-            .insert(key.to_string(), json!(value));
+        self.ensure_metadata().insert(key.to_string(), json!(value));
     }
 
     /// ST-style local variables (`chat_metadata.variables`), ordered by key.
@@ -253,7 +256,11 @@ impl ChatMetadata {
     #[cfg(test)]
     pub fn integrity(&self) -> Option<String> {
         let v = self.get_str("integrity");
-        if v.is_empty() { None } else { Some(v) }
+        if v.is_empty() {
+            None
+        } else {
+            Some(v)
+        }
     }
 
     pub fn refresh_integrity(&mut self) {
@@ -320,7 +327,9 @@ const BACKUP_TAG: &str = "_before-summary";
 pub fn is_summary_backup(id: &str) -> bool {
     let l = id.to_ascii_lowercase();
     match l.rfind(BACKUP_TAG) {
-        Some(i) => l[i + BACKUP_TAG.len()..].chars().all(|c| c.is_ascii_digit()),
+        Some(i) => l[i + BACKUP_TAG.len()..]
+            .chars()
+            .all(|c| c.is_ascii_digit()),
         None => false,
     }
 }
@@ -392,30 +401,20 @@ impl ChatState {
         &self.messages
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn message_count(&self) -> usize {
         self.messages.len()
-    }
-
-    #[allow(dead_code)]
-    pub fn message(&self, idx: usize) -> Option<&Message> {
-        self.messages.get(idx)
     }
 
     pub fn message_mut(&mut self, idx: usize) -> Option<&mut Message> {
         self.messages.get_mut(idx)
     }
 
-    #[allow(dead_code)]
-    pub fn first_message(&self) -> Option<&Message> {
-        self.messages.first()
-    }
-
     pub fn first_message_mut(&mut self) -> Option<&mut Message> {
         self.messages.first_mut()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn last_message(&self) -> Option<&Message> {
         self.messages.last()
     }
@@ -1021,10 +1020,9 @@ pub fn strip_overlap<'a>(orig: &str, chunk: &'a str) -> &'a str {
             let pos = tail_start + off;
             c.is_alphabetic()
                 && (pos == 0
-                    || orig[..pos]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|p| p.is_whitespace() || matches!(p, '"' | '*' | '\u{201c}' | '(')))
+                    || orig[..pos].chars().next_back().is_some_and(|p| {
+                        p.is_whitespace() || matches!(p, '"' | '*' | '\u{201c}' | '(')
+                    }))
         })
         .map(|(off, _)| tail_start + off)
         .collect();
@@ -1160,9 +1158,14 @@ mod tests {
 
     #[test]
     fn only_a_model_reply_counts_as_generated() {
-        assert!(!is_generated(&greeting_message("Tarpi", &["Hello".to_string()])));
+        assert!(!is_generated(&greeting_message(
+            "Tarpi",
+            &["Hello".to_string()]
+        )));
         assert!(!is_generated(&user_message("Me", "one")));
-        assert!(is_generated(&assistant_message("Tarpi", "two", "m", "t0", "t1")));
+        assert!(is_generated(&assistant_message(
+            "Tarpi", "two", "m", "t0", "t1"
+        )));
     }
 
     #[test]
@@ -1317,7 +1320,10 @@ mod tests {
         m.set_variables(&[("b".into(), "2".into()), ("a".into(), "1".into())]);
         assert_eq!(
             m.variables(),
-            vec![("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())]
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "2".to_string())
+            ]
         );
         let v = m.to_value();
         assert_eq!(v["chat_metadata"]["variables"]["a"], json!("1"));
@@ -1325,7 +1331,6 @@ mod tests {
         assert!(m.variables().is_empty());
         assert!(m.to_value()["chat_metadata"].get("variables").is_none());
     }
-
 
     #[test]
     fn set_variables_preserves_imported_non_string_values() {
@@ -1350,8 +1355,12 @@ mod tests {
         // Changed values become strings again.
         let changed = vec![("num".to_string(), "6".to_string())];
         m.set_variables(&changed);
-        assert_eq!(m.to_value()["chat_metadata"]["variables"]["num"], json!("6"));
-        assert!(m.to_value()["chat_metadata"]["variables"].get("arr").is_none());
+        assert_eq!(
+            m.to_value()["chat_metadata"]["variables"]["num"],
+            json!("6")
+        );
+        assert!(m.to_value()["chat_metadata"]["variables"]
+            .get("arr")
+            .is_none());
     }
-
 }

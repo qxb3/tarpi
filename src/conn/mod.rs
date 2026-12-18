@@ -20,14 +20,14 @@
 pub mod chatcompletion;
 pub mod llamacpp;
 pub mod ollama;
-mod openai_compat;
 pub mod openai;
+mod openai_compat;
 pub mod openrouter;
 
 use crate::api::short;
 use crate::gen::{GenEvent, GenMsg};
-use crate::prompt::ChatMsg;
 use crate::leakguard::LeakGuard;
+use crate::prompt::ChatMsg;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -48,9 +48,15 @@ pub enum ParamKind {
         default: f64,
     },
     /// A whole number typed in (no sensible slider range), e.g. a seed.
-    Number { default: i64 },
-    Toggle { default: bool },
-    Text { default: &'static str },
+    Number {
+        default: i64,
+    },
+    Toggle {
+        default: bool,
+    },
+    Text {
+        default: &'static str,
+    },
 }
 
 /// One setting of a connection kind.
@@ -164,6 +170,55 @@ pub fn value_of(params: &Map<String, Value>, d: &ParamDef) -> Value {
 
 pub fn text_of(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
+}
+
+/// Shorthand for a [`ParamKind::Slider`] setting.
+pub(super) const fn slider(min: f64, max: f64, step: f64, default: f64) -> ParamKind {
+    ParamKind::Slider {
+        min,
+        max,
+        step,
+        default,
+    }
+}
+
+/// Shorthand for one provider setting.
+pub(super) const fn p(
+    key: &'static str,
+    label: &'static str,
+    group: &'static str,
+    help: &'static str,
+    kind: ParamKind,
+) -> ParamDef {
+    ParamDef {
+        key,
+        label,
+        group,
+        help,
+        kind,
+    }
+}
+
+/// A whole-number setting from `params`, or `fallback` when absent/invalid.
+pub(super) fn int_setting(
+    defs: &[ParamDef],
+    params: &Map<String, Value>,
+    key: &str,
+    fallback: i64,
+) -> i64 {
+    defs.iter()
+        .find(|d| d.key == key)
+        .and_then(|d| value_of(params, d).as_f64())
+        .map(|x| x.round() as i64)
+        .unwrap_or(fallback)
+}
+
+/// The provider's `stream` toggle (default on when it has no such setting).
+pub(super) fn streaming_setting(defs: &[ParamDef], params: &Map<String, Value>) -> bool {
+    defs.iter()
+        .find(|d| d.key == "stream")
+        .map(|d| value_of(params, d).as_bool().unwrap_or(true))
+        .unwrap_or(true)
 }
 
 /// The model a connection is set to: its `model` setting, trimmed. Empty
@@ -446,7 +501,10 @@ pub(crate) fn reasoning_of_entry(m: &Value) -> Option<bool> {
                 .any(|v| matches!(v.as_str(), Some("reasoning" | "reasoning_effort"))),
         );
     }
-    if let Some(b) = m.pointer("/capabilities/reasoning").and_then(|v| v.as_bool()) {
+    if let Some(b) = m
+        .pointer("/capabilities/reasoning")
+        .and_then(|v| v.as_bool())
+    {
         return Some(b);
     }
     None
@@ -700,7 +758,13 @@ impl Store {
             .connections
             .iter()
             .find(|c| c.name == self.active)
-            .or_else(|| if self.active.is_empty() { self.connections.first() } else { None })?;
+            .or_else(|| {
+                if self.active.is_empty() {
+                    self.connections.first()
+                } else {
+                    None
+                }
+            })?;
         c.provider()?;
         Some(c.clone())
     }
@@ -731,7 +795,6 @@ impl crate::store::SingleFileStored for Store {
         Ok(self.to_text()?.into_bytes())
     }
 }
-
 
 // ---------------------------------------------------------- settings glue
 
@@ -902,7 +965,11 @@ struct GenSink {
 }
 
 impl GenSink {
-    fn new(tx: Sender<GenMsg>, id: u64, stats: Option<std::sync::Arc<crate::services::Stats>>) -> GenSink {
+    fn new(
+        tx: Sender<GenMsg>,
+        id: u64,
+        stats: Option<std::sync::Arc<crate::services::Stats>>,
+    ) -> GenSink {
         GenSink {
             tx,
             id,
@@ -928,9 +995,7 @@ impl GenSink {
             _ => {}
         }
         self.pending.push(ev);
-        if self.pending_bytes >= GEN_FLUSH_BYTES
-            || self.last_flush.elapsed() >= GEN_FLUSH_AFTER
-        {
+        if self.pending_bytes >= GEN_FLUSH_BYTES || self.last_flush.elapsed() >= GEN_FLUSH_AFTER {
             self.flush().await;
         }
     }
@@ -1124,7 +1189,13 @@ async fn run_inner(
             .ok()
             .and_then(|v| p.error_in(&v))
             .unwrap_or_else(|| short(&text, 300));
-        bail!("{}: {} ({}){}", p.label(), detail, status, status_hint(status));
+        bail!(
+            "{}: {} ({}){}",
+            p.label(),
+            detail,
+            status,
+            status_hint(status)
+        );
     }
 
     if !req.stream {
@@ -1255,17 +1326,22 @@ async fn run_inner(
                                 match o {
                                     Piece::Text(t)
                                         if !t.is_empty()
-                                            && send_guarded(&mut sink, &mut guard, &t, &mut held_tokens).await
-                                        => {
-                                            // The model began writing a turn marker: the reply
-                                            // ends here. Returning drops the connection, which
-                                            // tells the server to stop generating.
-                                            return Ok(());
-                                        }
-                                    Piece::Reason(r)
-                                        if req.extract_think && !r.is_empty() => {
-                                            sink.push(GenEvent::Reason(r)).await;
-                                        }
+                                            && send_guarded(
+                                                &mut sink,
+                                                &mut guard,
+                                                &t,
+                                                &mut held_tokens,
+                                            )
+                                            .await =>
+                                    {
+                                        // The model began writing a turn marker: the reply
+                                        // ends here. Returning drops the connection, which
+                                        // tells the server to stop generating.
+                                        return Ok(());
+                                    }
+                                    Piece::Reason(r) if req.extract_think && !r.is_empty() => {
+                                        sink.push(GenEvent::Reason(r)).await;
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1316,14 +1392,19 @@ async fn run_inner(
                                 match o {
                                     Piece::Text(t)
                                         if !t.is_empty()
-                                            && send_guarded(&mut sink, &mut guard, &t, &mut held_tokens).await
-                                        => {
-                                            return Ok(());
-                                        }
-                                    Piece::Reason(r)
-                                        if req.extract_think && !r.is_empty() => {
-                                            sink.push(GenEvent::Reason(r)).await;
-                                        }
+                                            && send_guarded(
+                                                &mut sink,
+                                                &mut guard,
+                                                &t,
+                                                &mut held_tokens,
+                                            )
+                                            .await =>
+                                    {
+                                        return Ok(());
+                                    }
+                                    Piece::Reason(r) if req.extract_think && !r.is_empty() => {
+                                        sink.push(GenEvent::Reason(r)).await;
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1331,10 +1412,9 @@ async fn run_inner(
                         // Provider-reported reasoning is always
                         // surfaced (the app decides storage/display);
                         // only <think>-tag splitting above is preset-gated.
-                        Piece::Reason(r)
-                            if !r.is_empty() => {
-                                sink.push(GenEvent::Reason(r)).await;
-                            }
+                        Piece::Reason(r) if !r.is_empty() => {
+                            sink.push(GenEvent::Reason(r)).await;
+                        }
                         Piece::Error(e) => bail!("{}", e),
                         _ => {}
                     }
@@ -1359,10 +1439,9 @@ async fn run_inner(
                         held_tokens = 0;
                     }
                 }
-                Piece::Reason(r)
-                    if !r.is_empty() => {
-                        sink.push(GenEvent::Reason(r)).await;
-                    }
+                Piece::Reason(r) if !r.is_empty() => {
+                    sink.push(GenEvent::Reason(r)).await;
+                }
                 _ => {}
             }
         }
@@ -1433,9 +1512,20 @@ mod gen_sink_tests {
                 _ => panic!("unexpected event"),
             }
         }
-        assert_eq!(got, (0..10).map(|i| format!("piece{i} ")).collect::<String>());
-        assert!(stats.summary().contains("gen_chunks_in=10"), "{}", stats.summary());
-        assert!(stats.summary().contains("gen_batches_out=1"), "{}", stats.summary());
+        assert_eq!(
+            got,
+            (0..10).map(|i| format!("piece{i} ")).collect::<String>()
+        );
+        assert!(
+            stats.summary().contains("gen_chunks_in=10"),
+            "{}",
+            stats.summary()
+        );
+        assert!(
+            stats.summary().contains("gen_batches_out=1"),
+            "{}",
+            stats.summary()
+        );
     }
 
     #[tokio::test]
@@ -1443,13 +1533,15 @@ mod gen_sink_tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let mut sink = GenSink::new(tx, 5, None);
         // One flush fills the single slot.
-        sink.push(GenEvent::Chunk("x".repeat(GEN_FLUSH_BYTES), 1)).await;
+        sink.push(GenEvent::Chunk("x".repeat(GEN_FLUSH_BYTES), 1))
+            .await;
         // The next flush must wait for the consumer (would hang without drain).
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let producer = {
             let done = done.clone();
             async move {
-                sink.push(GenEvent::Chunk("y".repeat(GEN_FLUSH_BYTES), 1)).await;
+                sink.push(GenEvent::Chunk("y".repeat(GEN_FLUSH_BYTES), 1))
+                    .await;
                 sink.flush().await;
                 done.store(true, std::sync::atomic::Ordering::SeqCst);
                 sink
@@ -1468,7 +1560,6 @@ mod gen_sink_tests {
         let second = rx.recv().await.unwrap();
         assert_eq!(second.0, 5);
     }
-
 }
 
 /// How long to keep listening for the usage report once the text has ended.
@@ -1513,7 +1604,13 @@ pub async fn probe(http: &reqwest::Client, c: &Connection) -> Result<Info> {
                 .ok()
                 .and_then(|v| p.error_in(&v))
                 .unwrap_or_else(|| short(&text, 120));
-            last = Some(anyhow!("{} returned {}{}: {}", path, status, status_hint(status), detail));
+            last = Some(anyhow!(
+                "{} returned {}{}: {}",
+                path,
+                status,
+                status_hint(status),
+                detail
+            ));
             continue;
         }
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1547,7 +1644,13 @@ pub async fn list_models(http: &reqwest::Client, c: &Connection) -> Result<Vec<M
             .ok()
             .and_then(|v| p.error_in(&v))
             .unwrap_or_else(|| short(&text, 120));
-        bail!("{} returned {}{}: {}", src.path, status, status_hint(status), detail);
+        bail!(
+            "{} returned {}{}: {}",
+            src.path,
+            status,
+            status_hint(status),
+            detail
+        );
     }
     let v: Value = serde_json::from_str(&text)
         .with_context(|| format!("unexpected response: {}", short(&text, 120)))?;
@@ -1587,7 +1690,10 @@ fn split_host(url: &str) -> Option<(String, String)> {
             None => (auth, ""),
         }
     };
-    Some((host.to_string(), format!("{}://{{}}{}{}", scheme, port, path)))
+    Some((
+        host.to_string(),
+        format!("{}://{{}}{}{}", scheme, port, path),
+    ))
 }
 
 fn is_this_machine(host: &str) -> bool {
@@ -1651,22 +1757,46 @@ mod remote_host_tests {
 
     #[test]
     fn this_machine_becomes_the_serve_host() {
-        assert_eq!(with_remote_host("http://0.0.0.0:8080", "192.168.1.20"), "http://192.168.1.20:8080");
-        assert_eq!(with_remote_host("http://127.0.0.1:8080", "192.168.1.20"), "http://192.168.1.20:8080");
-        assert_eq!(with_remote_host("http://localhost:8080/x", "pc.local"), "http://pc.local:8080/x");
-        assert_eq!(with_remote_host("http://[::1]:8080", "192.168.1.20"), "http://192.168.1.20:8080");
-        assert_eq!(with_remote_host("http://localhost", "pc.local"), "http://pc.local");
+        assert_eq!(
+            with_remote_host("http://0.0.0.0:8080", "192.168.1.20"),
+            "http://192.168.1.20:8080"
+        );
+        assert_eq!(
+            with_remote_host("http://127.0.0.1:8080", "192.168.1.20"),
+            "http://192.168.1.20:8080"
+        );
+        assert_eq!(
+            with_remote_host("http://localhost:8080/x", "pc.local"),
+            "http://pc.local:8080/x"
+        );
+        assert_eq!(
+            with_remote_host("http://[::1]:8080", "192.168.1.20"),
+            "http://192.168.1.20:8080"
+        );
+        assert_eq!(
+            with_remote_host("http://localhost", "pc.local"),
+            "http://pc.local"
+        );
     }
 
     #[test]
     fn other_hosts_are_left_alone() {
-        assert_eq!(with_remote_host("http://10.0.0.5:8080", "192.168.1.20"), "http://10.0.0.5:8080");
-        assert_eq!(with_remote_host("https://api.example.com", "192.168.1.20"), "https://api.example.com");
+        assert_eq!(
+            with_remote_host("http://10.0.0.5:8080", "192.168.1.20"),
+            "http://10.0.0.5:8080"
+        );
+        assert_eq!(
+            with_remote_host("https://api.example.com", "192.168.1.20"),
+            "https://api.example.com"
+        );
     }
 
     #[test]
     fn host_of_the_serve_address() {
-        assert_eq!(split_host("http://192.168.1.20:7878").unwrap().0, "192.168.1.20");
+        assert_eq!(
+            split_host("http://192.168.1.20:7878").unwrap().0,
+            "192.168.1.20"
+        );
         assert_eq!(split_host("http://[fe80::1]:7878").unwrap().0, "[fe80::1]");
     }
 }
@@ -1728,13 +1858,20 @@ mod usage_line_tests {
                 continue;
             }
             let (t, r) = run(&[&full[..at], &full[at..]]);
-            assert_eq!((t.as_str(), r.as_str()), ("Hi  there.", "secret plan"), "split at {at}");
+            assert_eq!(
+                (t.as_str(), r.as_str()),
+                ("Hi  there.", "secret plan"),
+                "split at {at}"
+            );
         }
         // One char at a time.
-        let chars: Vec<&str> = full.chars().map(|c| {
-            // SAFETY of lifetimes: leak is fine in a test
-            Box::leak(c.to_string().into_boxed_str()) as &str
-        }).collect();
+        let chars: Vec<&str> = full
+            .chars()
+            .map(|c| {
+                // SAFETY of lifetimes: leak is fine in a test
+                Box::leak(c.to_string().into_boxed_str()) as &str
+            })
+            .collect();
         let (t, r) = run(&chars);
         assert_eq!((t.as_str(), r.as_str()), ("Hi  there.", "secret plan"));
         // Unclosed think runs to the end; a never-completed partial tag is text.

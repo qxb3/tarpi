@@ -185,11 +185,7 @@ impl PosEdit {
         };
         self.note = None;
         let n = n as i64;
-        let next = if self.fresh {
-            n
-        } else {
-            self.depth * 10 + n
-        };
+        let next = if self.fresh { n } else { self.depth * 10 + n };
         self.depth = if next > MAX_DEPTH { n } else { next };
         self.fresh = false;
     }
@@ -221,10 +217,9 @@ impl PosEdit {
                 self.depth = 0;
                 self.fresh = true;
             }
-            KeyCode::Char(c) if c.is_ascii_digit() && !ctrl && !alt
-                && self.sel == Row::Depth => {
-                    self.digit(c);
-                }
+            KeyCode::Char(c) if c.is_ascii_digit() && !ctrl && !alt && self.sel == Row::Depth => {
+                self.digit(c);
+            }
             KeyCode::Backspace if self.sel == Row::Depth => {
                 self.depth /= 10;
                 self.fresh = false;
@@ -372,6 +367,9 @@ mod tests {
         let mut e = edit(IN_PROMPT);
         assert!(matches!(e.handle_key(key(KeyCode::Enter)), Action::Save));
         assert!(matches!(e.handle_key(key(KeyCode::Esc)), Action::Cancel));
-        assert!(matches!(e.handle_key(key(KeyCode::Char('q'))), Action::Cancel));
+        assert!(matches!(
+            e.handle_key(key(KeyCode::Char('q'))),
+            Action::Cancel
+        ));
     }
 }

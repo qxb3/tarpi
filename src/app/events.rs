@@ -60,7 +60,9 @@ impl App {
         // Typing or moving the cursor brings the box back to the cursor.
         self.ui.pointer.clear_input_scroll();
         // The path menu only lives while the box holds an `/import` path.
-        if self.ui.path.is_open() && crate::pathcomp::typed_arg(&self.chat_session.input.text).is_none() {
+        if self.ui.path.is_open()
+            && crate::pathcomp::typed_arg(&self.chat_session.input.text).is_none()
+        {
             self.ui.path.set_open(false);
         }
         if let Some(modal) = self.ui.windows.active_modal() {
@@ -83,15 +85,15 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::types::{Outcome, Pending};
+    use super::*;
+    use crate::character::Character;
     use crate::chat;
+    use crate::chat::ChatState;
     use crate::gen::GenEvent;
     use crate::services::Stamp;
-    use std::time::{Duration, Instant};
-    use crate::chat::ChatState;
-    use crate::character::Character;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::time::{Duration, Instant};
 
     fn app() -> App {
         let chat = ChatState::from_parts(
@@ -108,15 +110,21 @@ mod tests {
     async fn typing_goes_straight_to_the_bottom() {
         let mut a = app();
         a.chat_session.scroll = 40;
-        a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+            .await;
         assert_eq!(a.chat_session.input.text, "x");
-        assert_eq!(a.chat_session.scroll, 0, "typing goes straight to the newest message");
+        assert_eq!(
+            a.chat_session.scroll, 0,
+            "typing goes straight to the newest message"
+        );
         // Backspace (editing without inserting) engages the composer too.
         a.chat_session.scroll = 40;
-        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+            .await;
         assert_eq!(a.chat_session.scroll, 0);
         // PageUp still scrolls up from there.
-        a.on_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
+            .await;
         assert!(a.chat_session.scroll > 0, "PageUp still scrolls up");
     }
 
@@ -132,7 +140,10 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         a.on_mouse(ev).await;
-        assert_eq!(a.chat_session.scroll, 0, "clicking the indicator jumps to the bottom");
+        assert_eq!(
+            a.chat_session.scroll, 0,
+            "clicking the indicator jumps to the bottom"
+        );
     }
 
     #[tokio::test]
@@ -147,7 +158,7 @@ mod tests {
             .unwrap();
         let src = format!(
             "data:image/png;name=clicktest;base64,{}",
-            crate::imgproto::b64(&png)
+            crate::base64::encode(&png)
         );
         let _ = crate::inlineimg::resolve(&src);
         let loaded = crate::inlineimg::decode_bytes(src.clone(), &png).unwrap();
@@ -168,12 +179,15 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         use crossterm::event::{MouseButton, MouseEventKind};
-        a.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left))).await;
-        a.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left))).await;
+        a.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left)))
+            .await;
+        a.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left)))
+            .await;
         let modal = a.ui.windows.image_modal().expect("image viewer opened");
         assert_eq!(modal.title, "bowl");
         // A click inside the viewer closes it again.
-        a.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left))).await;
+        a.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left)))
+            .await;
         assert!(a.ui.windows.image_modal().is_none());
     }
 
@@ -188,19 +202,38 @@ mod tests {
         // A chunk arrives: the revealed text lands in the box live.
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Chunk("world".to_string(), 1)))
             .await;
-        assert_eq!(a.chat_session.input.text, "hello world", "streamed straight into the box");
+        assert_eq!(
+            a.chat_session.input.text, "hello world",
+            "streamed straight into the box"
+        );
         assert!(a.runtime.jobs.is_generating(), "still generating");
         // Typing and paste are disabled while it processes.
-        a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).await;
-        assert_eq!(a.chat_session.input.text, "hello world", "typing ignored while impersonating");
-        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+            .await;
+        assert_eq!(
+            a.chat_session.input.text, "hello world",
+            "typing ignored while impersonating"
+        );
+        a.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+            .await;
         assert_eq!(a.chat_session.input.text, "hello world");
-        a.on_event(crossterm::event::Event::Paste("!".to_string())).await;
-        assert_eq!(a.chat_session.input.text, "hello world", "paste ignored while impersonating");
+        a.on_event(crossterm::event::Event::Paste("!".to_string()))
+            .await;
+        assert_eq!(
+            a.chat_session.input.text, "hello world",
+            "paste ignored while impersonating"
+        );
         // Esc still stops it, keeping the partial text in the box.
-        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
-        assert!(!a.runtime.jobs.is_generating(), "Esc stopped the impersonation");
-        assert_eq!(a.chat_session.input.text, "hello world", "partial impersonation kept");
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .await;
+        assert!(
+            !a.runtime.jobs.is_generating(),
+            "Esc stopped the impersonation"
+        );
+        assert_eq!(
+            a.chat_session.input.text, "hello world",
+            "partial impersonation kept"
+        );
     }
 
     #[tokio::test]
@@ -214,7 +247,10 @@ mod tests {
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Error("boom".to_string())))
             .await;
         assert!(!a.runtime.jobs.is_generating());
-        assert_eq!(a.chat_session.input.text, "my draft", "failure restores the draft");
+        assert_eq!(
+            a.chat_session.input.text, "my draft",
+            "failure restores the draft"
+        );
     }
 
     #[test]
@@ -230,7 +266,8 @@ mod tests {
         assert_eq!(a.clean_continuation("Hello there.", "Hello there."), None);
         // A plain continuation joins as before.
         assert_eq!(
-            a.clean_continuation("Hello there.", "How are you?").as_deref(),
+            a.clean_continuation("Hello there.", "How are you?")
+                .as_deref(),
             Some("Hello there. How are you?")
         );
         // Cut at a word boundary: a space, not welded words (`myHer`).
@@ -241,7 +278,8 @@ mod tests {
         );
         // Cut mid-word: no space.
         assert_eq!(
-            a.clean_continuation("the letter insi", "de was dated").as_deref(),
+            a.clean_continuation("the letter insi", "de was dated")
+                .as_deref(),
             Some("the letter inside was dated")
         );
         assert_eq!(
@@ -256,7 +294,8 @@ mod tests {
             Some("*A gasp as he shifts \"-I'll take you anywhere.")
         );
         assert_eq!(
-            a.clean_continuation("born in", "2007, in the spring").as_deref(),
+            a.clean_continuation("born in", "2007, in the spring")
+                .as_deref(),
             Some("born in 2007, in the spring")
         );
         // The reported weld: a following word after a complete word.
@@ -304,7 +343,10 @@ mod tests {
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
             .collect();
-        assert!(shown.contains("Her nails scrape"), "display joins at the word boundary: {shown:.100}");
+        assert!(
+            shown.contains("Her nails scrape"),
+            "display joins at the word boundary: {shown:.100}"
+        );
         // (The display's auto-closer is consumed as the italic delimiter
         // by styling, so it never appears as a literal span; the finish
         // assert below pins the saved text, closer included.)
@@ -320,7 +362,8 @@ mod tests {
     async fn shift_enter_adds_a_new_line_in_insert_mode() {
         let mut a = app();
         a.chat_session.input.insert_str("ab");
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
+            .await;
         assert_eq!(a.chat_session.input.text, "ab\n");
         assert_eq!(a.chat_session.input.cursor, 3);
     }
@@ -329,7 +372,8 @@ mod tests {
     async fn plain_enter_never_adds_a_new_line() {
         let mut a = app();
         a.chat_session.input.insert_str("ab");
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
         assert!(!a.chat_session.input.text.contains('\n'));
     }
 
@@ -337,7 +381,8 @@ mod tests {
     async fn ctrl_j_no_longer_adds_a_new_line() {
         let mut a = app();
         a.chat_session.input.insert_str("ab");
-        a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)).await;
+        a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))
+            .await;
         assert_eq!(a.chat_session.input.text, "ab");
     }
 
@@ -345,11 +390,16 @@ mod tests {
     async fn ctrl_c_clears_a_non_empty_box_instead_of_quitting() {
         let mut a = app();
         a.chat_session.input.insert_str("a draft to keep");
-        a.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).await;
+        a.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .await;
         assert_eq!(a.chat_session.input.text, "");
-        assert!(!a.runtime.should_quit, "Ctrl+C cleared the box instead of quitting");
+        assert!(
+            !a.runtime.should_quit,
+            "Ctrl+C cleared the box instead of quitting"
+        );
         // An empty box still quits on Ctrl+C.
-        a.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)).await;
+        a.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .await;
         assert!(a.runtime.should_quit);
     }
 
@@ -358,7 +408,8 @@ mod tests {
         let mut a = app();
         a.chat_session.input.insert_str("ab");
         a.chat_session.input.enter_normal();
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
+            .await;
         assert_eq!(a.chat_session.input.text, "a\nb");
         assert_eq!(a.chat_session.input.mode, Mode::Normal);
     }
@@ -370,7 +421,8 @@ mod tests {
         a.chat_session.input.insert_str("aa\nbb\ncc");
         a.chat_session.input.enter_normal();
         a.chat_session.input.cursor = 0;
-        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .await;
         assert_eq!(a.chat_session.input.cursor, 3);
     }
 
@@ -381,8 +433,12 @@ mod tests {
         a.chat_session.input.insert_str("aa\nbb\n");
         a.chat_session.input.enter_normal();
         a.chat_session.input.cursor = 3;
-        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).await;
-        assert_eq!(a.chat_session.input.cursor, 6, "the empty last line is reachable");
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .await;
+        assert_eq!(
+            a.chat_session.input.cursor, 6,
+            "the empty last line is reachable"
+        );
     }
 
     #[tokio::test]
@@ -392,19 +448,26 @@ mod tests {
         a.chat_session.input.insert_str("aa\nbb\ncc");
         a.chat_session.input.enter_normal();
         a.chat_session.input.cursor = 3;
-        a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
+            .await;
         assert_eq!(a.chat_session.input.cursor, 6);
     }
 
     #[tokio::test]
     async fn shift_enter_adds_a_new_line_while_editing_a_message() {
         let mut a = app();
-        a.chat_session.chat.push_message(serde_json::json!({"mes": "hello", "is_user": false}));
+        a.chat_session
+            .chat
+            .push_message(serde_json::json!({"mes": "hello", "is_user": false}));
         a.begin_edit(0);
         assert!(a.chat_session.editing.is_some());
         assert_eq!(a.chat_session.input.mode, Mode::Insert);
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
-        assert!(a.chat_session.editing.is_some(), "Shift+Enter saved the edit");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
+            .await;
+        assert!(
+            a.chat_session.editing.is_some(),
+            "Shift+Enter saved the edit"
+        );
         assert_eq!(a.chat_session.input.text, "hello\n");
     }
 
@@ -434,13 +497,22 @@ mod tests {
     #[tokio::test]
     async fn a_finished_stream_drains_at_streaming_speed_before_the_reply_lands() {
         let mut a = app();
-        a.runtime.config.apply_legacy_settings(&crate::settings::Settings::new(serde_json::json!({"power_user": {"streaming_speed": 9999}})));
-        a.runtime.jobs.set_pending(pending_with(&[("hello ", 1), ("world", 1)]));
+        a.runtime
+            .config
+            .apply_legacy_settings(&crate::settings::Settings::new(
+                serde_json::json!({"power_user": {"streaming_speed": 9999}}),
+            ));
+        a.runtime
+            .jobs
+            .set_pending(pending_with(&[("hello ", 1), ("world", 1)]));
         let before = a.chat_session.chat.messages().len();
         // The stream is over, but two tokens are still undrawn: the reply
         // must not land whole yet.
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
-        assert!(a.runtime.jobs.is_generating(), "reply finished while tokens were still undrawn");
+        assert!(
+            a.runtime.jobs.is_generating(),
+            "reply finished while tokens were still undrawn"
+        );
         assert_eq!(a.chat_session.chat.messages().len(), before);
         // Ticks draw the rest out; only then does the reply complete.
         for _ in 0..100 {
@@ -450,7 +522,10 @@ mod tests {
             a.on_tick().await;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(!a.runtime.jobs.is_generating(), "drained reply never finished");
+        assert!(
+            !a.runtime.jobs.is_generating(),
+            "drained reply never finished"
+        );
         let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hello world");
     }
@@ -465,7 +540,11 @@ mod tests {
         a.runtime.jobs.set_pending(p);
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
         assert!(!a.runtime.jobs.is_generating());
-        assert_eq!(a.chat_session.chat.messages().len(), before, "chat file content unchanged");
+        assert_eq!(
+            a.chat_session.chat.messages().len(),
+            before,
+            "chat file content unchanged"
+        );
         assert_eq!(a.chat_session.input.text, "I was just thinking that too.");
     }
 
@@ -478,8 +557,11 @@ mod tests {
         let mut p = pending_with(&[("the reply", 1)]);
         p.reveal(0, Instant::now());
         a.runtime.jobs.set_pending(p);
-        a.on_gen_event((a.runtime.jobs.id(), GenEvent::Reason("because reasons".into())))
-            .await;
+        a.on_gen_event((
+            a.runtime.jobs.id(),
+            GenEvent::Reason("because reasons".into()),
+        ))
+        .await;
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
         let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(
@@ -499,8 +581,11 @@ mod tests {
         let mut p = pending_with(&[("the reply", 1)]);
         p.reveal(0, Instant::now());
         a.runtime.jobs.set_pending(p);
-        a.on_gen_event((a.runtime.jobs.id(), GenEvent::Reason("because reasons".into())))
-            .await;
+        a.on_gen_event((
+            a.runtime.jobs.id(),
+            GenEvent::Reason("because reasons".into()),
+        ))
+        .await;
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
         let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(
@@ -521,15 +606,21 @@ mod tests {
             let mut p = pending_with(&[("the reply", 1)]);
             p.reveal(0, Instant::now());
             a.runtime.jobs.set_pending(p);
-            a.on_gen_event((a.runtime.jobs.id(), GenEvent::Reason("because reasons".into())))
-                .await;
+            a.on_gen_event((
+                a.runtime.jobs.id(),
+                GenEvent::Reason("because reasons".into()),
+            ))
+            .await;
             a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
             let last = a.chat_session.chat.messages().last().expect("reply landed");
             let stored = crate::chat::reasoning_of(last).map(str::to_string);
             if show {
                 assert_eq!(stored.as_deref(), Some("because reasons"));
             } else {
-                assert_eq!(stored, None, "thoughts hidden by the preset must not be stored");
+                assert_eq!(
+                    stored, None,
+                    "thoughts hidden by the preset must not be stored"
+                );
             }
         }
     }
@@ -568,7 +659,10 @@ mod tests {
         let Some(home) = dirs::home_dir() else {
             return;
         };
-        let tag = format!("tarpi-preset-tilde-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let tag = format!(
+            "tarpi-preset-tilde-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
         let dir = home.join(&tag);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("MyPreset.json"), b"{}").unwrap();
@@ -578,8 +672,13 @@ mod tests {
         let typed = format!("/import ~/{tag}");
         a.chat_session.input.text = typed.clone();
         a.chat_session.input.cursor = typed.chars().count();
-        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)).await;
-        assert!(a.ui.path.is_open(), "Tab should open the path menu: {:?}", a.chat_session.input.text);
+        a.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .await;
+        assert!(
+            a.ui.path.is_open(),
+            "Tab should open the path menu: {:?}",
+            a.chat_session.input.text
+        );
         assert_eq!(a.chat_session.input.text, format!("/import ~/{tag}/"));
         drop(cleanup);
     }
@@ -594,11 +693,26 @@ mod tests {
     #[tokio::test]
     async fn clicking_any_message_edits_it_directly() {
         let mut a = app();
-        a.chat_session.chat.push_message(chat::user_message("User", "first words"));
-        a.chat_session.chat.push_message(chat::assistant_message("Al", "second words", "m", "t", "t"));
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("User", "first words"));
+        a.chat_session.chat.push_message(chat::assistant_message(
+            "Al",
+            "second words",
+            "m",
+            "t",
+            "t",
+        ));
         a.build_lines(80);
         a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
-        let row_of = |a: &App| a.ui.layout.line_map.iter().find(|(i, _, _)| *i == 1).unwrap().1 as u16;
+        let row_of = |a: &App| {
+            a.ui.layout
+                .line_map
+                .iter()
+                .find(|(i, _, _)| *i == 1)
+                .unwrap()
+                .1 as u16
+        };
 
         // A click on any message opens it for editing immediately.
         a.tap_message(5, row_of(&a)).await;
@@ -606,13 +720,17 @@ mod tests {
         assert_eq!(a.chat_session.input.text, "second words");
 
         // Cancelling restores the draft; clicking again still works.
-        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).await;
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .await;
         assert!(a.chat_session.editing.is_none());
         a.tap_message(5, row_of(&a)).await;
         assert!(a.chat_session.editing.is_some());
         a.chat_session.input.insert_str("!");
         a.commit_edit().await;
-        assert_eq!(chat::mes(&a.chat_session.chat.messages()[1]), "second words!");
+        assert_eq!(
+            chat::mes(&a.chat_session.chat.messages()[1]),
+            "second words!"
+        );
     }
 
     fn lines_text(lines: &[ratatui::text::Line]) -> String {
@@ -637,7 +755,10 @@ mod tests {
         // Default (collapsed): header only, no thought text.
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("thinking"), "{text}");
-        assert!(!text.contains("because reasons"), "collapsed hides the thoughts: {text}");
+        assert!(
+            !text.contains("because reasons"),
+            "collapsed hides the thoughts: {text}"
+        );
         assert_eq!(a.ui.render.reasoning_ranges().len(), 1);
 
         // Clicking the header (tap_message) expands it.
@@ -645,14 +766,22 @@ mod tests {
         let header_row = a.ui.render.reasoning_at(0).unwrap().1 as u16;
         a.tap_message(3, header_row).await;
         let text = lines_text(&a.build_lines(80));
-        assert!(text.contains("because reasons are deep"), "click expands: {text}");
+        assert!(
+            text.contains("because reasons are deep"),
+            "click expands: {text}"
+        );
 
         // Formatting expanded: shown without any click.
         a.ui.render.clear_toggles();
-        a.runtime.config.edit_power_user(|p| p.thinking_display = "expanded".to_string());
+        a.runtime
+            .config
+            .edit_power_user(|p| p.thinking_display = "expanded".to_string());
         let lines = a.build_lines(80);
         let text = lines_text(&lines);
-        assert!(text.contains("because reasons are deep"), "expanded mode: {text}");
+        assert!(
+            text.contains("because reasons are deep"),
+            "expanded mode: {text}"
+        );
         // One blank row separates the thoughts from the reply, and clicking
         // that row folds the block too.
         let (_, _s, e) = a.ui.render.reasoning_at(0).expect("reasoning range");
@@ -662,7 +791,12 @@ mod tests {
             .map(|sp| sp.content.to_string())
             .collect::<String>();
         assert_eq!(blank_row, "", "blank row below thinking");
-        assert!(lines[e].spans.iter().map(|sp| sp.content.to_string()).collect::<String>().contains("the reply"));
+        assert!(lines[e]
+            .spans
+            .iter()
+            .map(|sp| sp.content.to_string())
+            .collect::<String>()
+            .contains("the reply"));
         a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 80, 24);
         a.tap_message(3, (e - 1) as u16).await;
         let text = lines_text(&a.build_lines(80));
@@ -672,7 +806,9 @@ mod tests {
         );
 
         // Formatting hidden: nothing at all.
-        a.runtime.config.edit_power_user(|p| p.thinking_display = "hidden".to_string());
+        a.runtime
+            .config
+            .edit_power_user(|p| p.thinking_display = "hidden".to_string());
         let text = lines_text(&a.build_lines(80));
         assert!(!text.contains("thinking"), "hidden mode: {text}");
         assert!(!text.contains("because reasons"), "hidden mode: {text}");
@@ -690,7 +826,9 @@ mod tests {
         chat::set_swipe(&mut m, 0);
         chat::set_reasoning(&mut m, Some("because reasons"));
         a.chat_session.chat.push_message(m);
-        a.runtime.config.edit_power_user(|p| p.thinking_display = "expanded".to_string());
+        a.runtime
+            .config
+            .edit_power_user(|p| p.thinking_display = "expanded".to_string());
         let text = lines_text(&a.build_lines(80));
         let counter_at = text.find("\u{2039}1/2\u{203a}").expect("swipe counter");
         let thinking_at = text.find("thinking").expect("thinking header");
@@ -706,7 +844,8 @@ mod tests {
         // Hermetic: `App::new` loads the real active preset/settings,
         // whose display scripts and formatting would leak in here.
         a.chat_session.preset = None;
-        a.chat_session.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
+        a.chat_session.regex_engine =
+            std::sync::Arc::new(crate::regexscript::RegexEngine::default());
         let raw = "**bold** <font color=\"#ff0000\">hi</font> there";
         a.chat_session
             .chat
@@ -716,7 +855,9 @@ mod tests {
             .push_message(chat::user_message("User", "## heading\n- an item"));
 
         // Render (default): Markdown and HTML become terminal styling.
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Render);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("bold"), "render keeps words: {text}");
         assert!(text.contains("hi"), "render keeps words: {text}");
@@ -729,7 +870,9 @@ mod tests {
         assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[0]), raw);
 
         // Strip: old hide-markup behaviour, words stay.
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Strip);
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Strip);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("bold"), "words kept: {text}");
         assert!(text.contains("hi"), "words kept: {text}");
@@ -740,7 +883,9 @@ mod tests {
         assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[0]), raw);
 
         // Raw: the markup is shown exactly as written.
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Raw);
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Raw);
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("<font"), "raw HTML tag: {text}");
         assert!(text.contains("##"), "raw heading markers: {text}");
@@ -748,9 +893,14 @@ mod tests {
 
         // Editing a message shows the raw markup again: in the input box
         // it was loaded into, and in the chat line behind it.
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Render);
         a.begin_edit(0);
-        assert_eq!(a.chat_session.input.text, raw, "the editor holds the raw text");
+        assert_eq!(
+            a.chat_session.input.text, raw,
+            "the editor holds the raw text"
+        );
         let text = lines_text(&a.build_lines(80));
         assert!(text.contains("<font"), "raw while editing: {text}");
         // The other message is still rendered while this one is edited.
@@ -774,29 +924,66 @@ mod tests {
         script.markdown_only = true;
         let mut preset = crate::preset::Preset::default();
         preset.regex_scripts = vec![script];
-        a.chat_session.regex_engine = std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
-        a.runtime.config.edit_power_user(|p| p.preset_display = "native".to_string());
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
+        a.chat_session.regex_engine =
+            std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
+        a.runtime
+            .config
+            .edit_power_user(|p| p.preset_display = "native".to_string());
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Render);
         let text = lines_text(&a.build_lines(80));
-        assert!(text.contains("SCENE SECRET"), "preset panel renders when on: {text}");
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Strip);
+        assert!(
+            text.contains("SCENE SECRET"),
+            "preset panel renders when on: {text}"
+        );
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Strip);
         let text = lines_text(&a.build_lines(80));
         assert!(!text.contains("SCENE SECRET"), "no rendered panel: {text}");
-        assert!(!text.contains("Vale"), "tracker comment hidden whole: {text}");
-        assert!(!text.contains("scene"), "tracker comment hidden whole: {text}");
+        assert!(
+            !text.contains("Vale"),
+            "tracker comment hidden whole: {text}"
+        );
+        assert!(
+            !text.contains("scene"),
+            "tracker comment hidden whole: {text}"
+        );
         assert!(text.contains("Real prose words"), "prose kept: {text}");
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Raw);
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Raw);
         let text = lines_text(&a.build_lines(80));
-        assert!(text.contains("Vale"), "raw shows the stored tracker: {text}");
-        assert!(text.contains("<!--"), "raw shows the stored comment: {text}");
-        assert_eq!(crate::chat::mes(&a.chat_session.chat.messages()[idx]), tracked);
+        assert!(
+            text.contains("Vale"),
+            "raw shows the stored tracker: {text}"
+        );
+        assert!(
+            text.contains("<!--"),
+            "raw shows the stored comment: {text}"
+        );
+        assert_eq!(
+            crate::chat::mes(&a.chat_session.chat.messages()[idx]),
+            tracked
+        );
 
         // Preset display raw shows the model's text as-is even in render mode.
-        a.runtime.config.edit_power_user(|p| p.preset_display = "raw".to_string());
-        a.runtime.config.edit_power_user(|p| p.markup_render = MarkupMode::Render);
+        a.runtime
+            .config
+            .edit_power_user(|p| p.preset_display = "raw".to_string());
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Render);
         let text = lines_text(&a.build_lines(80));
-        assert!(text.contains("<!--"), "preset display raw shows source: {text}");
-        assert!(text.contains("Vale"), "preset display raw shows source: {text}");
+        assert!(
+            text.contains("<!--"),
+            "preset display raw shows source: {text}"
+        );
+        assert!(
+            text.contains("Vale"),
+            "preset display raw shows source: {text}"
+        );
     }
 
     #[tokio::test]
@@ -820,7 +1007,10 @@ mod tests {
         // Click the header mid-stream: expands.
         a.tap_message(3, s as u16).await;
         let text = lines_text(&a.build_lines(80));
-        assert!(text.contains("streamed thoughts"), "expanded by click: {text}");
+        assert!(
+            text.contains("streamed thoughts"),
+            "expanded by click: {text}"
+        );
 
         // Finishing transfers the flip to the saved message.
         let mut p = a.runtime.jobs.take_pending().unwrap();
@@ -830,7 +1020,10 @@ mod tests {
         let last_idx = a.chat_session.chat.messages().len() - 1;
         assert!(a.ui.render.is_toggled(last_idx), "flip transferred");
         let text = lines_text(&a.build_lines(80));
-        assert!(text.contains("streamed thoughts"), "still expanded after landing: {text}");
+        assert!(
+            text.contains("streamed thoughts"),
+            "still expanded after landing: {text}"
+        );
     }
 
     #[tokio::test]
@@ -840,34 +1033,56 @@ mod tests {
         p.name = "MiniVoyage".into();
         a.chat_session.preset = Some(p);
         a.chat_session.input.insert_str("/system");
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(!a.runtime.open_system, "/system must not open under a preset");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        assert!(
+            !a.runtime.open_system,
+            "/system must not open under a preset"
+        );
         let (msg, err) = a.status_line();
-        assert!(err && msg.contains("MiniVoyage"), "refusal names the preset: {msg:?}");
+        assert!(
+            err && msg.contains("MiniVoyage"),
+            "refusal names the preset: {msg:?}"
+        );
 
         a.chat_session.preset = None;
         a.chat_session.input.insert_str("/system");
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.runtime.open_system, "/system opens again with no preset on");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        assert!(
+            a.runtime.open_system,
+            "/system opens again with no preset on"
+        );
         a.runtime.open_system = false;
 
         // The built-in none preset does not disable it either: its empty
         // `main` block is what `/system` fills.
         a.chat_session.preset = Some(crate::preset::none_preset());
         a.chat_session.input.insert_str("/system");
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).await;
-        assert!(a.runtime.open_system, "/system opens under the built-in none");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        assert!(
+            a.runtime.open_system,
+            "/system opens under the built-in none"
+        );
     }
 
     #[tokio::test]
     async fn a_finished_stream_with_nothing_queued_finishes_at_once() {
         let mut a = app();
-        a.runtime.config.apply_legacy_settings(&crate::settings::Settings::new(serde_json::json!({"power_user": {"streaming_speed": 5}})));
+        a.runtime
+            .config
+            .apply_legacy_settings(&crate::settings::Settings::new(
+                serde_json::json!({"power_user": {"streaming_speed": 5}}),
+            ));
         let mut p = pending_with(&[("hi", 1)]);
         p.reveal(0, Instant::now()); // shown, queue empty
         a.runtime.jobs.set_pending(p);
         a.on_gen_event((a.runtime.jobs.id(), GenEvent::Done)).await;
-        assert!(!a.runtime.jobs.is_generating(), "nothing queued: no reason to wait");
+        assert!(
+            !a.runtime.jobs.is_generating(),
+            "nothing queued: no reason to wait"
+        );
         let last = a.chat_session.chat.messages().last().expect("reply landed");
         assert_eq!(crate::chat::mes(last), "hi");
     }
@@ -875,11 +1090,17 @@ mod tests {
     #[tokio::test]
     async fn shift_enter_keeps_an_edit_open_in_normal_mode() {
         let mut a = app();
-        a.chat_session.chat.push_message(serde_json::json!({"mes": "hello", "is_user": false}));
+        a.chat_session
+            .chat
+            .push_message(serde_json::json!({"mes": "hello", "is_user": false}));
         a.begin_edit(0);
         a.chat_session.input.enter_normal();
-        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)).await;
-        assert!(a.chat_session.editing.is_some(), "Shift+Enter saved the edit in NORMAL mode");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
+            .await;
+        assert!(
+            a.chat_session.editing.is_some(),
+            "Shift+Enter saved the edit in NORMAL mode"
+        );
         assert_eq!(a.chat_session.input.text, "hell\no");
     }
 
@@ -891,7 +1112,9 @@ mod tests {
     /// sending: that would reload the real API connection and generate).
     fn app_with_msg_hist() -> App {
         let mut a = app();
-        a.chat_session.hist.replace(crate::history::History::at(None));
+        a.chat_session
+            .hist
+            .replace(crate::history::History::at(None));
         a.chat_session.hist.add("first message");
         a.chat_session.hist.add("second message");
         a
@@ -907,8 +1130,14 @@ mod tests {
         a.on_key(key(KeyCode::Down)).await;
         assert_eq!(a.chat_session.input.text, "second message");
         a.on_key(key(KeyCode::Down)).await;
-        assert_eq!(a.chat_session.input.text, "", "Down past the newest puts the draft back");
-        assert_eq!(a.chat_session.scroll, 0, "Up/Down walk the history, they do not scroll");
+        assert_eq!(
+            a.chat_session.input.text, "",
+            "Down past the newest puts the draft back"
+        );
+        assert_eq!(
+            a.chat_session.scroll, 0,
+            "Up/Down walk the history, they do not scroll"
+        );
     }
 
     #[tokio::test]
@@ -933,21 +1162,35 @@ mod tests {
     #[tokio::test]
     async fn up_down_do_not_scroll_without_a_history_walk() {
         let mut a = app_with_msg_hist();
-        a.chat_session.hist.replace(crate::history::History::at(None));
+        a.chat_session
+            .hist
+            .replace(crate::history::History::at(None));
         a.chat_session.scroll = 5;
         a.on_key(key(KeyCode::Up)).await;
         a.on_key(key(KeyCode::Down)).await;
-        assert_eq!(a.chat_session.scroll, 5, "Up/Down no longer scroll the chat");
+        assert_eq!(
+            a.chat_session.scroll, 5,
+            "Up/Down no longer scroll the chat"
+        );
     }
 
     #[tokio::test]
     async fn a_run_command_is_recorded_and_walked_back() {
         let mut a = app();
-        a.chat_session.hist.replace(crate::history::History::at(None));
+        a.chat_session
+            .hist
+            .replace(crate::history::History::at(None));
         a.chat_session.input.insert_str("/help");
         a.on_key(key(KeyCode::Enter)).await;
-        assert_eq!(a.chat_session.hist.len(), 1, "the run command was not recorded");
-        assert_eq!(a.chat_session.hist.get(0).map(|s| s.as_str()), Some("/help"));
+        assert_eq!(
+            a.chat_session.hist.len(),
+            1,
+            "the run command was not recorded"
+        );
+        assert_eq!(
+            a.chat_session.hist.get(0).map(|s| s.as_str()),
+            Some("/help")
+        );
         a.ui.windows.set_show_help(false);
         // Up on the empty box brings the command back...
         a.on_key(key(KeyCode::Up)).await;
@@ -975,13 +1218,18 @@ mod tests {
         a.on_key(key(KeyCode::Char('/'))).await;
         assert_eq!(a.chat_session.input.text, "/");
         a.on_key(key(KeyCode::Up)).await;
-        assert_eq!(a.chat_session.input.text, "/chats", "bare / + Up should recall the command");
+        assert_eq!(
+            a.chat_session.input.text, "/chats",
+            "bare / + Up should recall the command"
+        );
     }
 
     #[tokio::test]
     async fn the_command_walk_from_a_bare_slash_still_works() {
         let mut a = app();
-        a.chat_session.hist.replace(crate::history::History::at(None));
+        a.chat_session
+            .hist
+            .replace(crate::history::History::at(None));
         a.chat_session.hist.add("/chats");
         a.chat_session.input.insert_str("/");
         a.on_key(key(KeyCode::Up)).await;
@@ -996,16 +1244,21 @@ mod tests {
         // (or start) the newer pending generation.
         let mut a = app();
         let newer = a.stamp();
-        a.runtime.jobs.set_pending_prompt(crate::app::types::PendingGen {
-            stamp: newer,
-            conn: crate::conn::Connection::new("llamacpp", "t").unwrap(),
-            replace_last: false,
-            reset: false,
-            continue_from: None,
-            impersonate: false,
-            box_before: String::new(),
-        });
-        let stale = Stamp { job_id: newer.job_id - 1, ..newer };
+        a.runtime
+            .jobs
+            .set_pending_prompt(crate::app::types::PendingGen {
+                stamp: newer,
+                conn: crate::conn::Connection::new("llamacpp", "t").unwrap(),
+                replace_last: false,
+                reset: false,
+                continue_from: None,
+                impersonate: false,
+                box_before: String::new(),
+            });
+        let stale = Stamp {
+            job_id: newer.job_id - 1,
+            ..newer
+        };
         let tp = crate::textgen::TgPrompt {
             prompt: String::new(),
             messages: Vec::new(),
@@ -1019,8 +1272,14 @@ mod tests {
             hidden: 0,
             warn: None,
         };
-        assert!(!a.apply_prompt_ready(&stale, &tp), "stale job must not apply");
-        assert!(a.runtime.jobs.pending_prompt().is_some(), "the newer dispatch is still pending");
+        assert!(
+            !a.apply_prompt_ready(&stale, &tp),
+            "stale job must not apply"
+        );
+        assert!(
+            a.runtime.jobs.pending_prompt().is_some(),
+            "the newer dispatch is still pending"
+        );
     }
 
     #[test]
@@ -1035,7 +1294,10 @@ mod tests {
         let stamp = a.stamp();
         let engine = std::sync::Arc::new(crate::regexscript::RegexEngine::default());
         assert!(a.apply_regex_ready(&stamp, engine.clone()));
-        assert!(std::sync::Arc::ptr_eq(&a.chat_session.regex_engine, &engine));
+        assert!(std::sync::Arc::ptr_eq(
+            &a.chat_session.regex_engine,
+            &engine
+        ));
 
         let raced = a.stamp();
         a.runtime.revisions.bump_chat();
@@ -1062,11 +1324,22 @@ mod tests {
             row: y,
             modifiers: KeyModifiers::NONE,
         };
-        assert!(!a.on_hover_move(moved(1, 1)), "motion in empty space needs no frame");
-        assert!(a.on_hover_move(moved(12, 20)), "entering the button highlights it");
-        assert!(!a.on_hover_move(moved(14, 20)), "motion inside the same button needs no frame");
-        assert!(a.on_hover_move(moved(1, 1)), "leaving the button clears the highlight");
+        assert!(
+            !a.on_hover_move(moved(1, 1)),
+            "motion in empty space needs no frame"
+        );
+        assert!(
+            a.on_hover_move(moved(12, 20)),
+            "entering the button highlights it"
+        );
+        assert!(
+            !a.on_hover_move(moved(14, 20)),
+            "motion inside the same button needs no frame"
+        );
+        assert!(
+            a.on_hover_move(moved(1, 1)),
+            "leaving the button clears the highlight"
+        );
         assert_eq!(a.ui.pointer.hover(), Some((1, 1)));
     }
-
 }

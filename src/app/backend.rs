@@ -8,10 +8,10 @@
 //! moves the connection and its revision together, [`Backend::apply_labels`]
 //! is the only writer of the derived labels, and health is only ticked here.
 
-use super::Health;
-use super::Services;
 use super::conn;
 use super::connection;
+use super::Health;
+use super::Services;
 
 /// `host:port` of a URL, without the scheme or any path.
 pub fn host_of(url: &str) -> String {
@@ -88,7 +88,7 @@ impl Backend {
     }
 
     /// The title-bar connection label (`type@host:port`, or `no API connection`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn model_label(&self) -> String {
         if self.server.is_empty() {
             self.label.clone()
@@ -127,7 +127,11 @@ impl Backend {
         let (source, model, label) = if self.conn.is_some() {
             connection::backend_info(api)
         } else {
-            (String::new(), String::new(), "no API connection".to_string())
+            (
+                String::new(),
+                String::new(),
+                "no API connection".to_string(),
+            )
         };
         self.set_labels(source, model, label);
     }
@@ -186,7 +190,10 @@ mod tests {
         assert_eq!(b.label(), "gpt-4o-mini");
 
         let mut c = conn::Connection::new("openrouter", "online").unwrap();
-        c.set("model", serde_json::json!("meta-llama/llama-3.3-70b-instruct"));
+        c.set(
+            "model",
+            serde_json::json!("meta-llama/llama-3.3-70b-instruct"),
+        );
         b.replace(Some(c));
         let api = crate::settings::ApiSettings::from_connection(b.connection());
         b.apply_labels(&api);

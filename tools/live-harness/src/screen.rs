@@ -175,7 +175,7 @@ impl Screen {
     }
 
     fn erase(&mut self, y: usize, x0: usize, x1: usize) {
-        for x in x0.max(0)..x1.min(self.cols) {
+        for x in x0..x1.min(self.cols) {
             self.grid[y][x] = Cell::default();
         }
     }

@@ -1,8 +1,8 @@
 //! Applying an RP preset chosen in the `/presets` screen to the chat's active
 //! connection.
 
-use super::App;
 use super::conn;
+use super::App;
 
 impl App {
     /// Persist the connection this App holds (after sampler application).
@@ -21,8 +21,8 @@ impl App {
     /// active connection when the preset says so, and say what happened.
     pub(super) async fn activate_preset(&mut self, id: &str) {
         let id_owned = id.to_string();
-        let activated = tokio::task::spawn_blocking(move || crate::preset::activate(&id_owned))
-            .await;
+        let activated =
+            tokio::task::spawn_blocking(move || crate::preset::activate(&id_owned)).await;
         let activated = match activated {
             Ok(r) => r,
             Err(e) => Err(anyhow::anyhow!(
@@ -35,7 +35,8 @@ impl App {
                 let name = p.name.clone();
                 let apply = p.apply_samplers;
                 self.chat_session.preset = Some(p.clone());
-                self.runtime.config
+                self.runtime
+                    .config
                     .files_mut()
                     .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
                 self.refresh_regex_engine();
@@ -44,7 +45,8 @@ impl App {
                 // Switching presets clears the previous preset's stamped
                 // samplers first (item 2), whether or not the new one applies.
                 let old_stamp = self
-                    .runtime.backend
+                    .runtime
+                    .backend
                     .connection()
                     .map(|c| c.preset_stamp.clone())
                     .unwrap_or_default();
@@ -68,7 +70,9 @@ impl App {
                                     );
                                 }
                             }
-                            Err(e) => report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}")),
+                            Err(e) => {
+                                report.push_str(&format!(" \u{b7} could not save api.yaml: {e:#}"))
+                            }
                         }
                         if !map.dropped.is_empty() || !map.clamped.is_empty() {
                             report.push_str(" (its lint tab in /presets shows what)");

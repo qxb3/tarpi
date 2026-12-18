@@ -5,7 +5,6 @@
 //! and input handling read `ChatSession`, `UiState` holds the window stack and
 //! measured layout, and `Runtime` owns services, jobs and configuration.
 
-use tokio::sync::mpsc::Sender;
 use super::Backend;
 use super::Character;
 use super::ChatState;
@@ -31,6 +30,7 @@ use super::StatsState;
 use super::TerminalState;
 use super::Windows;
 use super::WriterHandle;
+use tokio::sync::mpsc::Sender;
 
 /// The open conversation: character card, chat, draft and editing state.
 pub struct ChatSession {
@@ -51,10 +51,8 @@ pub struct ChatSession {
     /// The active preset's compiled regex scripts (display + prompt).
     pub regex_engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     /// `(preset_rev, engine)` readiness watch for prompt jobs.
-    pub engine_watch: tokio::sync::watch::Sender<(
-        u64,
-        std::sync::Arc<crate::regexscript::RegexEngine>,
-    )>,
+    pub engine_watch:
+        tokio::sync::watch::Sender<(u64, std::sync::Arc<crate::regexscript::RegexEngine>)>,
     /// The active preset's engine has not been built yet.
     pub engine_deferred: bool,
     /// `/one-shot` was typed once and waits for the second time.

@@ -62,9 +62,7 @@ pub struct Snapshot {
 
 pub enum WriterCmd {
     Read {
-        reply: tokio::sync::oneshot::Sender<
-            Result<Option<Vec<u8>>, crate::store::StorageError>,
-        >,
+        reply: tokio::sync::oneshot::Sender<Result<Option<Vec<u8>>, crate::store::StorageError>>,
     },
     Delete {
         reply: tokio::sync::oneshot::Sender<Result<(), crate::store::StorageError>>,
@@ -151,7 +149,6 @@ impl WriterHandle {
         }
     }
 
-
     fn ensure_spawned(&self) {
         if self.inner.spawned.swap(true, Ordering::SeqCst) {
             return;
@@ -194,7 +191,6 @@ impl WriterHandle {
             data: StdMutex::new(Some(data)),
         }));
     }
-
 
     #[cfg(test)]
     pub fn publish_bytes(&self, rev: u64, bytes: Vec<u8>) {
@@ -306,7 +302,6 @@ impl WriterHandle {
             .map_err(|_| crate::store::StorageError::WorkerPanicked("writer".into()))?
     }
 
-
     pub async fn delete(&self) -> Result<(), crate::store::StorageError> {
         self.ensure_spawned();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -339,19 +334,15 @@ async fn write_snapshot_blocking(
                 crate::store::write_atomic(&path, &bytes, None)
                     .map_err(crate::store::StorageError::from_anyhow)?;
             }
-            SnapshotData::ChatLines(lines) => {
-                crate::chatstore::write_guarded(&path, &lines)
-                    .map_err(crate::store::StorageError::from_anyhow)?
-            }
+            SnapshotData::ChatLines(lines) => crate::chatstore::write_guarded(&path, &lines)
+                .map_err(crate::store::StorageError::from_anyhow)?,
         }
         Ok(stat_guard(&path))
     })
     .await
-    .map_err(|e| {
-        crate::store::StorageError::Io {
-            path: Some(err_path.display().to_string()),
-            message: format!("writer {}", describe_join_failure(e)),
-        }
+    .map_err(|e| crate::store::StorageError::Io {
+        path: Some(err_path.display().to_string()),
+        message: format!("writer {}", describe_join_failure(e)),
     })?
 }
 
@@ -471,4 +462,3 @@ async fn writer_loop(
         }
     }
 }
-

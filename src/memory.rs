@@ -49,7 +49,11 @@ fn words(text: &str) -> Vec<String> {
     };
     for c in text.chars() {
         // Models and phones write the curly apostrophe.
-        let c = if c == '\u{2019}' || c == '\u{2018}' { '\'' } else { c };
+        let c = if c == '\u{2019}' || c == '\u{2018}' {
+            '\''
+        } else {
+            c
+        };
         if c.is_alphanumeric() || c == '\'' {
             cur.extend(c.to_lowercase());
         } else {
@@ -141,10 +145,20 @@ pub fn render(template: &str, lines: &[String]) -> Option<String> {
     }
     let result = lines
         .iter()
-        .map(|l| l.chars().take(MAX_CHARS).collect::<String>().trim().to_string())
+        .map(|l| {
+            l.chars()
+                .take(MAX_CHARS)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
         .collect::<Vec<_>>()
         .join("\n");
-    let template = if template.trim().is_empty() { DEFAULT_TEMPLATE } else { template };
+    let template = if template.trim().is_empty() {
+        DEFAULT_TEMPLATE
+    } else {
+        template
+    };
     Some(if template.contains("{{result}}") {
         template.replace("{{result}}", &result)
     } else {
@@ -185,7 +199,10 @@ mod tests {
     #[test]
     fn related_text_scores_higher_than_unrelated() {
         let q = embed("where did the dragon sleep");
-        let near = cosine(&q, &embed("The dragon sleeps in a cave under the mountain."));
+        let near = cosine(
+            &q,
+            &embed("The dragon sleeps in a cave under the mountain."),
+        );
         let far = cosine(&q, &embed("We ate pasta with tomatoes for dinner."));
         assert!(near > far, "{} vs {}", near, far);
     }
@@ -205,7 +222,11 @@ mod tests {
 
     #[test]
     fn recent_messages_are_not_searched() {
-        let m = msgs(&["Elena lives in Lisbon.", "filler", "Elena lives in Lisbon again."]);
+        let m = msgs(&[
+            "Elena lives in Lisbon.",
+            "filler",
+            "Elena lives in Lisbon again.",
+        ]);
         assert_eq!(recall(&m, "Elena Lisbon", 5, 1, MIN_SCORE), vec![0]);
         assert!(recall(&m, "Elena Lisbon", 5, 3, MIN_SCORE).is_empty());
     }
@@ -231,7 +252,11 @@ mod tests {
 
     #[test]
     fn a_higher_cutoff_leaves_weak_matches_out() {
-        let m = msgs(&["Elena lives in Lisbon and teaches piano to children.", "x", "y"]);
+        let m = msgs(&[
+            "Elena lives in Lisbon and teaches piano to children.",
+            "x",
+            "y",
+        ]);
         assert_eq!(recall(&m, "Elena", 3, 1, 0.15), vec![0]);
         assert!(recall(&m, "Elena", 3, 1, 0.95).is_empty());
     }
@@ -256,7 +281,10 @@ mod tests {
     fn a_template_without_result_still_gets_the_memories() {
         let one = vec!["Bob: hi".to_string()];
         assert_eq!(render("Remember:", &one).unwrap(), "Remember:\nBob: hi");
-        assert_eq!(render("  ", &one).unwrap(), render(DEFAULT_TEMPLATE, &one).unwrap());
+        assert_eq!(
+            render("  ", &one).unwrap(),
+            render(DEFAULT_TEMPLATE, &one).unwrap()
+        );
     }
 
     #[test]

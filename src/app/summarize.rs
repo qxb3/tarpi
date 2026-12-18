@@ -1,16 +1,16 @@
 //! `/summarize`: a summary of a long chat, written in passes and kept as a new
 //! branch next to the original.
 
-use super::App;
-use super::Instant;
-use super::NO_CONNECTION;
-use super::Outcome;
-use super::Pending;
 use super::chat;
 use super::chatstore;
 use super::conn;
 use super::summary;
 use super::textgen;
+use super::App;
+use super::Instant;
+use super::Outcome;
+use super::Pending;
+use super::NO_CONNECTION;
 
 impl App {
     /// `/summarize`: write an in-depth summary of the whole chat. While it is
@@ -27,8 +27,11 @@ impl App {
             self.set_status("finish what you are doing first, then /summarize", false);
             return;
         }
-        let blocks =
-            summary::transcript(self.chat_session.chat.messages(), self.runtime.config.user_name(), &self.chat_session.character.name);
+        let blocks = summary::transcript(
+            self.chat_session.chat.messages(),
+            self.runtime.config.user_name(),
+            &self.chat_session.character.name,
+        );
         if blocks.len() < 3 {
             self.set_status("nothing to summarize yet", false);
             return;
@@ -109,22 +112,25 @@ impl App {
             self.runtime.services.http.clone(),
             Some(self.runtime.services.stats.clone()),
         ));
-        self.runtime.jobs.begin(Pending {
-            text: String::new(),
-            shown: 0,
-            queue: std::collections::VecDeque::new(),
-            credit: 0.0,
-            shown_at: Instant::now(),
-            replace_last: false,
-            reset: false,
-            started: chat::now_iso(),
-            continue_from: None,
-            summary: true,
-            impersonate: false,
-            box_before: String::new(),
-            reasoning: String::new(),
-            end: None,
-        }, handle);
+        self.runtime.jobs.begin(
+            Pending {
+                text: String::new(),
+                shown: 0,
+                queue: std::collections::VecDeque::new(),
+                credit: 0.0,
+                shown_at: Instant::now(),
+                replace_last: false,
+                reset: false,
+                started: chat::now_iso(),
+                continue_from: None,
+                summary: true,
+                impersonate: false,
+                box_before: String::new(),
+                reasoning: String::new(),
+                end: None,
+            },
+            handle,
+        );
         self.chat_session.scroll = 0;
         self.ui.status = None;
     }
@@ -205,7 +211,10 @@ impl App {
             Ok(name) => name,
             Err(e) => {
                 self.set_status(
-                    format!("could not keep a copy of the chat, so nothing was changed: {:#}", e),
+                    format!(
+                        "could not keep a copy of the chat, so nothing was changed: {:#}",
+                        e
+                    ),
                     true,
                 );
                 return;
@@ -226,7 +235,9 @@ impl App {
         self.save().await;
         let cut = 100usize.saturating_sub(after * 100 / before.max(1));
         let branch_no = self
-            .chat_session.chat.messages()
+            .chat_session
+            .chat
+            .messages()
             .first()
             .and_then(chat::branch_pos)
             .map(|(a, _)| a + 1)
@@ -249,10 +260,12 @@ impl App {
     /// Save the chat as it is now under a new name (`<chat>_before-summary`,
     /// then `...2`, `...3`), and return that name.
     pub(super) async fn backup_chat(&self) -> anyhow::Result<String> {
-        let existing: Vec<String> = chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await?
-            .iter()
-            .map(|c| c.file_id.clone())
-            .collect();
+        let existing: Vec<String> =
+            chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar())
+                .await?
+                .iter()
+                .map(|c| c.file_id.clone())
+                .collect();
         let base = format!("{}_before-summary", self.chat_session.chat.file());
         let mut name = base.clone();
         let mut n = 2;
@@ -260,7 +273,13 @@ impl App {
             name = format!("{}{}", base, n);
             n += 1;
         }
-        chatstore::save_async(&self.runtime.services, self.chat_session.chat.avatar(), &name, &self.chat_session.chat.copy_lines()).await?;
+        chatstore::save_async(
+            &self.runtime.services,
+            self.chat_session.chat.avatar(),
+            &name,
+            &self.chat_session.chat.copy_lines(),
+        )
+        .await?;
         Ok(name)
     }
 }

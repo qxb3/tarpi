@@ -177,7 +177,10 @@ pub enum Planned {
 /// The outcome of a confirmed duplicate import, run on the charstore
 /// worker (save + lorebook copy) and applied on the UI thread.
 pub enum AskOutcome {
-    Done { msg: String, err: bool },
+    Done {
+        msg: String,
+        err: bool,
+    },
     Failed {
         ready: Ready,
         character: String,
@@ -224,10 +227,17 @@ pub fn plan(ready: Ready) -> Planned {
         return match save(&ready) {
             Ok(saved) => {
                 let (lore, outdated) = lore_after_save(&saved);
-                Planned::Saved { saved, lore, outdated }
+                Planned::Saved {
+                    saved,
+                    lore,
+                    outdated,
+                }
             }
             Err(e) => Planned::Failed(
-                format!("{e:#}").split_whitespace().collect::<Vec<_>>().join(" "),
+                format!("{e:#}")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
             ),
         };
     }
@@ -253,8 +263,8 @@ pub fn plan(ready: Ready) -> Planned {
 async fn fetch(arg: &str) -> Result<(Vec<u8>, String)> {
     match classify(arg)? {
         Source::File(path) => {
-            let bytes = std::fs::read(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
+            let bytes =
+                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -317,8 +327,7 @@ fn classify(arg: &str) -> Result<Source> {
         return Ok(Source::File(path));
     }
     // A URL typed without the scheme.
-    if host_of(&format!("https://{}", t))
-        .is_some_and(|h| is_chub_host(&h) || is_pygmalion_host(&h))
+    if host_of(&format!("https://{}", t)).is_some_and(|h| is_chub_host(&h) || is_pygmalion_host(&h))
         && t.contains('/')
     {
         return Ok(Source::Url(format!("https://{}", t)));
@@ -436,7 +445,10 @@ fn chub_full_path(url: &str) -> Result<String> {
 /// The card PNG of a chub.ai character, as chub's image host serves it (the
 /// card is embedded in it).
 fn chub_cdn_url(full: &str) -> String {
-    format!("https://avatars.charhub.io/avatars/{}/chara_card_v2.png", full)
+    format!(
+        "https://avatars.charhub.io/avatars/{}/chara_card_v2.png",
+        full
+    )
 }
 
 /// Send a request that should answer with a card; the bytes are returned only
@@ -542,7 +554,10 @@ async fn download_direct(url: &str) -> Result<(Vec<u8>, String)> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    if resp.content_length().is_some_and(|n| n as usize > MAX_DIRECT) {
+    if resp
+        .content_length()
+        .is_some_and(|n| n as usize > MAX_DIRECT)
+    {
         bail!("{} is too large for a character card", url);
     }
     let bytes = resp.bytes().await.context("reading download")?.to_vec();
@@ -556,7 +571,11 @@ async fn download_direct(url: &str) -> Result<(Vec<u8>, String)> {
                 "the link did not return a PNG or JSON card: got {} ({} bytes, {}). \
                  Thumbnail / preview links are re-encoded images without the card data; \
                  use the site's real download link for the card.",
-                if ctype.is_empty() { "an unknown type" } else { &ctype },
+                if ctype.is_empty() {
+                    "an unknown type"
+                } else {
+                    &ctype
+                },
                 bytes.len(),
                 sniff(&bytes)
             );
@@ -723,7 +742,10 @@ mod tests {
     #[test]
     fn local_cards_are_recognised() {
         // `{"name":"A"}` in base64
-        assert_eq!(validate(&tiny_card_png("eyJuYW1lIjoiQSJ9")).unwrap(), Kind::Png);
+        assert_eq!(
+            validate(&tiny_card_png("eyJuYW1lIjoiQSJ9")).unwrap(),
+            Kind::Png
+        );
         assert!(validate(&tiny_card_png("not base64!")).is_err());
         let mut plain = PNG_SIG.to_vec();
         plain.extend_from_slice(&[0, 0, 0, 0]);
@@ -731,7 +753,10 @@ mod tests {
         plain.extend_from_slice(&[0, 0, 0, 0]);
         assert!(validate(&plain).is_err());
         assert_eq!(validate(br#"{"name":"A"}"#).unwrap(), Kind::Json);
-        assert_eq!(validate("\u{feff}{\"name\":\"A\"}".as_bytes()).unwrap(), Kind::Json);
+        assert_eq!(
+            validate("\u{feff}{\"name\":\"A\"}".as_bytes()).unwrap(),
+            Kind::Json
+        );
         assert_eq!(
             validate(br#"{"spec":"chara_card_v2","data":{"name":"A"}}"#).unwrap(),
             Kind::Json
@@ -754,19 +779,28 @@ mod tests {
         // Standalone lorebooks: ST World Info (entries object) and a
         // book-shaped file (entries array).
         assert!(matches!(
-            classify_bytes(br#"{"entries":{"0":{"content":"x"}}}"#.to_vec(), "wi.json".into())
-                .unwrap(),
+            classify_bytes(
+                br#"{"entries":{"0":{"content":"x"}}}"#.to_vec(),
+                "wi.json".into()
+            )
+            .unwrap(),
             Prepared::Lorebook(_)
         ));
         assert!(matches!(
-            classify_bytes(br#"{"name":"B","entries":[{"keys":["k"],"content":"x"}]}"#.to_vec(), "b.json".into())
-                .unwrap(),
+            classify_bytes(
+                br#"{"name":"B","entries":[{"keys":["k"],"content":"x"}]}"#.to_vec(),
+                "b.json".into()
+            )
+            .unwrap(),
             Prepared::Lorebook(_)
         ));
         // RP preset by prompts / prompt_order.
         assert!(matches!(
-            classify_bytes(br#"{"prompts":[{"identifier":"main"}],"prompt_order":[]}"#.to_vec(), "p.json".into())
-                .unwrap(),
+            classify_bytes(
+                br#"{"prompts":[{"identifier":"main"}],"prompt_order":[]}"#.to_vec(),
+                "p.json".into()
+            )
+            .unwrap(),
             Prepared::Preset(_)
         ));
         // Garbage and plain images are refused with the card check's
@@ -783,7 +817,11 @@ mod tests {
             Site::Pygmalion
         );
         assert_eq!(
-            check_url(&format!("https://www.pygmalion.chat/character/{}?x=1#a", id)).unwrap(),
+            check_url(&format!(
+                "https://www.pygmalion.chat/character/{}?x=1#a",
+                id
+            ))
+            .unwrap(),
             Site::Pygmalion
         );
         assert!(check_url("https://pygmalion.chat/").is_err());
@@ -797,18 +835,33 @@ mod tests {
             classify("pygmalion.chat/character/abc").unwrap(),
             Source::Url(_)
         ));
-        assert_eq!(check_url("https://chub.ai/characters/u/n").unwrap(), Site::Chub);
-        assert_eq!(check_url("https://example.com/c/tarpi.png").unwrap(), Site::Direct);
-        assert_eq!(check_url("https://example.com/c/tarpi.json?x=1").unwrap(), Site::Direct);
+        assert_eq!(
+            check_url("https://chub.ai/characters/u/n").unwrap(),
+            Site::Chub
+        );
+        assert_eq!(
+            check_url("https://example.com/c/tarpi.png").unwrap(),
+            Site::Direct
+        );
+        assert_eq!(
+            check_url("https://example.com/c/tarpi.json?x=1").unwrap(),
+            Site::Direct
+        );
     }
 
     #[test]
     fn typed_paths_are_understood() {
         assert_eq!(expand_path("/tmp/a b.png"), PathBuf::from("/tmp/a b.png"));
         assert_eq!(expand_path("'/tmp/a b.png'"), PathBuf::from("/tmp/a b.png"));
-        assert_eq!(expand_path("\"/tmp/a b.png\""), PathBuf::from("/tmp/a b.png"));
+        assert_eq!(
+            expand_path("\"/tmp/a b.png\""),
+            PathBuf::from("/tmp/a b.png")
+        );
         assert_eq!(expand_path("/tmp/a\\ b.png"), PathBuf::from("/tmp/a b.png"));
-        assert_eq!(expand_path("file:///tmp/a%20b.png"), PathBuf::from("/tmp/a b.png"));
+        assert_eq!(
+            expand_path("file:///tmp/a%20b.png"),
+            PathBuf::from("/tmp/a b.png")
+        );
         if let Some(home) = dirs::home_dir() {
             assert_eq!(expand_path("~/cards/a.png"), home.join("cards/a.png"));
             assert_eq!(expand_path("~"), home.join(""));
@@ -819,7 +872,10 @@ mod tests {
 
     #[test]
     fn classify_tells_the_kinds_apart() {
-        assert!(matches!(classify("{\"name\":\"A\"}").unwrap(), Source::Inline(_)));
+        assert!(matches!(
+            classify("{\"name\":\"A\"}").unwrap(),
+            Source::Inline(_)
+        ));
         assert!(matches!(
             classify("https://chub.ai/characters/u/n").unwrap(),
             Source::Url(_)

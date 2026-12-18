@@ -86,7 +86,6 @@ impl Character {
         (idx < self.alternate_greetings.len()).then(|| self.alternate_greetings.remove(idx))
     }
 
-    #[allow(dead_code)]
     pub fn set_depth_prompt(&mut self, prompt: Option<DepthPrompt>) {
         self.depth_prompt = prompt;
     }
@@ -297,8 +296,8 @@ impl Card {
                 extensions_extra.insert(k.clone(), val.clone());
             }
         }
-        let fav = is_true(raw.get("fav"))
-            || is_true(data.get("extensions").and_then(|e| e.get("fav")));
+        let fav =
+            is_true(raw.get("fav")) || is_true(data.get("extensions").and_then(|e| e.get("fav")));
         Card {
             avatar,
             spec: jstr(&v, "spec"),
@@ -329,8 +328,16 @@ impl Card {
     pub fn to_value(&self) -> Value {
         let ch = &self.character;
         let mut top = self.extra.clone();
-        let spec = if self.spec.is_empty() { "chara_card_v2" } else { &self.spec };
-        let spec_version = if self.spec_version.is_empty() { "2.0" } else { &self.spec_version };
+        let spec = if self.spec.is_empty() {
+            "chara_card_v2"
+        } else {
+            &self.spec
+        };
+        let spec_version = if self.spec_version.is_empty() {
+            "2.0"
+        } else {
+            &self.spec_version
+        };
         top.insert("spec".into(), json!(spec));
         top.insert("spec_version".into(), json!(spec_version));
         top.insert("name".into(), json!(ch.name));
@@ -448,20 +455,21 @@ impl Card {
             }
             "depth_prompt" => {
                 let prompt = jstr(value, "prompt");
-                self.character.set_depth_prompt(if prompt.trim().is_empty() {
-                    None
-                } else {
-                    Some(DepthPrompt {
-                        prompt,
-                        depth: ji64(value, "depth", 4).max(0) as usize,
-                        role: match jstr(value, "role").as_str() {
-                            "user" => "user",
-                            "assistant" => "assistant",
-                            _ => "system",
-                        }
-                        .to_string(),
-                    })
-                });
+                self.character
+                    .set_depth_prompt(if prompt.trim().is_empty() {
+                        None
+                    } else {
+                        Some(DepthPrompt {
+                            prompt,
+                            depth: ji64(value, "depth", 4).max(0) as usize,
+                            role: match jstr(value, "role").as_str() {
+                                "user" => "user",
+                                "assistant" => "assistant",
+                                _ => "system",
+                            }
+                            .to_string(),
+                        })
+                    });
             }
             "fav" => self.fav = is_true(Some(value)),
             other => {
@@ -500,7 +508,10 @@ mod tests {
         assert_eq!(card.name(), "Tarpi");
         assert!(card.fav());
         assert_eq!(card.character().alternate_greetings, vec!["Hi", "Hello"]);
-        assert_eq!(card.character().depth_prompt.as_ref().unwrap().prompt, "Be kind");
+        assert_eq!(
+            card.character().depth_prompt.as_ref().unwrap().prompt,
+            "Be kind"
+        );
         assert!(card.character().lorebook.is_some());
         card.set_first_mes("New first");
         card.set_field("alternate_greetings", &json!(["One", "Two"]));
@@ -513,7 +524,10 @@ mod tests {
         assert_eq!(out["data"]["unknown_data"], Value::Null);
         assert_eq!(out["data"]["extensions"]["other"], json!(7));
         assert_eq!(out["data"]["extensions"]["depth_prompt"]["depth"], json!(2));
-        assert_eq!(out["data"]["character_book"]["entries"][0]["content"], json!("fresh"));
+        assert_eq!(
+            out["data"]["character_book"]["entries"][0]["content"],
+            json!("fresh")
+        );
         // A second parse of our own output is identical.
         let again = Card::from_raw(&out, "Tarpi.png");
         assert_eq!(again.character().first_mes, "New first");

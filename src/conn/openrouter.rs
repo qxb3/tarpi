@@ -99,7 +99,10 @@ impl Provider for OpenRouter {
                     // OpenRouter's spelling of disabled reasoning is
                     // effort "none", not the literal "off" other
                     // OpenAI-shaped servers declare.
-                    let effort = if effort.as_str().is_some_and(|e| e.eq_ignore_ascii_case("off")) {
+                    let effort = if effort
+                        .as_str()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("off"))
+                    {
                         json!("none")
                     } else {
                         effort
@@ -202,8 +205,10 @@ fn money(x: f64) -> String {
 }
 
 fn price_of(pricing: Option<&Value>) -> String {
-    let (Some(i), Some(o)) = (per_million(pricing, "prompt"), per_million(pricing, "completion"))
-    else {
+    let (Some(i), Some(o)) = (
+        per_million(pricing, "prompt"),
+        per_million(pricing, "completion"),
+    ) else {
         return String::new();
     };
     if i == 0.0 && o == 0.0 {
@@ -223,13 +228,21 @@ mod tests {
             c.url = "http://127.0.0.1:9".to_string();
             c.set("model", serde_json::json!("some/model"));
             c.set("reasoning_effort", serde_json::json!(effort));
-            super::super::build_request(&c, "hi", &[], &[]).unwrap().body
+            super::super::build_request(&c, "hi", &[], &[])
+                .unwrap()
+                .body
         };
         let req = body("high");
         assert_eq!(req["reasoning"]["effort"], serde_json::json!("high"));
-        assert!(req.get("reasoning_effort").is_none(), "flat field translated away: {req}");
+        assert!(
+            req.get("reasoning_effort").is_none(),
+            "flat field translated away: {req}"
+        );
         // OpenRouter spells disabled reasoning "none", not "off".
-        assert_eq!(body("off")["reasoning"]["effort"], serde_json::json!("none"));
+        assert_eq!(
+            body("off")["reasoning"]["effort"],
+            serde_json::json!("none")
+        );
     }
 
     #[test]

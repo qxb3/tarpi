@@ -128,12 +128,7 @@ impl ChatSearch {
 /// separated term of `query`, case-insensitively. System messages and
 /// whitespace-only text are skipped; each hit carries the ranges of every
 /// matching term for highlighting.
-pub fn find_in_chat(
-    chat: &ChatState,
-    user_name: &str,
-    char_name: &str,
-    query: &str,
-) -> Vec<Hit> {
+pub fn find_in_chat(chat: &ChatState, user_name: &str, char_name: &str, query: &str) -> Vec<Hit> {
     let terms: Vec<String> = query
         .split_whitespace()
         .map(|t| t.to_lowercase())

@@ -354,7 +354,10 @@ mod tests {
             conn_rev: 5,
             job_id: 7,
         });
-        assert!(!jobs.take_view_for(6), "another dispatch must not consume it");
+        assert!(
+            !jobs.take_view_for(6),
+            "another dispatch must not consume it"
+        );
         assert!(jobs.take_view_for(7));
         assert!(!jobs.take_view_for(7), "it is taken once");
     }

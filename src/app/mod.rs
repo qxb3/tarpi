@@ -59,15 +59,15 @@ mod events;
 mod generation;
 mod greetings;
 mod import_flow;
+mod jobs;
 #[cfg(test)]
 mod keybind_tests;
-mod jobs;
 mod layout;
 mod lifecycle;
-mod mouse;
 mod modal_keys;
-mod partition;
+mod mouse;
 mod note_config;
+mod partition;
 mod persona_ui;
 mod pickers;
 mod preset_manage;
@@ -86,34 +86,34 @@ mod types;
 mod windows;
 
 use crate::cardedit::CardModal;
-use crate::charimg::ImageModal;
 use crate::character::Character;
+use crate::charimg::ImageModal;
+use crate::charstore;
 use crate::chat::{self, ChatState};
+use crate::chatstore;
 use crate::cmds;
 use crate::config;
 use crate::conn;
 use crate::formatting;
 use crate::gen::{GenEvent, GenMsg};
+use crate::greetask::{Action as GreetAskAction, GreetAsk};
+use crate::greetedit::{Action as GreetEditAction, GreetEdit};
 use crate::health::Health;
 use crate::history::History;
 use crate::importask::{Action as ImportAskAction, ImportAsk};
 use crate::input::{Input, Mode};
 use crate::loreask::{Action as LoreAskAction, LoreAsk};
-use crate::greetask::{Action as GreetAskAction, GreetAsk};
-use crate::greetedit::{Action as GreetEditAction, GreetEdit};
-use crate::picker::{Action as PickAction, Item as PickItem, Picker};
-use crate::posedit::{Action as PosAction, PosEdit};
-use crate::chatstore;
-use crate::charstore;
 use crate::note::{self, Note};
 use crate::persona;
+use crate::picker::{Action as PickAction, Item as PickItem, Picker};
+use crate::posedit::{Action as PosAction, PosEdit};
 use crate::prompt;
 use crate::prose;
-use crate::summary;
-use crate::sysprompt;
 use crate::services::{Effect, Services, Session, SnapshotData, Stamp, WriterHandle};
 #[cfg(test)]
 use crate::settings::Settings;
+use crate::summary;
+use crate::sysprompt;
 use crate::textgen;
 use crate::tokens;
 use crate::ui;
@@ -129,21 +129,20 @@ use tokio::sync::mpsc::Sender;
 
 // What the rest of the program uses from `app`.
 pub use self::greetings::{make_greeting, sync_greetings};
-pub use self::types::{
-    ChatStats, Exit, PickKind, Pending, PresetScreen, PresetScreenKind, PromptView, SpellMenu,
-};
 pub(crate) use self::types::SPELL_DELAY;
+pub use self::types::{
+    ChatStats, Exit, Pending, PickKind, PresetScreen, PresetScreenKind, PromptView, SpellMenu,
+};
 // For the child modules, which pick these up with `use super::*`.
 use self::backend::Backend;
 use self::connection::backend_info;
 use self::jobs::Jobs;
 use self::partition::{ChatSession, Runtime, UiState};
 
-use self::seed::Seed;
 pub use self::layout::Layout;
+use self::seed::Seed;
 pub use self::state::{
-    RenderState,
-    ConfigState, FileSnapshots, HistoryState, PathState, PointerState, RevisionState,
+    ConfigState, FileSnapshots, HistoryState, PathState, PointerState, RenderState, RevisionState,
     SpellState, StatsState, TerminalState,
 };
 use self::types::*;
@@ -160,13 +159,16 @@ pub struct App {
 impl App {
     /// The current revision tuple, without consuming a job id.
     pub(crate) fn current_stamp(&self) -> Stamp {
-        self.runtime.revisions
+        self.runtime
+            .revisions
             .current(self.runtime.session.id, self.runtime.backend.rev())
     }
 
     /// A fresh stamp for a job dispatched now.
     pub(crate) fn stamp(&mut self) -> Stamp {
-        self.runtime.revisions.next(self.runtime.session.id, self.runtime.backend.rev())
+        self.runtime
+            .revisions
+            .next(self.runtime.session.id, self.runtime.backend.rev())
     }
 
     /// Does `k` match the configured shortcut for `action`?

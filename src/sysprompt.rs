@@ -15,12 +15,12 @@ use crate::cache::{file_fingerprint, CacheSlot};
 use crate::config::{self, StorageRoot};
 use crate::jv::*;
 use crate::persona::Imported;
+use crate::store::{LineItem, LineStore};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use crate::store::{LineItem, LineStore};
+use serde_json::Value;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -94,8 +94,7 @@ fn path_in(root: &StorageRoot) -> Option<PathBuf> {
 }
 
 fn path() -> Result<PathBuf> {
-    path_in(&config::storage_root())
-        .ok_or_else(|| anyhow!("no config directory on this system"))
+    path_in(&config::storage_root()).ok_or_else(|| anyhow!("no config directory on this system"))
 }
 
 fn store_in_root(root: &StorageRoot) -> Result<LineStore<SysPrompt>> {
@@ -108,11 +107,7 @@ fn load_all_reporting_in(root: &StorageRoot) -> (Vec<SysPrompt>, Vec<String>) {
     let Some(path) = path_in(root) else {
         return (Vec::new(), Vec::new());
     };
-    let key = format!(
-        "{}|{:?}",
-        root.key("sysprompt"),
-        file_fingerprint(&path)
-    );
+    let key = format!("{}|{:?}", root.key("sysprompt"), file_fingerprint(&path));
     if let Some(hit) = LOAD_CACHE.get(&key) {
         return hit;
     }
@@ -121,29 +116,8 @@ fn load_all_reporting_in(root: &StorageRoot) -> (Vec<SysPrompt>, Vec<String>) {
     loaded
 }
 
-fn load_all_reporting() -> (Vec<SysPrompt>, Vec<String>) {
-    load_all_reporting_in(&config::storage_root())
-}
-
 fn load_all() -> Vec<SysPrompt> {
-    load_all_reporting().0
-}
-
-/// Every system prompt for an explicit root sorted by name, plus diagnostics.
-pub fn list_reporting_in(root: &StorageRoot) -> (Vec<SysPrompt>, Vec<String>) {
-    let (mut out, errors) = load_all_reporting_in(root);
-    out.sort_by_key(|p| p.name.to_lowercase());
-    (out, errors)
-}
-
-#[allow(dead_code)]
-pub fn list_reporting() -> (Vec<SysPrompt>, Vec<String>) {
-    list_reporting_in(&config::storage_root())
-}
-
-#[allow(dead_code)]
-pub fn list() -> Vec<SysPrompt> {
-    list_reporting().0
+    load_all_reporting_in(&config::storage_root()).0
 }
 
 /// Write the whole file (the folder is made when needed).
@@ -296,7 +270,6 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
         .await
 }
 
-
 fn same_text(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
@@ -330,7 +303,11 @@ pub fn import(mut p: SysPrompt, overwrite: bool) -> Result<Imported> {
             return Ok(Imported::Updated(id));
         }
     }
-    p.id = crate::store::unique_seq(&crate::store::slug(&p.name, "system-prompt", 40), &[], |id| all.iter().any(|p| p.id == id));
+    p.id = crate::store::unique_seq(
+        &crate::store::slug(&p.name, "system-prompt", 40),
+        &[],
+        |id| all.iter().any(|p| p.id == id),
+    );
     p.active = false;
     let id = p.id.clone();
     all.push(p);
@@ -425,8 +402,14 @@ mod tests {
 
     #[test]
     fn ids_are_plain() {
-        assert_eq!(crate::store::slug("Roleplay - Simple", "system-prompt", 40), "roleplay-simple");
-        assert_eq!(crate::store::slug("  !! ", "system-prompt", 40), "system-prompt");
+        assert_eq!(
+            crate::store::slug("Roleplay - Simple", "system-prompt", 40),
+            "roleplay-simple"
+        );
+        assert_eq!(
+            crate::store::slug("  !! ", "system-prompt", 40),
+            "system-prompt"
+        );
         assert!(crate::store::valid_id_strict("roleplay-simple"));
         assert!(!crate::store::valid_id_strict("a/b"));
         assert!(!crate::store::valid_id_strict(""));
@@ -439,9 +422,8 @@ mod tests {
         let mut a2 = p("A", "y");
         a2.id = "a-2".to_string();
         let list = [a, a2];
-        let uniq = |base: &str| {
-            crate::store::unique_seq(base, &[], |id| list.iter().any(|p| p.id == id))
-        };
+        let uniq =
+            |base: &str| crate::store::unique_seq(base, &[], |id| list.iter().any(|p| p.id == id));
         assert_eq!(uniq("b"), "b");
         assert_eq!(uniq("a"), "a-3");
     }
@@ -452,7 +434,9 @@ mod tests {
         a.id = "a".to_string();
         assert!(!serde_json::to_string(&a).unwrap().contains("active"));
         a.active = true;
-        assert!(serde_json::to_string(&a).unwrap().contains("\"active\":true"));
+        assert!(serde_json::to_string(&a)
+            .unwrap()
+            .contains("\"active\":true"));
     }
 
     #[test]
@@ -471,16 +455,19 @@ mod tests {
             json!({"name": "A", "content": "one", "post_history": "after"}),
         ];
         // Switched on and the same as a preset: not listed twice.
-        let same = json!({"power_user": {"sysprompt": {"enabled": true, "name": "A", "content": "one"}}});
+        let same =
+            json!({"power_user": {"sysprompt": {"enabled": true, "name": "A", "content": "one"}}});
         let l = st_list(&presets, &same);
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].name, "A");
         assert_eq!(l[0].post_history, "after");
         // Switched on with edits that are not a preset: listed as well.
-        let edited = json!({"power_user": {"sysprompt": {"enabled": true, "name": "A", "content": "one!"}}});
+        let edited =
+            json!({"power_user": {"sysprompt": {"enabled": true, "name": "A", "content": "one!"}}});
         assert_eq!(st_list(&presets, &edited).len(), 3);
         // Switched off: only the presets.
-        let off = json!({"power_user": {"sysprompt": {"enabled": false, "name": "Z", "content": "z"}}});
+        let off =
+            json!({"power_user": {"sysprompt": {"enabled": false, "name": "Z", "content": "z"}}});
         assert_eq!(st_list(&presets, &off).len(), 2);
         assert!(st_active(&off).is_none());
     }
@@ -492,7 +479,8 @@ mod contract_tests {
 
     #[test]
     fn sysprompt_line_store_meets_the_contract() {
-        let dir = std::env::temp_dir().join(format!("tarpi-contract-sysprompt-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-contract-sysprompt-{}", uuid::Uuid::new_v4()));
         let path = dir.join("system-prompt.jsonl");
         let sample = SysPrompt {
             id: "contract".into(),

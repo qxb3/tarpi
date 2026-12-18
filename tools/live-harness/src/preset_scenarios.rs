@@ -88,7 +88,12 @@ fn seed_voyage(cfg: &Path) {
     std::fs::create_dir_all(cfg.join("presets")).unwrap();
     let mut data: Value =
         serde_json::from_str(&std::fs::read_to_string(voyage_file()).unwrap()).unwrap();
-    if data.get("name").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+    if data
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .is_empty()
+    {
         let stem = voyage_file()
             .file_stem()
             .unwrap()
@@ -166,15 +171,27 @@ fn sc_import() {
         return;
     }
     let mock = MockServer::start("preset-llamacpp", 10);
-    let (s, cfg) = launch("import", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
+    let (s, cfg) = launch(
+        "import",
+        "llamacpp",
+        mock.port(),
+        None::<fn(&Path)>,
+        (100, 30),
+    );
     type_line(&s, &format!("/import {}", voyage.display()));
-    check(wait_for(&s, "preset added:", "import added"), "added with stem name");
+    check(
+        wait_for(&s, "preset added:", "import added"),
+        "added with stem name",
+    );
     let saved = cfg.join("presets/voyage-universal-v6-0-2.json");
     check(saved.exists(), "preset file saved");
     if saved.exists() {
         let data = read_json(&saved);
         check(
-            data.get("prompts").and_then(|v| v.as_array()).map(|a| a.len()) == Some(87),
+            data.get("prompts")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                == Some(87),
             "87 blocks preserved",
         );
         check(
@@ -191,8 +208,14 @@ fn sc_import() {
         );
     }
     type_line(&s, &format!("/import {}", voyage.display()));
-    check(wait_for(&s, "skipped", "import skipped"), "second import skipped (dedup)");
-    check(!cfg.join("presets/active").exists(), "import does not activate");
+    check(
+        wait_for(&s, "skipped", "import skipped"),
+        "second import skipped (dedup)",
+    );
+    check(
+        !cfg.join("presets/active").exists(),
+        "import does not activate",
+    );
     s.stop();
 }
 
@@ -215,8 +238,14 @@ fn sc_picker() {
         (110, 48),
     );
     type_line(&s, "/presets");
-    check(wait_for(&s, "+ new preset", "preset picker"), "picker opens");
-    check(wait_for(&s, "Voyage-Universal", "voyage row"), "voyage row listed");
+    check(
+        wait_for(&s, "+ new preset", "preset picker"),
+        "picker opens",
+    );
+    check(
+        wait_for(&s, "Voyage-Universal", "voyage row"),
+        "voyage row listed",
+    );
     s.capture("picker-presets");
     send(&s, "\x1b[B", 0.35);
     send(&s, "\r", 0.8);
@@ -224,26 +253,37 @@ fn sc_picker() {
         wait_for(&s, "preset Voyage-Universal-v6.0.2 on", "activation status"),
         "activation status",
     );
-    let api_text = wait_until(Duration::from_secs(5), || {
+    let api_text = if wait_until(Duration::from_secs(5), || {
         std::fs::read_to_string(cfg.join("api.yaml"))
             .map(|t| t.contains("preset_stamp:"))
             .unwrap_or(false)
-    })
-    .then(|| std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default())
-    .unwrap_or_default();
+    }) {
+        std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default()
+    } else {
+        String::new()
+    };
     check(
         api_text.contains("preset_stamp: Voyage-Universal-v6.0.2"),
         "api.yaml stamped",
     );
     check(api_text.contains("temperature: 1"), "temperature applied");
-    check(api_text.contains("n_predict: 16384"), "max tokens applied (cap raised)");
+    check(
+        api_text.contains("n_predict: 16384"),
+        "max tokens applied (cap raised)",
+    );
     type_line(&s, "/prompt");
-    check(wait_for(&s, "preset Voyage-Universal", "prompt title"), "/prompt names the preset");
+    check(
+        wait_for(&s, "preset Voyage-Universal", "prompt title"),
+        "/prompt names the preset",
+    );
     s.capture("prompt-preset");
     send(&s, "\x1b", 0.5);
     mock.set_scripted(vec![TRACKER_REPLY.to_string()]);
     type_line(&s, "hello there");
-    check(wait_for(&s, "Evening, traveler", "reply lands"), "reply lands");
+    check(
+        wait_for(&s, "Evening, traveler", "reply lands"),
+        "reply lands",
+    );
     wait_until(Duration::from_secs(5), || {
         last_body_prompt(&mock).contains("hello there")
     });
@@ -254,11 +294,17 @@ fn sc_picker() {
         scr.contains("Vale") && !scr.contains("**scene**")
     });
     let prompt = last_body_prompt(&mock);
-    check(prompt.contains("Rule: reply structure"), "voyage rules in wire prompt");
+    check(
+        prompt.contains("Rule: reply structure"),
+        "voyage rules in wire prompt",
+    );
     check(!prompt.contains("{{"), "no macro residue in wire prompt");
     let i_rule = prompt.find("reply structure").unwrap_or(usize::MAX);
     let i_msg = prompt.find("User: hello there").unwrap_or(usize::MAX);
-    check(i_rule < i_msg, "rules precede the user message in the prompt");
+    check(
+        i_rule < i_msg,
+        "rules precede the user message in the prompt",
+    );
     let i_hist = prompt.find("User: hello there").unwrap_or(0);
     check(
         prompt.find("internally recall").unwrap_or(0) > i_hist,
@@ -337,24 +383,41 @@ fn sc_vars() {
     send(&s, "e", 0.5);
     send(&s, "\t", 0.4);
     send(&s, "\t", 0.4);
-    check(wait_for(&s, "setting_tracker_scene = 1", "scene var on"), "scene tracker starts on");
+    check(
+        wait_for(&s, "setting_tracker_scene = 1", "scene var on"),
+        "scene tracker starts on",
+    );
     s.capture("preset-variables");
     send(&s, "\x1b[B", 0.3);
     send(&s, "\r", 0.6);
-    check(wait_for(&s, "setting_tracker_scene = 0", "scene var off"), "scene tracker flipped off");
+    check(
+        wait_for(&s, "setting_tracker_scene = 0", "scene var off"),
+        "scene tracker flipped off",
+    );
     send(&s, "q", 0.4);
     send(&s, "3", 0.4);
-    check(wait_for(&s, "setting_tracker_scene = 0", "vars via digit"), "digit 3 switches pages");
+    check(
+        wait_for(&s, "setting_tracker_scene = 0", "vars via digit"),
+        "digit 3 switches pages",
+    );
     send(&s, "\x1b", 0.4);
     send(&s, "\x1b", 0.5);
     send(&s, "\x1b", 0.4);
     mock.set_scripted(vec!["A plain reply.".into()]);
     type_line(&s, "still there?");
     wait_for(&s, "A plain reply", "reply after toggle");
-    wait_until(Duration::from_secs(5), || last_body_prompt(&mock).contains("still there?"));
+    wait_until(Duration::from_secs(5), || {
+        last_body_prompt(&mock).contains("still there?")
+    });
     let prompt = last_body_prompt(&mock);
-    check(!prompt.contains("Rule: output scene sheet"), "scene-sheet rule gone from prompt");
-    check(prompt.contains("Rule: reply structure"), "other rules still present");
+    check(
+        !prompt.contains("Rule: output scene sheet"),
+        "scene-sheet rule gone from prompt",
+    );
+    check(
+        prompt.contains("Rule: reply structure"),
+        "other rules still present",
+    );
     let data = read_json(&cfg.join("presets/voyage-universal-v6-0-2.json"));
     let opt = data
         .get("prompts")
@@ -368,7 +431,10 @@ fn sc_vars() {
         .and_then(|b| b.get("content"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    check(content.contains("= 0"), &format!("toggle persisted to the preset file ({content})"));
+    check(
+        content.contains("= 0"),
+        &format!("toggle persisted to the preset file ({content})"),
+    );
     s.stop();
 }
 
@@ -388,8 +454,14 @@ fn sc_blocks() {
     wait_for(&s, "+ new preset", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
-    check(wait_for(&s, "2 blocks", "blocks screen"), "blocks screen opens");
-    check(wait_for(&s, "Point of View", "top blocks"), "top blocks listed");
+    check(
+        wait_for(&s, "2 blocks", "blocks screen"),
+        "blocks screen opens",
+    );
+    check(
+        wait_for(&s, "Point of View", "top blocks"),
+        "top blocks listed",
+    );
     s.capture("preset-blocks");
     send(&s, "/", 0.3);
     send(&s, "reply structure", 0.4);
@@ -404,8 +476,14 @@ fn sc_blocks() {
     }
     send(&s, "scene sheet", 0.4);
     let scr = screen_text(&s);
-    check(scr.contains("output scene sheet"), "filter narrows to scene blocks");
-    check(!scr.to_lowercase().contains("adult content"), "filter hides unrelated blocks");
+    check(
+        scr.contains("output scene sheet"),
+        "filter narrows to scene blocks",
+    );
+    check(
+        !scr.to_lowercase().contains("adult content"),
+        "filter hides unrelated blocks",
+    );
     s.capture("preset-blocks-filtered");
     send(&s, "\x1b", 0.3);
     send(&s, "k", 0.2);
@@ -427,7 +505,10 @@ fn sc_blocks() {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    check(order.len() == 83, &format!("order intact after toggle ({})", order.len()));
+    check(
+        order.len() == 83,
+        &format!("order intact after toggle ({})", order.len()),
+    );
     let by_id: std::collections::HashMap<String, String> = data
         .get("prompts")
         .and_then(|v| v.as_array())
@@ -452,7 +533,11 @@ fn sc_blocks() {
         .unwrap_or_default()
         .into_iter()
         .find(|b| b.get("name").and_then(|v| v.as_str()) == Some("🌿Rule: output scene sheet"))
-        .and_then(|b| b.get("identifier").and_then(|v| v.as_str()).map(|s| s.to_string()));
+        .and_then(|b| {
+            b.get("identifier")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
     let entry = scene_id.as_ref().and_then(|id| {
         order
             .iter()
@@ -460,7 +545,11 @@ fn sc_blocks() {
             .cloned()
     });
     check(
-        entry.as_ref().and_then(|e| e.get("enabled")).and_then(|v| v.as_bool()) == Some(false),
+        entry
+            .as_ref()
+            .and_then(|e| e.get("enabled"))
+            .and_then(|v| v.as_bool())
+            == Some(false),
         "space toggled the selected block off and persisted",
     );
     s.stop();
@@ -478,10 +567,21 @@ fn sc_chat() {
         (100, 30),
     );
     type_line(&s, "hi there");
-    check(wait_for(&s, "Hello from the chat mock", "chat reply"), "chat reply lands");
-    check(wait_for(&s, "thinking", "reasoning shown"), "reasoning shown dimmed");
-    check(!screen_text(&s).contains("pondering the rain"), "thinking starts collapsed (default)");
-    wait_for_state(&s, Duration::from_secs(5), || screen_text(&s).contains("Send"));
+    check(
+        wait_for(&s, "Hello from the chat mock", "chat reply"),
+        "chat reply lands",
+    );
+    check(
+        wait_for(&s, "thinking", "reasoning shown"),
+        "reasoning shown dimmed",
+    );
+    check(
+        !screen_text(&s).contains("pondering the rain"),
+        "thinking starts collapsed (default)",
+    );
+    wait_for_state(&s, Duration::from_secs(5), || {
+        screen_text(&s).contains("Send")
+    });
     s.capture("chat-thinking-collapsed");
     for (row_i, line) in screen_text(&s).lines().enumerate() {
         if line.contains("thinking") {
@@ -490,7 +590,10 @@ fn sc_chat() {
             break;
         }
     }
-    check(wait_for(&s, "pondering the rain", "thinking expanded"), "clicking the header expands it");
+    check(
+        wait_for(&s, "pondering the rain", "thinking expanded"),
+        "clicking the header expands it",
+    );
     s.capture("chat-thinking-expanded");
     wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)
@@ -524,10 +627,17 @@ fn sc_chat() {
     mock.set_reasons(vec![String::new()]);
     type_line(&s, "/impersonate");
     check(
-        wait_for(&s, "I should definitely answer that", "impersonation arrives"),
+        wait_for(
+            &s,
+            "I should definitely answer that",
+            "impersonation arrives",
+        ),
         "impersonation arrives in the box",
     );
-    check(chat_lines(&cfg).len() == before, "chat file untouched by impersonate");
+    check(
+        chat_lines(&cfg).len() == before,
+        "chat file untouched by impersonate",
+    );
     check(
         screen_text(&s).contains("I should definitely answer that"),
         "impersonation visible on screen",
@@ -563,8 +673,13 @@ fn sc_think() {
         (100, 30),
     );
     type_line(&s, "hi");
-    check(wait_for(&s, "Visible answer here", "visible reply"), "visible reply shown");
-    wait_for_state(&s, Duration::from_secs(5), || screen_text(&s).contains("Send"));
+    check(
+        wait_for(&s, "Visible answer here", "visible reply"),
+        "visible reply shown",
+    );
+    wait_for_state(&s, Duration::from_secs(5), || {
+        screen_text(&s).contains("Send")
+    });
     s.capture("chat-think-stripped");
     wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)
@@ -604,9 +719,15 @@ fn sc_importst() {
     let xdg = fixture::root().join("target/live-harness/preset-importst");
     let _ = std::fs::remove_dir_all(&xdg);
     std::fs::create_dir_all(&xdg).unwrap();
-    let (rc, out, err) = run_tarpi_xdg(&["import-st", &format!("http://127.0.0.1:{}", mock.port())], &xdg);
+    let (rc, out, err) = run_tarpi_xdg(
+        &["import-st", &format!("http://127.0.0.1:{}", mock.port())],
+        &xdg,
+    );
     check(rc == 0, &format!("import-st exits 0 ({err}{out})"));
-    check(out.contains("RP presets: 1 added"), "preset counted as added");
+    check(
+        out.contains("RP presets: 1 added"),
+        "preset counted as added",
+    );
     check(
         xdg.join("tarpi/presets/voyagemini.json").exists(),
         "preset file written",
@@ -693,11 +814,23 @@ fn sc_sync() {
 fn sc_nopreset() {
     let mock = MockServer::start("preset-llamacpp", 10);
     mock.set_scripted(vec!["Classic reply.".into()]);
-    let (s, _cfg) = launch("nopreset", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
+    let (s, _cfg) = launch(
+        "nopreset",
+        "llamacpp",
+        mock.port(),
+        None::<fn(&Path)>,
+        (100, 30),
+    );
     type_line(&s, "hello there");
-    check(wait_for(&s, "Classic reply", "classic reply"), "classic reply lands");
+    check(
+        wait_for(&s, "Classic reply", "classic reply"),
+        "classic reply lands",
+    );
     let prompt = last_body_prompt(&mock);
-    check(prompt.contains("late-night noodle stall"), "story string used");
+    check(
+        prompt.contains("late-night noodle stall"),
+        "story string used",
+    );
     check(
         !prompt.contains("Voyage") && !prompt.contains("reply structure"),
         "no preset leakage",
@@ -722,7 +855,10 @@ fn sc_lint() {
     send(&s, "e", 0.5);
     send(&s, "\t\t\t", 0.8);
     check(wait_for(&s, "lint (2)", "lint screen"), "lint screen opens");
-    check(wait_for(&s, "stay inactive", "lint note"), "order lint note shown");
+    check(
+        wait_for(&s, "stay inactive", "lint note"),
+        "order lint note shown",
+    );
     s.capture("preset-lint");
     s.stop();
 }
@@ -739,17 +875,30 @@ fn sc_manage() {
     type_line(&s, "/presets");
     wait_for(&s, "+ new preset", "picker");
     send(&s, "d", 0.5);
-    check(wait_for(&s, "Delete 'MiniVoyage'? y = yes", "delete confirm"), "delete asks first");
+    check(
+        wait_for(&s, "Delete 'MiniVoyage'? y = yes", "delete confirm"),
+        "delete asks first",
+    );
     s.capture("picker-presets-delete-confirm");
     send(&s, "y", 0.5);
-    check(wait_for(&s, "in use", "delete refused"), "deleting active preset refused with note");
-    s.capture("picker-presets-in-use-note");    send(&s, "e", 0.6);
-    check(wait_for(&s, "Apply samplers on activation", "preset form"), "preset form opens");
+    check(
+        wait_for(&s, "in use", "delete refused"),
+        "deleting active preset refused with note",
+    );
+    s.capture("picker-presets-in-use-note");
+    send(&s, "e", 0.6);
+    check(
+        wait_for(&s, "Apply samplers on activation", "preset form"),
+        "preset form opens",
+    );
     s.capture("form-preset");
     // The form page lists the fields like `/lore`; Enter opens the Name
     // text window (one line: Enter accepts).
     send(&s, "\r", 0.35);
-    check(screen_text(&s).contains("Enter accept"), "name editor opens");
+    check(
+        screen_text(&s).contains("Enter accept"),
+        "name editor opens",
+    );
     // The shared text editor opens in NORMAL mode when vim modes are on.
     for _ in 0..12 {
         send(&s, "x", 0.08);
@@ -781,7 +930,10 @@ fn sc_manage() {
         s.send_settle(&format!("\x1b[<0;20;{y}m"), Duration::from_millis(60));
     }
     send(&s, "\r", 0.3);
-    check(screen_text(&s).contains("Ctrl+S accept"), "continue postfix editor opens");
+    check(
+        screen_text(&s).contains("Ctrl+S accept"),
+        "continue postfix editor opens",
+    );
     send(&s, "i", 0.2);
     send(&s, ">>>", 0.3);
     send(&s, &key_bytes("Ctrl+S"), 0.4);
@@ -796,10 +948,16 @@ fn sc_manage() {
 
     check(saved, "form save persisted continue_postfix");
     send(&s, "\x1b", 0.5);
-    check(wait_for(&s, "+ new preset", "back to picker"), "form closes back to picker");
+    check(
+        wait_for(&s, "+ new preset", "back to picker"),
+        "form closes back to picker",
+    );
     send(&s, "\x1b[A", 0.3);
     send(&s, "\r", 0.7);
-    check(wait_for(&s, "preset none on", "none activated"), "none row activates the built-in preset");
+    check(
+        wait_for(&s, "preset none on", "none activated"),
+        "none row activates the built-in preset",
+    );
     let ok = wait_until(Duration::from_secs(5), || {
         std::fs::read_to_string(cfg.join("presets/active"))
             .map(|t| t.trim() == "none")
@@ -809,16 +967,27 @@ fn sc_manage() {
     type_line(&s, "/presets");
     wait_for(&s, "+ new preset", "picker for import");
     send(&s, "\x1b", 0.4);
-    type_line(&s, &format!("/import {}", cfg.join("presets/mini.json").display()));
-    check(wait_for(&s, "skipped", "import skipped"), "import command dedups");
+    type_line(
+        &s,
+        &format!("/import {}", cfg.join("presets/mini.json").display()),
+    );
+    check(
+        wait_for(&s, "skipped", "import skipped"),
+        "import command dedups",
+    );
     type_line(&s, "/presets");
     wait_for(&s, "+ new preset", "picker again");
     send(&s, "\x1b[B", 0.3);
     send(&s, "d", 0.4);
     send(&s, "y", 0.7);
-    let ok = wait_until(Duration::from_secs(15), || !screen_text(&s).contains("MiniVoyage"));
+    let ok = wait_until(Duration::from_secs(15), || {
+        !screen_text(&s).contains("MiniVoyage")
+    });
     check(ok, "deleted preset leaves the picker");
-    check(!cfg.join("presets/mini.json").exists(), "preset file deleted");
+    check(
+        !cfg.join("presets/mini.json").exists(),
+        "preset file deleted",
+    );
     s.stop();
 }
 
@@ -835,24 +1004,42 @@ fn sc_blocksedit() {
     wait_for(&s, "+ new preset", "picker");
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
-    check(wait_for(&s, "2 blocks", "blocks screen"), "blocks screen opens");
+    check(
+        wait_for(&s, "2 blocks", "blocks screen"),
+        "blocks screen opens",
+    );
     send(&s, "\r", 0.6);
-    check(wait_for(&s, "preset block", "block form"), "block page opens");
+    check(
+        wait_for(&s, "preset block", "block form"),
+        "block page opens",
+    );
     s.capture("form-preset-block");
     send(&s, "\x1b", 0.5);
-    check(wait_for(&s, "2 blocks", "back to blocks"), "cancel returns to blocks");
+    check(
+        wait_for(&s, "2 blocks", "back to blocks"),
+        "cancel returns to blocks",
+    );
     send(&s, "a", 0.6);
-    check(wait_for(&s, "preset block", "new block form"), "add opens the block page");
+    check(
+        wait_for(&s, "preset block", "new block form"),
+        "add opens the block page",
+    );
     send(&s, "\x1b[B", 0.3);
     send(&s, "\r", 0.3);
-    check(screen_text(&s).contains("Ctrl+S accept"), "block content editor opens");
+    check(
+        screen_text(&s).contains("Ctrl+S accept"),
+        "block content editor opens",
+    );
     send(&s, "i", 0.2);
     send(&s, "BE CALM NOW", 0.4);
     s.capture("form-preset-block-new");
     send(&s, &key_bytes("Ctrl+S"), 0.4);
     send(&s, &key_bytes("Ctrl+S"), 0.7);
     send(&s, "\x1b", 0.5);
-    check(wait_for(&s, "2 blocks", "blocks after add"), "back to blocks after save");
+    check(
+        wait_for(&s, "2 blocks", "blocks after add"),
+        "back to blocks after save",
+    );
     let data = read_json(&cfg.join("presets/mini.json"));
     check(
         data.get("prompts")
@@ -868,20 +1055,35 @@ fn sc_blocksedit() {
     );
     send(&s, "/", 0.3);
     send(&s, "New rule", 0.4);
-    check(wait_for(&s, "New rule", "new block listed"), "new block listed");
+    check(
+        wait_for(&s, "New rule", "new block listed"),
+        "new block listed",
+    );
     send(&s, "\r", 0.3);
     send(&s, "\x1b[1;5A", 0.4);
-    check(screen_text(&s).contains("2 blocks"), "reorder keeps the screen sane");
+    check(
+        screen_text(&s).contains("2 blocks"),
+        "reorder keeps the screen sane",
+    );
     send(&s, "d", 0.5);
-    check(wait_for(&s, "delete block", "delete confirm"), "delete asks first");
+    check(
+        wait_for(&s, "delete block", "delete confirm"),
+        "delete asks first",
+    );
     s.capture("preset-block-delete-confirm");
     send(&s, "y", 0.6);
-    check(wait_for(&s, "no blocks match", "block gone"), "block deleted under the filter");
+    check(
+        wait_for(&s, "no blocks match", "block gone"),
+        "block deleted under the filter",
+    );
     let data = read_json(&cfg.join("presets/mini.json"));
     let any_new = data
         .get("prompts")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().any(|b| b.get("name").and_then(|v| v.as_str()) == Some("New rule")))
+        .map(|a| {
+            a.iter()
+                .any(|b| b.get("name").and_then(|v| v.as_str()) == Some("New rule"))
+        })
         .unwrap_or(false);
     check(!any_new, "deletion persisted to disk");
     send(&s, "q", 0.4);
@@ -902,7 +1104,11 @@ fn sc_raw() {
             if voyage_file().exists() {
                 let real: Value =
                     serde_json::from_str(&std::fs::read_to_string(voyage_file()).unwrap()).unwrap();
-                let keep = ["Voyage - Header", "Voyage - Dialogue Colour", "Voyage - Stylesheet"];
+                let keep = [
+                    "Voyage - Header",
+                    "Voyage - Dialogue Colour",
+                    "Voyage - Stylesheet",
+                ];
                 let scripts: Vec<Value> = real
                     .pointer("/extensions/regex_scripts")
                     .and_then(|v| v.as_array())
@@ -922,7 +1128,11 @@ fn sc_raw() {
             )
             .unwrap();
             std::fs::write(cfg.join("presets/active"), "mini\n").unwrap();
-            std::fs::write(cfg.join("formatting.yaml"), "display:\n  preset_display: raw\n").unwrap();
+            std::fs::write(
+                cfg.join("formatting.yaml"),
+                "display:\n  preset_display: raw\n",
+            )
+            .unwrap();
             let chat = cfg.join("chats/Tarpi/Tarpi01.jsonl");
             let lines: Vec<String> = std::fs::read_to_string(&chat)
                 .unwrap()
@@ -934,7 +1144,10 @@ fn sc_raw() {
         (110, 48),
     );
     type_line(&s, "hello there");
-    check(wait_for(&s, "Evening, traveler", "reply lands"), "reply lands");
+    check(
+        wait_for(&s, "Evening, traveler", "reply lands"),
+        "reply lands",
+    );
     wait_for_state(&s, Duration::from_secs(5), || {
         let scr = screen_text(&s);
         scr.contains("<!--") && scr.contains("region: Vale")
@@ -962,7 +1175,13 @@ fn sc_presetimport() {
         serde_json::to_string(&mini_preset()).unwrap(),
     )
     .unwrap();
-    let (s, cfg) = launch("presetimport", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
+    let (s, cfg) = launch(
+        "presetimport",
+        "llamacpp",
+        mock.port(),
+        None::<fn(&Path)>,
+        (100, 30),
+    );
     for ch in "/import ~/tarpi-preset-live-test".chars() {
         send(&s, &ch.to_string(), 0.03);
     }
@@ -975,7 +1194,10 @@ fn sc_presetimport() {
         "Tab fills the ~/ folder into the box",
     );
     send(&s, "\r", 0.7);
-    check(wait_for(&s, "MyPreset.json", "file listed"), "menu lists the preset file inside");
+    check(
+        wait_for(&s, "MyPreset.json", "file listed"),
+        "menu lists the preset file inside",
+    );
     s.capture("menu-import-path-preset");
     send(&s, "\t", 0.7);
     let scr = screen_text(&s);
@@ -1030,12 +1252,24 @@ fn input_box_text(scr: &str) -> String {
 
 fn sc_editmode() {
     let mock = MockServer::start("preset-llamacpp", 10);
-    let (s, cfg) = launch("editmode", "llamacpp", mock.port(), None::<fn(&Path)>, (100, 30));
-    check(click_screen_row(&s, "i did forget to eat", 5), "clicked the last message");
+    let (s, cfg) = launch(
+        "editmode",
+        "llamacpp",
+        mock.port(),
+        None::<fn(&Path)>,
+        (100, 30),
+    );
+    check(
+        click_screen_row(&s, "i did forget to eat", 5),
+        "clicked the last message",
+    );
     let loaded = wait_for_state(&s, Duration::from_secs(5), || {
         input_box_text(&screen_text(&s)).contains("i did forget to eat")
     });
-    check(loaded, "clicking any message loads it into the box for editing");
+    check(
+        loaded,
+        "clicking any message loads it into the box for editing",
+    );
     s.capture("chat-editing-message-preset");
     let scr = screen_text(&s);
     check(
@@ -1070,8 +1304,14 @@ fn sc_thinkstream() {
         (100, 30),
     );
     type_line(&s, "hi there");
-    check(wait_for(&s, "thinking", "thinking header mid-stream"), "thinking header appears while streaming");
-    check(!screen_text(&s).contains("pondering slowly"), "collapsed by default mid-stream");
+    check(
+        wait_for(&s, "thinking", "thinking header mid-stream"),
+        "thinking header appears while streaming",
+    );
+    check(
+        !screen_text(&s).contains("pondering slowly"),
+        "collapsed by default mid-stream",
+    );
     s.capture("chat-thinking-streaming");
     for (row_i, line) in screen_text(&s).lines().enumerate() {
         if line.contains("thinking") {
@@ -1081,13 +1321,26 @@ fn sc_thinkstream() {
         }
     }
     check(
-        s.wait_for_timeout("pondering slowly", Duration::from_secs(10), "expanded mid-stream", true),
+        s.wait_for_timeout(
+            "pondering slowly",
+            Duration::from_secs(10),
+            "expanded mid-stream",
+            true,
+        ),
         "click expands it mid-stream",
     );
     s.capture("chat-thinking-streaming-expanded");
-    check(wait_for(&s, "Slow hello", "reply completes"), "reply completes");
-    check(screen_text(&s).contains("pondering slowly"), "expanded state sticks after landing");
-    wait_for_state(&s, Duration::from_secs(5), || screen_text(&s).contains("Send"));
+    check(
+        wait_for(&s, "Slow hello", "reply completes"),
+        "reply completes",
+    );
+    check(
+        screen_text(&s).contains("pondering slowly"),
+        "expanded state sticks after landing",
+    );
+    wait_for_state(&s, Duration::from_secs(5), || {
+        screen_text(&s).contains("Send")
+    });
     s.capture("chat-thinking-expanded-final");
     let ok = wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)
@@ -1103,22 +1356,40 @@ fn sc_thinkstream() {
 
 fn sc_apimodel() {
     let mock = MockServer::start("preset-chat", 10);
-    let (s, cfg) = launch("apimodel", "chat", mock.port(), None::<fn(&Path)>, (100, 30));
+    let (s, cfg) = launch(
+        "apimodel",
+        "chat",
+        mock.port(),
+        None::<fn(&Path)>,
+        (100, 30),
+    );
     fn goto_model_row(s: &Sess) {
         send(s, "\x1b[6~\x1b[6~\x1b[6~", 0.5);
         send(s, "\x1b[A\x1b[A\x1b[A", 0.4);
     }
     type_line(&s, "/api");
-    check(wait_for(&s, "Connections", "api screen"), "api screen opens");
+    check(
+        wait_for(&s, "Connections", "api screen"),
+        "api screen opens",
+    );
     goto_model_row(&s);
     send(&s, "\r", 0.8);
-    check(wait_for(&s, "alpha-7b", "model list"), "server model list loads");
+    check(
+        wait_for(&s, "alpha-7b", "model list"),
+        "server model list loads",
+    );
     s.capture("manager-api-model-picker");
     send(&s, "beta", 0.4);
-    check(wait_for(&s, "beta-chat", "beta match"), "filter narrows to beta-chat");
+    check(
+        wait_for(&s, "beta-chat", "beta match"),
+        "filter narrows to beta-chat",
+    );
     s.capture("manager-api-model-picker-filtered");
     send(&s, "\r", 0.8);
-    check(wait_for(&s, "model set to beta-chat", "beta picked"), "beta-chat picked");
+    check(
+        wait_for(&s, "model set to beta-chat", "beta picked"),
+        "beta-chat picked",
+    );
     send(&s, "s", 0.8);
     let saved = wait_until(Duration::from_secs(5), || {
         std::fs::read_to_string(cfg.join("api.yaml"))
@@ -1134,14 +1405,23 @@ fn sc_apimodel() {
     send(&s, "\x1b[C", 0.4);
     check(wait_for(&s, "‹ low ›", "effort low"), "effort steps to low");
     send(&s, "\x1b[C", 0.4);
-    check(wait_for(&s, "‹ medium ›", "effort medium"), "effort steps to medium");
+    check(
+        wait_for(&s, "‹ medium ›", "effort medium"),
+        "effort steps to medium",
+    );
     send(&s, "\r", 0.5);
     send(&s, "\x15", 0.3);
     send(&s, "turbo", 0.4);
     send(&s, "\r", 0.8);
-    check(wait_for(&s, "‹ turbo ›", "effort typed"), "typed custom effort shown");
+    check(
+        wait_for(&s, "‹ turbo ›", "effort typed"),
+        "typed custom effort shown",
+    );
     send(&s, "\x1b[D", 0.3);
-    check(wait_for(&s, "‹ high ›", "effort high"), "effort steps back to high");
+    check(
+        wait_for(&s, "‹ high ›", "effort high"),
+        "effort steps back to high",
+    );
     send(&s, "\x1b[D\x1b[D", 0.3);
     send(&s, "s", 0.8);
     let saved_yaml = wait_until(Duration::from_secs(5), || {
@@ -1151,10 +1431,16 @@ fn sc_apimodel() {
     check(saved_yaml, "effort saved to api.yaml");
     goto_model_row(&s);
     send(&s, "\r", 0.8);
-    check(wait_for(&s, "alpha-7b", "model list again"), "list loads again");
+    check(
+        wait_for(&s, "alpha-7b", "model list again"),
+        "list loads again",
+    );
     send(&s, "typed-9", 0.4);
     send(&s, "\r", 0.8);
-    check(wait_for(&s, "model set to typed-9", "typed picked"), "typed model picked");
+    check(
+        wait_for(&s, "model set to typed-9", "typed picked"),
+        "typed model picked",
+    );
     send(&s, "s", 0.8);
     let saved = wait_until(Duration::from_secs(5), || {
         std::fs::read_to_string(cfg.join("api.yaml"))

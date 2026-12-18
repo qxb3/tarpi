@@ -15,8 +15,8 @@
 //! else a server takes can be added with *Extra request fields*.
 
 use super::{
-    configured_model, json_strings, text_of, value_of, Info, ParamDef, ParamKind, Piece, Preset,
-    Provider,
+    configured_model, int_setting, json_strings, p, slider, streaming_setting, text_of, value_of,
+    Info, ParamDef, ParamKind, Piece, Preset, Provider,
 };
 use serde_json::{json, Map, Value};
 
@@ -97,7 +97,10 @@ impl OpenAi {
         // count in the status row exact. Servers that do not know the field
         // ignore it; `extra_body` can switch it off with {"stream_options": null}.
         if val("stream").as_bool().unwrap_or(true) {
-            m.insert("stream_options".to_string(), json!({ "include_usage": true }));
+            m.insert(
+                "stream_options".to_string(),
+                json!({ "include_usage": true }),
+            );
         }
         m.insert("temperature".to_string(), val("temperature"));
         m.insert("top_p".to_string(), val("top_p"));
@@ -163,31 +166,6 @@ impl OpenAi {
             }
         }
         Value::Object(m)
-    }
-}
-
-const fn slider(min: f64, max: f64, step: f64, default: f64) -> ParamKind {
-    ParamKind::Slider {
-        min,
-        max,
-        step,
-        default,
-    }
-}
-
-const fn p(
-    key: &'static str,
-    label: &'static str,
-    group: &'static str,
-    help: &'static str,
-    kind: ParamKind,
-) -> ParamDef {
-    ParamDef {
-        key,
-        label,
-        group,
-        help,
-        kind,
     }
 }
 
@@ -334,22 +312,14 @@ impl Provider for OpenAi {
 
     fn limits(&self, params: &Map<String, Value>) -> (i64, i64) {
         let defs = self.params();
-        let get = |key: &str, fallback: i64| -> i64 {
-            defs.iter()
-                .find(|d| d.key == key)
-                .and_then(|d| value_of(params, d).as_f64())
-                .map(|x| x.round() as i64)
-                .unwrap_or(fallback)
-        };
-        (get("max_context", 8192), get("max_tokens", 350))
+        (
+            int_setting(&defs, params, "max_context", 8192),
+            int_setting(&defs, params, "max_tokens", 350),
+        )
     }
 
     fn streaming(&self, params: &Map<String, Value>) -> bool {
-        self.params()
-            .iter()
-            .find(|d| d.key == "stream")
-            .map(|d| value_of(params, d).as_bool().unwrap_or(true))
-            .unwrap_or(true)
+        streaming_setting(&self.params(), params)
     }
 
     fn tokenizes(&self, params: &Map<String, Value>) -> bool {
@@ -518,9 +488,20 @@ mod tests {
         assert_eq!(b["stream"], true);
         assert_eq!(b["stop"], json!(["\nYou:"]));
         for k in [
-            "model", "top_k", "min_p", "typical_p", "top_a", "repetition_penalty", "repeat_penalty",
-            "frequency_penalty", "presence_penalty", "seed", "ignore_eos", "max_context",
-            "extra_body", "use_tokenizer",
+            "model",
+            "top_k",
+            "min_p",
+            "typical_p",
+            "top_a",
+            "repetition_penalty",
+            "repeat_penalty",
+            "frequency_penalty",
+            "presence_penalty",
+            "seed",
+            "ignore_eos",
+            "max_context",
+            "extra_body",
+            "use_tokenizer",
         ] {
             assert!(b.get(k).is_none(), "{} should not be sent", k);
         }
@@ -597,7 +578,10 @@ mod tests {
         assert_eq!(b["stream"], false);
         // Models that only accept max_completion_tokens refuse max_tokens
         // outright, so the extra field replaces it instead of joining it.
-        p.insert("extra_body".into(), json!("{\"max_completion_tokens\": 123}"));
+        p.insert(
+            "extra_body".into(),
+            json!("{\"max_completion_tokens\": 123}"),
+        );
         let b = OpenAi.build_body(&p, "real", &[]);
         assert_eq!(b["max_completion_tokens"], 123);
         assert!(b.get("max_tokens").is_none());
@@ -610,11 +594,17 @@ mod tests {
         assert_eq!(b["stream_options"], json!({"include_usage": true}));
         // not streamed: the usage comes with the reply anyway
         p.insert("stream".into(), json!(false));
-        assert!(OpenAi.build_body(&p, "x", &[]).get("stream_options").is_none());
+        assert!(OpenAi
+            .build_body(&p, "x", &[])
+            .get("stream_options")
+            .is_none());
         // the person can remove it for a server that rejects it
         p.insert("stream".into(), json!(true));
         p.insert("extra_body".into(), json!("{\"stream_options\": null}"));
-        assert!(OpenAi.build_body(&p, "x", &[]).get("stream_options").is_none());
+        assert!(OpenAi
+            .build_body(&p, "x", &[])
+            .get("stream_options")
+            .is_none());
     }
 
     #[test]
@@ -627,12 +617,22 @@ mod tests {
         assert!(OpenAi.usage_in(&json!({"choices": []})).is_none());
         assert!(OpenAi.usage_in(&json!({"usage": {}})).is_none());
         assert!(OpenAi.usage_in(&json!({"usage": null})).is_none());
-        assert!(OpenAi.usage_in(&json!({"usage": {"prompt_tokens": 0}})).is_none());
+        assert!(OpenAi
+            .usage_in(&json!({"usage": {"prompt_tokens": 0}}))
+            .is_none());
         // the input / output spelling (OpenRouter, responses-style APIs)
-        let u = OpenAi.usage_in(&json!({"usage": {"input_tokens": 900, "output_tokens": 55}})).unwrap();
+        let u = OpenAi
+            .usage_in(&json!({"usage": {"input_tokens": 900, "output_tokens": 55}}))
+            .unwrap();
         assert_eq!((u.prompt_tokens, u.completion_tokens), (900, 55));
         // the completion count is optional
-        assert_eq!(OpenAi.usage_in(&json!({"usage": {"prompt_tokens": 5}})).unwrap().completion_tokens, 0);
+        assert_eq!(
+            OpenAi
+                .usage_in(&json!({"usage": {"prompt_tokens": 5}}))
+                .unwrap()
+                .completion_tokens,
+            0
+        );
     }
 
     #[test]
@@ -677,11 +677,16 @@ mod tests {
             Piece::Text(t) if t == "."
         ));
         assert!(matches!(
-            l.parse_stream_line("data: {\"choices\":[{\"text\":\"\",\"finish_reason\":\"length\"}]}"),
+            l.parse_stream_line(
+                "data: {\"choices\":[{\"text\":\"\",\"finish_reason\":\"length\"}]}"
+            ),
             Piece::Done
         ));
         // a usage-only chunk has no choices
-        assert!(matches!(l.parse_stream_line("data: {\"choices\":[],\"usage\":{}}"), Piece::Skip));
+        assert!(matches!(
+            l.parse_stream_line("data: {\"choices\":[],\"usage\":{}}"),
+            Piece::Skip
+        ));
         assert!(matches!(
             l.parse_stream_line("data: {\"error\":{\"message\":\"boom\"}}"),
             Piece::Error(e) if e == "boom"
@@ -700,12 +705,20 @@ mod tests {
         assert_eq!(OpenAi.parse_full(&v).as_deref(), Some("Hello there"));
         assert_eq!(OpenAi.parse_full(&json!({})), None);
         assert_eq!(OpenAi.error_in(&v), None);
-        assert_eq!(OpenAi.error_in(&json!({"error": "nope"})).as_deref(), Some("nope"));
         assert_eq!(
-            OpenAi.error_in(&json!({"error": {"message": "bad key", "type": "x"}})).as_deref(),
+            OpenAi.error_in(&json!({"error": "nope"})).as_deref(),
+            Some("nope")
+        );
+        assert_eq!(
+            OpenAi
+                .error_in(&json!({"error": {"message": "bad key", "type": "x"}}))
+                .as_deref(),
             Some("bad key")
         );
-        assert_eq!(OpenAi.error_in(&json!({"detail": "Not Found"})).as_deref(), Some("Not Found"));
+        assert_eq!(
+            OpenAi.error_in(&json!({"detail": "Not Found"})).as_deref(),
+            Some("Not Found")
+        );
         assert_eq!(OpenAi.error_in(&json!({"error": null})), None);
     }
 
@@ -743,8 +756,14 @@ mod tests {
 
     #[test]
     fn token_count_from_either_shape() {
-        assert_eq!(OpenAi.parse_token_count(&json!({"count": 12, "tokens": [1, 2]})), Some(12));
-        assert_eq!(OpenAi.parse_token_count(&json!({"tokens": [1, 2, 3]})), Some(3));
+        assert_eq!(
+            OpenAi.parse_token_count(&json!({"count": 12, "tokens": [1, 2]})),
+            Some(12)
+        );
+        assert_eq!(
+            OpenAi.parse_token_count(&json!({"tokens": [1, 2, 3]})),
+            Some(3)
+        );
         assert_eq!(OpenAi.parse_token_count(&json!({"x": 1})), None);
     }
 
@@ -794,7 +813,10 @@ mod tests {
     #[test]
     fn defaults_are_valid_for_their_controls() {
         for d in OpenAi.params() {
-            if let ParamKind::Slider { min, max, default, .. } = d.kind {
+            if let ParamKind::Slider {
+                min, max, default, ..
+            } = d.kind
+            {
                 assert!(default >= min && default <= max, "{}", d.key);
             }
         }

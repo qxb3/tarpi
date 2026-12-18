@@ -266,7 +266,8 @@ pub async fn run() -> Result<()> {
                         if lines.is_empty() {
                             anyhow::bail!("empty chat");
                         }
-                        chatstore::import_async(&services, &avatar, &file, lines, cli.overwrite).await
+                        chatstore::import_async(&services, &avatar, &file, lines, cli.overwrite)
+                            .await
                     }
                     .await;
                     match one {
@@ -291,7 +292,10 @@ pub async fn run() -> Result<()> {
             }
             Ok(_) => {
                 c_skipped += 1;
-                println!("  skipped  {} (already here, use --overwrite to replace)", name);
+                println!(
+                    "  skipped  {} (already here, use --overwrite to replace)",
+                    name
+                );
             }
             Err(e) => {
                 c_failed += 1;

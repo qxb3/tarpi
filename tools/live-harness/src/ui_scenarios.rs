@@ -82,12 +82,16 @@ pub fn sc_ui_forms() {
 
     // /persona: picker, position editor, edit form and new form.
     type_line(&s, "/persona");
-    check(s.wait_for("+ new persona", "persona picker"), "persona picker opens");
+    check(
+        s.wait_for("+ new persona", "persona picker"),
+        "persona picker opens",
+    );
     check(s.wait_for("Zed", "persona zed"), "seeded persona listed");
     s.key("Down");
     s.key("p");
     check(
-        s.wait_for_any(&["position of", "Position"], "position editor").is_some(),
+        s.wait_for_any(&["position of", "Position"], "position editor")
+            .is_some(),
         "position editor opens with depth rows",
     );
     s.capture("position-editor-depth");
@@ -97,7 +101,8 @@ pub fn sc_ui_forms() {
     });
     s.key("e");
     check(
-        s.wait_for_any(&["Description", "Title"], "persona edit form").is_some(),
+        s.wait_for_any(&["Description", "Title"], "persona edit form")
+            .is_some(),
         "persona edit form opens",
     );
     s.capture("form-persona-edit");
@@ -124,7 +129,8 @@ pub fn sc_ui_forms() {
     s.key("Home");
     s.key("Enter");
     check(
-        s.wait_for_any(&["Description", "Title"], "new persona form").is_some(),
+        s.wait_for_any(&["Description", "Title"], "new persona form")
+            .is_some(),
         "new persona form opens",
     );
     s.capture("form-persona-new");
@@ -143,11 +149,17 @@ pub fn sc_ui_forms() {
 
     // /system: new and edit forms.
     type_line(&s, "/system");
-    check(s.wait_for("SYSFULL", "system picker"), "system picker opens");
+    check(
+        s.wait_for("SYSFULL", "system picker"),
+        "system picker opens",
+    );
     s.key("Enter");
     check(
-        s.wait_for_any(&["Post-history instructions", "System prompt"], "new system form")
-            .is_some(),
+        s.wait_for_any(
+            &["Post-history instructions", "System prompt"],
+            "new system form",
+        )
+        .is_some(),
         "new system prompt form opens",
     );
     s.capture("form-system-prompt-new");
@@ -156,8 +168,11 @@ pub fn sc_ui_forms() {
     s.key("Down");
     s.key("e");
     check(
-        s.wait_for_any(&["Post-history instructions", "System prompt"], "edit system form")
-            .is_some(),
+        s.wait_for_any(
+            &["Post-history instructions", "System prompt"],
+            "edit system form",
+        )
+        .is_some(),
         "system prompt edit form opens",
     );
     s.capture("form-system-prompt-edit");
@@ -170,11 +185,16 @@ pub fn sc_ui_forms() {
 
     // /config: dirty guard before discarding.
     type_line(&s, "/config");
-    check(s.wait_for("chars_per_token", "config form"), "config form opens");
+    check(
+        s.wait_for("chars_per_token", "config form"),
+        "config form opens",
+    );
     s.send_settle("G", Duration::from_millis(60));
     s.send_settle("o", Duration::from_millis(60));
     s.send_settle("# ui-marker", Duration::from_millis(80));
-    wait_for_state(&s, Duration::from_secs(2), || s.text().contains("ui-marker"));
+    wait_for_state(&s, Duration::from_secs(2), || {
+        s.text().contains("ui-marker")
+    });
     s.key("Esc");
     wait_for_state(&s, Duration::from_secs(2), || s.text().contains("NORMAL"));
     s.key("Esc");
@@ -234,8 +254,11 @@ pub fn sc_ui_lore() {
     );
     type_line(&s, &format!("/import {}", src_card.display()));
     check(
-        s.wait_for_any(&["comes with a lorebook", "Import it and link it"], "lore import ask")
-            .is_some(),
+        s.wait_for_any(
+            &["comes with a lorebook", "Import it and link it"],
+            "lore import ask",
+        )
+        .is_some(),
         "card with a lorebook asks whether to copy it",
     );
     s.capture("dialog-lorebook-import");
@@ -248,7 +271,10 @@ pub fn sc_ui_lore() {
     );
 
     type_line(&s, "/lore");
-    check(s.wait_for("Stall Lore", "lore books"), "lore manager lists the seeded book");
+    check(
+        s.wait_for("Stall Lore", "lore books"),
+        "lore manager lists the seeded book",
+    );
     s.capture("manager-lore-books");
 
     // New book form (opens in INSERT to type a name; Esc twice cancels).
@@ -271,7 +297,8 @@ pub fn sc_ui_lore() {
     // Copy from a character's card.
     s.key("c");
     check(
-        s.wait_for_any(&["Lorebook of a character", "Guest"], "chars picker").is_some(),
+        s.wait_for_any(&["Lorebook of a character", "Guest"], "chars picker")
+            .is_some(),
         "character lorebook picker opens",
     );
     s.capture("modal-lore-from-character");
@@ -331,7 +358,8 @@ pub fn sc_ui_lore() {
     s.key("Down"); // On for
     s.key("Enter");
     check(
-        s.wait_for_any(&["Enter / Space switch", "On for"], "on-for toggle").is_some(),
+        s.wait_for_any(&["Enter / Space switch", "On for"], "on-for toggle")
+            .is_some(),
         "lorebook recipients picker opens",
     );
     s.capture("modal-lore-on-for-toggle");
@@ -371,7 +399,8 @@ pub fn sc_ui_lore() {
     s.key("End");
     s.key("Enter");
     check(
-        s.wait_for_any(&["Content", "Ctrl+S accept"], "entry content editor").is_some(),
+        s.wait_for_any(&["Content", "Ctrl+S accept"], "entry content editor")
+            .is_some(),
         "entry content editor opens",
     );
     s.capture("form-lore-entry-content");
@@ -384,25 +413,31 @@ pub fn sc_ui_lore() {
     );
     s.key("q");
     check(
-        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Broth stirring")),
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("Broth stirring")
+        }),
         "entry screen returns to the book",
     );
 
     // New entry changes the book; leaving the book then asks to save/discard.
     s.key("n");
     check(
-        s.wait_for_any(&["Keys", "ENTRY"], "new entry screen").is_some(),
+        s.wait_for_any(&["Keys", "ENTRY"], "new entry screen")
+            .is_some(),
         "new entry screen opens",
     );
     s.capture("manager-lore-new-entry");
     s.key("q");
     check(
-        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Broth stirring")),
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("Broth stirring")
+        }),
         "new entry returns to the book",
     );
     s.key("q");
     check(
-        s.wait_for_any(&["Save changes?", "discard"], "leave unsaved book").is_some(),
+        s.wait_for_any(&["Save changes?", "discard"], "leave unsaved book")
+            .is_some(),
         "leaving a changed lorebook asks first",
     );
     s.capture("dialog-lore-unsaved-leave");
@@ -480,7 +515,10 @@ pub fn sc_ui_colors() {
 
     // /char card fields: description with macro and prose.
     type_line(&s, "/char");
-    check(s.wait_for("Description", "card opens"), "/char opens the card form");
+    check(
+        s.wait_for("Description", "card opens"),
+        "/char opens the card form",
+    );
     check(
         s.wait_for("Occupation: {{user}}", "card macro row"),
         "card description with macro is shown",
@@ -498,7 +536,10 @@ pub fn sc_ui_colors() {
 
     // /lore: entry detail and its text editor.
     type_line(&s, "/lore");
-    check(s.wait_for("Colour Lore", "lore books"), "/lore lists the book");
+    check(
+        s.wait_for("Colour Lore", "lore books"),
+        "/lore lists the book",
+    );
     s.key("Enter");
     check(s.wait_for("Colour entry", "lore book"), "lore book opens");
     s.key("End");
@@ -554,62 +595,63 @@ pub fn sc_ui_managers() {
     type_line(&s, "/api");
     check(s.wait_for(" API ", "api screen"), "/api opens");
     s.key("Enter");
-    check(s.wait_for_any(&["Name:", "Server address"], "api edit").is_some(), "api edit opens");
+    check(
+        s.wait_for_any(&["Name:", "Server address"], "api edit")
+            .is_some(),
+        "api edit opens",
+    );
     s.capture("form-api-edit");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains(" API ")
-    });
+    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
 
     s.key("n");
     check(
-        s.wait_for_any(&["New connection: kind", "llama.cpp"], "kind picker").is_some(),
+        s.wait_for_any(&["New connection: kind", "llama.cpp"], "kind picker")
+            .is_some(),
         "new connection kind picker opens",
     );
     s.capture("modal-api-kind-picker");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains(" API ")
-    });
+    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
 
     s.key("p");
     check(
-        s.wait_for_any(&["Presets (sampler settings)", "Creative"], "api presets").is_some(),
+        s.wait_for_any(&["Presets (sampler settings)", "Creative"], "api presets")
+            .is_some(),
         "api preset picker opens",
     );
     s.capture("modal-api-preset-picker");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains(" API ")
-    });
+    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
 
     s.key("R");
     check(
-        s.wait_for_any(&["Reset every setting", "Reset"], "reset confirm").is_some(),
+        s.wait_for_any(&["Reset every setting", "Reset"], "reset confirm")
+            .is_some(),
         "api reset confirms",
     );
     s.capture("dialog-api-reset-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains(" API ")
-    });
+    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
 
     s.key("d");
     check(
-        s.wait_for_any(&["Delete '", "Delete"], "delete confirm").is_some(),
+        s.wait_for_any(&["Delete '", "Delete"], "delete confirm")
+            .is_some(),
         "api delete confirms",
     );
     s.capture("dialog-api-delete-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains(" API ")
-    });
+    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
 
     s.key("a");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("will be used"));
+    wait_for_state(&s, Duration::from_secs(5), || {
+        s.text().contains("will be used")
+    });
     s.key("q");
     check(
-        s.wait_for_any(&["Save changes?", "discard"], "quit confirm").is_some(),
+        s.wait_for_any(&["Save changes?", "discard"], "quit confirm")
+            .is_some(),
         "api quit with changes asks first",
     );
     s.capture("dialog-api-quit-confirm");
@@ -618,10 +660,14 @@ pub fn sc_ui_managers() {
 
     // /formatting text editor, presets and confirms.
     type_line(&s, "/formatting");
-    check(s.wait_for("Formatting", "formatting screen"), "/formatting opens");
+    check(
+        s.wait_for("Formatting", "formatting screen"),
+        "/formatting opens",
+    );
     s.key("Enter");
     check(
-        s.wait_for_any(&["Story string", "Ctrl+S"], "formatting text window").is_some(),
+        s.wait_for_any(&["Story string", "Ctrl+S"], "formatting text window")
+            .is_some(),
         "formatting text editor opens",
     );
     s.capture("form-formatting-story-string");
@@ -632,8 +678,11 @@ pub fn sc_ui_managers() {
 
     s.key("p");
     check(
-        s.wait_for_any(&["Context template", "presets", "Presets"], "formatting presets")
-            .is_some(),
+        s.wait_for_any(
+            &["Context template", "presets", "Presets"],
+            "formatting presets",
+        )
+        .is_some(),
         "formatting presets picker opens",
     );
     s.capture("modal-formatting-presets");
@@ -644,7 +693,8 @@ pub fn sc_ui_managers() {
 
     s.key("R");
     check(
-        s.wait_for_any(&["Reset every setting", "Reset"], "formatting reset").is_some(),
+        s.wait_for_any(&["Reset every setting", "Reset"], "formatting reset")
+            .is_some(),
         "formatting reset confirms",
     );
     s.capture("dialog-formatting-reset-confirm");
@@ -658,7 +708,9 @@ pub fn sc_ui_managers() {
         s.key("Down");
     }
     s.key("Space");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("unsaved changes"));
+    wait_for_state(&s, Duration::from_secs(5), || {
+        s.text().contains("unsaved changes")
+    });
     s.key("q");
     check(
         s.wait_for_any(&["Save changes?", "discard"], "formatting quit confirm")
@@ -672,18 +724,25 @@ pub fn sc_ui_managers() {
 }
 
 pub fn sc_ui_startup_guide() {
-    let (xdg, _) = make_xdg("uistartguide", 2, Some(|cfg: &Path| {
-        // Leave no character cards: start-up creates the default Tarpi and
-        // shows the first-run guide under the picker.
-        let dir = cfg.join("characters");
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let _ = std::fs::remove_file(e.path());
+    let (xdg, _) = make_xdg(
+        "uistartguide",
+        2,
+        Some(|cfg: &Path| {
+            // Leave no character cards: start-up creates the default Tarpi and
+            // shows the first-run guide under the picker.
+            let dir = cfg.join("characters");
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let _ = std::fs::remove_file(e.path());
+                }
             }
-        }
-    }));
+        }),
+    );
     let s = Sess::start(&xdg, &[], (100, 30));
-    check(s.wait_for("Tarpi", "startup tarpi"), "first-run startup picker shows Tarpi");
+    check(
+        s.wait_for("Tarpi", "startup tarpi"),
+        "first-run startup picker shows Tarpi",
+    );
     check(
         wait_for_state(&s, Duration::from_secs(5), || {
             s.text().contains("First time here?")

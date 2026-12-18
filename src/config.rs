@@ -115,7 +115,9 @@ impl SyncConfig {
     /// devices (see [`SyncConfig::items`]).
     pub fn offer(&self) -> crate::mirror::Scope {
         match &self.items {
-            Some(items) => crate::mirror::Scope::parse(items).unwrap_or(crate::mirror::Scope::LEGACY),
+            Some(items) => {
+                crate::mirror::Scope::parse(items).unwrap_or(crate::mirror::Scope::LEGACY)
+            }
             None => crate::mirror::Scope::LEGACY,
         }
     }
@@ -230,13 +232,6 @@ impl VectorMemoryConfig {
             serde_json::to_string(&self.template).unwrap_or_else(|_| "\"\"".to_string())
         )
     }
-}
-
-/// `~/.config/tarpi/vector-memory.yaml`: the vector memory settings. Shared
-/// by `tarpi serve` / `tarpi connect` like the other data (see `mirror`).
-#[allow(dead_code)]
-pub fn vector_memory_path() -> Option<PathBuf> {
-    data().map(|d| d.join("vector-memory.yaml"))
 }
 
 /// Read the vector memory settings from `text`; a missing key keeps its default.
@@ -363,7 +358,6 @@ impl FileConfig {
         crate::keybinds::Keybinds::from_config(self.keybinds.as_ref())
             .unwrap_or_else(|_| crate::keybinds::Keybinds::default())
     }
-
 }
 
 /// A commented starting point, written the first time tarpi runs without
@@ -532,7 +526,6 @@ pub struct StorageRoot {
     config_shared: bool,
 }
 
-#[allow(dead_code)]
 impl StorageRoot {
     /// A root with local and shared data in the same folder.
     pub fn for_root(root: PathBuf) -> StorageRoot {
@@ -574,8 +567,14 @@ impl StorageRoot {
     pub fn key(&self, name: &str) -> String {
         format!(
             "{name}|{}|{}|{}|{}|{}",
-            self.local.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
-            self.data.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            self.local
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            self.data
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             self.api_local,
             self.formatting_shared,
             self.config_shared
@@ -595,7 +594,11 @@ impl StorageRoot {
     }
 
     pub fn config_path(&self) -> Option<PathBuf> {
-        let base = if self.config_shared { &self.data } else { &self.local };
+        let base = if self.config_shared {
+            &self.data
+        } else {
+            &self.local
+        };
         base.as_ref().map(|d| d.join("config.yaml"))
     }
 
@@ -603,24 +606,29 @@ impl StorageRoot {
         self.local.as_ref().map(|d| d.join("dictionary.txt"))
     }
 
-#[allow(dead_code)]
     pub fn history_path(&self) -> Option<PathBuf> {
         self.local.as_ref().map(|d| d.join("command_history"))
     }
 
-#[allow(dead_code)]
     pub fn message_history_path(&self) -> Option<PathBuf> {
         self.local.as_ref().map(|d| d.join("message_history"))
     }
 
-#[allow(dead_code)]
     pub fn api_path(&self) -> Option<PathBuf> {
-        let base = if self.api_local { &self.local } else { &self.data };
+        let base = if self.api_local {
+            &self.local
+        } else {
+            &self.data
+        };
         base.as_ref().map(|d| d.join("api.yaml"))
     }
 
     pub fn formatting_path(&self) -> Option<PathBuf> {
-        let base = if self.formatting_shared { &self.data } else { &self.local };
+        let base = if self.formatting_shared {
+            &self.data
+        } else {
+            &self.local
+        };
         base.as_ref().map(|d| d.join("formatting.yaml"))
     }
 
@@ -653,7 +661,6 @@ impl StorageRoot {
     }
 }
 
-
 /// `global-variables.json` under the shared data root: ST-style global
 /// variables (`extension_settings.variables.global`) persisted across chats.
 pub fn global_variables_path_in(root: &StorageRoot) -> Option<PathBuf> {
@@ -667,7 +674,8 @@ pub fn load_global_variables_in(root: &StorageRoot) -> Vec<(String, String)> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text)
+    else {
         return Vec::new();
     };
     let mut out: Vec<(String, String)> = map
@@ -694,7 +702,7 @@ pub fn global_variables_json(vars: &[(String, String)]) -> String {
         + "\n"
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn save_global_variables_in(root: &StorageRoot, vars: &[(String, String)]) -> Result<()> {
     let Some(path) = global_variables_path_in(root) else {
         return Ok(());
@@ -792,26 +800,6 @@ pub fn config_path() -> Option<PathBuf> {
 /// `~/.config/tarpi/dictionary.txt`: extra words the spell checker accepts.
 pub fn dictionary_path() -> Option<PathBuf> {
     storage_root().dictionary_path()
-}
-
-/// `~/.config/tarpi/command_history`: the `/commands` typed in chats (see `history`).
-#[allow(dead_code)]
-pub fn history_path() -> Option<PathBuf> {
-    storage_root().history_path()
-}
-
-/// `~/.config/tarpi/message_history`: the separate message history of older
-/// versions, merged into `command_history` on load and then removed (see
-/// `history`).
-#[allow(dead_code)]
-pub fn message_history_path() -> Option<PathBuf> {
-    storage_root().message_history_path()
-}
-
-/// `~/.config/tarpi/api.yaml`: the standalone API connections (see `conn`).
-#[allow(dead_code)]
-pub fn api_path() -> Option<PathBuf> {
-    storage_root().api_path()
 }
 
 /// `~/.config/tarpi/formatting.yaml`: the context and instruct templates
@@ -935,14 +923,16 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-
 /// Lightweight live status for the `/config` header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextStatus {
     Valid,
     /// `summary` fits the header; `detail` names the key and both actions and
     /// explains what each does.
-    KeybindConflict { summary: String, detail: String },
+    KeybindConflict {
+        summary: String,
+        detail: String,
+    },
     Error,
 }
 
@@ -957,11 +947,7 @@ pub fn check_text(text: &str) -> TextStatus {
                     .strip_prefix("config.yaml: ")
                     .unwrap_or(&full)
                     .to_string();
-                let summary = detail
-                    .split(". ")
-                    .next()
-                    .unwrap_or(&detail)
-                    .to_string();
+                let summary = detail.split(". ").next().unwrap_or(&detail).to_string();
                 TextStatus::KeybindConflict { summary, detail }
             } else {
                 TextStatus::Error
@@ -987,7 +973,6 @@ pub fn parse_text(text: &str) -> Result<FileConfig> {
     Ok(cfg)
 }
 
-
 /// Async facade over `read_text`, through the file's writer actor.
 pub async fn read_text_async(services: &crate::services::Services) -> String {
     let Some(path) = services.root().config_path() else {
@@ -1000,10 +985,7 @@ pub async fn read_text_async(services: &crate::services::Services) -> String {
 }
 
 /// Async facade over `write_text`, through the file's writer actor.
-pub async fn write_text_async(
-    services: &crate::services::Services,
-    text: &str,
-) -> Result<()> {
+pub async fn write_text_async(services: &crate::services::Services, text: &str) -> Result<()> {
     let path = services.root().config_path().context("no config folder")?;
     let writer = services.writer_for(&path);
     crate::services::flush_outcome(
@@ -1063,21 +1045,31 @@ mod tests {
         assert_eq!(kb.compact(crate::keybinds::Action::EditLast), "Alt+P/F6");
         assert_eq!(kb.compact(crate::keybinds::Action::Regenerate), "Ctrl+R");
         // Invalid action or key is rejected with a clear error.
-        let err = parse_text("keybinds:\n  sendd: ctrl+enter\n").unwrap_err().to_string();
+        let err = parse_text("keybinds:\n  sendd: ctrl+enter\n")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("unknown keybind `sendd`"), "{err}");
         assert!(err.contains("did you mean `send`?"), "{err}");
-        let err = parse_text("keybinds:\n  send: ctrl+\n").unwrap_err().to_string();
+        let err = parse_text("keybinds:\n  send: ctrl+\n")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("keybinds.send"), "{err}");
         assert!(err.contains("empty part around `+`"), "{err}");
         // Keybind conflicts are invalid and classified for the /config header.
         let conflict = "keybinds:\n  stop: ctrl+c\n";
         let err = parse_text(conflict).unwrap_err().to_string();
         assert!(err.contains("keybind conflict"), "{err}");
-        assert!(err.contains("quit_or_clear") && err.contains("stop"), "{err}");
+        assert!(
+            err.contains("quit_or_clear") && err.contains("stop"),
+            "{err}"
+        );
         let TextStatus::KeybindConflict { summary, detail } = check_text(conflict) else {
             panic!("conflict should be classified as KeybindConflict");
         };
-        assert_eq!(summary, "keybind conflict: `Ctrl+C` -> `stop` / `quit_or_clear`");
+        assert_eq!(
+            summary,
+            "keybind conflict: `Ctrl+C` -> `stop` / `quit_or_clear`"
+        );
         assert!(detail.contains("quit_or_clear"), "{detail}");
         assert!(detail.contains("stop"), "{detail}");
         assert!(detail.contains("quit when it is empty"), "{detail}");
@@ -1126,19 +1118,32 @@ mod tests {
         // which needs no address of its own).
         let cfg = parse_text("sync: [chat, formatting]\n").unwrap();
         let s = cfg.sync();
-        assert_eq!(s.items, Some(vec!["chat".to_string(), "formatting".to_string()]));
+        assert_eq!(
+            s.items,
+            Some(vec!["chat".to_string(), "formatting".to_string()])
+        );
         assert_eq!(
             s.offer(),
-            crate::mirror::Scope { chat: true, formatting: true, ..Default::default() }
+            crate::mirror::Scope {
+                chat: true,
+                formatting: true,
+                ..Default::default()
+            }
         );
         assert_eq!(s.serve_url, None);
         // An empty list offers nothing; `only:` is read too.
         let cfg = parse_text("sync:\n  only: []\n").unwrap();
         assert_eq!(cfg.sync().offer(), crate::mirror::Scope::default());
         // A typo is refused at load, not silently ignored.
-        let err = parse_text("sync:\n  items: [chats]\n").unwrap_err().to_string();
+        let err = parse_text("sync:\n  items: [chats]\n")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("unknown sync item 'chats'"), "{}", err);
-        assert!(err.contains("valid: chat, api, formatting, system, config, preset"), "{}", err);
+        assert!(
+            err.contains("valid: chat, api, formatting, system, config, preset"),
+            "{}",
+            err
+        );
     }
 
     #[test]
@@ -1178,8 +1183,14 @@ mod tests {
         let root = StorageRoot::for_root(PathBuf::from("/tmp/a"));
         assert_eq!(root.persona_dir(), Some(PathBuf::from("/tmp/a/persona")));
         assert_eq!(root.api_path(), Some(PathBuf::from("/tmp/a/api.yaml")));
-        assert_eq!(root.formatting_path(), Some(PathBuf::from("/tmp/a/formatting.yaml")));
-        let shared = root.clone().with_api_local(true).with_formatting_shared(true);
+        assert_eq!(
+            root.formatting_path(),
+            Some(PathBuf::from("/tmp/a/formatting.yaml"))
+        );
+        let shared = root
+            .clone()
+            .with_api_local(true)
+            .with_formatting_shared(true);
         assert_eq!(shared.api_path(), Some(PathBuf::from("/tmp/a/api.yaml")));
         assert_ne!(root.key("persona"), shared.key("persona"));
     }

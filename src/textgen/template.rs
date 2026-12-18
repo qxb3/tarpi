@@ -1,15 +1,5 @@
 use crate::prompt::Ctx;
 use std::collections::HashMap;
-#[allow(unused_imports)]
-use super::instruct::*;
-#[allow(unused_imports)]
-use super::classic::*;
-#[allow(unused_imports)]
-use super::preset::*;
-#[allow(unused_imports)]
-use super::chat_format::*;
-#[allow(unused_imports)]
-use super::summary::*;
 // ------------------------------------------------------------ small helpers
 
 pub fn replace_ci(s: &str, pat: &str, rep: &str) -> String {
@@ -110,10 +100,16 @@ pub fn check_template(tpl: &str) -> Vec<String> {
         if !is_tag {
             continue;
         }
-        if let Some(n) = c.strip_prefix("#if ").or_else(|| c.strip_prefix("#unless ")) {
+        if let Some(n) = c
+            .strip_prefix("#if ")
+            .or_else(|| c.strip_prefix("#unless "))
+        {
             let n = n.trim();
             if !STORY_FIELDS.contains(&n) {
-                problems.push(format!("{{{{#if {}}}}} tests a name that is never filled in", n));
+                problems.push(format!(
+                    "{{{{#if {}}}}} tests a name that is never filled in",
+                    n
+                ));
             }
             open += 1;
         } else if c == "else" {
@@ -228,4 +224,3 @@ pub(super) fn render_nodes(nodes: &[Node], vars: &HashMap<&str, String>, out: &m
         }
     }
 }
-

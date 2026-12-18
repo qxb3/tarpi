@@ -124,6 +124,7 @@ pub fn index_at(text: &str, width: usize, row: usize, col: usize) -> usize {
 /// drawn highlighted, and `{{macros}}` and prose (`*narration*`, `"speech"`,
 /// `` `code` ``) coloured as in the chat. `start` is the char index the row
 /// starts at.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn input_row(
     row: &str,
@@ -136,6 +137,26 @@ pub fn input_row(
     comment: &[(usize, usize)],
 ) -> Line<'static> {
     let styles = text_styles(text);
+    input_row_styled(
+        row, start, text, &styles, sel, found, replaced, misspelled, comment,
+    )
+}
+
+/// [`input_row`] with the text styles already computed by
+/// [`text_styles`], so repeated rows of one editor do not rescan the whole
+/// text for every row.
+#[allow(clippy::too_many_arguments)]
+pub fn input_row_styled(
+    row: &str,
+    start: usize,
+    text: &[char],
+    styles: &[Style],
+    sel: Option<(usize, usize)>,
+    found: &[(usize, usize)],
+    replaced: bool,
+    misspelled: &[(usize, usize)],
+    comment: &[(usize, usize)],
+) -> Line<'static> {
     if sel.is_none()
         && found.is_empty()
         && misspelled.is_empty()
@@ -240,11 +261,7 @@ pub fn comment_row(
         let idx = start + offset;
         let inside = comment.iter().any(|&(s, e)| idx >= s && idx < e);
         let styled = styles.get(idx).copied().unwrap_or_default();
-        let st = if inside {
-            note
-        } else {
-            base.patch(styled)
-        };
+        let st = if inside { note } else { base.patch(styled) };
         if !buf.is_empty() && st != cur {
             spans.push(Span::styled(std::mem::take(&mut buf), cur));
         }

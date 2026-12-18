@@ -144,7 +144,12 @@ impl MockServer {
             .unwrap_or_else(|| format!("Mock {} reply.", self.kind.trim_start_matches("preset-")))
     }
     fn reason(&self) -> String {
-        self.state.reasons.lock().unwrap().pop_front().unwrap_or_default()
+        self.state
+            .reasons
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_default()
     }
     fn delay(&self) -> u64 {
         *self.state.delay_ms.lock().unwrap()
@@ -181,10 +186,7 @@ impl MockServer {
         let mut headers: HashMap<String, String> = HashMap::new();
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
-                headers.insert(
-                    k.trim().to_lowercase(),
-                    v.trim().to_string(),
-                );
+                headers.insert(k.trim().to_lowercase(), v.trim().to_string());
             }
         }
         let clen: usize = headers
@@ -239,8 +241,7 @@ impl MockServer {
         if self.state.hold.load(Ordering::SeqCst) {
             // Stream hangs until released (bounded at 60 s like Python).
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            while std::time::Instant::now() < deadline
-                && !self.state.release.load(Ordering::SeqCst)
+            while std::time::Instant::now() < deadline && !self.state.release.load(Ordering::SeqCst)
             {
                 std::thread::sleep(Duration::from_millis(10));
                 let _ = stream.peek(&mut [0u8; 1]); // early exit is fine; writes will fail later
@@ -369,7 +370,11 @@ impl MockServer {
             },
             "preset-llamacpp" => {
                 if path == "/tokenize" {
-                    self.send_json(stream, 200, &json!({"tokens": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}));
+                    self.send_json(
+                        stream,
+                        200,
+                        &json!({"tokens": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}),
+                    );
                     return;
                 }
                 if path != "/completion" {
@@ -412,7 +417,10 @@ impl MockServer {
                     );
                 }
                 lines.push(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#.to_string());
-                lines.push(r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string());
+                lines.push(
+                    r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#
+                        .to_string(),
+                );
                 lines.push("[DONE]".to_string());
                 self.send_sse(stream, &lines);
             }
@@ -458,11 +466,13 @@ impl MockServer {
                             let mut lines: Vec<String> = pieces(&reply, 5)
                                 .iter()
                                 .map(|pc| {
-                                    json!({"choices": [{"text": pc, "finish_reason": null}]}).to_string()
+                                    json!({"choices": [{"text": pc, "finish_reason": null}]})
+                                        .to_string()
                                 })
                                 .collect();
                             lines.push(
-                                json!({"choices": [{"text": "", "finish_reason": "stop"}]}).to_string(),
+                                json!({"choices": [{"text": "", "finish_reason": "stop"}]})
+                                    .to_string(),
                             );
                             lines.push(
                                 json!({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}})
@@ -514,7 +524,9 @@ impl MockServer {
             );
         }
         lines.push(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#.to_string());
-        lines.push(r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string());
+        lines.push(
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#.to_string(),
+        );
         lines.push("[DONE]".to_string());
         self.send_sse(stream, &lines);
     }
@@ -533,15 +545,15 @@ impl MockServer {
             "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
         );
         for pc in pieces(reply, 5) {
-            if write!(stream, "{}\n", json!({"response": pc, "done": false})).is_err() {
+            if writeln!(stream, "{}", json!({"response": pc, "done": false})).is_err() {
                 return;
             }
             let _ = stream.flush();
             self.pace(stream);
         }
-        let _ = write!(
+        let _ = writeln!(
             stream,
-            "{}\n",
+            "{}",
             json!({"response": "", "done": true, "done_reason": "stop", "prompt_eval_count": 9, "eval_count": 4})
         );
         let _ = stream.flush();

@@ -7,14 +7,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use super::editor::{input_row, layout_input};
+use super::editor::{input_row_styled, layout_input};
 use super::frame::FrameLayout;
-use super::text::{cols_of, fit_cols, group_digits};
+use super::text::{cols_of, fit_cols, group_digits, text_styles};
 use super::widgets::{is_hovered, Button, Component};
 use crate::app::{App, ChatStats, Layout as AppLayout, RenderState};
 use crate::input::Mode;
 use crate::theme::{self, Role, Theme};
-
 
 // ---------------------------------------------------------------- header
 
@@ -62,11 +61,15 @@ impl Component for TitleBar<'_> {
         } else {
             None
         };
-        let left_room = width.saturating_sub(right_w.unwrap_or(0) + if right_w.is_some() { 2 } else { 0 });
+        let left_room =
+            width.saturating_sub(right_w.unwrap_or(0) + if right_w.is_some() { 2 } else { 0 });
         let path = fit_cols(&path, left_room.max(1));
         if !path.is_empty() {
             f.render_widget(
-                Paragraph::new(Line::from(Span::styled(path, Style::default().fg(theme.fg)))),
+                Paragraph::new(Line::from(Span::styled(
+                    path,
+                    Style::default().fg(theme.fg),
+                ))),
                 area,
             );
         }
@@ -112,19 +115,16 @@ impl MessageView<'_> {
             (area.x + 1, area.width.saturating_sub(2).max(1))
         };
         let msg_h = area.height.saturating_sub(2 * pad);
-        let msg_area = Rect::new(
-            mx,
-            area.y + pad,
-            mw,
-            msg_h,
-        );
+        let msg_area = Rect::new(mx, area.y + pad, mw, msg_h);
         // The whole transcript band (including the centering gutter) is a
         // click target; only the text itself is centered to the measure.
         let hit_area = Rect::new(area.x, area.y + pad, area.width, msg_h);
         let lines = if self.app.ui.startup_pick {
             Vec::new()
         } else {
-            let (lines, map) = self.app.build_lines_with(self.render, msg_area.width as usize);
+            let (lines, map) = self
+                .app
+                .build_lines_with(self.render, msg_area.width as usize);
             self.layout.line_map = map;
             lines
         };
@@ -194,10 +194,12 @@ impl MessageView<'_> {
             if y < msg_area.y || y + slot.rows > row_end {
                 continue;
             }
-            self.layout.inline_images.push(crate::inlineimg::ImagePlacement {
-                rect: Rect::new(x, y, cols, slot.rows),
-                key: slot.key.clone(),
-            });
+            self.layout
+                .inline_images
+                .push(crate::inlineimg::ImagePlacement {
+                    rect: Rect::new(x, y, cols, slot.rows),
+                    key: slot.key.clone(),
+                });
         }
     }
 }
@@ -310,9 +312,17 @@ impl<'a> InputBox<'a> {
 
     fn action_label(&self) -> &'static str {
         if self.app.is_editing() {
-            if self.narrow { "Save" } else { " Save " }
+            if self.narrow {
+                "Save"
+            } else {
+                " Save "
+            }
         } else if self.app.is_generating() {
-            if self.narrow { "Stop" } else { " Stop " }
+            if self.narrow {
+                "Stop"
+            } else {
+                " Stop "
+            }
         } else {
             " Send \u{21b5} "
         }
@@ -331,7 +341,11 @@ impl<'a> InputBox<'a> {
     }
 
     fn card_label(&self) -> &'static str {
-        if self.narrow { "Card" } else { " Card save " }
+        if self.narrow {
+            "Card"
+        } else {
+            " Card save "
+        }
     }
 
     /// The click rect of a label on the composer's bottom border.
@@ -343,13 +357,7 @@ impl<'a> InputBox<'a> {
 
     /// Put a non-button label on the composer's bottom border and return its
     /// rect.
-    fn border_label(
-        f: &mut Frame,
-        area: Rect,
-        start: usize,
-        text: &str,
-        style: Style,
-    ) -> Rect {
+    fn border_label(f: &mut Frame, area: Rect, start: usize, text: &str, style: Style) -> Rect {
         let r = Self::border_rect(area, start, text);
         f.render_widget(Paragraph::new(Span::styled(text.to_string(), style)), r);
         r
@@ -374,12 +382,14 @@ impl InputBox<'_> {
         self.first_row = first_row;
         layout.input_rows = (self.lines.len(), self.visible);
         let text_rows = text_area.height.max(1) as usize;
+        let styles = text_styles(&self.text_chars);
         let shown: Vec<Line<'static>> = (first_row..first_row + text_rows)
             .map(|r| match (self.lines.get(r), self.starts.get(r)) {
-                (Some(text), Some(&start)) => input_row(
+                (Some(text), Some(&start)) => input_row_styled(
                     text,
                     start,
                     &self.text_chars,
+                    &styles,
                     self.selection,
                     &self.found,
                     self.replaced,
@@ -415,8 +425,8 @@ impl InputBox<'_> {
         let mut right = cols_of(action);
         let action_start = inner_w.saturating_sub(right);
         let action_rect = Self::border_rect(area, action_start, action);
-        let mut action_button = Button::primary(action, self.action_color())
-            .hovered(is_hovered(action_rect, hover));
+        let mut action_button =
+            Button::primary(action, self.action_color()).hovered(is_hovered(action_rect, hover));
         action_button.render(f, action_rect);
         layout.send_btn = action_rect;
         right = action_start;
@@ -429,8 +439,8 @@ impl InputBox<'_> {
             if right >= cols_of(card) + padding + 2 {
                 let start = right - padding - cols_of(card);
                 let rect = Self::border_rect(area, start, card);
-                let mut card_button = Button::primary(card, self.theme.accent)
-                    .hovered(is_hovered(rect, hover));
+                let mut card_button =
+                    Button::primary(card, self.theme.accent).hovered(is_hovered(rect, hover));
                 card_button.render(f, rect);
                 layout.card_btn = rect;
                 right = start;
@@ -474,7 +484,12 @@ pub struct StatusBar<'a> {
 }
 
 impl StatusBar<'_> {
-    pub fn render(&mut self, f: &mut Frame, area: Rect, layout: &mut AppLayout) -> Option<(u16, u16)> {
+    pub fn render(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        layout: &mut AppLayout,
+    ) -> Option<(u16, u16)> {
         let theme = theme::current();
         layout.scroll_below_area = Rect::default();
         let (mut status, is_err) = self.app.status_line();
@@ -520,7 +535,11 @@ impl StatusBar<'_> {
                 };
                 let iw = cols_of(&info);
                 if used + 2 + iw + 2 <= w {
-                    let color = if l.count == 0 { theme.error } else { theme.warning };
+                    let color = if l.count == 0 {
+                        theme.error
+                    } else {
+                        theme.warning
+                    };
                     f.render_widget(
                         Paragraph::new(Line::from(Span::styled(info, Style::default().fg(color))))
                             .alignment(Alignment::Right),
@@ -584,8 +603,7 @@ impl StatusBar<'_> {
         if let Some(b) = &below {
             let bw = (cols_of(b) as u16).min(area.width.saturating_sub(cursor_x - area.x));
             let rect = Rect::new(cursor_x, area.y, bw, 1);
-            let mut button = Button::secondary(b)
-                .hovered(is_hovered(rect, self.app.hover_pos()));
+            let mut button = Button::secondary(b).hovered(is_hovered(rect, self.app.hover_pos()));
             button.render(f, rect);
             layout.scroll_below_area = rect;
             left_w += bw as usize;

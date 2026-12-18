@@ -6,7 +6,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::stats::Stats;
 
-
 /// A worker lane: a permit budget gating entry into a blocking
 /// section. Save permits are reserved for writers/serialization.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,4 +66,3 @@ impl Default for Lanes {
         Lanes::new()
     }
 }
-

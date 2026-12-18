@@ -138,7 +138,11 @@ impl Provider for Chat {
                     return Piece::Text(text);
                 }
                 let (_, finished) = chat_delta(delta.unwrap_or(&Value::Null), &v);
-                if finished { Piece::Done } else { Piece::Skip }
+                if finished {
+                    Piece::Done
+                } else {
+                    Piece::Skip
+                }
             }
         }
     }
@@ -367,8 +371,14 @@ mod tests {
             }
             super::super::build_request(&c, "hi", &[], &[]).unwrap()
         };
-        assert_eq!(mk(Some("high")).body["reasoning_effort"], serde_json::json!("high"));
-        assert!(mk(None).body.get("reasoning_effort").is_none(), "unset sends no field");
+        assert_eq!(
+            mk(Some("high")).body["reasoning_effort"],
+            serde_json::json!("high")
+        );
+        assert!(
+            mk(None).body.get("reasoning_effort").is_none(),
+            "unset sends no field"
+        );
         assert_eq!(
             mk(Some("off")).body["reasoning_effort"],
             serde_json::json!("off"),
@@ -385,10 +395,7 @@ mod tests {
             efforts: vec!["low".into(), "high".into()],
             ..Default::default()
         };
-        assert_eq!(
-            efforts_for_model("gpt-5", Some(&declared)),
-            ["low", "high"]
-        );
+        assert_eq!(efforts_for_model("gpt-5", Some(&declared)), ["low", "high"]);
         // Known families by id.
         assert_eq!(
             efforts_for_model("openai/gpt-5", None),
@@ -622,8 +629,12 @@ mod tests {
         let pieces = Chat.parse_stream_line_pieces(
             "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"deep\"},{\"type\":\"text\",\"text\":\"hi\"}]},\"finish_reason\":null}]}",
         );
-        assert!(pieces.iter().any(|p| matches!(p, Piece::Reason(r) if r == "deep")));
-        assert!(pieces.iter().any(|p| matches!(p, Piece::Text(t) if t == "hi")));
+        assert!(pieces
+            .iter()
+            .any(|p| matches!(p, Piece::Reason(r) if r == "deep")));
+        assert!(pieces
+            .iter()
+            .any(|p| matches!(p, Piece::Text(t) if t == "hi")));
         // A whole reply's reasoning.
         let v = json!({"choices":[{"message":{"content":"hi","reasoning_content":"because"}}]});
         assert_eq!(Chat.parse_reason_full(&v), "because");

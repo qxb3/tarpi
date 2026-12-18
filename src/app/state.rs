@@ -7,20 +7,20 @@
 //! prompt cache, spelling and its menu, display/render caches, the input
 //! history walk, and the `/import` path menu.
 
-#[cfg(test)]
-use crate::settings::Settings;
+use super::tokens;
 use super::ChatStats;
 use super::Duration;
 use super::History;
 use super::Instant;
-use super::SPELL_DELAY;
 use super::Services;
 use super::SpellMenu;
 use super::Stamp;
 use super::WheelAction;
 use super::WheelBurst;
-use super::tokens;
+use super::SPELL_DELAY;
 use crate::formatting::Formatting;
+#[cfg(test)]
+use crate::settings::Settings;
 
 /// In-memory snapshots of the persona / system prompt / formatting files and
 /// the active preset fingerprint, refreshed by the background file check.
@@ -377,7 +377,6 @@ impl SpellState {
     }
 }
 
-
 /// Revision counters stamped onto off-thread jobs, plus the newest chat
 /// revision waiting to be flushed. Moving them together keeps a mutation
 /// point from bumping one counter but forgetting the other bookkeeping.
@@ -389,7 +388,6 @@ pub struct RevisionState {
     next_job_id: u64,
     dirty_chat: u64,
 }
-
 
 impl RevisionState {
     pub fn current(&self, session: u64, conn_rev: u64) -> Stamp {
@@ -531,7 +529,6 @@ pub struct RenderState {
     cache_theme: Option<crate::theme::Theme>,
 }
 
-
 impl RenderState {
     /// Clear the render caches if the theme changed since they were built.
     pub fn sync_render_theme(&mut self, theme: crate::theme::Theme) {
@@ -666,7 +663,6 @@ impl RenderState {
     }
 }
 
-
 /// Transient pointer state: manual input-box scrolling, the pending left
 /// button press that may turn into a swipe or a tap, and the phone wheel
 /// burst detector.
@@ -677,7 +673,6 @@ pub struct PointerState {
     wheel_burst: Option<WheelBurst>,
     hover: Option<(u16, u16)>,
 }
-
 
 impl PointerState {
     pub fn input_scroll(&self) -> Option<usize> {
@@ -755,7 +750,10 @@ impl PointerState {
         let dy = (row as i32 - b.y0 as i32).abs();
         if dx.abs() >= 10 && dx.abs() >= 4 * dy.max(1) {
             b.fired = true;
-            return (WheelAction::Swipe(if dx < 0 { 1 } else { -1 }), Some(b.scroll0));
+            return (
+                WheelAction::Swipe(if dx < 0 { 1 } else { -1 }),
+                Some(b.scroll0),
+            );
         }
         (WheelAction::Scroll, None)
     }
@@ -831,7 +829,6 @@ pub struct PathState {
     open: bool,
 }
 
-
 impl PathState {
     pub fn is_open(&self) -> bool {
         self.open
@@ -849,8 +846,8 @@ impl PathState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formatting::Formatting;
     use crate::settings::Settings;
-use crate::formatting::Formatting;
 
     fn services() -> std::sync::Arc<Services> {
         std::sync::Arc::new(Services::new().expect("client"))
@@ -861,7 +858,11 @@ use crate::formatting::Formatting;
         let legacy = Settings::new(serde_json::json!({"main_api": "openai"}));
         let mut c = ConfigState::new(
             legacy.prompt(),
-            FileSnapshots::new(crate::persona::Persona::default(), None, Formatting::default()),
+            FileSnapshots::new(
+                crate::persona::Persona::default(),
+                None,
+                Formatting::default(),
+            ),
             "Me".into(),
             "Title".into(),
             "description".into(),
@@ -886,7 +887,10 @@ use crate::formatting::Formatting;
     fn revisions_bump_independently_and_carry_dirty_chat() {
         let mut r = RevisionState::default();
         let s0 = r.current(1, 7);
-        assert_eq!((s0.chat_rev, s0.settings_rev, s0.preset_rev, s0.conn_rev), (0, 0, 0, 7));
+        assert_eq!(
+            (s0.chat_rev, s0.settings_rev, s0.preset_rev, s0.conn_rev),
+            (0, 0, 0, 7)
+        );
         let s1 = r.next(1, 7);
         assert_eq!(s1.job_id, 1);
         assert_eq!(r.bump_chat(), 1);
@@ -910,7 +914,10 @@ use crate::formatting::Formatting;
         t.on_resize(40);
         assert!(!t.keyboard_up());
         t.on_resize(25);
-        assert!(t.keyboard_up(), "a much shorter terminal looks like a keyboard");
+        assert!(
+            t.keyboard_up(),
+            "a much shorter terminal looks like a keyboard"
+        );
         t.set_mouse_back_at(Some(Instant::now()));
         assert!(t.take_mouse_back_at().is_some());
         assert!(t.take_mouse_back_at().is_none());
@@ -942,7 +949,11 @@ use crate::formatting::Formatting;
         assert_eq!(s.prompt_for(8), None);
         s.invalidate_prompt();
         assert_eq!(s.prompt_for(7), None);
-        s.set_stats(ChatStats { messages: 2, tokens: 10, exact: true });
+        s.set_stats(ChatStats {
+            messages: 2,
+            tokens: 10,
+            exact: true,
+        });
         assert_eq!(s.stats().tokens, 10);
         assert!(s.exact_recent());
         assert!(!s.recount_due(Duration::from_millis(400)));
@@ -954,11 +965,21 @@ use crate::formatting::Formatting;
         assert!(!s.is_on());
         s.set_enabled(true);
         assert!(s.is_on());
-        s.set_menu(SpellMenu { range: (0, 1), word: "x".into(), sugg: vec![], sel: 0 });
+        s.set_menu(SpellMenu {
+            range: (0, 1),
+            word: "x".into(),
+            sugg: vec![],
+            sel: 0,
+        });
         assert!(s.has_menu());
         s.touch(10);
         assert!(!s.has_menu());
-        s.set_menu(SpellMenu { range: (0, 1), word: "x".into(), sugg: vec![], sel: 0 });
+        s.set_menu(SpellMenu {
+            range: (0, 1),
+            word: "x".into(),
+            sugg: vec![],
+            sel: 0,
+        });
         s.set_enabled(false);
         assert!(!s.is_on());
         assert!(!s.has_menu(), "switching spellcheck off closes its menu");

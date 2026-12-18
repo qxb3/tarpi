@@ -1,9 +1,9 @@
 //! Editing a message in the input box (click, Ctrl+P / Ctrl+O): start, cancel
 //! and commit.
 
+use super::chat;
 use super::App;
 use super::Editing;
-use super::chat;
 
 impl App {
     /// Ctrl+P (`user` false) / Ctrl+O (`user` true): edit the very last
@@ -13,7 +13,9 @@ impl App {
             return;
         }
         let found = self
-            .chat_session.chat.messages()
+            .chat_session
+            .chat
+            .messages()
             .iter()
             .rposition(|m| !chat::is_system(m) && chat::is_user(m) == user);
         match found {
@@ -39,7 +41,9 @@ impl App {
             self.set_status(
                 format!(
                     "stop the generation first ({}) to edit a message",
-                    self.chat_session.keybinds.label(crate::keybinds::Action::Stop)
+                    self.chat_session
+                        .keybinds
+                        .label(crate::keybinds::Action::Stop)
                 ),
                 false,
             );
@@ -51,7 +55,10 @@ impl App {
         let text = chat::mes(m).to_string();
         let draft = match self.chat_session.editing.take() {
             Some(e) => e.draft,
-            None => (self.chat_session.input.text.clone(), self.chat_session.input.cursor),
+            None => (
+                self.chat_session.input.text.clone(),
+                self.chat_session.input.cursor,
+            ),
         };
         self.chat_session.input.clear();
         self.chat_session.input.reset_vim();
@@ -65,7 +72,7 @@ impl App {
         self.ui.reveal = Some(idx);
     }
 
-    pub(super) fn restore_draft(&mut self, draft: (String, usize)) {
+    pub(super) fn restore_draft(&mut self, draft: &(String, usize)) {
         self.chat_session.input.clear();
         self.chat_session.input.insert_str(&draft.0);
         self.chat_session.input.cursor = draft.1.min(self.chat_session.input.len_chars());
@@ -75,7 +82,7 @@ impl App {
 
     pub(super) fn cancel_edit(&mut self) {
         if let Some(e) = self.chat_session.editing.take() {
-            self.restore_draft(e.draft);
+            self.restore_draft(&e.draft);
             self.set_status("edit cancelled", false);
         }
     }
@@ -93,7 +100,7 @@ impl App {
             .map(chat::is_user)
             .unwrap_or(false);
         let new_text = self.apply_stored_regex(&new_text, is_user, true);
-        self.restore_draft(e.draft);
+        self.restore_draft(&e.draft);
         let changed = match self.chat_session.chat.message_mut(e.idx) {
             Some(m) if chat::mes(m) != new_text => {
                 chat::set_text(m, &new_text);

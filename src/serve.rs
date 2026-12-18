@@ -117,7 +117,8 @@ struct State {
 
 /// The token kept in `serve-token`, made first if there is none (or `renew`).
 fn load_or_create_token(renew: bool) -> Result<String> {
-    let path = config::serve_token_path().ok_or_else(|| anyhow!("no config directory on this system"))?;
+    let path =
+        config::serve_token_path().ok_or_else(|| anyhow!("no config directory on this system"))?;
     if !renew {
         if let Ok(t) = std::fs::read_to_string(&path) {
             let t = t.trim();
@@ -178,11 +179,18 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         load_or_create_token(cli.new_token)?
     };
 
-    let ip: [u8; 4] = if cli.local { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
+    let ip: [u8; 4] = if cli.local {
+        [127, 0, 0, 1]
+    } else {
+        [0, 0, 0, 0]
+    };
     let addr = SocketAddr::from((ip, cli.port));
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("cannot listen on {} (is another tarpi serve running?)", addr))?;
+    let listener = TcpListener::bind(addr).await.with_context(|| {
+        format!(
+            "cannot listen on {} (is another tarpi serve running?)",
+            addr
+        )
+    })?;
 
     let host = if cli.local {
         Some("127.0.0.1".to_string())
@@ -190,12 +198,19 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         lan_ip()
     };
     let host = host.unwrap_or_else(|| "<this machine's address>".to_string());
-    let scope = if cli.local { "  (this machine only)" } else { "" };
+    let scope = if cli.local {
+        "  (this machine only)"
+    } else {
+        ""
+    };
     if trust_all {
         println!("tarpi serve  {}:{}{}  [no token]", host, cli.port, scope);
         println!();
         println!("  connect  tarpi connect");
-        println!("           sync: serve_url: {}:{}  serve_trust_all: true", host, cli.port);
+        println!(
+            "           sync: serve_url: {}:{}  serve_trust_all: true",
+            host, cli.port
+        );
         println!("  warning  anyone who can reach this port can read and change everything shared");
         if encrypted {
             println!("           (the link is encrypted, but without a token nobody can tell this server from an impostor)");
@@ -287,7 +302,13 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
     // On an encrypted link the token is proved, not sent (see `wire::proof`).
     let binding = link.binding();
     let mut wire_tasks = tokio::task::JoinSet::new();
-    let (tx, mut inbox) = wire::start(&mut wire_tasks, st.root_token.child_token(), sock, SILENCE, link);
+    let (tx, mut inbox) = wire::start(
+        &mut wire_tasks,
+        st.root_token.child_token(),
+        sock,
+        SILENCE,
+        link,
+    );
     let mut authed = st.trust_all;
     let mut since: Option<std::time::Instant> = None;
     let mut changes = st.changes.subscribe();
@@ -368,7 +389,12 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
         }
     }
     if let Some(since) = since {
-        println!("{}  {}  disconnected after {}", stamp(), peer.ip(), how_long(since.elapsed()));
+        println!(
+            "{}  {}  disconnected after {}",
+            stamp(),
+            peer.ip(),
+            how_long(since.elapsed())
+        );
     }
 }
 
@@ -474,10 +500,14 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
             // What could not be read is told too: a file missing from the list
             // for that reason is not a file that was deleted here. Only what
             // this machine offers (`sync: items:`) is listed at all.
-            let files: Vec<Entry> =
-                files.into_iter().filter(|e| st.offer.includes(&e.path)).collect();
-            let unreadable: Vec<String> =
-                unreadable.into_iter().filter(|u| st.offer.includes(u)).collect();
+            let files: Vec<Entry> = files
+                .into_iter()
+                .filter(|e| st.offer.includes(&e.path))
+                .collect();
+            let unreadable: Vec<String> = unreadable
+                .into_iter()
+                .filter(|u| st.offer.includes(u))
+                .collect();
             Message::ok(id, json!({}))
                 .with_body(serde_json::to_vec(&Manifest { files, unreadable }).unwrap_or_default())
         }
@@ -544,7 +574,12 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
     let _guard = st.write_lock.lock().await;
     let now = current_hash(&path);
     if now.as_deref() != base_of(m) {
-        println!("{}  {}  refused {}: it changed here in the meantime", stamp(), peer.ip(), mirror::describe(&rel));
+        println!(
+            "{}  {}  refused {}: it changed here in the meantime",
+            stamp(),
+            peer.ip(),
+            mirror::describe(&rel)
+        );
         return changed(m.id, now);
     }
     {
@@ -562,8 +597,17 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
     // A file that did not exist yet is a new chat, a new character (imported
     // on the device) and so on; otherwise it is a change to an existing one.
     let verb = if now.is_none() { "added" } else { "updated" };
-    println!("{}  {}  {} {} (uploaded)", stamp(), peer.ip(), verb, mirror::describe(&rel));
-    Message::ok(m.id, json!({ "hash": mirror::hash_bytes(&m.body), "mtime": mtime }))
+    println!(
+        "{}  {}  {} {} (uploaded)",
+        stamp(),
+        peer.ip(),
+        verb,
+        mirror::describe(&rel)
+    );
+    Message::ok(
+        m.id,
+        json!({ "hash": mirror::hash_bytes(&m.body), "mtime": mtime }),
+    )
 }
 
 async fn delete_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
@@ -589,7 +633,12 @@ async fn delete_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message 
         }
     }
     st.scanner_actor.request_scan();
-    println!("{}  {}  deleted {}", stamp(), peer.ip(), mirror::describe(&rel));
+    println!(
+        "{}  {}  deleted {}",
+        stamp(),
+        peer.ip(),
+        mirror::describe(&rel)
+    );
     Message::ok(m.id, json!({ "deleted": true }))
 }
 

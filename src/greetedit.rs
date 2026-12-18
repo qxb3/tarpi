@@ -39,7 +39,9 @@ pub struct GreetEdit {
 impl GreetEdit {
     pub fn new(cfg: &Input) -> GreetEdit {
         let mut edit = MultiEdit::open(cfg, String::new(), false);
-        edit.hint = Some("Enter save \u{b7} Shift+Enter new line \u{b7} Esc cancel \u{b7} Tab choose button");
+        edit.hint = Some(
+            "Enter save \u{b7} Shift+Enter new line \u{b7} Esc cancel \u{b7} Tab choose button",
+        );
         GreetEdit {
             edit,
             save_lit: true,

@@ -9,7 +9,7 @@ use crate::conn::{self, Connection, ModelEntry, ModelListKey, Store};
 use crate::services::Services;
 use crate::theme;
 use crate::tui::nav_selection;
-use crate::ui::{Button, Component};
+use crate::ui::{fit_cols, Button, Component};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -374,7 +374,7 @@ impl ModelPicker {
                 let show_right = right_w > 0 && w > right_w + 14;
                 let left_w = if show_right { w - right_w - 2 } else { w };
                 let star = if m.id == current { "* " } else { "" };
-                let left = clip(&format!("  {}{}", star, m.id), left_w);
+                let left = fit_cols(&format!("  {}{}", star, m.id), left_w);
                 let left = format!("{:<lw$}", left, lw = left_w);
                 let base = if i == sel {
                     Style::default()
@@ -442,14 +442,14 @@ impl ModelPicker {
         };
         f.render_widget(
             Paragraph::new(Span::styled(
-                format!(" {}", clip(&msg, area.width.saturating_sub(2) as usize)),
+                format!(" {}", fit_cols(&msg, area.width.saturating_sub(2) as usize)),
                 Style::default().fg(color),
             )),
             chunks[2],
         );
         f.render_widget(
             Paragraph::new(Span::styled(
-                clip(
+                fit_cols(
                     " \u{2191}\u{2193} select  Enter pick  Esc cancel  Ctrl+U clear  Ctrl+R reload  * = in use",
                     area.width as usize,
                 ),
@@ -486,18 +486,6 @@ pub(crate) fn filter_models<'a>(list: &'a [ModelEntry], filter: &str) -> Vec<&'a
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .collect()
-}
-
-fn clip(s: &str, w: usize) -> String {
-    if s.chars().count() <= w {
-        return s.to_string();
-    }
-    if w == 0 {
-        return String::new();
-    }
-    let mut out: String = s.chars().take(w - 1).collect();
-    out.push('\u{2026}');
-    out
 }
 
 /// `131072` -> `131k`, `1048576` -> `1M`.
@@ -581,30 +569,12 @@ impl ModelsScreen {
         tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
         token: tokio_util::sync::CancellationToken,
     ) -> Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
-        use crate::services::UiMsg;
+        use crate::services::{forward_channel, UiMsg};
         let mut out = Vec::new();
-        if let Some(mut rx) = self.rx.take() {
-            let tx = tx.clone();
-            let tok = token.clone();
-            out.push(Box::pin(async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = tok.cancelled() => break,
-                        r = rx.recv() => match r {
-                            Some((req, key, res)) => {
-                                if tx.send(UiMsg::ApiModels(req, key, res)).await.is_err() {
-                                    break;
-                                }
-                            }
-                            None => break,
-                        }
-                    }
-                }
-            })
-                as std::pin::Pin<
-                    Box<dyn std::future::Future<Output = ()> + Send>,
-                >);
+        if let Some(rx) = self.rx.take() {
+            out.push(forward_channel(rx, tx, token, |(req, key, res)| {
+                UiMsg::ApiModels(req, key, res)
+            }));
         }
         out
     }

@@ -9,22 +9,22 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-use super::help;
-use crate::keybinds::Keybinds;
 use super::editor::comment_row;
-use super::text::{centered, cols_of, fit_cols, scroll_indicator, text_styles, wrap_rows};
-use super::widgets::{
-    dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
-};
 use super::frame::{
     AskRender, GreetEditRender, ImageRender, PickerRender, PosEditRender, PromptRender,
     SearchRender,
+};
+use super::help;
+use super::text::{centered, cols_of, fit_cols, scroll_indicator, text_styles, wrap_rows};
+use super::widgets::{
+    dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
 };
 use crate::app::{App, Layout as AppLayout, PromptView};
 use crate::charimg::ImageModal;
 use crate::greetask::GreetAsk;
 use crate::greetedit::GreetEdit;
 use crate::importask::ImportAsk;
+use crate::keybinds::Keybinds;
 use crate::loreask::LoreAsk;
 use crate::picker::Picker;
 use crate::posedit::{self, PosEdit};
@@ -145,15 +145,8 @@ impl CommandMenu<'_> {
                 }
                 MenuRow::Entry(n) => {
                     let c = list[*n];
-                    let line = menu_line(
-                        &label(c),
-                        c.desc,
-                        theme.fg,
-                        label_w,
-                        iw,
-                        *n == sel,
-                        theme,
-                    );
+                    let line =
+                        menu_line(&label(c), c.desc, theme.fg, label_w, iw, *n == sel, theme);
                     let mut button = Button::row(line)
                         .selected(*n == sel)
                         .hovered(is_hovered(row_rect, hover));
@@ -229,15 +222,7 @@ impl CommandMenu<'_> {
             let color = if e.is_dir { theme.accent } else { theme.fg };
             let y = inner.y + (n - first) as u16;
             let row_rect = Rect::new(inner.x, y, inner.width, 1);
-            let line = menu_line(
-                &label(e),
-                &desc(e),
-                color,
-                label_w,
-                iw,
-                n == sel,
-                theme,
-            );
+            let line = menu_line(&label(e), &desc(e), color, label_w, iw, n == sel, theme);
             let mut button = Button::row(line)
                 .selected(n == sel)
                 .hovered(is_hovered(row_rect, hover));
@@ -286,9 +271,7 @@ impl SpellMenuView<'_> {
             self.input_cursor
         };
         // The `/command` menu takes the place when it is showing.
-        if !in_window
-            && (self.app.completion().is_some() || self.app.path_completion().is_some())
-        {
+        if !in_window && (self.app.completion().is_some() || self.app.path_completion().is_some()) {
             return;
         }
         // In a window with no cursor on screen (a picker is open, or the
@@ -315,9 +298,7 @@ impl SpellMenuView<'_> {
             Some(m) => m,
             None => return,
         };
-        if let Some((rect, hits)) =
-            place_spell_menu(f, menu, place, self.app.hover_pos())
-        {
+        if let Some((rect, hits)) = place_spell_menu(f, menu, place, self.app.hover_pos()) {
             self.layout.spell_area = rect;
             self.layout.spell_rows = hits;
         }
@@ -441,7 +422,12 @@ impl HelpOverlay<'_> {
             .all(|w| hay.contains(&w.to_lowercase()))
     }
 
-    fn wrap_entry(key: &str, desc: &str, width: usize, theme: crate::theme::Theme) -> Vec<Line<'static>> {
+    fn wrap_entry(
+        key: &str,
+        desc: &str,
+        width: usize,
+        theme: crate::theme::Theme,
+    ) -> Vec<Line<'static>> {
         let key_w = 20.min(width.saturating_sub(8)).max(4);
         let indent = format!(" {:<kw$} ", key, kw = key_w);
         let lead = cols_of(&indent);
@@ -478,7 +464,10 @@ impl HelpOverlay<'_> {
                         let key = e.key.trim_start_matches('/');
                         let head = key.split_whitespace().next().unwrap_or("");
                         if head == name {
-                            rows.push(HelpRow { key: e.key.clone(), desc: e.desc });
+                            rows.push(HelpRow {
+                                key: e.key.clone(),
+                                desc: e.desc,
+                            });
                             break 'search;
                         }
                     }
@@ -493,7 +482,10 @@ impl HelpOverlay<'_> {
                 .entries
                 .iter()
                 .filter(|e| Self::matches(query, &e.key, e.desc, sec.title))
-                .map(|e| HelpRow { key: e.key.clone(), desc: e.desc })
+                .map(|e| HelpRow {
+                    key: e.key.clone(),
+                    desc: e.desc,
+                })
                 .collect();
             if !rows.is_empty() {
                 sections.push((sec.title, rows));
@@ -511,7 +503,9 @@ impl HelpOverlay<'_> {
         for (title, rows) in &sections {
             lines.push(Line::from(Span::styled(
                 format!(" {}", title),
-                Style::default().fg(theme.muted).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::BOLD),
             )));
             for row in rows {
                 lines.extend(Self::wrap_entry(&row.key, row.desc, iw, theme));
@@ -534,14 +528,18 @@ impl HelpOverlay<'_> {
         let search_area = Rect::new(area.x, area.y + 1, area.width, 1);
         let mut search_spans = vec![Span::styled(
             " Search  ",
-            Style::default().fg(theme.muted).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.muted)
+                .add_modifier(Modifier::BOLD),
         )];
         if !query.is_empty() {
             search_spans.push(Span::raw(query.to_string()));
         }
         search_spans.push(Span::styled(
             "\u{258c}",
-            Style::default().fg(theme.accent).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
         ));
         f.render_widget(Paragraph::new(Line::from(search_spans)), search_area);
 
@@ -554,11 +552,8 @@ impl HelpOverlay<'_> {
         self.layout.help_scroll = self.layout.help_scroll.min(max_scroll);
         let scroll = self.layout.help_scroll;
         let content_area = Rect::new(area.x + 1, content_y, iw as u16, content_rows as u16);
-        let visible: Vec<Line<'static>> = lines
-            .into_iter()
-            .skip(scroll)
-            .take(content_rows)
-            .collect();
+        let visible: Vec<Line<'static>> =
+            lines.into_iter().skip(scroll).take(content_rows).collect();
         f.render_widget(Paragraph::new(visible), content_area);
 
         let footer = Rect::new(area.x, footer_y, area.width, 1);
@@ -633,17 +628,11 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
         .trim_start_matches('\u{b7}')
         .trim()
         .to_string();
-    let right = (!stats.is_empty()).then(|| {
-        Span::styled(format!("{stats} "), Style::default().fg(theme.muted))
-    });
+    let right = (!stats.is_empty())
+        .then(|| Span::styled(format!("{stats} "), Style::default().fg(theme.muted)));
     render_status_line(f, header, left, right);
 
-    let content_area = Rect::new(
-        area.x + 1,
-        area.y + 2,
-        iw as u16,
-        rows as u16,
-    );
+    let content_area = Rect::new(area.x + 1, area.y + 2, iw as u16, rows as u16);
     let shown: Vec<Line<'static>> = wrapped
         .iter()
         .skip(scroll)
@@ -764,10 +753,7 @@ pub fn draw_search(
     } else if total == 0 {
         f.render_widget(
             Paragraph::new(Span::styled(
-                fit_cols(
-                    &format!(" no messages match \"{}\"", s.query.trim()),
-                    iw,
-                ),
+                fit_cols(&format!(" no messages match \"{}\"", s.query.trim()), iw),
                 dim,
             )),
             content_area,
@@ -775,11 +761,8 @@ pub fn draw_search(
     } else {
         for (i, hit) in s.hits.iter().enumerate().skip(first).take(rows_n) {
             let selected = i == sel;
-            let cap = iw.saturating_sub(3).min(30).max(1);
-            let lead = fit_cols(
-                &format!("  #{:<3} {}", hit.message + 1, hit.speaker),
-                cap,
-            );
+            let cap = iw.saturating_sub(3).clamp(1, 30);
+            let lead = fit_cols(&format!("  #{:<3} {}", hit.message + 1, hit.speaker), cap);
             let lead_w = cols_of(&lead);
             let sep = if iw >= lead_w + 3 { "  " } else { "" };
             let avail = iw.saturating_sub(lead_w + cols_of(sep)).max(1);
@@ -794,10 +777,7 @@ pub fn draw_search(
             } else {
                 Style::default()
             };
-            let mut spans = vec![
-                Span::styled(lead, lead_style),
-                Span::raw(sep.to_string()),
-            ];
+            let mut spans = vec![Span::styled(lead, lead_style), Span::raw(sep.to_string())];
             let chars: Vec<char> = snip.chars().collect();
             let mut pos = 0usize;
             for (a, b) in marks {
@@ -1059,9 +1039,7 @@ fn draw_startup_picker(
 
     if show_banner {
         let muted = Style::default().fg(theme.muted);
-        let bright = Style::default()
-            .fg(theme.fg)
-            .add_modifier(Modifier::BOLD);
+        let bright = Style::default().fg(theme.fg).add_modifier(Modifier::BOLD);
         let lines: Vec<Line<'static>> = BANNER_ROWS
             .iter()
             .map(|row| {
@@ -1096,10 +1074,7 @@ fn draw_startup_picker(
         .max()
         .unwrap_or(0);
     let base_w = if show_banner { BANNER_W as usize } else { 0 };
-    let list_w = (max_line_w + 2)
-        .max(base_w)
-        .min(area.width as usize)
-        .max(1) as u16;
+    let list_w = (max_line_w + 2).max(base_w).min(area.width as usize).max(1) as u16;
     let list_x = area.x + area.width.saturating_sub(list_w) / 2;
     let list = Rect::new(list_x, list_y, list_w, list_h);
     draw_picker_rows(f, list, p, &vis, &mut out, hover);
@@ -1180,16 +1155,15 @@ pub fn draw_picker(
 
     // Guide lines at the bottom, only when the list still has room above them.
     let foot_n = foot_lines.len() as u16;
-    let (list, foot) =
-        if foot_n > 0 && inner.height >= foot_n + 1 + vis.len().max(1) as u16 {
-            let lh = inner.height - foot_n - 1;
-            (
-                Rect::new(inner.x, inner.y, inner.width, lh),
-                Some(Rect::new(inner.x, inner.y + lh + 1, inner.width, foot_n)),
-            )
-        } else {
-            (inner, None)
-        };
+    let (list, foot) = if foot_n > 0 && inner.height >= foot_n + 1 + vis.len().max(1) as u16 {
+        let lh = inner.height - foot_n - 1;
+        (
+            Rect::new(inner.x, inner.y, inner.width, lh),
+            Some(Rect::new(inner.x, inner.y + lh + 1, inner.width, foot_n)),
+        )
+    } else {
+        (inner, None)
+    };
     if let Some(fr) = foot {
         let lines: Vec<Line<'static>> = foot_lines
             .iter()
@@ -1214,85 +1188,89 @@ pub fn draw_pos_edit(
     e: &PosEdit,
     hover: Option<Position>,
 ) -> PosEditRender {
-        let theme = theme::current();
-        let rows = e.rows();
-        let w = area.width.min(64);
-        // The frame, the rows, an empty row and a line about the position.
-        let want = rows.len() as u16 + theme.window_chrome(true, true) + 2;
-        let h = want.min(area.height).max(3).min(area.height);
-        let rect = centered(area, w, h);
-        f.render_widget(Clear, rect);
+    let theme = theme::current();
+    let rows = e.rows();
+    let w = area.width.min(64);
+    // The frame, the rows, an empty row and a line about the position.
+    let want = rows.len() as u16 + theme.window_chrome(true, true) + 2;
+    let h = want.min(area.height).max(3).min(area.height);
+    let rect = centered(area, w, h);
+    f.render_widget(Clear, rect);
 
-        let bottom: Line<'static> = if let Some(msg) = &e.note {
-            Line::from(Span::styled(
-                format!(" {msg} "),
-                Style::default().fg(theme.error),
-            ))
-        } else {
-            Line::from(Span::styled(
+    let bottom: Line<'static> = if let Some(msg) = &e.note {
+        Line::from(Span::styled(
+            format!(" {msg} "),
+            Style::default().fg(theme.error),
+        ))
+    } else {
+        Line::from(Span::styled(
                 " \u{2191}/\u{2193} row \u{b7} \u{2190}/\u{2192} change \u{b7} Enter save \u{b7} Esc cancel ",
                 theme.hint_style(),
             ))
+    };
+    let panel = Panel::new(format!(
+        "position of {}",
+        fit_cols(&e.label, (w as usize).saturating_sub(16))
+    ))
+    .bottom_line(bottom);
+    let inner = panel.frame(f, rect, theme);
+    if inner.height < 1 || inner.width < 4 {
+        return PosEditRender {
+            window: e.window,
+            rows_area: e.rows_area,
         };
-        let panel = Panel::new(format!(
-            "position of {}",
-            fit_cols(&e.label, (w as usize).saturating_sub(16))
-        ))
-        .bottom_line(bottom);
-        let inner = panel.frame(f, rect, theme);
-        if inner.height < 1 || inner.width < 4 {
-            return PosEditRender { window: e.window, rows_area: e.rows_area };
-        }
-        let cols = inner.width as usize;
-        let out = PosEditRender {
-            window: rect,
-            rows_area: Rect::new(inner.x, inner.y, inner.width, (rows.len() as u16).min(inner.height)),
-        };
-        let shown = (rows.len() as u16).min(inner.height);
+    }
+    let cols = inner.width as usize;
+    let out = PosEditRender {
+        window: rect,
+        rows_area: Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            (rows.len() as u16).min(inner.height),
+        ),
+    };
+    let shown = (rows.len() as u16).min(inner.height);
 
-        for (i, r) in rows.iter().take(shown as usize).enumerate() {
-            let selected = *r == e.sel;
-            let value = match r {
-                posedit::Row::Position => posedit::position_name(e.position),
-                posedit::Row::Depth => e.depth.to_string(),
-                posedit::Row::Role => posedit::role_name(e.role).to_string(),
-            };
-            let text = fit_cols(
-                &format!(
-                    "  {:<9}\u{2039} {} \u{203a}",
-                    r.label(),
-                    value
-                ),
-                cols,
+    for (i, r) in rows.iter().take(shown as usize).enumerate() {
+        let selected = *r == e.sel;
+        let value = match r {
+            posedit::Row::Position => posedit::position_name(e.position),
+            posedit::Row::Depth => e.depth.to_string(),
+            posedit::Row::Role => posedit::role_name(e.role).to_string(),
+        };
+        let text = fit_cols(
+            &format!("  {:<9}\u{2039} {} \u{203a}", r.label(), value),
+            cols,
+        );
+        let style = if selected {
+            theme.menu_selected()
+        } else {
+            Style::default()
+        };
+        let row_rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+        let mut button = Button::row(Line::from(Span::styled(text, style)))
+            .selected(selected)
+            .hovered(is_hovered(row_rect, hover));
+        button.render(f, row_rect);
+    }
+    // An empty row, then what the chosen position does.
+    if inner.height as usize > rows.len() + 1 {
+        let note_y = inner.y + rows.len() as u16 + 1;
+        if note_y < inner.y + inner.height {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_cols(
+                        &format!("  {}", posedit::position_note(e.position, e.depth, e.role)),
+                        cols,
+                    ),
+                    Style::default().fg(theme.muted),
+                )),
+                Rect::new(inner.x, note_y, inner.width, 1),
             );
-            let style = if selected {
-                theme.menu_selected()
-            } else {
-                Style::default()
-            };
-            let row_rect = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
-            let mut button = Button::row(Line::from(Span::styled(text, style)))
-                .selected(selected)
-                .hovered(is_hovered(row_rect, hover));
-            button.render(f, row_rect);
         }
-        // An empty row, then what the chosen position does.
-        if inner.height as usize > rows.len() + 1 {
-            let note_y = inner.y + rows.len() as u16 + 1;
-            if note_y < inner.y + inner.height {
-                f.render_widget(
-                    Paragraph::new(Span::styled(
-                        fit_cols(
-                            &format!("  {}", posedit::position_note(e.position, e.depth, e.role)),
-                            cols,
-                        ),
-                        Style::default().fg(theme.muted),
-                    )),
-                    Rect::new(inner.x, note_y, inner.width, 1),
-                );
-            }
-        }
-        out
+    }
+    out
 }
 // ----------------------------------------------------------------- asks
 
@@ -1381,12 +1359,7 @@ pub fn draw_import_ask(
 }
 
 /// The lorebook question after an import.
-pub fn draw_lore_ask(
-    f: &mut Frame,
-    area: Rect,
-    a: &LoreAsk,
-    hover: Option<Position>,
-) -> AskRender {
+pub fn draw_lore_ask(f: &mut Frame, area: Rect, a: &LoreAsk, hover: Option<Position>) -> AskRender {
     let theme = theme::current();
     let w = area.width.min(60);
     // The frame, three lines of text, an empty row and the buttons.
@@ -1446,12 +1419,7 @@ pub fn draw_lore_ask(
         Paragraph::new(lines),
         Rect::new(inner.x, inner.y, inner.width, button_row),
     );
-    let rects = dialog_buttons(
-        f,
-        inner,
-        &[("  Yes  ", a.yes), ("  No  ", !a.yes)],
-        hover,
-    );
+    let rects = dialog_buttons(f, inner, &[("  Yes  ", a.yes), ("  No  ", !a.yes)], hover);
     AskRender {
         window: rect,
         yes_area: rects[0],
@@ -1512,12 +1480,7 @@ pub fn draw_greet_ask(
         Paragraph::new(lines),
         Rect::new(inner.x, inner.y, inner.width, button_row),
     );
-    let rects = dialog_buttons(
-        f,
-        inner,
-        &[("  Yes  ", a.yes), ("  No  ", !a.yes)],
-        hover,
-    );
+    let rects = dialog_buttons(f, inner, &[("  Yes  ", a.yes), ("  No  ", !a.yes)], hover);
     AskRender {
         window: rect,
         yes_area: rects[0],
@@ -1649,7 +1612,10 @@ pub fn draw_greet_edit(
     // The cursor: on the `:` line while that is open, else in the text.
     if command {
         let col = rect.x + 1 + bottom_cols.min(rect.width.saturating_sub(2) as usize) as u16;
-        f.set_cursor_position((col.min(rect.x + rect.width.saturating_sub(1)), rect.y + rect.height - 1));
+        f.set_cursor_position((
+            col.min(rect.x + rect.width.saturating_sub(1)),
+            rect.y + rect.height - 1,
+        ));
     } else {
         if cr >= scroll && cr < scroll + rows {
             f.set_cursor_position((
@@ -1685,10 +1651,7 @@ pub fn draw_image_modal(f: &mut Frame, area: Rect, m: &ImageModal) -> ImageRende
     f.render_widget(Clear, area);
     if hint_h > 0 {
         let row = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
-        let left = fit_cols(
-            &format!(" {} ", m.title),
-            area.width as usize,
-        );
+        let left = fit_cols(&format!(" {} ", m.title), area.width as usize);
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(left, theme.hint_style()))),
             row,

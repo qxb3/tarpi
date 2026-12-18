@@ -3,9 +3,7 @@
 //! `App::picker`, drawing in `ui::draw_picker`). The arrow keys, the wheel
 //! and clicks / taps move and choose.
 
-use crossterm::event::{
-    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
 pub struct Item {
@@ -210,10 +208,16 @@ mod tests {
 
     #[test]
     fn d_asks_and_only_y_deletes_when_more_goes_with_it() {
-        let mut p = Picker::new("characters", vec![item("a.png", true), item("b.png", false)]);
+        let mut p = Picker::new(
+            "characters",
+            vec![item("a.png", true), item("b.png", false)],
+        );
         p.delete_what = " and all its chats".to_string();
         p.sel = 1;
-        assert!(matches!(p.handle_key(key(KeyCode::Char('d'))), Action::None));
+        assert!(matches!(
+            p.handle_key(key(KeyCode::Char('d'))),
+            Action::None
+        ));
         assert_eq!(p.confirm.as_deref(), Some("b.png"));
         // Enter is not a yes here; the question is over.
         assert!(matches!(p.handle_key(key(KeyCode::Enter)), Action::None));
@@ -229,7 +233,10 @@ mod tests {
     fn enter_still_confirms_a_plain_delete() {
         let mut p = Picker::new("chats", vec![item("a", false)]);
         p.handle_key(key(KeyCode::Char('d')));
-        assert!(matches!(p.handle_key(key(KeyCode::Enter)), Action::Delete(_)));
+        assert!(matches!(
+            p.handle_key(key(KeyCode::Enter)),
+            Action::Delete(_)
+        ));
     }
 
     #[test]

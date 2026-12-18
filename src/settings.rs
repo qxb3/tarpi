@@ -195,7 +195,6 @@ pub struct PowerUser {
     pub thinking_display: String,
 }
 
-
 /// Parse the JSON list the formatting editor stores in
 /// `custom_stopping_strings`. A missing, malformed or non-list value means no
 /// custom stops (same fallback the old inline parser had).
@@ -248,11 +247,19 @@ impl PowerUser {
             custom_stopping_strings_macro: jbool(pu, "custom_stopping_strings_macro", true),
             preset_display: {
                 let v = jstr(pu, "preset_display");
-                if v.is_empty() { "native".to_string() } else { v }
+                if v.is_empty() {
+                    "native".to_string()
+                } else {
+                    v
+                }
             },
             thinking_display: {
                 let v = jstr(pu, "thinking_display");
-                if v.is_empty() { "collapsed".to_string() } else { v }
+                if v.is_empty() {
+                    "collapsed".to_string()
+                } else {
+                    v
+                }
             },
         }
     }
@@ -725,7 +732,8 @@ mod tests {
         );
         // The new key wins when both are present.
         assert_eq!(
-            power_user(&json!({"power_user": {"hide_markup": true, "markup_render": "raw"}})).markup_render,
+            power_user(&json!({"power_user": {"hide_markup": true, "markup_render": "raw"}}))
+                .markup_render,
             MarkupMode::Raw
         );
     }
@@ -855,7 +863,10 @@ mod tests {
             "power_user": {"markup_render": "strip"}
         }));
         assert_eq!(s.api().main_api, "openai");
-        assert_eq!(s.power_user().markup_render, crate::markup::MarkupMode::Strip);
+        assert_eq!(
+            s.power_user().markup_render,
+            crate::markup::MarkupMode::Strip
+        );
         s.raw_mut()["power_user"]["markup_render"] = json!("raw");
         assert_eq!(s.power_user().markup_render, crate::markup::MarkupMode::Raw);
         let v = s.into_value();
@@ -911,7 +922,10 @@ mod tests {
         // A typed read does not disturb unknown fields or sections.
         assert_eq!(s.api().main_api, "openai");
         let v = s.into_value();
-        assert_eq!(v["power_user"]["unknown_power_user"], json!({"nested": [1, 2]}));
+        assert_eq!(
+            v["power_user"]["unknown_power_user"],
+            json!({"nested": [1, 2]})
+        );
         assert_eq!(v["unknown_section"], json!(42));
     }
 }

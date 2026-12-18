@@ -1,15 +1,15 @@
 //! The `/persona` window, its position window and its form.
 
+use super::persona;
 use super::App;
 use super::CardModal;
-use super::NEW_PERSONA;
 use super::PersonaEdit;
 use super::PickItem;
 use super::PickKind;
 use super::Picker;
 use super::PosAction;
 use super::PosEdit;
-use super::persona;
+use super::NEW_PERSONA;
 
 impl App {
     /// `/persona`: choose who you are in this chat, make a new persona (the
@@ -45,7 +45,9 @@ impl App {
         }
         let mut picker = Picker::new("persona", items);
         picker.position_key = true;
-        self.ui.windows.set_picker(Some((PickKind::Personas, picker)));
+        self.ui
+            .windows
+            .set_picker(Some((PickKind::Personas, picker)));
     }
 
     /// The `/persona` window again, with the cursor on persona `id`.
@@ -70,7 +72,13 @@ impl App {
         };
         match list.into_iter().find(|p| p.id == id) {
             Some(p) => {
-                self.ui.windows.set_pos_edit(Some(PosEdit::new(p.id.clone(), p.label(), p.position, p.depth, p.role)));
+                self.ui.windows.set_pos_edit(Some(PosEdit::new(
+                    p.id.clone(),
+                    p.label(),
+                    p.position,
+                    p.depth,
+                    p.role,
+                )));
             }
             None => {
                 self.set_status("that persona no longer exists", true);
@@ -141,8 +149,15 @@ impl App {
                 }
             },
         };
-        self.ui.windows.set_card_modal(Some(CardModal::persona(&name, &title, &description, &self.chat_session.input)));
-        self.ui.windows.set_persona_edit(Some(PersonaEdit { avatar: id }));
+        self.ui.windows.set_card_modal(Some(CardModal::persona(
+            &name,
+            &title,
+            &description,
+            &self.chat_session.input,
+        )));
+        self.ui
+            .windows
+            .set_persona_edit(Some(PersonaEdit { avatar: id }));
     }
 
     /// Ctrl+S in the persona form: create or update the persona, then show the
@@ -159,8 +174,20 @@ impl App {
             self.card_note("give the persona a name", true);
             return;
         }
-        let existing = self.ui.windows.persona_edit().and_then(|e| e.avatar.clone());
-        let (saved, msg) = match persona::put_async(&self.runtime.services, existing.as_deref(), &name, &title, &description).await {
+        let existing = self
+            .ui
+            .windows
+            .persona_edit()
+            .and_then(|e| e.avatar.clone());
+        let (saved, msg) = match persona::put_async(
+            &self.runtime.services,
+            existing.as_deref(),
+            &name,
+            &title,
+            &description,
+        )
+        .await
+        {
             Ok(p) if existing.is_some() => (p, format!("saved persona {}", name)),
             Ok(p) => (p, format!("created persona {}", name)),
             Err(e) => {

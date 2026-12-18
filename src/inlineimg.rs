@@ -114,23 +114,22 @@ pub fn marker_index(line: &[(char, Style)]) -> Option<usize> {
     line.iter().position(|(c, _)| *c == IMAGE_MARKER)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn is_marker_line(line: &[(char, Style)]) -> bool {
     marker_index(line).is_some()
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub enum Status {
     Ready(Arc<LoadedImage>),
     Loading,
-    Failed(String),
+    Failed,
 }
 
 enum EntryState {
     Loading(Instant),
     Ready(Arc<LoadedImage>),
-    Failed(String),
+    Failed,
 }
 
 struct Entry {
@@ -178,12 +177,14 @@ struct EscapeKey {
     placement: u32,
 }
 
+type BlockCache = VecDeque<(SizeKey, Arc<Vec<Vec<(Color, Color)>>>)>;
+
 /// A decoded, bounded picture shared by every message that references it.
 pub struct LoadedImage {
     key: String,
     png: Vec<u8>,
     rgb: RgbImage,
-    blocks: Mutex<VecDeque<(SizeKey, Arc<Vec<Vec<(Color, Color)>>>)>>,
+    blocks: Mutex<BlockCache>,
     escapes: Mutex<VecDeque<(EscapeKey, Arc<Vec<u8>>)>>,
     kitty_upload: Mutex<Option<Arc<Vec<u8>>>>,
 }
@@ -221,8 +222,8 @@ impl LoadedImage {
             return cached;
         }
         let (iw, ih) = self.rgb.dimensions();
-        let raw_scale = (key.max_pw as f32 / iw.max(1) as f32)
-            .min(key.max_ph as f32 / ih.max(1) as f32);
+        let raw_scale =
+            (key.max_pw as f32 / iw.max(1) as f32).min(key.max_ph as f32 / ih.max(1) as f32);
         let scale = if key.upscale {
             raw_scale
         } else {
@@ -278,11 +279,7 @@ impl LoadedImage {
     }
 
     /// Half-block grid fitted inside `max_cols` x `max_rows` cells.
-    fn block_grid(
-        &self,
-        max_cols: u32,
-        max_rows: u32,
-    ) -> Arc<Vec<Vec<(Color, Color)>>> {
+    fn block_grid(&self, max_cols: u32, max_rows: u32) -> Arc<Vec<Vec<(Color, Color)>>> {
         self.half_blocks(max_cols.max(1), (max_rows.max(1) * 2).max(2), false, false)
     }
 
@@ -294,12 +291,7 @@ impl LoadedImage {
         rows: u32,
         upscale: bool,
     ) -> Arc<Vec<Vec<(Color, Color)>>> {
-        self.half_blocks(
-            cols.max(1),
-            (rows.max(1) * 2).max(2),
-            true,
-            upscale,
-        )
+        self.half_blocks(cols.max(1), (rows.max(1) * 2).max(2), true, upscale)
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -341,7 +333,11 @@ impl LoadedImage {
             rows,
             cw: cw_bits,
             ch: ch_bits,
-            placement: if proto == Proto::Kitty { placement_id } else { 0 },
+            placement: if proto == Proto::Kitty {
+                placement_id
+            } else {
+                0
+            },
         };
         if let Some(cached) = self
             .escapes
@@ -408,7 +404,7 @@ fn image_id(key: &str) -> u32 {
 pub fn resolve(src: &str) -> Status {
     let src = src.trim();
     if src.is_empty() {
-        return Status::Failed("empty image source".to_string());
+        return Status::Failed;
     }
     let key = src.to_string();
     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -416,7 +412,7 @@ pub fn resolve(src: &str) -> Status {
         let mut state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
         match &*state {
             EntryState::Ready(img) => return Status::Ready(img.clone()),
-            EntryState::Failed(e) => return Status::Failed(e.clone()),
+            EntryState::Failed => return Status::Failed,
             EntryState::Loading(started) => {
                 // A cancelled task must not leave an image loading forever.
                 if started.elapsed() < Duration::from_secs(30) {
@@ -448,7 +444,12 @@ pub fn resolve(src: &str) -> Status {
         let loading = reg
             .entries
             .get(&oldest)
-            .map(|e| matches!(*e.state.lock().unwrap_or_else(|x| x.into_inner()), EntryState::Loading(_)))
+            .map(|e| {
+                matches!(
+                    *e.state.lock().unwrap_or_else(|x| x.into_inner()),
+                    EntryState::Loading(_)
+                )
+            })
             .unwrap_or(false);
         if loading {
             break;
@@ -478,7 +479,7 @@ pub fn complete(key: &str, result: Result<LoadedImage, String>) {
     let mut state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
     *state = match result {
         Ok(img) => EntryState::Ready(Arc::new(img)),
-        Err(e) => EntryState::Failed(e),
+        Err(_) => EntryState::Failed,
     };
 }
 
@@ -507,9 +508,7 @@ pub fn render_block(spec: &ImageSpec, max_cols: usize, max_rows: usize) -> Block
                 }
             }
         },
-        Status::Loading | Status::Failed(_) => {
-            BlockRender::Text(format!("[{}]", spec.label()))
-        }
+        Status::Loading | Status::Failed => BlockRender::Text(format!("[{}]", spec.label())),
     }
 }
 
@@ -574,12 +573,7 @@ pub fn kitty_place_for(key: &str, rect: Rect, placement_id: u32) -> Option<Vec<u
 
 /// Escape bytes that place a ready picture at `rect` (cursor move included).
 /// `placement_id` keeps repeated copies of one picture apart under Kitty.
-pub fn escape_for(
-    key: &str,
-    proto: Proto,
-    rect: Rect,
-    placement_id: u32,
-) -> Option<Vec<u8>> {
+pub fn escape_for(key: &str, proto: Proto, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
     if proto == Proto::Blocks || rect.width == 0 || rect.height == 0 {
         return None;
     }
@@ -629,8 +623,7 @@ fn read_source(src: &str) -> Result<Vec<u8>, String> {
     } else {
         PathBuf::from(src)
     };
-    let file = std::fs::File::open(&path)
-        .map_err(|e| format!("image {}: {e}", path.display()))?;
+    let file = std::fs::File::open(&path).map_err(|e| format!("image {}: {e}", path.display()))?;
     if let Ok(meta) = file.metadata() {
         if meta.len() as usize > MAX_IMAGE_BYTES {
             return Err("image file too large".to_string());
@@ -655,7 +648,7 @@ fn decode_data_uri(src: &str) -> Result<Vec<u8>, String> {
         if data.len() > MAX_IMAGE_BYTES * 4 / 3 + 8 {
             return Err("inline image too large".to_string());
         }
-        imgproto::b64_decode(data).ok_or_else(|| "bad base64 in data URI".to_string())?
+        crate::base64::decode(data).ok_or_else(|| "bad base64 in data URI".to_string())?
     } else {
         percent_decode_bytes(data.as_bytes())
     };
@@ -728,8 +721,7 @@ fn decode_image(key: String, bytes: Vec<u8>) -> Result<LoadedImage, String> {
     }
     let downscaled = w > MAX_STORED_DIM || h > MAX_STORED_DIM;
     if downscaled {
-        let scale = (MAX_STORED_DIM as f32 / w as f32)
-            .min(MAX_STORED_DIM as f32 / h as f32);
+        let scale = (MAX_STORED_DIM as f32 / w as f32).min(MAX_STORED_DIM as f32 / h as f32);
         let nw = ((w as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
         let nh = ((h as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
         rgb = image::imageops::resize(&rgb, nw, nh, FilterType::Triangle);
@@ -739,10 +731,7 @@ fn decode_image(key: String, bytes: Vec<u8>) -> Result<LoadedImage, String> {
     } else {
         let mut out = Vec::new();
         image::DynamicImage::ImageRgb8(rgb.clone())
-            .write_to(
-                &mut std::io::Cursor::new(&mut out),
-                image::ImageFormat::Png,
-            )
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .map_err(|e| format!("image encode: {e}"))?;
         out
     };
@@ -834,7 +823,10 @@ mod tests {
         image::DynamicImage::ImageRgb8(img)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        format!("data:image/png;name={tag};base64,{}", imgproto::b64(&png))
+        format!(
+            "data:image/png;name={tag};base64,{}",
+            crate::base64::encode(&png)
+        )
     }
 
     fn load_now(src: &str) {
@@ -891,14 +883,13 @@ mod tests {
             BlockRender::Text(t) => assert_eq!(t, "[broken]"),
             _ => panic!("bad image should fall back to alt text"),
         }
-        assert!(matches!(read_source("ftp://example.com/x.png"), Err(_)));
+        assert!(read_source("ftp://example.com/x.png").is_err());
         let empty = ImageSpec::default();
         match render_block(&empty, 40, 20) {
             BlockRender::Text(t) => assert_eq!(t, "[image]"),
             _ => panic!("empty src falls back"),
         }
     }
-
 
     #[test]
     fn loaded_image_escapes_for_each_graphics_protocol() {
@@ -951,7 +942,6 @@ mod tests {
             false,
             None,
             crate::markup::MarkupMode::Render,
-            &[],
             &[],
         );
         let text: String = lines

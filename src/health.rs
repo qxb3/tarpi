@@ -46,9 +46,7 @@ impl Default for Health {
 
 impl Health {
     pub fn new() -> Health {
-        Health::new_with_http(
-            conn::build_client().unwrap_or_else(|_| reqwest::Client::new()),
-        )
+        Health::new_with_http(conn::build_client().unwrap_or_else(|_| reqwest::Client::new()))
     }
 
     pub fn new_with_http(http: reqwest::Client) -> Health {

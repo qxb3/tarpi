@@ -6,16 +6,14 @@
 //! connection needs no changes here.
 
 use crate::conn::{self, Connection, Info, ModelEntry, ModelListKey, ParamDef, ParamKind, Store};
-use crate::modelpick::{ModelOutcome, ModelPicker, ModelsMsg, ModelUpdate};
+use crate::modelpick::{ModelOutcome, ModelPicker, ModelUpdate, ModelsMsg};
 use crate::services::Services;
 use crate::theme;
-use crate::ui::{is_hovered, Button, Component};
-use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
-use std::sync::Arc;
+use crate::tui::{confirm_choice, keep_row_visible, nav_selection, ConfirmChoice};
+use crate::ui::{centered, fit_cols, is_hovered, Button, Component};
 use anyhow::Result;
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-    MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
@@ -25,6 +23,7 @@ use ratatui::{
     Frame,
 };
 use serde_json::Value;
+use std::sync::Arc;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
 /// What a connection test came back with (`Err` = a message to show).
@@ -192,7 +191,10 @@ impl Tui {
             }
         }
         if self.row >= self.rows.len()
-            || matches!(self.rows.get(self.row), Some(Row::Header(_)) | Some(Row::Blank) | None)
+            || matches!(
+                self.rows.get(self.row),
+                Some(Row::Header(_)) | Some(Row::Blank) | None
+            )
         {
             self.row = if self.rows.len() > 1 { 1 } else { 0 };
         }
@@ -388,7 +390,11 @@ impl Tui {
             self.prefetch_models();
             let choices = self.effort_choices();
             if !choices.is_empty() {
-                let v = if max { choices[choices.len() - 1].clone() } else { choices[0].clone() };
+                let v = if max {
+                    choices[choices.len() - 1].clone()
+                } else {
+                    choices[0].clone()
+                };
                 self.set_param(i, Value::String(v));
             }
         }
@@ -1057,15 +1063,13 @@ impl Tui {
                         buf.insert(cur, c);
                         cur += 1;
                     }
-                    KeyCode::Backspace
-                        if cur > 0 => {
-                            buf.remove(cur - 1);
-                            cur -= 1;
-                        }
-                    KeyCode::Delete
-                        if cur < buf.len() => {
-                            buf.remove(cur);
-                        }
+                    KeyCode::Backspace if cur > 0 => {
+                        buf.remove(cur - 1);
+                        cur -= 1;
+                    }
+                    KeyCode::Delete if cur < buf.len() => {
+                        buf.remove(cur);
+                    }
                     KeyCode::Left => cur = cur.saturating_sub(1),
                     KeyCode::Right => cur = (cur + 1).min(buf.len()),
                     KeyCode::Home => cur = 0,
@@ -1126,7 +1130,10 @@ impl Tui {
             Modal::PickPreset(mut i) => {
                 let count = self.presets().len();
                 let mut keep = true;
-                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('p')) {
+                if matches!(
+                    k.code,
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('p')
+                ) {
                     keep = false;
                 } else if let KeyCode::Char(c @ '1'..='9') = k.code {
                     let n = c as usize - '1' as usize;
@@ -1165,18 +1172,15 @@ impl Tui {
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.try_quit(),
             KeyCode::Char('s') => self.save(),
-            KeyCode::Tab | KeyCode::BackTab
-                if self.list_rect.width > 0 => {
-                    self.focus_list = !self.focus_list;
-                }
-            KeyCode::Char('[')
-                if self.cur > 0 => {
-                    self.select_conn(self.cur - 1);
-                }
-            KeyCode::Char(']')
-                if self.cur + 1 < self.store.connections.len() => {
-                    self.select_conn(self.cur + 1);
-                }
+            KeyCode::Tab | KeyCode::BackTab if self.list_rect.width > 0 => {
+                self.focus_list = !self.focus_list;
+            }
+            KeyCode::Char('[') if self.cur > 0 => {
+                self.select_conn(self.cur - 1);
+            }
+            KeyCode::Char(']') if self.cur + 1 < self.store.connections.len() => {
+                self.select_conn(self.cur + 1);
+            }
             KeyCode::Char('n') => self.new_connection(),
             KeyCode::Char('d') if self.conn().is_some() => {
                 self.modal = Modal::Confirm(Confirm::Delete)
@@ -1307,11 +1311,11 @@ impl Tui {
                                     ParamKind::Slider { .. }
                                         if self.track_w > 0
                                             && m.column >= self.track_x
-                                            && m.column < self.track_x + self.track_w
-                                        => {
-                                            self.drag = true;
-                                            self.set_from_x(m.column);
-                                        }
+                                            && m.column < self.track_x + self.track_w =>
+                                    {
+                                        self.drag = true;
+                                        self.set_from_x(m.column);
+                                    }
                                     ParamKind::Toggle { .. } => self.adjust(1.0),
                                     ParamKind::Text { .. } if d.key == "reasoning_effort" => {
                                         self.adjust(1.0)
@@ -1323,10 +1327,9 @@ impl Tui {
                     }
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left)
-                if self.drag => {
-                    self.set_from_x(m.column);
-                }
+            MouseEventKind::Drag(MouseButton::Left) if self.drag => {
+                self.set_from_x(m.column);
+            }
             MouseEventKind::Up(MouseButton::Left) => self.drag = false,
             _ => {}
         }
@@ -1334,18 +1337,6 @@ impl Tui {
 }
 
 // ----------------------------------------------------------------- drawing
-
-fn clip(s: &str, w: usize) -> String {
-    if s.chars().count() <= w {
-        return s.to_string();
-    }
-    if w == 0 {
-        return String::new();
-    }
-    let mut out: String = s.chars().take(w - 1).collect();
-    out.push('\u{2026}');
-    out
-}
 
 /// Largest slider value on the grid `(min, step)` that does not exceed
 /// `limit`; `None` when the limit is below the slider's minimum.
@@ -1433,7 +1424,14 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
                 }
                 ParamKind::Toggle { .. } => {
                     let on = v.as_bool().unwrap_or(false);
-                    (if on { "[x]".to_string() } else { "[ ]".to_string() }, None)
+                    (
+                        if on {
+                            "[x]".to_string()
+                        } else {
+                            "[ ]".to_string()
+                        },
+                        None,
+                    )
                 }
                 ParamKind::Number { .. } => (d.format(&v), None),
                 ParamKind::Text { .. } => {
@@ -1443,7 +1441,11 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
                         // editor's: `‹ value ›`; unset reads `default`
                         // (nothing is sent, the model's own default
                         // applies), while a literal `off` reads `off`.
-                        let v = if s.trim().is_empty() { "default" } else { s.trim() };
+                        let v = if s.trim().is_empty() {
+                            "default"
+                        } else {
+                            s.trim()
+                        };
                         format!("\u{2039} {} \u{203a}", v)
                     } else if s.is_empty() {
                         "(empty)".to_string()
@@ -1466,7 +1468,7 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
     };
     let mut spans = vec![
         Span::styled(
-            format!("  {:<w$}", clip(&label, cols.label), w = cols.label),
+            format!("  {:<w$}", fit_cols(&label, cols.label), w = cols.label),
             label_style,
         ),
         Span::raw(" "),
@@ -1475,7 +1477,7 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
         Some(frac) if cols.track > 0 => {
             // Like the mock: value column first, then the quiet thin track.
             spans.push(Span::styled(
-                format!("{:>w$}", clip(&value, cols.value), w = cols.value),
+                format!("{:>w$}", fit_cols(&value, cols.value), w = cols.value),
                 value_style,
             ));
             spans.push(Span::raw(" "));
@@ -1503,21 +1505,13 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
             } else {
                 value_style
             };
-            spans.push(Span::styled(clip(&value, cols.value + cols.track + 2), style));
+            spans.push(Span::styled(
+                fit_cols(&value, cols.value + cols.track + 2),
+                style,
+            ));
         }
     }
     Line::from(spans)
-}
-
-fn centered(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width);
-    let h = h.min(area.height);
-    Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    )
 }
 
 fn draw(f: &mut Frame, t: &mut Tui) {
@@ -1545,7 +1539,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     // backend/model details on the right.
     let mut title: Vec<Span> = vec![Span::styled(
         " API",
-        Style::default().fg(theme::fg()).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme::fg())
+            .add_modifier(Modifier::BOLD),
     )];
     if let Some(c) = t.conn() {
         title.push(Span::styled(
@@ -1584,7 +1580,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                         ));
                     }
                     Some(Err(e)) => info.push(Span::styled(
-                        format!("\u{25cf} {} ", clip(e, 48)),
+                        format!("\u{25cf} {} ", fit_cols(e, 48)),
                         Style::default().fg(theme::error()),
                     )),
                 }
@@ -1640,7 +1636,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             } else {
                 ("  ", Style::default())
             };
-            let name = clip(&c.name, w.saturating_sub(2));
+            let name = fit_cols(&c.name, w.saturating_sub(2));
             let style = if selected && t.focus_list {
                 Style::default()
                     .fg(theme::accent())
@@ -1746,7 +1742,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             };
             f.render_widget(
                 Paragraph::new(Span::styled(
-                    clip(&q, area.width as usize),
+                    fit_cols(&q, area.width as usize),
                     Style::default().fg(theme::warning()),
                 )),
                 footer,
@@ -1761,7 +1757,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 };
                 f.render_widget(
                     Paragraph::new(Span::styled(
-                        format!(" {}", clip(msg, area.width.saturating_sub(2) as usize)),
+                        format!(" {}", fit_cols(msg, area.width.saturating_sub(2) as usize)),
                         Style::default().fg(color),
                     )),
                     footer,
@@ -1770,7 +1766,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                 let hints = " \u{2191}\u{2193} move \u{b7} \u{2190}\u{2192} adjust \u{b7} Enter edit \u{b7} t test \u{b7} a use \u{b7} n new \u{b7} s save \u{b7} q close";
                 f.render_widget(
                     Paragraph::new(Span::styled(
-                        clip(hints, area.width as usize),
+                        fit_cols(hints, area.width as usize),
                         Style::default().fg(theme::muted()),
                     )),
                     footer,
@@ -1800,7 +1796,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             } else {
                 Style::default()
             };
-            let mut button = Button::row(Line::from(Span::styled(clip(&text, inner_w), style)))
+            let mut button = Button::row(Line::from(Span::styled(fit_cols(&text, inner_w), style)))
                 .selected(i == *sel);
             button.render(f, Rect::new(inner.x, y, inner.width, 1));
         }
@@ -1808,7 +1804,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         if hint_y < inner.y + inner.height {
             f.render_widget(
                 Paragraph::new(Span::styled(
-                    clip(" Enter apply  Esc cancel  * = in use", inner_w),
+                    fit_cols(" Enter apply  Esc cancel  * = in use", inner_w),
                     Style::default().fg(theme::muted()),
                 )),
                 Rect::new(inner.x, hint_y, inner.width, 1),
@@ -1834,11 +1830,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             } else {
                 Style::default()
             };
-            let mut button = Button::row(Line::from(Span::styled(
-                format!("  {}", p.label()),
-                style,
-            )))
-            .selected(i == *sel);
+            let mut button =
+                Button::row(Line::from(Span::styled(format!("  {}", p.label()), style)))
+                    .selected(i == *sel);
             button.render(f, Rect::new(inner.x, y, inner.width, 1));
         }
     }
@@ -1895,56 +1889,26 @@ impl ApiScreen {
 
     /// Forwarder futures for the probe/model channels, to be spawned by
     /// the session under the screen's child token: results land on the
-    /// UI inbox as `UiMsg::ApiProbe`/`ApiModels` until the token cancels.
+    /// UI inbox as `UiMsg::ApiProbe`/`UiMsg::ApiModels` until the token cancels.
     pub fn forwarders(
         &mut self,
         tx: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
         token: tokio_util::sync::CancellationToken,
     ) -> Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
-        use crate::services::UiMsg;
+        use crate::services::{forward_channel, UiMsg};
         let mut out = Vec::new();
-        if let Some(mut rx) = self.rx.take() {
-            let tx = tx.clone();
-            let tok = token.clone();
-            out.push(
-                Box::pin(async move {
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = tok.cancelled() => break,
-                            r = rx.recv() => match r {
-                                Some((req, res)) => {
-                                    if tx.send(UiMsg::ApiProbe(req, res)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                None => break,
-                            }
-                        }
-                    }
-                }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-            );
+        if let Some(rx) = self.rx.take() {
+            out.push(forward_channel(
+                rx,
+                tx.clone(),
+                token.clone(),
+                |(req, res)| UiMsg::ApiProbe(req, res),
+            ));
         }
-        if let Some(mut mrx) = self.mrx.take() {
-            let tok = token.clone();
-            out.push(
-                Box::pin(async move {
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = tok.cancelled() => break,
-                            r = mrx.recv() => match r {
-                                Some((req, key, res)) => {
-                                    if tx.send(UiMsg::ApiModels(req, key, res)).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                None => break,
-                            }
-                        }
-                    }
-                }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-            );
+        if let Some(mrx) = self.mrx.take() {
+            out.push(forward_channel(mrx, tx, token, |(req, key, res)| {
+                UiMsg::ApiModels(req, key, res)
+            }));
         }
         out
     }
@@ -2086,14 +2050,28 @@ mod tests {
         // entry declares no levels, a typed custom level is the way
         // to set one); typed values normalize, empty means off.
         t.begin_edit();
-        assert!(matches!(t.modal, Modal::Edit { .. }), "Enter opens the level editor");
+        assert!(
+            matches!(t.modal, Modal::Edit { .. }),
+            "Enter opens the level editor"
+        );
         t.commit_edit("Turbo").unwrap();
-        assert_eq!(t.current_effort(), "turbo", "typed level stored (normalized)");
-        assert!(t.effort_choices().contains(&"turbo".to_string()), "typed level stays steppable");
+        assert_eq!(
+            t.current_effort(),
+            "turbo",
+            "typed level stored (normalized)"
+        );
+        assert!(
+            t.effort_choices().contains(&"turbo".to_string()),
+            "typed level stays steppable"
+        );
         t.commit_edit("").unwrap();
         assert_eq!(t.current_effort(), "", "empty typed level is unset");
         t.commit_edit("two words").unwrap_err();
-        assert_eq!(t.current_effort(), "", "a multi-word level is refused, editor stays");
+        assert_eq!(
+            t.current_effort(),
+            "",
+            "a multi-word level is refused, editor stays"
+        );
         // Arrows step through exactly the declared levels: no guessed
         // suggestions, and unset is not a level (Enter + empty returns
         // to it). From unset, Right lands on the first declared level.
@@ -2103,13 +2081,21 @@ mod tests {
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "high");
         t.adjust(1.0);
-        assert_eq!(t.current_effort(), "low", "wraps to the first declared level");
+        assert_eq!(
+            t.current_effort(),
+            "low",
+            "wraps to the first declared level"
+        );
         t.adjust(-1.0);
         assert_eq!(t.current_effort(), "high", "wraps back to the last level");
         t.commit_edit("").unwrap();
         assert_eq!(t.current_effort(), "", "empty typed level is unset again");
         t.adjust(-1.0);
-        assert_eq!(t.current_effort(), "high", "from unset, Left lands on the last declared level");
+        assert_eq!(
+            t.current_effort(),
+            "high",
+            "from unset, Left lands on the last declared level"
+        );
         // A typed custom level is cleared when picking a model whose
         // fetched entry declares levels that do not include it...
         t.commit_edit("turbo").unwrap();
@@ -2120,7 +2106,11 @@ mod tests {
         // ...but kept when the list does not cover the picked model.
         t.commit_edit("turbo").unwrap();
         t.pick_model("gamma");
-        assert_eq!(t.current_effort(), "turbo", "uncovered model keeps the typed level");
+        assert_eq!(
+            t.current_effort(),
+            "turbo",
+            "uncovered model keeps the typed level"
+        );
         assert_eq!(t.current_model(), "gamma");
         // A model declaring `off` offers it as a real level (and picking
         // it with an unset effort stores it, since unset would send
@@ -2139,8 +2129,14 @@ mod tests {
         // stored `off` is cleared on pick.
         t.pick_model("flashmodel");
         assert_eq!(t.current_effort(), "", "undeclared off cleared on pick");
-        assert_eq!(t.effort_choices(), ["low", "medium", "high", "xhigh", "max"]);
-        assert!(!t.effort_choices().iter().any(|c| c == "off" || c.is_empty()));
+        assert_eq!(
+            t.effort_choices(),
+            ["low", "medium", "high", "xhigh", "max"]
+        );
+        assert!(!t
+            .effort_choices()
+            .iter()
+            .any(|c| c == "off" || c.is_empty()));
     }
 
     #[test]
@@ -2159,7 +2155,11 @@ mod tests {
             .iter()
             .position(|r| matches!(r, Row::Param(i) if t.defs[*i].key == "reasoning_effort"))
             .unwrap();
-        let eidx = t.defs.iter().position(|d| d.key == "reasoning_effort").unwrap();
+        let eidx = t
+            .defs
+            .iter()
+            .position(|d| d.key == "reasoning_effort")
+            .unwrap();
         // Pretend the fetch is already in flight: no model list yet, so
         // the selector knows only the unset/default level (or the stored
         // one below); presses must wait for the list, not be dropped.
@@ -2188,7 +2188,11 @@ mod tests {
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "low");
         t.on_models(0, key.clone(), Ok(listed()));
-        assert_eq!(t.current_effort(), "medium", "first press moves off the stored level");
+        assert_eq!(
+            t.current_effort(),
+            "medium",
+            "first press moves off the stored level"
+        );
         // A failed fetch drops the queued press instead of replaying it
         // against some later list.
         t.picker.models = None;
@@ -2306,7 +2310,10 @@ mod tests {
         let ci = t.defs.iter().position(|d| d.key == "max_context").unwrap();
         let cd = t.defs[ci];
         t.set_param(ci, cd.snap(1_000_000.0));
-        assert_eq!(t.conn().unwrap().params["max_context"], serde_json::json!(524288));
+        assert_eq!(
+            t.conn().unwrap().params["max_context"],
+            serde_json::json!(524288)
+        );
     }
 
     #[test]
@@ -2324,7 +2331,10 @@ mod tests {
         let temp_idx = t.defs.iter().position(|d| d.key == "temperature").unwrap();
         t.set_param(temp_idx, serde_json::json!(1.5));
         assert_eq!(t.conn().unwrap().preset_stamp, "");
-        assert_eq!(t.conn().unwrap().params["temperature"], serde_json::json!(1.5));
+        assert_eq!(
+            t.conn().unwrap().params["temperature"],
+            serde_json::json!(1.5)
+        );
         assert!(t.dirty);
     }
 }

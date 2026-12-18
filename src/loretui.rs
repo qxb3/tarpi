@@ -19,22 +19,20 @@
 
 use crate::app::SpellMenu;
 use crate::fmttui::{
-    centered, clip, draw_multi, draw_multi_marked, multi_edit_key, multi_edit_mouse, EditEnd,
-    MultiEdit,
+    draw_multi, draw_multi_marked, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit,
 };
 use crate::input::{Input, Mode};
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
 use crate::spell::Checker;
 use crate::theme;
-use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
+use crate::tui::{confirm_choice, keep_row_visible, nav_selection, ConfirmChoice};
 use crate::ui::{
-    is_hovered, modal_backdrop, place_spell_menu, render_status_line, screen_panel, Button,
-    Component, SpellPlace,
+    arrows, centered, fit_cols as clip, is_hovered, modal_backdrop, place_spell_menu,
+    render_status_line, screen_panel, Button, Component, SpellPlace,
 };
 use anyhow::Result;
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-    MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
@@ -979,10 +977,7 @@ impl Tui {
         let mut m = MultiEdit::open(&self.cfg, text, single);
         m.hint = Some(hint);
         // A window that starts empty (a name, a path) is for typing.
-        if matches!(
-            target,
-            Target::NewBook | Target::ExportPath(_)
-        ) {
+        if matches!(target, Target::NewBook | Target::ExportPath(_)) {
             m.input.enter_insert();
         }
         if spell_target(target) {
@@ -1022,7 +1017,6 @@ impl Tui {
             sp.checker.set_names(&refs);
         }
     }
-
 
     fn begin_export(&mut self, st: bool) {
         let book = match self.screen {
@@ -1523,10 +1517,9 @@ impl Tui {
             KeyCode::Char('x') => self.begin_export(false),
             KeyCode::Char('X') => self.begin_export(true),
             KeyCode::Char('D') => self.duplicate_book(),
-            KeyCode::Char('d') | KeyCode::Delete
-                if !self.books.is_empty() => {
-                    self.modal = Modal::Confirm(Confirm::DeleteBook);
-                }
+            KeyCode::Char('d') | KeyCode::Delete if !self.books.is_empty() => {
+                self.modal = Modal::Confirm(Confirm::DeleteBook);
+            }
             _ => {}
         }
     }
@@ -1794,11 +1787,6 @@ fn logic_text(e: &Item) -> &'static str {
     }
 }
 
-/// A value that Left / Right change, as `‹ value ›` (like the /note window).
-fn arrows(v: &str) -> String {
-    format!("\u{2039} {} \u{203a}", v)
-}
-
 fn on_off(b: bool) -> &'static str {
     if b {
         "[x] on"
@@ -1874,10 +1862,11 @@ fn pair_line_prose(
         Span::styled(label_txt, label_style),
         Span::styled(" ", Style::default()),
     ];
-    let styles = crate::ui::text_styles(&v.chars().collect::<Vec<_>>());
+    let chars: Vec<char> = v.chars().collect();
+    let styles = crate::ui::text_styles(&chars);
     let mut buf = String::new();
     let mut cur = base;
-    for (c, st) in v.chars().zip(styles.into_iter()) {
+    for (c, st) in chars.into_iter().zip(styles) {
         let st = base.patch(st);
         if !buf.is_empty() && st != cur {
             spans.push(Span::styled(std::mem::take(&mut buf), cur));
@@ -1917,7 +1906,11 @@ impl Tui {
         let rest = format!(
             "{:>4} {}  {}",
             b.entries.len(),
-            if b.entries.len() == 1 { "entry" } else { "entries" },
+            if b.entries.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            },
             scope
         );
         let _ = width;
@@ -1925,7 +1918,10 @@ impl Tui {
             Span::raw("  "),
             Span::styled(mark, mark_style),
             Span::raw(" "),
-            Span::styled(format!("{:<nw$}", clip(&b.name, name_w), nw = name_w), name_style),
+            Span::styled(
+                format!("{:<nw$}", clip(&b.name, name_w), nw = name_w),
+                name_style,
+            ),
             Span::styled(format!(" {rest}"), Style::default().fg(theme::muted())),
         ])
     }
@@ -2120,18 +2116,25 @@ impl Tui {
                     b.usable_count(),
                     b.entries.len()
                 ),
-                None => "A lorebook adds text to the prompt when its keys show up in the chat.".to_string(),
+                None => "A lorebook adds text to the prompt when its keys show up in the chat."
+                    .to_string(),
             },
             Screen::Book => match self.book_row() {
-                Some(BRow::Setting(f)) => {
-                    bf_help(f, &self.char_name, self.cur.as_ref().map(|b| b.active).unwrap_or(false))
-                }
+                Some(BRow::Setting(f)) => bf_help(
+                    f,
+                    &self.char_name,
+                    self.cur.as_ref().map(|b| b.active).unwrap_or(false),
+                ),
                 Some(BRow::Entry(_)) => {
-                    "Enter opens the entry, Space switches it on / off, D copies it, d deletes it.".to_string()
+                    "Enter opens the entry, Space switches it on / off, D copies it, d deletes it."
+                        .to_string()
                 }
                 _ => String::new(),
             },
-            Screen::Entry => self.field().map(|f| ef_help(f).to_string()).unwrap_or_default(),
+            Screen::Entry => self
+                .field()
+                .map(|f| ef_help(f).to_string())
+                .unwrap_or_default(),
         }
     }
 }
@@ -2155,17 +2158,26 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     .split(area);
 
     // ---- quiet header: breadcrumb left, count/status right
-    let bold = Style::default().fg(theme::fg()).add_modifier(Modifier::BOLD);
+    let bold = Style::default()
+        .fg(theme::fg())
+        .add_modifier(Modifier::BOLD);
     let dim = Style::default().fg(theme::muted());
     let mut title: Vec<Span<'static>> = vec![Span::styled(" Lorebooks", bold)];
     let right_text = match (t.screen, &t.cur) {
         (Screen::Book, Some(b)) => {
             title.push(Span::styled(" / ", dim));
-            title.push(Span::styled(clip(&b.name, area.width.saturating_sub(24) as usize), bold));
+            title.push(Span::styled(
+                clip(&b.name, area.width.saturating_sub(24) as usize),
+                bold,
+            ));
             format!(
                 "{} {} ",
                 b.entries.len(),
-                if b.entries.len() == 1 { "entry" } else { "entries" }
+                if b.entries.len() == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                }
             )
         }
         (Screen::Entry, Some(b)) => {
@@ -2183,7 +2195,10 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         ),
     };
     if t.dirty() {
-        title.push(Span::styled("  \u{b7} unsaved", Style::default().fg(theme::warning())));
+        title.push(Span::styled(
+            "  \u{b7} unsaved",
+            Style::default().fg(theme::warning()),
+        ));
     }
     let right = (!right_text.trim().is_empty())
         .then(|| Span::styled(right_text, Style::default().fg(theme::muted())));
@@ -2399,13 +2414,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let vis = (inner.height as usize).saturating_sub(1).max(1);
         let start = if *sel >= vis { *sel + 1 - vis } else { 0 };
         let mut shown = 0usize;
-        for (k, (i, (avatar, name))) in list
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(vis)
-            .enumerate()
-        {
+        for (k, (i, (avatar, name))) in list.iter().enumerate().skip(start).take(vis).enumerate() {
             let on = book.map(|b| b.has_character(avatar)).unwrap_or(false);
             let style = if i == *sel {
                 Style::default()
@@ -2451,13 +2460,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let vis = (inner.height as usize).saturating_sub(1).max(1);
         let start = if *sel >= vis { *sel + 1 - vis } else { 0 };
         let mut shown = 0usize;
-        for (k, (i, (_, name, n))) in list
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(vis)
-            .enumerate()
-        {
+        for (k, (i, (_, name, n))) in list.iter().enumerate().skip(start).take(vis).enumerate() {
             let style = if i == *sel {
                 Style::default()
                     .fg(theme::accent())

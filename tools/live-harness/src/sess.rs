@@ -100,8 +100,7 @@ impl Sess {
             .env_remove("TMUX_PANE")
             .stdin(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
             .stdout(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
-            .stderr(unsafe { Stdio::from_raw_fd(libc::dup(slave)) })
-            ;
+            .stderr(unsafe { Stdio::from_raw_fd(libc::dup(slave)) });
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -184,13 +183,10 @@ impl Sess {
         snap.cells
             .iter()
             .enumerate()
-            .filter_map(|(y, row)| {
-                row.iter()
-                    .any(|c| c.style.reverse)
-                    .then(|| {
-                        let text: String = row.iter().map(|c| c.text.as_str()).collect();
-                        (y, text.trim_end().to_string())
-                    })
+            .filter(|(_, row)| row.iter().any(|c| c.style.reverse))
+            .map(|(y, row)| {
+                let text: String = row.iter().map(|c| c.text.as_str()).collect();
+                (y, text.trim_end().to_string())
             })
             .collect()
     }
@@ -246,11 +242,7 @@ impl Sess {
                 } else {
                     label
                 };
-                record_timing(
-                    label,
-                    ts.duration_since(t0).as_secs_f64(),
-                    "interaction",
-                );
+                record_timing(label, ts.duration_since(t0).as_secs_f64(), "interaction");
                 return;
             }
         }
@@ -261,13 +253,19 @@ impl Sess {
     }
 
     pub fn paste(&self, text: &str) {
-        self.send_settle(&format!("\x1b[200~{text}\x1b[201~"), Duration::from_millis(80));
+        self.send_settle(
+            &format!("\x1b[200~{text}\x1b[201~"),
+            Duration::from_millis(80),
+        );
     }
 
     pub fn wheel(&self, down: bool, col: u16, row: u16, times: usize) {
         let btn = if down { 65 } else { 64 };
         for _ in 0..times {
-            self.send_settle(&format!("\x1b[<{btn};{col};{row}M"), Duration::from_millis(30));
+            self.send_settle(
+                &format!("\x1b[<{btn};{col};{row}M"),
+                Duration::from_millis(30),
+            );
         }
     }
 
@@ -320,11 +318,7 @@ impl Sess {
             ws_ypixel: 0,
         };
         unsafe {
-            libc::ioctl(
-                self.master,
-                libc::TIOCSWINSZ,
-                &ws as *const libc::winsize,
-            );
+            libc::ioctl(self.master, libc::TIOCSWINSZ, &ws as *const libc::winsize);
         }
         *self.screen.lock().unwrap() = Screen::new(cols, rows);
         if let Some(pid) = self.proc.lock().unwrap().as_ref().map(|p| p.id()) {
@@ -391,8 +385,8 @@ impl Sess {
         }
         if record {
             let text = self.text();
-            let tail: Vec<&str> = text.lines().rev().take(20).collect();
-            let mut tail: Vec<&str> = tail.into_iter().rev().collect();
+            let mut tail: Vec<&str> = text.lines().rev().take(20).collect();
+            tail.reverse();
             tail.insert(0, "");
             check_extra(
                 false,
@@ -428,14 +422,10 @@ impl Sess {
             std::thread::sleep(Duration::from_millis(10));
         }
         let text = self.text();
-        let tail: Vec<&str> = text.lines().rev().take(20).collect();
-        let mut tail: Vec<&str> = tail.into_iter().rev().collect();
+        let mut tail: Vec<&str> = text.lines().rev().take(20).collect();
+        tail.reverse();
         tail.insert(0, "");
-        check_extra(
-            false,
-            &format!("wait for {label}"),
-            &tail.join("\n"),
-        );
+        check_extra(false, &format!("wait for {label}"), &tail.join("\n"));
         None
     }
 
@@ -504,7 +494,6 @@ impl Sess {
             }
         }
     }
-
 }
 
 /// Decode as much valid UTF-8 as possible, carrying an incomplete

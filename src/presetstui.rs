@@ -14,10 +14,11 @@ use crate::preset;
 use crate::services::Services;
 use crate::theme;
 use crate::tui::keep_row_visible;
-use crate::ui::{fit_cols, is_hovered, render_status_line, Button, Component};
+use crate::ui::{
+    arrows, fit_cols, inline_preview, is_hovered, norm_text, render_status_line, Button, Component,
+};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-    MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -36,23 +37,6 @@ struct Item {
     current: bool,
     deletable: bool,
     editable: bool,
-}
-
-fn norm_text(s: &str) -> String {
-    s.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-fn inline_preview(s: &str) -> String {
-    let t = norm_text(s);
-    if t.trim().is_empty() {
-        "(empty)".to_string()
-    } else {
-        t.replace('\n', "\\n")
-    }
-}
-
-fn arrows(v: &str) -> String {
-    format!("\u{2039} {v} \u{203a}")
 }
 
 fn choice_word(words: &[(&str, &str)], key: &str) -> String {
@@ -148,9 +132,7 @@ impl PresetField {
     fn raw(self, p: &preset::Preset) -> String {
         match self {
             PresetField::Name => norm_text(&p.name),
-            PresetField::ApplySamplers => {
-                if p.apply_samplers { "on" } else { "off" }.to_string()
-            }
+            PresetField::ApplySamplers => if p.apply_samplers { "on" } else { "off" }.to_string(),
             PresetField::WiFormat => norm_text(&p.wi_format),
             PresetField::ScenarioFormat => norm_text(&p.scenario_format),
             PresetField::PersonalityFormat => norm_text(&p.personality_format),
@@ -162,16 +144,17 @@ impl PresetField {
             PresetField::AssistantPrefill => norm_text(&p.assistant_prefill),
             PresetField::SendIfEmpty => norm_text(&p.send_if_empty),
             PresetField::NamesBehavior => p.names_behavior.to_string(),
-            PresetField::SquashSystemMessages => {
-                if p.squash_system_messages { "on" } else { "off" }.to_string()
+            PresetField::SquashSystemMessages => if p.squash_system_messages {
+                "on"
+            } else {
+                "off"
             }
+            .to_string(),
             PresetField::ContinuePrefill => {
                 if p.continue_prefill { "on" } else { "off" }.to_string()
             }
             PresetField::AssistantImpersonation => norm_text(&p.assistant_impersonation),
-            PresetField::ShowThoughts => {
-                if p.show_thoughts { "on" } else { "off" }.to_string()
-            }
+            PresetField::ShowThoughts => if p.show_thoughts { "on" } else { "off" }.to_string(),
         }
     }
 
@@ -181,13 +164,16 @@ impl PresetField {
                 ON_OFF,
                 if p.apply_samplers { "on" } else { "off" },
             )),
-            PresetField::NamesBehavior => arrows(&choice_word(
-                NAMES_BEHAVIOR,
-                &p.names_behavior.to_string(),
-            )),
+            PresetField::NamesBehavior => {
+                arrows(&choice_word(NAMES_BEHAVIOR, &p.names_behavior.to_string()))
+            }
             PresetField::SquashSystemMessages => arrows(&choice_word(
                 ON_OFF,
-                if p.squash_system_messages { "on" } else { "off" },
+                if p.squash_system_messages {
+                    "on"
+                } else {
+                    "off"
+                },
             )),
             PresetField::ContinuePrefill => arrows(&choice_word(
                 ON_OFF,
@@ -243,7 +229,7 @@ impl PresetField {
             }
             PresetField::NamesBehavior => {
                 let cur = p.names_behavior.clamp(-1, 2);
-                let idx = (cur + 1) as i64; // -1..=2 -> 0..=3
+                let idx = cur + 1; // -1..=2 -> 0..=3
                 let next = (idx + dir.signum()).rem_euclid(4) - 1;
                 p.names_behavior = next;
                 true
@@ -310,7 +296,10 @@ impl BlockField {
     }
 
     fn single(self) -> bool {
-        matches!(self, BlockField::Name | BlockField::Depth | BlockField::Order)
+        matches!(
+            self,
+            BlockField::Name | BlockField::Depth | BlockField::Order
+        )
     }
 
     fn raw(self, b: &preset::PromptBlock) -> String {
@@ -318,9 +307,12 @@ impl BlockField {
             BlockField::Name => norm_text(&b.name),
             BlockField::Content => norm_text(&b.content),
             BlockField::Role => b.role.clone(),
-            BlockField::Position => {
-                if b.injection_position == 1 { "depth" } else { "order" }.to_string()
+            BlockField::Position => if b.injection_position == 1 {
+                "depth"
+            } else {
+                "order"
             }
+            .to_string(),
             BlockField::Depth => b.injection_depth.max(0).to_string(),
             BlockField::Order => b.injection_order.to_string(),
         }
@@ -488,9 +480,7 @@ impl Tui {
 
     fn rebuild_list(&mut self) {
         let root = self.services.root();
-        let active = root
-            .presets_dir()
-            .and_then(|d| preset::active_id_in(&d));
+        let active = root.presets_dir().and_then(|d| preset::active_id_in(&d));
         let mut items = vec![Item {
             key: NEW_PRESET_KEY.to_string(),
             label: "+ new preset".to_string(),
@@ -509,8 +499,7 @@ impl Tui {
                         none.prompts.len(),
                         enabled
                     ),
-                    current: active.is_none()
-                        || active.as_deref() == Some(preset::NONE_ID),
+                    current: active.is_none() || active.as_deref() == Some(preset::NONE_ID),
                     deletable: false,
                     editable: true,
                     key: preset::NONE_ID.to_string(),
@@ -558,11 +547,8 @@ impl Tui {
     }
 
     fn select_current(&mut self) {
-        if let Some(i) = self.items.iter().position(|i| i.current) {
-            self.sel = i;
-        } else if self.items.len() <= self.sel {
-            self.sel = self.items.len().saturating_sub(1);
-        }
+        let cur = self.items.iter().position(|i| i.current);
+        crate::tui::select_current_index(self.items.len(), &mut self.sel, cur);
     }
 
     fn selected_item(&self) -> Option<&Item> {
@@ -570,12 +556,7 @@ impl Tui {
     }
 
     fn move_by(&mut self, d: isize) {
-        let n = self.items.len();
-        if n == 0 {
-            self.sel = 0;
-            return;
-        }
-        self.sel = (self.sel as isize + d).clamp(0, n as isize - 1) as usize;
+        crate::tui::move_selection(self.items.len(), &mut self.sel, d);
     }
 }
 
@@ -678,7 +659,12 @@ impl PresetsScreen {
             return self.block_page_key(k).await;
         }
         if self.t.edit.is_some() {
-            if self.t.edit.as_ref().is_some_and(|e| e.kind == PresetScreenKind::Form) {
+            if self
+                .t
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.kind == PresetScreenKind::Form)
+            {
                 return self.form_page_key(k).await;
             }
             return self.pages_key(k).await;
@@ -728,10 +714,12 @@ impl PresetsScreen {
                 }
                 MouseEventKind::Down(MouseButton::Left)
                     if edit.kind == PresetScreenKind::Form
-                        && self.t.edit_rows_rect.contains(Position::new(m.column, m.row)) =>
+                        && self
+                            .t
+                            .edit_rows_rect
+                            .contains(Position::new(m.column, m.row)) =>
                 {
-                    let idx = edit.scroll
-                        + (m.row - self.t.edit_rows_rect.y) as usize;
+                    let idx = edit.scroll + (m.row - self.t.edit_rows_rect.y) as usize;
                     if idx < PRESET_FIELDS.len() {
                         edit.sel = idx;
                         edit.note = None;
@@ -829,8 +817,7 @@ impl PresetsScreen {
         }
         if self.t.active_id.as_deref() == Some(id) {
             self.t.note = Some((
-                "that preset is in use \u{2014} switch to another one (or none) first"
-                    .to_string(),
+                "that preset is in use \u{2014} switch to another one (or none) first".to_string(),
                 true,
             ));
             return;
@@ -1015,22 +1002,12 @@ impl PresetsScreen {
                 None
             }
             KeyCode::PageUp => {
-                let page = self
-                    .t
-                    .edit
-                    .as_ref()
-                    .map(|e| e.page.max(1))
-                    .unwrap_or(10) as isize;
+                let page = self.t.edit.as_ref().map(|e| e.page.max(1)).unwrap_or(10) as isize;
                 self.move_form_sel(-page);
                 None
             }
             KeyCode::PageDown => {
-                let page = self
-                    .t
-                    .edit
-                    .as_ref()
-                    .map(|e| e.page.max(1))
-                    .unwrap_or(10) as isize;
+                let page = self.t.edit.as_ref().map(|e| e.page.max(1)).unwrap_or(10) as isize;
                 self.move_form_sel(page);
                 None
             }
@@ -1321,10 +1298,8 @@ impl PresetsScreen {
                     Ok(crate::persona::Imported::Added(id))
                     | Ok(crate::persona::Imported::Updated(id)) => id,
                     Ok(crate::persona::Imported::Skipped(_)) => {
-                        edit.note = Some((
-                            "an identical preset is already saved".to_string(),
-                            true,
-                        ));
+                        edit.note =
+                            Some(("an identical preset is already saved".to_string(), true));
                         edit.preset = Some(p);
                         self.t.edit = Some(edit);
                         return;
@@ -1380,8 +1355,15 @@ impl PresetsScreen {
                     block.name = be.draft.name.trim().to_string();
                     block.content = be.draft.content.clone();
                     block.role = role;
-                    block.injection_position = if be.draft.injection_position == 1 { 1 } else { 0 };
-                    block.injection_depth = be.draft.injection_depth.clamp(0, preset::MAX_INJECTION_DEPTH as i64);
+                    block.injection_position = if be.draft.injection_position == 1 {
+                        1
+                    } else {
+                        0
+                    };
+                    block.injection_depth = be
+                        .draft
+                        .injection_depth
+                        .clamp(0, preset::MAX_INJECTION_DEPTH as i64);
                     block.injection_order = be.draft.injection_order;
                     true
                 }
@@ -1504,8 +1486,7 @@ impl PresetsScreen {
         let ordered = p.ordered_blocks();
         let in_order: std::collections::HashSet<&str> =
             ordered.iter().map(|(b, _)| b.identifier.as_str()).collect();
-        let mut rows: Vec<&preset::PromptBlock> =
-            ordered.iter().map(|(b, _)| *b).collect();
+        let mut rows: Vec<&preset::PromptBlock> = ordered.iter().map(|(b, _)| *b).collect();
         for b in &p.prompts {
             if !in_order.contains(b.identifier.as_str()) {
                 rows.push(b);
@@ -1574,17 +1555,11 @@ impl PresetsScreen {
         // The edit session's pages: Tab / Shift+Tab, ← / → (or h / l) and
         // 1–4 switch pages, like `/prompt`.
         let tab_to: Option<usize> = match k.code {
-            KeyCode::Tab | KeyCode::Right if !ctrl => {
-                Some((screen.kind.tab_index() + 1) % 4)
-            }
-            KeyCode::BackTab | KeyCode::Left if !ctrl => {
-                Some((screen.kind.tab_index() + 3) % 4)
-            }
+            KeyCode::Tab | KeyCode::Right if !ctrl => Some((screen.kind.tab_index() + 1) % 4),
+            KeyCode::BackTab | KeyCode::Left if !ctrl => Some((screen.kind.tab_index() + 3) % 4),
             KeyCode::Char('l') if !ctrl && !alt => Some((screen.kind.tab_index() + 1) % 4),
             KeyCode::Char('h') if !ctrl && !alt => Some((screen.kind.tab_index() + 3) % 4),
-            KeyCode::Char(c @ '1'..='4') if !ctrl && !alt => {
-                Some(c as usize - '1' as usize)
-            }
+            KeyCode::Char(c @ '1'..='4') if !ctrl && !alt => Some(c as usize - '1' as usize),
             _ => None,
         };
         if let Some(idx) = tab_to {
@@ -1700,10 +1675,8 @@ impl PresetsScreen {
                                 .map(|b| b.system_prompt)
                                 .unwrap_or(true);
                             if is_system {
-                                screen.note = Some((
-                                    "system prompts cannot be deleted".to_string(),
-                                    true,
-                                ));
+                                screen.note =
+                                    Some(("system prompts cannot be deleted".to_string(), true));
                             } else {
                                 screen.confirm_delete = Some(id);
                             }
@@ -1808,8 +1781,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         } else {
             let rows = edit.preset.as_ref().map(form_rows).unwrap_or_default();
             let provider = t.provider.map(|p| p as &dyn Provider);
-            let r =
-                crate::ui::draw_preset_screen(f, area, edit, None, provider, &rows, hover);
+            let r = crate::ui::draw_preset_screen(f, area, edit, None, provider, &rows, hover);
             edit.page = r.page;
             edit.sel = r.sel;
             edit.scroll = r.scroll;
@@ -1858,7 +1830,10 @@ fn draw_block_page(
             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" / {shown}"), Style::default().fg(theme.muted)),
-        Span::styled(format!(" / {block_title}"), Style::default().fg(theme.muted)),
+        Span::styled(
+            format!(" / {block_title}"),
+            Style::default().fg(theme.muted),
+        ),
     ];
     render_status_line(
         f,
@@ -1963,16 +1938,10 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
 
     let title = vec![Span::styled(
         " Presets",
-        Style::default()
-            .fg(theme.fg)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
     )];
     let presets = t.items.iter().filter(|i| i.key != NEW_PRESET_KEY).count();
-    let right_text = format!(
-        "{} preset{} ",
-        presets,
-        if presets == 1 { "" } else { "s" }
-    );
+    let right_text = format!("{} preset{} ", presets, if presets == 1 { "" } else { "s" });
     render_status_line(
         f,
         chunks[0],
@@ -2083,9 +2052,13 @@ mod tests {
         assert_eq!(p.continue_postfix, " ");
         PresetField::ContinuePostfix.set(&mut p, "\n\n").unwrap();
         assert_eq!(p.continue_postfix, "\n\n");
-        PresetField::ImpersonationPrompt.set(&mut p, " lead ").unwrap();
+        PresetField::ImpersonationPrompt
+            .set(&mut p, " lead ")
+            .unwrap();
         assert_eq!(p.impersonation_prompt, " lead ");
-        PresetField::AssistantImpersonation.set(&mut p, " ai ").unwrap();
+        PresetField::AssistantImpersonation
+            .set(&mut p, " ai ")
+            .unwrap();
         assert_eq!(p.assistant_impersonation, " ai ");
 
         // names_behavior accepts ST's NONE (-1) as well as 0/1/2 and steps

@@ -103,8 +103,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{self, ChatState};
     use crate::character::Character;
+    use crate::chat::{self, ChatState};
     use serde_json::json;
 
     fn app_with_messages() -> App {

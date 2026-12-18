@@ -8,15 +8,10 @@
 //! on the one that is lit. A click on a button answers; a click elsewhere does
 //! nothing, so a stray tap cannot decide for the user.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::{Position, Rect};
+use crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::layout::Rect;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Action {
-    None,
-    Yes,
-    No,
-}
+pub use crate::tui::AskAction as Action;
 
 pub struct LoreAsk {
     /// The card file name of the character that was just imported.
@@ -72,60 +67,30 @@ impl LoreAsk {
     }
 
     pub fn handle_key(&mut self, k: KeyEvent) -> Action {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
-        match k.code {
-            KeyCode::Esc => Action::No,
-            KeyCode::Char('c') if ctrl => Action::No,
-            KeyCode::Char('y') | KeyCode::Char('Y') if !ctrl && !alt => Action::Yes,
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') if !ctrl && !alt => {
-                Action::No
-            }
-            KeyCode::Enter => {
-                if self.yes {
-                    Action::Yes
-                } else {
-                    Action::No
-                }
-            }
-            KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Tab
-            | KeyCode::BackTab
-            | KeyCode::Char('h')
-            | KeyCode::Char('l') => {
-                self.yes = !self.yes;
-                self.note = None;
-                Action::None
-            }
-            _ => Action::None,
-        }
+        crate::tui::yes_no_key(&k, &mut self.yes, &mut self.note)
     }
 
     pub fn on_mouse(&mut self, m: MouseEvent) -> Action {
-        if let MouseEventKind::Down(MouseButton::Left) = m.kind {
-            let pos = Position::new(m.column, m.row);
-            if self.yes_area.contains(pos) {
-                return Action::Yes;
-            }
-            if self.no_area.contains(pos) {
-                return Action::No;
-            }
-        }
-        Action::None
+        crate::tui::yes_no_mouse(m, self.yes_area, self.no_area)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     fn ask() -> LoreAsk {
-        LoreAsk::new("Tarpi.png".into(), "Tarpi".into(), "Tarpi lorebook".into(), 12)
+        LoreAsk::new(
+            "Tarpi.png".into(),
+            "Tarpi".into(),
+            "Tarpi lorebook".into(),
+            12,
+        )
     }
 
     #[test]

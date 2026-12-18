@@ -115,9 +115,9 @@ impl Scope {
                 "preset" => s.preset = true,
                 other => {
                     return Err(format!(
-                        "unknown sync item '{}' (valid: chat, api, formatting, system, config, preset)",
-                        other
-                    ))
+                    "unknown sync item '{}' (valid: chat, api, formatting, system, config, preset)",
+                    other
+                ))
                 }
             }
         }
@@ -345,7 +345,13 @@ impl Scanner {
         }
         // Preset files (`presets/active` is filtered out by `valid_path`).
         if self.scope.preset {
-            walk(&self.root.join("presets"), "presets", 1, &mut found, &mut bad);
+            walk(
+                &self.root.join("presets"),
+                "presets",
+                1,
+                &mut found,
+                &mut bad,
+            );
         }
 
         let mut out = Vec::new();
@@ -478,7 +484,13 @@ pub fn digest(entries: &[Entry]) -> u64 {
 /// A folder that exists but cannot be listed is put in `bad` (with a trailing
 /// `/`), so it is not mistaken for an empty one; one that is not there holds
 /// no files and is not an error.
-fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<(String, PathBuf)>, bad: &mut Vec<String>) {
+fn walk(
+    dir: &Path,
+    rel: &str,
+    depth: usize,
+    out: &mut Vec<(String, PathBuf)>,
+    bad: &mut Vec<String>,
+) {
     if depth > 3 {
         return;
     }
@@ -620,10 +632,16 @@ pub fn plan(
 mod tests {
     #[test]
     fn files_are_described_in_words() {
-        assert_eq!(describe("chats/Tarpi/Tarpi03.jsonl"), "chat Tarpi03 with Tarpi");
+        assert_eq!(
+            describe("chats/Tarpi/Tarpi03.jsonl"),
+            "chat Tarpi03 with Tarpi"
+        );
         assert_eq!(describe("characters/Tarpi.png"), "character Tarpi");
         assert_eq!(describe("persona/Me.json"), "persona Me");
-        assert_eq!(describe("lorebooks/dragons-3fa9c1.json"), "lorebook dragons-3fa9c1");
+        assert_eq!(
+            describe("lorebooks/dragons-3fa9c1.json"),
+            "lorebook dragons-3fa9c1"
+        );
         assert_eq!(describe("system-prompt.jsonl"), "the system prompts");
         assert_eq!(describe("api.yaml"), "the API connections");
     }
@@ -699,9 +717,20 @@ mod tests {
         assert!(!chat.includes("config.yaml"));
         assert!(!chat.includes("command_history"));
 
-        let all = Scope::parse(&["chat".into(), "api".into(), "formatting".into(), "system".into(), "config".into(), "preset".into()]).unwrap();
+        let all = Scope::parse(&[
+            "chat".into(),
+            "api".into(),
+            "formatting".into(),
+            "system".into(),
+            "config".into(),
+            "preset".into(),
+        ])
+        .unwrap();
         assert_eq!(all, Scope::ALL);
-        assert_eq!(all.names(), ["chat", "api", "formatting", "system", "config", "preset"]);
+        assert_eq!(
+            all.names(),
+            ["chat", "api", "formatting", "system", "config", "preset"]
+        );
         assert!(all.includes("presets/voyage.json"));
         assert!(!Scope::LEGACY.includes("presets/voyage.json"));
         assert!(all.includes("api.yaml"));
@@ -717,9 +746,14 @@ mod tests {
         assert!(!Scope::LEGACY.includes("config.yaml"));
 
         // Case and repeats do not matter; an empty list offers nothing.
-        assert_eq!(Scope::parse(&[" Chat ".into(), "CHAT".into()]).unwrap(), chat);
+        assert_eq!(
+            Scope::parse(&[" Chat ".into(), "CHAT".into()]).unwrap(),
+            chat
+        );
         assert_eq!(Scope::parse(&[]).unwrap(), Scope::default());
-        assert!(Scope::parse(&["chats".into()]).unwrap_err().contains("unknown sync item 'chats'"));
+        assert!(Scope::parse(&["chats".into()])
+            .unwrap_err()
+            .contains("unknown sync item 'chats'"));
     }
 
     #[test]
@@ -820,13 +854,20 @@ mod tests {
         // And an empty list is not even written.
         let text = serde_json::to_string(&m).unwrap();
         assert!(!text.contains("unreadable"));
-        let m = Manifest { files: Vec::new(), unreadable: vec!["chats/a/".into()] };
+        let m = Manifest {
+            files: Vec::new(),
+            unreadable: vec!["chats/a/".into()],
+        };
         let back: Manifest = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back.unreadable, vec!["chats/a/".to_string()]);
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tarpi-test-{}-{}", tag, uuid::Uuid::new_v4().simple()));
+        let d = std::env::temp_dir().join(format!(
+            "tarpi-test-{}-{}",
+            tag,
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -864,7 +905,11 @@ mod tests {
     fn a_scanner_only_lists_its_scope() {
         let root = temp_root("scoped");
         std::fs::create_dir_all(root.join("chats").join("Tarpi")).unwrap();
-        std::fs::write(root.join("chats").join("Tarpi").join("Tarpi01.jsonl"), b"{}").unwrap();
+        std::fs::write(
+            root.join("chats").join("Tarpi").join("Tarpi01.jsonl"),
+            b"{}",
+        )
+        .unwrap();
         std::fs::write(root.join("api.yaml"), b"api").unwrap();
         std::fs::write(root.join("formatting.yaml"), b"fmt").unwrap();
         let mut sc = Scanner::new(root.clone(), Scope::parse(&["api".into()]).unwrap());

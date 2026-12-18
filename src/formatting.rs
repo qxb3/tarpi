@@ -14,8 +14,8 @@
 
 use crate::config;
 use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
 use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -70,7 +70,14 @@ const fn fld(
     default: &'static str,
     help: &'static str,
 ) -> Field {
-    Field { sec, key, label, kind, default, help }
+    Field {
+        sec,
+        key,
+        label,
+        kind,
+        default,
+        help,
+    }
 }
 
 const NAMES: &[&str] = &["none", "force", "always"];
@@ -262,7 +269,12 @@ const fn ins(
     help: &'static str,
     values: &'static [(&'static str, &'static str)],
 ) -> Preset {
-    Preset { sec: Sec::Instruct, name, help, values }
+    Preset {
+        sec: Sec::Instruct,
+        name,
+        help,
+        values,
+    }
 }
 
 const fn ctx(
@@ -270,7 +282,12 @@ const fn ctx(
     help: &'static str,
     values: &'static [(&'static str, &'static str)],
 ) -> Preset {
-    Preset { sec: Sec::Context, name, help, values }
+    Preset {
+        sec: Sec::Context,
+        name,
+        help,
+        values,
+    }
 }
 
 const SHORT: &str = "{{#if system}}{{system}}\n{{/if}}{{#if description}}{{description}}\n{{/if}}\
@@ -315,384 +332,589 @@ const ROLEPLAY_CTX: &str = "{{#if system}}{{system}}\n\n{{/if}}Enter roleplay mo
 /// llama.cpp knows. Instruct presets come first (`Off` is the first of all).
 pub static PRESETS: &[Preset] = &[
     ins("Off", "plain text, no instruct sequences", &[]),
-    ins("ChatML", "<|im_start|>role ... <|im_end|>", &[
-        ("enabled", "true"),
-        ("input_sequence", "<|im_start|>user"),
-        ("output_sequence", "<|im_start|>assistant"),
-        ("system_sequence", "<|im_start|>system"),
-        ("input_suffix", "<|im_end|>"),
-        ("output_suffix", "<|im_end|>"),
-        ("system_suffix", "<|im_end|>"),
-        ("stop_sequence", "<|im_end|>"),
-        ("sequences_as_stop_strings", "true"),
-        ("story_string_prefix", "<|im_start|>system"),
-        ("story_string_suffix", "<|im_end|>"),
-    ]),
-    ins("Llama 3", "<|start_header_id|>role<|end_header_id|> ... <|eot_id|>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("input_sequence", "<|start_header_id|>user<|end_header_id|>\n\n"),
-        ("output_sequence", "<|start_header_id|>assistant<|end_header_id|>\n\n"),
-        ("system_sequence", "<|start_header_id|>system<|end_header_id|>\n\n"),
-        ("input_suffix", "<|eot_id|>"),
-        ("output_suffix", "<|eot_id|>"),
-        ("system_suffix", "<|eot_id|>"),
-        ("stop_sequence", "<|eot_id|>"),
-        ("story_string_prefix", "<|start_header_id|>system<|end_header_id|>\n\n"),
-        ("story_string_suffix", "<|eot_id|>"),
-    ]),
-    ins("Llama 2", "[INST] user [/INST] reply</s>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "[INST] "),
-        ("input_suffix", " [/INST]"),
-        ("output_suffix", "</s>"),
-        ("stop_sequence", "</s>"),
-    ]),
-    ins("Mistral", "[INST] user [/INST]reply</s> (v1, v3)", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "[INST] "),
-        ("input_suffix", " [/INST]"),
-        ("output_suffix", "</s>"),
-        ("stop_sequence", "</s>"),
-    ]),
-    ins("Mistral V7", "[SYSTEM_PROMPT]..[/SYSTEM_PROMPT][INST]..[/INST]", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "[INST]"),
-        ("input_suffix", "[/INST]"),
-        ("output_suffix", "</s>"),
-        ("system_sequence", "[SYSTEM_PROMPT]"),
-        ("system_suffix", "[/SYSTEM_PROMPT]"),
-        ("stop_sequence", "</s>"),
-        ("story_string_prefix", "[SYSTEM_PROMPT]"),
-        ("story_string_suffix", "[/SYSTEM_PROMPT]"),
-    ]),
-    ins("Phi-3", "<|user|> ... <|end|> <|assistant|>", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|user|>"),
-        ("output_sequence", "<|assistant|>"),
-        ("system_sequence", "<|system|>"),
-        ("input_suffix", "<|end|>"),
-        ("output_suffix", "<|end|>"),
-        ("system_suffix", "<|end|>"),
-        ("stop_sequence", "<|end|>"),
-        ("story_string_prefix", "<|system|>"),
-        ("story_string_suffix", "<|end|>"),
-    ]),
-    ins("Phi-4", "<|im_start|>role<|im_sep|> ... <|im_end|>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|im_start|>user<|im_sep|>"),
-        ("output_sequence", "<|im_start|>assistant<|im_sep|>"),
-        ("system_sequence", "<|im_start|>system<|im_sep|>"),
-        ("input_suffix", "<|im_end|>"),
-        ("output_suffix", "<|im_end|>"),
-        ("system_suffix", "<|im_end|>"),
-        ("stop_sequence", "<|im_end|>"),
-        ("story_string_prefix", "<|im_start|>system<|im_sep|>"),
-        ("story_string_suffix", "<|im_end|>"),
-    ]),
-    ins("Gemma", "<start_of_turn>user/model ... <end_of_turn>", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<start_of_turn>user"),
-        ("output_sequence", "<start_of_turn>model"),
-        ("system_sequence", "<start_of_turn>user"),
-        ("input_suffix", "<end_of_turn>"),
-        ("output_suffix", "<end_of_turn>"),
-        ("system_suffix", "<end_of_turn>"),
-        ("stop_sequence", "<end_of_turn>"),
-        ("story_string_prefix", "<start_of_turn>user"),
-        ("story_string_suffix", "<end_of_turn>"),
-    ]),
-    ins("Zephyr", "<|user|> ... </s> <|assistant|>", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|user|>"),
-        ("output_sequence", "<|assistant|>"),
-        ("system_sequence", "<|system|>"),
-        ("input_suffix", "</s>"),
-        ("output_suffix", "</s>"),
-        ("system_suffix", "</s>"),
-        ("stop_sequence", "</s>"),
-        ("story_string_prefix", "<|system|>"),
-        ("story_string_suffix", "</s>"),
-    ]),
-    ins("Command R", "<|START_OF_TURN_TOKEN|><|USER_TOKEN|> ...", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|START_OF_TURN_TOKEN|><|USER_TOKEN|>"),
-        ("output_sequence", "<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>"),
-        ("system_sequence", "<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>"),
-        ("input_suffix", "<|END_OF_TURN_TOKEN|>"),
-        ("output_suffix", "<|END_OF_TURN_TOKEN|>"),
-        ("system_suffix", "<|END_OF_TURN_TOKEN|>"),
-        ("stop_sequence", "<|END_OF_TURN_TOKEN|>"),
-        ("story_string_prefix", "<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>"),
-        ("story_string_suffix", "<|END_OF_TURN_TOKEN|>"),
-    ]),
-    ins("DeepSeek V3", "<｜User｜> ... <｜Assistant｜> ... <｜end▁of▁sentence｜>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<｜User｜>"),
-        ("output_sequence", "<｜Assistant｜>"),
-        ("output_suffix", "<｜end▁of▁sentence｜>"),
-        ("stop_sequence", "<｜end▁of▁sentence｜>"),
-    ]),
-    ins("OpenChat", "GPT4 Correct User: ... <|end_of_turn|>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "GPT4 Correct User: "),
-        ("output_sequence", "GPT4 Correct Assistant: "),
-        ("input_suffix", "<|end_of_turn|>"),
-        ("output_suffix", "<|end_of_turn|>"),
-        ("stop_sequence", "<|end_of_turn|>"),
-    ]),
-    ins("Granite", "<|start_of_role|>user<|end_of_role|> ... <|end_of_text|>", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|start_of_role|>user<|end_of_role|>"),
-        ("output_sequence", "<|start_of_role|>assistant<|end_of_role|>"),
-        ("system_sequence", "<|start_of_role|>system<|end_of_role|>"),
-        ("input_suffix", "<|end_of_text|>"),
-        ("output_suffix", "<|end_of_text|>"),
-        ("system_suffix", "<|end_of_text|>"),
-        ("stop_sequence", "<|end_of_text|>"),
-        ("story_string_prefix", "<|start_of_role|>system<|end_of_role|>"),
-        ("story_string_suffix", "<|end_of_text|>"),
-    ]),
-    ins("Vicuna", "USER: ... ASSISTANT: ...</s>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "USER: "),
-        ("input_suffix", "\n"),
-        ("output_sequence", "ASSISTANT: "),
-        ("output_suffix", "</s>\n"),
-    ]),
-    ins("Alpaca", "### Instruction: / ### Response:", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "### Instruction:"),
-        ("output_sequence", "### Response:"),
-        ("system_sequence", "### Input:"),
-    ]),
-    ins("Metharme", "<|system|> <|user|> <|model|> (Pygmalion)", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|user|>"),
-        ("output_sequence", "<|model|>"),
-        ("system_sequence", "<|system|>"),
-    ]),
-    ins("ChatML Names", "ChatML with the speaker's name in every message", &[
-        ("enabled", "true"),
-        ("names_behavior", "always"),
-        ("input_sequence", "<|im_start|>user"),
-        ("output_sequence", "<|im_start|>assistant"),
-        ("system_sequence", "<|im_start|>system"),
-        ("input_suffix", "<|im_end|>"),
-        ("output_suffix", "<|im_end|>"),
-        ("system_suffix", "<|im_end|>"),
-        ("stop_sequence", "<|im_end|>"),
-        ("sequences_as_stop_strings", "true"),
-        ("story_string_prefix", "<|im_start|>system"),
-        ("story_string_suffix", "<|im_end|>"),
-    ]),
-    ins("Llama 3 Names", "Llama 3 with the speaker's name in every message", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "always"),
-        ("input_sequence", "<|start_header_id|>user<|end_header_id|>\n\n"),
-        ("output_sequence", "<|start_header_id|>assistant<|end_header_id|>\n\n"),
-        ("system_sequence", "<|start_header_id|>system<|end_header_id|>\n\n"),
-        ("input_suffix", "<|eot_id|>"),
-        ("output_suffix", "<|eot_id|>"),
-        ("system_suffix", "<|eot_id|>"),
-        ("stop_sequence", "<|eot_id|>"),
-        ("story_string_prefix", "<|start_header_id|>system<|end_header_id|>\n\n"),
-        ("story_string_suffix", "<|eot_id|>"),
-    ]),
-    ins("Llama 4", "<|header_start|>role<|header_end|> ... <|eot|>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|header_start|>user<|header_end|>\n\n"),
-        ("output_sequence", "<|header_start|>assistant<|header_end|>\n\n"),
-        ("system_sequence", "<|header_start|>system<|header_end|>\n\n"),
-        ("input_suffix", "<|eot|>"),
-        ("output_suffix", "<|eot|>"),
-        ("system_suffix", "<|eot|>"),
-        ("stop_sequence", "<|eot|>"),
-        ("story_string_prefix", "<|header_start|>system<|header_end|>\n\n"),
-        ("story_string_suffix", "<|eot|>"),
-    ]),
-    ins("Llama 2 Chat", "[INST] <<SYS>> ... <</SYS>> user [/INST] reply</s>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "[INST] "),
-        ("input_suffix", " [/INST]"),
-        ("output_suffix", "</s>"),
-        ("stop_sequence", "</s>"),
-        ("story_string_prefix", "[INST] <<SYS>>\n"),
-        ("story_string_suffix", "\n<</SYS>>\n"),
-    ]),
-    ins("Gemma 2", "Gemma with a system turn of its own", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<start_of_turn>user"),
-        ("output_sequence", "<start_of_turn>model"),
-        ("system_sequence", "<start_of_turn>system"),
-        ("input_suffix", "<end_of_turn>"),
-        ("output_suffix", "<end_of_turn>"),
-        ("system_suffix", "<end_of_turn>"),
-        ("stop_sequence", "<end_of_turn>"),
-        ("story_string_prefix", "<start_of_turn>system"),
-        ("story_string_suffix", "<end_of_turn>"),
-    ]),
-    ins("GLM-4", "<|user|> ... <|assistant|> ... (no end tokens)", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|user|>\n"),
-        ("output_sequence", "<|assistant|>\n"),
-        ("system_sequence", "<|system|>\n"),
-        ("stop_sequence", "<|user|>"),
-        ("story_string_prefix", "[gMASK]<sop><|system|>\n"),
-    ]),
-    ins("Kimi K2", "<|im_user|>user<|im_middle|> ... <|im_end|>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|im_user|>user<|im_middle|>"),
-        ("output_sequence", "<|im_assistant|>assistant<|im_middle|>"),
-        ("system_sequence", "<|im_system|>system<|im_middle|>"),
-        ("input_suffix", "<|im_end|>"),
-        ("output_suffix", "<|im_end|>"),
-        ("system_suffix", "<|im_end|>"),
-        ("stop_sequence", "<|im_end|>"),
-        ("story_string_prefix", "<|im_system|>system<|im_middle|>"),
-        ("story_string_suffix", "<|im_end|>"),
-    ]),
-    ins("Alpaca Roleplay", "### Instruction: / ### Response: with names", &[
-        ("enabled", "true"),
-        ("names_behavior", "force"),
-        ("input_sequence", "### Instruction:"),
-        ("output_sequence", "### Response:"),
-        ("system_sequence", "### Input:"),
-        ("story_string_prefix", "### Input:"),
-    ]),
-    ins("Vicuna 1.0", "### Human: ... ### Assistant: ...", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "### Human:"),
-        ("output_sequence", "### Assistant:"),
-        ("system_sequence", "### Human:"),
-    ]),
-    ins("Koala", "USER: ... GPT: ...</s>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "USER: "),
-        ("input_suffix", " "),
-        ("output_sequence", "GPT: "),
-        ("output_suffix", "</s>"),
-        ("stop_sequence", "</s>"),
-    ]),
-    ins("Synthia", "SYSTEM: / USER: / ASSISTANT:", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "USER:"),
-        ("output_sequence", "ASSISTANT:"),
-        ("system_sequence", "SYSTEM:"),
-        ("story_string_prefix", "SYSTEM:"),
-    ]),
-    ins("Tulu", "<|user|> ... <|assistant|> ...</s>", &[
-        ("enabled", "true"),
-        ("names_behavior", "none"),
-        ("input_sequence", "<|user|>"),
-        ("output_sequence", "<|assistant|>"),
-        ("system_sequence", "<|system|>"),
-        ("output_suffix", "</s>"),
-        ("stop_sequence", "</s>"),
-        ("story_string_prefix", "<|system|>"),
-    ]),
-    ins("OpenOrca OpenChat", "User: ... Assistant: ... <|end_of_turn|>", &[
-        ("enabled", "true"),
-        ("wrap", "false"),
-        ("names_behavior", "none"),
-        ("input_sequence", "User: "),
-        ("output_sequence", "Assistant: "),
-        ("input_suffix", "<|end_of_turn|>"),
-        ("output_suffix", "<|end_of_turn|>"),
-        ("stop_sequence", "<|end_of_turn|>"),
-    ]),
-    ctx("Default", "system, description, personality, scenario, persona", &[
-        ("story_string", STORY),
-        ("example_separator", "***"),
-        ("chat_start", "***"),
-    ]),
-    ctx("Short", "system, description, scenario, persona (no labels)", &[
-        ("story_string", SHORT),
-        ("example_separator", "***"),
-        ("chat_start", "***"),
-    ]),
-    ctx("Labeled", "Character: / Personality: / Scenario: / About you:", &[
-        ("story_string", LABELED),
-        ("example_separator", "***"),
-        ("chat_start", "***"),
-    ]),
-    ctx("Pygmalion", "{{char}}'s Persona: ..., <START> separators", &[
-        ("story_string", PYGMALION),
-        ("example_separator", "<START>"),
-        ("chat_start", "<START>"),
-    ]),
-    ctx("Story", "no labels, for story writing", &[
-        ("story_string", STORY_PLAIN),
-        ("example_separator", "***"),
-        ("chat_start", "***"),
-    ]),
-    ctx("Old Default", "the older SillyTavern wording, <START> separators", &[
-        ("story_string", OLD_DEFAULT),
-        ("example_separator", "<START>"),
-        ("chat_start", "<START>"),
-    ]),
-    ctx("Simple Proxy", "Simple Proxy for Tavern: ## char, ### Input:", &[
-        ("story_string", SIMPLE_PROXY),
-        ("example_separator", "### New Roleplay:"),
-        ("chat_start", "### New Roleplay:"),
-    ]),
-    ctx("Alpaca", "an Alpaca instruction line, then the card", &[
-        ("story_string", ALPACA_CTX),
-        ("example_separator", "***"),
-        ("chat_start", "***"),
-    ]),
-    ctx("Metharme", "{{char}}'s Persona: ... Play the role of {{char}}.", &[
-        ("story_string", METHARME_CTX),
-        ("example_separator", "<START>"),
-        ("chat_start", "<START>"),
-    ]),
-    ctx("Roleplay", "Enter roleplay mode ... with labelled card parts", &[
-        ("story_string", ROLEPLAY_CTX),
-        ("example_separator", "***"),
-        ("chat_start", "***"),
-    ]),
-    ctx("No separators", "the default story string, nothing between parts", &[
-        ("story_string", STORY),
-        ("example_separator", ""),
-        ("chat_start", ""),
-    ]),
+    ins(
+        "ChatML",
+        "<|im_start|>role ... <|im_end|>",
+        &[
+            ("enabled", "true"),
+            ("input_sequence", "<|im_start|>user"),
+            ("output_sequence", "<|im_start|>assistant"),
+            ("system_sequence", "<|im_start|>system"),
+            ("input_suffix", "<|im_end|>"),
+            ("output_suffix", "<|im_end|>"),
+            ("system_suffix", "<|im_end|>"),
+            ("stop_sequence", "<|im_end|>"),
+            ("sequences_as_stop_strings", "true"),
+            ("story_string_prefix", "<|im_start|>system"),
+            ("story_string_suffix", "<|im_end|>"),
+        ],
+    ),
+    ins(
+        "Llama 3",
+        "<|start_header_id|>role<|end_header_id|> ... <|eot_id|>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            (
+                "input_sequence",
+                "<|start_header_id|>user<|end_header_id|>\n\n",
+            ),
+            (
+                "output_sequence",
+                "<|start_header_id|>assistant<|end_header_id|>\n\n",
+            ),
+            (
+                "system_sequence",
+                "<|start_header_id|>system<|end_header_id|>\n\n",
+            ),
+            ("input_suffix", "<|eot_id|>"),
+            ("output_suffix", "<|eot_id|>"),
+            ("system_suffix", "<|eot_id|>"),
+            ("stop_sequence", "<|eot_id|>"),
+            (
+                "story_string_prefix",
+                "<|start_header_id|>system<|end_header_id|>\n\n",
+            ),
+            ("story_string_suffix", "<|eot_id|>"),
+        ],
+    ),
+    ins(
+        "Llama 2",
+        "[INST] user [/INST] reply</s>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "[INST] "),
+            ("input_suffix", " [/INST]"),
+            ("output_suffix", "</s>"),
+            ("stop_sequence", "</s>"),
+        ],
+    ),
+    ins(
+        "Mistral",
+        "[INST] user [/INST]reply</s> (v1, v3)",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "[INST] "),
+            ("input_suffix", " [/INST]"),
+            ("output_suffix", "</s>"),
+            ("stop_sequence", "</s>"),
+        ],
+    ),
+    ins(
+        "Mistral V7",
+        "[SYSTEM_PROMPT]..[/SYSTEM_PROMPT][INST]..[/INST]",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "[INST]"),
+            ("input_suffix", "[/INST]"),
+            ("output_suffix", "</s>"),
+            ("system_sequence", "[SYSTEM_PROMPT]"),
+            ("system_suffix", "[/SYSTEM_PROMPT]"),
+            ("stop_sequence", "</s>"),
+            ("story_string_prefix", "[SYSTEM_PROMPT]"),
+            ("story_string_suffix", "[/SYSTEM_PROMPT]"),
+        ],
+    ),
+    ins(
+        "Phi-3",
+        "<|user|> ... <|end|> <|assistant|>",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|user|>"),
+            ("output_sequence", "<|assistant|>"),
+            ("system_sequence", "<|system|>"),
+            ("input_suffix", "<|end|>"),
+            ("output_suffix", "<|end|>"),
+            ("system_suffix", "<|end|>"),
+            ("stop_sequence", "<|end|>"),
+            ("story_string_prefix", "<|system|>"),
+            ("story_string_suffix", "<|end|>"),
+        ],
+    ),
+    ins(
+        "Phi-4",
+        "<|im_start|>role<|im_sep|> ... <|im_end|>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|im_start|>user<|im_sep|>"),
+            ("output_sequence", "<|im_start|>assistant<|im_sep|>"),
+            ("system_sequence", "<|im_start|>system<|im_sep|>"),
+            ("input_suffix", "<|im_end|>"),
+            ("output_suffix", "<|im_end|>"),
+            ("system_suffix", "<|im_end|>"),
+            ("stop_sequence", "<|im_end|>"),
+            ("story_string_prefix", "<|im_start|>system<|im_sep|>"),
+            ("story_string_suffix", "<|im_end|>"),
+        ],
+    ),
+    ins(
+        "Gemma",
+        "<start_of_turn>user/model ... <end_of_turn>",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<start_of_turn>user"),
+            ("output_sequence", "<start_of_turn>model"),
+            ("system_sequence", "<start_of_turn>user"),
+            ("input_suffix", "<end_of_turn>"),
+            ("output_suffix", "<end_of_turn>"),
+            ("system_suffix", "<end_of_turn>"),
+            ("stop_sequence", "<end_of_turn>"),
+            ("story_string_prefix", "<start_of_turn>user"),
+            ("story_string_suffix", "<end_of_turn>"),
+        ],
+    ),
+    ins(
+        "Zephyr",
+        "<|user|> ... </s> <|assistant|>",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|user|>"),
+            ("output_sequence", "<|assistant|>"),
+            ("system_sequence", "<|system|>"),
+            ("input_suffix", "</s>"),
+            ("output_suffix", "</s>"),
+            ("system_suffix", "</s>"),
+            ("stop_sequence", "</s>"),
+            ("story_string_prefix", "<|system|>"),
+            ("story_string_suffix", "</s>"),
+        ],
+    ),
+    ins(
+        "Command R",
+        "<|START_OF_TURN_TOKEN|><|USER_TOKEN|> ...",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|START_OF_TURN_TOKEN|><|USER_TOKEN|>"),
+            (
+                "output_sequence",
+                "<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>",
+            ),
+            ("system_sequence", "<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>"),
+            ("input_suffix", "<|END_OF_TURN_TOKEN|>"),
+            ("output_suffix", "<|END_OF_TURN_TOKEN|>"),
+            ("system_suffix", "<|END_OF_TURN_TOKEN|>"),
+            ("stop_sequence", "<|END_OF_TURN_TOKEN|>"),
+            (
+                "story_string_prefix",
+                "<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>",
+            ),
+            ("story_string_suffix", "<|END_OF_TURN_TOKEN|>"),
+        ],
+    ),
+    ins(
+        "DeepSeek V3",
+        "<｜User｜> ... <｜Assistant｜> ... <｜end▁of▁sentence｜>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<｜User｜>"),
+            ("output_sequence", "<｜Assistant｜>"),
+            ("output_suffix", "<｜end▁of▁sentence｜>"),
+            ("stop_sequence", "<｜end▁of▁sentence｜>"),
+        ],
+    ),
+    ins(
+        "OpenChat",
+        "GPT4 Correct User: ... <|end_of_turn|>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "GPT4 Correct User: "),
+            ("output_sequence", "GPT4 Correct Assistant: "),
+            ("input_suffix", "<|end_of_turn|>"),
+            ("output_suffix", "<|end_of_turn|>"),
+            ("stop_sequence", "<|end_of_turn|>"),
+        ],
+    ),
+    ins(
+        "Granite",
+        "<|start_of_role|>user<|end_of_role|> ... <|end_of_text|>",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|start_of_role|>user<|end_of_role|>"),
+            (
+                "output_sequence",
+                "<|start_of_role|>assistant<|end_of_role|>",
+            ),
+            ("system_sequence", "<|start_of_role|>system<|end_of_role|>"),
+            ("input_suffix", "<|end_of_text|>"),
+            ("output_suffix", "<|end_of_text|>"),
+            ("system_suffix", "<|end_of_text|>"),
+            ("stop_sequence", "<|end_of_text|>"),
+            (
+                "story_string_prefix",
+                "<|start_of_role|>system<|end_of_role|>",
+            ),
+            ("story_string_suffix", "<|end_of_text|>"),
+        ],
+    ),
+    ins(
+        "Vicuna",
+        "USER: ... ASSISTANT: ...</s>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "USER: "),
+            ("input_suffix", "\n"),
+            ("output_sequence", "ASSISTANT: "),
+            ("output_suffix", "</s>\n"),
+        ],
+    ),
+    ins(
+        "Alpaca",
+        "### Instruction: / ### Response:",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "### Instruction:"),
+            ("output_sequence", "### Response:"),
+            ("system_sequence", "### Input:"),
+        ],
+    ),
+    ins(
+        "Metharme",
+        "<|system|> <|user|> <|model|> (Pygmalion)",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|user|>"),
+            ("output_sequence", "<|model|>"),
+            ("system_sequence", "<|system|>"),
+        ],
+    ),
+    ins(
+        "ChatML Names",
+        "ChatML with the speaker's name in every message",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "always"),
+            ("input_sequence", "<|im_start|>user"),
+            ("output_sequence", "<|im_start|>assistant"),
+            ("system_sequence", "<|im_start|>system"),
+            ("input_suffix", "<|im_end|>"),
+            ("output_suffix", "<|im_end|>"),
+            ("system_suffix", "<|im_end|>"),
+            ("stop_sequence", "<|im_end|>"),
+            ("sequences_as_stop_strings", "true"),
+            ("story_string_prefix", "<|im_start|>system"),
+            ("story_string_suffix", "<|im_end|>"),
+        ],
+    ),
+    ins(
+        "Llama 3 Names",
+        "Llama 3 with the speaker's name in every message",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "always"),
+            (
+                "input_sequence",
+                "<|start_header_id|>user<|end_header_id|>\n\n",
+            ),
+            (
+                "output_sequence",
+                "<|start_header_id|>assistant<|end_header_id|>\n\n",
+            ),
+            (
+                "system_sequence",
+                "<|start_header_id|>system<|end_header_id|>\n\n",
+            ),
+            ("input_suffix", "<|eot_id|>"),
+            ("output_suffix", "<|eot_id|>"),
+            ("system_suffix", "<|eot_id|>"),
+            ("stop_sequence", "<|eot_id|>"),
+            (
+                "story_string_prefix",
+                "<|start_header_id|>system<|end_header_id|>\n\n",
+            ),
+            ("story_string_suffix", "<|eot_id|>"),
+        ],
+    ),
+    ins(
+        "Llama 4",
+        "<|header_start|>role<|header_end|> ... <|eot|>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|header_start|>user<|header_end|>\n\n"),
+            (
+                "output_sequence",
+                "<|header_start|>assistant<|header_end|>\n\n",
+            ),
+            (
+                "system_sequence",
+                "<|header_start|>system<|header_end|>\n\n",
+            ),
+            ("input_suffix", "<|eot|>"),
+            ("output_suffix", "<|eot|>"),
+            ("system_suffix", "<|eot|>"),
+            ("stop_sequence", "<|eot|>"),
+            (
+                "story_string_prefix",
+                "<|header_start|>system<|header_end|>\n\n",
+            ),
+            ("story_string_suffix", "<|eot|>"),
+        ],
+    ),
+    ins(
+        "Llama 2 Chat",
+        "[INST] <<SYS>> ... <</SYS>> user [/INST] reply</s>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "[INST] "),
+            ("input_suffix", " [/INST]"),
+            ("output_suffix", "</s>"),
+            ("stop_sequence", "</s>"),
+            ("story_string_prefix", "[INST] <<SYS>>\n"),
+            ("story_string_suffix", "\n<</SYS>>\n"),
+        ],
+    ),
+    ins(
+        "Gemma 2",
+        "Gemma with a system turn of its own",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<start_of_turn>user"),
+            ("output_sequence", "<start_of_turn>model"),
+            ("system_sequence", "<start_of_turn>system"),
+            ("input_suffix", "<end_of_turn>"),
+            ("output_suffix", "<end_of_turn>"),
+            ("system_suffix", "<end_of_turn>"),
+            ("stop_sequence", "<end_of_turn>"),
+            ("story_string_prefix", "<start_of_turn>system"),
+            ("story_string_suffix", "<end_of_turn>"),
+        ],
+    ),
+    ins(
+        "GLM-4",
+        "<|user|> ... <|assistant|> ... (no end tokens)",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|user|>\n"),
+            ("output_sequence", "<|assistant|>\n"),
+            ("system_sequence", "<|system|>\n"),
+            ("stop_sequence", "<|user|>"),
+            ("story_string_prefix", "[gMASK]<sop><|system|>\n"),
+        ],
+    ),
+    ins(
+        "Kimi K2",
+        "<|im_user|>user<|im_middle|> ... <|im_end|>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|im_user|>user<|im_middle|>"),
+            ("output_sequence", "<|im_assistant|>assistant<|im_middle|>"),
+            ("system_sequence", "<|im_system|>system<|im_middle|>"),
+            ("input_suffix", "<|im_end|>"),
+            ("output_suffix", "<|im_end|>"),
+            ("system_suffix", "<|im_end|>"),
+            ("stop_sequence", "<|im_end|>"),
+            ("story_string_prefix", "<|im_system|>system<|im_middle|>"),
+            ("story_string_suffix", "<|im_end|>"),
+        ],
+    ),
+    ins(
+        "Alpaca Roleplay",
+        "### Instruction: / ### Response: with names",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "force"),
+            ("input_sequence", "### Instruction:"),
+            ("output_sequence", "### Response:"),
+            ("system_sequence", "### Input:"),
+            ("story_string_prefix", "### Input:"),
+        ],
+    ),
+    ins(
+        "Vicuna 1.0",
+        "### Human: ... ### Assistant: ...",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "### Human:"),
+            ("output_sequence", "### Assistant:"),
+            ("system_sequence", "### Human:"),
+        ],
+    ),
+    ins(
+        "Koala",
+        "USER: ... GPT: ...</s>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "USER: "),
+            ("input_suffix", " "),
+            ("output_sequence", "GPT: "),
+            ("output_suffix", "</s>"),
+            ("stop_sequence", "</s>"),
+        ],
+    ),
+    ins(
+        "Synthia",
+        "SYSTEM: / USER: / ASSISTANT:",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "USER:"),
+            ("output_sequence", "ASSISTANT:"),
+            ("system_sequence", "SYSTEM:"),
+            ("story_string_prefix", "SYSTEM:"),
+        ],
+    ),
+    ins(
+        "Tulu",
+        "<|user|> ... <|assistant|> ...</s>",
+        &[
+            ("enabled", "true"),
+            ("names_behavior", "none"),
+            ("input_sequence", "<|user|>"),
+            ("output_sequence", "<|assistant|>"),
+            ("system_sequence", "<|system|>"),
+            ("output_suffix", "</s>"),
+            ("stop_sequence", "</s>"),
+            ("story_string_prefix", "<|system|>"),
+        ],
+    ),
+    ins(
+        "OpenOrca OpenChat",
+        "User: ... Assistant: ... <|end_of_turn|>",
+        &[
+            ("enabled", "true"),
+            ("wrap", "false"),
+            ("names_behavior", "none"),
+            ("input_sequence", "User: "),
+            ("output_sequence", "Assistant: "),
+            ("input_suffix", "<|end_of_turn|>"),
+            ("output_suffix", "<|end_of_turn|>"),
+            ("stop_sequence", "<|end_of_turn|>"),
+        ],
+    ),
+    ctx(
+        "Default",
+        "system, description, personality, scenario, persona",
+        &[
+            ("story_string", STORY),
+            ("example_separator", "***"),
+            ("chat_start", "***"),
+        ],
+    ),
+    ctx(
+        "Short",
+        "system, description, scenario, persona (no labels)",
+        &[
+            ("story_string", SHORT),
+            ("example_separator", "***"),
+            ("chat_start", "***"),
+        ],
+    ),
+    ctx(
+        "Labeled",
+        "Character: / Personality: / Scenario: / About you:",
+        &[
+            ("story_string", LABELED),
+            ("example_separator", "***"),
+            ("chat_start", "***"),
+        ],
+    ),
+    ctx(
+        "Pygmalion",
+        "{{char}}'s Persona: ..., <START> separators",
+        &[
+            ("story_string", PYGMALION),
+            ("example_separator", "<START>"),
+            ("chat_start", "<START>"),
+        ],
+    ),
+    ctx(
+        "Story",
+        "no labels, for story writing",
+        &[
+            ("story_string", STORY_PLAIN),
+            ("example_separator", "***"),
+            ("chat_start", "***"),
+        ],
+    ),
+    ctx(
+        "Old Default",
+        "the older SillyTavern wording, <START> separators",
+        &[
+            ("story_string", OLD_DEFAULT),
+            ("example_separator", "<START>"),
+            ("chat_start", "<START>"),
+        ],
+    ),
+    ctx(
+        "Simple Proxy",
+        "Simple Proxy for Tavern: ## char, ### Input:",
+        &[
+            ("story_string", SIMPLE_PROXY),
+            ("example_separator", "### New Roleplay:"),
+            ("chat_start", "### New Roleplay:"),
+        ],
+    ),
+    ctx(
+        "Alpaca",
+        "an Alpaca instruction line, then the card",
+        &[
+            ("story_string", ALPACA_CTX),
+            ("example_separator", "***"),
+            ("chat_start", "***"),
+        ],
+    ),
+    ctx(
+        "Metharme",
+        "{{char}}'s Persona: ... Play the role of {{char}}.",
+        &[
+            ("story_string", METHARME_CTX),
+            ("example_separator", "<START>"),
+            ("chat_start", "<START>"),
+        ],
+    ),
+    ctx(
+        "Roleplay",
+        "Enter roleplay mode ... with labelled card parts",
+        &[
+            ("story_string", ROLEPLAY_CTX),
+            ("example_separator", "***"),
+            ("chat_start", "***"),
+        ],
+    ),
+    ctx(
+        "No separators",
+        "the default story string, nothing between parts",
+        &[
+            ("story_string", STORY),
+            ("example_separator", ""),
+            ("chat_start", ""),
+        ],
+    ),
 ];
 
 // ---- the settings -------------------------------------------------------------
@@ -914,7 +1136,11 @@ impl FormattingConfig {
     pub fn context_template(&self) -> crate::settings::ContextTemplate {
         crate::settings::ContextTemplate {
             story_string: self.story_string.clone(),
-            story_string_position: if self.story_string_position == "chat" { 1 } else { 0 },
+            story_string_position: if self.story_string_position == "chat" {
+                1
+            } else {
+                0
+            },
             story_string_depth: self
                 .story_string_depth
                 .trim()
@@ -1089,7 +1315,11 @@ impl Formatting {
     /// This is the legacy/import compatibility boundary; runtime config is
     /// assembled from [`FormattingConfig`] directly.
     pub fn apply(&self, settings: &mut Value) {
-        if !settings.get("power_user").map(|v| v.is_object()).unwrap_or(false) {
+        if !settings
+            .get("power_user")
+            .map(|v| v.is_object())
+            .unwrap_or(false)
+        {
             settings["power_user"] = json!({});
         }
         let pu = &mut settings["power_user"];
@@ -1098,8 +1328,16 @@ impl Formatting {
             m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
         };
         // The prompt builder reads these three as numbers.
-        let pos = if text_of(&context, "story_string_position") == "chat" { 1 } else { 0 };
-        let depth = text_of(&context, "story_string_depth").trim().parse::<i64>().unwrap_or(1).clamp(0, 9999);
+        let pos = if text_of(&context, "story_string_position") == "chat" {
+            1
+        } else {
+            0
+        };
+        let depth = text_of(&context, "story_string_depth")
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(1)
+            .clamp(0, 9999);
         let role = match text_of(&context, "story_string_role").as_str() {
             "user" => 1,
             "assistant" => 2,
@@ -1120,7 +1358,11 @@ impl Formatting {
             .collect();
         reply.insert(
             "custom_stopping_strings".into(),
-            json!(if stops.is_empty() { String::new() } else { json!(stops).to_string() }),
+            json!(if stops.is_empty() {
+                String::new()
+            } else {
+                json!(stops).to_string()
+            }),
         );
         for (k, v) in reply {
             pu[k] = v;
@@ -1188,7 +1430,10 @@ impl crate::store::SingleFileStored for Formatting {
 }
 
 impl Serialize for Formatting {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         let full = self.normalized();
         let mut m = serializer.serialize_map(Some(4))?;
         m.serialize_entry("context", &full.config.section_values(Sec::Context))?;
@@ -1209,7 +1454,9 @@ struct RawFormatting {
 }
 
 impl<'de> Deserialize<'de> for Formatting {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         let raw = RawFormatting::deserialize(deserializer)?;
         // Older files used the `hide_markup` toggle; true means `strip`.
         let has_markup_render = raw.display.contains_key("markup_render");
@@ -1347,7 +1594,10 @@ mod tests {
         f.set(field("trim_sentences"), json!(true));
         let mut s = json!({"power_user": {"context": {"stale": 1}, "other": 5}});
         f.apply(&mut s);
-        assert_eq!(s["power_user"]["context"]["story_string"], "{{description}}");
+        assert_eq!(
+            s["power_user"]["context"]["story_string"],
+            "{{description}}"
+        );
         assert!(s["power_user"]["context"].get("stale").is_none());
         assert_eq!(s["power_user"]["instruct"]["enabled"], true);
         assert_eq!(s["power_user"]["instruct"]["names_behavior"], "force");
@@ -1376,7 +1626,11 @@ mod tests {
         f.set(field("use_stop_strings"), json!(true));
         f.apply_preset(PRESETS.iter().find(|p| p.name == "Pygmalion").unwrap());
         assert_eq!(f.get(field("chat_start")), json!("<START>"));
-        assert!(f.get(field("story_string")).as_str().unwrap().contains("Persona:"));
+        assert!(f
+            .get(field("story_string"))
+            .as_str()
+            .unwrap()
+            .contains("Persona:"));
         assert_eq!(f.get(field("use_stop_strings")), json!(true));
         assert_eq!(f.get(field("enabled")), json!(true));
     }
@@ -1410,7 +1664,10 @@ mod tests {
     #[test]
     fn the_file_format_round_trips() {
         let mut f = Formatting::default();
-        f.set(field("story_string"), json!("{{#if description}}{{description}}\n{{/if}}"));
+        f.set(
+            field("story_string"),
+            json!("{{#if description}}{{description}}\n{{/if}}"),
+        );
         f.set(field("wrap"), json!(false));
         let full = f.normalized();
         let text = serde_yaml::to_string(&full).unwrap();
@@ -1466,7 +1723,10 @@ mod tests {
         f.set(field("story_string"), json!(["a"]));
         assert_eq!(f.get(field("wrap")), json!(true));
         assert_eq!(f.get(field("names_behavior")), json!("force"));
-        assert_eq!(f.get(field("story_string")), field("story_string").default_value());
+        assert_eq!(
+            f.get(field("story_string")),
+            field("story_string").default_value()
+        );
     }
 
     #[test]

@@ -1,17 +1,8 @@
-#[cfg(test)]
-use serde_json::Value;
+use super::template::*;
 use crate::prompt::subst;
 use crate::settings::{ContextTemplate, InstructTemplate};
-#[allow(unused_imports)]
-use super::template::*;
-#[allow(unused_imports)]
-use super::classic::*;
-#[allow(unused_imports)]
-use super::preset::*;
-#[allow(unused_imports)]
-use super::chat_format::*;
-#[allow(unused_imports)]
-use super::summary::*;
+#[cfg(test)]
+use serde_json::Value;
 // ------------------------------------------------------------ instruct mode
 
 #[derive(Default)]
@@ -240,7 +231,12 @@ pub(super) fn user_cue_tail(
 }
 
 /// Stop strings derived from instruct sequences and the context template.
-pub(super) fn instruct_stop_strings(ins: &Instruct, ctx_t: &ContextTemplate, user: &str, ch: &str) -> Vec<String> {
+pub(super) fn instruct_stop_strings(
+    ins: &Instruct,
+    ctx_t: &ContextTemplate,
+    user: &str,
+    ch: &str,
+) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     if ins.enabled {
         let mut combined: Vec<String> = vec![ins.stop_sequence.clone()];
@@ -365,7 +361,12 @@ pub fn guard_markers(ins: &Instruct, user: &str, ch: &str) -> Vec<String> {
         }
     }
     // Suffixes close a turn: only the control-token kind is a safe marker.
-    for raw in [&ins.input_suffix, &ins.output_suffix, &ins.system_suffix, &ins.stop_sequence] {
+    for raw in [
+        &ins.input_suffix,
+        &ins.output_suffix,
+        &ins.system_suffix,
+        &ins.stop_sequence,
+    ] {
         for line in expand_seq(ins, raw, user, ch, "").split('\n') {
             let t = line.trim();
             if (t.starts_with('<') || t.starts_with('[')) && t.chars().count() >= 3 {
@@ -667,4 +668,3 @@ pub(super) fn role_num(s: &str) -> u8 {
         _ => 0,
     }
 }
-

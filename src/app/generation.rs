@@ -1,20 +1,20 @@
 //! Writing a reply: building the request, streaming it in, and finishing,
 //! stopping or continuing it.
 
+use super::chat;
+use super::conn;
+use super::prose;
+use super::textgen;
 use super::App;
 use super::GenEvent;
 use super::GenMsg;
 use super::Instant;
-use super::NO_CONNECTION;
 use super::Note;
 use super::Outcome;
 use super::Pending;
 use super::PendingGen;
 use super::Stamp;
-use super::chat;
-use super::conn;
-use super::prose;
-use super::textgen;
+use super::NO_CONNECTION;
 
 impl App {
     /// Snapshot everything the prompt builder reads:
@@ -64,7 +64,9 @@ impl App {
             return;
         };
         let services = self.runtime.services.clone();
-        self.runtime.jobs.set_prompt_token(self.runtime.session.child());
+        self.runtime
+            .jobs
+            .set_prompt_token(self.runtime.session.child());
         // Wait (before taking a lane permit, so the engine build itself
         // can progress) for the engine built for this preset revision:
         // a prompt dispatched during the deferred startup compile still
@@ -87,7 +89,8 @@ impl App {
                 .lanes
                 .acquire(crate::services::Lane::Prompt, &services.stats)
                 .await;
-            let built = tokio::task::spawn_blocking(move || textgen::build_prompt_owned(&inputs)).await;
+            let built =
+                tokio::task::spawn_blocking(move || textgen::build_prompt_owned(&inputs)).await;
             match built {
                 Ok(tp) => {
                     let _ = inbox
@@ -124,13 +127,18 @@ impl App {
         }
         let current_global = self.runtime.config.global_variables().to_vec();
         if tp.global_variables != current_global {
-            self.runtime.config.set_global_variables(tp.global_variables.clone());
+            self.runtime
+                .config
+                .set_global_variables(tp.global_variables.clone());
             let root = self.runtime.services.root();
             if let Some(path) = crate::config::global_variables_path_in(&root) {
                 let bytes = crate::config::global_variables_json(&tp.global_variables).into_bytes();
                 // Serialize through the per-file writer actor (atomic writes,
                 // no fixed temp-name race and no blocking I/O on the app task).
-                self.runtime.services.writer_for(&path).publish_bytes_auto(bytes);
+                self.runtime
+                    .services
+                    .writer_for(&path)
+                    .publish_bytes_auto(bytes);
             }
         }
     }
@@ -179,22 +187,25 @@ impl App {
             self.runtime.services.http.clone(),
             Some(self.runtime.services.stats.clone()),
         ));
-        self.runtime.jobs.begin(Pending {
-            text: String::new(),
-            shown: 0,
-            queue: std::collections::VecDeque::new(),
-            credit: 0.0,
-            shown_at: Instant::now(),
-            replace_last,
-            reset,
-            started: chat::now_iso(),
-            continue_from,
-            summary: false,
-            impersonate,
-            box_before,
-            reasoning: String::new(),
-            end: None,
-        }, handle);
+        self.runtime.jobs.begin(
+            Pending {
+                text: String::new(),
+                shown: 0,
+                queue: std::collections::VecDeque::new(),
+                credit: 0.0,
+                shown_at: Instant::now(),
+                replace_last,
+                reset,
+                started: chat::now_iso(),
+                continue_from,
+                summary: false,
+                impersonate,
+                box_before,
+                reasoning: String::new(),
+                end: None,
+            },
+            handle,
+        );
         self.chat_session.scroll = 0;
         self.ui.status = None;
     }
@@ -207,7 +218,11 @@ impl App {
             if pg.stamp.job_id != stamp.job_id {
                 return false; // superseded by a newer dispatch; keep waiting for it
             }
-            let pg = self.runtime.jobs.take_pending_prompt().expect("checked above");
+            let pg = self
+                .runtime
+                .jobs
+                .take_pending_prompt()
+                .expect("checked above");
             if !self.stamp_current(stamp) {
                 self.set_status("superseded prompt dropped", false);
                 return true;
@@ -296,8 +311,7 @@ impl App {
             _ => orig,
         };
         let mut out = chat::join_continuation(orig, &chunk);
-        if self.runtime.config.api().is_textgen() && self.trims_sentences()
-        {
+        if self.runtime.config.api().is_textgen() && self.trims_sentences() {
             out = textgen::trim_to_end_sentence(&out);
         }
         Some(out)
@@ -321,7 +335,11 @@ impl App {
     /// lands, so typing there is disabled (Esc still stops it).
     pub(crate) fn impersonating(&self) -> bool {
         self.runtime.jobs.pending().is_some_and(|p| p.impersonate)
-            || self.runtime.jobs.pending_prompt().is_some_and(|pg| pg.impersonate)
+            || self
+                .runtime
+                .jobs
+                .pending_prompt()
+                .is_some_and(|pg| pg.impersonate)
     }
 
     /// Stream the revealed impersonation straight into the input box as
@@ -330,7 +348,9 @@ impl App {
     /// `finish_generation` remains authoritative.
     pub(super) fn sync_impersonate_box(&mut self) {
         let Some(shown) = self
-            .runtime.jobs.pending()
+            .runtime
+            .jobs
+            .pending()
             .filter(|p| p.impersonate)
             .map(|p| p.shown_text().to_string())
         else {
@@ -355,16 +375,27 @@ impl App {
             self.set_status(
                 format!(
                     "still generating \u{2014} press {} to stop it first",
-                    self.chat_session.keybinds.label(crate::keybinds::Action::Stop)
+                    self.chat_session
+                        .keybinds
+                        .label(crate::keybinds::Action::Stop)
                 ),
                 false,
             );
             return;
         }
         if self.chat_session.editing.is_some() {
-            let save = self.chat_session.keybinds.label(crate::keybinds::Action::Send);
-            let cancel = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
-            self.set_status(format!("finish editing first ({save} save \u{b7} {cancel} cancel)"), false);
+            let save = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Send);
+            let cancel = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Stop);
+            self.set_status(
+                format!("finish editing first ({save} save \u{b7} {cancel} cancel)"),
+                false,
+            );
             return;
         }
         self.chat_session.next_impersonate = true;
@@ -375,7 +406,12 @@ impl App {
         self.start_generation_mode(replace_last, false, false).await;
     }
 
-    pub(super) async fn start_generation_mode(&mut self, replace_last: bool, continue_last: bool, reset: bool) {
+    pub(super) async fn start_generation_mode(
+        &mut self,
+        replace_last: bool,
+        continue_last: bool,
+        reset: bool,
+    ) {
         // A nudge belongs to this one call, whether or not it gets to run.
         let nudge = self.chat_session.next_nudge.take();
         let impersonate = std::mem::take(&mut self.chat_session.next_impersonate);
@@ -383,9 +419,18 @@ impl App {
             return;
         }
         if self.chat_session.editing.is_some() {
-            let save = self.chat_session.keybinds.label(crate::keybinds::Action::Send);
-            let cancel = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
-            self.set_status(format!("finish editing first ({save} save \u{b7} {cancel} cancel)"), false);
+            let save = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Send);
+            let cancel = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Stop);
+            self.set_status(
+                format!("finish editing first ({save} save \u{b7} {cancel} cancel)"),
+                false,
+            );
             return;
         }
         self.refresh_settings().await;
@@ -396,7 +441,11 @@ impl App {
         };
 
         let continue_from = if continue_last {
-            self.chat_session.chat.messages().last().map(|m| chat::mes(m).to_string())
+            self.chat_session
+                .chat
+                .messages()
+                .last()
+                .map(|m| chat::mes(m).to_string())
         } else {
             None
         };
@@ -458,7 +507,9 @@ impl App {
             return;
         }
         let ok = self
-            .chat_session.chat.messages()
+            .chat_session
+            .chat
+            .messages()
             .last()
             .map(|m| !chat::is_user(m) && !chat::is_system(m))
             .unwrap_or(false);
@@ -510,7 +561,8 @@ impl App {
                 // reply is: that is the chat's size, as the backend counts it.
                 // (A summary pass is about other text.)
                 if self.runtime.jobs.pending().is_some_and(|p| !p.summary) {
-                    self.runtime.jobs
+                    self.runtime
+                        .jobs
                         .set_reported_pending(u.prompt_tokens + u.completion_tokens);
                 }
             }
@@ -529,7 +581,9 @@ impl App {
     pub(super) async fn end_generation(&mut self, outcome: Outcome) {
         let lagging = self.streaming_speed() > 0
             && self
-                .runtime.jobs.pending()
+                .runtime
+                .jobs
+                .pending()
                 .is_some_and(|p| !p.summary && !p.queue.is_empty());
         if lagging {
             self.runtime.jobs.park_outcome(outcome);
@@ -606,7 +660,10 @@ impl App {
                     self.chat_session.input.clear();
                     self.chat_session.input.insert_str(&text);
                     self.chat_session.input.enter_insert();
-                    let send = self.chat_session.keybinds.label(crate::keybinds::Action::Send);
+                    let send = self
+                        .chat_session
+                        .keybinds
+                        .label(crate::keybinds::Action::Send);
                     self.set_status(
                         format!("impersonation in the box \u{2014} edit and {send} to send"),
                         false,
@@ -628,7 +685,10 @@ impl App {
                 }
                 Outcome::Failed(e) => {
                     restore(self);
-                    self.set_status(format!("generation failed: {} \u{b7} check /api or try again", e), true)
+                    self.set_status(
+                        format!("generation failed: {} \u{b7} check /api or try again", e),
+                        true,
+                    )
                 }
             }
             return;
@@ -639,9 +699,10 @@ impl App {
                 None => match outcome {
                     Outcome::Done => self.set_status("the model had nothing to add", true),
                     Outcome::Stopped => self.set_status("stopped", false),
-                    Outcome::Failed(e) => {
-                        self.set_status(format!("generation failed: {} \u{b7} check /api or try again", e), true)
-                    }
+                    Outcome::Failed(e) => self.set_status(
+                        format!("generation failed: {} \u{b7} check /api or try again", e),
+                        true,
+                    ),
                 },
                 Some(new_text) => {
                     // Stored exactly as joined: any closer the model
@@ -655,7 +716,9 @@ impl App {
                     }
                     // A continuation's thoughts join the reply's earlier ones.
                     let old_reasoning = self
-                        .chat_session.chat.messages()
+                        .chat_session
+                        .chat
+                        .messages()
                         .last()
                         .and_then(chat::reasoning_of)
                         .map(str::to_string);
@@ -673,7 +736,10 @@ impl App {
                             self.set_status("stopped (partial continuation kept)", false)
                         }
                         Outcome::Failed(e) => self.set_status(
-                            format!("interrupted: {} (partial continuation kept) \u{b7} check /api", e),
+                            format!(
+                                "interrupted: {} (partial continuation kept) \u{b7} check /api",
+                                e
+                            ),
                             true,
                         ),
                     }
@@ -693,23 +759,40 @@ impl App {
             match outcome {
                 Outcome::Done => self.set_status("the model returned an empty reply", true),
                 Outcome::Stopped => self.set_status("stopped", false),
-                Outcome::Failed(e) => self.set_status(format!("generation failed: {} \u{b7} check /api or try again", e), true),
+                Outcome::Failed(e) => self.set_status(
+                    format!("generation failed: {} \u{b7} check /api or try again", e),
+                    true,
+                ),
             }
             return;
         }
 
         let finished = chat::now_iso();
         let last_is_assistant = self
-            .chat_session.chat.messages()
+            .chat_session
+            .chat
+            .messages()
             .last()
             .map(|m| !chat::is_user(m))
             .unwrap_or(false);
         if p.replace_last && last_is_assistant {
             if let Some(m) = self.chat_session.chat.last_message_mut() {
                 if p.reset {
-                    chat::reset_swipes(m, &text, self.runtime.backend.model(), &p.started, &finished);
+                    chat::reset_swipes(
+                        m,
+                        &text,
+                        self.runtime.backend.model(),
+                        &p.started,
+                        &finished,
+                    );
                 } else {
-                    chat::add_swipe(m, &text, self.runtime.backend.model(), &p.started, &finished);
+                    chat::add_swipe(
+                        m,
+                        &text,
+                        self.runtime.backend.model(),
+                        &p.started,
+                        &finished,
+                    );
                 }
             }
         } else {
@@ -728,9 +811,10 @@ impl App {
         match outcome {
             Outcome::Done => {}
             Outcome::Stopped => self.set_status("stopped (partial reply kept)", false),
-            Outcome::Failed(e) => {
-                self.set_status(format!("interrupted: {} (partial reply kept) \u{b7} check /api", e), true)
-            }
+            Outcome::Failed(e) => self.set_status(
+                format!("interrupted: {} (partial reply kept) \u{b7} check /api", e),
+                true,
+            ),
         }
         self.save().await;
     }

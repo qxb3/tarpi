@@ -112,7 +112,11 @@ impl Message {
         if let (Some(h), Value::Object(e)) = (head.as_object_mut(), extra) {
             h.extend(e);
         }
-        Message { id, head, body: Vec::new() }
+        Message {
+            id,
+            head,
+            body: Vec::new(),
+        }
     }
 
     /// A refused request.
@@ -130,7 +134,10 @@ impl Message {
     }
 
     pub fn is_ok(&self) -> bool {
-        self.head.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+        self.head
+            .get("ok")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     }
 
     pub fn code(&self) -> u16 {
@@ -242,7 +249,11 @@ fn derive_keys(
     theirs: &[u8; 32],
     client: bool,
 ) -> Result<Keys> {
-    let (client_pub, server_pub) = if client { (mine, theirs) } else { (theirs, mine) };
+    let (client_pub, server_pub) = if client {
+        (mine, theirs)
+    } else {
+        (theirs, mine)
+    };
     let mut transcript = b"tarpi-sync-3".to_vec();
     transcript.extend_from_slice(client_pub);
     transcript.extend_from_slice(server_pub);
@@ -260,7 +271,11 @@ fn derive_keys(
     let c2s = hmac32(&prk, b"tarpi-sync client to server");
     let s2c = hmac32(&prk, b"tarpi-sync server to client");
     let (send, recv) = if client { (c2s, s2c) } else { (s2c, c2s) };
-    Ok(Keys { send, recv, binding })
+    Ok(Keys {
+        send,
+        recv,
+        binding,
+    })
 }
 
 fn nonce(n: u64) -> aead::Nonce {
@@ -270,7 +285,9 @@ fn nonce(n: u64) -> aead::Nonce {
 }
 
 fn aead_key(key: &[u8; 32]) -> aead::LessSafeKey {
-    aead::LessSafeKey::new(aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key).expect("a 32 byte key"))
+    aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key).expect("a 32 byte key"),
+    )
 }
 
 /// Seals the frames we send (one key, a counter for the nonce).
@@ -281,14 +298,19 @@ struct Sealer {
 
 impl Sealer {
     fn new(key: &[u8; 32]) -> Sealer {
-        Sealer { key: aead_key(key), n: 0 }
+        Sealer {
+            key: aead_key(key),
+            n: 0,
+        }
     }
 
     /// Encrypt `buf` in place and append the tag.
     fn seal(&mut self, buf: &mut Vec<u8>) -> bool {
         let nonce = nonce(self.n);
         self.n += 1;
-        self.key.seal_in_place_append_tag(nonce, aead::Aad::empty(), buf).is_ok()
+        self.key
+            .seal_in_place_append_tag(nonce, aead::Aad::empty(), buf)
+            .is_ok()
     }
 }
 
@@ -300,7 +322,10 @@ struct Opener {
 
 impl Opener {
     fn new(key: &[u8; 32]) -> Opener {
-        Opener { key: aead_key(key), n: 0 }
+        Opener {
+            key: aead_key(key),
+            n: 0,
+        }
     }
 
     /// Decrypt `buf` in place (the tag is cut off). `false`: it was not made
@@ -308,7 +333,10 @@ impl Opener {
     fn open(&mut self, buf: &mut Vec<u8>) -> bool {
         let nonce = nonce(self.n);
         self.n += 1;
-        let len = match self.key.open_in_place(nonce, aead::Aad::empty(), buf.as_mut_slice()) {
+        let len = match self
+            .key
+            .open_in_place(nonce, aead::Aad::empty(), buf.as_mut_slice())
+        {
             Ok(plain) => plain.len(),
             Err(_) => return false,
         };
@@ -412,7 +440,10 @@ impl Refusal {
 }
 
 async fn read_exact_within(sock: &mut TcpStream, buf: &mut [u8]) -> bool {
-    matches!(tokio::time::timeout(Duration::from_secs(10), sock.read_exact(buf)).await, Ok(Ok(_)))
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), sock.read_exact(buf)).await,
+        Ok(Ok(_))
+    )
 }
 
 /// The device's side of the greeting: say it, and check the server says it
@@ -428,7 +459,9 @@ pub async fn client_handshake(sock: &mut TcpStream, secure: bool) -> Result<Link
     } else {
         None
     };
-    sock.write_all(&hello).await.context("sending the greeting")?;
+    sock.write_all(&hello)
+        .await
+        .context("sending the greeting")?;
     let mut got = vec![0u8; MAGIC.len()];
     match tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut got)).await {
         Ok(Ok(_)) => {}
@@ -442,10 +475,14 @@ pub async fn client_handshake(sock: &mut TcpStream, secure: bool) -> Result<Link
     }
     if got != own {
         if got == MAGIC && secure {
-            return Err(anyhow::Error::new(EncryptionMismatch { client_encrypted: true }));
+            return Err(anyhow::Error::new(EncryptionMismatch {
+                client_encrypted: true,
+            }));
         }
         if got == MAGIC_SECURE && !secure {
-            return Err(anyhow::Error::new(EncryptionMismatch { client_encrypted: false }));
+            return Err(anyhow::Error::new(EncryptionMismatch {
+                client_encrypted: false,
+            }));
         }
         bail!("that is not a tarpi serve of this version");
     }
@@ -462,10 +499,14 @@ pub async fn client_handshake(sock: &mut TcpStream, secure: bool) -> Result<Link
 /// The server's side: read the greeting and answer it. `Err` when the peer
 /// is not a `tarpi connect` that speaks the same way (it is told so and
 /// should be dropped); the [`Refusal`] says why, so `tarpi serve` can log it.
-pub async fn server_handshake(sock: &mut TcpStream, secure: bool) -> std::result::Result<Link, Refusal> {
+pub async fn server_handshake(
+    sock: &mut TcpStream,
+    secure: bool,
+) -> std::result::Result<Link, Refusal> {
     let _ = sock.set_nodelay(true);
     let own = if secure { MAGIC_SECURE } else { MAGIC };
-    let not_http: &[u8] = b"tarpi serve speaks the tarpi sync protocol, not HTTP: use `tarpi connect`\r\n";
+    let not_http: &[u8] =
+        b"tarpi serve speaks the tarpi sync protocol, not HTTP: use `tarpi connect`\r\n";
     let mut got = vec![0u8; MAGIC.len()];
     if !read_exact_within(sock, &mut got).await {
         let _ = sock.write_all(not_http).await;
@@ -492,7 +533,11 @@ pub async fn server_handshake(sock: &mut TcpStream, secure: bool) -> std::result
         return Err(Refusal::Mismatch { client_encrypted });
     }
     if !secure {
-        return if sock.write_all(MAGIC).await.is_ok() { Ok(Link::Plain) } else { Err(Refusal::Failed) };
+        return if sock.write_all(MAGIC).await.is_ok() {
+            Ok(Link::Plain)
+        } else {
+            Err(Refusal::Failed)
+        };
     }
     let mut theirs = [0u8; 32];
     if !read_exact_within(sock, &mut theirs).await {
@@ -607,8 +652,21 @@ pub fn start(
     let (done_tx, done_rx) = watch::channel(false);
     let stop = Arc::new(Notify::new());
     let busy = Arc::new(AtomicUsize::new(0));
-    tasks.spawn(write_loop(Tx { wr, seal }, out_rx, stop.clone(), done_tx, tok.clone()));
-    tasks.spawn(read_loop(Rx { rd, open }, in_tx, silence, busy.clone(), stop, tok));
+    tasks.spawn(write_loop(
+        Tx { wr, seal },
+        out_rx,
+        stop.clone(),
+        done_tx,
+        tok.clone(),
+    ));
+    tasks.spawn(read_loop(
+        Rx { rd, open },
+        in_tx,
+        silence,
+        busy.clone(),
+        stop,
+        tok,
+    ));
     (
         Sender {
             tx: out_tx,
@@ -729,11 +787,23 @@ fn frame_ok(kind: u8, len: usize) -> bool {
 /// (a quiet link); once it has come, the rest of the head has `patient`. A
 /// read that has not got a byte yet takes nothing off the stream, so a quiet
 /// spell never splits a frame in two.
-async fn read_first(rd: &mut OwnedReadHalf, limit: Duration, patient: Duration, buf: &mut [u8]) -> bool {
-    if !matches!(tokio::time::timeout(limit, rd.read_exact(&mut buf[..1])).await, Ok(Ok(_))) {
+async fn read_first(
+    rd: &mut OwnedReadHalf,
+    limit: Duration,
+    patient: Duration,
+    buf: &mut [u8],
+) -> bool {
+    if !matches!(
+        tokio::time::timeout(limit, rd.read_exact(&mut buf[..1])).await,
+        Ok(Ok(_))
+    ) {
         return false;
     }
-    buf.len() == 1 || matches!(tokio::time::timeout(patient, rd.read_exact(&mut buf[1..])).await, Ok(Ok(_)))
+    buf.len() == 1
+        || matches!(
+            tokio::time::timeout(patient, rd.read_exact(&mut buf[1..])).await,
+            Ok(Ok(_))
+        )
 }
 
 impl Rx {
@@ -755,7 +825,10 @@ impl Rx {
                 }
                 let mut payload = vec![0u8; len];
                 if len > 0
-                    && !matches!(tokio::time::timeout(patient, self.rd.read_exact(&mut payload)).await, Ok(Ok(_)))
+                    && !matches!(
+                        tokio::time::timeout(patient, self.rd.read_exact(&mut payload)).await,
+                        Ok(Ok(_))
+                    )
                 {
                     return None;
                 }
@@ -771,7 +844,10 @@ impl Rx {
                     return None;
                 }
                 let mut sealed = vec![0u8; len];
-                if !matches!(tokio::time::timeout(patient, self.rd.read_exact(&mut sealed)).await, Ok(Ok(_))) {
+                if !matches!(
+                    tokio::time::timeout(patient, self.rd.read_exact(&mut sealed)).await,
+                    Ok(Ok(_))
+                ) {
                     return None;
                 }
                 if !open.open(&mut sealed) || sealed.is_empty() {
@@ -859,7 +935,11 @@ mod tests {
 
     #[test]
     fn messages_survive_encoding() {
-        let m = Message::new(7, json!({ "op": "put", "path": "chats/a.jsonl" }), vec![1, 2, 3, 0, 255]);
+        let m = Message::new(
+            7,
+            json!({ "op": "put", "path": "chats/a.jsonl" }),
+            vec![1, 2, 3, 0, 255],
+        );
         let back = decode(encode(&m)).unwrap();
         assert_eq!(back.id, 7);
         assert_eq!(back.op(), "put");
@@ -887,9 +967,20 @@ mod tests {
         assert_eq!(no.error(), "changed");
     }
 
-    fn start_test(sock: TcpStream, silence: Duration, link: Link) -> (Sender, mpsc::Receiver<Message>) {
-        let tasks: &'static mut tokio::task::JoinSet<()> = Box::leak(Box::new(tokio::task::JoinSet::new()));
-        start(tasks, tokio_util::sync::CancellationToken::new(), sock, silence, link)
+    fn start_test(
+        sock: TcpStream,
+        silence: Duration,
+        link: Link,
+    ) -> (Sender, mpsc::Receiver<Message>) {
+        let tasks: &'static mut tokio::task::JoinSet<()> =
+            Box::leak(Box::new(tokio::task::JoinSet::new()));
+        start(
+            tasks,
+            tokio_util::sync::CancellationToken::new(),
+            sock,
+            silence,
+            link,
+        )
     }
 
     async fn pair() -> (TcpStream, TcpStream) {
@@ -899,17 +990,41 @@ mod tests {
         (c.unwrap(), s.unwrap().0)
     }
 
-    async fn linked(secure: bool) -> ((Sender, mpsc::Receiver<Message>), (Sender, mpsc::Receiver<Message>), Option<[u8; 32]>, Option<[u8; 32]>) {
+    async fn linked(
+        secure: bool,
+    ) -> (
+        (Sender, mpsc::Receiver<Message>),
+        (Sender, mpsc::Receiver<Message>),
+        Option<[u8; 32]>,
+        Option<[u8; 32]>,
+    ) {
         let (mut c, mut s) = pair().await;
-        let (hc, hs) = tokio::join!(client_handshake(&mut c, secure), server_handshake(&mut s, secure));
+        let (hc, hs) = tokio::join!(
+            client_handshake(&mut c, secure),
+            server_handshake(&mut s, secure)
+        );
         let (lc, ls) = (hc.unwrap(), hs.unwrap());
         let (bc, bs) = (lc.binding(), ls.binding());
         // Leaked per test link: the loops end when their sockets close.
-        let tc: &'static mut tokio::task::JoinSet<()> = Box::leak(Box::new(tokio::task::JoinSet::new()));
-        let ts: &'static mut tokio::task::JoinSet<()> = Box::leak(Box::new(tokio::task::JoinSet::new()));
+        let tc: &'static mut tokio::task::JoinSet<()> =
+            Box::leak(Box::new(tokio::task::JoinSet::new()));
+        let ts: &'static mut tokio::task::JoinSet<()> =
+            Box::leak(Box::new(tokio::task::JoinSet::new()));
         (
-            start(tc, tokio_util::sync::CancellationToken::new(), c, Duration::from_secs(2), lc),
-            start(ts, tokio_util::sync::CancellationToken::new(), s, Duration::from_secs(2), ls),
+            start(
+                tc,
+                tokio_util::sync::CancellationToken::new(),
+                c,
+                Duration::from_secs(2),
+                lc,
+            ),
+            start(
+                ts,
+                tokio_util::sync::CancellationToken::new(),
+                s,
+                Duration::from_secs(2),
+                ls,
+            ),
             bc,
             bs,
         )
@@ -953,13 +1068,23 @@ mod tests {
         let addr = l.local_addr().unwrap();
         let (c, s) = tokio::join!(TcpStream::connect(addr), l.accept());
         let (mut c, mut s) = (c.unwrap(), s.unwrap().0);
-        let (hc, hs) = tokio::join!(client_handshake(&mut c, true), server_handshake(&mut s, true));
+        let (hc, hs) = tokio::join!(
+            client_handshake(&mut c, true),
+            server_handshake(&mut s, true)
+        );
         let (lc, _ls) = (hc.unwrap(), hs.unwrap());
         let (ctx, _crx) = start_test(c, Duration::from_secs(2), lc);
-        assert!(ctx.send(Message::new(1, json!({ "op": "secret-op-name" }), b"secret body".to_vec())));
+        assert!(ctx.send(Message::new(
+            1,
+            json!({ "op": "secret-op-name" }),
+            b"secret body".to_vec()
+        )));
         tokio::time::sleep(Duration::from_millis(200)).await;
         let mut seen = vec![0u8; 4096];
-        let n = tokio::time::timeout(Duration::from_secs(1), s.read(&mut seen)).await.unwrap().unwrap();
+        let n = tokio::time::timeout(Duration::from_secs(1), s.read(&mut seen))
+            .await
+            .unwrap()
+            .unwrap();
         let text = String::from_utf8_lossy(&seen[..n]).to_string();
         assert!(n > 0);
         assert!(!text.contains("secret"));
@@ -968,7 +1093,10 @@ mod tests {
     #[tokio::test]
     async fn a_frame_not_sealed_with_the_key_ends_the_link() {
         let (mut c, mut s) = pair().await;
-        let (hc, hs) = tokio::join!(client_handshake(&mut c, true), server_handshake(&mut s, true));
+        let (hc, hs) = tokio::join!(
+            client_handshake(&mut c, true),
+            server_handshake(&mut s, true)
+        );
         hc.unwrap();
         let (_stx, mut srx) = start_test(s, Duration::from_secs(2), hs.unwrap());
         // The right shape (length, then bytes), but not made with the key.
@@ -982,10 +1110,20 @@ mod tests {
     async fn encrypted_and_plain_peers_tell_each_other_apart() {
         // Encrypted client, plain server.
         let (mut c, mut s) = pair().await;
-        let (hc, hs) = tokio::join!(client_handshake(&mut c, true), server_handshake(&mut s, false));
-        assert_eq!(hs.err(), Some(Refusal::Mismatch { client_encrypted: true }));
+        let (hc, hs) = tokio::join!(
+            client_handshake(&mut c, true),
+            server_handshake(&mut s, false)
+        );
+        assert_eq!(
+            hs.err(),
+            Some(Refusal::Mismatch {
+                client_encrypted: true
+            })
+        );
         let e = hc.err().unwrap();
-        let m = e.downcast_ref::<EncryptionMismatch>().expect("a mismatch, not a vague failure");
+        let m = e
+            .downcast_ref::<EncryptionMismatch>()
+            .expect("a mismatch, not a vague failure");
         assert!(m.client_encrypted);
         let text = m.explain("10.0.0.5:7878");
         assert!(text.contains("10.0.0.5:7878"));
@@ -993,10 +1131,20 @@ mod tests {
         assert!(text.contains("runs with `encrypted: false`"));
         // Plain client, encrypted server.
         let (mut c, mut s) = pair().await;
-        let (hc, hs) = tokio::join!(client_handshake(&mut c, false), server_handshake(&mut s, true));
-        assert_eq!(hs.err(), Some(Refusal::Mismatch { client_encrypted: false }));
+        let (hc, hs) = tokio::join!(
+            client_handshake(&mut c, false),
+            server_handshake(&mut s, true)
+        );
+        assert_eq!(
+            hs.err(),
+            Some(Refusal::Mismatch {
+                client_encrypted: false
+            })
+        );
         let e = hc.err().unwrap();
-        let m = e.downcast_ref::<EncryptionMismatch>().expect("a mismatch, not a vague failure");
+        let m = e
+            .downcast_ref::<EncryptionMismatch>()
+            .expect("a mismatch, not a vague failure");
         assert!(!m.client_encrypted);
         let text = m.explain("10.0.0.5:7878");
         assert!(text.contains("this device has `encrypted: false`"));
@@ -1006,9 +1154,13 @@ mod tests {
     #[tokio::test]
     async fn a_mismatch_is_logged_on_the_server_and_a_stray_peer_is_not_a_mismatch() {
         let said = |r: Refusal| r.describe().unwrap_or_default();
-        let a = said(Refusal::Mismatch { client_encrypted: true });
+        let a = said(Refusal::Mismatch {
+            client_encrypted: true,
+        });
         assert!(a.contains("encryption mismatch") && a.contains("`sync: encrypted: false`"));
-        let b = said(Refusal::Mismatch { client_encrypted: false });
+        let b = said(Refusal::Mismatch {
+            client_encrypted: false,
+        });
         assert!(b.contains("encryption mismatch") && b.contains("`sync: encrypted: true`"));
         assert!(said(Refusal::NotTarpi).contains("not a tarpi"));
         // A peer that connects and leaves (a port check) is not worth a line.
@@ -1016,12 +1168,20 @@ mod tests {
 
         // HTTP on the port is "not tarpi", not a mismatch.
         let (mut c, mut s) = pair().await;
-        c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
-        assert_eq!(server_handshake(&mut s, true).await.err(), Some(Refusal::NotTarpi));
+        c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(
+            server_handshake(&mut s, true).await.err(),
+            Some(Refusal::NotTarpi)
+        );
         // Connecting and closing without a word is `Failed`.
         let (c, mut s) = pair().await;
         drop(c);
-        assert_eq!(server_handshake(&mut s, true).await.err(), Some(Refusal::Failed));
+        assert_eq!(
+            server_handshake(&mut s, true).await.err(),
+            Some(Refusal::Failed)
+        );
     }
 
     #[test]
@@ -1097,7 +1257,9 @@ mod tests {
     #[tokio::test]
     async fn http_is_refused_with_an_explanation() {
         let (mut c, mut s) = pair().await;
-        c.write_all(b"GET /v1/ping HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        c.write_all(b"GET /v1/ping HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
         assert!(server_handshake(&mut s, false).await.is_err());
         let mut got = vec![0u8; 64];
         let n = c.read(&mut got).await.unwrap();
@@ -1124,7 +1286,9 @@ mod tests {
         // A stall well past the old 300 ms limit (wifi hiccup, busy phone).
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let m = Message::new(9, json!({ "op": "ping" }), b"after the stall".to_vec());
-        s.write_all(&plain_frame(K_LAST, &encode(&m))).await.unwrap();
+        s.write_all(&plain_frame(K_LAST, &encode(&m)))
+            .await
+            .unwrap();
         let got = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("the message after the stall arrives")
@@ -1151,4 +1315,3 @@ mod tests {
         assert_eq!(got.id, 4);
     }
 }
-

@@ -66,7 +66,12 @@ impl ActiveModal {
 
     /// The area this window draws into: the modal area, or the whole screen
     /// for the start-up character picker.
-    pub fn rect(self, modal: ratatui::layout::Rect, screen: ratatui::layout::Rect, startup_pick: bool) -> ratatui::layout::Rect {
+    pub fn rect(
+        self,
+        modal: ratatui::layout::Rect,
+        screen: ratatui::layout::Rect,
+        startup_pick: bool,
+    ) -> ratatui::layout::Rect {
         match self {
             ActiveModal::Picker if startup_pick => screen,
             _ => modal,
@@ -97,7 +102,6 @@ pub struct Windows {
     /// Filter typed into the searchable help overlay.
     help_query: String,
 }
-
 
 impl Windows {
     pub fn import_ask(&self) -> Option<&ImportAsk> {
@@ -359,10 +363,7 @@ mod tests {
     }
 
     fn picker() -> (PickKind, Picker) {
-        (
-            PickKind::Chats,
-            Picker::new("chats", Vec::new()),
-        )
+        (PickKind::Chats, Picker::new("chats", Vec::new()))
     }
 
     #[test]
@@ -385,13 +386,7 @@ mod tests {
             Some(ActiveModal::Picker),
             "a picker sits above the prompt window"
         );
-        w.set_pos_edit(Some(PosEdit::new(
-            "p".into(),
-            "P".into(),
-            0,
-            2,
-            0,
-        )));
+        w.set_pos_edit(Some(PosEdit::new("p".into(), "P".into(), 0, 2, 0)));
         assert_eq!(w.active_modal(), Some(ActiveModal::PosEdit));
         let mut input = Input::default();
         input.insert_str("x");

@@ -1,22 +1,22 @@
 //! The choose-one windows: `/chars`, `/chats` and the start-up character
 //! window.
 
+use super::charstore;
+use super::chat;
+use super::chatstore;
+use super::ui;
 use super::App;
 use super::Exit;
 use super::KeyCode;
 use super::KeyEvent;
 use super::KeyModifiers;
-use super::NEW_CHAT;
-use super::NEW_PERSONA;
-use super::NEW_SYSPROMPT;
 use super::PickAction;
 use super::PickItem;
 use super::PickKind;
 use super::Picker;
-use super::charstore;
-use super::chat;
-use super::chatstore;
-use super::ui;
+use super::NEW_CHAT;
+use super::NEW_PERSONA;
+use super::NEW_SYSPROMPT;
 
 impl App {
     /// Start-up: the character window over an empty screen (see `startup_pick`).
@@ -81,13 +81,16 @@ impl App {
     /// `/chats`: open, create or delete a chat of this character.
     pub(super) async fn open_chats_picker(&mut self) {
         let stamp = self.stamp();
-        let mut chats = match chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
-            Ok(c) => c,
-            Err(e) => {
-                self.set_status(format!("{:#}", e), true);
-                return;
-            }
-        };
+        let mut chats =
+            match chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar())
+                .await
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    self.set_status(format!("{:#}", e), true);
+                    return;
+                }
+            };
         if !self.stamp_current(&stamp) {
             return;
         }
@@ -122,7 +125,9 @@ impl App {
             });
         }
         let title = format!("chats of {}", self.chat_session.character.name);
-        self.ui.windows.set_picker(Some((PickKind::Chats, Picker::new(title, items))));
+        self.ui
+            .windows
+            .set_picker(Some((PickKind::Chats, Picker::new(title, items))));
     }
 
     pub(super) async fn picker_action(&mut self, act: PickAction) {
@@ -248,9 +253,13 @@ impl App {
             1 => " and its 1 chat".to_string(),
             n => format!(" and its {} chats", n),
         };
-        let card_gone = charstore::get_async(&self.runtime.services, avatar).await.is_err();
+        let card_gone = charstore::get_async(&self.runtime.services, avatar)
+            .await
+            .is_err();
         if card_gone {
-            self.runtime.services.report(format!("deleted character {}{}", name, what));
+            self.runtime
+                .services
+                .report(format!("deleted character {}{}", name, what));
         }
         match (outcome, current) {
             (Ok(()), true) => {
@@ -272,7 +281,7 @@ impl App {
                 }
                 if current && card_gone {
                     self.ui.windows.set_picker(None);
-                    self.ui.exit_note = Some(msg.clone());
+                    self.ui.exit_note = Some(msg);
                 } else if let Some((_, p)) = self.ui.windows.picker_mut() {
                     if card_gone {
                         p.remove(avatar);
@@ -288,7 +297,8 @@ impl App {
         // The open chat is the only one left: delete it (and its hidden
         // `_before-summary` copies) and go back to the `choose a character` window.
         let only_one = self
-            .ui.windows
+            .ui
+            .windows
             .picker()
             .map(|(_, p)| p.items.iter().filter(|i| i.deletable).count() == 1)
             .unwrap_or(false);
@@ -314,7 +324,13 @@ impl App {
                 true,
             )
         } else {
-            match chatstore::delete_async(&self.runtime.services, self.chat_session.chat.avatar(), key).await {
+            match chatstore::delete_async(
+                &self.runtime.services,
+                self.chat_session.chat.avatar(),
+                key,
+            )
+            .await
+            {
                 Ok(()) => {
                     if let Some((_, p)) = self.ui.windows.picker_mut() {
                         p.remove(key);
@@ -335,7 +351,11 @@ impl App {
     pub(super) async fn on_pick_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let big = if k.modifiers.contains(KeyModifiers::SHIFT) { 10 } else { 1 };
+        let big = if k.modifiers.contains(KeyModifiers::SHIFT) {
+            10
+        } else {
+            1
+        };
         let mut cancel = false;
         {
             let Some(c) = self.ui.windows.card_modal_mut() else {

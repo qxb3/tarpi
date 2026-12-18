@@ -54,9 +54,7 @@ fn select_label(s: &Sess, label: &str, down: bool) -> bool {
             return true;
         }
         s.key(if down { "Down" } else { "Up" });
-        let moved = wait_until(Duration::from_millis(400), || {
-            selected_line(s) != before
-        });
+        let moved = wait_until(Duration::from_millis(400), || selected_line(s) != before);
         if !moved {
             return has_selected(s, label);
         }
@@ -110,14 +108,22 @@ pub fn sc_api_controls() {
         "",
     );
     type_line(&s, "/api");
-    check(s.wait_for("Connections", "api opens"), "/api opens the manager");
-    check(select_label(&s, "Temperature", true), "Temperature row selected with Down");
+    check(
+        s.wait_for("Connections", "api opens"),
+        "/api opens the manager",
+    );
+    check(
+        select_label(&s, "Temperature", true),
+        "Temperature row selected with Down",
+    );
 
     // Drag the slider with the mouse: it must move the value in the UI, not
     // just draw a knob. On the 100-column layout the track cells are 60..99.
     let row = screen_row(&s, "Temperature").expect("Temperature row visible");
     check(
-        line_containing(&s, "Temperature").unwrap_or_default().contains("0.80"),
+        line_containing(&s, "Temperature")
+            .unwrap_or_default()
+            .contains("0.80"),
         "temperature starts at its default 0.80",
     );
     s.drag(60, row, 80);
@@ -140,15 +146,30 @@ pub fn sc_api_controls() {
 
     // Keyboard stepping: Home = min, Right = one step, Left back, End = max.
     s.key("Home");
-    check(wait_row(&s, "Temperature", "0.00"), "Home jumps the slider to 0.00");
+    check(
+        wait_row(&s, "Temperature", "0.00"),
+        "Home jumps the slider to 0.00",
+    );
     s.key("Right");
-    check(wait_row(&s, "Temperature", "0.01"), "Right steps the slider to 0.01");
+    check(
+        wait_row(&s, "Temperature", "0.01"),
+        "Right steps the slider to 0.01",
+    );
     s.key("Left");
-    check(wait_row(&s, "Temperature", "0.00"), "Left steps the slider back to 0.00");
+    check(
+        wait_row(&s, "Temperature", "0.00"),
+        "Left steps the slider back to 0.00",
+    );
     s.key("End");
-    check(wait_row(&s, "Temperature", "5.00"), "End jumps the slider to 5.00");
+    check(
+        wait_row(&s, "Temperature", "5.00"),
+        "End jumps the slider to 5.00",
+    );
     s.key("Left");
-    check(wait_row(&s, "Temperature", "4.99"), "Left steps back from the maximum");
+    check(
+        wait_row(&s, "Temperature", "4.99"),
+        "Left steps back from the maximum",
+    );
 
     // Enter opens the exact-value editor; Ctrl+U clears, typed number commits.
     s.key("Enter");
@@ -185,8 +206,14 @@ pub fn sc_api_controls() {
     );
 
     // Toggle a boolean via mouse click, then Enter, then save off.
-    check(select_label(&s, "Stream reply", false), "Stream reply row selected with Up");
-    check(wait_row(&s, "Stream reply", "[x]"), "stream toggle starts [x]");
+    check(
+        select_label(&s, "Stream reply", false),
+        "Stream reply row selected with Up",
+    );
+    check(
+        wait_row(&s, "Stream reply", "[x]"),
+        "stream toggle starts [x]",
+    );
     let toggle_row = screen_row(&s, "Stream reply").expect("Stream reply row visible");
     s.click(40, toggle_row);
     check(
@@ -199,7 +226,10 @@ pub fn sc_api_controls() {
         "Enter on a toggle row switches it back to [x]",
     );
     s.click(40, toggle_row);
-    check(wait_row(&s, "Stream reply", "[ ]"), "click toggles stream off again");
+    check(
+        wait_row(&s, "Stream reply", "[ ]"),
+        "click toggles stream off again",
+    );
     send(&s, "s", 0.2);
     check(
         wait_file(&cfg, "api.yaml", "stream: false"),
@@ -208,7 +238,10 @@ pub fn sc_api_controls() {
     s.capture("api-toggle-and-saved");
 
     // Editing a text connection row (Address): Enter, clear, type, commit.
-    check(select_label(&s, "Address", false), "Address row selected with Up");
+    check(
+        select_label(&s, "Address", false),
+        "Address row selected with Up",
+    );
     s.key("Enter");
     check(
         s.wait_for("Address:", "address editor"),
@@ -230,7 +263,8 @@ pub fn sc_api_controls() {
     // Applying a built-in preset changes several controls at once.
     s.key("p");
     check(
-        s.wait_for_any(&["Creative", "Presets"], "api presets picker").is_some(),
+        s.wait_for_any(&["Creative", "Presets"], "api presets picker")
+            .is_some(),
         "p opens the API sampler-preset picker",
     );
     s.key("Down");
@@ -241,12 +275,19 @@ pub fn sc_api_controls() {
     );
     s.key("q");
     check(
-        s.wait_for_any(&["Save changes?", "discard"], "unsaved quit ask").is_some(),
+        s.wait_for_any(&["Save changes?", "discard"], "unsaved quit ask")
+            .is_some(),
         "q with unsaved API changes asks first",
     );
     s.key("n");
-    check(s.wait_for("SEND", "back after api"), "discarding changes returns to chat");
-    check(s.alive(), "tarpi still alive after API interaction scenario");
+    check(
+        s.wait_for("SEND", "back after api"),
+        "discarding changes returns to chat",
+    );
+    check(
+        s.alive(),
+        "tarpi still alive after API interaction scenario",
+    );
     s.stop();
 }
 
@@ -263,12 +304,18 @@ pub fn sc_formatting_controls() {
         "",
     );
     type_line(&s, "/formatting");
-    check(s.wait_for("Story string", "formatting opens"), "/formatting opens");
+    check(
+        s.wait_for("Story string", "formatting opens"),
+        "/formatting opens",
+    );
     check(has_selected(&s, "Story string"), "first row selected");
 
     // Choice row: Right / Left step through values and update the header.
     s.key("Down");
-    check(has_selected(&s, "Story string position"), "Down selects Story string position");
+    check(
+        has_selected(&s, "Story string position"),
+        "Down selects Story string position",
+    );
     check(
         line_containing(&s, "Story string position").is_some_and(|l| l.contains("prompt")),
         "Story string position starts at prompt",
@@ -291,20 +338,30 @@ pub fn sc_formatting_controls() {
 
     // Undo (u) takes back the last change.
     s.key("Right");
-    check(wait_row(&s, "Story string position", "chat"), "Right changes to chat again");
+    check(
+        wait_row(&s, "Story string position", "chat"),
+        "Right changes to chat again",
+    );
     s.key("u");
-    check(wait_row(&s, "Story string position", "prompt"), "u undoes the choice change");
+    check(
+        wait_row(&s, "Story string position", "prompt"),
+        "u undoes the choice change",
+    );
 
     // Text value editor (NORMAL vim mode -> x deletes, i inserts, Enter accepts).
     s.key("Down");
-    check(has_selected(&s, "Story string depth"), "Down selects Story string depth");
+    check(
+        has_selected(&s, "Story string depth"),
+        "Down selects Story string depth",
+    );
     check(
         line_containing(&s, "Story string depth").is_some_and(|l| l.contains(" 1")),
         "Story string depth starts at 1",
     );
     s.key("Enter");
     check(
-        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "depth editor").is_some(),
+        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "depth editor")
+            .is_some(),
         "Enter opens the depth text editor",
     );
     s.key("x");
@@ -318,15 +375,27 @@ pub fn sc_formatting_controls() {
 
     // Choice row again: role; test stepping and wrapping.
     s.key("Down");
-    check(has_selected(&s, "Story string role"), "Down selects Story string role");
+    check(
+        has_selected(&s, "Story string role"),
+        "Down selects Story string role",
+    );
     s.key("Right");
-    check(wait_row(&s, "Story string role", "user"), "Right steps role to user");
+    check(
+        wait_row(&s, "Story string role", "user"),
+        "Right steps role to user",
+    );
     s.key("Left");
-    check(wait_row(&s, "Story string role", "system"), "Left steps role back to system");
+    check(
+        wait_row(&s, "Story string role", "system"),
+        "Left steps role back to system",
+    );
 
     // Toggle via Space and via double mouse click, leaving it back at default.
     s.key("Down");
-    check(has_selected(&s, "Always add the name"), "Down selects Always add the name");
+    check(
+        has_selected(&s, "Always add the name"),
+        "Down selects Always add the name",
+    );
     check(
         line_containing(&s, "Always add the name").is_some_and(|l| l.contains("[x] on")),
         "Always add the name starts on",
@@ -346,7 +415,9 @@ pub fn sc_formatting_controls() {
     let stop_row = screen_row(&s, "Stop on separators").expect("Stop on separators visible");
     s.click(20, stop_row);
     check(
-        wait_until(Duration::from_secs(3), || has_selected(&s, "Stop on separators")),
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Stop on separators")
+        }),
         "clicking a formatting row selects it",
     );
     check(
@@ -365,7 +436,10 @@ pub fn sc_formatting_controls() {
     );
 
     // Choice row: Example messages; leave it on "always include" for saving.
-    check(select_label(&s, "Example messages", false), "Example messages row selected");
+    check(
+        select_label(&s, "Example messages", false),
+        "Example messages row selected",
+    );
     s.key("Right");
     check(
         wait_row(&s, "Example messages", "always include"),
@@ -380,20 +454,30 @@ pub fn sc_formatting_controls() {
     );
     s.key("Tab");
     check(
-        wait_until(Duration::from_secs(3), || has_selected(&s, "Trim unfinished")),
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Trim unfinished")
+        }),
         "Tab jumps to the Reply section's first field",
     );
     s.key("Tab");
     check(
-        wait_until(Duration::from_secs(3), || has_selected(&s, "Preset display")),
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Preset display")
+        }),
         "Tab jumps to the Display section's first field",
     );
 
     // Display selectors / streaming speed.
     s.key("Right");
-    check(wait_row(&s, "Preset display", "raw"), "Preset display steps to raw");
+    check(
+        wait_row(&s, "Preset display", "raw"),
+        "Preset display steps to raw",
+    );
     s.key("Down");
-    check(has_selected(&s, "Thinking blocks"), "Down selects Thinking blocks");
+    check(
+        has_selected(&s, "Thinking blocks"),
+        "Down selects Thinking blocks",
+    );
     check(
         line_containing(&s, "Thinking blocks").is_some_and(|l| l.contains("collapsed")),
         "Thinking blocks starts collapsed",
@@ -404,7 +488,10 @@ pub fn sc_formatting_controls() {
         "Right changes Thinking blocks to expanded",
     );
     s.key("Down");
-    check(has_selected(&s, "HTML/Markdown rendering"), "Down selects HTML/Markdown rendering");
+    check(
+        has_selected(&s, "HTML/Markdown rendering"),
+        "Down selects HTML/Markdown rendering",
+    );
     s.key("Right");
     check(
         wait_row(&s, "HTML/Markdown rendering", "strip"),
@@ -416,7 +503,10 @@ pub fn sc_formatting_controls() {
         "Right steps HTML/Markdown rendering to raw",
     );
     s.key("Down");
-    check(has_selected(&s, "Streaming speed"), "Down selects Streaming speed");
+    check(
+        has_selected(&s, "Streaming speed"),
+        "Down selects Streaming speed",
+    );
     check(
         line_containing(&s, "Streaming speed").is_some_and(|l| l.contains("0 tok/s")),
         "Streaming speed starts at 0 tok/s",
@@ -428,7 +518,8 @@ pub fn sc_formatting_controls() {
     );
     s.key("Enter");
     check(
-        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "speed editor").is_some(),
+        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "speed editor")
+            .is_some(),
         "Enter opens the streaming speed editor",
     );
     s.key("x");
@@ -444,7 +535,9 @@ pub fn sc_formatting_controls() {
     // Save and verify the file contains exactly the changed values.
     send(&s, "s", 0.2);
     check(
-        wait_until(Duration::from_secs(5), || cfg.join("formatting.yaml").exists()),
+        wait_until(Duration::from_secs(5), || {
+            cfg.join("formatting.yaml").exists()
+        }),
         "s writes formatting.yaml",
     );
     let saved = wait_until(Duration::from_secs(5), || {
@@ -455,7 +548,10 @@ pub fn sc_formatting_controls() {
             && t.contains("always include")
             && t.contains("streaming_speed: '12'")
     });
-    check(saved, "formatting.yaml has the edited selector, toggle, text and speed");
+    check(
+        saved,
+        "formatting.yaml has the edited selector, toggle, text and speed",
+    );
 
     // Reset row to default (r) and reset all (R) restore values in the UI.
     s.key("r");
@@ -465,19 +561,26 @@ pub fn sc_formatting_controls() {
     );
     s.key("R");
     check(
-        s.wait_for_any(&["Reset every setting", "Reset"], "reset all confirm").is_some(),
+        s.wait_for_any(&["Reset every setting", "Reset"], "reset all confirm")
+            .is_some(),
         "R asks before resetting every formatting setting",
     );
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(3), || !s.text().contains("Reset every setting"));
+    wait_for_state(&s, Duration::from_secs(3), || {
+        !s.text().contains("Reset every setting")
+    });
     // Leaving with unsaved changes asks first; discard returns to chat.
     s.key("q");
     check(
-        s.wait_for_any(&["Save changes?", "discard"], "quit confirm").is_some(),
+        s.wait_for_any(&["Save changes?", "discard"], "quit confirm")
+            .is_some(),
         "q with unsaved formatting changes asks first",
     );
     s.key("n");
-    check(s.wait_for("SEND", "back"), "discarding formatting changes returns to chat");
+    check(
+        s.wait_for("SEND", "back"),
+        "discarding formatting changes returns to chat",
+    );
     s.stop();
 }
 
@@ -494,8 +597,14 @@ pub fn sc_note_memory_pickers() {
         "",
     );
     type_line(&s, "/note");
-    check(s.wait_for("Position", "note form opens"), "/note opens the Author's Note form");
-    check(has_selected(&s, "Author's note"), "note text row selected first");
+    check(
+        s.wait_for("Position", "note form opens"),
+        "/note opens the Author's Note form",
+    );
+    check(
+        has_selected(&s, "Author's note"),
+        "note text row selected first",
+    );
 
     // Clicking a pick row selects it; Right/Left step its choices.
     let pos_row = screen_row(&s, "Position").expect("Position row visible");
@@ -569,7 +678,10 @@ pub fn sc_note_memory_pickers() {
     s.key("Right");
     check(wait_row(&s, "Role", "user"), "Right steps Role to user");
     s.key("Right");
-    check(wait_row(&s, "Role", "assistant"), "Right steps Role to assistant");
+    check(
+        wait_row(&s, "Role", "assistant"),
+        "Right steps Role to assistant",
+    );
     s.key("Left");
     check(wait_row(&s, "Role", "user"), "Left steps Role back to user");
 
@@ -604,20 +716,38 @@ pub fn sc_note_memory_pickers() {
         "s reports the note saved",
     );
     s.key("Esc");
-    check(s.wait_for("SEND", "note closes to chat"), "Esc leaves the note screen back to chat");
+    check(
+        s.wait_for("SEND", "note closes to chat"),
+        "Esc leaves the note screen back to chat",
+    );
     let meta = fixture::header(&cfg, "Tarpi", "Tarpi01")
         .get("chat_metadata")
         .cloned()
         .unwrap_or(Value::Null);
-    check(meta.get("note_position").and_then(|v| v.as_i64()) == Some(2), "note_position 2 (before) saved in chat metadata");
-    check(meta.get("note_depth").and_then(|v| v.as_i64()) == Some(12), "note_depth 12 saved in chat metadata");
-    check(meta.get("note_role").and_then(|v| v.as_i64()) == Some(1), "note_role 1 (user) saved in chat metadata");
-    check(meta.get("note_interval").and_then(|v| v.as_i64()) == Some(2), "note_interval 2 saved in chat metadata");
+    check(
+        meta.get("note_position").and_then(|v| v.as_i64()) == Some(2),
+        "note_position 2 (before) saved in chat metadata",
+    );
+    check(
+        meta.get("note_depth").and_then(|v| v.as_i64()) == Some(12),
+        "note_depth 12 saved in chat metadata",
+    );
+    check(
+        meta.get("note_role").and_then(|v| v.as_i64()) == Some(1),
+        "note_role 1 (user) saved in chat metadata",
+    );
+    check(
+        meta.get("note_interval").and_then(|v| v.as_i64()) == Some(2),
+        "note_interval 2 saved in chat metadata",
+    );
 
     // Vector memory form: toggling, numeric rows and role picker, saved to
     // vector-memory.yaml.
     type_line(&s, "/memory");
-    check(s.wait_for("Results", "memory form opens"), "/memory opens the vector memory form");
+    check(
+        s.wait_for("Results", "memory form opens"),
+        "/memory opens the vector memory form",
+    );
     check(
         wait_until(Duration::from_secs(3), || has_selected(&s, "Memory")),
         "Memory row selected first",
@@ -665,7 +795,10 @@ pub fn sc_note_memory_pickers() {
         "memory Depth starts at 4 messages",
     );
     s.key("Right");
-    check(wait_row(&s, "Depth", "5 messages"), "Right steps memory Depth to 5");
+    check(
+        wait_row(&s, "Depth", "5 messages"),
+        "Right steps memory Depth to 5",
+    );
 
     s.key("Down");
     check(has_selected(&s, "Role"), "Down selects memory Role");
@@ -679,14 +812,23 @@ pub fn sc_note_memory_pickers() {
         "s reports vector memory saved",
     );
     let yaml = read_file(&cfg, "vector-memory.yaml");
-    check(yaml.contains("enabled: true"), "vector-memory.yaml enabled: true");
+    check(
+        yaml.contains("enabled: true"),
+        "vector-memory.yaml enabled: true",
+    );
     check(yaml.contains("results: 7"), "vector-memory.yaml results: 7");
     check(yaml.contains("recent: 13"), "vector-memory.yaml recent: 13");
-    check(yaml.contains("min_score: 16"), "vector-memory.yaml min_score: 16");
+    check(
+        yaml.contains("min_score: 16"),
+        "vector-memory.yaml min_score: 16",
+    );
     check(yaml.contains("depth: 5"), "vector-memory.yaml depth: 5");
     check(yaml.contains("role: user"), "vector-memory.yaml role: user");
     s.key("Esc");
-    check(s.wait_for("SEND", "memory closes to chat"), "Esc leaves /memory back to chat");
+    check(
+        s.wait_for("SEND", "memory closes to chat"),
+        "Esc leaves /memory back to chat",
+    );
     s.stop();
 }
 
@@ -799,8 +941,7 @@ pub fn sc_persona_card_forms() {
     s.key("Enter");
     check(
         wait_until(Duration::from_secs(5), || {
-            s.text().contains("7 messages from the end")
-                || s.text().contains("position of") == false
+            s.text().contains("7 messages from the end") || !s.text().contains("position of")
         }),
         "Enter saves the position editor",
     );
@@ -810,30 +951,42 @@ pub fn sc_persona_card_forms() {
     });
     check(zed, "persona zed.yaml stores position 4, depth 7, role 1");
     s.key("Esc");
-    check(s.wait_for("SEND", "back after persona"), "Esc leaves the persona picker back to chat");
+    check(
+        s.wait_for("SEND", "back after persona"),
+        "Esc leaves the persona picker back to chat",
+    );
 
     // /char: edit the Description field and save to the card.
     type_line(&s, "/char");
-    check(s.wait_for("Description", "card form"), "/char opens the character card form");
+    check(
+        s.wait_for("Description", "card form"),
+        "/char opens the character card form",
+    );
     check(has_selected(&s, "Name"), "card form starts on Name");
     s.key("Down");
     check(has_selected(&s, "Description"), "Down selects Description");
     s.key("Enter");
     check(
-        s.wait_for_any(&["Ctrl+S accept", "Enter accept"], "description editor").is_some(),
+        s.wait_for_any(&["Ctrl+S accept", "Enter accept"], "description editor")
+            .is_some(),
         "Enter opens the Description editor",
     );
     s.key("i");
     send(&s, "CARDEDIT-XYZ ", 0.05);
     s.key("Ctrl+S");
     check(
-        wait_until(Duration::from_secs(5), || s.text().contains("saved to the character card")),
+        wait_until(Duration::from_secs(5), || {
+            s.text().contains("saved to the character card")
+        }),
         "Ctrl+S saves the edited Description",
     );
     let card = wait_until(Duration::from_secs(5), || {
         read_file(&cfg, "characters/Tarpi.json").contains("CARDEDIT-XYZ")
     });
-    check(card, "edited Description persisted to the character card file");
+    check(
+        card,
+        "edited Description persisted to the character card file",
+    );
 
     // Character's note sub-form: text + depth + role pick rows, saved to card.
     check(
@@ -846,12 +999,15 @@ pub fn sc_persona_card_forms() {
         "Enter opens the Character's note form",
     );
     check(
-        wait_until(Duration::from_secs(3), || has_selected(&s, "Character's note")),
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Character's note")
+        }),
         "Character's note text row selected first",
     );
     s.key("Enter");
     check(
-        s.wait_for_any(&["Ctrl+S accept", "Enter accept"], "note prompt editor").is_some(),
+        s.wait_for_any(&["Ctrl+S accept", "Enter accept"], "note prompt editor")
+            .is_some(),
         "Enter opens the note prompt editor",
     );
     s.key("i");
@@ -904,7 +1060,10 @@ pub fn sc_persona_card_forms() {
                         && dp.get("role").and_then(|v| v.as_str()) == Some("user")
                 })
     });
-    check(note_saved, "Character's note prompt, depth 5 and role user persisted to the card");
+    check(
+        note_saved,
+        "Character's note prompt, depth 5 and role user persisted to the card",
+    );
     s.stop();
 }
 
@@ -921,16 +1080,25 @@ pub fn sc_lore_controls() {
         "",
     );
     type_line(&s, "/lore");
-    check(s.wait_for("Stall Lore", "lore list"), "/lore lists the seeded book");
+    check(
+        s.wait_for("Stall Lore", "lore list"),
+        "/lore lists the seeded book",
+    );
     s.key("Enter");
-    check(s.wait_for("Scan depth", "book screen"), "Enter opens the lorebook's settings");
+    check(
+        s.wait_for("Scan depth", "book screen"),
+        "Enter opens the lorebook's settings",
+    );
     check(
         wait_until(Duration::from_secs(3), || has_selected(&s, "Name")),
         "book screen starts on the Name row",
     );
 
     // Book toggle "On for every chat" via Right/Left.
-    check(select_label(&s, "On for every chat", true), "On for every chat row selected");
+    check(
+        select_label(&s, "On for every chat", true),
+        "On for every chat row selected",
+    );
     check(
         line_containing(&s, "On for every chat").is_some_and(|l| l.contains("[x] on")),
         "On for every chat starts on",
@@ -997,7 +1165,8 @@ pub fn sc_lore_controls() {
     );
     s.key("Enter");
     check(
-        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "scan depth editor").is_some(),
+        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "scan depth editor")
+            .is_some(),
         "Enter opens the scan depth editor",
     );
     s.key("x");
@@ -1031,7 +1200,8 @@ pub fn sc_lore_controls() {
     );
     s.key("Enter");
     check(
-        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "token budget editor").is_some(),
+        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "token budget editor")
+            .is_some(),
         "Enter opens the token budget editor",
     );
     s.key("x");
@@ -1098,7 +1268,10 @@ pub fn sc_lore_controls() {
         "Right switches entry Enabled back on",
     );
     // Move through Keys, Secondary, Logic to Always on / Case / Position.
-    check(select_label(&s, "Always on", true), "Always on row selected");
+    check(
+        select_label(&s, "Always on", true),
+        "Always on row selected",
+    );
     check(
         selected_line(&s).is_some_and(|l| l.contains("[ ] off")),
         "Always on starts off",
@@ -1117,7 +1290,10 @@ pub fn sc_lore_controls() {
         }),
         "Left switches Always on back off",
     );
-    check(select_label(&s, "Case sensitive", true), "Case sensitive row selected");
+    check(
+        select_label(&s, "Case sensitive", true),
+        "Case sensitive row selected",
+    );
     s.key("Right");
     check(
         wait_until(Duration::from_secs(3), || {
@@ -1166,7 +1342,10 @@ pub fn sc_lore_controls() {
     s.key("Down");
     check(has_selected(&s, "Role"), "Down selects entry Role");
     s.key("Right");
-    check(wait_row(&s, "Role", "user"), "Right steps entry Role to user");
+    check(
+        wait_row(&s, "Role", "user"),
+        "Right steps entry Role to user",
+    );
     // Order: arrows move by 10.
     check(select_label(&s, "Order", true), "Order row selected");
     check(
@@ -1174,10 +1353,7 @@ pub fn sc_lore_controls() {
         "entry Order starts at 10",
     );
     s.key("Right");
-    check(
-        wait_row(&s, "Order", "20"),
-        "Right steps entry Order to 20",
-    );
+    check(wait_row(&s, "Order", "20"), "Right steps entry Order to 20");
     s.key("Left");
     check(
         wait_row(&s, "Order", "10"),
@@ -1188,12 +1364,20 @@ pub fn sc_lore_controls() {
     // Save and verify the file behind the UI.
     send(&s, "s", 0.2);
     check(
-        s.wait_for_any(&["saved: chats use it", "saved"], "lore saved").is_some(),
+        s.wait_for_any(&["saved: chats use it", "saved"], "lore saved")
+            .is_some(),
         "s reports the lorebook saved",
     );
-    let data: Value = serde_json::from_str(&read_file(&cfg, "lorebooks/stall.json")).unwrap_or(Value::Null);
-    let tarpi = data.pointer("/extensions/tarpi").cloned().unwrap_or(Value::Null);
-    check(tarpi.get("active").and_then(|v| v.as_bool()) == Some(false), "book active false saved");
+    let data: Value =
+        serde_json::from_str(&read_file(&cfg, "lorebooks/stall.json")).unwrap_or(Value::Null);
+    let tarpi = data
+        .pointer("/extensions/tarpi")
+        .cloned()
+        .unwrap_or(Value::Null);
+    check(
+        tarpi.get("active").and_then(|v| v.as_bool()) == Some(false),
+        "book active false saved",
+    );
     check(
         tarpi
             .get("characters")
@@ -1201,25 +1385,58 @@ pub fn sc_lore_controls() {
             .is_some_and(|a| a.iter().any(|x| x.as_str().unwrap_or("").contains("Tarpi"))),
         "book On for character Tarpi saved",
     );
-    check(data.get("scan_depth").and_then(|v| v.as_i64()) == Some(9), "scan_depth 9 saved");
-    check(data.get("token_budget").and_then(|v| v.as_i64()) == Some(500), "token_budget 500 saved");
+    check(
+        data.get("scan_depth").and_then(|v| v.as_i64()) == Some(9),
+        "scan_depth 9 saved",
+    );
+    check(
+        data.get("token_budget").and_then(|v| v.as_i64()) == Some(500),
+        "token_budget 500 saved",
+    );
     let entry = data
         .get("entries")
         .and_then(|v| v.as_array())
         .and_then(|a| a.first())
         .cloned()
         .unwrap_or(Value::Null);
-    check(entry.get("enabled").and_then(|v| v.as_bool()) == Some(true), "entry enabled saved");
-    check(entry.get("constant").and_then(|v| v.as_bool()) == Some(false), "entry Always on false saved");
-    check(entry.get("case_sensitive").and_then(|v| v.as_bool()) == Some(false), "entry Case sensitive false saved");
-    check(entry.pointer("/extensions/position").and_then(|v| v.as_i64()) == Some(4), "entry Position depth (4) saved");
-    check(entry.pointer("/extensions/depth").and_then(|v| v.as_i64()) == Some(5), "entry Depth 5 saved");
-    check(entry.pointer("/extensions/role").and_then(|v| v.as_i64()) == Some(1), "entry Role user (1) saved");
-    check(entry.get("insertion_order").and_then(|v| v.as_i64()) == Some(10), "entry Order 10 saved");
+    check(
+        entry.get("enabled").and_then(|v| v.as_bool()) == Some(true),
+        "entry enabled saved",
+    );
+    check(
+        entry.get("constant").and_then(|v| v.as_bool()) == Some(false),
+        "entry Always on false saved",
+    );
+    check(
+        entry.get("case_sensitive").and_then(|v| v.as_bool()) == Some(false),
+        "entry Case sensitive false saved",
+    );
+    check(
+        entry
+            .pointer("/extensions/position")
+            .and_then(|v| v.as_i64())
+            == Some(4),
+        "entry Position depth (4) saved",
+    );
+    check(
+        entry.pointer("/extensions/depth").and_then(|v| v.as_i64()) == Some(5),
+        "entry Depth 5 saved",
+    );
+    check(
+        entry.pointer("/extensions/role").and_then(|v| v.as_i64()) == Some(1),
+        "entry Role user (1) saved",
+    );
+    check(
+        entry.get("insertion_order").and_then(|v| v.as_i64()) == Some(10),
+        "entry Order 10 saved",
+    );
     s.key("q");
     s.key("q");
     s.key("q");
-    check(s.wait_for("SEND", "back to chat after lore"), "leaving /lore returns to chat");
+    check(
+        s.wait_for("SEND", "back to chat after lore"),
+        "leaving /lore returns to chat",
+    );
     s.stop();
 }
 
@@ -1260,7 +1477,10 @@ pub fn sc_chat_mouse_keys() {
         &["Tarpi", "Tarpi01"],
         "",
     );
-    check(s.wait_for("Hello image", "chat opens"), "chat opens with the seeded message");
+    check(
+        s.wait_for("Hello image", "chat opens"),
+        "chat opens with the seeded message",
+    );
     check(
         wait_until(Duration::from_secs(10), || s.text().contains('\u{2580}')),
         "inline Markdown image renders as half-block cells",
@@ -1298,7 +1518,8 @@ pub fn sc_chat_mouse_keys() {
     let msg_row = screen_row(&s, "Hello image").expect("message row visible");
     s.click(12, msg_row);
     check(
-        s.wait_for_any_timeout(&["Save", "saving"], Duration::from_secs(5), "edit composer").is_some(),
+        s.wait_for_any_timeout(&["Save", "saving"], Duration::from_secs(5), "edit composer")
+            .is_some(),
         "clicking the message opens it in the composer for editing",
     );
     s.send_settle("!", Duration::from_millis(40));
@@ -1422,7 +1643,10 @@ pub fn sc_search_and_button_hover() {
         .unwrap_or_default()
         .to_string();
     let result_col = char_col(&result_line, "#25").expect("second result label");
-    s.mouse_move((result_col + 1) as u16, (result_row.unwrap_or(0) + 1) as u16);
+    s.mouse_move(
+        (result_col + 1) as u16,
+        (result_row.unwrap_or(0) + 1) as u16,
+    );
     check(
         wait_until(Duration::from_secs(3), || {
             hovered_cells(&s).iter().any(|c| c == "#")
@@ -1531,7 +1755,9 @@ pub fn sc_search_and_button_hover() {
     s.capture("composer-send-hover");
     s.mouse_move(1, 1);
     check(
-        wait_until(Duration::from_secs(3), || !hovered_cells(&s).iter().any(|c| c == "S")),
+        wait_until(Duration::from_secs(3), || {
+            !hovered_cells(&s).iter().any(|c| c == "S")
+        }),
         "moving away clears the button highlight",
     );
 
@@ -1566,7 +1792,10 @@ pub fn sc_search_and_button_hover() {
 
     // Picker rows are clickable elements too.
     type_line(&s, "/chars");
-    check(s.wait_for("characters", "chars picker"), "/chars opens its picker");
+    check(
+        s.wait_for("characters", "chars picker"),
+        "/chars opens its picker",
+    );
     let picker_row = s.text().lines().position(|l| l.contains("Tarpi"));
     let picker_line = s
         .text()
@@ -1575,7 +1804,10 @@ pub fn sc_search_and_button_hover() {
         .unwrap_or_default()
         .to_string();
     let picker_col = char_col(&picker_line, "Tarpi").expect("picker row label");
-    s.mouse_move((picker_col + 1) as u16, (picker_row.unwrap_or(0) + 1) as u16);
+    s.mouse_move(
+        (picker_col + 1) as u16,
+        (picker_row.unwrap_or(0) + 1) as u16,
+    );
     check(
         wait_until(Duration::from_secs(3), || {
             hovered_cells(&s).iter().any(|c| c == "T")
@@ -1591,7 +1823,10 @@ pub fn sc_search_and_button_hover() {
 
     // Manager rows use the same interactive-row component.
     type_line(&s, "/api");
-    check(s.wait_for("Name", "api manager"), "/api opens with its setting rows");
+    check(
+        s.wait_for("Name", "api manager"),
+        "/api opens with its setting rows",
+    );
     let api_row = s.text().lines().position(|l| l.contains("Name"));
     let api_line = s
         .text()
@@ -1685,7 +1920,13 @@ pub fn sc_models_command() {
     s.capture("models-picker");
 
     // Ctrl+R refetches the list from the server.
-    mock.set_models(&["mock-model", "model-a", "model-b", "other", "refreshed-model"]);
+    mock.set_models(&[
+        "mock-model",
+        "model-a",
+        "model-b",
+        "other",
+        "refreshed-model",
+    ]);
     s.key("Ctrl+R");
     check(
         s.wait_for("refreshed-model", "models reloaded"),
@@ -1709,7 +1950,10 @@ pub fn sc_models_command() {
         s.wait_for("Pick a model", "models screen again"),
         "/models opens again",
     );
-    check(s.wait_for("model-b", "models loaded again"), "models load again");
+    check(
+        s.wait_for("model-b", "models loaded again"),
+        "models load again",
+    );
     send(&s, "b", 0.2);
     check(
         wait_for_state(&s, Duration::from_secs(3), || {
@@ -1735,8 +1979,14 @@ pub fn sc_models_command() {
 
     // The Model setting in /api shows the /models choice.
     type_line(&s, "/api");
-    check(s.wait_for("Connections", "api opens"), "/api opens the manager");
-    check(select_label(&s, "Model", true), "Model row selected in /api");
+    check(
+        s.wait_for("Connections", "api opens"),
+        "/api opens the manager",
+    );
+    check(
+        select_label(&s, "Model", true),
+        "Model row selected in /api",
+    );
     check(
         wait_row(&s, "Model", "model-b"),
         "the Model setting in /api shows the model picked in /models",
@@ -1792,7 +2042,10 @@ pub fn sc_api_models_per_connection() {
         "",
     );
     type_line(&s, "/api");
-    check(s.wait_for("Connections", "api opens"), "/api opens the manager");
+    check(
+        s.wait_for("Connections", "api opens"),
+        "/api opens the manager",
+    );
 
     // Load and cache the active connection's model list first.
     check(select_label(&s, "Model", true), "active Model row selected");
@@ -1832,9 +2085,15 @@ pub fn sc_api_models_per_connection() {
     );
 
     // Point it at the second mock server.
-    check(select_label(&s, "Address", true), "new connection Address row selected");
+    check(
+        select_label(&s, "Address", true),
+        "new connection Address row selected",
+    );
     s.key("Enter");
-    check(s.wait_for("Address:", "address editor"), "address editor opens");
+    check(
+        s.wait_for("Address:", "address editor"),
+        "address editor opens",
+    );
     s.key("Ctrl+U");
     send(&s, &format!("http://127.0.0.1:{}", added.port()), 0.05);
     s.key("Enter");
@@ -1844,9 +2103,15 @@ pub fn sc_api_models_per_connection() {
     );
 
     // Its model picker must show the new server's models, fetched from it.
-    check(select_label(&s, "Model", true), "new connection Model row selected");
+    check(
+        select_label(&s, "Model", true),
+        "new connection Model row selected",
+    );
     s.key("Enter");
-    check(s.wait_for("Pick a model", "new model picker"), "model picker opens");
+    check(
+        s.wait_for("Pick a model", "new model picker"),
+        "model picker opens",
+    );
     check(
         wait_until(Duration::from_secs(5), || {
             added.paths().iter().any(|p| p == "/v1/models")
@@ -2074,18 +2339,37 @@ pub fn sc_keybinds_all() {
         &["Tarpi", "Tarpi01"],
         "",
     );
-    check(wait_for_state(&s, Duration::from_secs(5), || s.text().contains("SEND") || s.text().contains("INSERT")), "chat ready");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("SEND") || s.text().contains("INSERT")
+        }),
+        "chat ready",
+    );
 
     // help / stop
     s.key("F12");
-    check(s.wait_for("Help", "help via F12"), "F12 (help) opens the help reference");
-    check(s.wait_for("F2", "help shows remapped keys"), "help shows the configured Send key");
+    check(
+        s.wait_for("Help", "help via F12"),
+        "F12 (help) opens the help reference",
+    );
+    check(
+        s.wait_for("F2", "help shows remapped keys"),
+        "help shows the configured Send key",
+    );
     s.key("F4");
-    check(wait_for_state(&s, Duration::from_secs(3), || !s.text().contains("Search  ")), "F4 closes help");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Search  ")
+        }),
+        "F4 closes help",
+    );
 
     // swipe_next / swipe_prev
     s.key("Ctrl+F");
-    check(s.wait_for("UNIQUE SECOND SWIPE", "swipe next"), "Ctrl+F (swipe_next) shows the next swipe");
+    check(
+        s.wait_for("UNIQUE SECOND SWIPE", "swipe next"),
+        "Ctrl+F (swipe_next) shows the next swipe",
+    );
     s.key("Ctrl+B");
     check(
         wait_for_state(&s, Duration::from_secs(5), || {
@@ -2096,11 +2380,15 @@ pub fn sc_keybinds_all() {
 
     // branch_next / branch_prev
     s.key("Ctrl+T");
-    check(s.wait_for("UNIQUE SUMMARY BRANCH", "branch next"), "Ctrl+T (branch_next) shows the summary branch");
+    check(
+        s.wait_for("UNIQUE SUMMARY BRANCH", "branch next"),
+        "Ctrl+T (branch_next) shows the summary branch",
+    );
     s.key("Ctrl+G");
     check(
         wait_for_state(&s, Duration::from_secs(5), || {
-            s.text().contains("She sets the bowl down") && !s.text().contains("UNIQUE SUMMARY BRANCH")
+            s.text().contains("She sets the bowl down")
+                && !s.text().contains("UNIQUE SUMMARY BRANCH")
         }),
         "Ctrl+G (branch_prev) returns to the conversation",
     );
@@ -2110,11 +2398,19 @@ pub fn sc_keybinds_all() {
         s.key("Ctrl+Y");
     }
     check(
-        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("She ladles broth")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("She ladles broth")
+        }),
         "Ctrl+Y (page_up) scrolls to the top",
     );
-    check(click_screen_row(&s, "She ladles broth", 40), "clicked the greeting message");
-    check(s.wait_for("Card save", "greeting edit"), "greeting opened for editing");
+    check(
+        click_screen_row(&s, "She ladles broth", 40),
+        "clicked the greeting message",
+    );
+    check(
+        s.wait_for("Card save", "greeting edit"),
+        "greeting opened for editing",
+    );
     send(&s, " SAVED", 0.05);
     s.key("F11");
     check(
@@ -2133,7 +2429,9 @@ pub fn sc_keybinds_all() {
         s.key("Ctrl+N");
     }
     check(
-        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("She sets the bowl down")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("She sets the bowl down")
+        }),
         "Ctrl+N (page_down) scrolls back to the bottom",
     );
 
@@ -2143,13 +2441,19 @@ pub fn sc_keybinds_all() {
     s.key("Enter");
     std::thread::sleep(Duration::from_millis(180));
     check(
-        fixture::chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == before && s.text().contains("KB_SEND"),
+        fixture::chat_msgs(&cfg, "Tarpi", "Tarpi01").len() == before
+            && s.text().contains("KB_SEND"),
         "old Enter no longer sends",
     );
     s.key("F2");
-    check(s.wait_for("KB reply one.", "reply via F2"), "F2 (send) sends and gets the reply");
     check(
-        wait_until(Duration::from_secs(5), || chat_last(&cfg, Some(true)) == "KB_SEND"),
+        s.wait_for("KB reply one.", "reply via F2"),
+        "F2 (send) sends and gets the reply",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, Some(true)) == "KB_SEND"
+        }),
         "F2 send persisted the user message",
     );
 
@@ -2166,19 +2470,25 @@ pub fn sc_keybinds_all() {
     );
     s.key("Ctrl+A");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || !input_box_text(&s.text()).contains("NLONE")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !input_box_text(&s.text()).contains("NLONE")
+        }),
         "Ctrl+A (clear_line) clears the draft",
     );
 
     // history_prev / history_next
     s.key("Ctrl+P");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("KB_SEND")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("KB_SEND")
+        }),
         "Ctrl+P (history_prev) recalls the last message",
     );
     s.key("Ctrl+Q");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).is_empty()),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
         "Ctrl+Q (history_next) returns to the empty draft",
     );
 
@@ -2186,7 +2496,10 @@ pub fn sc_keybinds_all() {
     mock.set_hold(true);
     send(&s, "KB_HALT", 0.04);
     s.key("F2");
-    check(s.wait_for("HALTM", "held stream begins"), "held reply starts streaming");
+    check(
+        s.wait_for("HALTM", "held stream begins"),
+        "held reply starts streaming",
+    );
     s.key("F4");
     check(
         s.wait_for("stopped (partial reply kept)", "stop via F4"),
@@ -2204,17 +2517,27 @@ pub fn sc_keybinds_all() {
 
     // continue
     s.key("F7");
-    check(s.wait_for("ANOTHER-END", "continue via F7"), "F7 (continue) continues the last reply");
     check(
-        wait_until(Duration::from_secs(5), || chat_last(&cfg, None).contains("ANOTHER-END")),
+        s.wait_for("ANOTHER-END", "continue via F7"),
+        "F7 (continue) continues the last reply",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, None).contains("ANOTHER-END")
+        }),
         "continued reply persisted",
     );
 
     // regenerate
     s.key("F8");
-    check(s.wait_for("Regenerated answer.", "regenerate via F8"), "F8 (regenerate) replaces the reply");
     check(
-        wait_until(Duration::from_secs(5), || chat_last(&cfg, None) == "Regenerated answer."),
+        s.wait_for("Regenerated answer.", "regenerate via F8"),
+        "F8 (regenerate) replaces the reply",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, None) == "Regenerated answer."
+        }),
         "regenerated reply persisted",
     );
 
@@ -2229,7 +2552,9 @@ pub fn sc_keybinds_all() {
     send(&s, " EDITED", 0.05);
     s.key("F2");
     check(
-        wait_until(Duration::from_secs(5), || chat_last(&cfg, None).contains("EDITED")),
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, None).contains("EDITED")
+        }),
         "F9 edit saved back to the reply",
     );
 
@@ -2244,34 +2569,46 @@ pub fn sc_keybinds_all() {
     send(&s, " EDITED_USER", 0.05);
     s.key("F2");
     check(
-        wait_until(Duration::from_secs(5), || chat_last(&cfg, Some(true)).contains("EDITED_USER")),
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, Some(true)).contains("EDITED_USER")
+        }),
         "F10 edit saved back to the user message",
     );
 
     // complete / menu_next / menu_prev
     send(&s, "/", 0.08);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("/")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/")
+        }),
         "slash opens the command menu",
     );
     s.key("Ctrl+L");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("/chats")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/chats")
+        }),
         "Ctrl+L (complete) completes the command",
     );
     s.key("Ctrl+X");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("/char")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/char")
+        }),
         "Ctrl+X (menu_next) picks the next command",
     );
     s.key("Ctrl+Z");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("/chats")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/chats")
+        }),
         "Ctrl+Z (menu_prev) picks the previous command",
     );
     s.key("Ctrl+A");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).is_empty()),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
         "Ctrl+A clears the command draft",
     );
 
@@ -2280,24 +2617,32 @@ pub fn sc_keybinds_all() {
     s.key("PageUp");
     send(&s, "X", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("abc deXf")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abc deXf")
+        }),
         "PageUp (cursor_left) moves the cursor left",
     );
     s.key("PageDown");
     send(&s, "Y", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("abc deXfY")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abc deXfY")
+        }),
         "PageDown (cursor_right) moves the cursor right",
     );
     s.key("Ctrl+V");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("abc deXf")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abc deXf")
+        }),
         "Ctrl+V (backspace) deletes before the cursor",
     );
     s.key("PageUp");
     s.key("Ctrl+W");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("abc deX")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abc deX")
+        }),
         "Ctrl+W (delete) deletes at the cursor",
     );
     s.key("Ctrl+A");
@@ -2319,25 +2664,33 @@ pub fn sc_keybinds_all() {
     s.key("Ctrl+O");
     send(&s, "X", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("word1 Xword2")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("word1 Xword2")
+        }),
         "Ctrl+O (word_left) moves one word left",
     );
     s.key("Ctrl+S");
     send(&s, "Z", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("word1 Xword2Z")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("word1 Xword2Z")
+        }),
         "Ctrl+S (word_right) moves one word right",
     );
     s.key("Ctrl+E");
     send(&s, "A", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("Aword1 Xword2Z")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("Aword1 Xword2Z")
+        }),
         "Ctrl+E (line_start) moves to the line start",
     );
     s.key("Ctrl+R");
     send(&s, "B", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("Aword1 Xword2ZB")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("Aword1 Xword2ZB")
+        }),
         "Ctrl+R (line_end) moves to the line end",
     );
     s.key("Ctrl+A");
@@ -2357,13 +2710,17 @@ pub fn sc_keybinds_all() {
     s.key("Home");
     send(&s, "UP", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("lineAUP")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("lineAUP")
+        }),
         "Home (cursor_up) moves the cursor up a line",
     );
     s.key("End");
     send(&s, "DN", 0.04);
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("lineBDN")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("lineBDN")
+        }),
         "End (cursor_down) moves the cursor down a line",
     );
     s.key("F4");
@@ -2373,38 +2730,59 @@ pub fn sc_keybinds_all() {
     );
 
     // half_page_up / half_page_down in NORMAL mode
-    let lines: String = (0..12).map(|i| format!("L{i}")).collect::<Vec<_>>().join("\n");
+    let lines: String = (0..12)
+        .map(|i| format!("L{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     s.paste(&lines);
     send(&s, "qq", 0.25);
-    check(s.wait_for("NORMAL", "normal mode"), "qq enters NORMAL mode for half-page bindings");
+    check(
+        s.wait_for("NORMAL", "normal mode"),
+        "qq enters NORMAL mode for half-page bindings",
+    );
     s.key("Ctrl+K");
     send(&s, "i", 0.05);
     send(&s, "HALFUP", 0.05);
-    check(s.wait_for("HALFUP", "half page up marker"), "Ctrl+K (half_page_up) moves the cursor up");
+    check(
+        s.wait_for("HALFUP", "half page up marker"),
+        "Ctrl+K (half_page_up) moves the cursor up",
+    );
     let up_row = s
         .text()
         .lines()
         .find(|l| l.contains("HALFUP"))
         .unwrap_or("")
         .to_string();
-    check(!up_row.contains("L11"), "half_page_up did not stay on the last line");
+    check(
+        !up_row.contains("L11"),
+        "half_page_up did not stay on the last line",
+    );
     s.key("Ctrl+A");
 
     s.paste(&lines);
     send(&s, "qq", 0.25);
-    check(wait_for_state(&s, Duration::from_secs(3), || s.text().contains("NORMAL")), "NORMAL mode again");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("NORMAL")),
+        "NORMAL mode again",
+    );
     send(&s, "gg", 0.2);
     s.key("Ctrl+C");
     send(&s, "i", 0.05);
     send(&s, "HALFDOWN", 0.05);
-    check(s.wait_for("HALFDOWN", "half page down marker"), "Ctrl+C (half_page_down) moves the cursor down");
+    check(
+        s.wait_for("HALFDOWN", "half page down marker"),
+        "Ctrl+C (half_page_down) moves the cursor down",
+    );
     let down_row = s
         .text()
         .lines()
         .find(|l| l.contains("HALFDOWN"))
         .unwrap_or("")
         .to_string();
-    check(!down_row.contains("L0"), "half_page_down did not stay on the first line");
+    check(
+        !down_row.contains("L0"),
+        "half_page_down did not stay on the first line",
+    );
     s.key("Ctrl+A");
 
     // delete_or_quit deletes at cursor when non-empty; quit_or_clear clears then quits.
@@ -2412,14 +2790,18 @@ pub fn sc_keybinds_all() {
     s.key("Ctrl+E");
     s.key("F6");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).contains("ELF6")),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("ELF6")
+        }),
         "F6 (delete_or_quit) deletes at the cursor",
     );
     s.key("Ctrl+A");
     send(&s, "QUITDRAFT", 0.05);
     s.key("F5");
     check(
-        wait_for_state(&s, Duration::from_secs(5), || input_box_text(&s.text()).is_empty()),
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
         "F5 (quit_or_clear) clears a non-empty draft",
     );
     check(s.alive(), "tarpi stays alive after clearing with F5");
@@ -2473,7 +2855,10 @@ pub fn sc_keybind_conflict_config() {
         "the header still names both actions",
     );
     let after = std::fs::read_to_string(cfg.join("config.yaml")).unwrap_or_default();
-    check(after == before, "conflicting config was not written to disk");
+    check(
+        after == before,
+        "conflicting config was not written to disk",
+    );
     s.key("Esc");
     wait_for_state(&s, Duration::from_secs(2), || s.text().contains("NORMAL"));
     s.key("Esc");
@@ -2484,7 +2869,10 @@ pub fn sc_keybind_conflict_config() {
         "discarding the conflict edit asks first",
     );
     s.key("Esc");
-    check(s.wait_for("Send", "back to chat"), "discarding returns to chat");
+    check(
+        s.wait_for("Send", "back to chat"),
+        "discarding returns to chat",
+    );
     s.stop();
 }
 
@@ -2510,10 +2898,19 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_persona_card_forms", sc_persona_card_forms),
         ("interact_lore_controls", sc_lore_controls),
         ("interact_chat_mouse_keys", sc_chat_mouse_keys),
-        ("interact_search_and_button_hover", sc_search_and_button_hover),
-        ("interact_api_models_per_connection", sc_api_models_per_connection),
+        (
+            "interact_search_and_button_hover",
+            sc_search_and_button_hover,
+        ),
+        (
+            "interact_api_models_per_connection",
+            sc_api_models_per_connection,
+        ),
         ("interact_models_command", sc_models_command),
         ("interact_keybinds_all", sc_keybinds_all),
-        ("interact_keybind_conflict_config", sc_keybind_conflict_config),
+        (
+            "interact_keybind_conflict_config",
+            sc_keybind_conflict_config,
+        ),
     ]
 }

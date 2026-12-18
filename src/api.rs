@@ -233,9 +233,7 @@ pub fn preset_list_items(v: &Value) -> Vec<(String, Option<Value>)> {
     let mut out = Vec::new();
     for item in &arr {
         match item {
-            Value::String(s) if !s.trim().is_empty() => {
-                out.push((s.trim().to_string(), None))
-            }
+            Value::String(s) if !s.trim().is_empty() => out.push((s.trim().to_string(), None)),
             Value::Object(_) => {
                 let name = crate::jv::jstr(item, "name");
                 let name = if name.trim().is_empty() {
@@ -293,10 +291,7 @@ mod tests {
         let v = json!(["Default", "Voyage"]);
         assert_eq!(
             preset_list_items(&v),
-            vec![
-                ("Default".to_string(), None),
-                ("Voyage".to_string(), None)
-            ]
+            vec![("Default".to_string(), None), ("Voyage".to_string(), None)]
         );
         // Objects with names; one carries the full preset inline.
         let v = json!([{"name":"Meta"},{"name":"Voyage","prompts":[],"temperature":1}]);
@@ -307,10 +302,7 @@ mod tests {
         assert!(items[1].1.is_some());
         // Wrapped in an object; junk entries skipped.
         let v = json!({"presets": ["  ", 7, {"presetName":"Old"}]});
-        assert_eq!(
-            preset_list_items(&v),
-            vec![("Old".to_string(), None)]
-        );
+        assert_eq!(preset_list_items(&v), vec![("Old".to_string(), None)]);
         assert!(preset_list_items(&json!({"nope": true})).is_empty());
         assert!(preset_list_items(&Value::Null).is_empty());
     }

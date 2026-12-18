@@ -2,16 +2,16 @@
 //! its swipes in step with the card, and writing an edited greeting back to the
 //! card.
 
+use super::charstore;
+use super::chat;
+use super::prompt;
 use super::App;
-use super::ChatState;
 use super::Character;
+use super::ChatState;
 use super::GreetAsk;
 use super::GreetAskAction;
 use super::GreetEditAction;
 use super::GreetingSlot;
-use super::charstore;
-use super::chat;
-use super::prompt;
 
 /// First message for a fresh chat: `first_mes` plus alternate greetings as swipes.
 pub fn make_greeting(ch: &Character, user_name: &str, persona: &str) -> Option<chat::Message> {
@@ -129,7 +129,12 @@ impl App {
         }
         let shown = chat::tidy(chat::mes(m));
         let by_text = cards.iter().find(|(_, raw)| {
-            let text = chat::tidy(&prompt::subst_card(raw, self.runtime.config.user_name(), self.runtime.config.persona_text(), ch));
+            let text = chat::tidy(&prompt::subst_card(
+                raw,
+                self.runtime.config.user_name(),
+                self.runtime.config.persona_text(),
+                ch,
+            ));
             !text.trim().is_empty() && text == shown
         });
         if let Some((slot, _)) = by_text {
@@ -170,7 +175,9 @@ impl App {
             self.set_status(
                 format!(
                     "{} saves to the card only while editing the card's greeting (first message)",
-                    self.chat_session.keybinds.label(crate::keybinds::Action::SaveCard)
+                    self.chat_session
+                        .keybinds
+                        .label(crate::keybinds::Action::SaveCard)
                 ),
                 false,
             );
@@ -178,7 +185,10 @@ impl App {
         };
         let new_text = chat::tidy(&self.chat_session.input.text);
         if new_text.trim().is_empty() && matches!(slot, GreetingSlot::First | GreetingSlot::New) {
-            self.set_status("the first message would be empty \u{2014} not saving it to the card", true);
+            self.set_status(
+                "the first message would be empty \u{2014} not saving it to the card",
+                true,
+            );
             return;
         }
         match self.write_greeting_to_card(slot, &new_text).await {
@@ -192,7 +202,11 @@ impl App {
         }
     }
 
-    pub(super) async fn write_greeting_to_card(&mut self, slot: GreetingSlot, text: &str) -> anyhow::Result<()> {
+    pub(super) async fn write_greeting_to_card(
+        &mut self,
+        slot: GreetingSlot,
+        text: &str,
+    ) -> anyhow::Result<()> {
         let avatar = self.chat_session.character.avatar.clone();
         // Read the card fresh: it may have been edited since the chat opened.
         let mut card = charstore::get_async(&self.runtime.services, &avatar).await?;
@@ -233,14 +247,18 @@ impl App {
             GreetingSlot::Alt(n) => {
                 let mut arr = card.alternate_greetings().to_vec();
                 if n >= arr.len() {
-                    return Err(anyhow::anyhow!("that alternate greeting is no longer on the card"));
+                    return Err(anyhow::anyhow!(
+                        "that alternate greeting is no longer on the card"
+                    ));
                 }
                 let raw = arr[n].clone();
                 let value = unsubst(&raw);
                 arr[n] = value.clone();
                 card.set_alternate_greetings(arr);
                 charstore::write_card_async(&self.runtime.services, card).await?;
-                self.chat_session.character.replace_alternate_greeting(n, value);
+                self.chat_session
+                    .character
+                    .replace_alternate_greeting(n, value);
             }
             GreetingSlot::New => {
                 let mut arr = card.alternate_greetings().to_vec();
@@ -261,7 +279,10 @@ impl App {
         if self.one_shot_blocks("adding greetings") {
             return;
         }
-        if self.is_generating() || self.chat_session.editing.is_some() || self.ui.windows.greet_edit().is_some() {
+        if self.is_generating()
+            || self.chat_session.editing.is_some()
+            || self.ui.windows.greet_edit().is_some()
+        {
             self.set_status("finish what you are doing first, then /new-greeting", false);
             return;
         }
@@ -271,11 +292,18 @@ impl App {
                 || chat::is_generated(first)
                 || chat::branch_pos(first).is_some()
             {
-                self.set_status("/new-greeting works on the chat's greeting, not on a reply or a summary", false);
+                self.set_status(
+                    "/new-greeting works on the chat's greeting, not on a reply or a summary",
+                    false,
+                );
                 return;
             }
         }
-        self.ui.windows.set_greet_edit(Some(crate::greetedit::GreetEdit::new(&self.chat_session.input)));
+        self.ui
+            .windows
+            .set_greet_edit(Some(crate::greetedit::GreetEdit::new(
+                &self.chat_session.input,
+            )));
     }
 
     /// The answer in the `/new-greeting` window. Save writes the greeting to
@@ -295,8 +323,10 @@ impl App {
                 };
                 let text = chat::tidy(e.text());
                 if text.trim().is_empty() {
-                    e.edit.note =
-                        Some(("the greeting would be empty \u{2014} write something first".into(), true));
+                    e.edit.note = Some((
+                        "the greeting would be empty \u{2014} write something first".into(),
+                        true,
+                    ));
                     self.ui.windows.set_greet_edit(Some(e));
                     return;
                 }
@@ -341,12 +371,18 @@ impl App {
             || chat::is_generated(first)
             || chat::branch_pos(first).is_some()
         {
-            self.set_status("/del-greeting works on the chat's greeting, not on a reply or a summary", true);
+            self.set_status(
+                "/del-greeting works on the chat's greeting, not on a reply or a summary",
+                true,
+            );
             return;
         }
         let total = chat::swipe_pos(first).map(|(_, t)| t).unwrap_or(1);
         if total < 2 {
-            self.set_status("this is the only greeting, so there is nothing to switch to: it stays", true);
+            self.set_status(
+                "this is the only greeting, so there is nothing to switch to: it stays",
+                true,
+            );
             return;
         }
         let what = match self.greeting_slot_of(0) {
@@ -384,7 +420,9 @@ impl App {
     /// there) first, then from the chat's swipes.
     async fn delete_shown_greeting(&mut self) -> anyhow::Result<String> {
         let cur = self
-            .chat_session.chat.messages()
+            .chat_session
+            .chat
+            .messages()
             .first()
             .and_then(chat::swipe_pos)
             .map(|(c, _)| c)
@@ -432,7 +470,9 @@ impl App {
             GreetingSlot::Alt(n) => {
                 let mut arr = card.alternate_greetings().to_vec();
                 if n >= arr.len() {
-                    return Err(anyhow::anyhow!("that alternate greeting is no longer on the card"));
+                    return Err(anyhow::anyhow!(
+                        "that alternate greeting is no longer on the card"
+                    ));
                 }
                 arr.remove(n);
                 card.set_alternate_greetings(arr);
@@ -509,11 +549,7 @@ mod tests {
     #[tokio::test]
     async fn slash_new_greeting_opens_when_the_chat_has_no_greeting_yet() {
         let chat = ChatState::new_empty("Al.png", "Al", "Al01");
-        let mut app = App::for_test(
-            serde_json::json!({}),
-            card("", &[]),
-            chat,
-        );
+        let mut app = App::for_test(serde_json::json!({}), card("", &[]), chat);
         app.new_greeting().await;
         assert!(app.ui.windows.greet_edit().is_some());
     }

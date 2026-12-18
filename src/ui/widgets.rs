@@ -126,17 +126,12 @@ impl<'a> Button<'a> {
 
     fn render_line(&self, width: usize, theme: Theme) -> Line<'static> {
         match &self.content {
-            ButtonContent::Label(label) => Line::from(Span::styled(
-                self.padded(label, width),
-                self.style(theme),
-            )),
+            ButtonContent::Label(label) => {
+                Line::from(Span::styled(self.padded(label, width), self.style(theme)))
+            }
             ButtonContent::Row(line) => {
                 if self.selected || self.hovered {
-                    let raw: String = line
-                        .spans
-                        .iter()
-                        .map(|s| s.content.as_ref())
-                        .collect();
+                    let raw: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
                     let shown = fit_cols(&raw, width);
                     let pad = width.saturating_sub(cols_of(&shown));
                     Line::from(Span::styled(
@@ -162,7 +157,6 @@ impl Component for Button<'_> {
         f.render_widget(Paragraph::new(line), area);
     }
 }
-
 
 /// Full-screen modal backdrop: clear the whole screen so nothing behind the
 /// modal (chat, transcript, composer or manager) can show through. It keeps
@@ -233,12 +227,7 @@ impl Panel {
 
 /// A window of one of the separate screens: a box with its title on the
 /// border. Returns the room for the content.
-pub fn screen_panel(
-    f: &mut Frame,
-    area: Rect,
-    title: &str,
-    focused: bool,
-) -> Rect {
+pub fn screen_panel(f: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
     let theme = theme::current();
     let mut block = Block::default()
         .borders(Borders::ALL)
@@ -283,7 +272,10 @@ pub fn menu_line(
     let hint_txt = fit_cols(hint, hint_room);
     Line::from(vec![
         Span::styled(name_txt, name_style),
-        Span::styled(" ".repeat(pad.min(inner_w.saturating_sub(left))), hint_style),
+        Span::styled(
+            " ".repeat(pad.min(inner_w.saturating_sub(left))),
+            hint_style,
+        ),
         Span::styled(hint_txt, hint_style),
     ])
 }
@@ -367,8 +359,13 @@ mod tests {
             t.button_hover(t.button_style(t.success)),
             "a primary button keeps its colour and gains the hover inversion"
         );
-        let selected = Button::secondary("Yes").selected(true).hovered(true).style(t);
-        assert!(selected.add_modifier.contains(Modifier::REVERSED | Modifier::BOLD));
+        let selected = Button::secondary("Yes")
+            .selected(true)
+            .hovered(true)
+            .style(t);
+        assert!(selected
+            .add_modifier
+            .contains(Modifier::REVERSED | Modifier::BOLD));
     }
 
     #[test]

@@ -137,14 +137,21 @@ struct Marker {
 
 impl Marker {
     fn new(raw: &str, fold: bool) -> Marker {
-        let text = if fold { raw.to_ascii_lowercase() } else { raw.to_string() };
+        let text = if fold {
+            raw.to_ascii_lowercase()
+        } else {
+            raw.to_string()
+        };
         // `\n` + a name. A bare `\n` or `\n\n` stays an exact string.
         let body = text.strip_prefix('\n').unwrap_or("");
-        let line = !body.is_empty()
-            && !body.starts_with(char::is_whitespace)
-            && !body.contains('\n');
+        let line =
+            !body.is_empty() && !body.starts_with(char::is_whitespace) && !body.contains('\n');
         if line {
-            Marker { text: body.to_string(), fold, line }
+            Marker {
+                text: body.to_string(),
+                fold,
+                line,
+            }
         } else {
             Marker { text, fold, line }
         }
@@ -228,18 +235,28 @@ impl LeakGuard {
                 continue;
             }
             let m = Marker::new(s, false);
-            if markers.iter().any(|o| !o.fold && o.line == m.line && o.text == m.text) {
+            if markers
+                .iter()
+                .any(|o| !o.fold && o.line == m.line && o.text == m.text)
+            {
                 continue;
             }
             markers.push(m);
         }
-        LeakGuard { markers, held: String::new(), stopped: false }
+        LeakGuard {
+            markers,
+            held: String::new(),
+            stopped: false,
+        }
     }
 
     /// Feed the next piece of the reply.
     pub fn push(&mut self, chunk: &str) -> Out {
         if self.stopped {
-            return Out { text: String::new(), stop: true };
+            return Out {
+                text: String::new(),
+                stop: true,
+            };
         }
         self.held.push_str(chunk);
         if let Some(pos) = self.find_match() {
@@ -352,24 +369,46 @@ impl LeakGuard {
 fn is_open(c: char) -> bool {
     matches!(
         c,
-        '<' | '\u{ff1c}' | '\u{2039}' | '\u{3008}' | '\u{27e8}' | '\u{276c}' | '\u{fe64}' | '\u{2329}'
+        '<' | '\u{ff1c}'
+            | '\u{2039}'
+            | '\u{3008}'
+            | '\u{27e8}'
+            | '\u{276c}'
+            | '\u{fe64}'
+            | '\u{2329}'
     )
 }
 fn is_close(c: char) -> bool {
     matches!(
         c,
-        '>' | '\u{ff1e}' | '\u{203a}' | '\u{3009}' | '\u{27e9}' | '\u{276d}' | '\u{fe65}' | '\u{232a}'
+        '>' | '\u{ff1e}'
+            | '\u{203a}'
+            | '\u{3009}'
+            | '\u{27e9}'
+            | '\u{276d}'
+            | '\u{fe65}'
+            | '\u{232a}'
     )
 }
 fn is_bar(c: char) -> bool {
     matches!(
         c,
-        '|' | '\u{ff5c}' | '\u{2502}' | '\u{2223}' | '\u{01c0}' | '\u{00a6}' | '\u{2758}' | '\u{23d0}' | '\u{ffe8}'
+        '|' | '\u{ff5c}'
+            | '\u{2502}'
+            | '\u{2223}'
+            | '\u{01c0}'
+            | '\u{00a6}'
+            | '\u{2758}'
+            | '\u{23d0}'
+            | '\u{ffe8}'
     )
 }
 /// Spaces, tabs and zero-width characters, which may sit anywhere in a token.
 fn is_pad(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{00ad}')
+    matches!(
+        c,
+        ' ' | '\t' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{00ad}'
+    )
 }
 /// A character of a token's name (`eot_id`, `end▁of▁sentence`, `channel`).
 fn is_name(c: char) -> bool {
@@ -439,7 +478,11 @@ fn scan_token(rest: &[char]) -> Scan {
             return Scan::No;
         }
         if is_close(c) {
-            return if strict && names > 0 { Scan::Full } else { Scan::No };
+            return if strict && names > 0 {
+                Scan::Full
+            } else {
+                Scan::No
+            };
         }
         if is_bar(c) {
             if strict && names > 0 {
@@ -587,7 +630,10 @@ mod tests {
 
     #[test]
     fn plain_text_passes_untouched() {
-        let (s, stopped) = run(&mut guard(), &["Hello ", "there, ", "friend.\n\n", "How are you?"]);
+        let (s, stopped) = run(
+            &mut guard(),
+            &["Hello ", "there, ", "friend.\n\n", "How are you?"],
+        );
         assert_eq!(s, "Hello there, friend.\n\nHow are you?");
         assert!(!stopped);
     }
@@ -672,7 +718,10 @@ mod tests {
             for c in cs.chunks(size) {
                 let o = g.push(&c.iter().collect::<String>());
                 shown.push_str(&o.text);
-                assert!(want.starts_with(&shown), "showed {shown:?} at chunk size {size}");
+                assert!(
+                    want.starts_with(&shown),
+                    "showed {shown:?} at chunk size {size}"
+                );
                 if o.stop {
                     break;
                 }
@@ -693,7 +742,10 @@ mod tests {
 
     #[test]
     fn near_misses_are_released() {
-        let (s, st) = run(&mut guard(), &["a < b and ", "x |> y, You: yes, ", "<|not a\ntoken|>"]);
+        let (s, st) = run(
+            &mut guard(),
+            &["a < b and ", "x |> y, You: yes, ", "<|not a\ntoken|>"],
+        );
         assert!(!st);
         assert_eq!(s, "a < b and x |> y, You: yes, <|not a\ntoken|>");
         let (s, st) = run(&mut guard(), &["Hold on\nYo", "ung master"]);
@@ -745,7 +797,11 @@ mod tests {
                 assert!(stopped, "{text:?} chunk size {size}");
             }
             let (s, stopped) = run(&mut guard(), &[text]);
-            assert_eq!((s.as_str(), stopped), ("Fine.", true), "{text:?} in one piece");
+            assert_eq!(
+                (s.as_str(), stopped),
+                ("Fine.", true),
+                "{text:?} in one piece"
+            );
         }
     }
 
@@ -784,7 +840,11 @@ mod tests {
         for text in ["Fine.\n\nassistant\n\nMore", "Fine.\nuser\nMore"] {
             for size in 1..=6 {
                 let (s, st) = split(text, size);
-                assert_eq!((s.as_str(), st), ("Fine.", true), "{text:?} chunk size {size}");
+                assert_eq!(
+                    (s.as_str(), st),
+                    ("Fine.", true),
+                    "{text:?} chunk size {size}"
+                );
             }
         }
         for text in [
@@ -797,7 +857,11 @@ mod tests {
         ] {
             for size in 1..=6 {
                 let (s, st) = split(text, size);
-                assert_eq!((s.as_str(), st), (text, false), "{text:?} chunk size {size}");
+                assert_eq!(
+                    (s.as_str(), st),
+                    (text, false),
+                    "{text:?} chunk size {size}"
+                );
             }
         }
     }
@@ -818,7 +882,11 @@ mod tests {
         ] {
             for size in 1..=5 {
                 let (s, st) = run_split(text, size);
-                assert_eq!((s.as_str(), st), (text, false), "{text:?} chunk size {size}");
+                assert_eq!(
+                    (s.as_str(), st),
+                    (text, false),
+                    "{text:?} chunk size {size}"
+                );
             }
         }
         // A word that ends the way a marker begins is not eaten at the end.
@@ -830,10 +898,19 @@ mod tests {
 
     #[test]
     fn no_stray_bracket_is_left_in_front_of_a_cut() {
-        for text in ["Fine.<<|im_end|>", "Fine.＜</s>", "Fine.<<<|eot_id", "Fine.<＜<|eot_id|"] {
+        for text in [
+            "Fine.<<|im_end|>",
+            "Fine.＜</s>",
+            "Fine.<<<|eot_id",
+            "Fine.<＜<|eot_id|",
+        ] {
             for size in 1..=4 {
                 let (s, st) = run_split(text, size);
-                assert_eq!((s.as_str(), st), ("Fine.", true), "{text:?} chunk size {size}");
+                assert_eq!(
+                    (s.as_str(), st),
+                    ("Fine.", true),
+                    "{text:?} chunk size {size}"
+                );
             }
         }
     }
@@ -842,7 +919,10 @@ mod tests {
     fn scrub_cleans_a_finished_reply() {
         assert_eq!(scrub("Fine.<|eot_id||>"), "Fine.");
         assert_eq!(scrub("a\n\nb<|im_end|>\n<|im_start|>user"), "a\n\nb");
-        assert_eq!(scrub("Plain reply, kept as is. "), "Plain reply, kept as is. ");
+        assert_eq!(
+            scrub("Plain reply, kept as is. "),
+            "Plain reply, kept as is. "
+        );
         assert_eq!(scrub(" leading space kept"), " leading space kept");
         assert_eq!(scrub(""), "");
     }
@@ -861,7 +941,15 @@ mod tests {
 
     #[test]
     fn trailing_text_that_only_looks_like_a_marker_is_kept() {
-        for text in ["She sighs.\nYo", "Is it < ", "Is it <", "a\n*", "a\n  ", "x [", "x <"] {
+        for text in [
+            "She sighs.\nYo",
+            "Is it < ",
+            "Is it <",
+            "a\n*",
+            "a\n  ",
+            "x [",
+            "x <",
+        ] {
             let (s, st) = run(&mut guard(), &[text]);
             assert_eq!((s.as_str(), st), (text, false), "{text:?}");
         }
@@ -877,7 +965,13 @@ mod tests {
     fn stays_stopped() {
         let mut g = guard();
         assert!(g.push("x</s>y").stop);
-        assert_eq!(g.push("more"), Out { text: String::new(), stop: true });
+        assert_eq!(
+            g.push("more"),
+            Out {
+                text: String::new(),
+                stop: true
+            }
+        );
         assert_eq!(g.finish(), "");
     }
 
@@ -946,11 +1040,54 @@ mod tests {
     #[test]
     fn result_never_depends_on_how_the_stream_is_cut() {
         let pieces = [
-            "She", " says", "\n", "\n\n", " ", "*", "_", ">", "\"", "hi", "<", "|", "｜", "＜", ">",
-            "im_start", "im_end", "<|", "|>", "You", ":", "You:", "Bob:", "[", "INST", "]", "[INST]",
-            "</s>", "###", " Response", ":", "\r\n", "世界", "🎉", "  ", "\t", "OOC",
-            "eot_id", "||", "<eot_id", "\u{200b}", "<|eot_id", "|eot_id|", "end_header_id", "'", " x",
-            "-", "_id",
+            "She",
+            " says",
+            "\n",
+            "\n\n",
+            " ",
+            "*",
+            "_",
+            ">",
+            "\"",
+            "hi",
+            "<",
+            "|",
+            "｜",
+            "＜",
+            ">",
+            "im_start",
+            "im_end",
+            "<|",
+            "|>",
+            "You",
+            ":",
+            "You:",
+            "Bob:",
+            "[",
+            "INST",
+            "]",
+            "[INST]",
+            "</s>",
+            "###",
+            " Response",
+            ":",
+            "\r\n",
+            "世界",
+            "🎉",
+            "  ",
+            "\t",
+            "OOC",
+            "eot_id",
+            "||",
+            "<eot_id",
+            "\u{200b}",
+            "<|eot_id",
+            "|eot_id|",
+            "end_header_id",
+            "'",
+            " x",
+            "-",
+            "_id",
         ];
         let mut rng = Rng(0x9e3779b97f4a7c15);
         for case in 0..20_000 {

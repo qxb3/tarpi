@@ -2,10 +2,10 @@
 //! after the `/api`, `/formatting` and `/lore` windows close, and the settings
 //! that go with it.
 
-use super::App;
-use super::NO_CONNECTION;
 use super::conn;
 use super::formatting;
+use super::App;
+use super::NO_CONNECTION;
 
 /// `(source, model, label for the title bar)` for the active API. The title
 /// bar shows the configured model name when there is one, whatever the API
@@ -238,7 +238,9 @@ impl App {
             .connections
             .iter()
             .position(|c| c.name == connection)
-            .ok_or_else(|| anyhow::anyhow!("connection '{}' is no longer in api.yaml", connection))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("connection '{}' is no longer in api.yaml", connection)
+            })?;
         let msg = crate::modelpick::apply_model_choice(&mut store.connections[idx], id, entry);
         store.save_async(&self.runtime.services).await?;
         Ok(msg)
@@ -289,7 +291,9 @@ impl App {
     /// active connection directly (no settings.json blob or overlay).
     pub(super) fn apply_runtime(&mut self) {
         let persona_snap = self.runtime.config.files().persona().clone();
-        let sys = crate::settings::SysPromptSettings::from_prompt(self.runtime.config.files().sysprompt());
+        let sys = crate::settings::SysPromptSettings::from_prompt(
+            self.runtime.config.files().sysprompt(),
+        );
         let formatting = self.runtime.config.files().formatting().clone();
         let api = crate::settings::ApiSettings::from_connection(self.runtime.backend.connection());
         let pi = crate::settings::PersonaInjection {
@@ -342,9 +346,9 @@ impl App {
             let sys_now = services
                 .store_worker("sysprompt")
                 .run({
-                let root = services.root();
-                move || Ok(crate::sysprompt::current_in(&root))
-            })
+                    let root = services.root();
+                    move || Ok(crate::sysprompt::current_in(&root))
+                })
                 .await
                 .unwrap_or_else(|_| sys_snap.clone());
             let (preset_now, fp_now, formatting_now) = tokio::task::spawn_blocking(move || {

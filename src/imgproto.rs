@@ -84,76 +84,6 @@ pub fn cell_px_key() -> (u32, u32) {
 /// Escape code that removes every Kitty picture.
 pub const KITTY_DELETE: &[u8] = b"\x1b_Ga=d,d=A,q=2\x1b\\";
 
-pub fn b64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len() / 3 * 4 + 4);
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
-/// Decode a base64 payload (standard or URL-safe, whitespace ignored).
-pub fn b64_decode(input: &str) -> Option<Vec<u8>> {
-    let mut vals: Vec<u8> = Vec::with_capacity(input.len() * 3 / 4);
-    let mut pad = 0usize;
-    for b in input.bytes() {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => {
-                pad += 1;
-                continue;
-            }
-            b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        if pad > 0 {
-            return None;
-        }
-        vals.push(v);
-    }
-    if vals.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(vals.len() * 3 / 4);
-    let mut i = 0;
-    while i + 3 < vals.len() {
-        let n = (vals[i] as u32) << 18
-            | (vals[i + 1] as u32) << 12
-            | (vals[i + 2] as u32) << 6
-            | vals[i + 3] as u32;
-        out.push((n >> 16) as u8);
-        out.push((n >> 8) as u8);
-        out.push(n as u8);
-        i += 4;
-    }
-    match vals.len() - i {
-        2 => {
-            let n = (vals[i] as u32) << 18 | (vals[i + 1] as u32) << 12;
-            out.push((n >> 16) as u8);
-        }
-        3 => {
-            let n = (vals[i] as u32) << 18
-                | (vals[i + 1] as u32) << 12
-                | (vals[i + 2] as u32) << 6;
-            out.push((n >> 16) as u8);
-            out.push((n >> 8) as u8);
-        }
-        _ => {}
-    }
-    Some(out)
-}
-
 /// Protocol payload without the cursor-positioning prefix, so the same
 /// picture/size can be cached and placed anywhere.
 ///
@@ -173,7 +103,11 @@ pub fn payload(
         Proto::Kitty => kitty(png, cols.max(1), rows.max(1), kitty_ids),
         Proto::Iterm => iterm(png, cols.max(1), rows.max(1)),
         Proto::Sixel => {
-            let (cw, ch) = if cell.0 > 0.0 && cell.1 > 0.0 { cell } else { (8.0, 16.0) };
+            let (cw, ch) = if cell.0 > 0.0 && cell.1 > 0.0 {
+                cell
+            } else {
+                (8.0, 16.0)
+            };
             let mut pw = (cols.max(1) as f32 * cw).round().max(1.0) as u32;
             let mut ph = (rows.max(1) as f32 * ch).round().max(1.0) as u32;
             // Keep the payload bounded and quick to encode.
@@ -189,7 +123,7 @@ pub fn payload(
 }
 
 fn kitty(png: &[u8], cols: u16, rows: u16, ids: Option<(u32, u32)>) -> Vec<u8> {
-    let data = b64(png);
+    let data = crate::base64::encode(png);
     let mut out = Vec::with_capacity(data.len() + 128);
     let chunks: Vec<&[u8]> = data.as_bytes().chunks(4096).collect();
     let total = chunks.len();
@@ -203,9 +137,7 @@ fn kitty(png: &[u8], cols: u16, rows: u16, ids: Option<(u32, u32)>) -> Vec<u8> {
                     out.extend_from_slice(format!("i={id},p={p},").as_bytes());
                 }
             }
-            out.extend_from_slice(
-                format!("c={cols},r={rows},C=1,q=2,m={more};").as_bytes(),
-            );
+            out.extend_from_slice(format!("c={cols},r={rows},C=1,q=2,m={more};").as_bytes());
         } else {
             out.extend_from_slice(format!("\x1b_Gm={more};").as_bytes());
         }
@@ -218,16 +150,14 @@ fn kitty(png: &[u8], cols: u16, rows: u16, ids: Option<(u32, u32)>) -> Vec<u8> {
 /// Kitty image transmission without placement: upload the picture once to
 /// the terminal under `id`; later placements are tiny commands.
 pub fn kitty_transmit(png: &[u8], id: u32) -> Vec<u8> {
-    let data = b64(png);
+    let data = crate::base64::encode(png);
     let chunks: Vec<&[u8]> = data.as_bytes().chunks(4096).collect();
     let total = chunks.len();
     let mut out = Vec::with_capacity(data.len() + 128);
     for (idx, c) in chunks.into_iter().enumerate() {
         let more = if idx + 1 < total { 1 } else { 0 };
         if idx == 0 {
-            out.extend_from_slice(
-                format!("\x1b_Ga=t,f=100,i={id},q=2,m={more};").as_bytes(),
-            );
+            out.extend_from_slice(format!("\x1b_Ga=t,f=100,i={id},q=2,m={more};").as_bytes());
         } else {
             out.extend_from_slice(format!("\x1b_Gm={more};").as_bytes());
         }
@@ -239,8 +169,12 @@ pub fn kitty_transmit(png: &[u8], id: u32) -> Vec<u8> {
 
 /// Tiny Kitty placement command for an already-transmitted image.
 pub fn kitty_place(cols: u16, rows: u16, id: u32, placement: u32) -> Vec<u8> {
-    format!("\x1b_Ga=p,i={id},p={placement},c={},r={},C=1,q=2\x1b\\", cols.max(1), rows.max(1))
-        .into_bytes()
+    format!(
+        "\x1b_Ga=p,i={id},p={placement},c={},r={},C=1,q=2\x1b\\",
+        cols.max(1),
+        rows.max(1)
+    )
+    .into_bytes()
 }
 
 fn iterm(png: &[u8], cols: u16, rows: u16) -> Vec<u8> {
@@ -249,7 +183,7 @@ fn iterm(png: &[u8], cols: u16, rows: u16) -> Vec<u8> {
         png.len()
     )
     .into_bytes();
-    out.extend_from_slice(b64(png).as_bytes());
+    out.extend_from_slice(crate::base64::encode(png).as_bytes());
     out.push(0x07);
     out
 }
@@ -366,20 +300,6 @@ mod tests {
             *p = Rgb([(x * 40) as u8, (y * 60) as u8, 120]);
         }
         img
-    }
-
-    #[test]
-    fn base64_round_trips_with_and_without_padding() {
-        for data in [&b""[..], b"a", b"ab", b"abc", b"hello world"] {
-            let enc = b64(data);
-            assert_eq!(b64_decode(&enc).unwrap(), data);
-        }
-        assert_eq!(b64_decode("aGVsbG8gd29ybGQ").unwrap(), b"hello world");
-        assert_eq!(b64_decode("aGVs\nbG8g d29ybGQ=").unwrap(), b"hello world");
-        assert_eq!(
-            b64_decode("_-7dzA").unwrap(),
-            vec![0xff, 0xee, 0xdd, 0xcc]
-        );
     }
 
     #[test]

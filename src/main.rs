@@ -1,8 +1,9 @@
 mod api;
 mod apitui;
 mod app;
+mod base64;
+mod cache;
 mod cardedit;
-mod edittui;
 mod character;
 mod charimg;
 mod charstore;
@@ -13,6 +14,7 @@ mod cmds;
 mod config;
 mod conn;
 mod connect;
+mod edittui;
 mod fmttui;
 mod formatting;
 mod gen;
@@ -21,10 +23,10 @@ mod greetedit;
 mod health;
 mod history;
 mod imgproto;
-mod inlineimg;
 mod import;
 mod import_st;
 mod importask;
+mod inlineimg;
 mod input;
 mod jv;
 mod keybinds;
@@ -32,8 +34,8 @@ mod leakguard;
 mod loreask;
 mod lorebook;
 mod lorestore;
-mod markup;
 mod loretui;
+mod markup;
 mod memory;
 mod mirror;
 mod modelpick;
@@ -57,10 +59,9 @@ mod summary;
 mod sysprompt;
 mod termcolors;
 mod textgen;
-mod cache;
 mod theme;
-mod tui;
 mod tokens;
+mod tui;
 mod ui;
 mod wire;
 
@@ -224,9 +225,7 @@ fn find_character<'a>(list: &'a [Card], query: &str) -> Result<&'a Card> {
         exact
     } else {
         list.iter()
-            .filter(|c| {
-                c.name().to_lowercase().contains(&q) || avatar_stem(c).contains(&q_stem)
-            })
+            .filter(|c| c.name().to_lowercase().contains(&q) || avatar_stem(c).contains(&q_stem))
             .collect()
     };
 
@@ -239,11 +238,7 @@ fn find_character<'a>(list: &'a [Card], query: &str) -> Result<&'a Card> {
         _ => {
             let mut msg = format!("'{}' matches several characters:\n", query);
             for c in candidates.iter().take(15) {
-                msg.push_str(&format!(
-                    "  {}  ({})\n",
-                    char_display_name(c),
-                    c.avatar()
-                ));
+                msg.push_str(&format!("  {}  ({})\n", char_display_name(c), c.avatar()));
             }
             msg.push_str("Be more specific, or pass the card file name.");
             Err(anyhow!(msg))
@@ -519,7 +514,10 @@ fn drain_effects(
                 let tx = inbox_tx.clone();
                 let services = app.runtime.services.clone();
                 app.runtime.session.spawn(async move {
-                    let permit = services.lanes.acquire(Lane::External, &services.stats).await;
+                    let permit = services
+                        .lanes
+                        .acquire(Lane::External, &services.stats)
+                        .await;
                     let n = text.chars().count();
                     let mut handle =
                         tokio::task::spawn_blocking(move || crate::clipboard::copy(&text));
@@ -583,8 +581,7 @@ async fn run_tui(
     let mut inline_sent: Option<InlineSig> = None;
     // Kitty pictures uploaded to the terminal once; placements after that
     // are tiny `a=p` commands, so scrolling does not resend image data.
-    let mut kitty_uploaded: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    let mut kitty_uploaded: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Draw coalescing: draw on dirty, at most one frame
     // per 33 ms for generation-driven updates; input/resize frames and
     // the first frame bypass the budget so keys always echo immediately.
@@ -600,7 +597,8 @@ async fn run_tui(
         // The picture window closed: take a terminal-drawn picture off the screen.
         if img_shown && app.ui.windows.image_modal().is_none() {
             if img_proto == charimg::Proto::Kitty {
-                app.runtime.effects
+                app.runtime
+                    .effects
                     .push(Effect::WriteBytes(charimg::KITTY_DELETE.to_vec()));
             }
             app.runtime.effects.push(Effect::ClearScreen);
@@ -616,7 +614,9 @@ async fn run_tui(
             let t0 = std::time::Instant::now();
             match &mut screen {
                 Screen::Chat => {
-                    term.draw(|f| { app.draw_frame(f); })?;
+                    term.draw(|f| {
+                        app.draw_frame(f);
+                    })?;
                 }
                 Screen::Api(s) => {
                     term.draw(|f| s.draw(f))?;
@@ -666,17 +666,12 @@ async fn run_tui(
                     Vec::new()
                 };
             let sig: InlineSig = (
-                placements
-                    .iter()
-                    .map(|p| (p.rect, p.key.clone()))
-                    .collect(),
+                placements.iter().map(|p| (p.rect, p.key.clone())).collect(),
                 imgproto::cell_px_key(),
             );
             let mut cleared_now = false;
             if inline_sent.as_ref() != Some(&sig) {
-                let had_inline = inline_sent
-                    .as_ref()
-                    .is_some_and(|s| !s.0.is_empty());
+                let had_inline = inline_sent.as_ref().is_some_and(|s| !s.0.is_empty());
                 match img_proto {
                     charimg::Proto::Blocks => {}
                     charimg::Proto::Kitty => {
@@ -685,9 +680,7 @@ async fn run_tui(
                         // visible placements (image data stays in the terminal).
                         for p in placements.iter() {
                             if !kitty_uploaded.contains(&p.key) {
-                                if let Some(upload) =
-                                    crate::inlineimg::kitty_transmit_for(&p.key)
-                                {
+                                if let Some(upload) = crate::inlineimg::kitty_transmit_for(&p.key) {
                                     bytes.extend_from_slice(&upload);
                                     kitty_uploaded.insert(p.key.clone());
                                 }
@@ -774,13 +767,11 @@ async fn run_tui(
         // budget expires (instead of waiting for the next event or the
         // 250 ms tick). Recreated each iteration from `last_draw`, so
         // intervening events just shorten the remaining wait.
-        let mut draw_sleep = Box::pin(tokio::time::sleep(
-            if dirty && !bypass {
-                Duration::from_millis(33).saturating_sub(last_draw.elapsed())
-            } else {
-                Duration::from_secs(3600)
-            },
-        ));
+        let mut draw_sleep = Box::pin(tokio::time::sleep(if dirty && !bypass {
+            Duration::from_millis(33).saturating_sub(last_draw.elapsed())
+        } else {
+            Duration::from_secs(3600)
+        }));
         tokio::select! {
             biased;
             _ = &mut draw_sleep => {
@@ -1104,7 +1095,8 @@ async fn run_tui(
             if !app.mouse_reporting() {
                 app.runtime.effects.push(Effect::SetMouse(true));
             }
-            match crate::apitui::ApiScreen::new(app.runtime.services.clone(), app.connection_rev()) {
+            match crate::apitui::ApiScreen::new(app.runtime.services.clone(), app.connection_rev())
+            {
                 Ok(mut s) => {
                     let tok = app.runtime.session.child();
                     for fut in s.forwarders(inbox_tx.clone(), tok.clone()) {
@@ -1535,8 +1527,7 @@ async fn main() -> Result<()> {
             }
             let mut st = ChatState::from_lines(&avatar, &character.name, &file, lines);
             // Older chats get the card's alternate greetings too.
-            let synced =
-                app::sync_greetings(&mut st, &character, &user_name, &persona_text);
+            let synced = app::sync_greetings(&mut st, &character, &user_name, &persona_text);
             (st, synced)
         };
 
@@ -1598,7 +1589,11 @@ async fn main() -> Result<()> {
         }
 
         // The standalone API connection (`/api`), if one is set up.
-        app.set_connection(conn::Store::load_async(&services).await?.active_connection());
+        app.set_connection(
+            conn::Store::load_async(&services)
+                .await?
+                .active_connection(),
+        );
         app.hint_if_no_connection();
         app.set_touch(touch);
         // Also what `/config` runs after a save, so a change applies live.
@@ -1618,7 +1613,9 @@ async fn main() -> Result<()> {
         // terminal setup: setup reads the terminal's colour replies itself.
         {
             let tok = app.runtime.session.child();
-            app.runtime.session.spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
+            app.runtime
+                .session
+                .spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
         }
         let result = run_tui(&mut term, &mut app, &mut inbox_rx, &inbox_tx).await;
         app.flush_chat_with(Duration::from_secs(10)).await;
@@ -1656,10 +1653,7 @@ async fn main() -> Result<()> {
                 // `choose a character` window again. A deleted character has
                 // to be replaced to build the screen behind the window.
                 let mut fresh = charstore::list_async(&services).await?;
-                if !fresh
-                    .iter()
-                    .any(|c| c.avatar() == entry.avatar())
-                {
+                if !fresh.iter().any(|c| c.avatar() == entry.avatar()) {
                     if fresh.is_empty() {
                         charstore::ensure_default_async(&services)
                             .await

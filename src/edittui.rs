@@ -15,10 +15,12 @@ use crate::services::Services;
 use crate::sysprompt;
 use crate::theme;
 use crate::tui::keep_row_visible;
-use crate::ui::{fit_cols, input_row, is_hovered, render_status_line, text_preview_rows, Button, Component};
+use crate::ui::{
+    arrows, fit_cols, inline_preview, input_row_styled, is_hovered, norm_text, render_status_line,
+    text_preview_rows, text_styles, Button, Component,
+};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-    MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -30,23 +32,6 @@ use std::sync::Arc;
 
 const NEW_KEY: &str = "\u{0}new";
 const LABEL_W: usize = 24;
-
-fn norm_text(s: &str) -> String {
-    s.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-fn inline_preview(s: &str) -> String {
-    let t = norm_text(s);
-    if t.trim().is_empty() {
-        "(empty)".to_string()
-    } else {
-        t.replace('\n', "\\n")
-    }
-}
-
-fn arrows(v: &str) -> String {
-    format!("\u{2039} {v} \u{203a}")
-}
 
 fn field_single(key: &str) -> bool {
     matches!(
@@ -280,9 +265,7 @@ impl Form {
             KeyCode::Char('h') if !ctrl && !alt && self.selected_is_pick() => {
                 self.step_selected(-1)
             }
-            KeyCode::Char('l') if !ctrl && !alt && self.selected_is_pick() => {
-                self.step_selected(1)
-            }
+            KeyCode::Char('l') if !ctrl && !alt && self.selected_is_pick() => self.step_selected(1),
             KeyCode::Char('H') if !ctrl && !alt => self.step_selected(-10),
             KeyCode::Char('L') if !ctrl && !alt => self.step_selected(10),
             KeyCode::Enter => {
@@ -357,9 +340,7 @@ impl Form {
 
         let mut title = vec![Span::styled(
             format!(" {section}"),
-            Style::default()
-                .fg(theme.fg)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         )];
         if !name.is_empty() {
             title.push(Span::styled(
@@ -410,9 +391,7 @@ impl Form {
             };
             let prefix_w = prefix.chars().count();
             let row_rect = Rect::new(inner.x, inner.y + (i - self.scroll) as u16, inner.width, 1);
-            let hovered = rows_clickable
-                && fld.editable
-                && is_hovered(row_rect, self.hover);
+            let hovered = rows_clickable && fld.editable && is_hovered(row_rect, self.hover);
             let line = if prefix_w + 1 >= w {
                 Line::from(Span::styled(
                     fit_cols(&format!("{prefix}{value}"), w),
@@ -422,30 +401,24 @@ impl Form {
                 let value_w = w - prefix_w;
                 let value = fit_cols(&value, value_w);
                 let pick = self.card.pick_of(i).is_some();
-                let comments = if !pick
-                    && self.card.comments
-                    && fld.key != "name"
-                    && !field_single(fld.key)
-                {
-                    crate::cardedit::comment_ranges(&value)
-                } else {
-                    Vec::new()
-                };
+                let comments =
+                    if !pick && self.card.comments && fld.key != "name" && !field_single(fld.key) {
+                        crate::cardedit::comment_ranges(&value)
+                    } else {
+                        Vec::new()
+                    };
                 let mut spans = vec![Span::styled(prefix, style)];
                 if pick {
                     spans.push(Span::styled(value, style));
-                } else if let Some(line) =
-                    text_preview_rows(&value, value_w, style, &comments)
-                        .into_iter()
-                        .next()
+                } else if let Some(line) = text_preview_rows(&value, value_w, style, &comments)
+                    .into_iter()
+                    .next()
                 {
                     spans.extend(line.spans);
                 }
                 Line::from(spans)
             };
-            let mut button = Button::row(line)
-                .selected(i == self.sel)
-                .hovered(hovered);
+            let mut button = Button::row(line).selected(i == self.sel).hovered(hovered);
             button.render(f, row_rect);
         }
 
@@ -470,9 +443,11 @@ impl Form {
             let style = Style::default().fg(if empty { theme.muted } else { theme.soft });
             let notes = if !empty
                 && self.card.comments
-                && self.card.fields.get(self.sel).is_some_and(|f| {
-                    f.key != "name" && !field_single(f.key)
-                })
+                && self
+                    .card
+                    .fields
+                    .get(self.sel)
+                    .is_some_and(|f| f.key != "name" && !field_single(f.key))
                 && self.card.pick_of(self.sel).is_none()
             {
                 crate::cardedit::comment_ranges(&text)
@@ -567,10 +542,7 @@ impl CharScreen {
             }
             Err(_) => fallback.clone(),
         };
-        let char_note = shown
-            .depth_prompt
-            .clone()
-            .unwrap_or_else(default_char_note);
+        let char_note = shown.depth_prompt.clone().unwrap_or_else(default_char_note);
         let card = CardModal::new(&shown, cfg);
         CharScreen {
             services,
@@ -608,7 +580,8 @@ impl CharScreen {
             nf.draw(f, f.area(), "Character", &path, "character's note ");
             return;
         }
-        self.form.draw(f, f.area(), "Character", &name, "character card ");
+        self.form
+            .draw(f, f.area(), "Character", &name, "character card ");
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
@@ -655,7 +628,8 @@ impl CharScreen {
             self.quit = true;
             return None;
         }
-        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt) {
+        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt)
+        {
             self.save().await;
             return None;
         }
@@ -695,10 +669,7 @@ impl CharScreen {
 
     async fn on_note_key(&mut self, k: KeyEvent) -> Option<String> {
         if self.note_form.as_ref().is_some_and(|f| f.text_active()) {
-            let save_all = self
-                .note_form
-                .as_ref()
-                .is_some_and(|f| f.text_save_key(k));
+            let save_all = self.note_form.as_ref().is_some_and(|f| f.text_save_key(k));
             let clip = self.note_form.as_mut().and_then(|f| f.text_key(k));
             if save_all && !self.note_form.as_ref().is_some_and(|f| f.text_active()) {
                 self.save_char_note().await;
@@ -711,7 +682,8 @@ impl CharScreen {
             self.quit = true;
             return None;
         }
-        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt) {
+        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt)
+        {
             self.save_char_note().await;
             return None;
         }
@@ -1015,11 +987,8 @@ impl PickScreen {
     }
 
     fn select_current(&mut self) {
-        if let Some(i) = self.items.iter().position(|i| i.current) {
-            self.sel = i;
-        } else if self.items.len() <= self.sel {
-            self.sel = self.items.len().saturating_sub(1);
-        }
+        let cur = self.items.iter().position(|i| i.current);
+        crate::tui::select_current_index(self.items.len(), &mut self.sel, cur);
     }
 
     fn select_key(&mut self, key: &str) {
@@ -1031,12 +1000,7 @@ impl PickScreen {
     }
 
     fn move_by(&mut self, d: isize) {
-        let n = self.items.len();
-        if n == 0 {
-            self.sel = 0;
-            return;
-        }
-        self.sel = (self.sel as isize + d).clamp(0, n as isize - 1) as usize;
+        crate::tui::move_selection(self.items.len(), &mut self.sel, d);
     }
 
     fn selected_item(&self) -> Option<&Item> {
@@ -1058,7 +1022,14 @@ impl PickScreen {
                 let (name, right) = match self.scope {
                     PickScope::Persona => {
                         let n = form.card.value("name");
-                        (if n.is_empty() { "(new persona)".to_string() } else { n }, "persona ")
+                        (
+                            if n.is_empty() {
+                                "(new persona)".to_string()
+                            } else {
+                                n
+                            },
+                            "persona ",
+                        )
                     }
                     PickScope::System => {
                         let n = form.card.value("name");
@@ -1094,9 +1065,7 @@ impl PickScreen {
         .split(area);
         let title = vec![Span::styled(
             format!(" {}", self.scope.section()),
-            Style::default()
-                .fg(theme.fg)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         )];
         let count = self.items.len().saturating_sub(1);
         let right_text = format!(
@@ -1151,7 +1120,8 @@ impl PickScreen {
                     Span::styled(detail, dim),
                     Span::raw(pad),
                 ]);
-                let row_rect = Rect::new(inner.x, inner.y + (i - self.scroll) as u16, inner.width, 1);
+                let row_rect =
+                    Rect::new(inner.x, inner.y + (i - self.scroll) as u16, inner.width, 1);
                 let mut button = Button::row(line)
                     .selected(selected)
                     .hovered(is_hovered(row_rect, self.hover));
@@ -1381,10 +1351,8 @@ impl PickScreen {
                         self.quit = true;
                     }
                     Err(e) => {
-                        self.note = Some((
-                            format!("could not switch the system prompt: {:#}", e),
-                            true,
-                        ));
+                        self.note =
+                            Some((format!("could not switch the system prompt: {:#}", e), true));
                     }
                 }
             }
@@ -1502,7 +1470,8 @@ impl PickScreen {
             self.quit = true;
             return None;
         }
-        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt) {
+        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt)
+        {
             self.save_pick_form().await;
             return None;
         }
@@ -1566,7 +1535,9 @@ impl PickScreen {
         let (saved_id, msg) = match kind {
             PickScope::Persona => {
                 let existing = id.as_deref();
-                match persona::put_async(&self.services, existing, &name, &values[1], &values[2]).await {
+                match persona::put_async(&self.services, existing, &name, &values[1], &values[2])
+                    .await
+                {
                     Ok(p) if existing.is_some() => {
                         let msg = format!("saved persona {}", name);
                         (p.id, msg)
@@ -1586,14 +1557,8 @@ impl PickScreen {
             }
             PickScope::System => {
                 let existing = id.as_deref();
-                match sysprompt::put_async(
-                    &self.services,
-                    existing,
-                    &name,
-                    &values[1],
-                    &values[2],
-                )
-                .await
+                match sysprompt::put_async(&self.services, existing, &name, &values[1], &values[2])
+                    .await
                 {
                     Ok(p) if existing.is_some() => {
                         let msg = format!("saved system prompt {}", name);
@@ -1668,12 +1633,9 @@ impl PickScreen {
 
     async fn save_position(&mut self) {
         let edit = match self.mode.as_ref() {
-            Some(PickMode::Position { edit }) => Some((
-                edit.id.clone(),
-                edit.position,
-                edit.depth,
-                edit.role,
-            )),
+            Some(PickMode::Position { edit }) => {
+                Some((edit.id.clone(), edit.position, edit.depth, edit.role))
+            }
             _ => None,
         };
         let Some((id, position, depth, role)) = edit else {
@@ -1702,12 +1664,7 @@ impl PickScreen {
     }
 }
 
-fn draw_position(
-    f: &mut Frame,
-    area: Rect,
-    edit: &mut PosEdit,
-    hover: Option<Position>,
-) {
+fn draw_position(f: &mut Frame, area: Rect, edit: &mut PosEdit, hover: Option<Position>) {
     let theme = theme::current();
     if area.width < 12 || area.height < 5 {
         f.render_widget(
@@ -1726,9 +1683,7 @@ fn draw_position(
     let title = vec![
         Span::styled(
             " Persona",
-            Style::default()
-                .fg(theme.fg)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
             format!(" / position of {}", edit.label),
@@ -1739,10 +1694,7 @@ fn draw_position(
         f,
         chunks[0],
         title,
-        Some(Span::styled(
-            "position ",
-            Style::default().fg(theme.muted),
-        )),
+        Some(Span::styled("position ", Style::default().fg(theme.muted))),
     );
     let inner = Rect::new(
         chunks[2].x + 1,
@@ -1853,7 +1805,8 @@ impl NoteScreen {
     }
 
     pub fn draw(&mut self, f: &mut Frame) {
-        self.form.draw(f, f.area(), "Author's note", "", "author's note ");
+        self.form
+            .draw(f, f.area(), "Author's note", "", "author's note ");
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
@@ -1889,7 +1842,8 @@ impl NoteScreen {
             self.quit = true;
             return None;
         }
-        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt) {
+        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt)
+        {
             self.save();
             return None;
         }
@@ -1983,7 +1937,8 @@ impl MemoryScreen {
     }
 
     pub fn draw(&mut self, f: &mut Frame) {
-        self.form.draw(f, f.area(), "Vector memory", "", "vector memory ");
+        self.form
+            .draw(f, f.area(), "Vector memory", "", "vector memory ");
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
@@ -2019,7 +1974,8 @@ impl MemoryScreen {
             self.quit = true;
             return None;
         }
-        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt) {
+        if (ctrl && k.code == KeyCode::Char('s')) || (k.code == KeyCode::Char('s') && !ctrl && !alt)
+        {
             self.save();
             return None;
         }
@@ -2042,8 +1998,11 @@ impl MemoryScreen {
         let card = &self.form.card;
         let v = VectorMemoryConfig {
             enabled: card.value("enabled") == "on",
-            results: note::parse_number(&card.value("results"), crate::cardedit::VECTOR_MAX_RESULTS)
-                .unwrap_or(3),
+            results: note::parse_number(
+                &card.value("results"),
+                crate::cardedit::VECTOR_MAX_RESULTS,
+            )
+            .unwrap_or(3),
             recent: note::parse_number(&card.value("recent"), crate::cardedit::VECTOR_MAX_RECENT)
                 .unwrap_or(12),
             min_score: note::parse_number(&card.value("min_score"), 100).unwrap_or(15),
@@ -2176,9 +2135,7 @@ impl ConfigScreen {
         let title = vec![
             Span::styled(
                 " Config",
-                Style::default()
-                    .fg(theme.fg)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
             ),
             Span::styled(" / config.yaml", Style::default().fg(theme.muted)),
         ];
@@ -2256,17 +2213,14 @@ impl ConfigScreen {
         let found = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
         let replacing = live.as_ref().is_some_and(|l| l.text.is_some());
         let comments = crate::cardedit::hash_comment_ranges(&view);
+        let styles = text_styles(&view_chars);
         let mut lines: Vec<Line<'static>> = Vec::new();
         for r in self.scroll..end {
             let start = starts[r];
             let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
             let num = if gutter > 0 {
                 if first {
-                    let lineno = view_chars[..start]
-                        .iter()
-                        .filter(|c| **c == '\n')
-                        .count()
-                        + 1;
+                    let lineno = view_chars[..start].iter().filter(|c| **c == '\n').count() + 1;
                     format!("{:>1$} ", lineno, gutter - 1)
                 } else {
                     " ".repeat(gutter)
@@ -2274,10 +2228,11 @@ impl ConfigScreen {
             } else {
                 String::new()
             };
-            let mut row_line = input_row(
+            let mut row_line = input_row_styled(
                 &rows[r],
                 start,
                 &view_chars,
+                &styles,
                 sel,
                 &found,
                 replacing,
@@ -2300,10 +2255,7 @@ impl ConfigScreen {
             f.set_cursor_position((x, y));
         } else if live.is_some() {
             let used = self.input.command_text().chars().count();
-            f.set_cursor_position((
-                (body.x + 1).saturating_add(used as u16),
-                chunks[3].y,
-            ));
+            f.set_cursor_position(((body.x + 1).saturating_add(used as u16), chunks[3].y));
         }
 
         let footer = chunks[3];
@@ -2512,20 +2464,12 @@ impl ConfigScreen {
                 KeyCode::Left => self.input.left(),
                 KeyCode::Right => self.input.right(),
                 KeyCode::Up => {
-                    self.input.cursor = crate::ui::vertical_target(
-                        &self.input.text,
-                        self.input.cursor,
-                        width,
-                        -1,
-                    );
+                    self.input.cursor =
+                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, -1);
                 }
                 KeyCode::Down => {
-                    self.input.cursor = crate::ui::vertical_target(
-                        &self.input.text,
-                        self.input.cursor,
-                        width,
-                        1,
-                    );
+                    self.input.cursor =
+                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, 1);
                 }
                 KeyCode::Home => self.input.home(),
                 KeyCode::End => self.input.end(),

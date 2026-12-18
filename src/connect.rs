@@ -50,8 +50,8 @@
 
 use crate::config;
 use crate::mirror::{
-    hash_bytes, is_skipped, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action,
-    Entry, Manifest, Scanner, Scope, DEFAULT_PORT, PROTO,
+    hash_bytes, is_skipped, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action, Entry,
+    Manifest, Scanner, Scope, DEFAULT_PORT, PROTO,
 };
 use crate::wire::{self, Message};
 use anyhow::{anyhow, bail, Context, Result};
@@ -152,7 +152,9 @@ fn private(_path: &std::path::Path) {}
 
 fn ask_token() -> Result<String> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        bail!("no token: run `tarpi connect <token>` (or set TARPI_TOKEN); `tarpi serve` prints it");
+        bail!(
+            "no token: run `tarpi connect <token>` (or set TARPI_TOKEN); `tarpi serve` prints it"
+        );
     }
     print!("Token (printed by `tarpi serve`): ");
     io::stdout().flush().ok();
@@ -275,11 +277,18 @@ pub struct Rpc(Arc<RpcInner>);
 impl Rpc {
     /// Open the connection, do the greeting and start listening. The server's
     /// "a file changed" notes wake the sync; the end of the link sets [`LOST`].
-    async fn connect(addr: &str, encrypted: bool, services: &std::sync::Arc<crate::services::Services>) -> Result<Rpc> {
-        let mut sock = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(addr))
-            .await
-            .map_err(|_| anyhow!("timed out reaching tarpi serve at {}", addr))?
-            .with_context(|| format!("could not reach tarpi serve at {}", addr))?;
+    async fn connect(
+        addr: &str,
+        encrypted: bool,
+        services: &std::sync::Arc<crate::services::Services>,
+    ) -> Result<Rpc> {
+        let mut sock = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        .map_err(|_| anyhow!("timed out reaching tarpi serve at {}", addr))?
+        .with_context(|| format!("could not reach tarpi serve at {}", addr))?;
         let link = match wire::client_handshake(&mut sock, encrypted).await {
             Ok(link) => link,
             Err(e) => {
@@ -307,7 +316,6 @@ impl Rpc {
             next: AtomicU32::new(1),
         });
         let dispatch = inner.clone();
-        let dtok = tok.clone();
         services.spawn_service(async move {
             while let Some(m) = inbox.recv().await {
                 if m.id == 0 {
@@ -316,21 +324,33 @@ impl Rpc {
                     }
                     continue;
                 }
-                let waiter = dispatch.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&m.id);
+                let waiter = dispatch
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&m.id);
                 if let Some(w) = waiter {
                     let _ = w.send(m);
                 }
             }
             // The link is gone: nothing more will be answered.
             LOST.store(true, Ordering::Relaxed);
-            dispatch.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            dtok.cancel();
+            dispatch
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            tok.cancel();
         });
         Ok(Rpc(inner))
     }
 
     fn forget(&self, id: u32) {
-        self.0.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.0
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     }
 
     /// Send a request and wait for its answer (which may be a refusal: see [`Rpc::checked`]).
@@ -344,7 +364,11 @@ impl Rpc {
                 break id;
             }
         };
-        self.0.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        self.0
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, tx);
         if !self.0.tx.send_async(Message::new(id, head, body)).await {
             self.forget(id);
             bail!("lost the connection to the server");
@@ -382,7 +406,10 @@ impl Rpc {
     /// that server does not know the request (an older tarpi): count directly instead.
     pub async fn tokenize(&self, text: &str, connection: &str) -> Result<Option<usize>> {
         let m = self
-            .call(json!({ "op": "tokenize", "text": text, "connection": connection }), Vec::new())
+            .call(
+                json!({ "op": "tokenize", "text": text, "connection": connection }),
+                Vec::new(),
+            )
             .await?;
         if !m.is_ok() && m.code() == 404 {
             return Ok(None);
@@ -454,7 +481,8 @@ impl Client {
             .await
             .with_context(|| format!("could not reach tarpi serve at {}", self.addr))?;
         let m = Rpc::checked(m)?;
-        let m: Manifest = serde_json::from_slice(&m.body).context("reading the server's file list")?;
+        let m: Manifest =
+            serde_json::from_slice(&m.body).context("reading the server's file list")?;
         let unreadable = m.unreadable;
         let files = m
             .files
@@ -473,15 +501,29 @@ impl Client {
             .await
             .with_context(|| format!("downloading {}", rel))?;
         let m = Rpc::checked(m).with_context(|| format!("downloading {}", rel))?;
-        let mtime = m.head.get("mtime").and_then(|v| v.as_u64()).unwrap_or_else(now_ms);
+        let mtime = m
+            .head
+            .get("mtime")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(now_ms);
         Ok((m.body, mtime))
     }
 
     /// Send a file, provided the server's copy still has hash `base` (`None`:
     /// provided it has none). `false` when it changed in the meantime.
-    async fn upload(&self, rel: &str, bytes: Vec<u8>, base: Option<&str>, mtime: u64) -> Result<bool> {
+    async fn upload(
+        &self,
+        rel: &str,
+        bytes: Vec<u8>,
+        base: Option<&str>,
+        mtime: u64,
+    ) -> Result<bool> {
         if bytes.len() > wire::MAX_FILE {
-            bail!("{} is too large to share (over {} MB)", rel, wire::MAX_FILE / (1024 * 1024));
+            bail!(
+                "{} is too large to share (over {} MB)",
+                rel,
+                wire::MAX_FILE / (1024 * 1024)
+            );
         }
         let m = self
             .rpc
@@ -502,7 +544,10 @@ impl Client {
     async fn delete_remote(&self, rel: &str, base: Option<&str>) -> Result<bool> {
         let m = self
             .rpc
-            .call(json!({ "op": "delete", "path": rel, "base": base.unwrap_or("") }), Vec::new())
+            .call(
+                json!({ "op": "delete", "path": rel, "base": base.unwrap_or("") }),
+                Vec::new(),
+            )
             .await
             .with_context(|| format!("deleting {}", rel))?;
         if !m.is_ok() && m.code() == 409 {
@@ -528,7 +573,8 @@ impl Client {
         let (bytes, mtime) = {
             let p = path.clone();
             tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64)> {
-                let bytes = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
+                let bytes =
+                    std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
                 let mtime = std::fs::metadata(&p)
                     .map(|m| mtime_ms(&m))
                     .unwrap_or_else(|_| now_ms());
@@ -538,7 +584,10 @@ impl Client {
             .map_err(|e| anyhow!(e))??
         };
         let hash = hash_bytes(&bytes);
-        if self.upload(rel, bytes, remote_hash.as_deref(), mtime).await? {
+        if self
+            .upload(rel, bytes, remote_hash.as_deref(), mtime)
+            .await?
+        {
             self.state.insert(rel.to_string(), hash);
         }
         // Not accepted: the server's copy changed since the listing. The next
@@ -599,7 +648,10 @@ impl Client {
                 // while to arrive): if this device changed the file since, the
                 // download would wipe that change out. Leave it; the next
                 // round sees both versions and settles it as a conflict.
-                if !copy_unchanged(&to_fs(&self.root, &p), local.get(&p).map(|e| e.hash.as_str())) {
+                if !copy_unchanged(
+                    &to_fs(&self.root, &p),
+                    local.get(&p).map(|e| e.hash.as_str()),
+                ) {
                     return Ok(());
                 }
                 self.pull(&p).await?;
@@ -914,7 +966,12 @@ fn effective_scope(offered: Option<Scope>, local_api: bool) -> Scope {
 /// The returned client holds the open connection. With `migrate`, the data
 /// folder stays this device's own (files land there directly) and no
 /// shared-api/formatting/config switches are touched.
-async fn open(token_arg: Option<String>, local_api: bool, migrate: bool, services: &std::sync::Arc<crate::services::Services>) -> Result<Client> {
+async fn open(
+    token_arg: Option<String>,
+    local_api: bool,
+    migrate: bool,
+    services: &std::sync::Arc<crate::services::Services>,
+) -> Result<Client> {
     let cfg = config::load()?;
     let sync = cfg.sync();
     let address = sync
@@ -953,8 +1010,13 @@ async fn open(token_arg: Option<String>, local_api: bool, migrate: bool, service
     let hello = rpc
         .call(json!({ "op": "hello", "proto": PROTO }), Vec::new())
         .await?;
-    let hello = Rpc::checked(hello).with_context(|| format!("{} did not answer like tarpi serve", addr))?;
-    let proto = hello.head.get("proto").and_then(|p| p.as_u64()).unwrap_or(0);
+    let hello =
+        Rpc::checked(hello).with_context(|| format!("{} did not answer like tarpi serve", addr))?;
+    let proto = hello
+        .head
+        .get("proto")
+        .and_then(|p| p.as_u64())
+        .unwrap_or(0);
     if proto != PROTO as u64 {
         bail!(
             "the server speaks protocol {} and this tarpi {}: update the older one",
@@ -972,13 +1034,20 @@ async fn open(token_arg: Option<String>, local_api: bool, migrate: bool, service
         config::set_config_shared(scope.config);
     }
     services.set_root(config::storage_root());
-    let wants_token = hello.head.get("token").and_then(|t| t.as_bool()).unwrap_or(true);
+    let wants_token = hello
+        .head
+        .get("token")
+        .and_then(|t| t.as_bool())
+        .unwrap_or(true);
 
     // If the server wants no token, none is asked for or sent. If it does:
     // the one given now, else the one remembered, else ask.
     if wants_token {
         let token_file = root.join(".token");
-        let (token, is_new) = match token_arg.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        let (token, is_new) = match token_arg
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+        {
             Some(t) => (t, true),
             None => match std::fs::read_to_string(&token_file)
                 .ok()
@@ -1014,12 +1083,20 @@ async fn open(token_arg: Option<String>, local_api: bool, migrate: bool, service
 /// `--migrate`: connect, download everything the server offers into this
 /// device's own `~/.config/tarpi/`, tell the server's log, and hang up. No
 /// sync session, no chat screen.
-async fn migrate(token: Option<String>, local_api: bool, services: &std::sync::Arc<crate::services::Services>) -> Result<()> {
+async fn migrate(
+    token: Option<String>,
+    local_api: bool,
+    services: &std::sync::Arc<crate::services::Services>,
+) -> Result<()> {
     let mut client = open(token, local_api, true, services).await?;
     let addr = client.addr.clone();
     let dest = client.root.clone();
     if client.scope.names().is_empty() {
-        println!("Migrating from {} (the server offers nothing) into {} ...", addr, dest.display());
+        println!(
+            "Migrating from {} (the server offers nothing) into {} ...",
+            addr,
+            dest.display()
+        );
     } else {
         println!(
             "Migrating from {} ({}) into {} ...",
@@ -1036,9 +1113,7 @@ async fn migrate(token: Option<String>, local_api: bool, services: &std::sync::A
         stats.replaced,
         stats.unchanged
     );
-    client
-        .rpc
-        .notify(json!({ "op": "event", "text": what }));
+    client.rpc.notify(json!({ "op": "event", "text": what }));
     client.rpc.close().await;
     if stats.config {
         println!(
@@ -1076,7 +1151,9 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     }
     let cli = ConnectCli::parse_from(argv);
     if cli.migrate {
-        return migrate(cli.token.clone(), cli.local_api, &services).await.map(|()| None);
+        return migrate(cli.token.clone(), cli.local_api, &services)
+            .await
+            .map(|()| None);
     }
     let mut client = open(cli.token.clone(), cli.local_api, false, &services).await?;
     let root = client.root.clone();
@@ -1110,7 +1187,11 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     if client.scope.names().is_empty() {
         println!("Syncing with {} (the server offers nothing) ...", addr);
     } else {
-        println!("Syncing with {} ({}) ...", addr, client.scope.names().join(", "));
+        println!(
+            "Syncing with {} ({}) ...",
+            addr,
+            client.scope.names().join(", ")
+        );
     }
     let stats = client.cycle().await?;
     services.report(match stats.describe() {
@@ -1135,7 +1216,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     let scanner = client.scanner.clone();
     // The scanner actor owns the 200 ms scan interval; this
     // device's sync loop below wakes on its digest edges instead of polling.
-    let actor = crate::mirror::ScannerActor::spawn(scanner.clone(), services.clone());
+    let actor = crate::mirror::ScannerActor::spawn(scanner, services.clone());
     let mut digest_rx = actor.digest_rx();
     let client = Arc::new(tokio::sync::Mutex::new(client));
     let bg = client.clone();
@@ -1146,47 +1227,53 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     let bg_services = services.clone();
     let task = services
         .spawn_service_handle(async move {
-        let _actor_keepalive = actor;
-        let mut last_err: Option<String> = None;
-        let mut last = digest_rx.borrow().digest;
-        let mut since = std::time::Instant::now();
-        loop {
-            tokio::select! {
-                _ = WAKE.notified() => {}
-                _ = digest_rx.changed() => {
-                    if digest_rx.borrow().digest == last && since.elapsed() < SYNC_EVERY {
-                        continue;
+            let _actor_keepalive = actor;
+            let mut last_err: Option<String> = None;
+            let mut last = digest_rx.borrow().digest;
+            let mut since = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    _ = WAKE.notified() => {}
+                    _ = digest_rx.changed() => {
+                        if digest_rx.borrow().digest == last && since.elapsed() < SYNC_EVERY {
+                            continue;
+                        }
                     }
                 }
+                let res = bg.lock().await.cycle().await;
+                log_status(&log_root, &res);
+                match &res {
+                    Ok(s) => {
+                        last_err = None;
+                        if let Some(t) = s.describe() {
+                            bg_services.report(format!("synced: {}", t));
+                        }
+                    }
+                    // The same failure every few seconds is told once.
+                    Err(e) => {
+                        let m = format!("sync failed: {:#}", e);
+                        if last_err.as_deref() != Some(m.as_str()) {
+                            bg_services.report(m.clone());
+                        }
+                        last_err = Some(m);
+                    }
+                }
+                // What the sync itself downloaded is not a new change (the
+                // actor's next digest is the baseline; if a download races the
+                // scan, one extra no-op cycle follows, as with the old poll).
+                last = digest_rx.borrow().digest;
+                since = std::time::Instant::now();
             }
-            let res = bg.lock().await.cycle().await;
-            log_status(&log_root, &res);
-            match &res {
-                Ok(s) => {
-                    last_err = None;
-                    if let Some(t) = s.describe() {
-                        bg_services.report(format!("synced: {}", t));
-                    }
-                }
-                // The same failure every few seconds is told once.
-                Err(e) => {
-                    let m = format!("sync failed: {:#}", e);
-                    if last_err.as_deref() != Some(m.as_str()) {
-                        bg_services.report(m.clone());
-                    }
-                    last_err = Some(m);
-                }
-            }
-            // What the sync itself downloaded is not a new change (the
-            // actor's next digest is the baseline; if a download races the
-            // scan, one extra no-op cycle follows, as with the old poll).
-            last = digest_rx.borrow().digest;
-            since = std::time::Instant::now();
-        }
         })
         .expect("connect runs on the tokio runtime");
 
-    Ok(Some(Session { client, rpc, task, reporter, services }))
+    Ok(Some(Session {
+        client,
+        rpc,
+        task,
+        reporter,
+        services,
+    }))
 }
 
 #[cfg(test)]
@@ -1204,7 +1291,11 @@ mod tests {
     }
 
     fn temp_file(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("tarpi-test-{}-{}", tag, uuid::Uuid::new_v4().simple()));
+        let d = std::env::temp_dir().join(format!(
+            "tarpi-test-{}-{}",
+            tag,
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d.join("f.jsonl")
     }
@@ -1234,7 +1325,10 @@ mod tests {
         // The server's list is taken as it is, formatting and config included.
         let offered = Scope::parse(&["chat".into(), "config".into()]).unwrap();
         assert_eq!(effective_scope(Some(offered), false), offered);
-        assert_eq!(offered_scope(&json!({ "sync": ["chat", "config"] })), Some(offered));
+        assert_eq!(
+            offered_scope(&json!({ "sync": ["chat", "config"] })),
+            Some(offered)
+        );
         assert_eq!(offered_scope(&json!({ "proto": 2 })), None);
         assert_eq!(offered_scope(&json!({ "sync": "chat" })), None);
         assert_eq!(offered_scope(&json!({ "sync": ["bogus"] })), None);
@@ -1242,7 +1336,10 @@ mod tests {
         let s = effective_scope(None, true);
         assert!(!s.api && s.chat && s.system);
         // And nothing offered means nothing synced.
-        assert_eq!(effective_scope(Some(Scope::default()), false), Scope::default());
+        assert_eq!(
+            effective_scope(Some(Scope::default()), false),
+            Scope::default()
+        );
     }
 
     #[test]
@@ -1254,14 +1351,22 @@ mod tests {
 
     #[test]
     fn config_yaml_migrates_last() {
-        let e = |p: &str| Entry { path: p.into(), size: 1, mtime: 1, hash: "h".into() };
+        let e = |p: &str| Entry {
+            path: p.into(),
+            size: 1,
+            mtime: 1,
+            hash: "h".into(),
+        };
         let ordered = migrate_order(vec![
             e("config.yaml"),
             e("chats/Tarpi/Tarpi01.jsonl"),
             e("api.yaml"),
         ]);
         let paths: Vec<&str> = ordered.iter().map(|x| x.path.as_str()).collect();
-        assert_eq!(paths, ["chats/Tarpi/Tarpi01.jsonl", "api.yaml", "config.yaml"]);
+        assert_eq!(
+            paths,
+            ["chats/Tarpi/Tarpi01.jsonl", "api.yaml", "config.yaml"]
+        );
     }
 
     #[test]

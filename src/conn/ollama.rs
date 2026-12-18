@@ -32,54 +32,17 @@
 //! what `t` shows and what `c` copies into *Context size*.
 
 use super::{
-    configured_model, json_strings, text_of, value_of, Info, ModelEntry, ModelSource, ParamDef,
-    ParamKind, Piece, Preset, Provider, Usage,
+    configured_model, int_setting, json_strings, p, slider, streaming_setting, text_of, value_of,
+    Info, ModelEntry, ModelSource, ParamDef, ParamKind, Piece, Preset, Provider, Usage,
 };
 use serde_json::{json, Map, Value};
 
 pub struct Ollama;
 
-const fn slider(min: f64, max: f64, step: f64, default: f64) -> ParamKind {
-    ParamKind::Slider {
-        min,
-        max,
-        step,
-        default,
-    }
-}
-
-const fn p(
-    key: &'static str,
-    label: &'static str,
-    group: &'static str,
-    help: &'static str,
-    kind: ParamKind,
-) -> ParamDef {
-    ParamDef {
-        key,
-        label,
-        group,
-        help,
-        kind,
-    }
-}
-
 const G_GEN: &str = "Generation";
 const G_SAMPLING: &str = "Sampling";
 const G_REPEAT: &str = "Repetition";
 const G_ADV: &str = "Advanced";
-
-impl Ollama {
-    /// A whole-number setting of the connection (or `fallback`).
-    fn int(&self, params: &Map<String, Value>, key: &str, fallback: i64) -> i64 {
-        self.params()
-            .iter()
-            .find(|d| d.key == key)
-            .and_then(|d| value_of(params, d).as_f64())
-            .map(|x| x.round() as i64)
-            .unwrap_or(fallback)
-    }
-}
 
 /// `5m`, `1h30m`, `300ms`: what Go's `time.ParseDuration` reads (and Ollama's
 /// `keep_alive` takes as text).
@@ -261,18 +224,15 @@ impl Provider for Ollama {
     }
 
     fn limits(&self, params: &Map<String, Value>) -> (i64, i64) {
+        let defs = self.params();
         (
-            self.int(params, "max_context", 8192),
-            self.int(params, "num_predict", 350),
+            int_setting(&defs, params, "max_context", 8192),
+            int_setting(&defs, params, "num_predict", 350),
         )
     }
 
     fn streaming(&self, params: &Map<String, Value>) -> bool {
-        self.params()
-            .iter()
-            .find(|d| d.key == "stream")
-            .map(|d| value_of(params, d).as_bool().unwrap_or(true))
-            .unwrap_or(true)
+        streaming_setting(&self.params(), params)
     }
 
     /// Ollama has no tokenizer route: the count comes from `usage_in`.
@@ -455,10 +415,7 @@ impl Provider for Ollama {
         if prompt == 0 {
             return None;
         }
-        let completion = body
-            .get("eval_count")
-            .and_then(|n| n.as_u64())
-            .unwrap_or(0) as usize;
+        let completion = body.get("eval_count").and_then(|n| n.as_u64()).unwrap_or(0) as usize;
         Some(Usage {
             prompt_tokens: prompt,
             completion_tokens: completion,
@@ -602,7 +559,14 @@ mod tests {
         assert_eq!(o["repeat_last_n"], 64);
         assert_eq!(o["stop"], json!(["\nYou:"]));
         // off values and tarpi-only settings stay out
-        for k in ["typical_p", "seed", "max_context", "keep_alive", "stream", "model"] {
+        for k in [
+            "typical_p",
+            "seed",
+            "max_context",
+            "keep_alive",
+            "stream",
+            "model",
+        ] {
             assert!(o.get(k).is_none(), "{} is not an option", k);
         }
         for k in ["keep_alive", "num_ctx", "num_predict", "temperature"] {
@@ -632,7 +596,10 @@ mod tests {
         assert_eq!(b["options"]["seed"], 42);
         // seed 0 is a seed, only -1 means random
         p.insert("seed".into(), json!(0));
-        assert_eq!(Ollama.build_body(&p, "x", &[]).pointer("/options/seed"), Some(&json!(0)));
+        assert_eq!(
+            Ollama.build_body(&p, "x", &[]).pointer("/options/seed"),
+            Some(&json!(0))
+        );
     }
 
     #[test]
@@ -721,15 +688,33 @@ mod tests {
         let u = Ollama.usage_in(&last).unwrap();
         assert_eq!((u.prompt_tokens, u.completion_tokens), (812, 40));
         // a whole (not streamed) reply has them too
-        assert!(Ollama.usage_in(&json!({"response": "Hi", "done": true, "prompt_eval_count": 5, "eval_count": 2})).is_some());
+        assert!(Ollama
+            .usage_in(
+                &json!({"response": "Hi", "done": true, "prompt_eval_count": 5, "eval_count": 2})
+            )
+            .is_some());
         // a chunk of text, a missing or empty prompt count: nothing to report
-        assert!(Ollama.usage_in(&json!({"response": "Hi", "done": false})).is_none());
-        assert!(Ollama.usage_in(&json!({"done": true, "eval_count": 9})).is_none());
-        assert!(Ollama.usage_in(&json!({"done": true, "prompt_eval_count": 0})).is_none());
+        assert!(Ollama
+            .usage_in(&json!({"response": "Hi", "done": false}))
+            .is_none());
+        assert!(Ollama
+            .usage_in(&json!({"done": true, "eval_count": 9}))
+            .is_none());
+        assert!(Ollama
+            .usage_in(&json!({"done": true, "prompt_eval_count": 0}))
+            .is_none());
         // the completion count is optional
-        assert_eq!(Ollama.usage_in(&json!({"prompt_eval_count": 5})).unwrap().completion_tokens, 0);
+        assert_eq!(
+            Ollama
+                .usage_in(&json!({"prompt_eval_count": 5}))
+                .unwrap()
+                .completion_tokens,
+            0
+        );
         // the OpenAI spelling is not Ollama's
-        assert!(Ollama.usage_in(&json!({"usage": {"prompt_tokens": 5}})).is_none());
+        assert!(Ollama
+            .usage_in(&json!({"usage": {"prompt_tokens": 5}}))
+            .is_none());
     }
 
     #[test]
@@ -767,7 +752,10 @@ mod tests {
             Piece::Error(e) if e.contains("not found")
         ));
         // SSE is not what Ollama speaks
-        assert!(matches!(l.parse_stream_line("data: {\"response\":\"Hi\"}"), Piece::Skip));
+        assert!(matches!(
+            l.parse_stream_line("data: {\"response\":\"Hi\"}"),
+            Piece::Skip
+        ));
     }
 
     #[test]
@@ -776,9 +764,14 @@ mod tests {
         assert_eq!(Ollama.parse_full(&v).as_deref(), Some("Hello there"));
         assert_eq!(Ollama.parse_full(&json!({})), None);
         assert_eq!(Ollama.error_in(&v), None);
-        assert_eq!(Ollama.error_in(&json!({"error": "nope"})).as_deref(), Some("nope"));
         assert_eq!(
-            Ollama.error_in(&json!({"error": {"message": "bad key"}})).as_deref(),
+            Ollama.error_in(&json!({"error": "nope"})).as_deref(),
+            Some("nope")
+        );
+        assert_eq!(
+            Ollama
+                .error_in(&json!({"error": {"message": "bad key"}}))
+                .as_deref(),
             Some("bad key")
         );
         assert_eq!(Ollama.error_in(&json!({"error": ""})), None);
@@ -903,7 +896,10 @@ mod tests {
     #[test]
     fn defaults_are_valid_for_their_controls() {
         for d in Ollama.params() {
-            if let ParamKind::Slider { min, max, default, .. } = d.kind {
+            if let ParamKind::Slider {
+                min, max, default, ..
+            } = d.kind
+            {
                 assert!(default >= min && default <= max, "{}", d.key);
             }
         }

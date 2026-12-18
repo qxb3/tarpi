@@ -111,11 +111,6 @@ impl History {
         History::load_from(root.history_path(), root.message_history_path())
     }
 
-#[allow(dead_code)]
-    pub fn load() -> History {
-        History::load_in(&crate::config::storage_root())
-    }
-
     fn load_from(path: Option<PathBuf>, legacy_messages: Option<PathBuf>) -> History {
         let mut h = History::at(path);
         if let Some(old) = &legacy_messages {
@@ -171,13 +166,15 @@ impl History {
     fn write(&self) {
         write_entries(self.path.as_deref(), &self.entries);
     }
-
-
 }
 
 fn write_entries(path: Option<&Path>, entries: &[String]) {
     let Some(path) = path else { return };
-    let mut text: String = entries.iter().map(|e| escape(e)).collect::<Vec<_>>().join("\n");
+    let mut text: String = entries
+        .iter()
+        .map(|e| escape(e))
+        .collect::<Vec<_>>()
+        .join("\n");
     text.push('\n');
     let _ = crate::store::AtomicFile::new(path).write_string(&text);
 }
@@ -207,7 +204,13 @@ mod tests {
 
     #[test]
     fn escaping_round_trips() {
-        for s in ["/regen a", "/regen a\nb", "/regen back\\slash", "/x \\n literal", "/x\\"] {
+        for s in [
+            "/regen a",
+            "/regen a\nb",
+            "/regen back\\slash",
+            "/x \\n literal",
+            "/x\\",
+        ] {
             assert_eq!(unescape(&escape(s)), s);
         }
         assert!(!escape("/regen a\nb").contains('\n'));
@@ -266,8 +269,18 @@ mod tests {
         // unified file and removes the legacy one.
         let merged = History::load_from(Some(main.clone()), Some(legacy.clone()));
         assert!(!legacy.exists(), "legacy file removed after merging");
-        let all: Vec<&str> = (0..merged.len()).map(|i| merged.get(i).unwrap().as_str()).collect();
-        assert_eq!(all, ["/chats", "a newer message", "first message", "second message"]);
+        let all: Vec<&str> = (0..merged.len())
+            .map(|i| merged.get(i).unwrap().as_str())
+            .collect();
+        assert_eq!(
+            all,
+            [
+                "/chats",
+                "a newer message",
+                "first message",
+                "second message"
+            ]
+        );
         let back = History::at(Some(main.clone()));
         assert_eq!(back.len(), 4);
         let _ = std::fs::remove_file(&main);

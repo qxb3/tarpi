@@ -66,9 +66,7 @@ impl Note {
                 .get_i64("note_depth", DEFAULT_DEPTH)
                 .clamp(0, MAX_DEPTH as i64) as usize,
             role: m.get_i64("note_role", 0).clamp(0, 2) as u8,
-            interval: m
-                .get_i64("note_interval", 1)
-                .clamp(0, MAX_INTERVAL as i64) as usize,
+            interval: m.get_i64("note_interval", 1).clamp(0, MAX_INTERVAL as i64) as usize,
         }
     }
 
@@ -78,7 +76,8 @@ impl Note {
         chat.header_mut().set_i64("note_position", self.position);
         chat.header_mut().set_i64("note_depth", self.depth as i64);
         chat.header_mut().set_i64("note_role", self.role as i64);
-        chat.header_mut().set_i64("note_interval", self.interval as i64);
+        chat.header_mut()
+            .set_i64("note_interval", self.interval as i64);
     }
 
     /// Is the note sent with this reply? `user_messages` is how many messages

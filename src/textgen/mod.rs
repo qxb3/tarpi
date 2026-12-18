@@ -80,7 +80,13 @@ mod tests {
             "stop_sequence": "<|eot_id|>",
         }));
         let g = guard_markers(&ins, "Bob", "Tarpi");
-        for want in ["\nassistant\n", "\nuser\n", "\nsystem\n", "\nBob:", "<|eot_id|>"] {
+        for want in [
+            "\nassistant\n",
+            "\nuser\n",
+            "\nsystem\n",
+            "\nBob:",
+            "<|eot_id|>",
+        ] {
             assert!(g.iter().any(|m| m == want), "missing {want:?} in {g:?}");
         }
         // Names the user or the card goes by are ordinary text.
@@ -90,7 +96,10 @@ mod tests {
             "output_sequence": "<|im_start|>Tarpi",
         }));
         let g = guard_markers(&ins, "Bob", "Tarpi");
-        assert!(!g.iter().any(|m| m == "\nBob\n" || m == "\nTarpi\n"), "{g:?}");
+        assert!(
+            !g.iter().any(|m| m == "\nBob\n" || m == "\nTarpi\n"),
+            "{g:?}"
+        );
         // Tokens with no word beside them leave nothing to catch.
         let ins = Instruct::from_value(&json!({
             "enabled": true,
@@ -98,13 +107,19 @@ mod tests {
             "output_sequence": "<|assistant|>",
         }));
         let g = guard_markers(&ins, "Bob", "Tarpi");
-        assert!(!g.iter().any(|m| m.starts_with('\n') && m.ends_with('\n')), "{g:?}");
+        assert!(
+            !g.iter().any(|m| m.starts_with('\n') && m.ends_with('\n')),
+            "{g:?}"
+        );
     }
 
     #[test]
     fn control_residue_keeps_only_the_words() {
         assert_eq!(control_residue("<|im_start|>assistant"), "assistant");
-        assert_eq!(control_residue("<|start_header_id|>user<|end_header_id|>"), "user");
+        assert_eq!(
+            control_residue("<|start_header_id|>user<|end_header_id|>"),
+            "user"
+        );
         assert_eq!(control_residue("[INST] "), "");
         assert_eq!(control_residue("<start_of_turn>model"), "model");
         assert_eq!(control_residue("<|broken"), "");
@@ -245,10 +260,16 @@ mod tests {
         };
         let a = build(&hidden);
         let b = build(&expanded);
-        assert_eq!(a.prompt, b.prompt, "thinking_display must not change the prompt");
+        assert_eq!(
+            a.prompt, b.prompt,
+            "thinking_display must not change the prompt"
+        );
         assert_eq!(a.messages.len(), b.messages.len());
         for (x, y) in a.messages.iter().zip(b.messages.iter()) {
-            assert_eq!((&x.role, &x.content, &x.name), (&y.role, &y.content, &y.name));
+            assert_eq!(
+                (&x.role, &x.content, &x.name),
+                (&y.role, &y.content, &y.name)
+            );
         }
     }
 
@@ -304,7 +325,10 @@ mod tests {
         assert_eq!(borrowed.stop, owned.stop);
         assert_eq!(borrowed.messages.len(), owned.messages.len());
         for (a, b) in borrowed.messages.iter().zip(owned.messages.iter()) {
-            assert_eq!((&a.role, &a.content, &a.name), (&b.role, &b.content, &b.name));
+            assert_eq!(
+                (&a.role, &a.content, &a.name),
+                (&b.role, &b.content, &b.name)
+            );
         }
     }
 
@@ -324,7 +348,11 @@ mod tests {
         assert_eq!(hidden, 3);
         assert!(post.starts_with("Tarpi: m3\n"), "{}", post);
         assert!(!post.contains("m2\n"), "{}", post);
-        assert!(post.ends_with("m22\nTarpi:") || post.contains("m22\n"), "{}", post);
+        assert!(
+            post.ends_with("m22\nTarpi:") || post.contains("m22\n"),
+            "{}",
+            post
+        );
     }
 
     #[test]
@@ -338,7 +366,11 @@ mod tests {
     fn the_note_goes_into_the_chat_at_its_depth() {
         let n = note("Keep it slow.", note::IN_CHAT, 1);
         let p = build("{{description}}", &n, "", 0, &history());
-        assert!(p.contains("Tarpi: Hello\nKeep it slow.\nBob: Go on\nTarpi:"), "{}", p);
+        assert!(
+            p.contains("Tarpi: Hello\nKeep it slow.\nBob: Go on\nTarpi:"),
+            "{}",
+            p
+        );
         let n = note("Keep it slow.", note::IN_CHAT, 0);
         let p = build("{{description}}", &n, "", 0, &history());
         assert!(p.ends_with("Bob: Go on\nKeep it slow.\nTarpi:"), "{}", p);
@@ -387,10 +419,18 @@ mod tests {
         let story = "{{description}}{{#if persona}}\n{{persona}}{{/if}}";
         let n = note("Keep it slow.", note::IN_CHAT, 1);
         let p = build(story, &n, "Bob is tall.", TOP_NOTE, &history());
-        assert!(p.contains("Hello\nBob is tall.\nKeep it slow.\nBob: Go on"), "{}", p);
+        assert!(
+            p.contains("Hello\nBob is tall.\nKeep it slow.\nBob: Go on"),
+            "{}",
+            p
+        );
         assert_eq!(p.matches("Bob is tall.").count(), 1, "{}", p);
         let p = build(story, &n, "Bob is tall.", BOTTOM_NOTE, &history());
-        assert!(p.contains("Hello\nKeep it slow.\nBob is tall.\nBob: Go on"), "{}", p);
+        assert!(
+            p.contains("Hello\nKeep it slow.\nBob is tall.\nBob: Go on"),
+            "{}",
+            p
+        );
         assert_eq!(p.matches("Bob is tall.").count(), 1, "{}", p);
     }
 
@@ -457,7 +497,11 @@ mod tests {
         let story = "{{wiBefore}}|{{description}}|{{wiAfter}}";
         let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon")];
         let p = lore_prompt(entries, story, &h);
-        assert!(p.contains("Dragons hoard gold.|A baker.|Tarpi fears them."), "{}", p);
+        assert!(
+            p.contains("Dragons hoard gold.|A baker.|Tarpi fears them."),
+            "{}",
+            p
+        );
         assert!(!p.contains("Never shown."), "{}", p);
     }
 
@@ -479,7 +523,8 @@ mod tests {
 
     #[test]
     fn lore_text_gets_its_macros_filled_in() {
-        let entries = json!([{ "keys": [], "constant": true, "content": "{{char}} knows {{user}}." }]);
+        let entries =
+            json!([{ "keys": [], "constant": true, "content": "{{char}} knows {{user}}." }]);
         let p = lore_prompt(entries, "{{wiBefore}}", &history());
         assert!(p.contains("Tarpi knows Bob."), "{}", p);
     }
@@ -512,11 +557,11 @@ mod tests {
                 standalone,
                 card_copied,
                 preset: None,
-            impersonate: false,
-            regex_engine: None,
-            local_variables: Vec::new(),
-            global_variables: Vec::new(),
-            dry_run: false,
+                impersonate: false,
+                regex_engine: None,
+                local_variables: Vec::new(),
+                global_variables: Vec::new(),
+                dry_run: false,
             })
             .prompt
         };
@@ -540,20 +585,27 @@ mod tests {
                 { "keys": ["dragon"], "content": "Copy dragons hoard gold.", "position": "before_char" }] } } });
         // A copy made by the old code: its source names the file, and it is on for Tarpi.
         let typed_card = crate::character::Card::from_raw(&card_json, "Tarpi.png");
-        let mut copy = lorestore::from_card(&typed_card, "Tarpi.png", "Tarpi.png").unwrap().book;
+        let mut copy = lorestore::from_card(&typed_card, "Tarpi.png", "Tarpi.png")
+            .unwrap()
+            .book;
         copy.id = "tarpi-copy".into();
         copy.source = "card".into();
         copy.characters = vec!["Tarpi".into()];
         lorestore::save_in(&root, &copy).unwrap();
         let books = || lorestore::list_in(&root).0;
         assert!(!lorestore::replaces_from(books().iter(), "Tarpi.png"));
-        assert_eq!(lorestore::repair_sources_in(&root, std::slice::from_ref(&typed_card)), 1);
+        assert_eq!(
+            lorestore::repair_sources_in(&root, std::slice::from_ref(&typed_card)),
+            1
+        );
         let after = books();
         assert!(lorestore::replaces_from(after.iter(), "Tarpi.png"));
         let mut ch = card();
         ch.avatar = "Tarpi.png".into();
-        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({ "character_book": { "entries": [
-            { "keys": ["dragon"], "content": "Card dragons hoard gold.", "position": "before_char" }] } }));
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(
+            &json!({ "character_book": { "entries": [
+            { "keys": ["dragon"], "content": "Card dragons hoard gold.", "position": "before_char" }] } }),
+        );
         let settings = settings("{{wiBefore}}|{{description}}");
         let n = note("", note::IN_CHAT, 1);
         let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon")];
@@ -570,7 +622,7 @@ mod tests {
             nudge: None,
             standalone: lorestore::active_from(after.iter(), "Tarpi.png"),
             card_copied: lorestore::replaces_from(after.iter(), "Tarpi.png"),
-                preset: None,
+            preset: None,
             impersonate: false,
             regex_engine: None,
             local_variables: Vec::new(),
@@ -724,7 +776,12 @@ mod tests {
     fn example_dialogue_becomes_turns() {
         let mut ch = card();
         ch.mes_example = "<START>\n{{user}}: Hi\n{{char}}: Hello there".into();
-        let p = chat_prompt(&chat_settings("{{description}}"), &ch, &history(), &Note::default());
+        let p = chat_prompt(
+            &chat_settings("{{description}}"),
+            &ch,
+            &history(),
+            &Note::default(),
+        );
         let got: Vec<(&str, Option<&str>, &str)> = p
             .messages
             .iter()
@@ -832,8 +889,16 @@ mod tests {
             "output_sequence": "<|start_header_id|>assistant<|end_header_id|>\n\n",
         });
         let p = chat_prompt(&s, &card(), &history(), &Note::default());
-        assert!(!p.guard.iter().any(|g| g == "\nassistant\n"), "{:?}", p.guard);
-        assert!(!p.guard.iter().any(|g| g.contains("start_header_id")), "{:?}", p.guard);
+        assert!(
+            !p.guard.iter().any(|g| g == "\nassistant\n"),
+            "{:?}",
+            p.guard
+        );
+        assert!(
+            !p.guard.iter().any(|g| g.contains("start_header_id")),
+            "{:?}",
+            p.guard
+        );
         // The user's own name line still is guarded.
         assert!(p.guard.iter().any(|g| g == "\nBob:"), "{:?}", p.guard);
     }
@@ -844,7 +909,12 @@ mod tests {
             chat::assistant_message("The Narrator", "Once upon a time.", "m", "t", "t"),
             chat::user_message("Bob", "Go on"),
         ];
-        let p = chat_prompt(&chat_settings("{{description}}"), &card(), &h, &Note::default());
+        let p = chat_prompt(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &Note::default(),
+        );
         assert_eq!(
             roles(&p),
             vec![
@@ -860,8 +930,16 @@ mod tests {
             m
         };
         let h: Vec<chat::Message> = vec![m, chat::user_message("Bob", "Go on")];
-        let p = chat_prompt(&chat_settings("{{description}}"), &card(), &h, &Note::default());
-        assert_eq!(roles(&p)[1], ("assistant", "The Narrator: Once upon a time."));
+        let p = chat_prompt(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &Note::default(),
+        );
+        assert_eq!(
+            roles(&p)[1],
+            ("assistant", "The Narrator: Once upon a time.")
+        );
     }
 
     #[test]
@@ -869,7 +947,12 @@ mod tests {
         let mut ch = card();
         ch.mes_example =
             "<START>\n*The bakery opens at dawn.*\n{{user}}: Hi\n{{char}}: Hello there".into();
-        let p = chat_prompt(&chat_settings("{{description}}"), &ch, &history(), &Note::default());
+        let p = chat_prompt(
+            &chat_settings("{{description}}"),
+            &ch,
+            &history(),
+            &Note::default(),
+        );
         let got: Vec<(&str, Option<&str>, &str)> = p
             .messages
             .iter()
@@ -880,7 +963,11 @@ mod tests {
             &[
                 ("system", None, "A baker."),
                 ("system", None, "[Example Chat]"),
-                ("system", Some("example_user"), "*The bakery opens at dawn.*\n Hi"),
+                (
+                    "system",
+                    Some("example_user"),
+                    "*The bakery opens at dawn.*\n Hi"
+                ),
                 ("system", Some("example_assistant"), "Hello there"),
             ]
         );
@@ -892,8 +979,17 @@ mod tests {
         ch.mes_example = "<START>\n{{user}}: Hi\n{{char}}: Hello there".into();
         // Only the raw form is placed: the examples travel inside the system
         // message and must not be sent again as turns.
-        let p = chat_prompt(&chat_settings("{{mesExamplesRaw}}"), &ch, &history(), &Note::default());
-        assert!(p.messages[0].content.contains("Bob: Hi"), "{}", p.messages[0].content);
+        let p = chat_prompt(
+            &chat_settings("{{mesExamplesRaw}}"),
+            &ch,
+            &history(),
+            &Note::default(),
+        );
+        assert!(
+            p.messages[0].content.contains("Bob: Hi"),
+            "{}",
+            p.messages[0].content
+        );
         // Examples traveled in the story string only (no example turns were added).
         assert!(!p.messages.iter().any(|m| m.name.is_some()));
         assert_eq!(roles(&p).iter().filter(|(r, _)| *r == "user").count(), 2);
@@ -911,13 +1007,21 @@ mod tests {
         );
         // The example dialogue is sent as ST system example messages...
         assert!(
-            p.messages.iter().any(|m| m.role == "system" && m.name.as_deref() == Some("example_assistant") && m.content == "Hello there"),
+            p.messages.iter().any(|m| m.role == "system"
+                && m.name.as_deref() == Some("example_assistant")
+                && m.content == "Hello there"),
             "{:?}",
             roles(&p)
         );
         // ...and only the prose mention is in the system message.
-        assert!(p.messages[0].content.starts_with("About the mesExamples field."));
-        assert!(!p.messages[0].content.contains("Hello there"), "{}", p.messages[0].content);
+        assert!(p.messages[0]
+            .content
+            .starts_with("About the mesExamples field."));
+        assert!(
+            !p.messages[0].content.contains("Hello there"),
+            "{}",
+            p.messages[0].content
+        );
     }
 
     #[test]
@@ -935,7 +1039,8 @@ mod tests {
         // example_user + example_assistant) is 53 chars, the history message
         // 13. A budget of 21 * 3.2 = 67.2 fits the first block plus history
         // (68) and not both blocks (123).
-        let raw_examples = "<START>\nBob: one\nTarpi: reply-one\n<START>\nBob: two\nTarpi: reply-two";
+        let raw_examples =
+            "<START>\nBob: one\nTarpi: reply-one\n<START>\nBob: two\nTarpi: reply-two";
         let (msgs, _) = build_chat_messages(
             "",
             raw_examples,
@@ -955,9 +1060,19 @@ mod tests {
             .collect();
         // ST example shape (system + names) and history after it.
         assert!(got.contains(&("system", None, "[Example Chat]")), "{got:?}");
-        assert!(got.contains(&("system", Some("example_user"), "one")), "{got:?}");
-        assert!(got.contains(&("system", Some("example_assistant"), "reply-one")), "{got:?}");
-        assert_eq!(got.last().copied(), Some(("user", None, "Go on")), "{got:?}");
+        assert!(
+            got.contains(&("system", Some("example_user"), "one")),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&("system", Some("example_assistant"), "reply-one")),
+            "{got:?}"
+        );
+        assert_eq!(
+            got.last().copied(),
+            Some(("user", None, "Go on")),
+            "{got:?}"
+        );
         // With this tiny budget the pinned-off example blocks are trimmed
         // first, leaving the history intact.
         assert!(!got.iter().any(|(_, _, c)| *c == "two"), "{got:?}");
@@ -977,7 +1092,13 @@ mod tests {
             if i % 2 == 0 {
                 h.push(chat::user_message("Bob", &format!("message-{i}")));
             } else {
-                h.push(chat::assistant_message("Tarpi", &format!("message-{i}"), "m", "t", "t"));
+                h.push(chat::assistant_message(
+                    "Tarpi",
+                    &format!("message-{i}"),
+                    "m",
+                    "t",
+                    "t",
+                ));
             }
         }
         let t0 = std::time::Instant::now();
@@ -989,7 +1110,11 @@ mod tests {
         );
         assert!(p.prompt.contains("message-1499"), "newest message kept");
         assert!(!p.prompt.contains("message-0\n"), "oldest message trimmed");
-        assert!(p.hidden > 0, "some history was trimmed (hidden={})", p.hidden);
+        assert!(
+            p.hidden > 0,
+            "some history was trimmed (hidden={})",
+            p.hidden
+        );
     }
 
     #[test]
@@ -1015,7 +1140,12 @@ mod tests {
     #[test]
     fn a_summary_for_a_chat_connection_is_one_user_message() {
         let s = chat_settings("{{description}}");
-        let p = build_summary_prompt(&PromptConfig::from_settings(&s), "Bob", "Tarpi", "Digest this chat.");
+        let p = build_summary_prompt(
+            &PromptConfig::from_settings(&s),
+            "Bob",
+            "Tarpi",
+            "Digest this chat.",
+        );
         assert_eq!(roles(&p), vec![("user", "Digest this chat.")]);
         assert_eq!(p.prompt, "Digest this chat.");
         assert!(p.stop.is_empty(), "{:?}", p.stop);
@@ -1116,21 +1246,34 @@ mod tests {
         let preset = preset_of(mini_voyage());
         let p = preset_build(&s, &ch, &history(), &preset, None);
         let t = &p.prompt;
-        let at = |needle: &str| t.find(needle).unwrap_or_else(|| panic!("missing {needle} in {t}"));
+        let at = |needle: &str| {
+            t.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle} in {t}"))
+        };
         // Conditional taken/dropped, no macro residue anywhere.
         assert!(!t.contains("RULE_ADULT"), "{t}");
         assert!(!t.contains("{{"), "{t}");
         // Non-none presets do not fall back to power_user.sysprompt; the
         // card's system prompt overrides main (prefer_character_prompt).
         assert!(!t.contains("SYS_MAIN"), "{t}");
-        assert!(at("CARD_MAIN") < at("<lorebook>\nLORE_TEXT\n</lorebook>"), "{t}");
+        assert!(
+            at("CARD_MAIN") < at("<lorebook>\nLORE_TEXT\n</lorebook>"),
+            "{t}"
+        );
         assert!(at("LORE_TEXT") < at("A baker."), "{t}");
-        assert!(at("A baker.") < at("<scenario>\nA castle.\n</scenario>"), "{t}");
+        assert!(
+            at("A baker.") < at("<scenario>\nA castle.\n</scenario>"),
+            "{t}"
+        );
         assert!(at("A castle.") < at("[Start a new Chat]"), "{t}");
         assert!(at("[Start a new Chat]") < at("Bob: Hi"), "{t}");
         assert!(at("Bob: Go on") < at("POST_RULE"), "{t}");
         assert!(at("POST_RULE") < at("RECALL_RULE"), "{t}");
-        assert!(t.trim_end().ends_with("RECALL_RULE\nTarpi:") || t.trim_end().ends_with("RECALL_RULETarpi:"), "{t}");
+        assert!(
+            t.trim_end().ends_with("RECALL_RULE\nTarpi:")
+                || t.trim_end().ends_with("RECALL_RULETarpi:"),
+            "{t}"
+        );
         assert!(p.warn.is_none(), "{:?}", p.warn);
     }
 
@@ -1143,7 +1286,9 @@ mod tests {
         // Separate system messages (no squash), then the history turns.
         assert_eq!(r[0], ("system", "RULE_SCENE"));
         assert!(r.iter().any(|(role, c)| *role == "user" && *c == "Hi"));
-        assert!(r.iter().any(|(role, c)| *role == "assistant" && *c == "Hello"));
+        assert!(r
+            .iter()
+            .any(|(role, c)| *role == "assistant" && *c == "Hello"));
         let last = r.last().unwrap();
         assert_eq!(*last, ("system", "RECALL_RULE"));
 
@@ -1151,7 +1296,11 @@ mod tests {
         let mut nb2 = mini_voyage();
         nb2["names_behavior"] = json!(2);
         let p2 = preset_build(&s, &card(), &history(), &preset_of(nb2), None);
-        assert!(roles(&p2).iter().any(|(_, c)| *c == "Bob: Hi"), "{:?}", roles(&p2));
+        assert!(
+            roles(&p2).iter().any(|(_, c)| *c == "Bob: Hi"),
+            "{:?}",
+            roles(&p2)
+        );
         let mut nb1 = mini_voyage();
         nb1["names_behavior"] = json!(1);
         let p1 = preset_build(&s, &card(), &history(), &preset_of(nb1), None);
@@ -1174,9 +1323,15 @@ mod tests {
         // post-history blocks keeps them as two groups; new_chat_prompt is
         // exempt from squashing (ST excludes newMainChat).
         assert_eq!(systems.len(), 3, "{systems:?}");
-        assert!(systems[0].contains("RULE_SCENE") && systems[0].contains("A baker."), "{systems:?}");
+        assert!(
+            systems[0].contains("RULE_SCENE") && systems[0].contains("A baker."),
+            "{systems:?}"
+        );
         assert_eq!(systems[1], "[Start a new Chat]");
-        assert!(systems[2].contains("POST_RULE") && systems[2].contains("RECALL_RULE"), "{systems:?}");
+        assert!(
+            systems[2].contains("POST_RULE") && systems[2].contains("RECALL_RULE"),
+            "{systems:?}"
+        );
     }
 
     #[test]
@@ -1193,10 +1348,20 @@ mod tests {
             "content":"TRIGGERED_TEXT","marker":false,
             "injection_position":0,"injection_trigger":["first"]
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"deep","enabled":true}));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"trig","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"deep","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"trig","enabled":true}));
         let p = preset_build(&s, &card(), &history(), &preset_of(v), None);
-        assert!(p.prompt.contains("Hello\nDEPTH_ONE\nBob: Go on"), "{}", p.prompt);
+        assert!(
+            p.prompt.contains("Hello\nDEPTH_ONE\nBob: Go on"),
+            "{}",
+            p.prompt
+        );
         assert!(!p.prompt.contains("TRIGGERED_TEXT"), "{}", p.prompt);
     }
 
@@ -1207,7 +1372,10 @@ mod tests {
         s["amount_gen"] = json!(250);
         let mut v = mini_voyage();
         // A long static rule that alone busts the tiny budget.
-        v["prompts"][2]["content"] = json!(format!("{{{{ if .setting_scene }}}}RULE_SCENE {}", "x".repeat(200)));
+        v["prompts"][2]["content"] = json!(format!(
+            "{{{{ if .setting_scene }}}}RULE_SCENE {}",
+            "x".repeat(200)
+        ));
         let preset = preset_of(v);
         let p = preset_build(&s, &card(), &alternating(10), &preset, None);
         assert!(p.prompt.contains("RULE_SCENE"), "{}", p.prompt);
@@ -1225,7 +1393,11 @@ mod tests {
         let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Hi")];
         let p = preset_build(&s, &card(), &h, &preset_of(v.clone()), Some("Hello there."));
         assert!(p.prompt.contains("[Continue it.]"), "{}", p.prompt);
-        assert!(p.prompt.trim_end().ends_with("Hello there."), "{}", p.prompt);
+        assert!(
+            p.prompt.trim_end().ends_with("Hello there."),
+            "{}",
+            p.prompt
+        );
         // Prefill on: no nudge text.
         v["continue_prefill"] = json!(true);
         let p2 = preset_build(&s, &card(), &h, &preset_of(v), Some("Hello there."));
@@ -1325,7 +1497,8 @@ mod tests {
         assert!(pc.extra_fields.is_empty(), "{:?}", pc.extra_fields);
         // Claude-like chat: separate request field `assistant_prefill`.
         let mut cs2 = chat_settings("{{description}}");
-        cs2["textgenerationwebui_settings"]["server_urls"] = json!({"chat": "https://anthropic.example"});
+        cs2["textgenerationwebui_settings"]["server_urls"] =
+            json!({"chat": "https://anthropic.example"});
         let pcl = build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(&cs2),
             ch: &card(),
@@ -1347,10 +1520,26 @@ mod tests {
             dry_run: false,
         });
         assert!(!roles(&pcl).iter().any(|(_, c)| *c == "PREFILLED_START"));
-        assert!(pcl.extra_fields.iter().any(|(k, v)| k == "assistant_prefill" && v == &json!("PREFILLED_START")), "{:?}", pcl.extra_fields);
+        assert!(
+            pcl.extra_fields
+                .iter()
+                .any(|(k, v)| k == "assistant_prefill" && v == &json!("PREFILLED_START")),
+            "{:?}",
+            pcl.extra_fields
+        );
         // Text: appended right after the cue.
-        let p = preset_build(&settings("{{description}}"), &card(), &history(), &preset, None);
-        assert!(p.prompt.trim_end().ends_with("PREFILLED_START"), "{}", p.prompt);
+        let p = preset_build(
+            &settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset,
+            None,
+        );
+        assert!(
+            p.prompt.trim_end().ends_with("PREFILLED_START"),
+            "{}",
+            p.prompt
+        );
         // Continuing: no prefill (the continued text is the prefill).
         let pc2 = preset_build(
             &chat_settings("{{description}}"),
@@ -1388,11 +1577,7 @@ mod tests {
         };
         // Text path: default prompt segment, then the user's cue.
         let p = build(&settings("{{description}}"));
-        assert!(
-            p.prompt.contains("point of view of Bob"),
-            "{}",
-            p.prompt
-        );
+        assert!(p.prompt.contains("point of view of Bob"), "{}", p.prompt);
         assert!(p.prompt.trim_end().ends_with("Bob:"), "{}", p.prompt);
         // Chat path: final user message is the default prompt.
         let pc = build(&chat_settings("{{description}}"));
@@ -1437,14 +1622,14 @@ mod tests {
         let preset = preset_of(mini_voyage());
         let mut greeted = chat::assistant_message("Tarpi", "Hello!", "m", "t", "t");
         chat::set_reasoning(&mut greeted, Some("SECRET_THOUGHT"));
-        let h: Vec<chat::Message> = vec![
-            greeted,
-            chat::user_message("Bob", "Hi"),
-        ];
+        let h: Vec<chat::Message> = vec![greeted, chat::user_message("Bob", "Hi")];
         for st in [&s, &chat_settings("{{description}}")] {
             let p = preset_build(st, &card(), &h, &preset, None);
             assert!(!p.prompt.contains("SECRET_THOUGHT"), "{}", p.prompt);
-            assert!(!p.messages.iter().any(|m| m.content.contains("SECRET_THOUGHT")));
+            assert!(!p
+                .messages
+                .iter()
+                .any(|m| m.content.contains("SECRET_THOUGHT")));
         }
         let _ = &mut s;
     }
@@ -1457,7 +1642,13 @@ mod tests {
             {"id":"d1","scriptName":"display","findRegex":"/Hello/g","replaceString":"Howdy","placement":[2],"disabled":false,"markdownOnly":true,"promptOnly":false}
         ]});
         let preset = preset_of(v);
-        let p = preset_build(&settings("{{description}}"), &card(), &history(), &preset, None);
+        let p = preset_build(
+            &settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset,
+            None,
+        );
         // Prompt-side script ran on the user's message…
         assert!(p.prompt.contains("Bob: Hey"), "{}", p.prompt);
         // …the display script did not touch the prompt text.
@@ -1520,10 +1711,28 @@ mod tests {
         v["new_chat_prompt"] = json!("[Start a new Chat]");
         let preset = preset_of(v.clone());
         // Non-empty history: new-chat prompt still at the start of history.
-        let p = preset_build(&settings("{{description}}"), &card(), &history(), &preset, None);
-        assert!(p.prompt.contains("[Start a new Chat]\nBob: Hi"), "{}", p.prompt);
-        let pc = preset_build(&chat_settings("{{description}}"), &card(), &history(), &preset, None);
-        assert!(roles(&pc).iter().any(|(r, c)| *r == "system" && *c == "[Start a new Chat]"));
+        let p = preset_build(
+            &settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset,
+            None,
+        );
+        assert!(
+            p.prompt.contains("[Start a new Chat]\nBob: Hi"),
+            "{}",
+            p.prompt
+        );
+        let pc = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset,
+            None,
+        );
+        assert!(roles(&pc)
+            .iter()
+            .any(|(r, c)| *r == "system" && *c == "[Start a new Chat]"));
         // Disabled chatHistory: no history, no new-chat prompt.
         let mut disabled = v.clone();
         for e in disabled["prompt_order"][0]["order"].as_array_mut().unwrap() {
@@ -1531,8 +1740,18 @@ mod tests {
                 e["enabled"] = json!(false);
             }
         }
-        let pd = preset_build(&chat_settings("{{description}}"), &card(), &history(), &preset_of(disabled), None);
-        assert!(!roles(&pd).iter().any(|(r, c)| *r == "user" && *c == "Hi"), "{:?}", roles(&pd));
+        let pd = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset_of(disabled),
+            None,
+        );
+        assert!(
+            !roles(&pd).iter().any(|(r, c)| *r == "user" && *c == "Hi"),
+            "{:?}",
+            roles(&pd)
+        );
         assert!(!pd.prompt.contains("[Start a new Chat]"), "{}", pd.prompt);
     }
 
@@ -1544,26 +1763,51 @@ mod tests {
             "identifier":"dialogueExamples","name":"Examples","role":"system","system_prompt":true,"marker":true
         }));
         let order = v["prompt_order"][0]["order"].as_array_mut().unwrap();
-        let chat_pos = order.iter().position(|e| e["identifier"] == "chatHistory").unwrap();
-        order.insert(chat_pos, json!({"identifier":"dialogueExamples","enabled":true}));
+        let chat_pos = order
+            .iter()
+            .position(|e| e["identifier"] == "chatHistory")
+            .unwrap();
+        order.insert(
+            chat_pos,
+            json!({"identifier":"dialogueExamples","enabled":true}),
+        );
         let mut ch = card();
         ch.mes_example = "<START>\n{{user}}: ExampleQ\n{{char}}: ExampleA\n<START>\n{{user}}: SecondQ\n{{char}}: SecondA".into();
         let mut s = chat_settings("{{description}}");
         s["power_user"]["context"]["example_separator"] = json!("SEP");
         let p = preset_build(&s, &ch, &[], &preset_of(v.clone()), None);
-        let heads = p.messages.iter().filter(|m| m.role == "system" && m.content == "EXHEAD").count();
+        let heads = p
+            .messages
+            .iter()
+            .filter(|m| m.role == "system" && m.content == "EXHEAD")
+            .count();
         assert_eq!(heads, 2, "{:?}", roles(&p));
-        let exq = p.messages.iter().find(|m| m.content == "ExampleQ").expect("example user msg");
+        let exq = p
+            .messages
+            .iter()
+            .find(|m| m.content == "ExampleQ")
+            .expect("example user msg");
         assert_eq!(exq.role, "system");
         assert_eq!(exq.name.as_deref(), Some("example_user"));
-        let exa = p.messages.iter().find(|m| m.content == "ExampleA").expect("example assistant msg");
+        let exa = p
+            .messages
+            .iter()
+            .find(|m| m.content == "ExampleA")
+            .expect("example assistant msg");
         assert_eq!(exa.role, "system");
         assert_eq!(exa.name.as_deref(), Some("example_assistant"));
-        assert!(!p.messages.iter().any(|m| m.content.contains("SEP")), "{:?}", roles(&p));
+        assert!(
+            !p.messages.iter().any(|m| m.content.contains("SEP")),
+            "{:?}",
+            roles(&p)
+        );
         // Empty new_example_chat_prompt: no heading, and still no legacy separator.
         v["new_example_chat_prompt"] = json!("");
         let p = preset_build(&s, &ch, &[], &preset_of(v), None);
-        assert!(!p.messages.iter().any(|m| m.content == "SEP" || m.content == "EXHEAD"));
+        assert!(!p
+            .messages
+            .iter()
+            .any(|m| m.content == "SEP" || m.content == "EXHEAD"));
         assert!(p.messages.iter().any(|m| m.content == "ExampleQ"));
     }
 
@@ -1585,7 +1829,11 @@ mod tests {
     }
 
     fn simple_ch() -> Character {
-        Character { name: "Tarpi".into(), mes_example: "<START>\n{{user}}: Q\n{{char}}: A".into(), ..Default::default() }
+        Character {
+            name: "Tarpi".into(),
+            mes_example: "<START>\n{{user}}: Q\n{{char}}: A".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1604,16 +1852,52 @@ mod tests {
         let preset = preset_of(tiny_preset());
         // Budget 100 chars (ctp 1.0): fixed 23 + history 46 + example 34 = 103.
         // pin off: history added first (both) and the example doesn't fit.
-        let p = preset_build_ex(&make(false), &simple_ch(), &h, &preset, None, false, None, vec![], vec![], 1.0, false);
+        let p = preset_build_ex(
+            &make(false),
+            &simple_ch(),
+            &h,
+            &preset,
+            None,
+            false,
+            None,
+            vec![],
+            vec![],
+            1.0,
+            false,
+        );
         let cs: Vec<&str> = p.messages.iter().map(|m| m.content.as_str()).collect();
-        assert!(cs.contains(&"aaaaaaaaaaaaaaa") && cs.contains(&"bbbbbbbbbbbbbbb"), "{cs:?}");
+        assert!(
+            cs.contains(&"aaaaaaaaaaaaaaa") && cs.contains(&"bbbbbbbbbbbbbbb"),
+            "{cs:?}"
+        );
         assert!(!cs.contains(&"Q"), "example should not fit: {cs:?}");
         // pin on: example added first, then the newest history suffix fits.
-        let p = preset_build_ex(&make(true), &simple_ch(), &h, &preset, None, false, None, vec![], vec![], 1.0, false);
+        let p = preset_build_ex(
+            &make(true),
+            &simple_ch(),
+            &h,
+            &preset,
+            None,
+            false,
+            None,
+            vec![],
+            vec![],
+            1.0,
+            false,
+        );
         let cs: Vec<&str> = p.messages.iter().map(|m| m.content.as_str()).collect();
-        assert!(cs.contains(&"Q") && cs.contains(&"A"), "example kept: {cs:?}");
-        assert!(!cs.contains(&"aaaaaaaaaaaaaaa"), "oldest history dropped: {cs:?}");
-        assert!(cs.contains(&"bbbbbbbbbbbbbbb"), "newest history kept: {cs:?}");
+        assert!(
+            cs.contains(&"Q") && cs.contains(&"A"),
+            "example kept: {cs:?}"
+        );
+        assert!(
+            !cs.contains(&"aaaaaaaaaaaaaaa"),
+            "oldest history dropped: {cs:?}"
+        );
+        assert!(
+            cs.contains(&"bbbbbbbbbbbbbbb"),
+            "newest history kept: {cs:?}"
+        );
     }
 
     #[test]
@@ -1626,12 +1910,28 @@ mod tests {
                 b["injection_depth"] = json!(1);
             }
         }
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &history(), &preset_of(v), None);
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset_of(v),
+            None,
+        );
         let r = roles(&p);
-        let pos = r.iter().position(|(role, c)| *role == "assistant" && *c == "A baker.").expect("injected as assistant");
+        let pos = r
+            .iter()
+            .position(|(role, c)| *role == "assistant" && *c == "A baker.")
+            .expect("injected as assistant");
         let hist_go = r.iter().position(|(_, c)| *c == "Go on").expect("history");
-        assert!(pos < hist_go, "depth-1 injection lands before newest: {r:?}");
-        assert!(!r.iter().any(|(role, c)| *role == "system" && *c == "A baker."), "{r:?}");
+        assert!(
+            pos < hist_go,
+            "depth-1 injection lands before newest: {r:?}"
+        );
+        assert!(
+            !r.iter()
+                .any(|(role, c)| *role == "system" && *c == "A baker."),
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -1651,8 +1951,16 @@ mod tests {
         let s = chat_settings("{{description}}");
         let p = preset_build(&s, &ch, &history(), &preset_of(v.clone()), None);
         let r = roles(&p);
-        assert!(r.iter().any(|(role, c)| *role == "system" && *c == "CARD(PRESET Bob)"), "{r:?}");
-        assert!(r.iter().any(|(role, c)| *role == "system" && *c == "JB_CARD(JB_PRESET)"), "{r:?}");
+        assert!(
+            r.iter()
+                .any(|(role, c)| *role == "system" && *c == "CARD(PRESET Bob)"),
+            "{r:?}"
+        );
+        assert!(
+            r.iter()
+                .any(|(role, c)| *role == "system" && *c == "JB_CARD(JB_PRESET)"),
+            "{r:?}"
+        );
         // forbid_overrides keeps the preset text.
         let mut forbidden = v.clone();
         for b in forbidden["prompts"].as_array_mut().unwrap() {
@@ -1682,13 +1990,31 @@ mod tests {
             "identifier":"deep_low","name":"Low","role":"system","content":"LOW","marker":false,
             "injection_position":1,"injection_depth":1,"injection_order":100,"injection_trigger":[]
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"deep_high","enabled":true}));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"deep_low","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"deep_high","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"deep_low","enabled":true}));
         let _ = base;
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &history(), &preset_of(v), None);
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset_of(v),
+            None,
+        );
         let r = roles(&p);
-        assert!(r.iter().any(|(role, c)| *role == "system" && *c == "HIGH"), "{r:?}");
-        assert!(r.iter().any(|(role, c)| *role == "system" && *c == "LOW"), "{r:?}");
+        assert!(
+            r.iter().any(|(role, c)| *role == "system" && *c == "HIGH"),
+            "{r:?}"
+        );
+        assert!(
+            r.iter().any(|(role, c)| *role == "system" && *c == "LOW"),
+            "{r:?}"
+        );
         // HIGH and LOW are separate messages (different injection_order).
         let high_pos = r.iter().position(|(_, c)| *c == "HIGH").unwrap();
         let low_pos = r.iter().position(|(_, c)| *c == "LOW").unwrap();
@@ -1706,10 +2032,19 @@ mod tests {
             "identifier":"deep_low","name":"Low","role":"system","content":"LOW","marker":false,
             "injection_position":1,"injection_depth":1,"injection_order":100,"injection_trigger":[]
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"deep_low","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"deep_low","enabled":true}));
         let mut s = chat_settings("{{description}}");
         s["power_user"]["context"] = json!({});
-        let n = Note { text: "NOTE".into(), position: note::IN_CHAT, depth: 1, role: 0, interval: 1 };
+        let n = Note {
+            text: "NOTE".into(),
+            position: note::IN_CHAT,
+            depth: 1,
+            role: 0,
+            interval: 1,
+        };
         // Build via TgArgs with this note.
         let p = build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(&s),
@@ -1732,7 +2067,11 @@ mod tests {
             dry_run: false,
         });
         let r = roles(&p);
-        assert!(r.iter().any(|(role, c)| *role == "system" && *c == "LOW\nNOTE"), "{r:?}");
+        assert!(
+            r.iter()
+                .any(|(role, c)| *role == "system" && *c == "LOW\nNOTE"),
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -1748,9 +2087,18 @@ mod tests {
             ]}]
         });
         let p = preset_of(v);
-        assert_eq!(p.block("deep").unwrap().injection_depth, crate::preset::MAX_INJECTION_DEPTH as i64);
+        assert_eq!(
+            p.block("deep").unwrap().injection_depth,
+            crate::preset::MAX_INJECTION_DEPTH as i64
+        );
         let t0 = std::time::Instant::now();
-        let out = preset_build(&chat_settings("{{description}}"), &card(), &history(), &p, None);
+        let out = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &history(),
+            &p,
+            None,
+        );
         assert!(t0.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(roles(&out).iter().filter(|(_, c)| *c == "X").count(), 1);
     }
@@ -1766,7 +2114,13 @@ mod tests {
         let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Hi")];
         // Chat continue (non-claude): postfix is NOT appended to content, nudge
         // is a system message.
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &h, &preset_of(v.clone()), Some("Hello"));
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &preset_of(v.clone()),
+            Some("Hello"),
+        );
         let r = roles(&p);
         assert_eq!(r[r.len() - 2], ("assistant", "Hello"));
         assert_eq!(r[r.len() - 1], ("system", "[NUDGE]"));
@@ -1774,7 +2128,8 @@ mod tests {
         // Claude + continue_prefill: assistant_prefill is prepended with a
         // blank line, no nudge, no separate request field.
         let mut cs = chat_settings("{{description}}");
-        cs["textgenerationwebui_settings"]["server_urls"] = json!({"chat": "https://anthropic.example"});
+        cs["textgenerationwebui_settings"]["server_urls"] =
+            json!({"chat": "https://anthropic.example"});
         let mut v2 = v.clone();
         v2["continue_prefill"] = json!(true);
         let p = preset_build(&cs, &card(), &h, &preset_of(v2), Some("Hello"));
@@ -1783,9 +2138,27 @@ mod tests {
         assert!(!p.extra_fields.iter().any(|(k, _)| k == "assistant_prefill"));
         // Claude impersonation: assistant_impersonation becomes the
         // assistant_prefill request field; impersonation prompt stays system.
-        let p = preset_build_ex(&cs, &card(), &h, &preset_of(v), None, true, None, vec![], vec![], 3.2, false);
+        let p = preset_build_ex(
+            &cs,
+            &card(),
+            &h,
+            &preset_of(v),
+            None,
+            true,
+            None,
+            vec![],
+            vec![],
+            3.2,
+            false,
+        );
         assert_eq!(roles(&p).last().unwrap(), &("system", "[Write as Bob.]"));
-        assert!(p.extra_fields.iter().any(|(k, val)| k == "assistant_prefill" && val == &json!("AIMP")), "{:?}", p.extra_fields);
+        assert!(
+            p.extra_fields
+                .iter()
+                .any(|(k, val)| k == "assistant_prefill" && val == &json!("AIMP")),
+            "{:?}",
+            p.extra_fields
+        );
     }
 
     #[test]
@@ -1794,10 +2167,27 @@ mod tests {
         v["squash_system_messages"] = json!(true);
         let cs = chat_settings("{{description}}");
         let live = preset_build(&cs, &card(), &history(), &preset_of(v.clone()), None);
-        let dry = preset_build_ex(&cs, &card(), &history(), &preset_of(v), None, false, None, vec![], vec![], 3.2, true);
-        assert!(roles(&dry).iter().filter(|(r, _)| *r == "system").count() > roles(&live).iter().filter(|(r, _)| *r == "system").count());
+        let dry = preset_build_ex(
+            &cs,
+            &card(),
+            &history(),
+            &preset_of(v),
+            None,
+            false,
+            None,
+            vec![],
+            vec![],
+            3.2,
+            true,
+        );
+        assert!(
+            roles(&dry).iter().filter(|(r, _)| *r == "system").count()
+                > roles(&live).iter().filter(|(r, _)| *r == "system").count()
+        );
         // new-chat prompt remains a separate system message in the live run.
-        assert!(roles(&live).iter().any(|(r, c)| *r == "system" && *c == "[Start a new Chat]"));
+        assert!(roles(&live)
+            .iter()
+            .any(|(r, c)| *r == "system" && *c == "[Start a new Chat]"));
     }
 
     #[test]
@@ -1806,22 +2196,57 @@ mod tests {
         v["prompts"].as_array_mut().unwrap().push(json!({
             "identifier":"fixeduser","name":"FixedUser","role":"user","content":"FIXED","marker":false
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().insert(4, json!({"identifier":"fixeduser","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .insert(4, json!({"identifier":"fixeduser","enabled":true}));
         v["names_behavior"] = json!(2);
-        let mut h = vec![chat::user_message("Bob", "Hi"), chat::assistant_message("Tarpi", "Hello", "m", "t", "t")];
+        let mut h = vec![
+            chat::user_message("Bob", "Hi"),
+            chat::assistant_message("Tarpi", "Hello", "m", "t", "t"),
+        ];
         h[1]["name"] = json!("Mary Jane");
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &h, &preset_of(v.clone()), None);
-        assert!(roles(&p).iter().any(|(role, c)| *role == "user" && *c == "FIXED"), "fixed block not prefixed: {:?}", roles(&p));
-        assert!(roles(&p).iter().any(|(_, c)| *c == "Mary Jane: Hello"), "{:?}", roles(&p));
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &preset_of(v.clone()),
+            None,
+        );
+        assert!(
+            roles(&p)
+                .iter()
+                .any(|(role, c)| *role == "user" && *c == "FIXED"),
+            "fixed block not prefixed: {:?}",
+            roles(&p)
+        );
+        assert!(
+            roles(&p).iter().any(|(_, c)| *c == "Mary Jane: Hello"),
+            "{:?}",
+            roles(&p)
+        );
         // COMPLETION mode: name field on every history speaker, sanitized.
         v["names_behavior"] = json!(1);
         let long = format!("{}{}", "A", "b".repeat(80));
-        let mut h2 = vec![chat::user_message("Bob", "Hi"), chat::assistant_message("Tarpi", "Hello", "m", "t", "t")];
+        let mut h2 = vec![
+            chat::user_message("Bob", "Hi"),
+            chat::assistant_message("Tarpi", "Hello", "m", "t", "t"),
+        ];
         h2[0]["name"] = json!("Mary Jane");
         h2[1]["name"] = json!(long);
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &h2, &preset_of(v.clone()), None);
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h2,
+            &preset_of(v.clone()),
+            None,
+        );
         let fixed = p.messages.iter().find(|m| m.content == "FIXED").unwrap();
-        assert!(fixed.name.is_none(), "fixed block must not get a name: {:?}", fixed);
+        assert!(
+            fixed.name.is_none(),
+            "fixed block must not get a name: {:?}",
+            fixed
+        );
         let hi = p.messages.iter().find(|m| m.content == "Hi").unwrap();
         assert_eq!(hi.name.as_deref(), Some("Mary_Jane"));
         let hello = p.messages.iter().find(|m| m.content == "Hello").unwrap();
@@ -1834,13 +2259,31 @@ mod tests {
             m["name"] = json!("A😀B");
             m
         }];
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &h4, &preset_of(v.clone()), None);
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h4,
+            &preset_of(v.clone()),
+            None,
+        );
         let emoji = p.messages.iter().find(|m| m.content == "Emoji").unwrap();
         assert_eq!(emoji.name.as_deref(), Some("A__B"));
         // NONE (-1): no names/prefix at all, even third-party history.
         v["names_behavior"] = json!(-1);
-        let h3 = vec![chat::assistant_message("The Narrator", "Once", "m", "t", "t")];
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &h3, &preset_of(v), None);
+        let h3 = vec![chat::assistant_message(
+            "The Narrator",
+            "Once",
+            "m",
+            "t",
+            "t",
+        )];
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h3,
+            &preset_of(v),
+            None,
+        );
         let once = p.messages.iter().find(|m| m.content == "Once").unwrap();
         assert!(once.name.is_none());
     }
@@ -1851,11 +2294,28 @@ mod tests {
         v["prompts"].as_array_mut().unwrap().push(json!({
             "identifier":"ws","name":"WS","role":"system","content":"BLOCK  \n\n","marker":false
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"ws","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"ws","enabled":true}));
         let h = vec![chat::user_message("Bob", "Hi  \n")];
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &h, &preset_of(v), None);
-        assert!(p.messages.iter().any(|m| m.content == "BLOCK  \n\n"), "{:?}", roles(&p));
-        assert!(p.messages.iter().any(|m| m.content == "Hi  \n"), "{:?}", roles(&p));
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &preset_of(v),
+            None,
+        );
+        assert!(
+            p.messages.iter().any(|m| m.content == "BLOCK  \n\n"),
+            "{:?}",
+            roles(&p)
+        );
+        assert!(
+            p.messages.iter().any(|m| m.content == "Hi  \n"),
+            "{:?}",
+            roles(&p)
+        );
     }
 
     #[test]
@@ -1866,10 +2326,22 @@ mod tests {
         }));
         let mut v = mini_voyage();
         v["wi_format"] = json!("{0}::{0}");
-        let p = preset_build(&settings("{{description}}"), &ch, &history(), &preset_of(v.clone()), None);
+        let p = preset_build(
+            &settings("{{description}}"),
+            &ch,
+            &history(),
+            &preset_of(v.clone()),
+            None,
+        );
         assert!(p.prompt.contains("LORE::LORE"), "{}", p.prompt);
         v["wi_format"] = json!("HEADER_ONLY");
-        let p = preset_build(&settings("{{description}}"), &ch, &history(), &preset_of(v), None);
+        let p = preset_build(
+            &settings("{{description}}"),
+            &ch,
+            &history(),
+            &preset_of(v),
+            None,
+        );
         assert!(p.prompt.contains("HEADER_ONLY"), "{}", p.prompt);
         assert!(!p.prompt.contains("LORE"), "{}", p.prompt);
     }
@@ -1883,16 +2355,28 @@ mod tests {
         let mut v = mini_voyage();
         // Put worldInfoBefore before main so the BEFORE_PROMPT note lands
         // after World Info and immediately before main (ST injectToMain).
-        for vv in [&mut v] {
-            let order = vv["prompt_order"][0]["order"].as_array_mut().unwrap();
-            let wi = order.iter().position(|e| e["identifier"] == "worldInfoBefore").unwrap();
+        {
+            let order = v["prompt_order"][0]["order"].as_array_mut().unwrap();
+            let wi = order
+                .iter()
+                .position(|e| e["identifier"] == "worldInfoBefore")
+                .unwrap();
             let entry = order.remove(wi);
-            let main = order.iter().position(|e| e["identifier"] == "main").unwrap();
+            let main = order
+                .iter()
+                .position(|e| e["identifier"] == "main")
+                .unwrap();
             order.insert(main, entry);
         }
         // BEFORE_PROMPT: after world-info-before, before main.
         let s = settings("{{description}}");
-        let n = Note { text: "NOTE".into(), position: note::BEFORE_PROMPT, depth: 4, role: 0, interval: 1 };
+        let n = Note {
+            text: "NOTE".into(),
+            position: note::BEFORE_PROMPT,
+            depth: 4,
+            role: 0,
+            interval: 1,
+        };
         let p = build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(&s),
             ch: &ch,
@@ -1915,14 +2399,23 @@ mod tests {
         });
         let t = &p.prompt;
         let at = |x: &str| t.find(x).unwrap_or_else(|| panic!("missing {x}: {t}"));
-        assert!(at("RULE_SCENE") < at("LORE") && at("LORE") < at("NOTE") && at("NOTE") < at("A baker."), "{t}");
+        assert!(
+            at("RULE_SCENE") < at("LORE") && at("LORE") < at("NOTE") && at("NOTE") < at("A baker."),
+            "{t}"
+        );
         // IN_PROMPT with main disabled: note still relative to main's slot.
         let mut v2 = mini_voyage();
         {
             let order = v2["prompt_order"][0]["order"].as_array_mut().unwrap();
-            let wi = order.iter().position(|e| e["identifier"] == "worldInfoBefore").unwrap();
+            let wi = order
+                .iter()
+                .position(|e| e["identifier"] == "worldInfoBefore")
+                .unwrap();
             let entry = order.remove(wi);
-            let main = order.iter().position(|e| e["identifier"] == "main").unwrap();
+            let main = order
+                .iter()
+                .position(|e| e["identifier"] == "main")
+                .unwrap();
             order.insert(main, entry);
         }
         for b in v2["prompts"].as_array_mut().unwrap() {
@@ -1937,7 +2430,13 @@ mod tests {
         }
         let mut s2 = settings("{{description}}");
         s2["power_user"]["prefer_character_prompt"] = json!(false);
-        let n2 = Note { text: "NOTE".into(), position: note::IN_PROMPT, depth: 4, role: 0, interval: 1 };
+        let n2 = Note {
+            text: "NOTE".into(),
+            position: note::IN_PROMPT,
+            depth: 4,
+            role: 0,
+            interval: 1,
+        };
         let p = build_prompt(&TgArgs {
             config: &PromptConfig::from_settings(&s2),
             ch: &ch,
@@ -1961,7 +2460,10 @@ mod tests {
         let t = &p.prompt;
         let at = |x: &str| t.find(x).unwrap_or_else(|| panic!("missing {x}: {t}"));
         assert!(!t.contains("MAIN_TEXT"));
-        assert!(at("LORE") < at("NOTE") && at("NOTE") < at("A baker."), "{t}");
+        assert!(
+            at("LORE") < at("NOTE") && at("NOTE") < at("A baker."),
+            "{t}"
+        );
     }
 
     #[test]
@@ -1974,15 +2476,33 @@ mod tests {
             "identifier":"cont","name":"Continue only","role":"system","content":"CONT_ONLY","marker":false,
             "injection_trigger":["continue"]
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"unknown","enabled":true}));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"cont","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"unknown","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"cont","enabled":true}));
         let preset = preset_of(v);
-        let p = preset_build(&settings("{{description}}"), &card(), &history(), &preset, None);
+        let p = preset_build(
+            &settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset,
+            None,
+        );
         assert!(p.prompt.contains("A  B Bob"), "{}", p.prompt);
         assert!(!p.prompt.contains("{{"), "{}", p.prompt);
         assert!(!p.prompt.contains("CONT_ONLY"), "{}", p.prompt);
         let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Hi")];
-        let pc = preset_build(&settings("{{description}}"), &card(), &h, &preset, Some("Hello"));
+        let pc = preset_build(
+            &settings("{{description}}"),
+            &card(),
+            &h,
+            &preset,
+            Some("Hello"),
+        );
         assert!(pc.prompt.contains("CONT_ONLY"), "{}", pc.prompt);
     }
 
@@ -1997,7 +2517,8 @@ mod tests {
         assert!(!p.stop.iter().any(|x| x == "\nBob:" || x == "\n"));
         // Claude-style endpoints have no stop cap.
         let mut cs = s.clone();
-        cs["textgenerationwebui_settings"]["server_urls"] = json!({"chat": "https://anthropic.example"});
+        cs["textgenerationwebui_settings"]["server_urls"] =
+            json!({"chat": "https://anthropic.example"});
         let p = preset_build(&cs, &card(), &history(), &preset_of(mini_voyage()), None);
         assert_eq!(p.stop.len(), 5);
     }
@@ -2010,7 +2531,10 @@ mod tests {
         let mut v = mini_voyage();
         v["openai_max_context"] = json!(300);
         v["openai_max_tokens"] = json!(250);
-        v["prompts"][2]["content"] = json!(format!("{{{{ if .setting_scene }}}}RULE_SCENE {}", "x".repeat(200)));
+        v["prompts"][2]["content"] = json!(format!(
+            "{{{{ if .setting_scene }}}}RULE_SCENE {}",
+            "x".repeat(200)
+        ));
         let p = preset_build(&s, &card(), &alternating(10), &preset_of(v), None);
         assert!(p.warn.is_some(), "preset budget should be tiny");
         assert!(!p.prompt.contains("m9"), "{}", p.prompt);
@@ -2022,7 +2546,10 @@ mod tests {
         v["prompts"].as_array_mut().unwrap().push(json!({
             "identifier":"mut","name":"Mut","role":"system","content":"{{.x += 1}}{{$g += 1}}MUT","marker":false
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"mut","enabled":true}));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"mut","enabled":true}));
         let h = vec![chat::user_message("Bob", "{{.x = 9}}Hi")];
         let p = preset_build_ex(
             &chat_settings("{{description}}"),
@@ -2037,8 +2564,17 @@ mod tests {
             3.2,
             false,
         );
-        assert!(roles(&p).iter().any(|(r, c)| *r == "user" && *c == "Hi"), "{:?}", roles(&p));
-        assert!(p.local_variables.contains(&("x".to_string(), "9".to_string())), "{:?}", p.local_variables);
+        assert!(
+            roles(&p).iter().any(|(r, c)| *r == "user" && *c == "Hi"),
+            "{:?}",
+            roles(&p)
+        );
+        assert!(
+            p.local_variables
+                .contains(&("x".to_string(), "9".to_string())),
+            "{:?}",
+            p.local_variables
+        );
         assert_eq!(p.global_variables, vec![("g".to_string(), "3".to_string())]);
     }
 
@@ -2055,7 +2591,13 @@ mod tests {
             {"id":"legacy","scriptName":"legacy","findRegex":"/wyrm/g","replaceString":"WRONG","placement":[4],
              "disabled":false,"markdownOnly":false,"promptOnly":true}
         ]});
-        let p = preset_build(&settings("{{description}}"), &ch, &history(), &preset_of(v), None);
+        let p = preset_build(
+            &settings("{{description}}"),
+            &ch,
+            &history(),
+            &preset_of(v),
+            None,
+        );
         assert!(p.prompt.contains("a wyrm-Bob"), "{}", p.prompt);
         assert!(!p.prompt.contains("WRONG"), "{}", p.prompt);
     }
@@ -2087,7 +2629,6 @@ mod tests {
         assert!(p.prompt.contains("BEFORE wyrm"), "{}", p.prompt);
     }
 
-
     #[test]
     fn preset_history_variable_changes_and_deletions_persist_without_leaking_back() {
         let mut v = mini_voyage();
@@ -2115,10 +2656,22 @@ mod tests {
             "{:?}",
             roles(&p)
         );
-        assert!(roles(&p).iter().any(|(r, c)| *r == "user" && *c == "Hi"), "{:?}", roles(&p));
+        assert!(
+            roles(&p).iter().any(|(r, c)| *r == "user" && *c == "Hi"),
+            "{:?}",
+            roles(&p)
+        );
         // Deletions from history are kept in the persisted map.
-        assert!(!p.local_variables.iter().any(|(k, _)| k == "x"), "{:?}", p.local_variables);
-        assert!(p.local_variables.contains(&("h".into(), "1".into())), "{:?}", p.local_variables);
+        assert!(
+            !p.local_variables.iter().any(|(k, _)| k == "x"),
+            "{:?}",
+            p.local_variables
+        );
+        assert!(
+            p.local_variables.contains(&("h".into(), "1".into())),
+            "{:?}",
+            p.local_variables
+        );
         assert!(p.global_variables.is_empty(), "{:?}", p.global_variables);
     }
 
@@ -2130,13 +2683,32 @@ mod tests {
             "system_prompt":true,"marker":true
         }));
         let order = v["prompt_order"][0]["order"].as_array_mut().unwrap();
-        let chat_pos = order.iter().position(|e| e["identifier"] == "chatHistory").unwrap();
-        order.insert(chat_pos, json!({"identifier":"dialogueExamples","enabled":true}));
+        let chat_pos = order
+            .iter()
+            .position(|e| e["identifier"] == "chatHistory")
+            .unwrap();
+        order.insert(
+            chat_pos,
+            json!({"identifier":"dialogueExamples","enabled":true}),
+        );
         let mut ch = card();
         ch.mes_example = "<START>\n{{user}}: {{.ex = 7}}Q\n{{char}}: A".into();
-        let p = preset_build(&chat_settings("{{description}}"), &ch, &[], &preset_of(v), None);
-        assert!(p.messages.iter().any(|m| m.content == "Q" && m.name.as_deref() == Some("example_user")));
-        assert!(p.local_variables.contains(&("ex".into(), "7".into())), "{:?}", p.local_variables);
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &ch,
+            &[],
+            &preset_of(v),
+            None,
+        );
+        assert!(p
+            .messages
+            .iter()
+            .any(|m| m.content == "Q" && m.name.as_deref() == Some("example_user")));
+        assert!(
+            p.local_variables.contains(&("ex".into(), "7".into())),
+            "{:?}",
+            p.local_variables
+        );
     }
 
     #[test]
@@ -2147,7 +2719,13 @@ mod tests {
         }));
         let mut v = mini_voyage();
         v["wi_format"] = json!("<{{user}}>{00}:{0}");
-        let p = preset_build(&settings("{{description}}"), &ch, &history(), &preset_of(v), None);
+        let p = preset_build(
+            &settings("{{description}}"),
+            &ch,
+            &history(),
+            &preset_of(v),
+            None,
+        );
         assert!(p.prompt.contains("<Bob>LORE:LORE"), "{}", p.prompt);
         assert!(!p.prompt.contains("{{"), "{}", p.prompt);
     }
@@ -2158,9 +2736,24 @@ mod tests {
         v["prompts"].as_array_mut().unwrap().push(json!({
             "identifier":"spacer","name":"Spacer","role":"system","content":"   ","marker":false
         }));
-        v["prompt_order"][0]["order"].as_array_mut().unwrap().push(json!({"identifier":"spacer","enabled":true}));
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &history(), &preset_of(v), None);
-        assert!(p.messages.iter().any(|m| m.role == "system" && m.content == "   "), "{:?}", roles(&p));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"spacer","enabled":true}));
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &history(),
+            &preset_of(v),
+            None,
+        );
+        assert!(
+            p.messages
+                .iter()
+                .any(|m| m.role == "system" && m.content == "   "),
+            "{:?}",
+            roles(&p)
+        );
     }
 
     #[test]
@@ -2178,10 +2771,25 @@ mod tests {
                 {"identifier":"after","enabled":true}
             ]}]
         });
-        let p = preset_build(&chat_settings("{{description}}"), &card(), &[], &preset_of(v), None);
+        let p = preset_build(
+            &chat_settings("{{description}}"),
+            &card(),
+            &[],
+            &preset_of(v),
+            None,
+        );
         let pre = &p.prompt[..p.split];
-        assert!(pre.contains("MAIN") && !pre.contains("AFTER"), "split={} prompt={:?}", p.split, p.prompt);
-        assert!(p.prompt[p.view.max(p.split)..].contains("AFTER"), "{:?}", p.prompt);
+        assert!(
+            pre.contains("MAIN") && !pre.contains("AFTER"),
+            "split={} prompt={:?}",
+            p.split,
+            p.prompt
+        );
+        assert!(
+            p.prompt[p.view.max(p.split)..].contains("AFTER"),
+            "{:?}",
+            p.prompt
+        );
     }
 
     #[test]
@@ -2199,7 +2807,13 @@ mod tests {
             ]}]
         });
         let s = chat_settings("{{description}}");
-        let n = Note { text: "NOTE".into(), position: note::IN_PROMPT, depth: 4, role: 0, interval: 1 };
+        let n = Note {
+            text: "NOTE".into(),
+            position: note::IN_PROMPT,
+            depth: 4,
+            role: 0,
+            interval: 1,
+        };
         let h = vec![
             chat::user_message("Bob", "m0"),
             chat::assistant_message("Tarpi", "m1", "m", "t", "t"),
@@ -2227,7 +2841,9 @@ mod tests {
             dry_run: false,
         });
         assert!(
-            roles(&p).iter().any(|(role, c)| *role == "user" && *c == "MAIN\nNOTE"),
+            roles(&p)
+                .iter()
+                .any(|(role, c)| *role == "user" && *c == "MAIN\nNOTE"),
             "{:?}",
             roles(&p)
         );
@@ -2245,12 +2861,15 @@ mod tests {
         let p = chat_prompt(&s, &ch, &history(), &Note::default());
         assert_eq!(p.stop, vec!["A", "B", "C", "D"]);
         assert!(!p.messages.iter().any(|m| m.content.contains("SEP")));
-        assert!(p.messages.iter().any(|m| m.name.as_deref() == Some("example_user") && m.content == "Q"));
+        assert!(p
+            .messages
+            .iter()
+            .any(|m| m.name.as_deref() == Some("example_user") && m.content == "Q"));
     }
 
     #[test]
     fn depth_injection_extension_trim_is_separate_and_depth_clamps_to_history() {
-        let mut msgs = vec![
+        let mut msgs = [
             chat::user_message("Bob", "a"),
             chat::assistant_message("Tarpi", "b", "m", "t", "t"),
         ]
@@ -2259,22 +2878,47 @@ mod tests {
             name: None,
             is_user: chat::is_user(m),
             narrator: false,
-            role: if chat::is_user(m) { "user" } else { "assistant" },
+            role: if chat::is_user(m) {
+                "user"
+            } else {
+                "assistant"
+            },
             mes: chat::mes(m).to_string(),
             injected: false,
             force_avatar: false,
         })
         .collect::<Vec<_>>();
         let injects = vec![
-            Inject { depth: 1, role: 0, text: "PRESET   ".into(), order: 100, extension: false },
-            Inject { depth: 1, role: 0, text: "  EXT".into(), order: 100, extension: true },
-            Inject { depth: 999999, role: 0, text: "DEEP".into(), order: 100, extension: false },
+            Inject {
+                depth: 1,
+                role: 0,
+                text: "PRESET   ".into(),
+                order: 100,
+                extension: false,
+            },
+            Inject {
+                depth: 1,
+                role: 0,
+                text: "  EXT".into(),
+                order: 100,
+                extension: true,
+            },
+            Inject {
+                depth: 999999,
+                role: 0,
+                text: "DEEP".into(),
+                order: 100,
+                extension: false,
+            },
         ];
         let t0 = std::time::Instant::now();
         inject_into_chat(&mut msgs, &injects, "Bob", "Tarpi");
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
-        assert!(msgs.iter().any(|m| m.mes == "PRESET\nEXT"), "{:?}", msgs.iter().map(|m| &m.mes).collect::<Vec<_>>());
+        assert!(
+            msgs.iter().any(|m| m.mes == "PRESET\nEXT"),
+            "{:?}",
+            msgs.iter().map(|m| &m.mes).collect::<Vec<_>>()
+        );
         assert!(msgs.iter().any(|m| m.mes == "DEEP"));
     }
-
 }

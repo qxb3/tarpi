@@ -1,6 +1,6 @@
 //! Preset management workflows: importing a preset file off the UI task.
 
-use super::{App, persona};
+use super::{persona, App};
 
 impl App {
     /// Import an RP preset from already-fetched bytes (the unified
@@ -16,18 +16,20 @@ impl App {
             let (verb, name) = match &outcome {
                 persona::Imported::Added(id) => ("added", id.clone()),
                 persona::Imported::Updated(id) => ("updated", id.clone()),
-                persona::Imported::Skipped(id) => ("skipped (identical one already here)", id.clone()),
+                persona::Imported::Skipped(id) => {
+                    ("skipped (identical one already here)", id.clone())
+                }
             };
             let loaded = crate::preset::load(&id);
-            let display = loaded
-                .as_ref()
-                .map(|p| p.name.clone())
-                .unwrap_or(name);
+            let display = loaded.as_ref().map(|p| p.name.clone()).unwrap_or(name);
             let notes = loaded.map(|p| crate::preset::lint(&p).len()).unwrap_or(0);
             Ok(format!(
                 "preset {verb}: {display}{}",
                 if notes > 0 {
-                    format!(" ({notes} lint note{}; l in /presets shows them)", if notes == 1 { "" } else { "s" })
+                    format!(
+                        " ({notes} lint note{}; l in /presets shows them)",
+                        if notes == 1 { "" } else { "s" }
+                    )
                 } else {
                     String::new()
                 }
@@ -39,7 +41,10 @@ impl App {
                 Ok(Ok(msg)) => self.set_status(msg, false),
                 Ok(Err(e)) => self.set_status(e, true),
                 Err(e) => self.set_status(
-                    format!("preset import {}", crate::services::describe_join_failure(e)),
+                    format!(
+                        "preset import {}",
+                        crate::services::describe_join_failure(e)
+                    ),
                     true,
                 ),
             }
@@ -59,7 +64,9 @@ impl App {
                     crate::services::describe_join_failure(e)
                 )),
             };
-            let _ = inbox.send(crate::services::UiMsg::PresetImported(out)).await;
+            let _ = inbox
+                .send(crate::services::UiMsg::PresetImported(out))
+                .await;
         });
     }
 
@@ -72,5 +79,4 @@ impl App {
     }
 
     // ---- the preset form ------------------------------------------------
-
 }

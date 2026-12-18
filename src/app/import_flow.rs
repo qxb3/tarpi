@@ -1,12 +1,12 @@
 //! `/import`: the background download and what happens when it is done
 //! (the duplicate question, and the lorebook question that may follow).
 
+use super::charstore;
 use super::App;
 use super::ImportAsk;
 use super::ImportAskAction;
 use super::LoreAsk;
 use super::LoreAskAction;
-use super::charstore;
 
 impl App {
     /// `/import <card>`: add a character card (file, chub.ai / pygmalion.chat
@@ -26,7 +26,10 @@ impl App {
             let res = crate::import::prepare(&arg).await;
             self.apply_import_prepared(match res {
                 Ok(ready) => Ok(ready),
-                Err(e) => Err(format!("{:#}", e).split_whitespace().collect::<Vec<_>>().join(" ")),
+                Err(e) => Err(format!("{:#}", e)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")),
             })
             .await;
             return;
@@ -47,7 +50,9 @@ impl App {
                     .join(" ")),
                 Err(_) => Err("stopped".to_string()),
             };
-            let _ = inbox.send(crate::services::UiMsg::ImportPrepared(out)).await;
+            let _ = inbox
+                .send(crate::services::UiMsg::ImportPrepared(out))
+                .await;
         });
     }
 
@@ -89,7 +94,9 @@ impl App {
             // shape (Ok = status line, Err = error text).
             let out = services
                 .store_worker("lore")
-                .run(move || lorebook_import_now(&text, &stem).map_err(crate::store::StorageError::from))
+                .run(move || {
+                    lorebook_import_now(&text, &stem).map_err(crate::store::StorageError::from)
+                })
                 .await
                 .map_err(|e| e.to_string());
             let _ = inbox
@@ -126,7 +133,9 @@ impl App {
                 .run(move || Ok(crate::import::plan(ready)))
                 .await
                 .unwrap_or_else(|e| crate::import::Planned::Failed(e.to_string()));
-            let _ = inbox.send(crate::services::UiMsg::ImportPlanned(plan)).await;
+            let _ = inbox
+                .send(crate::services::UiMsg::ImportPlanned(plan))
+                .await;
         });
     }
 
@@ -134,11 +143,20 @@ impl App {
     pub(crate) fn apply_import_planned(&mut self, plan: crate::import::Planned) {
         use crate::import::Planned;
         match plan {
-            Planned::Saved { saved, lore, outdated } => {
+            Planned::Saved {
+                saved,
+                lore,
+                outdated,
+            } => {
                 report_import(&self.runtime.services, &saved);
-                self.imported_with(saved, lore, outdated);
+                self.imported_with(&saved, lore, outdated);
             }
-            Planned::Ask { ready, character, new_name, lorebook } => {
+            Planned::Ask {
+                ready,
+                character,
+                new_name,
+                lorebook,
+            } => {
                 // The numbered avatar the duplicate would get, for the
                 // status wording (the save re-derives it on confirm).
                 let stem = charstore::stem_for(&new_name, &ready.file_name);
@@ -170,7 +188,7 @@ impl App {
     /// only builds the ask and the status line.
     fn imported_with(
         &mut self,
-        saved: charstore::Saved,
+        saved: &charstore::Saved,
         lore: Option<(String, usize)>,
         outdated: bool,
     ) {
@@ -214,7 +232,9 @@ impl App {
 
     /// Show the next waiting duplicate question when nothing else is open.
     pub(super) fn promote_import_ask(&mut self) {
-        if self.ui.windows.import_ask().is_none() && self.ui.windows.has_pending_import() && !self.other_window_open()
+        if self.ui.windows.import_ask().is_none()
+            && self.ui.windows.has_pending_import()
+            && !self.other_window_open()
         {
             let next = self.ui.windows.first_pending_import();
             self.ui.windows.set_import_ask(next);
@@ -223,7 +243,10 @@ impl App {
 
     /// Show the next waiting lorebook question when nothing else is open.
     pub(super) fn promote_lore_ask(&mut self) {
-        if self.ui.windows.lore_ask().is_none() && self.ui.windows.has_pending_lore() && !self.other_window_open() {
+        if self.ui.windows.lore_ask().is_none()
+            && self.ui.windows.has_pending_lore()
+            && !self.other_window_open()
+        {
             let next = self.ui.windows.first_pending_lore();
             self.ui.windows.set_lore_ask(next);
         }
@@ -237,10 +260,7 @@ impl App {
             ImportAskAction::None => {}
             ImportAskAction::Cancel => {
                 if let Some(a) = self.ui.windows.take_import_ask() {
-                    self.set_status(
-                        format!("\"{}\" was not imported", a.character),
-                        false,
-                    );
+                    self.set_status(format!("\"{}\" was not imported", a.character), false);
                 }
                 self.promote_import_ask();
             }
@@ -342,7 +362,13 @@ impl App {
                 self.set_status(msg, err);
                 self.promote_import_ask();
             }
-            AskOutcome::Failed { ready, character, new_name, lorebook, note } => {
+            AskOutcome::Failed {
+                ready,
+                character,
+                new_name,
+                lorebook,
+                note,
+            } => {
                 let mut ask = ImportAsk::new(character, new_name, lorebook, ready);
                 ask.note = Some(note);
                 self.ui.windows.set_import_ask(Some(ask));
@@ -445,24 +471,38 @@ impl App {
     pub(crate) fn apply_lore_copy_done(&mut self, outcome: crate::loreask::LoreCopyOutcome) {
         use crate::loreask::LoreCopyOutcome;
         match outcome {
-            LoreCopyOutcome::Copied { avatar, character, book, entries } => {
+            LoreCopyOutcome::Copied {
+                avatar,
+                character,
+                book,
+                entries,
+            } => {
                 // Only clear the ask if it is still this one (a queued
                 // ask may have been promoted while the copy ran).
-                if self.ui.windows.lore_ask().is_some_and(|a| a.avatar == avatar) {
+                if self
+                    .ui
+                    .windows
+                    .lore_ask()
+                    .is_some_and(|a| a.avatar == avatar)
+                {
                     self.ui.windows.set_lore_ask(None);
                 }
                 self.set_status(
                     format!(
                         "lorebook '{}' ({} entries) copied and linked to {}",
-                        book,
-                        entries,
-                        character
+                        book, entries, character
                     ),
                     false,
                 );
                 self.promote_lore_ask();
             }
-            LoreCopyOutcome::Failed { avatar, character, book, entries, note } => {
+            LoreCopyOutcome::Failed {
+                avatar,
+                character,
+                book,
+                entries,
+                note,
+            } => {
                 if self.ui.windows.lore_ask().is_none() {
                     let mut ask = crate::loreask::LoreAsk::new(avatar, character, book, entries);
                     ask.note = Some(note);
@@ -478,14 +518,17 @@ impl App {
 /// Parse + save a standalone lorebook, returning the status line.
 /// Runs on the lore store worker (or inline when no loop is attached).
 fn lorebook_import_now(text: &str, stem: &str) -> Result<String, String> {
-    let imp = crate::lorestore::parse_import(text.as_bytes(), stem)
-        .map_err(|e| format!("{e:#}"))?;
+    let imp =
+        crate::lorestore::parse_import(text.as_bytes(), stem).map_err(|e| format!("{e:#}"))?;
     let n = imp.book.entries.len();
     let notes = imp.notes.clone();
     let book = crate::lorestore::add(imp).map_err(|e| format!("{e:#}"))?;
     let mut msg = format!("lorebook '{}' imported ({} entries)", book.name, n);
     if !notes.is_empty() {
-        msg.push_str(&format!(" (not supported, simplified: {})", notes.join("; ")));
+        msg.push_str(&format!(
+            " (not supported, simplified: {})",
+            notes.join("; ")
+        ));
     }
     Ok(msg)
 }

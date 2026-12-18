@@ -3,8 +3,8 @@
 //! `ui::draw_card_modal`, key / mouse routing and saving in `app/card_modal.rs`.
 
 use crate::character::Character;
-use crate::input::{Input, Mode};
 use crate::config::VectorMemoryConfig;
+use crate::input::{Input, Mode};
 use crate::note::{self, Note};
 use crate::ui;
 use ratatui::layout::Rect;
@@ -234,11 +234,7 @@ impl CardModal {
         };
         let fields = vec![
             field("depth_prompt", "Character's note", text),
-            field(
-                "cn_depth",
-                "Depth",
-                depth.min(note::MAX_DEPTH).to_string(),
-            ),
+            field("cn_depth", "Depth", depth.min(note::MAX_DEPTH).to_string()),
             field("cn_role", "Role", role),
         ];
         let mut m = CardModal::from_fields(fields, cfg);
@@ -348,8 +344,16 @@ impl CardModal {
         let role = note::role_word(note::parse_role(&v.role).unwrap_or(0));
         let fields = vec![
             field("enabled", "Memory", if v.enabled { "on" } else { "off" }),
-            field("results", "Results", &v.results.min(VECTOR_MAX_RESULTS).to_string()),
-            field("recent", "Skip", &v.recent.min(VECTOR_MAX_RECENT).to_string()),
+            field(
+                "results",
+                "Results",
+                &v.results.min(VECTOR_MAX_RESULTS).to_string(),
+            ),
+            field(
+                "recent",
+                "Skip",
+                &v.recent.min(VECTOR_MAX_RECENT).to_string(),
+            ),
             field("min_score", "Match", &v.min_score.min(100).to_string()),
             field("depth", "Depth", &v.depth.min(note::MAX_DEPTH).to_string()),
             field("role", "Role", role),
@@ -646,7 +650,8 @@ impl CardModal {
         self.input.text = self.fields[i].text.clone();
         self.input.cursor = cursor.min(self.input.len_chars());
         self.input.reset_vim();
-        self.input.set_undo(self.undo.get(i).cloned().unwrap_or_default());
+        self.input
+            .set_undo(self.undo.get(i).cloned().unwrap_or_default());
         if insert {
             self.input.enter_insert();
         } else {
@@ -751,9 +756,9 @@ impl CardModal {
                 return;
             }
         }
-        if self.input.mode == Mode::Normal && !self.input.leader_waiting() && (c == 'j' || c == 'k') {
-            let (lines, (row, _), _) =
-                ui::layout_input(&self.input.text, self.input.cursor, w);
+        if self.input.mode == Mode::Normal && !self.input.leader_waiting() && (c == 'j' || c == 'k')
+        {
+            let (lines, (row, _), _) = ui::layout_input(&self.input.text, self.input.cursor, w);
             if c == 'j' && row + 1 >= lines.len() {
                 self.down();
                 return;
@@ -934,7 +939,10 @@ mod tests {
 
     #[test]
     fn hash_comments_are_char_ranges() {
-        assert_eq!(hash_comment_ranges("# top\nx = 1 # note\ny"), vec![(0, 5), (12, 18)]);
+        assert_eq!(
+            hash_comment_ranges("# top\nx = 1 # note\ny"),
+            vec![(0, 5), (12, 18)]
+        );
         assert_eq!(hash_comment_ranges("url: http://x/#frag"), Vec::new());
     }
 
@@ -1079,7 +1087,10 @@ mod tests {
     fn the_main_card_form_links_to_the_characters_note_sub_screen() {
         let m = card_form(None);
         assert!(m.fields.iter().any(|f| f.key == "depth_prompt"));
-        assert!(!m.fields.iter().any(|f| f.key == "cn_depth" || f.key == "cn_role"));
+        assert!(!m
+            .fields
+            .iter()
+            .any(|f| f.key == "cn_depth" || f.key == "cn_role"));
         assert!(m.picks.is_empty());
     }
 

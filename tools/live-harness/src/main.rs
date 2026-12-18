@@ -4,10 +4,10 @@ mod interaction_scenarios;
 mod mock;
 mod preset_scenarios;
 mod scenarios;
-mod ui_scenarios;
-mod sess;
 mod screen;
 mod screenshot;
+mod sess;
+mod ui_scenarios;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -55,13 +55,15 @@ fn parse_args() -> Cli {
             other if other.starts_with("--jobs=") => {
                 cli.jobs = other["--jobs=".len()..].parse().unwrap_or(0)
             }
-            other if other.starts_with("--component=") => {
-                cli.components.push(other["--component=".len()..].to_string())
-            }
+            other if other.starts_with("--component=") => cli
+                .components
+                .push(other["--component=".len()..].to_string()),
             other if other.starts_with("--match=") => {
                 cli.matches.push(other["--match=".len()..].to_string())
             }
-            other if other.starts_with("--suite=") => cli.suite = other["--suite=".len()..].to_string(),
+            other if other.starts_with("--suite=") => {
+                cli.suite = other["--suite=".len()..].to_string()
+            }
             other => cli.names.push(other.to_string()),
         }
     }
@@ -133,8 +135,7 @@ fn select_scenarios(
         let hits: Vec<&str> = names
             .iter()
             .filter(|n| {
-                n.to_lowercase().contains(&token.to_lowercase())
-                    || tags_for(n).contains(&comp_key)
+                n.to_lowercase().contains(&token.to_lowercase()) || tags_for(n).contains(&comp_key)
             })
             .copied()
             .collect();
@@ -153,7 +154,9 @@ fn select_scenarios(
             .copied()
             .collect();
         if hits.is_empty() {
-            errors.push(format!("unknown component: {comp:?} (nothing selected in this suite)"));
+            errors.push(format!(
+                "unknown component: {comp:?} (nothing selected in this suite)"
+            ));
         }
         for h in hits {
             add(h, &mut selected);
@@ -202,7 +205,12 @@ fn run_one(name: &'static str, fns: &HashMap<&'static str, ScenarioFn>) {
         }
     }
     let (checks, failed) = ctx::current_counts();
-    RESULTS.lock().unwrap().as_mut().unwrap().insert(name, (checks, failed));
+    RESULTS
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .insert(name, (checks, failed));
     ctx::record_timing(
         &format!("scenario {name} wall time"),
         t0.elapsed().as_secs_f64(),
@@ -237,7 +245,10 @@ fn main() {
             .components
             .iter()
             .any(|c| matches!(c.to_lowercase().as_str(), "unit" | "tests" | "rust"))
-        || cli.matches.iter().any(|m| "unit".starts_with(&m.to_lowercase()) || m.to_lowercase() == "unit");
+        || cli
+            .matches
+            .iter()
+            .any(|m| "unit".starts_with(&m.to_lowercase()) || m.to_lowercase() == "unit");
     if wants_unit {
         registry.push(("unit", scenarios::sc_unit));
     }
@@ -259,7 +270,11 @@ fn main() {
         println!("components: {}", avail.join(", "));
         println!(
             "scenarios: {}",
-            registry.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+            registry
+                .iter()
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         std::process::exit(2);
     }
@@ -319,7 +334,10 @@ fn main() {
             .min(12);
     }
     if jobs > 1 && parallel.len() > 1 {
-        println!("running {} core scenario(s) on {jobs} workers", parallel.len());
+        println!(
+            "running {} core scenario(s) on {jobs} workers",
+            parallel.len()
+        );
         let next = AtomicUsize::new(0);
         let fns = &fns;
         let parallel = &parallel;
@@ -344,7 +362,9 @@ fn main() {
     let order: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
     {
         let mut timings = ctx::TIMINGS.lock().unwrap();
-        timings.0.sort_by_key(|e| order.get(e.0.as_str()).copied().unwrap_or(usize::MAX));
+        timings
+            .0
+            .sort_by_key(|e| order.get(e.0.as_str()).copied().unwrap_or(usize::MAX));
     }
 
     let results = RESULTS.lock().unwrap().take().unwrap();
@@ -354,7 +374,10 @@ fn main() {
         .filter(|(_, (_, f))| *f > 0)
         .map(|(n, (_, f))| (*n, *f))
         .collect();
-    let passed = names.iter().filter(|n| !failed.iter().any(|(f, _)| *f == **n)).count();
+    let passed = names
+        .iter()
+        .filter(|n| !failed.iter().any(|(f, _)| *f == **n))
+        .count();
 
     println!();
     {
@@ -364,11 +387,7 @@ fn main() {
             for (scen, label, secs, kind) in &timings.0 {
                 println!("  {:8.0}ms  [{kind}] {scen}: {label}", secs * 1000.0);
             }
-            let mut slowest: Vec<_> = timings
-                .0
-                .iter()
-                .filter(|t| t.3 == "interaction")
-                .collect();
+            let mut slowest: Vec<_> = timings.0.iter().filter(|t| t.3 == "interaction").collect();
             slowest.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
             if !slowest.is_empty() {
                 println!("slowest interactions:");

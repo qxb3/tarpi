@@ -193,7 +193,12 @@ fn render_rich_doc(text: &str) -> RenderDoc {
     let document = Html::parse_fragment(&html);
     let theme = theme::current();
     let mut ctx = RenderCtx::new();
-    let mut lines = render_blocks(document.tree.root(), InlineStyle::default(), theme, &mut ctx);
+    let mut lines = render_blocks(
+        document.tree.root(),
+        InlineStyle::default(),
+        theme,
+        &mut ctx,
+    );
     normalize_lines(&mut lines);
     RenderDoc {
         lines,
@@ -281,19 +286,64 @@ fn style_attr_color(el: &scraper::node::Element) -> Option<Color> {
 fn ignored_tag(name: &str) -> bool {
     matches!(
         name,
-        "style" | "script" | "head" | "title" | "meta" | "link" | "base" | "template"
-            | "noscript" | "svg" | "canvas"
+        "style"
+            | "script"
+            | "head"
+            | "title"
+            | "meta"
+            | "link"
+            | "base"
+            | "template"
+            | "noscript"
+            | "svg"
+            | "canvas"
     )
 }
 
 fn is_block_tag(name: &str) -> bool {
     matches!(
         name,
-        "html" | "body" | "address" | "article" | "aside" | "blockquote" | "caption"
-            | "dd" | "details" | "dialog" | "div" | "dl" | "dt" | "fieldset" | "figcaption"
-            | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            | "header" | "hr" | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section"
-            | "summary" | "table" | "tbody" | "tfoot" | "thead" | "tr" | "td" | "th"
+        "html"
+            | "body"
+            | "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "caption"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "li"
+            | "main"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "tfoot"
+            | "thead"
+            | "tr"
+            | "td"
+            | "th"
             | "ul"
     )
 }
@@ -307,12 +357,7 @@ fn is_spacious_block(name: &str) -> bool {
 
 /// Style of one prose character, matching the original prose renderer's
 /// narration/speech/bold/code combination, plus inline HTML modifiers.
-fn char_style(
-    theme: &Theme,
-    style: InlineStyle,
-    quote: bool,
-    quote_outer: bool,
-) -> Style {
+fn char_style(theme: &Theme, style: InlineStyle, quote: bool, quote_outer: bool) -> Style {
     let mut s = mk_style(
         theme,
         style.narration,
@@ -613,7 +658,8 @@ impl<'a> InlineWriter<'a> {
                         if let Some(_spec) = self.ctx.emit_image(el) {
                             self.flush_before_block();
                             let marker_style = self.prose_style(style);
-                            self.lines.push(vec![(inlineimg::IMAGE_MARKER, marker_style)]);
+                            self.lines
+                                .push(vec![(inlineimg::IMAGE_MARKER, marker_style)]);
                             self.after_tag = true;
                         } else {
                             let alt = el
@@ -625,7 +671,10 @@ impl<'a> InlineWriter<'a> {
                         }
                     }
                     "input" => {
-                        if el.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
+                        if el
+                            .attr("type")
+                            .is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+                        {
                             let checked = el.attr("checked").is_some();
                             let mark = if checked { "\u{2611} " } else { "\u{2610} " };
                             self.after_tag = true;
@@ -721,8 +770,11 @@ fn render_blocks(
                 }
                 out.extend(lines);
             }
-            Node::Comment(_) | Node::Doctype(_) | Node::ProcessingInstruction(_)
-            | Node::Document | Node::Fragment => {}
+            Node::Comment(_)
+            | Node::Doctype(_)
+            | Node::ProcessingInstruction(_)
+            | Node::Document
+            | Node::Fragment => {}
             _ => inline_nodes.push(child),
         }
     }
@@ -806,7 +858,9 @@ fn render_block_element(
                     bold: false,
                     ..base_style
                 };
-                return vec![inlineimg::marker_line(char_style(&theme, style, false, false))];
+                return vec![inlineimg::marker_line(char_style(
+                    &theme, style, false, false,
+                ))];
             }
             let alt = el
                 .attr("alt")
@@ -821,7 +875,10 @@ fn render_block_element(
             w.finish()
         }
         "input" => {
-            if el.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
+            if el
+                .attr("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+            {
                 let checked = el.attr("checked").is_some();
                 let mark = if checked { "\u{2611}" } else { "\u{2610}" };
                 let mut w = InlineWriter::new(theme, ctx);
@@ -961,10 +1018,7 @@ fn render_table(
 ) -> Vec<Vec<StyledChar>> {
     let sep_style = Style::default().fg(theme.muted);
     let mut out: Vec<Vec<StyledChar>> = Vec::new();
-    fn collect_rows<'a>(
-        node: NodeRef<'a, Node>,
-        rows: &mut Vec<NodeRef<'a, Node>>,
-    ) {
+    fn collect_rows<'a>(node: NodeRef<'a, Node>, rows: &mut Vec<NodeRef<'a, Node>>) {
         for child in node.children() {
             if let Node::Element(el) = child.value() {
                 if el.name() == "tr" {
@@ -1046,7 +1100,10 @@ mod tests {
                 return line[char_idx].1;
             }
         }
-        panic!("{needle:?} not found in {:?}", rows(text, MarkupMode::Render));
+        panic!(
+            "{needle:?} not found in {:?}",
+            rows(text, MarkupMode::Render)
+        );
     }
 
     #[test]
@@ -1074,13 +1131,20 @@ mod tests {
     #[test]
     fn html_tags_become_terminal_styles_not_literal_text() {
         let text = "<b>bold</b> <i>soft</i> <u>under</u> <s>gone</s> <code>code</code>";
-        assert_eq!(rows(text, MarkupMode::Render), vec!["bold soft under gone code"]);
+        assert_eq!(
+            rows(text, MarkupMode::Render),
+            vec!["bold soft under gone code"]
+        );
         assert!(style_at(text, "bold").add_modifier.contains(Modifier::BOLD));
         let soft = style_at(text, "soft");
         assert!(soft.add_modifier.contains(Modifier::BOLD));
         assert_eq!(soft.fg, theme::current().prose_color(true, false, false));
-        assert!(style_at(text, "under").add_modifier.contains(Modifier::UNDERLINED));
-        assert!(style_at(text, "gone").add_modifier.contains(Modifier::CROSSED_OUT));
+        assert!(style_at(text, "under")
+            .add_modifier
+            .contains(Modifier::UNDERLINED));
+        assert!(style_at(text, "gone")
+            .add_modifier
+            .contains(Modifier::CROSSED_OUT));
         assert_eq!(style_at(text, "code").bg, Some(theme::current().code_bg()));
     }
 
@@ -1092,12 +1156,17 @@ mod tests {
         let out = rows(card, MarkupMode::Render);
         assert!(out.iter().any(|l| l.contains("Scene")), "{out:?}");
         assert!(out.iter().any(|l| l.contains("Region: Vale")), "{out:?}");
-        assert!(style_at(card, "Region").add_modifier.contains(Modifier::DIM));
+        assert!(style_at(card, "Region")
+            .add_modifier
+            .contains(Modifier::DIM));
         assert!(!out.join("\n").contains('<'));
         // Style/script/comments vanish whole.
         let hidden = "a<style>.x{color:red}</style><script>bad()</script><!-- note -->b";
         assert_eq!(rows(hidden, MarkupMode::Render), vec!["ab"]);
-        assert_eq!(rows("fish &amp; chips &lt;3", MarkupMode::Render), vec!["fish & chips <3"]);
+        assert_eq!(
+            rows("fish &amp; chips &lt;3", MarkupMode::Render),
+            vec!["fish & chips <3"]
+        );
         assert_eq!(
             rows("1 < 2 and 3 > 2", MarkupMode::Render),
             vec!["1 < 2 and 3 > 2"]
@@ -1119,10 +1188,18 @@ mod tests {
         let out = rows(html, MarkupMode::Render);
         let joined = out.join("\n");
         assert!(joined.contains("The Inn, Vale Day 1 | Morning"), "{out:?}");
-        for needle in ["Scene Details", "NPCs:", "Tarpi", "Tasks:", "Do the thing", "Second paragraph stays."] {
+        for needle in [
+            "Scene Details",
+            "NPCs:",
+            "Tarpi",
+            "Tasks:",
+            "Do the thing",
+            "Second paragraph stays.",
+        ] {
             assert!(joined.contains(needle), "{needle} missing in {out:?}");
         }
-        let before_evening: Vec<&String> = out.iter().take_while(|l| !l.contains("Evening.")).collect();
+        let before_evening: Vec<&String> =
+            out.iter().take_while(|l| !l.contains("Evening.")).collect();
         assert!(
             !before_evening.iter().any(|l| l.trim().is_empty()),
             "compact card: {out:?}"
@@ -1144,16 +1221,24 @@ mod tests {
         let quote = rows("> quoted words", MarkupMode::Render);
         assert_eq!(quote, vec!["\u{2502} quoted words"]);
         assert_eq!(
-            rows("see [the docs](https://example.com) now", MarkupMode::Render),
+            rows(
+                "see [the docs](https://example.com) now",
+                MarkupMode::Render
+            ),
             vec!["see the docs now"]
         );
-        let table = rows("| Name | Value |\n| --- | --- |\n| A | 1 |", MarkupMode::Render);
+        let table = rows(
+            "| Name | Value |\n| --- | --- |\n| A | 1 |",
+            MarkupMode::Render,
+        );
         assert_eq!(table, vec!["Name \u{2502} Value", "A \u{2502} 1"]);
         assert_eq!(
             rows("```rust\nlet x = 1;\n```", MarkupMode::Render),
             vec!["let x = 1;"]
         );
-        assert!(style_at("**bold** and *italic*", "bold").add_modifier.contains(Modifier::BOLD));
+        assert!(style_at("**bold** and *italic*", "bold")
+            .add_modifier
+            .contains(Modifier::BOLD));
         assert_eq!(
             style_at("*italic*", "italic").fg,
             theme::current().prose_color(true, false, false)
@@ -1178,9 +1263,15 @@ mod tests {
             vec!["<b>bold</b> **x** ## head"]
         );
         // Strip keeps the words and hides markup blocks whole.
-        assert_eq!(rows("<b>Hello</b> **x**", MarkupMode::Strip), vec!["Hello x"]);
         assert_eq!(
-            rows("before<details><summary>Hidden</summary>x</details>after", MarkupMode::Strip),
+            rows("<b>Hello</b> **x**", MarkupMode::Strip),
+            vec!["Hello x"]
+        );
+        assert_eq!(
+            rows(
+                "before<details><summary>Hidden</summary>x</details>after",
+                MarkupMode::Strip
+            ),
             vec!["beforeafter"]
         );
     }
@@ -1191,12 +1282,18 @@ mod tests {
         assert_eq!(rows(glued, MarkupMode::Render), vec!["Vale Day 1"]);
         let partial = render("<b>still typ", MarkupMode::Render);
         assert_eq!(
-            partial.iter().map(|l| l.iter().map(|(c, _)| *c).collect::<String>()).collect::<Vec<_>>(),
+            partial
+                .iter()
+                .map(|l| l.iter().map(|(c, _)| *c).collect::<String>())
+                .collect::<Vec<_>>(),
             vec!["still typ"]
         );
         assert!(partial[0][0].1.add_modifier.contains(Modifier::BOLD));
         // Unclosed markdown markers remain literal rather than eating words.
         assert_eq!(rows("2 * 3 = 6", MarkupMode::Render), vec!["2 * 3 = 6"]);
-        assert_eq!(rows("snake_case stays", MarkupMode::Render), vec!["snake_case stays"]);
+        assert_eq!(
+            rows("snake_case stays", MarkupMode::Render),
+            vec!["snake_case stays"]
+        );
     }
 }

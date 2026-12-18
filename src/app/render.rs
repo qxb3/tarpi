@@ -1,13 +1,13 @@
 //! Turning the chat into the lines the UI draws.
 
-use super::App;
-use super::Line;
-use super::RenderState;
 use super::chat;
 use super::prompt;
 use super::prose;
 use super::state::CachedMessage;
 use super::ui;
+use super::App;
+use super::Line;
+use super::RenderState;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use std::collections::hash_map::DefaultHasher;
@@ -88,9 +88,12 @@ impl App {
         let theme = crate::theme::current();
         let style = Style::default().fg(theme.muted);
         let rule_style = Style::default().fg(theme.faint);
-        let header = if expanded { "  \u{25be} thinking" } else { "  \u{25b8} thinking" };
-        let mut out: Vec<Line<'static>> =
-            vec![Line::from(Span::styled(header.to_string(), style))];
+        let header = if expanded {
+            "  \u{25be} thinking"
+        } else {
+            "  \u{25b8} thinking"
+        };
+        let mut out: Vec<Line<'static>> = vec![Line::from(Span::styled(header.to_string(), style))];
         if expanded {
             let rendered = crate::markup::render_plain(reasoning, markup);
             let reasoning = rendered.as_str();
@@ -133,13 +136,17 @@ impl App {
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
-            .runtime.jobs.pending()
+            .runtime
+            .jobs
+            .pending()
             .map(|p| p.replace_last)
             .unwrap_or(false);
         // While continuing, the last message is shown with the new text appended.
-        let cont: Option<(String, String)> = self
-            .runtime.jobs.pending()
-            .and_then(|p| p.continue_from.clone().map(|o| (o, p.shown_text().to_string())));
+        let cont: Option<(String, String)> = self.runtime.jobs.pending().and_then(|p| {
+            p.continue_from
+                .clone()
+                .map(|o| (o, p.shown_text().to_string()))
+        });
         let editing_idx = self.chat_session.editing.as_ref().map(|e| e.idx);
         let count = self.chat_session.chat.messages().len();
         // RP-preset display transforms, precomputed (they need `&mut self`
@@ -148,43 +155,44 @@ impl App {
         // being rendered: raw/strip modes show the stored text itself, and
         // rendered transforms are parsed by the same HTML/Markdown renderer.
         let mode = self.markup_mode();
-        let display_texts: Vec<String> =
-            if mode != crate::markup::MarkupMode::Render
-                || self.chat_session.regex_engine.is_empty()
-                || !self.preset_display_native()
-            {
-                Vec::new()
-            } else {
-                let total_ns = self
-                    .chat_session.chat.messages()
-                    .iter()
-                    .filter(|m| !chat::is_system(m))
-                    .count();
-                // Collect first, transform second: the transform needs
-                // `&mut self` (the cache) while the messages are borrowed.
-                let mut jobs: Vec<(usize, String, bool, usize)> = Vec::new();
-                let mut counter = 0usize;
-                for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
-                    if chat::is_system(m) {
-                        continue;
-                    }
-                    let depth = total_ns.saturating_sub(1 + counter);
-                    counter += 1;
-                    let continuing = idx + 1 == count && cont.is_some();
-                    let raw = match &cont {
-                        Some((orig, chunk)) if continuing => {
-                            prose::close_for_display(&chat::join_continuation(orig, chunk))
-                        }
-                        _ => chat::mes(m).to_string(),
-                    };
-                    jobs.push((idx, raw, chat::is_user(m), depth));
+        let display_texts: Vec<String> = if mode != crate::markup::MarkupMode::Render
+            || self.chat_session.regex_engine.is_empty()
+            || !self.preset_display_native()
+        {
+            Vec::new()
+        } else {
+            let total_ns = self
+                .chat_session
+                .chat
+                .messages()
+                .iter()
+                .filter(|m| !chat::is_system(m))
+                .count();
+            // Collect first, transform second: the transform needs
+            // `&mut self` (the cache) while the messages are borrowed.
+            let mut jobs: Vec<(usize, String, bool, usize)> = Vec::new();
+            let mut counter = 0usize;
+            for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
+                if chat::is_system(m) {
+                    continue;
                 }
-                jobs.iter()
-                    .map(|(idx, raw, is_user, depth)| {
-                        self.preset_display_text(render, *idx, raw, *is_user, *depth)
-                    })
-                    .collect()
-            };
+                let depth = total_ns.saturating_sub(1 + counter);
+                counter += 1;
+                let continuing = idx + 1 == count && cont.is_some();
+                let raw = match &cont {
+                    Some((orig, chunk)) if continuing => {
+                        prose::close_for_display(&chat::join_continuation(orig, chunk))
+                    }
+                    _ => chat::mes(m).to_string(),
+                };
+                jobs.push((idx, raw, chat::is_user(m), depth));
+            }
+            jobs.iter()
+                .map(|(idx, raw, is_user, depth)| {
+                    self.preset_display_text(render, *idx, raw, *is_user, *depth)
+                })
+                .collect()
+        };
         let mut ns_counter = 0usize;
         for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
             if hide_last && idx + 1 == count {
@@ -243,7 +251,7 @@ impl App {
             let stored_reasoning = if is_user { None } else { chat::reasoning_of(m) };
             let stored_name = chat::name(m);
             let msg_name: String = {
-                let n = stored_name.clone();
+                let n = stored_name;
                 if n.trim().is_empty() {
                     if is_user {
                         self.runtime.config.user_name().to_string()
@@ -289,18 +297,8 @@ impl App {
                 };
                 let reasoning_len = reasoning.len();
                 let (mlines, header_len, slots) = ui::message_lines_with_images(
-                    is_user,
-                    &msg_name,
-                    &text,
-                    width,
-                    swipe,
-                    branch,
-                    continuing,
-                    editing,
-                    sep,
-                    msg_mode,
-                    &[],
-                    &reasoning,
+                    is_user, &msg_name, &text, width, swipe, branch, continuing, editing, sep,
+                    msg_mode, &reasoning,
                 );
                 (mlines, header_len, reasoning_len, slots)
             };
@@ -345,7 +343,9 @@ impl App {
         // An impersonation is not shown here either: it streams into the
         // input box instead (see `sync_impersonate_box`).
         if let Some(p) = self
-            .runtime.jobs.pending()
+            .runtime
+            .jobs
+            .pending()
             .filter(|p| !p.summary && !p.impersonate)
         {
             if p.continue_from.is_none() {
@@ -379,7 +379,6 @@ impl App {
                     // lands as the last message).
                     self.chat_session.msg_sep,
                     mode,
-                    &[],
                     &mid,
                 );
                 if !mid.is_empty() {
@@ -471,9 +470,7 @@ impl App {
             services.spawn_service(async move {
                 let res = crate::inlineimg::load_request(&worker_services.http, req).await;
                 crate::inlineimg::complete(&key, res);
-                let _ = inbox
-                    .send(crate::services::UiMsg::InlineImageReady)
-                    .await;
+                let _ = inbox.send(crate::services::UiMsg::InlineImageReady).await;
             });
         }
     }

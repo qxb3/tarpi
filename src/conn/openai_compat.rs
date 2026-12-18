@@ -4,7 +4,7 @@
 
 use super::{ModelEntry, Piece};
 use crate::prompt::ChatMsg;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// The result of reading one SSE line.
 pub(crate) enum Sse {
@@ -283,10 +283,4 @@ pub(crate) fn model_entries(
             })
         })
         .collect()
-}
-
-/// The request body for a model-list entry's common shape (used by tests).
-#[allow(dead_code)]
-pub(crate) fn json_model_list(entries: &[&str]) -> Value {
-    json!({"data": entries.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()})
 }

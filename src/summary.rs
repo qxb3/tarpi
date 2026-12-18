@@ -57,7 +57,11 @@ pub fn fmt_tokens(n: usize) -> String {
 /// One block of text per message, `Name: text`, with `{{user}}` / `{{char}}`
 /// filled in. On the summary branch the first message is the summary, which
 /// is what the story starts from.
-pub fn transcript(messages: &[crate::chat::Message], user_name: &str, char_name: &str) -> Vec<String> {
+pub fn transcript(
+    messages: &[crate::chat::Message],
+    user_name: &str,
+    char_name: &str,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for m in messages {
         if chat::is_system(m) {
@@ -255,7 +259,9 @@ Merge them into ONE new summary of everything: keep all the important details of
         ));
     }
     if passes > 1 && pass + 1 < passes {
-        s.push_str("The story goes on after this part, so do not wrap it up or write a conclusion. ");
+        s.push_str(
+            "The story goes on after this part, so do not wrap it up or write a conclusion. ",
+        );
     }
     s.push_str("Write the summary now.");
     s
@@ -271,14 +277,20 @@ mod tests {
         let pieces = split_text(text, 20);
         assert!(pieces.len() > 1);
         assert!(pieces.iter().all(|p| p.chars().count() <= 20));
-        let joined: String = pieces.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let joined: String = pieces
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let orig: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(joined, orig);
     }
 
     #[test]
     fn small_chat_is_one_request_and_a_quarter() {
-        let blocks: Vec<String> = (0..40).map(|i| format!("Name: {}", "word ".repeat(40 + i))).collect();
+        let blocks: Vec<String> = (0..40)
+            .map(|i| format!("Name: {}", "word ".repeat(40 + i)))
+            .collect();
         let p = plan(&blocks, 16384, 3.2).unwrap();
         assert_eq!(p.parts.len(), 1);
         assert!(p.target <= p.before / 4 + 1 || p.target == MIN_TARGET);
@@ -286,7 +298,9 @@ mod tests {
 
     #[test]
     fn big_chat_is_read_in_parts() {
-        let blocks: Vec<String> = (0..400).map(|_| format!("Name: {}", "word ".repeat(60))).collect();
+        let blocks: Vec<String> = (0..400)
+            .map(|_| format!("Name: {}", "word ".repeat(60)))
+            .collect();
         let p = plan(&blocks, 8192, 3.2).unwrap();
         assert!(p.parts.len() > 1);
         assert!(p.target <= 8192 / 4);
@@ -294,7 +308,9 @@ mod tests {
 
     #[test]
     fn tiny_context_is_refused() {
-        let blocks: Vec<String> = (0..400).map(|_| format!("Name: {}", "word ".repeat(60))).collect();
+        let blocks: Vec<String> = (0..400)
+            .map(|_| format!("Name: {}", "word ".repeat(60)))
+            .collect();
         assert!(plan(&blocks, 512, 3.2).is_err());
     }
 }

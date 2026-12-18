@@ -1,11 +1,11 @@
 //! The command line (the input box): the `/command` menu, path completion
 //! after `/import `, and the command history.
 
+use super::cmds;
 use super::App;
 use super::Comp;
 use super::KeyEvent;
 use super::Mode;
-use super::cmds;
 use crate::keybinds::Action;
 
 impl App {
@@ -58,9 +58,7 @@ impl App {
     /// Shift+Tab stay the command menu's keys.
     /// Returns false when the key is not for the history.
     pub(super) fn history_key(&mut self, k: &KeyEvent) -> bool {
-        if self.chat_session.input.mode != Mode::Insert
-            || self.chat_session.editing.is_some()
-        {
+        if self.chat_session.input.mode != Mode::Insert || self.chat_session.editing.is_some() {
             return false;
         }
         let up = self.is_key(Action::HistoryPrev, k);
@@ -95,7 +93,11 @@ impl App {
                 return false;
             }
         }
-        let Some(step) = crate::history::walk(self.chat_session.hist.pos(), up, self.chat_session.hist.len()) else {
+        let Some(step) = crate::history::walk(
+            self.chat_session.hist.pos(),
+            up,
+            self.chat_session.hist.len(),
+        ) else {
             return false;
         };
         let to = match step {
@@ -105,12 +107,14 @@ impl App {
                 let draft = self.chat_session.hist.take_draft();
                 self.chat_session.hist.clear_pos();
                 self.chat_session.comp = Comp::default();
-                self.set_input_text(draft);
+                self.set_input_text(&draft);
                 return true;
             }
         };
         if self.chat_session.hist.pos().is_none() {
-            self.chat_session.hist.set_draft(self.chat_session.input.text.clone());
+            self.chat_session
+                .hist
+                .set_draft(self.chat_session.input.text.clone());
         }
         let entry = self.chat_session.hist.get(to).cloned();
         let Some(entry) = entry else {
@@ -118,7 +122,7 @@ impl App {
         };
         self.chat_session.hist.set_pos(Some(to));
         self.chat_session.comp = Comp::default();
-        self.set_input_text(entry);
+        self.set_input_text(&entry);
         true
     }
 
@@ -145,13 +149,15 @@ impl App {
                 (sel as i32 + step).rem_euclid(n) as usize,
             )
         } else {
-            let typed = cmds::typed_word(&self.chat_session.input.text).unwrap_or("").to_string();
+            let typed = cmds::typed_word(&self.chat_session.input.text)
+                .unwrap_or("")
+                .to_string();
             // Nothing filled in yet: the top entry is only highlighted, so
             // the first Tab (or arrow) already moves on from it.
             (typed, step.rem_euclid(n) as usize)
         };
         let fill = list[idx].fill();
-        self.set_input_text(fill);
+        self.set_input_text(&fill);
         self.chat_session.comp = Comp {
             base: Some(base),
             sel: idx,
@@ -184,7 +190,7 @@ impl App {
             return false;
         }
         let top = list[sel];
-        self.set_input_text(top.fill());
+        self.set_input_text(&top.fill());
         self.chat_session.comp = Comp::default();
         top.args
     }
@@ -225,7 +231,9 @@ impl App {
     /// Whether the box is in a state where the path menu may be used: INSERT
     /// mode, no message being edited, no command history walk going on.
     pub(super) fn path_usable(&self) -> bool {
-        self.chat_session.editing.is_none() && self.chat_session.hist.pos().is_none() && self.chat_session.input.mode == Mode::Insert
+        self.chat_session.editing.is_none()
+            && self.chat_session.hist.pos().is_none()
+            && self.chat_session.input.mode == Mode::Insert
     }
 
     /// The command whose path the menu is completing (`import`), as
@@ -283,13 +291,12 @@ impl App {
             // itself (already filled in): that goes on to the paths.
             let opens = self.is_key(Action::Complete, k);
             let cmd_menu_has_complete = match self.completion() {
-                Some((list, sel, picked)) => {
-                    !(picked && list[sel].name == "import")
-                }
+                Some((list, sel, picked)) => !(picked && list[sel].name == "import"),
                 None => false,
             };
             if opens && self.path_usable() && !cmd_menu_has_complete {
-                let typed = crate::pathcomp::typed_arg(&self.chat_session.input.text).map(str::to_string);
+                let typed =
+                    crate::pathcomp::typed_arg(&self.chat_session.input.text).map(str::to_string);
                 if let Some(arg) = typed {
                     let list = self.ui.path.entries(&arg);
                     if let Some(first) = list.first() {
@@ -297,7 +304,7 @@ impl App {
                         // right away; the next Tab goes on to the second.
                         self.ui.path.set_open(true);
                         let cmd = self.path_cmd();
-                        self.set_input_text(format!("/{cmd} {}", first.insert));
+                        self.set_input_text(&format!("/{cmd} {}", first.insert));
                         self.chat_session.comp = Comp {
                             base: Some(arg),
                             sel: 0,
@@ -327,7 +334,7 @@ impl App {
             // Nothing filled in yet: choose the highlighted entry.
             let (insert, is_dir) = (e.insert.clone(), e.is_dir);
             let cmd = self.path_cmd();
-            self.set_input_text(format!("/{cmd} {}", insert));
+            self.set_input_text(&format!("/{cmd} {}", insert));
             self.chat_session.comp = Comp::default();
             // A folder: the menu goes on with what is inside. A file: the
             // key goes on to send the command, which imports it.
@@ -356,7 +363,7 @@ impl App {
             (typed, if step > 0 { 0 } else { (n - 1) as usize })
         };
         let cmd = self.path_cmd();
-        self.set_input_text(format!("/{cmd} {}", list[idx].insert));
+        self.set_input_text(&format!("/{cmd} {}", list[idx].insert));
         self.chat_session.comp = Comp {
             base: Some(base),
             sel: idx,
@@ -376,7 +383,7 @@ impl App {
         };
         let (insert, is_dir) = (e.insert.clone(), e.is_dir);
         let cmd = self.path_cmd();
-        self.set_input_text(format!("/{cmd} {}", insert));
+        self.set_input_text(&format!("/{cmd} {}", insert));
         self.chat_session.comp = Comp::default();
         // A folder keeps the menu open on its contents; a file closes it.
         self.ui.path.set_open(is_dir);
@@ -389,11 +396,12 @@ impl App {
             .iter()
             .find(|c| c.name == name)
             .is_none_or(|c| c.args);
-        self.set_input_text(if args {
+        let text = if args {
             format!("/{} ", name)
         } else {
             format!("/{}", name)
-        });
+        };
+        self.set_input_text(&text);
         self.chat_session.comp = Comp {
             base: None,
             sel: 0,
@@ -403,9 +411,9 @@ impl App {
     }
 
     /// Replace the whole box with `text`, cursor at the end.
-    pub(super) fn set_input_text(&mut self, text: String) {
+    pub(super) fn set_input_text(&mut self, text: &str) {
         self.chat_session.input.clear();
-        self.chat_session.input.insert_str(&text);
+        self.chat_session.input.insert_str(text);
         self.chat_session.input.cursor = self.chat_session.input.len_chars();
         self.chat_session.scroll = 0;
     }

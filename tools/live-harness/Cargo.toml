@@ -6,7 +6,6 @@ description = "Live PTY harness for tarpi (scenarios driving target/debug/tarpi)
 license = "MIT"
 
 [dependencies]
-anyhow = "1"
 libc = "0.2"
 serde_json = "1"
 unicode-width = "0.2"

@@ -143,10 +143,17 @@ async fn configured_chat_actions_take_effect() {
     a.chat_session.input.insert_str("hello custom");
     let before = a.chat_session.chat.messages().len();
     press(&mut a, "enter").await;
-    assert_eq!(a.chat_session.chat.messages().len(), before, "old Enter no longer sends");
+    assert_eq!(
+        a.chat_session.chat.messages().len(),
+        before,
+        "old Enter no longer sends"
+    );
     assert_eq!(a.chat_session.input.text, "hello custom");
     press(&mut a, "f2").await;
-    assert!(a.chat_session.input.text.is_empty(), "F2 sends and clears the box");
+    assert!(
+        a.chat_session.input.text.is_empty(),
+        "F2 sends and clears the box"
+    );
     assert_eq!(a.chat_session.chat.messages().len(), before + 1);
     assert_eq!(
         chat::mes(a.chat_session.chat.messages().last().unwrap()),
@@ -179,7 +186,9 @@ async fn configured_chat_actions_take_effect() {
 
     // Stop: F4 stops generation.
     let mut a = app();
-    a.runtime.jobs.set_pending(Pending::streamed("partial reply"));
+    a.runtime
+        .jobs
+        .set_pending(Pending::streamed("partial reply"));
     assert!(a.runtime.jobs.is_generating());
     press(&mut a, "f4").await;
     assert!(!a.runtime.jobs.is_generating(), "F4 stops generation");
@@ -187,12 +196,26 @@ async fn configured_chat_actions_take_effect() {
     // Continue / regenerate hit the no-connection guard under their new keys.
     let mut a = app();
     press(&mut a, "f7").await;
-    let status = a.ui.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
-    assert!(status.contains("no API connection"), "F7 triggered continue: {status}");
+    let status =
+        a.ui.status
+            .as_ref()
+            .map(|s| s.0.clone())
+            .unwrap_or_default();
+    assert!(
+        status.contains("no API connection"),
+        "F7 triggered continue: {status}"
+    );
     let mut a = app();
     press(&mut a, "f8").await;
-    let status = a.ui.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
-    assert!(status.contains("no API connection"), "F8 triggered regenerate: {status}");
+    let status =
+        a.ui.status
+            .as_ref()
+            .map(|s| s.0.clone())
+            .unwrap_or_default();
+    assert!(
+        status.contains("no API connection"),
+        "F8 triggered regenerate: {status}"
+    );
 
     // Edit last reply: F9 loads the last assistant message; F4 cancels it.
     let mut a = app();
@@ -205,14 +228,24 @@ async fn configured_chat_actions_take_effect() {
     // Edit your last message: F10 loads the last user message.
     let mut a = app();
     press(&mut a, "f10").await;
-    assert!(a.chat_session.editing.is_some(), "F10 edits your last message");
+    assert!(
+        a.chat_session.editing.is_some(),
+        "F10 edits your last message"
+    );
     assert_eq!(a.chat_session.input.text, "your message");
 
     // Save card: F11 runs the greeting-save action (its refusal names F11).
     let mut a = app();
     press(&mut a, "f11").await;
-    let status = a.ui.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
-    assert!(status.contains("F11 saves to the card"), "F11 triggered save card: {status}");
+    let status =
+        a.ui.status
+            .as_ref()
+            .map(|s| s.0.clone())
+            .unwrap_or_default();
+    assert!(
+        status.contains("F11 saves to the card"),
+        "F11 triggered save card: {status}"
+    );
 }
 
 #[tokio::test]
@@ -247,21 +280,27 @@ async fn configured_navigation_and_menu_keys_take_effect() {
     // Branches: Ctrl+T next (summary), Ctrl+G previous (conversation).
     let branched = chat::with_summary_branch(&messages(), "Tarpi", "SUMMARY TEXT", "m", "t2", "t3");
     let mut a = app_with_messages(branched);
-    assert!(chat::is_summary_branch(a.chat_session.chat.messages().first().unwrap()));
+    assert!(chat::is_summary_branch(
+        a.chat_session.chat.messages().first().unwrap()
+    ));
     press(&mut a, "ctrl+t").await;
     assert_eq!(
         chat::mes(a.chat_session.chat.messages().first().unwrap()),
         "Hello there.",
         "Ctrl+T switches to the conversation branch"
     );
-    assert!(!chat::is_summary_branch(a.chat_session.chat.messages().first().unwrap()));
+    assert!(!chat::is_summary_branch(
+        a.chat_session.chat.messages().first().unwrap()
+    ));
     press(&mut a, "ctrl+g").await;
     assert_eq!(
         chat::mes(a.chat_session.chat.messages().first().unwrap()),
         "SUMMARY TEXT",
         "Ctrl+G switches back to the summary branch"
     );
-    assert!(chat::is_summary_branch(a.chat_session.chat.messages().first().unwrap()));
+    assert!(chat::is_summary_branch(
+        a.chat_session.chat.messages().first().unwrap()
+    ));
 
     // Page scroll: Ctrl+Y up, Ctrl+N down.
     let mut a = app();
@@ -276,24 +315,42 @@ async fn configured_navigation_and_menu_keys_take_effect() {
     a.chat_session.hist.add("/older");
     a.chat_session.hist.add("/newer");
     press(&mut a, "ctrl+p").await;
-    assert_eq!(a.chat_session.input.text, "/newer", "Ctrl+P recalls the newest entry");
+    assert_eq!(
+        a.chat_session.input.text, "/newer",
+        "Ctrl+P recalls the newest entry"
+    );
     press(&mut a, "ctrl+p").await;
-    assert_eq!(a.chat_session.input.text, "/older", "Ctrl+P goes further back");
+    assert_eq!(
+        a.chat_session.input.text, "/older",
+        "Ctrl+P goes further back"
+    );
     press(&mut a, "ctrl+q").await;
     assert_eq!(a.chat_session.input.text, "/newer", "Ctrl+Q walks forward");
     press(&mut a, "ctrl+q").await;
-    assert!(a.chat_session.input.text.is_empty(), "Ctrl+Q past the newest restores the draft");
+    assert!(
+        a.chat_session.input.text.is_empty(),
+        "Ctrl+Q past the newest restores the draft"
+    );
 
     // Completion menu: Ctrl+L completes; Ctrl+X next; Ctrl+Z previous.
     let mut a = app();
     a.chat_session.input.insert_str("/");
     a.chat_session.input.cursor = 1;
     press(&mut a, "ctrl+l").await;
-    assert_eq!(a.chat_session.input.text, "/chats", "Ctrl+L advances the command menu");
+    assert_eq!(
+        a.chat_session.input.text, "/chats",
+        "Ctrl+L advances the command menu"
+    );
     press(&mut a, "ctrl+x").await;
-    assert_eq!(a.chat_session.input.text, "/char", "Ctrl+X moves to the next entry");
+    assert_eq!(
+        a.chat_session.input.text, "/char",
+        "Ctrl+X moves to the next entry"
+    );
     press(&mut a, "ctrl+z").await;
-    assert_eq!(a.chat_session.input.text, "/chats", "Ctrl+Z moves to the previous entry");
+    assert_eq!(
+        a.chat_session.input.text, "/chats",
+        "Ctrl+Z moves to the previous entry"
+    );
 }
 
 #[tokio::test]
@@ -317,7 +374,10 @@ async fn configured_editing_keys_take_effect() {
     press(&mut a, "ctrl+o").await;
     assert_eq!(a.chat_session.input.cursor, 8, "Ctrl+O moves one word left");
     press(&mut a, "ctrl+s").await;
-    assert_eq!(a.chat_session.input.cursor, 13, "Ctrl+S moves one word right");
+    assert_eq!(
+        a.chat_session.input.cursor, 13,
+        "Ctrl+S moves one word right"
+    );
 
     // Cursor left / right.
     set(&mut a, "abc", 3);
@@ -349,12 +409,21 @@ async fn configured_editing_keys_take_effect() {
     // Clear line / delete word.
     set(&mut a, "one two", 7);
     press(&mut a, "ctrl+u").await;
-    assert_eq!(a.chat_session.input.text, "one ", "Ctrl+U deletes the previous word");
+    assert_eq!(
+        a.chat_session.input.text, "one ",
+        "Ctrl+U deletes the previous word"
+    );
     press(&mut a, "ctrl+a").await;
-    assert!(a.chat_session.input.text.is_empty(), "Ctrl+A clears the line");
+    assert!(
+        a.chat_session.input.text.is_empty(),
+        "Ctrl+A clears the line"
+    );
 
     // Half a box up / down in NORMAL mode.
-    let lines: String = (0..12).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    let lines: String = (0..12)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     set(&mut a, &lines, lines.chars().count());
     a.chat_session.input.enter_normal();
     a.chat_session.input.cursor = a.chat_session.input.text.chars().count() - 1;
@@ -363,10 +432,16 @@ async fn configured_editing_keys_take_effect() {
     a.ui.layout.input_w = 80;
     let last_line = a.chat_session.input.cursor;
     press(&mut a, "ctrl+k").await;
-    assert!(a.chat_session.input.cursor < last_line, "Ctrl+K moves half a box up");
+    assert!(
+        a.chat_session.input.cursor < last_line,
+        "Ctrl+K moves half a box up"
+    );
     let up = a.chat_session.input.cursor;
     press(&mut a, "ctrl+c").await;
-    assert!(a.chat_session.input.cursor > up, "Ctrl+C moves half a box down");
+    assert!(
+        a.chat_session.input.cursor > up,
+        "Ctrl+C moves half a box down"
+    );
 }
 
 #[test]
@@ -415,5 +490,8 @@ async fn search_modal_uses_configured_keys() {
     let mut a = app();
     a.open_search("message".to_string());
     press(&mut a, "f2").await;
-    assert!(a.ui.windows.search().is_none(), "F2 jumps and closes search");
+    assert!(
+        a.ui.windows.search().is_none(),
+        "F2 jumps and closes search"
+    );
 }

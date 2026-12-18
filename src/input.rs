@@ -403,7 +403,11 @@ fn obj_bracket(ch: &[char], cur: usize, o: char, cl: char, around: bool) -> Opti
         }
     }
     let end = end?;
-    Some(if around { (start, end + 1) } else { (start + 1, end) })
+    Some(if around {
+        (start, end + 1)
+    } else {
+        (start + 1, end)
+    })
 }
 
 /// The range (half-open, in chars) of the text object `key` (`w`, `"`, `(`,
@@ -478,7 +482,9 @@ enum Cmd {
     /// `:wq` / `:x` — save, then close the window.
     WriteQuit,
     /// `:q` / `:quit`, or `:q!` / `:quit!` to discard changes and close.
-    Quit { force: bool },
+    Quit {
+        force: bool,
+    },
 }
 
 impl Subst {
@@ -534,9 +540,7 @@ impl Subst {
             return out;
         }
         let eq = |a: char, b: char| {
-            a == b
-                || (self.ignore_case
-                    && a.to_lowercase().eq(b.to_lowercase()))
+            a == b || (self.ignore_case && a.to_lowercase().eq(b.to_lowercase()))
         };
         let mut i = rs;
         while i + m <= re {
@@ -718,7 +722,11 @@ fn parse_command(
         let (r, closed2) = take_part(&s, &mut i, d);
         raw_rep = r;
         if closed2 {
-            flags = s[i..].iter().filter(|c| !c.is_whitespace()).copied().collect();
+            flags = s[i..]
+                .iter()
+                .filter(|c| !c.is_whitespace())
+                .copied()
+                .collect();
         }
     }
     let mut global = false;
@@ -827,7 +835,13 @@ impl Input {
             if let (Some(&a), Some(&b)) = (ch.get(self.cursor - 1), ch.get(self.cursor)) {
                 if matches!(
                     (a, b),
-                    ('(', ')') | ('[', ']') | ('{', '}') | ('"', '"') | ('\'', '\'') | ('*', '*') | ('`', '`')
+                    ('(', ')')
+                        | ('[', ']')
+                        | ('{', '}')
+                        | ('"', '"')
+                        | ('\'', '\'')
+                        | ('*', '*')
+                        | ('`', '`')
                 ) {
                     let start = self.byte_idx(self.cursor - 1);
                     let end = self.byte_idx(self.cursor + 1);
@@ -931,7 +945,11 @@ impl Input {
     /// INSERT mode switch to NORMAL mode.
     pub fn configure(&mut self, enabled: bool, keys: Vec<char>) {
         self.vim_off = !enabled;
-        self.normal_keys = if keys.len() >= 2 { keys } else { vec!['q', 'q'] };
+        self.normal_keys = if keys.len() >= 2 {
+            keys
+        } else {
+            vec!['q', 'q']
+        };
         if self.vim_off {
             self.enter_insert();
         } else if self.insert_base.is_none() {
@@ -1122,11 +1140,10 @@ impl Input {
                 insert_pair(self, &c.to_string(), close);
                 true
             }
-            ')' | ']' | '}'
-                if next == Some(c) => {
-                    self.cursor += 1;
-                    true
-                }
+            ')' | ']' | '}' if next == Some(c) => {
+                self.cursor += 1;
+                true
+            }
             '"' | '\'' | '*' | '`' => {
                 // `` ` `` right after a backtick is a longer run (``` ``code`` ```):
                 // leave it single.
@@ -1495,7 +1512,6 @@ impl Input {
         true
     }
 
-
     // ----------------------------------------------------- command line (:)
 
     /// `:` in NORMAL mode, or in VISUAL mode (then the command starts with
@@ -1671,7 +1687,10 @@ impl Input {
                 }
                 let Some(done) = sub.apply(&ch) else {
                     let p: String = sub.pat.iter().collect();
-                    return Err(format!("E486: Pattern not found: {}", p.replace('\n', "\\n")));
+                    return Err(format!(
+                        "E486: Pattern not found: {}",
+                        p.replace('\n', "\\n")
+                    ));
                 };
                 self.snapshot();
                 self.text = done.text.iter().collect();
@@ -1857,11 +1876,8 @@ impl Input {
         let n = sel.len();
         let mut new_text: String;
         let mut cursor = s;
-        let wrapped = n >= 4
-            && sel[0] == '/'
-            && sel[1] == '*'
-            && sel[n - 2] == '*'
-            && sel[n - 1] == '/';
+        let wrapped =
+            n >= 4 && sel[0] == '/' && sel[1] == '*' && sel[n - 2] == '*' && sel[n - 1] == '/';
         if wrapped {
             // The selection itself is `/* ... */`: take the marks off.
             let mut a = 2;
@@ -2787,7 +2803,11 @@ mod tests {
         // Outside V mode `j` still follows the wrapped rows.
         i.normal_key('V', 10); // leave VISUAL
         i.normal_key('j', 10);
-        assert!(i.cursor > 0 && i.cursor < 26, "still inside the first line: {}", i.cursor);
+        assert!(
+            i.cursor > 0 && i.cursor < 26,
+            "still inside the first line: {}",
+            i.cursor
+        );
     }
 
     #[test]

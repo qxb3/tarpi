@@ -92,7 +92,10 @@ mod tests {
         assert!(!jlenient_bool(&v, "c", true));
         assert!(jlenient_bool(&v, "d", false));
         assert!(!jlenient_bool(&v, "e", true));
-        assert!(jlenient_bool(&v, "f", true), "an unknown string keeps the default");
+        assert!(
+            jlenient_bool(&v, "f", true),
+            "an unknown string keeps the default"
+        );
         assert!(!jlenient_bool(&v, "missing", false));
     }
 

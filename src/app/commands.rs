@@ -1,9 +1,9 @@
 //! Sending the input box: `submit` decides whether the text is a message or a
 //! `/command` and runs it.
 
-use super::App;
 use super::chat;
 use super::prompt;
+use super::App;
 
 impl App {
     pub(super) async fn submit(&mut self) {
@@ -24,7 +24,9 @@ impl App {
         } else {
             format!(
                 "still generating \u{2014} press {} to stop it first",
-                self.chat_session.keybinds.label(crate::keybinds::Action::Stop)
+                self.chat_session
+                    .keybinds
+                    .label(crate::keybinds::Action::Stop)
             )
         };
         self.set_status(msg, false);
@@ -100,7 +102,7 @@ impl App {
                     if arg.is_empty() {
                         known = false;
                         // Ready for the path (Tab opens its menu).
-                        self.set_input_text("/import ".to_string());
+                        self.set_input_text("/import ");
                         self.set_status(crate::import::USAGE, true);
                     } else {
                         self.chat_session.input.clear();
@@ -131,7 +133,8 @@ impl App {
                     // `none` preset does not count: its empty `main` is
                     // exactly what `/system` fills.
                     if let Some(p) = self
-                        .chat_session.preset
+                        .chat_session
+                        .preset
                         .as_ref()
                         .filter(|p| p.id != crate::preset::NONE_ID)
                     {
@@ -295,9 +298,10 @@ impl App {
             &self.chat_session.character,
         ));
         self.chat_session.input.clear();
-        self.chat_session
-            .chat
-            .push_message(chat::user_message(self.runtime.config.user_name(), &message));
+        self.chat_session.chat.push_message(chat::user_message(
+            self.runtime.config.user_name(),
+            &message,
+        ));
         self.chat_session.scroll = 0;
         self.save().await;
         self.start_generation(false).await;

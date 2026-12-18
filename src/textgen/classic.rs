@@ -1,3 +1,8 @@
+use super::chat_format::*;
+use super::instruct::*;
+use super::preset::*;
+use super::summary::*;
+use super::template::*;
 use super::NO_TRIM;
 use crate::character::Character;
 use crate::chat;
@@ -6,16 +11,6 @@ use crate::note::{self, Note};
 use crate::prompt::{strip_card_comments, subst, ChatMsg};
 use crate::settings::PromptConfig;
 use std::collections::HashMap;
-#[allow(unused_imports)]
-use super::template::*;
-#[allow(unused_imports)]
-use super::instruct::*;
-#[allow(unused_imports)]
-use super::preset::*;
-#[allow(unused_imports)]
-use super::chat_format::*;
-#[allow(unused_imports)]
-use super::summary::*;
 // ------------------------------------------------------------ prompt output
 
 pub struct TgArgs<'a> {
@@ -187,7 +182,11 @@ pub(super) fn lore_raw_entries(a: &TgArgs, ch: &Character) -> LoreParts {
     // The token count of the status row builds the prompt with a huge
     // `chars_per_token` so that nothing is trimmed; entries must not all
     // cost one token there, or the budget would not count.
-    let lore_cpt = if a.chars_per_token >= NO_TRIM { 3.2 } else { a.chars_per_token };
+    let lore_cpt = if a.chars_per_token >= NO_TRIM {
+        3.2
+    } else {
+        a.chars_per_token
+    };
     // A book with no token budget of its own shares a quarter of the room
     // the prompt has (as SillyTavern's default), so that lore cannot push
     // the whole chat out of the context.
@@ -319,7 +318,9 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         String::new()
     };
     ctx.char_instruction = if pu_view.prefer_character_jailbreak {
-        subst(&ch.post_history_instructions, &ctx).trim().to_string()
+        subst(&ch.post_history_instructions, &ctx)
+            .trim()
+            .to_string()
     } else {
         String::new()
     };
@@ -425,24 +426,57 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
             }
             // The same text twice in the same place (a card's book and a
             // file of the same book imported by hand, say) is sent once.
-            if seen.iter().any(|(p, d, r, t)| *p == place && *d == depth && *r == role && *t == text) {
+            if seen
+                .iter()
+                .any(|(p, d, r, t)| *p == place && *d == depth && *r == role && *t == text)
+            {
                 return;
             }
             seen.push((place, depth, role, text.clone()));
             match place {
                 0 => sink_before.push(text),
                 1 => sink_after.push(text),
-                _ => sink_depth.push(Inject { depth, role, text, order: 100, extension: true }),
+                _ => sink_depth.push(Inject {
+                    depth,
+                    role,
+                    text,
+                    order: 100,
+                    extension: true,
+                }),
             }
         };
         for raw in &wi_before_raw {
-            take(0, 0, 0, raw, &mut wi_before, &mut wi_after, &mut lore_injects);
+            take(
+                0,
+                0,
+                0,
+                raw,
+                &mut wi_before,
+                &mut wi_after,
+                &mut lore_injects,
+            );
         }
         for raw in &wi_after_raw {
-            take(1, 0, 0, raw, &mut wi_before, &mut wi_after, &mut lore_injects);
+            take(
+                1,
+                0,
+                0,
+                raw,
+                &mut wi_before,
+                &mut wi_after,
+                &mut lore_injects,
+            );
         }
         for (d, r, raw) in &lore_depth_raw {
-            take(2, *d, *r, raw, &mut wi_before, &mut wi_after, &mut lore_injects);
+            take(
+                2,
+                *d,
+                *r,
+                raw,
+                &mut wi_before,
+                &mut wi_after,
+                &mut lore_injects,
+            );
         }
     }
     let wi_before = wi_before.join("\n");
@@ -553,7 +587,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
         injects.push(Inject {
             depth: a.note.depth,
             role: a.note.role,
-            text: note_full.clone(),
+            text: note_full,
             order: 100,
             extension: true,
         });
@@ -565,7 +599,13 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     if let Some((depth, role, raw)) = vector_memory_raw(a) {
         let text = subst(&raw, &ctx);
         if !text.trim().is_empty() {
-            injects.push(Inject { depth, role, text, order: 100, extension: true });
+            injects.push(Inject {
+                depth,
+                role,
+                text,
+                order: 100,
+                extension: true,
+            });
         }
     }
 
@@ -580,10 +620,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let max_prompt = max_ctx.saturating_sub(amount);
     let pin_examples = pu_view.pin_examples;
     let strip_examples = pu_view.strip_examples;
-    let cont_text: String = a
-        .continue_text
-        .map(|t| subst(t, &ctx))
-        .unwrap_or_default();
+    let cont_text: String = a.continue_text.map(|t| subst(t, &ctx)).unwrap_or_default();
 
     // ---- history
     let mut msgs: Vec<HMsg> = Vec::new();
@@ -764,9 +801,7 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let mut start = 0usize;
     let mut ex_sum: usize = ex_chars.iter().sum();
     let mut msg_sum: usize = msg_chars.iter().sum();
-    let fits = |total: usize| {
-        ((total as f32) / budget_chars_per_tok).ceil() as usize <= max_prompt
-    };
+    let fits = |total: usize| ((total as f32) / budget_chars_per_tok).ceil() as usize <= max_prompt;
     if pin_examples {
         while !fits(fixed_chars + ex_sum) && ex_n > 0 {
             ex_n -= 1;
@@ -810,7 +845,9 @@ pub fn build_prompt(a: &TgArgs) -> TgPrompt {
     let view_len = view_len.unwrap_or(prompt.len());
     let first_raw = prompt[..first_len].to_string();
     let view_raw = prompt[..view_len].to_string();
-    let hidden = post_from.saturating_sub(start).min(formatted.len().saturating_sub(start));
+    let hidden = post_from
+        .saturating_sub(start)
+        .min(formatted.len().saturating_sub(start));
     prompt.push_str(&tail);
     if !cont_text.is_empty() {
         if !prompt.ends_with(char::is_whitespace) {
@@ -938,4 +975,3 @@ pub fn trim_to_end_sentence(input: &str) -> String {
             .to_string(),
     }
 }
-

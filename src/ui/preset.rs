@@ -17,10 +17,6 @@ use ratatui::{
     Frame,
 };
 
-fn clip(s: &str, width: usize) -> String {
-    fit_cols(s, width)
-}
-
 /// One screen row's text (before selection styling).
 fn row_text(
     screen: &PresetScreen,
@@ -42,7 +38,11 @@ fn row_text(
                 } else {
                     ""
                 };
-                let name = if b.name.is_empty() { b.identifier.as_str() } else { &b.name };
+                let name = if b.name.is_empty() {
+                    b.identifier.as_str()
+                } else {
+                    &b.name
+                };
                 let role = if b.role.trim().is_empty() {
                     "no role"
                 } else {
@@ -130,10 +130,7 @@ pub fn draw_preset_screen(
             " Presets",
             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            format!(" / {shown_name}"),
-            Style::default().fg(theme.muted),
-        ),
+        Span::styled(format!(" / {shown_name}"), Style::default().fg(theme.muted)),
     ];
     let right_text = match screen.kind {
         PresetScreenKind::Form => String::new(),
@@ -203,7 +200,7 @@ pub fn draw_preset_screen(
         );
     }
     for (i, row) in rows.iter().enumerate().skip(scroll).take(avail) {
-        let text = clip(&format!("  {row}"), width);
+        let text = fit_cols(&format!("  {row}"), width);
         let style = if i == sel {
             Style::default()
                 .fg(theme.accent)
@@ -242,8 +239,7 @@ pub fn draw_preset_screen(
     } else if let Some((msg, err)) = &screen.note {
         (
             format!(" {msg}"),
-            Style::default()
-                .fg(if *err { theme.error } else { theme.success }),
+            Style::default().fg(if *err { theme.error } else { theme.success }),
         )
     } else {
         let text = match screen.kind {
@@ -260,7 +256,10 @@ pub fn draw_preset_screen(
         };
         (text.to_string(), Style::default().fg(theme.muted))
     };
-    let left = vec![Span::styled(clip(&footer_span, area.width as usize), footer_style)];
+    let left = vec![Span::styled(
+        fit_cols(&footer_span, area.width as usize),
+        footer_style,
+    )];
     let right = scroll_indicator(scroll, avail.max(1), rows.len())
         .map(|s| Span::styled(format!("{s} "), Style::default().fg(theme.muted)));
     render_status_line(f, footer, left, right);

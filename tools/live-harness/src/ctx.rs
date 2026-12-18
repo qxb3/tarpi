@@ -59,9 +59,7 @@ pub fn check_extra(cond: bool, label: &str, extra: &str) -> bool {
     let status = if cond { "ok  " } else { "FAIL" };
     {
         let _g = PRINT_LOCK.lock().unwrap();
-        if cond {
-            println!("  [{status}] {label}");
-        } else if extra.is_empty() {
+        if cond || extra.is_empty() {
             println!("  [{status}] {label}");
         } else {
             println!("  [{status}] {label} -- {}", &extra[..extra.len().min(600)]);

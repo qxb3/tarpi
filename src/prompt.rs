@@ -34,7 +34,6 @@ pub struct ChatMsg {
     pub name: Option<String>,
 }
 
-
 // ------------------------------------------------------------------ macros
 
 #[derive(Default, Clone)]
@@ -114,7 +113,11 @@ fn roll_dice(formula: &str) -> Option<String> {
     };
     let (count, sides) = match body.split_once('d') {
         Some((c, s)) => (
-            if c.is_empty() { 1 } else { c.parse::<usize>().ok()? },
+            if c.is_empty() {
+                1
+            } else {
+                c.parse::<usize>().ok()?
+            },
             s.parse::<usize>().ok()?,
         ),
         None => (1, body.parse::<usize>().ok()?),
@@ -197,7 +200,9 @@ fn expand_macro_depth(inner: &str, c: &Ctx, depth: usize) -> Option<String> {
         let n = rest.trim().parse::<usize>().unwrap_or(1).min(1000);
         return Some("\n".repeat(n));
     }
-    if let Some(rest) = strip_prefix_ci(t, "greeting").or_else(|| strip_prefix_ci(t, "charfirstmessage")) {
+    if let Some(rest) =
+        strip_prefix_ci(t, "greeting").or_else(|| strip_prefix_ci(t, "charfirstmessage"))
+    {
         let idx = rest
             .trim_start_matches(':')
             .trim()
@@ -363,12 +368,7 @@ pub fn subst_with_post(text: &str, c: &Ctx, post: &dyn Fn(&str) -> String) -> St
     subst_depth(text, c, post, 0)
 }
 
-fn subst_depth(
-    text: &str,
-    c: &Ctx,
-    post: &dyn Fn(&str) -> String,
-    depth: usize,
-) -> String {
+fn subst_depth(text: &str, c: &Ctx, post: &dyn Fn(&str) -> String, depth: usize) -> String {
     if depth >= 32 {
         return text.to_string();
     }
@@ -405,10 +405,7 @@ fn subst_depth(
 /// `0` and `false` are off; anything else is on.
 pub fn truthy_value(v: &str) -> bool {
     let t = v.trim();
-    !(t.is_empty()
-        || t == "0"
-        || t.eq_ignore_ascii_case("false")
-        || t.eq_ignore_ascii_case("off"))
+    !(t.is_empty() || t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("off"))
 }
 
 /// Variables a preset sets and tests (`{{ .setting_x = 1 }}`,
@@ -521,12 +518,6 @@ impl MacroState {
             self.vars.remove(name);
             self.order.retain(|n| n != name);
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn truthy(&mut self, name: &str) -> bool {
-        let v = self.read(name);
-        truthy_value(&v)
     }
 
     /// `(name, value)` local pairs in first-assignment order.
@@ -649,10 +640,8 @@ fn parse_var_expr(inner: &str) -> Option<(bool, String, VarOp, Option<String>)> 
     let t = inner.trim();
     let (global, rest) = if let Some(r) = t.strip_prefix('$') {
         (true, r)
-    } else if let Some(r) = t.strip_prefix('.') {
-        (false, r)
     } else {
-        return None;
+        (false, t.strip_prefix('.')?)
     };
     let n = var_name_chars(rest);
     if n == 0 {
@@ -729,14 +718,16 @@ fn add_values(current: Option<&str>, value: &str) -> String {
     let cur_falsy = cur_trim.is_empty() || (cur_num.is_some() && cur_val == 0.0);
     let inc_num = value.trim().parse::<f64>().ok();
     match (cur_is_numeric, inc_num) {
-        (true, Some(inc)) if cur_num.is_some() || cur_trim.is_empty() => {
-            fmt_number(cur_val + inc)
-        }
+        (true, Some(inc)) if cur_num.is_some() || cur_trim.is_empty() => fmt_number(cur_val + inc),
         (true, Some(inc)) => fmt_number(cur_val + inc),
         (true, None) => {
             // JS `String(currentValue || '') + value`: numeric zero is falsy.
             let left = if cur_falsy || cur_num.is_some() && cur_val == 0.0 {
-                if cur_num.is_some() { "" } else { cur_raw }
+                if cur_num.is_some() {
+                    ""
+                } else {
+                    cur_raw
+                }
             } else {
                 cur_raw
             };
@@ -820,8 +811,7 @@ fn split_bool_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
 fn unquote(s: &str) -> &str {
     let t = s.trim();
     if t.len() >= 2
-        && ((t.starts_with('"') && t.ends_with('"'))
-            || (t.starts_with('\'') && t.ends_with('\'')))
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
     {
         &t[1..t.len() - 1]
     } else {
@@ -898,10 +888,34 @@ fn eval_term(s: &str, c: &Ctx, state: &mut MacroState) -> bool {
         return match op {
             "==" => lhs_val == rhs_val,
             "!=" => lhs_val != rhs_val,
-            ">" => lhs_val.trim().parse::<f64>().ok().zip(rhs_val.trim().parse::<f64>().ok()).map(|(a, b)| a > b).unwrap_or(false),
-            ">=" => lhs_val.trim().parse::<f64>().ok().zip(rhs_val.trim().parse::<f64>().ok()).map(|(a, b)| a >= b).unwrap_or(false),
-            "<" => lhs_val.trim().parse::<f64>().ok().zip(rhs_val.trim().parse::<f64>().ok()).map(|(a, b)| a < b).unwrap_or(false),
-            "<=" => lhs_val.trim().parse::<f64>().ok().zip(rhs_val.trim().parse::<f64>().ok()).map(|(a, b)| a <= b).unwrap_or(false),
+            ">" => lhs_val
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .zip(rhs_val.trim().parse::<f64>().ok())
+                .map(|(a, b)| a > b)
+                .unwrap_or(false),
+            ">=" => lhs_val
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .zip(rhs_val.trim().parse::<f64>().ok())
+                .map(|(a, b)| a >= b)
+                .unwrap_or(false),
+            "<" => lhs_val
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .zip(rhs_val.trim().parse::<f64>().ok())
+                .map(|(a, b)| a < b)
+                .unwrap_or(false),
+            "<=" => lhs_val
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .zip(rhs_val.trim().parse::<f64>().ok())
+                .map(|(a, b)| a <= b)
+                .unwrap_or(false),
             _ => false,
         };
     }
@@ -1023,7 +1037,11 @@ fn expand_macro_s(inner: &str, c: &Ctx, state: &mut MacroState) -> Option<String
                         .peek(&name, global)
                         .and_then(|v| v.trim().parse::<f64>().ok())
                         .unwrap_or(0.0);
-                    let next = if op == VarOp::Inc { cur + 1.0 } else { cur - 1.0 };
+                    let next = if op == VarOp::Inc {
+                        cur + 1.0
+                    } else {
+                        cur - 1.0
+                    };
                     let out = fmt_number(next);
                     if global {
                         state.set_global(&name, &out);
@@ -1095,7 +1113,11 @@ fn expand_macro_s(inner: &str, c: &Ctx, state: &mut MacroState) -> Option<String
                             _ => false,
                         },
                     };
-                    if out { "true".to_string() } else { "false".to_string() }
+                    if out {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    }
                 }
             };
             return Some(out);
@@ -1186,7 +1208,11 @@ fn expand_macro_s(inner: &str, c: &Ctx, state: &mut MacroState) -> Option<String
                 2 | 9 | 3 | 10 => {
                     let n = split_name_val(rest).0;
                     let cur = read(state, &n).trim().parse::<f64>().unwrap_or(0.0);
-                    let next = if k == 2 || k == 9 { cur + 1.0 } else { cur - 1.0 };
+                    let next = if k == 2 || k == 9 {
+                        cur + 1.0
+                    } else {
+                        cur - 1.0
+                    };
                     let s = fmt_number(next);
                     write(state, &n, &s);
                     s
@@ -1201,7 +1227,12 @@ fn expand_macro_s(inner: &str, c: &Ctx, state: &mut MacroState) -> Option<String
                 }
                 5 | 12 => {
                     let n = split_name_val(rest).0;
-                    if state.has(&n, global) { "true" } else { "false" }.to_string()
+                    if state.has(&n, global) {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                    .to_string()
                 }
                 6 | 13 => {
                     let n = split_name_val(rest).0;
@@ -1435,7 +1466,6 @@ fn legacy_tags(text: String, user: &str, char_name: &str) -> String {
     out
 }
 
-
 /// Remove any leftover `{{...}}` macro syntax (used by the RP preset builder
 /// on live prompt text after macro expansion, so an unknown macro never
 /// reaches the model literally).
@@ -1570,30 +1600,7 @@ pub fn strip_comments(text: &str) -> String {
     out
 }
 
-
 // ------------------------------------------------------ persistent variables
-
-/// `global-variables.json` under the shared data root (the file IO lives in
-/// `config`, through its allowlisted storage boundary).
-#[allow(dead_code)]
-pub fn global_variables_path_in(root: &crate::config::StorageRoot) -> Option<std::path::PathBuf> {
-    crate::config::global_variables_path_in(root)
-}
-
-/// Read the global variables (ordered by key).
-#[allow(dead_code)]
-pub fn load_global_variables_in(root: &crate::config::StorageRoot) -> Vec<(String, String)> {
-    crate::config::load_global_variables_in(root)
-}
-
-/// Persist the global variables (atomic-ish write; empty removes the file).
-#[allow(dead_code)]
-pub fn save_global_variables_in(
-    root: &crate::config::StorageRoot,
-    vars: &[(String, String)],
-) -> anyhow::Result<()> {
-    crate::config::save_global_variables_in(root, vars)
-}
 
 /// A copy of the card with comments cut from every text field that reaches
 /// the prompt. The name is left alone: it is not prompt text (it names the
@@ -1706,16 +1713,28 @@ mod tests {
         let c = ctx();
         // Assignments vanish; the trailing {{trim}} eats the newline before it.
         assert_eq!(
-            subst_s("{{ .setting_tracker_scene = 0 }}\n{{ .setting_feature_adult = 0 }}{{trim}}", &c, &mut s),
+            subst_s(
+                "{{ .setting_tracker_scene = 0 }}\n{{ .setting_feature_adult = 0 }}{{trim}}",
+                &c,
+                &mut s
+            ),
             ""
         );
         assert_eq!(subst_s("{{ .setting_tracker_scene = 1 }}", &c, &mut s), "");
         assert_eq!(
-            subst_s("{{ trim }}{{ if .setting_tracker_scene }}{{ trim }}\nSCENE RULE\n{{ /if }}", &c, &mut s),
+            subst_s(
+                "{{ trim }}{{ if .setting_tracker_scene }}{{ trim }}\nSCENE RULE\n{{ /if }}",
+                &c,
+                &mut s
+            ),
             "SCENE RULE\n"
         );
         assert_eq!(
-            subst_s("{{ if .setting_feature_adult }}ADULT{{ else }}CLEAN{{ /if }}", &c, &mut s),
+            subst_s(
+                "{{ if .setting_feature_adult }}ADULT{{ else }}CLEAN{{ /if }}",
+                &c,
+                &mut s
+            ),
             "CLEAN"
         );
         assert_eq!(
@@ -1752,7 +1771,10 @@ mod tests {
         assert!(truthy_value("yes"));
         let mut s = MacroState::new();
         let c = ctx();
-        assert_eq!(subst_s("[{{if .missing}}X{{else}}Y{{/if}}]", &c, &mut s), "[Y]");
+        assert_eq!(
+            subst_s("[{{if .missing}}X{{else}}Y{{/if}}]", &c, &mut s),
+            "[Y]"
+        );
         assert_eq!(s.unassigned_reads, vec!["missing".to_string()]);
         assert_eq!(subst_s("{{getvar::missing}}!", &c, &mut s), "!");
     }
@@ -1764,7 +1786,10 @@ mod tests {
         assert_eq!(subst_s("{{setvar::n::41}}", &c, &mut s), "");
         assert_eq!(subst_s("{{incvar::n}}", &c, &mut s), "42");
         assert_eq!(subst_s("{{getvar::n}}", &c, &mut s), "42");
-        assert_eq!(subst_s("{{decvar::n}}{{decvar::n}}{{getvar::n}}", &c, &mut s), "414040");
+        assert_eq!(
+            subst_s("{{decvar::n}}{{decvar::n}}{{getvar::n}}", &c, &mut s),
+            "414040"
+        );
         // A fresh incvar starts at 1; a dot-read returns the value.
         assert_eq!(subst_s("{{incvar::fresh}}{{ .fresh }}", &c, &mut s), "11");
     }
@@ -1775,9 +1800,17 @@ mod tests {
         let c = ctx();
         subst_s("{{ .on = 1 }}", &c, &mut s);
         assert_eq!(subst_s("{{if .on}}KEPT", &c, &mut s), "KEPT");
-        assert!(s.warnings.iter().any(|w| w.contains("unclosed")), "{:?}", s.warnings);
+        assert!(
+            s.warnings.iter().any(|w| w.contains("unclosed")),
+            "{:?}",
+            s.warnings
+        );
         assert_eq!(subst_s("A{{/if}}B{{else}}C", &c, &mut s), "ABC");
-        assert!(s.warnings.iter().any(|w| w.contains("stray")), "{:?}", s.warnings);
+        assert!(
+            s.warnings.iter().any(|w| w.contains("stray")),
+            "{:?}",
+            s.warnings
+        );
     }
 
     #[test]
@@ -1786,7 +1819,10 @@ mod tests {
         let c = ctx();
         subst_s("{{ .setting_x = 1 }}", &c, &mut s);
         let mut snap = s.snapshot();
-        assert_eq!(subst_s("{{if .setting_x}}seen{{/if}}", &c, &mut snap), "seen");
+        assert_eq!(
+            subst_s("{{if .setting_x}}seen{{/if}}", &c, &mut snap),
+            "seen"
+        );
         subst_s("{{ .setting_x = 0 }}{{ .other = 1 }}", &c, &mut snap);
         assert_eq!(s.get("setting_x"), Some("1"));
         assert_eq!(s.get("other"), None);
@@ -1821,7 +1857,11 @@ mod tests {
         // The exact conditional idiom of Voyage's reply-structure rule.
         let mut s = MacroState::new();
         let c = ctx();
-        subst_s("{{ .setting_tracker_scene = 1 }}{{ .setting_tracker_npc = 0 }}", &c, &mut s);
+        subst_s(
+            "{{ .setting_tracker_scene = 1 }}{{ .setting_tracker_npc = 0 }}",
+            &c,
+            &mut s,
+        );
         // Voyage's real reply-structure block (scene on, the rest off):
         // taken branches appear, dropped ones leave no macro residue.
         let block = "## Rule: reply structure\nGM replies using the following structure (in order):\n{{ if .setting_tracker_scene }}{{ trim }}\n* one scene sheet\n{{ /if }}\n{{ if .setting_tracker_location }}{{ trim }}\n* zero to one location sheet\n{{ /if }}\n{{ if .setting_tracker_npc }}{{ trim }}\n* zero to many character sheets\n{{ /if }}\n{{ if .setting_tracker_news }}{{ trim }}\n* zero to one news sheet\n{{ /if }}\n{{ if .setting_tracker_scene  }}{{ trim }}\n* <!-- tracker_end -->\n{{ /if }}\n* narration\n";
@@ -1845,7 +1885,11 @@ mod tests {
         assert_eq!(subst_s("{{.local_a}}", &c, &mut s), "1");
         assert_eq!(subst_s("{{$flag}}", &c, &mut s), "0");
         assert_eq!(
-            subst_s("{{.local_a += 2}}{{.local_a = 9}}{{$flag = 1}}{{if $flag}}on{{/if}}", &c, &mut s),
+            subst_s(
+                "{{.local_a += 2}}{{.local_a = 9}}{{$flag = 1}}{{if $flag}}on{{/if}}",
+                &c,
+                &mut s
+            ),
             "on"
         );
         assert_eq!(s.values(), vec![("local_a".into(), "9".into())]);
@@ -1856,36 +1900,102 @@ mod tests {
     fn global_and_local_variable_macros_match_st() {
         let c = ctx();
         let mut s = MacroState::new();
-        assert_eq!(subst_s("{{setvar::a::5}}{{incvar::a}}{{decvar::a}}", &c, &mut s), "65");
+        assert_eq!(
+            subst_s("{{setvar::a::5}}{{incvar::a}}{{decvar::a}}", &c, &mut s),
+            "65"
+        );
         assert_eq!(subst_s("{{getvar::a}}", &c, &mut s), "5");
         assert_eq!(subst_s("{{addvar::a::3}}{{getvar::a}}", &c, &mut s), "8");
         assert_eq!(subst_s("{{addvar::b::hi}}{{getvar::b}}", &c, &mut s), "hi");
-        assert_eq!(subst_s("{{hasvar::a}}/{{hasvar::nope}}", &c, &mut s), "true/false");
-        assert_eq!(subst_s("{{deletevar::a}}{{hasvar::a}}", &c, &mut s), "false");
-        assert_eq!(subst_s("{{setglobalvar::g::10}}{{incglobalvar::g}}{{decglobalvar::g}}{{decglobalvar::g}}", &c, &mut s), "11109");
-        assert_eq!(subst_s("{{addglobalvar::g::5}}{{getglobalvar::g}}", &c, &mut s), "14");
-        assert_eq!(subst_s("{{hasglobalvar::g}}/{{deleteglobalvar::g}}{{hasglobalvar::g}}", &c, &mut s), "true/false");
+        assert_eq!(
+            subst_s("{{hasvar::a}}/{{hasvar::nope}}", &c, &mut s),
+            "true/false"
+        );
+        assert_eq!(
+            subst_s("{{deletevar::a}}{{hasvar::a}}", &c, &mut s),
+            "false"
+        );
+        assert_eq!(
+            subst_s(
+                "{{setglobalvar::g::10}}{{incglobalvar::g}}{{decglobalvar::g}}{{decglobalvar::g}}",
+                &c,
+                &mut s
+            ),
+            "11109"
+        );
+        assert_eq!(
+            subst_s("{{addglobalvar::g::5}}{{getglobalvar::g}}", &c, &mut s),
+            "14"
+        );
+        assert_eq!(
+            subst_s(
+                "{{hasglobalvar::g}}/{{deleteglobalvar::g}}{{hasglobalvar::g}}",
+                &c,
+                &mut s
+            ),
+            "true/false"
+        );
         // Spaced legacy call forms too.
-        assert_eq!(subst_s("{{setvar name value}}{{getvar name}}", &c, &mut s), "value");
+        assert_eq!(
+            subst_s("{{setvar name value}}{{getvar name}}", &c, &mut s),
+            "value"
+        );
     }
 
     #[test]
     fn variable_shorthand_operators_and_conditionals() {
         let c = ctx();
         let mut s = MacroState::new();
-        assert_eq!(subst_s("{{.x = 5}}{{.x++}}{{.x += 10}}{{.x}}", &c, &mut s), "616");
+        assert_eq!(
+            subst_s("{{.x = 5}}{{.x++}}{{.x += 10}}{{.x}}", &c, &mut s),
+            "616"
+        );
         assert_eq!(subst_s("{{.x -= 3}}{{.x}}", &c, &mut s), "13");
         assert_eq!(subst_s("{{.y || fallback}}", &c, &mut s), "fallback");
         assert_eq!(subst_s("{{.y ?? fallback}}", &c, &mut s), "fallback");
         assert_eq!(subst_s("{{.y ||= made}}{{.y}}", &c, &mut s), "mademade");
         assert_eq!(subst_s("{{.z ??= 7}}{{.z ??= 9}}{{.z}}", &c, &mut s), "777");
-        assert_eq!(subst_s("{{.x == 13}}/{{.x != 13}}/{{.x > 10}}/{{.x <= 13}}", &c, &mut s), "true/false/true/true");
-        assert_eq!(subst_s("{{$g = 4}}{{if $g >= 4 && $g != 5}}yes{{else}}no{{/if}}", &c, &mut s), "yes");
-        assert_eq!(subst_s("{{if .x == 13}}eq{{/if}}{{if .x == 1}}bad{{else}}ok{{/if}}", &c, &mut s), "eqok");
-        assert_eq!(subst_s("{{if {{getvar::x}} == 13}}nested{{/if}}", &c, &mut s), "nested");
-        assert_eq!(subst_s("{{if::.x::inline}}|{{if .x::also}}", &c, &mut s), "inline|also");
+        assert_eq!(
+            subst_s(
+                "{{.x == 13}}/{{.x != 13}}/{{.x > 10}}/{{.x <= 13}}",
+                &c,
+                &mut s
+            ),
+            "true/false/true/true"
+        );
+        assert_eq!(
+            subst_s(
+                "{{$g = 4}}{{if $g >= 4 && $g != 5}}yes{{else}}no{{/if}}",
+                &c,
+                &mut s
+            ),
+            "yes"
+        );
+        assert_eq!(
+            subst_s(
+                "{{if .x == 13}}eq{{/if}}{{if .x == 1}}bad{{else}}ok{{/if}}",
+                &c,
+                &mut s
+            ),
+            "eqok"
+        );
+        assert_eq!(
+            subst_s("{{if {{getvar::x}} == 13}}nested{{/if}}", &c, &mut s),
+            "nested"
+        );
+        assert_eq!(
+            subst_s("{{if::.x::inline}}|{{if .x::also}}", &c, &mut s),
+            "inline|also"
+        );
         // Lazy value evaluation for ??.
-        assert_eq!(subst_s("{{.seen = no}}{{.x ?? {{.seen = yes}}fallback}}[{{.seen}}]", &c, &mut s), "13[no]");
+        assert_eq!(
+            subst_s(
+                "{{.seen = no}}{{.x ?? {{.seen = yes}}fallback}}[{{.seen}}]",
+                &c,
+                &mut s
+            ),
+            "13[no]"
+        );
     }
 
     #[test]
@@ -1897,18 +2007,36 @@ mod tests {
         c.char_depth_prompt = "CAT_DEPTH".into();
         c.first_message = "HELLO".into();
         c.alternate_greetings = vec!["ALT1".into(), "ALT2".into()];
-        assert_eq!(subst("{{charPrompt}}/{{charInstruction}}/{{charDepthPrompt}}", &c), "CAT_PROMPT/CAT_INSTR/CAT_DEPTH");
-        assert_eq!(subst("{{charFirstMessage}}|{{greeting::2}}|{{greeting::9}}", &c), "HELLO|ALT2|");
-        assert_eq!(subst("{{charDescription}}/{{description}}", &c), "baker/baker");
+        assert_eq!(
+            subst("{{charPrompt}}/{{charInstruction}}/{{charDepthPrompt}}", &c),
+            "CAT_PROMPT/CAT_INSTR/CAT_DEPTH"
+        );
+        assert_eq!(
+            subst("{{charFirstMessage}}|{{greeting::2}}|{{greeting::9}}", &c),
+            "HELLO|ALT2|"
+        );
+        assert_eq!(
+            subst("{{charDescription}}/{{description}}", &c),
+            "baker/baker"
+        );
         assert_eq!(subst("{{space::3}}x{{newline::2}}y", &c), "   x\n\ny");
-        assert_eq!(subst("{{reverse::abc}} {{roll::2}}", &c).split_whitespace().next().unwrap(), "cba");
+        assert_eq!(
+            subst("{{reverse::abc}} {{roll::2}}", &c)
+                .split_whitespace()
+                .next()
+                .unwrap(),
+            "cba"
+        );
     }
 
     #[test]
     fn unknown_macro_stripping_keeps_known_text() {
         assert_eq!(strip_unknown_macros("a {{wat}} b {{user}}"), "a  b ");
         assert_eq!(strip_unknown_macros("{{outer {{inner}} x}}end"), "end");
-        assert_eq!(strip_unknown_macros("plain {not a macro}"), "plain {not a macro}");
+        assert_eq!(
+            strip_unknown_macros("plain {not a macro}"),
+            "plain {not a macro}"
+        );
     }
 
     #[test]
@@ -1917,30 +2045,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let sr = crate::config::StorageRoot::for_root(root.clone());
-        assert!(load_global_variables_in(&sr).is_empty());
-        save_global_variables_in(&sr, &[("b".into(), "2".into()), ("a".into(), "1".into())]).unwrap();
+        assert!(crate::config::load_global_variables_in(&sr).is_empty());
+        crate::config::save_global_variables_in(
+            &sr,
+            &[("b".into(), "2".into()), ("a".into(), "1".into())],
+        )
+        .unwrap();
         assert_eq!(
-            load_global_variables_in(&sr),
-            vec![("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())]
+            crate::config::load_global_variables_in(&sr),
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "2".to_string())
+            ]
         );
-        save_global_variables_in(&sr, &[]).unwrap();
-        assert!(load_global_variables_in(&sr).is_empty());
+        crate::config::save_global_variables_in(&sr, &[]).unwrap();
+        assert!(crate::config::load_global_variables_in(&sr).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
-
 
     #[test]
     fn quote_aware_macro_scanning_and_variable_name_validation() {
         let c = ctx();
         let mut s = MacroState::new();
         subst_s("{{ .x = a::b }}", &c, &mut s);
-        assert_eq!(subst_s("{{if .x == \"a::b\"}}yes{{else}}no{{/if}}", &c, &mut s), "yes");
-        assert_eq!(subst_s("{{if .x == \"}}\"}}yes{{else}}no{{/if}}", &c, &mut s), "no");
+        assert_eq!(
+            subst_s("{{if .x == \"a::b\"}}yes{{else}}no{{/if}}", &c, &mut s),
+            "yes"
+        );
+        assert_eq!(
+            subst_s("{{if .x == \"}}\"}}yes{{else}}no{{/if}}", &c, &mut s),
+            "no"
+        );
         // ST shorthand variable identifiers start with a letter and do not
         // allow dots/leading digits.
         assert_eq!(subst_s("{{.1 = x}}{{.1}}", &c, &mut s), "{{.1 = x}}{{.1}}");
         assert_eq!(subst_s("{{.a.b}}", &c, &mut s), "{{.a.b}}");
-        assert_eq!(subst_s("{{.good-name = ok}}{{.good-name}}", &c, &mut s), "ok");
+        assert_eq!(
+            subst_s("{{.good-name = ok}}{{.good-name}}", &c, &mut s),
+            "ok"
+        );
     }
 
     #[test]
@@ -1958,7 +2101,10 @@ mod tests {
         let c = ctx();
         let mut s = MacroState::new();
         subst_s("{{setvar::x::0}}", &c, &mut s);
-        assert_eq!(subst_s("{{addvar::x::abc}}{{getvar::x}}", &c, &mut s), "abc");
+        assert_eq!(
+            subst_s("{{addvar::x::abc}}{{getvar::x}}", &c, &mut s),
+            "abc"
+        );
         subst_s("{{setvar::arr::[1,2]}}", &c, &mut s);
         subst_s("{{addvar::arr::q}}", &c, &mut s);
         assert_eq!(subst_s("{{getvar::arr}}", &c, &mut s), "[1,2,\"q\"]");
@@ -1977,7 +2123,13 @@ mod tests {
         let input = format!("{{{{if {cond}}}}}ok{{{{/if}}}}");
         let out = subst_s(&input, &c, &mut s);
         assert!(out.contains("ok") || !out.is_empty());
-        assert!(s.warnings.iter().any(|w| w.contains("nesting") || w.contains("deep")), "{:?}", s.warnings);
+        assert!(
+            s.warnings
+                .iter()
+                .any(|w| w.contains("nesting") || w.contains("deep")),
+            "{:?}",
+            s.warnings
+        );
     }
 
     #[test]
@@ -1985,5 +2137,4 @@ mod tests {
         assert_eq!(strip_unknown_macros("a {{bogus}} b"), "a  b");
         assert_eq!(strip_unknown_macros("a \\{{bogus}} b"), "a {{bogus}} b");
     }
-
 }

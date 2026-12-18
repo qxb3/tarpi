@@ -104,8 +104,14 @@ pub fn write_atomic_suffixed(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StorageError {
     InvalidId(String),
-    TooLarge { id: String, max: u64 },
-    Io { path: Option<String>, message: String },
+    TooLarge {
+        id: String,
+        max: u64,
+    },
+    Io {
+        path: Option<String>,
+        message: String,
+    },
     Decode(String),
     Encode(String),
     WorkerUnavailable(String),
@@ -139,8 +145,14 @@ impl std::fmt::Display for StorageError {
             StorageError::TooLarge { id, max } => {
                 write!(f, "{id}: file is larger than {max} bytes")
             }
-            StorageError::Io { path: Some(p), message } => write!(f, "{p}: {message}"),
-            StorageError::Io { path: None, message } => write!(f, "{message}"),
+            StorageError::Io {
+                path: Some(p),
+                message,
+            } => write!(f, "{p}: {message}"),
+            StorageError::Io {
+                path: None,
+                message,
+            } => write!(f, "{message}"),
             StorageError::Decode(m) => write!(f, "{m}"),
             StorageError::Encode(m) => write!(f, "{m}"),
             StorageError::WorkerUnavailable(name) => {
@@ -156,7 +168,10 @@ impl std::error::Error for StorageError {}
 
 impl From<String> for StorageError {
     fn from(message: String) -> StorageError {
-        StorageError::Io { path: None, message }
+        StorageError::Io {
+            path: None,
+            message,
+        }
     }
 }
 
@@ -183,7 +198,9 @@ impl AtomicFile {
     }
 
     pub fn read_string(&self) -> Result<Option<String>> {
-        Ok(self.read()?.map(|b| String::from_utf8_lossy(&b).into_owned()))
+        Ok(self
+            .read()?
+            .map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
@@ -262,13 +279,13 @@ impl<T: SingleFileStored> SingleFileStore<T> {
         self.file.write(&bytes)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn delete(&self) -> Result<()> {
         self.file.delete()
     }
 
     /// Run one read-modify-write transition on a worker.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn mutate_async<R, F>(
         &self,
         worker: &crate::services::StoreWorker,
@@ -342,7 +359,9 @@ pub fn valid_id_path(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID
         && !id.starts_with('.')
-        && !id.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+        && !id
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
 }
 
 /// A file-name-friendly id made from a display name: lowercased ASCII
@@ -494,14 +513,25 @@ impl<T: Stored> Store<T> {
     pub fn read_bytes(&self, id: &str) -> Result<Vec<u8>> {
         let path = self.path_of(id)?;
         if let Some(max) = T::max_bytes() {
-            if std::fs::metadata(&path).map(|m| m.len() > max).unwrap_or(false) {
-                return Err(StorageError::TooLarge { id: id.to_string(), max }.into());
+            if std::fs::metadata(&path)
+                .map(|m| m.len() > max)
+                .unwrap_or(false)
+            {
+                return Err(StorageError::TooLarge {
+                    id: id.to_string(),
+                    max,
+                }
+                .into());
             }
         }
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         if let Some(max) = T::max_bytes() {
             if bytes.len() as u64 > max {
-                return Err(StorageError::TooLarge { id: id.to_string(), max }.into());
+                return Err(StorageError::TooLarge {
+                    id: id.to_string(),
+                    max,
+                }
+                .into());
             }
         }
         Ok(bytes)
@@ -537,7 +567,11 @@ impl<T: Stored> Store<T> {
             if path.extension().and_then(|x| x.to_str()) != Some(self.ext) {
                 continue;
             }
-            let Some(id) = path.file_stem().and_then(|x| x.to_str()).map(str::to_string) else {
+            let Some(id) = path
+                .file_stem()
+                .and_then(|x| x.to_str())
+                .map(str::to_string)
+            else {
                 continue;
             };
             if !T::listed(&id) {
@@ -587,8 +621,7 @@ impl<T: Stored> Store<T> {
     pub fn delete(&self, id: &str) -> Result<()> {
         let path = self.path_of(id)?;
         if path.exists() {
-            std::fs::remove_file(&path)
-                .with_context(|| format!("deleting {}", path.display()))?;
+            std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
         }
         Ok(())
     }
@@ -637,11 +670,7 @@ impl<T: Stored> Store<T> {
     }
 
     /// [`Store::delete`] on `worker`.
-    pub async fn delete_async(
-        &self,
-        worker: &crate::services::StoreWorker,
-        id: &str,
-    ) -> Result<()>
+    pub async fn delete_async(&self, worker: &crate::services::StoreWorker, id: &str) -> Result<()>
     where
         T: Send + 'static,
     {
@@ -653,7 +682,6 @@ impl<T: Stored> Store<T> {
             .map_err(anyhow::Error::from)
     }
 }
-
 
 // ------------------------------------------------------- line-oriented store
 
@@ -795,11 +823,15 @@ pub(crate) mod contract {
         store.save(&sample).unwrap();
         assert!(store.exists(&id));
         let loaded = store.load(&id).unwrap();
-        assert_eq!(store.encode(&loaded).unwrap(), store.encode(&sample).unwrap());
+        assert_eq!(
+            store.encode(&loaded).unwrap(),
+            store.encode(&sample).unwrap()
+        );
         let all = store.load_all();
         assert!(all
             .iter()
-            .any(|(i, item)| i == &id && store.encode(item).unwrap() == store.encode(&sample).unwrap()));
+            .any(|(i, item)| i == &id
+                && store.encode(item).unwrap() == store.encode(&sample).unwrap()));
         let (_, errors) = store.load_all_reporting();
         assert!(errors.is_empty(), "valid store reported {errors:?}");
         // A corrupt file never hides its neighbors, and is reported.
@@ -818,10 +850,7 @@ pub(crate) mod contract {
     }
 
     /// Shared JSONL line-store contract.
-    pub fn line_store_contract<T: LineItem + Clone + PartialEq + Debug>(
-        path: &Path,
-        sample: T,
-    ) {
+    pub fn line_store_contract<T: LineItem + Clone + PartialEq + Debug>(path: &Path, sample: T) {
         let dir = path.parent().unwrap();
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir).unwrap();
@@ -899,7 +928,9 @@ mod tests {
             Ok(item)
         }
         fn encode(&self) -> Result<Vec<u8>> {
-            Ok(serde_yaml::to_string(self).context("encoding")?.into_bytes())
+            Ok(serde_yaml::to_string(self)
+                .context("encoding")?
+                .into_bytes())
         }
         fn id(&self) -> &str {
             &self.id
@@ -964,7 +995,11 @@ mod tests {
     fn store_round_trips_and_skips_bad_files() {
         let dir = tmpdir("yaml");
         let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
-        let item = Item { id: "a".into(), name: "A".into(), n: 3 };
+        let item = Item {
+            id: "a".into(),
+            name: "A".into(),
+            n: 3,
+        };
         s.save(&item).unwrap();
         let all = s.load_all();
         assert_eq!(all.len(), 1);
@@ -999,7 +1034,11 @@ mod tests {
     fn store_unique_seq_and_random() {
         let dir = tmpdir("uniq");
         let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
-        let item = Item { id: "a".into(), name: "x".into(), n: 1 };
+        let item = Item {
+            id: "a".into(),
+            name: "x".into(),
+            n: 1,
+        };
         s.save(&item).unwrap();
         assert_eq!(s.unique_seq("a", &[]), "a-2");
         assert_eq!(s.unique_seq("b", &[]), "b");
@@ -1040,7 +1079,11 @@ mod tests {
         let dir = tmpdir("async");
         let s: Store<Item> = Store::new(&dir, "yaml", IdRule::Strict);
         let worker = crate::services::StoreWorker::spawn("store-test");
-        let item = Item { id: "a".into(), name: "A".into(), n: 1 };
+        let item = Item {
+            id: "a".into(),
+            name: "A".into(),
+            n: 1,
+        };
         s.mutate_async(&worker, move |store| store.save(&item))
             .await
             .unwrap();
@@ -1061,7 +1104,10 @@ mod tests {
     impl LineItem for Line {
         fn decode_line(line: &str) -> Option<Self> {
             let (id, text) = line.split_once('=')?;
-            Some(Line { id: id.to_string(), text: text.to_string() })
+            Some(Line {
+                id: id.to_string(),
+                text: text.to_string(),
+            })
         }
         fn encode_line(&self) -> Result<String> {
             Ok(format!("{}={}", self.id, self.text))
@@ -1082,8 +1128,14 @@ mod tests {
         let store: LineStore<Line> = LineStore::new(&path);
         store
             .write_all(&[
-                Line { id: "a".into(), text: "one".into() },
-                Line { id: String::new(), text: "two".into() },
+                Line {
+                    id: "a".into(),
+                    text: "one".into(),
+                },
+                Line {
+                    id: String::new(),
+                    text: "two".into(),
+                },
             ])
             .unwrap();
         let all = store.load_all();
@@ -1097,7 +1149,10 @@ mod tests {
         store
             .mutate_async(&worker, move |s| {
                 let mut items = s.load_all();
-                items.push(Line { id: "c".into(), text: "three".into() });
+                items.push(Line {
+                    id: "c".into(),
+                    text: "three".into(),
+                });
                 s.write_all(&items)?;
                 Ok(())
             })
@@ -1132,16 +1187,26 @@ mod tests {
     async fn worker_keeps_typed_error_kind_and_reports_panics() {
         let w = crate::services::StoreWorker::spawn("typed-test");
         let err = w
-            .run(|| Err::<(), _>(StorageError::TooLarge { id: "x".into(), max: 4 }))
+            .run(|| {
+                Err::<(), _>(StorageError::TooLarge {
+                    id: "x".into(),
+                    max: 4,
+                })
+            })
             .await
             .unwrap_err();
         assert!(matches!(err, StorageError::TooLarge { max: 4, .. }));
         let err: Result<(), StorageError> = w.run(|| panic!("boom")).await;
-        assert!(matches!(err, Err(StorageError::WorkerPanicked(_))), "{err:?}");
+        assert!(
+            matches!(err, Err(StorageError::WorkerPanicked(_))),
+            "{err:?}"
+        );
         // A typed error inside an anyhow chain is not flattened either.
         let store: SingleFileStore<Blob> = SingleFileStore::new("/tmp/never-written");
         let err = store
-            .mutate_async(&w, |_| -> anyhow::Result<()> { Err(StorageError::WorkerUnavailable("inner".into()).into()) })
+            .mutate_async(&w, |_| -> anyhow::Result<()> {
+                Err(StorageError::WorkerUnavailable("inner".into()).into())
+            })
             .await
             .unwrap_err();
         let typed = err.downcast_ref::<StorageError>().unwrap();

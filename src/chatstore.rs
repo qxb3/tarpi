@@ -31,8 +31,10 @@ static SEEN: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
 
 fn remember(path: &Path, text: &str) {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    seen.get_or_insert_with(HashMap::new)
-        .insert(path.to_path_buf(), crate::mirror::hash_bytes(text.as_bytes()));
+    seen.get_or_insert_with(HashMap::new).insert(
+        path.to_path_buf(),
+        crate::mirror::hash_bytes(text.as_bytes()),
+    );
 }
 
 fn forget(path: &Path) {
@@ -56,12 +58,8 @@ fn seen(path: &Path) -> Option<String> {
 }
 
 fn root_in(root: &StorageRoot) -> Result<PathBuf> {
-    root.chats_dir().ok_or_else(|| anyhow!("no config directory on this system"))
-}
-
-#[allow(dead_code)]
-fn root() -> Result<PathBuf> {
-    root_in(&config::storage_root())
+    root.chats_dir()
+        .ok_or_else(|| anyhow!("no config directory on this system"))
 }
 
 fn safe_name(s: &str) -> bool {
@@ -78,11 +76,6 @@ fn char_dir_in(root: &StorageRoot, avatar: &str) -> Result<PathBuf> {
         bail!("bad character file name '{}'", avatar);
     }
     Ok(root_in(root)?.join(stem))
-}
-
-#[allow(dead_code)]
-fn char_dir(avatar: &str) -> Result<PathBuf> {
-    char_dir_in(&config::storage_root(), avatar)
 }
 
 fn chat_path_in(root: &StorageRoot, avatar: &str, file: &str) -> Result<PathBuf> {
@@ -156,7 +149,11 @@ pub fn list_reporting_in(root: &StorageRoot, avatar: &str) -> Result<(Vec<ChatIn
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let items = match std::fs::read_to_string(&p) {
-            Ok(t) => t.lines().filter(|l| !l.trim().is_empty()).count().saturating_sub(1),
+            Ok(t) => t
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+                .saturating_sub(1),
             Err(e) => {
                 errors.push(format!("{}: {e:#}", p.display()));
                 0
@@ -172,14 +169,6 @@ pub fn list_reporting_in(root: &StorageRoot, avatar: &str) -> Result<(Vec<ChatIn
     }
     Ok((out, errors))
 }
-
-/// The chat files of a character (metadata diagnostics are available through
-/// [`list_reporting`]). No folder yet means no chats.
-#[allow(dead_code)]
-pub fn list(avatar: &str) -> Result<Vec<ChatInfo>> {
-    Ok(list_reporting_in(&config::storage_root(), avatar)?.0)
-}
-
 
 #[cfg(test)]
 fn read_path(path: &Path) -> Result<Vec<Value>> {
@@ -207,7 +196,6 @@ fn write(path: &Path, lines: &[Value]) -> Result<()> {
     remember(path, &text);
     Ok(())
 }
-
 
 /// The guarded whole-chat write (integrity + seen-hash checks, then the
 /// atomic rename via `write`): the sync `save` and the writer
@@ -242,7 +230,6 @@ pub(crate) fn write_guarded(path: &Path, lines: &[Value]) -> Result<()> {
     write(path, lines)
 }
 
-
 /// Delete every chat of a character (its folder).
 pub fn delete_all_in(root: &StorageRoot, avatar: &str) -> Result<()> {
     let dir = char_dir_in(root, avatar)?;
@@ -254,17 +241,11 @@ pub fn delete_all_in(root: &StorageRoot, avatar: &str) -> Result<()> {
     }
 }
 
-#[allow(dead_code)]
-pub fn delete_all(avatar: &str) -> Result<()> {
-    delete_all_in(&config::storage_root(), avatar)
-}
-
 /// The on-disk path of a chat (for the writer registry, ).
 pub(crate) fn path_for_in(root: &StorageRoot, avatar: &str, file: &str) -> Result<PathBuf> {
     chat_path_in(root, avatar, file)
 }
 
-#[allow(dead_code)]
 pub(crate) fn path_for(avatar: &str, file: &str) -> Result<PathBuf> {
     chat_path(avatar, file)
 }
@@ -347,10 +328,7 @@ pub async fn delete_async(
 }
 
 /// Async facade over `delete_all` on the Parse lane.
-pub async fn delete_all_async(
-    services: &crate::services::Services,
-    avatar: &str,
-) -> Result<()> {
+pub async fn delete_all_async(services: &crate::services::Services, avatar: &str) -> Result<()> {
     use crate::services::Lane;
     let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
     let avatar = avatar.to_string();
@@ -381,10 +359,9 @@ pub async fn import_async(
         write(&path, &lines)?;
         Ok(true)
     })
-        .await
-        .map_err(|e| anyhow!(e))?
+    .await
+    .map_err(|e| anyhow!(e))?
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -392,7 +369,11 @@ mod tests {
     use serde_json::json;
 
     fn temp_path(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tarpi-test-{}-{}", tag, uuid::Uuid::new_v4().simple()));
+        let d = std::env::temp_dir().join(format!(
+            "tarpi-test-{}-{}",
+            tag,
+            uuid::Uuid::new_v4().simple()
+        ));
         d.join("c.jsonl")
     }
 
@@ -406,7 +387,11 @@ mod tests {
     }
 
     fn as_file(lines: &[Value]) -> String {
-        lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")
+        lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The `/char` card window and the `/char-img` picture window.
 
+use super::charstore;
 use super::App;
 use super::Effect;
 use super::ImageModal;
@@ -12,7 +13,6 @@ use super::MouseEvent;
 use super::MouseEventKind;
 use super::Position;
 use super::Value;
-use super::charstore;
 
 impl App {
     /// `/char-img`: show the card's picture in a square window. The
@@ -58,20 +58,20 @@ impl App {
                 )),
             };
             let _ = inbox
-                .send(crate::services::UiMsg::ImageReady {
-                    stamp,
-                    result: out,
-                })
+                .send(crate::services::UiMsg::ImageReady { stamp, result: out })
                 .await;
         });
     }
-
 
     /// Open a clicked chat picture in the same full-screen viewer as
     /// `/char-img`, reusing the already-decoded image from the cache.
     pub(super) fn open_inline_image_modal(&mut self, key: &str, title: &str) {
         if let Some(image) = crate::inlineimg::ready(key) {
-            let title = if title.trim().is_empty() { "image" } else { title };
+            let title = if title.trim().is_empty() {
+                "image"
+            } else {
+                title
+            };
             self.ui
                 .windows
                 .set_image_modal(Some(ImageModal::from_loaded(title, image)));
@@ -79,7 +79,12 @@ impl App {
     }
 
     pub(super) async fn cancel_card_modal(&mut self) {
-        let dirty = self.ui.windows.card_modal().map(|m| m.dirty()).unwrap_or(false);
+        let dirty = self
+            .ui
+            .windows
+            .card_modal()
+            .map(|m| m.dirty())
+            .unwrap_or(false);
         self.ui.windows.set_card_modal(None);
         if self.ui.windows.take_persona_edit().is_some() {
             // Back to the persona window.
@@ -166,7 +171,9 @@ impl App {
         let avatar = self.chat_session.character.avatar.clone();
         let total = changes.len();
         for (key, value) in changes {
-            if let Err(e) = charstore::set_field_async(&self.runtime.services, &avatar, key, &value).await {
+            if let Err(e) =
+                charstore::set_field_async(&self.runtime.services, &avatar, key, &value).await
+            {
                 self.card_note(format!("{:#}", e), true);
                 self.set_status(format!("{:#}", e), true);
                 return;
@@ -267,7 +274,12 @@ impl App {
             }
         }
         // A row of choices (`/note`, `/memory`): arrows change it, nothing is typed.
-        if self.ui.windows.card_modal().is_some_and(|c| c.pick_of(c.focus).is_some()) {
+        if self
+            .ui
+            .windows
+            .card_modal()
+            .is_some_and(|c| c.pick_of(c.focus).is_some())
+        {
             self.on_pick_key(k).await;
             return;
         }
@@ -341,8 +353,8 @@ impl App {
                             c.input.cancel_pending();
                             if c.dirty() && !was_armed {
                                 c.discard_armed = true;
-                                c.note = "unsaved changes: Esc again discards, Ctrl+S saves"
-                                    .to_string();
+                                c.note =
+                                    "unsaved changes: Esc again discards, Ctrl+S saves".to_string();
                                 c.note_err = true;
                             } else {
                                 cancel = true;
@@ -374,19 +386,16 @@ impl App {
                             c.down();
                         }
                     }
-                    KeyCode::Tab if tab_spaces && !ctrl && !alt
-                        && mode == Mode::Insert => {
-                            c.input.insert_char(' ');
-                            c.input.insert_char(' ');
-                        }
+                    KeyCode::Tab if tab_spaces && !ctrl && !alt && mode == Mode::Insert => {
+                        c.input.insert_char(' ');
+                        c.input.insert_char(' ');
+                    }
                     KeyCode::Char('a') if ctrl => c.input.home(),
                     KeyCode::Char('e') if ctrl => c.input.end(),
                     KeyCode::Char('w') if ctrl => c.input.delete_word_back(),
                     // INSERT mode; typing the NORMAL-mode keys (`qq`) quickly
                     // switches to NORMAL mode.
-                    KeyCode::Char(ch) if (!ctrl && !alt) || (ctrl && alt) => {
-                        c.input.type_char(ch)
-                    }
+                    KeyCode::Char(ch) if (!ctrl && !alt) || (ctrl && alt) => c.input.type_char(ch),
                     _ => {}
                 }
             }
@@ -406,11 +415,7 @@ impl App {
             return;
         }
         if let Some(force) = quit_only {
-            let dirty = self
-                .ui
-                .windows
-                .card_modal()
-                .is_some_and(|c| c.dirty());
+            let dirty = self.ui.windows.card_modal().is_some_and(|c| c.dirty());
             if force || !dirty {
                 self.cancel_card_modal().await;
             } else {
@@ -451,7 +456,9 @@ impl App {
                 if self.ui.spell.has_menu() {
                     // A click on a suggestion puts it in; anywhere else closes the menu.
                     if self.ui.layout.spell_area.contains(pos) {
-                        if let Some(&(_, i)) = self.ui.layout.spell_rows.iter().find(|(y, _)| *y == m.row) {
+                        if let Some(&(_, i)) =
+                            self.ui.layout.spell_rows.iter().find(|(y, _)| *y == m.row)
+                        {
                             self.spell_accept(i);
                         }
                         return;

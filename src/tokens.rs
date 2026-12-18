@@ -104,9 +104,9 @@ pub struct Counter {
 
 impl Default for Counter {
     fn default() -> Self {
-        Counter::new(
-            Arc::new(crate::services::Services::new().expect("build shared HTTP client")),
-        )
+        Counter::new(Arc::new(
+            crate::services::Services::new().expect("build shared HTTP client"),
+        ))
     }
 }
 
@@ -153,11 +153,7 @@ impl Counter {
                 }
             };
             if let Some(msg) = panicked {
-                let attached = self
-                    .inbox
-                    .lock()
-                    .unwrap_or_else(|x| x.into_inner())
-                    .clone();
+                let attached = self.inbox.lock().unwrap_or_else(|x| x.into_inner()).clone();
                 match attached {
                     Some(tx) => {
                         let _ = tx.try_send(crate::services::UiMsg::TokenError(msg));
@@ -278,23 +274,18 @@ impl Counter {
                 last_done = Some(job.hash);
                 match res {
                     Ok(n) => {
-                        {
-                            let mut st = lock(&state);
-                            if st.counts.len() >= MAX_CACHED {
-                                st.counts.clear();
-                            }
-                            st.counts.insert(job.hash, n);
-                            st.failed = None;
+                        let mut st = lock(&state);
+                        if st.counts.len() >= MAX_CACHED {
+                            st.counts.clear();
                         }
+                        st.counts.insert(job.hash, n);
+                        st.failed = None;
                     }
                     Err(e) => {
                         // Server down, or no tokenizer for this backend: give
                         // up for a while and keep showing the estimate.
                         let msg = format!("{e:#}");
-                        let attached = inbox
-                            .lock()
-                            .unwrap_or_else(|x| x.into_inner())
-                            .clone();
+                        let attached = inbox.lock().unwrap_or_else(|x| x.into_inner()).clone();
                         {
                             let mut st = lock(&state);
                             if attached.is_none() {

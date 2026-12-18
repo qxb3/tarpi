@@ -169,7 +169,10 @@ fn find(text: &[char], is_known: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
         // Links, paths, macros, numbers and the like.
         if chunk.iter().any(|&c| {
             c.is_ascii_digit()
-                || matches!(c, '_' | '@' | '/' | '\\' | '#' | '{' | '}' | '<' | '>' | '=')
+                || matches!(
+                    c,
+                    '_' | '@' | '/' | '\\' | '#' | '{' | '}' | '<' | '>' | '='
+                )
         }) {
             continue;
         }
@@ -407,8 +410,8 @@ impl Checker {
     /// (`~/.config/tarpi/dictionary.txt`) loaded, if there is one.
     pub fn new() -> Checker {
         let mut c = Checker::empty();
-        if let Some(text) = crate::config::dictionary_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+        if let Some(text) =
+            crate::config::dictionary_path().and_then(|p| std::fs::read_to_string(p).ok())
         {
             for line in text.lines() {
                 let w = line.trim();
@@ -484,10 +487,7 @@ impl Checker {
     }
 
     fn is_word(&self, w: &str) -> bool {
-        listed_words(w)
-            || self.user.contains(w)
-            || self.names.contains(w)
-            || self.extra.contains(w)
+        listed_words(w) || self.user.contains(w) || self.names.contains(w) || self.extra.contains(w)
     }
 
     /// Up to `max` spellings for the misspelled `word`, best first: one edit
@@ -652,7 +652,10 @@ mod tests {
 
     #[test]
     fn quotes_around_words_are_not_part_of_them() {
-        assert_eq!(bad("\"teh\" and 'teh' and *teh*"), vec!["teh", "teh", "teh"]);
+        assert_eq!(
+            bad("\"teh\" and 'teh' and *teh*"),
+            vec!["teh", "teh", "teh"]
+        );
         assert!(bad("'em 'til").is_empty());
     }
 

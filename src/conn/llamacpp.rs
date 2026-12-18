@@ -3,36 +3,12 @@
 //! name, so a new llama.cpp sampler only needs a new line in `params`.
 
 use super::{
-    json_strings, text_of, value_of, Info, ParamDef, ParamKind, Piece, Preset, Provider,
+    int_setting, json_strings, p, slider, streaming_setting, text_of, value_of, Info, ParamDef,
+    ParamKind, Piece, Preset, Provider,
 };
 use serde_json::{json, Map, Value};
 
 pub struct LlamaCpp;
-
-const fn slider(min: f64, max: f64, step: f64, default: f64) -> ParamKind {
-    ParamKind::Slider {
-        min,
-        max,
-        step,
-        default,
-    }
-}
-
-const fn p(
-    key: &'static str,
-    label: &'static str,
-    group: &'static str,
-    help: &'static str,
-    kind: ParamKind,
-) -> ParamDef {
-    ParamDef {
-        key,
-        label,
-        group,
-        help,
-        kind,
-    }
-}
 
 const G_GEN: &str = "Generation";
 const G_SAMPLING: &str = "Sampling";
@@ -236,22 +212,14 @@ impl Provider for LlamaCpp {
 
     fn limits(&self, params: &Map<String, Value>) -> (i64, i64) {
         let defs = self.params();
-        let get = |key: &str, fallback: i64| -> i64 {
-            defs.iter()
-                .find(|d| d.key == key)
-                .and_then(|d| value_of(params, d).as_f64())
-                .map(|x| x.round() as i64)
-                .unwrap_or(fallback)
-        };
-        (get("max_context", 8192), get("n_predict", 350))
+        (
+            int_setting(&defs, params, "max_context", 8192),
+            int_setting(&defs, params, "n_predict", 350),
+        )
     }
 
     fn streaming(&self, params: &Map<String, Value>) -> bool {
-        self.params()
-            .iter()
-            .find(|d| d.key == "stream")
-            .map(|d| value_of(params, d).as_bool().unwrap_or(true))
-            .unwrap_or(true)
+        streaming_setting(&self.params(), params)
     }
 
     fn validate_text(&self, key: &str, text: &str) -> Result<(), String> {
@@ -308,7 +276,11 @@ impl Provider for LlamaCpp {
                         .unwrap_or(false);
                     if dry_on {
                         let n = v.as_f64().unwrap_or(-1.0).round() as i64;
-                        let n = if n < 0 { self.limits(params).0.max(1) } else { n };
+                        let n = if n < 0 {
+                            self.limits(params).0.max(1)
+                        } else {
+                            n
+                        };
                         m.insert(d.key.to_string(), json!(n));
                     }
                 }
@@ -418,7 +390,10 @@ impl Provider for LlamaCpp {
         let n_ctx = body
             .pointer("/default_generation_settings/n_ctx")
             .and_then(|n| n.as_i64())
-            .or_else(|| body.pointer("/default_generation_settings/params/n_ctx").and_then(|n| n.as_i64()));
+            .or_else(|| {
+                body.pointer("/default_generation_settings/params/n_ctx")
+                    .and_then(|n| n.as_i64())
+            });
         Info { model, n_ctx }
     }
 
@@ -522,11 +497,18 @@ mod tests {
     fn stream_lines() {
         let l = LlamaCpp;
         assert!(matches!(l.parse_stream_line(""), Piece::Skip));
-        assert!(matches!(l.parse_stream_line("data: {\"content\":\"Hi\",\"stop\":false}"),
-            Piece::Text(t) if t == "Hi"));
-        assert!(matches!(l.parse_stream_line("data: {\"content\":\"\",\"stop\":true}"), Piece::Done));
-        assert!(matches!(l.parse_stream_line("data: {\"error\":{\"message\":\"boom\"}}"),
-            Piece::Error(e) if e == "boom"));
+        assert!(
+            matches!(l.parse_stream_line("data: {\"content\":\"Hi\",\"stop\":false}"),
+            Piece::Text(t) if t == "Hi")
+        );
+        assert!(matches!(
+            l.parse_stream_line("data: {\"content\":\"\",\"stop\":true}"),
+            Piece::Done
+        ));
+        assert!(
+            matches!(l.parse_stream_line("data: {\"error\":{\"message\":\"boom\"}}"),
+            Piece::Error(e) if e == "boom")
+        );
         assert!(matches!(l.parse_stream_line("data: [DONE]"), Piece::Done));
         assert!(matches!(l.parse_stream_line("event: x"), Piece::Skip));
     }

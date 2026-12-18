@@ -1,15 +1,9 @@
+use super::chat_format::*;
+use super::classic::*;
+use super::instruct::*;
+use super::template::*;
 use crate::prompt::{subst, ChatMsg, Ctx};
 use crate::settings::PromptConfig;
-#[allow(unused_imports)]
-use super::template::*;
-#[allow(unused_imports)]
-use super::instruct::*;
-#[allow(unused_imports)]
-use super::classic::*;
-#[allow(unused_imports)]
-use super::preset::*;
-#[allow(unused_imports)]
-use super::chat_format::*;
 /// The prompt of `/summarize`: `body` (the instructions and the text to
 /// digest) as one turn from the user, answered from the character's side of
 /// the instruct template. The character card, the system prompt and the
@@ -98,4 +92,3 @@ pub(super) fn custom_stop_strings(pu: &crate::settings::PowerUser, ctx: &Ctx) ->
         })
         .collect()
 }
-

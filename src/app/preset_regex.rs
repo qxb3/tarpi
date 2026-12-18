@@ -1,8 +1,8 @@
 //! Preset regex-engine lifecycle: compile/nudge the active preset's display
 //! and prompt scripts off the UI task and apply the ready engine by revision.
 
-use super::{App, RenderState};
 use super::prompt;
+use super::{App, RenderState};
 
 impl App {
     pub(super) fn bump_prompt_version(&mut self) {
@@ -28,7 +28,7 @@ impl App {
         let preset = self.chat_session.preset.clone();
         let stamp = self.stamp();
         let Some(tx) = self.runtime.inbox_tx.clone() else {
-            self.apply_regex_ready_sync(preset);
+            self.apply_regex_ready_sync(preset.as_ref());
             return;
         };
         let services = self.runtime.services.clone();
@@ -52,15 +52,16 @@ impl App {
         });
     }
 
-    fn apply_regex_ready_sync(&mut self, preset: Option<crate::preset::Preset>) {
-        self.chat_session.regex_engine = std::sync::Arc::new(match &preset {
+    fn apply_regex_ready_sync(&mut self, preset: Option<&crate::preset::Preset>) {
+        self.chat_session.regex_engine = std::sync::Arc::new(match preset {
             Some(p) => crate::regexscript::RegexEngine::from_preset(p),
             None => crate::regexscript::RegexEngine::default(),
         });
         self.chat_session.engine_deferred = false;
-        let _ = self
-            .chat_session.engine_watch
-            .send_replace((self.runtime.revisions.preset_rev(), self.chat_session.regex_engine.clone()));
+        let _ = self.chat_session.engine_watch.send_replace((
+            self.runtime.revisions.preset_rev(),
+            self.chat_session.regex_engine.clone(),
+        ));
         self.ui.render.clear_regex_cache();
         self.runtime.metrics.invalidate_prompt();
     }
@@ -76,11 +77,14 @@ impl App {
         stamp: &crate::services::Stamp,
         engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     ) -> bool {
-        if stamp.session == self.runtime.session.id && stamp.preset_rev == self.runtime.revisions.preset_rev() {
+        if stamp.session == self.runtime.session.id
+            && stamp.preset_rev == self.runtime.revisions.preset_rev()
+        {
             self.chat_session.regex_engine = engine;
             self.chat_session.engine_deferred = false;
             let _ = self
-                .chat_session.engine_watch
+                .chat_session
+                .engine_watch
                 .send_replace((stamp.preset_rev, self.chat_session.regex_engine.clone()));
             self.ui.render.clear_regex_cache();
             // Stats were computed against the pre-swap engine's prompt.
@@ -105,7 +109,9 @@ impl App {
         ctx.description = prompt::subst(&ch.description, &ctx).trim().to_string();
         ctx.personality = prompt::subst(&ch.personality, &ctx).trim().to_string();
         ctx.scenario = prompt::subst(&ch.scenario, &ctx).trim().to_string();
-        ctx.persona = prompt::subst(self.runtime.config.persona_text(), &ctx).trim().to_string();
+        ctx.persona = prompt::subst(self.runtime.config.persona_text(), &ctx)
+            .trim()
+            .to_string();
         ctx
     }
 
@@ -149,7 +155,11 @@ impl App {
         is_user: bool,
         depth_from_end: usize,
     ) -> String {
-        let text = prompt::subst_display(raw, self.runtime.config.user_name(), &self.chat_session.character.name);
+        let text = prompt::subst_display(
+            raw,
+            self.runtime.config.user_name(),
+            &self.chat_session.character.name,
+        );
         if self.chat_session.regex_engine.is_empty() || !self.preset_display_native() {
             return text;
         }
@@ -166,18 +176,14 @@ impl App {
             &self.chat_session.chat.header().variables(),
             self.runtime.config.global_variables(),
         );
-        let transformed = self
-            .chat_session
-            .regex_engine
-            .apply_display_state(
-                &text,
-                placement,
-                Some(depth_from_end),
-                &ctx,
-                &mut macro_state,
-            );
+        let transformed = self.chat_session.regex_engine.apply_display_state(
+            &text,
+            placement,
+            Some(depth_from_end),
+            &ctx,
+            &mut macro_state,
+        );
         render.cache_regex(key, transformed.clone());
         transformed
     }
-
 }

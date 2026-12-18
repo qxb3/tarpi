@@ -1,13 +1,12 @@
 //! The `/note` (Author's Note) and `/config` forms.
 
+use super::config;
+use super::note;
 use super::App;
 use super::Comp;
 use super::Note;
-use super::config;
-use super::note;
 
 impl App {
-
     /// Ctrl+S in the vector memory form: write the settings to
     /// `vector-memory.yaml`. The next reply's prompt uses them.
     pub(super) async fn save_vector_form(&mut self, close: bool) {
@@ -113,8 +112,12 @@ impl App {
         self.runtime.revisions.bump_settings();
         self.chat_session.vim = cfg.vim().enabled;
         self.chat_session.keybinds = cfg.keybinds();
-        self.chat_session.input.configure(cfg.vim().enabled, cfg.vim().keys());
-        self.chat_session.input.set_autopair(cfg.autopair.unwrap_or(true));
+        self.chat_session
+            .input
+            .configure(cfg.vim().enabled, cfg.vim().keys());
+        self.chat_session
+            .input
+            .set_autopair(cfg.autopair.unwrap_or(true));
         self.ui.command_menu = cfg.command_menu.unwrap_or(true);
         self.chat_session.comp = Comp::default();
         // The word list is only loaded when spell checking is switched on.
@@ -124,7 +127,9 @@ impl App {
         }
         self.chat_session.tap_move_cursor = cfg.mouse().tap_to_move_cursor;
         self.chat_session.tap_open_keyboard = cfg.mouse().open_keyboard_on_tap;
-        self.chat_session.input.set_tap_move_cursor(self.chat_session.tap_move_cursor);
+        self.chat_session
+            .input
+            .set_tap_move_cursor(self.chat_session.tap_move_cursor);
         let sep = cfg.msg_separator();
         self.chat_session.msg_sep = if sep.enabled { sep.glyph() } else { None };
         self.runtime.chars_per_token = cfg.chars_per_token.unwrap_or(3.2);

@@ -30,9 +30,37 @@ pub use self::runtime::{
 };
 pub use self::stats::Stats;
 pub use self::worker::StoreWorker;
-pub use self::writer::{
-    flush_outcome, FlushError, SnapshotData, WriterHandle,
-};
+pub use self::writer::{flush_outcome, FlushError, SnapshotData, WriterHandle};
+
+/// Forward messages of a screen's private channel to the UI inbox until the
+/// channel closes or the screen's token is cancelled.
+pub fn forward_channel<T, F>(
+    mut rx: tokio::sync::mpsc::Receiver<T>,
+    tx: tokio::sync::mpsc::Sender<UiMsg>,
+    token: tokio_util::sync::CancellationToken,
+    map: F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+where
+    T: Send + 'static,
+    F: Fn(T) -> UiMsg + Send + 'static,
+{
+    Box::pin(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => break,
+                msg = rx.recv() => match msg {
+                    Some(msg) => {
+                        if tx.send(map(msg)).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -64,7 +92,14 @@ mod tests {
 
     #[test]
     fn stamp_currency_ignores_job_id_only() {
-        let a = Stamp { session: 1, chat_rev: 2, settings_rev: 3, preset_rev: 4, conn_rev: 5, job_id: 9 };
+        let a = Stamp {
+            session: 1,
+            chat_rev: 2,
+            settings_rev: 3,
+            preset_rev: 4,
+            conn_rev: 5,
+            job_id: 9,
+        };
         let mut b = a;
         b.job_id = 10;
         assert!(a.is_current(&b));
@@ -99,7 +134,10 @@ mod tests {
         let t0 = std::time::Instant::now();
         let aborted = session.drain(Duration::from_millis(50)).await;
         assert_eq!(aborted, 1);
-        assert!(t0.elapsed() < Duration::from_secs(1), "virtual, not real, time");
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "virtual, not real, time"
+        );
     }
 
     #[tokio::test]
@@ -140,7 +178,10 @@ mod tests {
         );
         // A rev that was never published is Pending, not Failed.
         let pending = w.flush(999, Duration::from_millis(100)).await;
-        assert!(matches!(pending, Err(FlushError::Pending)), "got {pending:?}");
+        assert!(
+            matches!(pending, Err(FlushError::Pending)),
+            "got {pending:?}"
+        );
         // Unblock: the retained snapshot retries and lands.
         std::fs::remove_file(&blocker).unwrap();
         std::fs::create_dir_all(&blocker).unwrap();
@@ -172,7 +213,11 @@ mod tests {
         let t0 = Instant::now();
         let r = services.models_for(&c, 3).await;
         assert!(r.is_err(), "refused fetch is an error, got {r:?}");
-        assert!(t0.elapsed() < Duration::from_secs(10), "promptly: {:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "promptly: {:?}",
+            t0.elapsed()
+        );
         // The drop guard clears the marker as the fetch task ends (just
         // after it publishes); poll briefly instead of racing it. A
         // second call now also refetches (errors are never fresh), so
@@ -229,7 +274,10 @@ mod tests {
             .unwrap();
         let second = services.models_for(&c, 11).await;
         let entries = second.expect("the refetching caller gets the new list, not the stale error");
-        assert_eq!(entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["fresh-model"]);
+        assert_eq!(
+            entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["fresh-model"]
+        );
         server.abort();
     }
 
@@ -351,7 +399,10 @@ mod tests {
         assert!(!c.fresh(&key, 8), "wrong revision");
         assert!(!c.fresh(&other, 7), "a different connection is never fresh");
         c.error = Some("boom".to_string());
-        assert!(!c.fresh(&key, 7), "an error is recorded for waiters, never served as fresh");
+        assert!(
+            !c.fresh(&key, 7),
+            "an error is recorded for waiters, never served as fresh"
+        );
     }
 
     #[tokio::test]
@@ -368,7 +419,10 @@ mod tests {
         let good = services.writer_for(&good_path);
         good.publish_bytes_auto(b"fine".to_vec());
         let stuck = services.flush_all_writers(Duration::from_millis(400)).await;
-        assert_eq!(stuck, 1, "the blocked writer is reported, the good one landed");
+        assert_eq!(
+            stuck, 1,
+            "the blocked writer is reported, the good one landed"
+        );
         assert_eq!(std::fs::read(&good_path).unwrap(), b"fine");
         std::fs::remove_file(&blocker).unwrap();
         std::fs::create_dir_all(&blocker).unwrap();
@@ -384,7 +438,8 @@ mod tests {
         // total deadline); the blocked writer is only reported after
         // a full idle window with no progress anywhere.
         let services = std::sync::Arc::new(Services::new().unwrap());
-        let base = std::env::temp_dir().join(format!("tarpi-flushall-progress-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("tarpi-flushall-progress-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let blocker = base.join("blocker");
@@ -424,7 +479,11 @@ mod tests {
         let errs = services.poll_service_jobs();
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(errs[0].contains("panicked (boom)"), "{}", errs[0]);
-        assert!(!errs[0].contains("task "), "no raw JoinError speak: {}", errs[0]);
+        assert!(
+            !errs[0].contains("task "),
+            "no raw JoinError speak: {}",
+            errs[0]
+        );
         assert!(services.poll_service_jobs().is_empty(), "reported once");
     }
 
@@ -449,7 +508,10 @@ mod tests {
         });
         session.tasks.abort_all();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(session.poll_finished().is_empty(), "cancelled jobs stay silent");
+        assert!(
+            session.poll_finished().is_empty(),
+            "cancelled jobs stay silent"
+        );
     }
 
     #[test]
@@ -475,14 +537,17 @@ mod tests {
             efforts: Vec::new(),
             reasoning: None,
         }]);
-        services.model_cache.send(ModelCache {
-            seq: 1,
-            key: c.model_list_key(),
-            conn_rev: 7,
-            fetched_at: Some(Instant::now()),
-            entries: entries.clone(),
-            error: None,
-        }).unwrap();
+        services
+            .model_cache
+            .send(ModelCache {
+                seq: 1,
+                key: c.model_list_key(),
+                conn_rev: 7,
+                fetched_at: Some(Instant::now()),
+                entries: entries.clone(),
+                error: None,
+            })
+            .unwrap();
         // A connection that would fail any real request still gets the
         // fresh cache value for rev 7 — no fetch attempted.
         let got = services.models_for(&c, 7).await.unwrap();
@@ -585,7 +650,10 @@ mod tests {
             .run(|| Ok::<u32, crate::store::StorageError>(3))
             .await
             .unwrap_err();
-        assert!(matches!(err, crate::store::StorageError::WorkerUnavailable(_)));
+        assert!(matches!(
+            err,
+            crate::store::StorageError::WorkerUnavailable(_)
+        ));
         assert!(!w.shutdown(), "second shutdown is idempotent");
     }
 

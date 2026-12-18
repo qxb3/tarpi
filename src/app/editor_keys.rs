@@ -1,6 +1,6 @@
 //! Keyboard handling for the chat input and editor when no modal is on top.
 
-use super::{App, Comp, Effect, KeyCode, KeyEvent, KeyModifiers, Mode, ui};
+use super::{ui, App, Comp, Effect, KeyCode, KeyEvent, KeyModifiers, Mode};
 use crate::keybinds::Action;
 
 impl App {
@@ -101,13 +101,17 @@ impl App {
         if matches!(mode, Mode::Normal | Mode::Visual) {
             if self.is_key(Action::HalfPageUp, &k) {
                 let half = (self.ui.layout.input_rows.1 / 2).max(1);
-                self.chat_session.input.move_rows(-1, half, self.ui.layout.input_w);
+                self.chat_session
+                    .input
+                    .move_rows(-1, half, self.ui.layout.input_w);
                 self.chat_session.input.clamp_normal();
                 return;
             }
             if self.is_key(Action::HalfPageDown, &k) {
                 let half = (self.ui.layout.input_rows.1 / 2).max(1);
-                self.chat_session.input.move_rows(1, half, self.ui.layout.input_w);
+                self.chat_session
+                    .input
+                    .move_rows(1, half, self.ui.layout.input_w);
                 self.chat_session.input.clamp_normal();
                 return;
             }
@@ -255,8 +259,12 @@ impl App {
                 || self.text_nav()
                 || matches!(mode, Mode::Normal | Mode::Visual))
         {
-            self.chat_session.input.cursor =
-                ui::vertical_target(&self.chat_session.input.text, self.chat_session.input.cursor, self.ui.layout.input_w, -1);
+            self.chat_session.input.cursor = ui::vertical_target(
+                &self.chat_session.input.text,
+                self.chat_session.input.cursor,
+                self.ui.layout.input_w,
+                -1,
+            );
             self.chat_session.input.clamp_normal();
             return;
         }
@@ -265,8 +273,12 @@ impl App {
                 || self.text_nav()
                 || matches!(mode, Mode::Normal | Mode::Visual))
         {
-            self.chat_session.input.cursor =
-                ui::vertical_target(&self.chat_session.input.text, self.chat_session.input.cursor, self.ui.layout.input_w, 1);
+            self.chat_session.input.cursor = ui::vertical_target(
+                &self.chat_session.input.text,
+                self.chat_session.input.cursor,
+                self.ui.layout.input_w,
+                1,
+            );
             self.chat_session.input.clamp_normal();
             return;
         }
@@ -295,11 +307,15 @@ impl App {
         if matches!(mode, Mode::Normal | Mode::Visual) && !ctrl && !alt {
             if let KeyCode::Char(c) = k.code {
                 let before = self.chat_session.input.text.clone();
-                self.chat_session.input.normal_key(c, self.ui.layout.input_w);
+                self.chat_session
+                    .input
+                    .normal_key(c, self.ui.layout.input_w);
                 // Editing (or dropping into INSERT) engages the composer: go
                 // straight back to the newest message, like typing does in
                 // INSERT mode.
-                if self.chat_session.input.text != before || self.chat_session.input.mode == Mode::Insert {
+                if self.chat_session.input.text != before
+                    || self.chat_session.input.mode == Mode::Insert
+                {
                     self.scroll_to_bottom();
                 }
                 if let Some(text) = self.chat_session.input.take_clipboard() {

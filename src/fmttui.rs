@@ -6,12 +6,15 @@
 use crate::formatting::{self, Field, Formatting, Kind, Sec, FIELDS};
 use crate::input::{Input, Mode};
 use crate::theme;
-use crate::tui::{confirm_choice, nav_selection, keep_row_visible, ConfirmChoice};
-use crate::ui::{self, is_hovered, Button, Component};
+use crate::tui::{confirm_choice, keep_row_visible, nav_selection, ConfirmChoice};
+#[cfg(test)]
+use crate::ui::char_width as cw;
+use crate::ui::{
+    self, arrows, centered, cols_of as dwidth, fit_cols as clip, is_hovered, Button, Component,
+};
 use anyhow::Result;
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-    MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
@@ -21,7 +24,6 @@ use ratatui::{
     Frame,
 };
 use serde_json::{json, Value};
-use unicode_width::UnicodeWidthChar;
 
 // ------------------------------------------------------------------- state
 
@@ -437,7 +439,11 @@ impl Tui {
         let width = width.max(1);
         // One short row is what the setting's own line already shows.
         let first_w = dwidth(text.lines().next().unwrap_or(""));
-        if !text.contains('\n') && first_w <= width && fd.key != "story_string" && first_w + 30 <= width {
+        if !text.contains('\n')
+            && first_w <= width
+            && fd.key != "story_string"
+            && first_w + 30 <= width
+        {
             return Vec::new();
         }
         let base = Style::default().fg(theme::soft());
@@ -530,10 +536,11 @@ impl Tui {
             KeyCode::Right | KeyCode::Char('l') => self.adjust(1),
             // Space flips a switch (e.g. Example messages), like Enter
             // and the arrows; on a text or choice row it does nothing.
-            KeyCode::Char(' ') if !ctrl
-                && self.field().is_some_and(|fd| fd.kind == Kind::Toggle) => {
-                    self.adjust(1);
-                }
+            KeyCode::Char(' ')
+                if !ctrl && self.field().is_some_and(|fd| fd.kind == Kind::Toggle) =>
+            {
+                self.adjust(1);
+            }
             KeyCode::Home => {
                 self.row = 1;
                 self.follow = true;
@@ -620,9 +627,7 @@ impl Tui {
                 self.follow = false;
                 self.scroll += 3;
             }
-            MouseEventKind::Down(MouseButton::Left)
-                if self.rows_rect.contains(pos) =>
-            {
+            MouseEventKind::Down(MouseButton::Left) if self.rows_rect.contains(pos) => {
                 let r = self.scroll + (m.row - self.rows_rect.y) as usize;
                 if matches!(self.rows.get(r), Some(Row::Field(_))) {
                     // A click selects; a click on the selected row acts on it.
@@ -832,36 +837,6 @@ pub(crate) fn multi_edit_key(m: &mut MultiEdit, k: KeyEvent) -> EditEnd {
 // ----------------------------------------------------------------- drawing
 
 /// Columns a character takes on the screen (CJK and full-width forms take 2).
-pub(crate) fn cw(c: char) -> usize {
-    UnicodeWidthChar::width(c).unwrap_or(0)
-}
-
-pub(crate) fn dwidth(s: &str) -> usize {
-    s.chars().map(cw).sum()
-}
-
-/// `s` cut to `w` columns, with an ellipsis when something is left out.
-pub(crate) fn clip(s: &str, w: usize) -> String {
-    if dwidth(s) <= w {
-        return s.to_string();
-    }
-    if w == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in s.chars() {
-        let k = cw(c);
-        if used + k > w - 1 {
-            break;
-        }
-        out.push(c);
-        used += k;
-    }
-    out.push('\u{2026}');
-    out
-}
-
 /// `buf` cut into screen rows of at most `w` columns, as `(start, end)`
 /// character ranges. There is always at least one row, and a last one for the
 /// cursor when the text fills its row exactly.
@@ -885,22 +860,6 @@ fn wrap_rows(buf: &[char], w: usize) -> Vec<(usize, usize)> {
         rows.push((buf.len(), buf.len()));
     }
     rows
-}
-
-pub(crate) fn centered(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width);
-    let h = h.min(area.height);
-    Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    )
-}
-
-/// A value Left / Right change, as `‹ value ›` (like the lorebook editor).
-fn arrows(v: &str) -> String {
-    format!("\u{2039} {} \u{203a}", v)
 }
 
 fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> {
@@ -940,10 +899,7 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                         Err(_) => {
                             let s = formatting::esc(raw);
                             let empty = s.is_empty();
-                            (
-                                if empty { "(empty)".to_string() } else { s },
-                                empty,
-                            )
+                            (if empty { "(empty)".to_string() } else { s }, empty)
                         }
                     }
                 }
@@ -1237,7 +1193,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     // ---- quiet header: title + current-preset status, no box
     let mut title = vec![Span::styled(
         " Formatting",
-        Style::default().fg(theme::fg()).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme::fg())
+            .add_modifier(Modifier::BOLD),
     )];
     if t.dirty() {
         title.push(Span::styled(
@@ -1383,13 +1341,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let vis = (rect.height as usize).saturating_sub(3).max(1);
         let start = if *sel >= vis { *sel + 1 - vis } else { 0 };
         let mut shown = 0usize;
-        for (k, (i, p)) in list
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(vis)
-            .enumerate()
-        {
+        for (k, (i, p)) in list.iter().enumerate().skip(start).take(vis).enumerate() {
             let style = if i == *sel {
                 Style::default()
                     .fg(theme::accent())
@@ -1399,10 +1351,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             };
             let star = if t.fmt.preset_is_current(p) { "* " } else { "" };
             let line = Line::from(Span::styled(
-                clip(
-                    &format!("  {}{:<14} {}", star, p.name, p.help),
-                    inner_w,
-                ),
+                clip(&format!("  {}{:<14} {}", star, p.name, p.help), inner_w),
                 style,
             ));
             let mut button = Button::row(line).selected(i == *sel);
@@ -1505,7 +1454,8 @@ impl FmtScreen {
             Ok(fmt) => {
                 self.t.saved = fmt;
                 self.t.backup_first = false;
-                self.t.say("saved: chats pick the change up on the next reply", false);
+                self.t
+                    .say("saved: chats pick the change up on the next reply", false);
             }
             Err(e) => self.t.say(format!("could not save: {e}"), true),
         }
@@ -1599,7 +1549,10 @@ mod tests {
             })
             .find(|r| r.contains("note"))
             .expect("modal title row after scroll");
-        assert!(top.contains(&format!("{}", m.scroll + 1)), "new scroll indicator: {top:?}");
+        assert!(
+            top.contains(&format!("{}", m.scroll + 1)),
+            "new scroll indicator: {top:?}"
+        );
     }
 
     #[test]
@@ -1643,7 +1596,10 @@ mod tests {
         assert!(matches!(multi_edit_key(&mut m, key(':')), EditEnd::Keep));
         assert!(matches!(multi_edit_key(&mut m, key('q')), EditEnd::Keep));
         assert!(matches!(multi_edit_key(&mut m, enter), EditEnd::Keep));
-        assert!(m.note.as_ref().is_some_and(|(msg, err)| *err && msg.starts_with("E37")));
+        assert!(m
+            .note
+            .as_ref()
+            .is_some_and(|(msg, err)| *err && msg.starts_with("E37")));
         // `:q!` discards the edit and closes the modal.
         assert!(matches!(multi_edit_key(&mut m, key(':')), EditEnd::Keep));
         assert!(matches!(multi_edit_key(&mut m, key('q')), EditEnd::Keep));
@@ -1732,7 +1688,10 @@ mod tests {
         let fd = FIELDS.iter().find(|f| f.key == "thinking_display").unwrap();
         assert_eq!(t.fmt.get(fd), json!("collapsed"), "default is collapsed");
         t.begin_edit();
-        assert!(matches!(t.modal, Modal::None), "Enter must not open a text editor");
+        assert!(
+            matches!(t.modal, Modal::None),
+            "Enter must not open a text editor"
+        );
         assert_eq!(t.fmt.get(fd), json!("expanded"), "Enter steps the choice");
         t.adjust(-1);
         assert_eq!(t.fmt.get(fd), json!("collapsed"));
@@ -1937,12 +1896,20 @@ mod tests {
                 .map(|s| s.content.clone().into_owned())
                 .collect()
         };
-        assert!(shown(&t).contains("\u{2039} 0 tok/s \u{203a}"), "{}", shown(&t));
+        assert!(
+            shown(&t).contains("\u{2039} 0 tok/s \u{203a}"),
+            "{}",
+            shown(&t)
+        );
         t.adjust(1);
         assert_eq!(t.fmt.get(fd), json!("1"));
         t.adjust(10); // Shift+Right
         assert_eq!(t.fmt.get(fd), json!("11"));
-        assert!(shown(&t).contains("\u{2039} 11 tok/s \u{203a}"), "{}", shown(&t));
+        assert!(
+            shown(&t).contains("\u{2039} 11 tok/s \u{203a}"),
+            "{}",
+            shown(&t)
+        );
         t.adjust(-10);
         assert_eq!(t.fmt.get(fd), json!("1"));
         t.adjust(-10); // clamped at 0
@@ -1969,7 +1936,11 @@ mod tests {
                 .collect()
         };
         select(&mut t, "preset_display");
-        assert!(shown(&t).contains("\u{2039} native \u{203a}"), "{}", shown(&t));
+        assert!(
+            shown(&t).contains("\u{2039} native \u{203a}"),
+            "{}",
+            shown(&t)
+        );
         let fd = FIELDS.iter().find(|f| f.key == "preset_display").unwrap();
         assert_eq!(fd.label, "Preset display");
         select(&mut t, "thinking_display");
@@ -1979,7 +1950,11 @@ mod tests {
             shown(&t)
         );
         select(&mut t, "markup_render");
-        assert!(shown(&t).contains("\u{2039} render \u{203a}"), "{}", shown(&t));
+        assert!(
+            shown(&t).contains("\u{2039} render \u{203a}"),
+            "{}",
+            shown(&t)
+        );
         let md = FIELDS.iter().find(|f| f.key == "markup_render").unwrap();
         t.adjust(1);
         assert_eq!(t.fmt.get(md), json!("strip"));

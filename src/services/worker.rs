@@ -54,7 +54,7 @@ impl StoreWorker {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn name(&self) -> &str {
         &self.inner.name
     }
@@ -76,7 +76,11 @@ impl StoreWorker {
             let _ = rtx.send(op());
         }));
         loop {
-            match self.inner.tx.try_send(Some(job.take().expect("job present"))) {
+            match self
+                .inner
+                .tx
+                .try_send(Some(job.take().expect("job present")))
+            {
                 Ok(()) => break,
                 Err(tokio::sync::mpsc::error::TrySendError::Full(Some(j))) => {
                     job = Some(j);
@@ -114,7 +118,13 @@ impl StoreWorker {
                 Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
             }
         }
-        if let Some(handle) = self.inner.join.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(handle) = self
+            .inner
+            .join
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let _ = handle.join();
         }
         true

@@ -1,15 +1,7 @@
+use super::instruct::*;
+use super::template::*;
 use super::POST_MESSAGES;
 use crate::prompt::ChatMsg;
-#[allow(unused_imports)]
-use super::template::*;
-#[allow(unused_imports)]
-use super::instruct::*;
-#[allow(unused_imports)]
-use super::classic::*;
-#[allow(unused_imports)]
-use super::preset::*;
-#[allow(unused_imports)]
-use super::summary::*;
 /// Whether the story-string template itself places the example dialogue
 /// (`{{mesExamples}}` / `{{mesExamplesRaw}}` as a tag, not the word in prose:
 /// a substring test would also fire on `{{mesExamplesRaw}}` and on a passing
@@ -27,70 +19,6 @@ pub(super) fn chat_msg(role: &str, content: &str) -> ChatMsg {
         content: content.to_string(),
         name: None,
     }
-}
-
-/// Example dialogue blocks as chat turns: a `Name: text` block becomes one
-/// turn per speaker; lines before the first named turn are narration and
-/// become the block's system message. Blocks stay non-empty here; callers
-/// budget by dropping whole blocks.
-#[allow(dead_code)]
-pub(super) fn example_turn_blocks(
-    examples: &[String],
-    example_sep: &str,
-    user: &str,
-    ch: &str,
-) -> Vec<Vec<ChatMsg>> {
-    let mut ex_blocks: Vec<Vec<ChatMsg>> = Vec::new();
-    let sep = example_sep.trim();
-    let user_prefix = format!("{}:", user);
-    let bot_prefix = format!("{}:", ch);
-    for block in examples {
-        let block = block.trim_start_matches('\n');
-        // The separator line of the example block is a heading, not part
-        // of a message (`split_example_block` skips one by design).
-        let first = block.lines().next().unwrap_or("").trim();
-        let heading = first == "<START>"
-            || first == "{Example Dialogue:}"
-            || (!sep.is_empty() && first == sep);
-        let lines: Vec<&str> = if heading {
-            block.lines().skip(1).collect()
-        } else {
-            block.lines().collect()
-        };
-        // Lines before the first named turn are narration, not the first
-        // speaker's words (which is where `split_example_lines` would
-        // put them): they become this block's system message.
-        let first_named = lines
-            .iter()
-            .position(|l| l.starts_with(&user_prefix) || l.starts_with(&bot_prefix))
-            .unwrap_or(lines.len());
-        let mut msgs: Vec<ChatMsg> = Vec::new();
-        let prelude = lines[..first_named].join("\n");
-        if !prelude.trim().is_empty() {
-            msgs.push(chat_msg("system", prelude.trim()));
-        }
-        for (is_user, content) in
-            split_example_lines(lines[first_named..].iter().copied(), user, ch)
-        {
-            if content.trim().is_empty() {
-                continue;
-            }
-            msgs.push(chat_msg(if is_user { "user" } else { "assistant" }, &content));
-        }
-        if msgs.is_empty() {
-            // A block that names nobody (plain narration): keep its text
-            // as a system message rather than losing it.
-            let text = lines.join("\n");
-            let text = text.trim();
-            if !text.is_empty() {
-                msgs.push(chat_msg("system", text));
-            }
-        }
-        if !msgs.is_empty() {
-            ex_blocks.push(msgs);
-        }
-    }
-    ex_blocks
 }
 
 /// ST's `sanitizeName` (OpenAI's `name` field only takes
@@ -215,7 +143,8 @@ pub(super) fn st_example_blocks(
     }
     let mut out: Vec<Vec<ChatMsg>> = Vec::new();
     for item in blocks {
-        let replaced = crate::textgen::replace_ci(&item, "<START>", "{Example Dialogue:}").replace('\r', "");
+        let replaced =
+            crate::textgen::replace_ci(&item, "<START>", "{Example Dialogue:}").replace('\r', "");
         let mut result: Vec<ChatMsg> = Vec::new();
         let mut cur: Vec<&str> = Vec::new();
         let mut in_user = false;
@@ -306,12 +235,7 @@ pub(super) fn build_chat_messages(
     // example_assistant, each block preceded by [Example Chat].
     let mut ex_blocks: Vec<Vec<ChatMsg>> = Vec::new();
     if !strip_examples && !examples_in_story {
-        ex_blocks = st_example_blocks(
-            raw_examples,
-            user,
-            ch,
-            crate::preset::DEFAULT_NEW_EXAMPLE,
-        );
+        ex_blocks = st_example_blocks(raw_examples, user, ch, crate::preset::DEFAULT_NEW_EXAMPLE);
     }
 
     let mut hist: Vec<ChatMsg> = Vec::new();
@@ -335,7 +259,10 @@ pub(super) fn build_chat_messages(
     let budget = max_prompt as f32 * cpt;
     let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
     let fixed_chars: usize = head.iter().map(chars).sum();
-    let ex_chars: Vec<usize> = ex_blocks.iter().map(|b| b.iter().map(chars).sum()).collect();
+    let ex_chars: Vec<usize> = ex_blocks
+        .iter()
+        .map(|b| b.iter().map(chars).sum())
+        .collect();
     let hist_chars: Vec<usize> = hist.iter().map(chars).collect();
     let mut ex_n = ex_blocks.len();
     let mut ex_sum: usize = ex_chars.iter().sum();
@@ -396,4 +323,3 @@ pub(super) fn render_chat_messages(
     let view = view.unwrap_or(text.len()).max(split);
     (text, split, view, from.saturating_sub(history_start))
 }
-

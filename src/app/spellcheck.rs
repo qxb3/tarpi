@@ -1,12 +1,12 @@
 //! Spell checking of the input box and its suggestion menu.
 
 use super::App;
-use std::hash::{Hash, Hasher};
 use super::DefaultHasher;
 use super::KeyEvent;
 use super::Mode;
 use super::SpellMenu;
 use crate::keybinds::Action;
+use std::hash::{Hash, Hasher};
 
 impl App {
     /// Misspelled words (char ranges) of `text`, the text of the input box.
@@ -116,7 +116,8 @@ impl App {
             return false;
         };
         let sugg = self
-            .ui.spell
+            .ui
+            .spell
             .checker_mut()
             .map(|sp| sp.suggest(&word, 6))
             .unwrap_or_default();
@@ -207,7 +208,12 @@ impl App {
         }
         // The character (its name and card file name) and every persona
         // (names and titles), so nothing the story is about gets marked.
-        let avatar = self.chat_session.character.avatar.trim_end_matches(".png").to_string();
+        let avatar = self
+            .chat_session
+            .character
+            .avatar
+            .trim_end_matches(".png")
+            .to_string();
         let mut names: Vec<String> = vec![
             self.chat_session.character.name.clone(),
             avatar,

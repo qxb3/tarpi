@@ -47,22 +47,24 @@ pub fn typed_command(text: &str) -> Option<(&'static str, &str)> {
         return None;
     }
     // `/importer` must not match `/import`.
-    for (cmd, name) in [("/import", "import")] {
-        if text.len() >= cmd.len()
-            && text[..cmd.len()].eq_ignore_ascii_case(cmd)
-            && text[cmd.len()..].chars().next().is_some_and(char::is_whitespace)
+    let (cmd, name) = ("/import", "import");
+    if text.len() >= cmd.len()
+        && text[..cmd.len()].eq_ignore_ascii_case(cmd)
+        && text[cmd.len()..]
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace)
+    {
+        let arg = text[cmd.len()..].trim_start();
+        let lower = arg.to_ascii_lowercase();
+        if lower.starts_with('{')
+            || lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("file://")
         {
-            let arg = text[cmd.len()..].trim_start();
-            let lower = arg.to_ascii_lowercase();
-            if lower.starts_with('{')
-                || lower.starts_with("http://")
-                || lower.starts_with("https://")
-                || lower.starts_with("file://")
-            {
-                return None;
-            }
-            return Some((name, arg));
+            return None;
         }
+        return Some((name, arg));
     }
     None
 }
@@ -295,7 +297,10 @@ mod tests {
         let Some(home) = dirs::home_dir() else {
             return;
         };
-        let tag = format!("tarpi-pathcomp-tilde-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let tag = format!(
+            "tarpi-pathcomp-tilde-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
         let dir = home.join(&tag);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("MyPreset.json"), b"{}").unwrap();

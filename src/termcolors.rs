@@ -73,7 +73,11 @@ pub struct Palette {
 }
 
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    let m = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
@@ -246,7 +250,11 @@ fn guess(light: bool) -> Palette {
 fn colorfgbg_is_light() -> bool {
     std::env::var("COLORFGBG")
         .ok()
-        .and_then(|v| v.rsplit(';').next().and_then(|b| b.trim().parse::<u8>().ok()))
+        .and_then(|v| {
+            v.rsplit(';')
+                .next()
+                .and_then(|b| b.trim().parse::<u8>().ok())
+        })
         .map(|b| b == 7 || (9..=15).contains(&b))
         .unwrap_or(false)
 }
@@ -267,7 +275,11 @@ fn find_color(reply: &str, marker: &str) -> Option<Rgb> {
         let max = 16u32.pow(s.len() as u32) - 1;
         Some(((v * 255 + max / 2) / max) as u8)
     };
-    let c = (chan(parts.next()?)?, chan(parts.next()?)?, chan(parts.next()?)?);
+    let c = (
+        chan(parts.next()?)?,
+        chan(parts.next()?)?,
+        chan(parts.next()?)?,
+    );
     if parts.next().is_some() {
         return None;
     }
@@ -381,7 +393,6 @@ fn ask_terminal() -> Option<String> {
     None
 }
 
-
 /// Whether the terminal can display truecolour RGB values. When it cannot,
 /// only the terminal's own ANSI palette entries are used (so its theme is
 /// respected and nothing is approximated into a fixed RGB shade).
@@ -393,7 +404,19 @@ fn truecolor_supported() -> bool {
             .is_some_and(|v| needles.iter().any(|n| v.contains(n)))
     };
     has("COLORTERM", &["truecolor", "24bit"])
-        || has("TERM", &["truecolor", "24bit", "direct", "kitty", "wezterm", "foot", "alacritty", "ghostty"])
+        || has(
+            "TERM",
+            &[
+                "truecolor",
+                "24bit",
+                "direct",
+                "kitty",
+                "wezterm",
+                "foot",
+                "alacritty",
+                "ghostty",
+            ],
+        )
         || std::env::var_os("WT_SESSION").is_some()
 }
 static PALETTE: OnceLock<Palette> = OnceLock::new();
@@ -419,7 +442,9 @@ pub fn detect() {
 /// callers (e.g. `App::new`) may ask for a theme before `detect()` runs,
 /// and doing so must not stop `detect()` from publishing the real colours.
 fn stored_or_guess(slot: &OnceLock<Palette>) -> Palette {
-    slot.get().copied().unwrap_or_else(|| guess(colorfgbg_is_light()))
+    slot.get()
+        .copied()
+        .unwrap_or_else(|| guess(colorfgbg_is_light()))
 }
 
 pub fn palette() -> Palette {
@@ -483,7 +508,10 @@ mod tests {
         assert!(luminance(narr_in_quote) > luminance(quote));
         assert_ne!(narr_in_quote, quote);
         // Speech inside narration is just the plain speech colour.
-        assert_eq!(p.prose_color(true, true, false), p.prose_color(false, true, false));
+        assert_eq!(
+            p.prose_color(true, true, false),
+            p.prose_color(false, true, false)
+        );
     }
 
     #[test]

@@ -1,18 +1,18 @@
 //! Small read-only views of the app state (what the title bar and
 //! status row show) and the token statistics behind them.
 
+use super::chat;
+use super::conn;
+use super::textgen;
+use super::tokens;
 use super::App;
-use std::hash::{Hash, Hasher};
 use super::ChatStats;
 use super::DefaultHasher;
 use super::Duration;
 use super::Instant;
 use super::Note;
 use super::SpellMenu;
-use super::chat;
-use super::conn;
-use super::textgen;
-use super::tokens;
+use std::hash::{Hash, Hasher};
 
 impl App {
     pub fn is_generating(&self) -> bool {
@@ -155,9 +155,16 @@ impl App {
                         .services
                         .root()
                         .lorebooks_dir()
-                        .map(|d| crate::lorestore::active_books_in(&d, &self.chat_session.character.avatar))
+                        .map(|d| {
+                            crate::lorestore::active_books_in(
+                                &d,
+                                &self.chat_session.character.avatar,
+                            )
+                        })
                         .unwrap_or_default(),
-                    card_copied: crate::lorestore::replaces_card_book(&self.chat_session.character.avatar),
+                    card_copied: crate::lorestore::replaces_card_book(
+                        &self.chat_session.character.avatar,
+                    ),
                     preset: self.chat_session.preset.as_ref(),
                     impersonate: false,
                     regex_engine: Some(&self.chat_session.regex_engine),
@@ -167,11 +174,7 @@ impl App {
                 })
                 .prompt
             }
-            _ => history
-                .iter()
-                .map(chat::mes)
-                .collect::<Vec<_>>()
-                .join("\n"),
+            _ => history.iter().map(chat::mes).collect::<Vec<_>>().join("\n"),
         }
     }
 
@@ -188,7 +191,9 @@ impl App {
         }
         // The reply is in the chat now: the backend's count belongs to it.
         if let Some(n) = self.runtime.jobs.take_reported_pending() {
-            self.runtime.jobs.record_tokens(self.prompt_fingerprint(), n);
+            self.runtime
+                .jobs
+                .record_tokens(self.prompt_fingerprint(), n);
             self.runtime.metrics.clear_timer();
         }
         let fp = self.prompt_fingerprint();
@@ -211,7 +216,10 @@ impl App {
             }
         }
         let backend = self.token_backend();
-        let t = self.runtime.metrics.request(backend.as_ref(), self.runtime.chars_per_token);
+        let t = self
+            .runtime
+            .metrics
+            .request(backend.as_ref(), self.runtime.chars_per_token);
         self.runtime.metrics.set_stats(ChatStats {
             messages: self.chat_session.chat.messages().len(),
             tokens: t.tokens,
@@ -229,16 +237,26 @@ impl App {
     pub fn status_line(&self) -> (String, bool) {
         if let Some(j) = self.runtime.jobs.summary_job() {
             let n = j.plan.parts.len();
-            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            let stop = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Stop);
             let text = if n > 1 {
-                format!("summarizing\u{2026} part {}/{} ({stop} stops)", j.next + 1, n)
+                format!(
+                    "summarizing\u{2026} part {}/{} ({stop} stops)",
+                    j.next + 1,
+                    n
+                )
             } else {
                 format!("summarizing\u{2026} ({stop} stops)")
             };
             return (text, false);
         }
         if let Some(started) = self.runtime.jobs.import_started() {
-            return (format!("importing\u{2026} {}s", started.elapsed().as_secs()), false);
+            return (
+                format!("importing\u{2026} {}s", started.elapsed().as_secs()),
+                false,
+            );
         }
         if let Some((text, is_err, when)) = &self.ui.status {
             if when.elapsed() < Duration::from_secs(10) {
@@ -254,22 +272,48 @@ impl App {
         };
         if let Some((cur, total)) = greetings {
             let how = if self.ui.terminal.touch() {
-                format!("tap \u{2039}{}/{}\u{203A} to switch greeting", cur + 1, total)
+                format!(
+                    "tap \u{2039}{}/{}\u{203A} to switch greeting",
+                    cur + 1,
+                    total
+                )
             } else {
-                let prev = self.chat_session.keybinds.compact(crate::keybinds::Action::SwipePrev);
-                let next = self.chat_session.keybinds.compact(crate::keybinds::Action::SwipeNext);
+                let prev = self
+                    .chat_session
+                    .keybinds
+                    .compact(crate::keybinds::Action::SwipePrev);
+                let next = self
+                    .chat_session
+                    .keybinds
+                    .compact(crate::keybinds::Action::SwipeNext);
                 format!("{prev} / {next} switch greeting ({}/{})", cur + 1, total)
             };
             return (how, false);
         }
         // A summarized chat: say which branch this is and how to switch.
-        if let Some((cur, total)) = self.chat_session.chat.messages().first().and_then(chat::branch_pos) {
+        if let Some((cur, total)) = self
+            .chat_session
+            .chat
+            .messages()
+            .first()
+            .and_then(chat::branch_pos)
+        {
             let how = if self.ui.terminal.touch() {
                 format!("tap summary branch {}/{} to switch", cur + 1, total)
             } else {
-                let prev = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchPrev);
-                let next = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchNext);
-                format!("{prev} / {next} switch summary branch ({}/{})", cur + 1, total)
+                let prev = self
+                    .chat_session
+                    .keybinds
+                    .compact(crate::keybinds::Action::BranchPrev);
+                let next = self
+                    .chat_session
+                    .keybinds
+                    .compact(crate::keybinds::Action::BranchNext);
+                format!(
+                    "{prev} / {next} switch summary branch ({}/{})",
+                    cur + 1,
+                    total
+                )
             };
             return (how, false);
         }

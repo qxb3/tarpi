@@ -2,7 +2,84 @@
 //! `/lore`): yes/no confirmation keys, list/picker navigation, and the shared
 //! form-list scroll rule.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
+
+/// The answer to a yes/no question window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AskAction {
+    None,
+    Yes,
+    No,
+}
+
+/// Read a key for a two-button Yes/No ask window: Enter acts on the lit
+/// button, `y`/`n`/`q`/Esc answer at once, arrows/Tab/`h`/`l` move the
+/// highlight.
+pub fn yes_no_key(k: &KeyEvent, yes: &mut bool, note: &mut Option<String>) -> AskAction {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = k.modifiers.contains(KeyModifiers::ALT);
+    match k.code {
+        KeyCode::Esc => AskAction::No,
+        KeyCode::Char('c') if ctrl => AskAction::No,
+        KeyCode::Char('y') | KeyCode::Char('Y') if !ctrl && !alt => AskAction::Yes,
+        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') if !ctrl && !alt => {
+            AskAction::No
+        }
+        KeyCode::Enter => {
+            if *yes {
+                AskAction::Yes
+            } else {
+                AskAction::No
+            }
+        }
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Tab
+        | KeyCode::BackTab
+        | KeyCode::Char('h')
+        | KeyCode::Char('l') => {
+            *yes = !*yes;
+            *note = None;
+            AskAction::None
+        }
+        _ => AskAction::None,
+    }
+}
+
+/// Click handling for a Yes/No ask window: only the two button rectangles
+/// answer, so a stray tap elsewhere cannot decide.
+pub fn yes_no_mouse(m: MouseEvent, yes_area: Rect, no_area: Rect) -> AskAction {
+    if let MouseEventKind::Down(MouseButton::Left) = m.kind {
+        let pos = Position::new(m.column, m.row);
+        if yes_area.contains(pos) {
+            return AskAction::Yes;
+        }
+        if no_area.contains(pos) {
+            return AskAction::No;
+        }
+    }
+    AskAction::None
+}
+
+/// Select the current item in a list, or clamp the old selection if there is
+/// no current one (or it moved off the end).
+pub fn select_current_index(len: usize, sel: &mut usize, current: Option<usize>) {
+    if let Some(i) = current {
+        *sel = i;
+    } else if len <= *sel {
+        *sel = len.saturating_sub(1);
+    }
+}
+
+/// Move a list selection by `d` rows, clamping at both ends.
+pub fn move_selection(len: usize, sel: &mut usize, d: isize) {
+    if len == 0 {
+        *sel = 0;
+        return;
+    }
+    *sel = (*sel as isize + d).clamp(0, len as isize - 1) as usize;
+}
 
 /// The answer to a `[y/N]` confirmation question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +165,10 @@ mod tests {
         assert_eq!(confirm_choice(&key(KeyCode::Char('Y'))), ConfirmChoice::Yes);
         assert_eq!(confirm_choice(&key(KeyCode::Char('n'))), ConfirmChoice::No);
         assert_eq!(confirm_choice(&key(KeyCode::Esc)), ConfirmChoice::No);
-        assert_eq!(confirm_choice(&key(KeyCode::Char('s'))), ConfirmChoice::Cancel);
+        assert_eq!(
+            confirm_choice(&key(KeyCode::Char('s'))),
+            ConfirmChoice::Cancel
+        );
     }
 
     #[test]
@@ -96,7 +176,13 @@ mod tests {
         let mut sel = 0;
         assert!(nav_selection(&key(KeyCode::Down), &mut sel, 5, 2, true));
         assert_eq!(sel, 1);
-        assert!(nav_selection(&key(KeyCode::Char('j')), &mut sel, 5, 2, true));
+        assert!(nav_selection(
+            &key(KeyCode::Char('j')),
+            &mut sel,
+            5,
+            2,
+            true
+        ));
         assert_eq!(sel, 2);
         assert!(nav_selection(&key(KeyCode::PageDown), &mut sel, 5, 2, true));
         assert_eq!(sel, 4);
@@ -104,7 +190,13 @@ mod tests {
         assert_eq!(sel, 4);
         assert!(nav_selection(&key(KeyCode::Home), &mut sel, 5, 2, true));
         assert_eq!(sel, 0);
-        assert!(!nav_selection(&key(KeyCode::Char('j')), &mut sel, 5, 2, false));
+        assert!(!nav_selection(
+            &key(KeyCode::Char('j')),
+            &mut sel,
+            5,
+            2,
+            false
+        ));
     }
 
     #[test]
