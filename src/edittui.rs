@@ -335,6 +335,7 @@ impl Form {
             Constraint::Min(3),
             Constraint::Length(preview_h),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(area);
 
@@ -462,7 +463,7 @@ impl Form {
             f.render_widget(Paragraph::new(lines), pv);
         }
 
-        let footer = chunks[4];
+        let footer = chunks[5];
         if let Some((msg, err)) = &self.note {
             let color = if *err { theme.error } else { theme.success };
             f.render_widget(
@@ -1061,6 +1062,7 @@ impl PickScreen {
             Constraint::Length(1),
             Constraint::Min(3),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(area);
         let title = vec![Span::styled(
@@ -1129,7 +1131,7 @@ impl PickScreen {
             }
         }
 
-        let footer = chunks[3];
+        let footer = chunks[4];
         if let Some(key) = &self.confirm {
             let shown = self
                 .items
@@ -1678,6 +1680,7 @@ fn draw_position(f: &mut Frame, area: Rect, edit: &mut PosEdit, hover: Option<Po
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(1),
+        Constraint::Length(1),
     ])
     .split(area);
     let title = vec![
@@ -1743,7 +1746,7 @@ fn draw_position(f: &mut Frame, area: Rect, edit: &mut PosEdit, hover: Option<Po
         }
     }
 
-    let footer = chunks[3];
+    let footer = chunks[4];
     if let Some(msg) = &edit.note {
         f.render_widget(
             Paragraph::new(Span::styled(
@@ -2130,6 +2133,7 @@ impl ConfigScreen {
             Constraint::Length(1),
             Constraint::Min(3),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(area);
         let title = vec![
@@ -2255,10 +2259,10 @@ impl ConfigScreen {
             f.set_cursor_position((x, y));
         } else if live.is_some() {
             let used = self.input.command_text().chars().count();
-            f.set_cursor_position(((body.x + 1).saturating_add(used as u16), chunks[3].y));
+            f.set_cursor_position(((body.x + 1).saturating_add(used as u16), chunks[4].y));
         }
 
-        let footer = chunks[3];
+        let footer = chunks[4];
         if self.input.mode == Mode::Command {
             let cs: Vec<char> = self.input.command_text().chars().collect();
             let keep = (area.width as usize).saturating_sub(2);

@@ -745,17 +745,19 @@ fn field_line(emb: &EmbeddingConfig, f: Field, selected: bool, width: usize) -> 
 
 fn draw(f: &mut Frame, t: &mut Tui) {
     let area = f.area();
-    if area.width < 30 || area.height < 8 {
+    if area.width < 30 || area.height < 9 {
         f.render_widget(Paragraph::new("too small"), area);
         return;
     }
     let help_h = if area.height >= 14 { 2 } else { 1 };
     let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(3),
+        Constraint::Length(1), // header
+        Constraint::Length(1), // section tabs
+        Constraint::Length(1), // breathing room under the header
+        Constraint::Min(3),    // body
         Constraint::Length(help_h),
-        Constraint::Length(1),
+        Constraint::Length(1), // breathing room above the footer
+        Constraint::Length(1), // footer
     ])
     .split(area);
 
@@ -791,10 +793,10 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 
     // ---- body
     let inner = Rect::new(
-        chunks[2].x + 1,
-        chunks[2].y,
-        chunks[2].width.saturating_sub(2),
-        chunks[2].height,
+        chunks[3].x + 1,
+        chunks[3].y,
+        chunks[3].width.saturating_sub(2),
+        chunks[3].height,
     );
     t.rows_rect = inner;
     let h = inner.height as usize;
@@ -834,11 +836,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         Paragraph::new(format!(" {}", t.help()))
             .wrap(Wrap { trim: true })
             .style(dim),
-        chunks[3],
+        chunks[4],
     );
 
     // ---- footer: message or key hints
-    let footer = chunks[4];
+    let footer = chunks[6];
     if t.testing.is_some() {
         f.render_widget(
             Paragraph::new(Span::styled(
@@ -1068,6 +1070,23 @@ mod tests {
         assert!(text.contains("Input type"), "{text}");
         assert!(text.contains("Min score"), "{text}");
         assert!(text.contains("Relative margin"), "{text}");
+    }
+
+    #[test]
+    fn header_and_footer_have_blank_separator_rows() {
+        let mut t = open();
+        let text = screen_text(&mut t);
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(rows[0].contains("Embeddings"), "{text}");
+        assert!(rows[1].contains("Lorebooks"), "{text}");
+        assert!(rows[2].trim().is_empty(), "gap under tabs/header: {text}");
+        assert!(rows[3].contains("Enabled"), "{text}");
+        let footer = rows.len() - 1;
+        assert!(!rows[footer].trim().is_empty(), "{text}");
+        assert!(
+            rows[footer - 1].trim().is_empty(),
+            "gap above footer: {text}"
+        );
     }
 
     #[test]

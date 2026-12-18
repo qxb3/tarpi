@@ -1281,7 +1281,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             format!(" {}", clip(help, area.width.saturating_sub(2) as usize)),
             Style::default().fg(theme::muted()),
         )),
-        chunks[5],
+        chunks[4],
     );
 
     // ---- footer: question, message or key hints

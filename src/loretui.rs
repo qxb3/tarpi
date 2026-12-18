@@ -2148,12 +2148,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     let detail_h: u16 = if area.height >= 22 { 3 } else { 0 };
     let help_h: u16 = if area.height >= 14 { 2 } else { 1 };
     let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(detail_h),
-        Constraint::Length(help_h),
-        Constraint::Length(1),
+        Constraint::Length(1),        // header
+        Constraint::Length(1),        // breathing room under the header
+        Constraint::Min(3),           // body
+        Constraint::Length(detail_h), // selected entry/book preview
+        Constraint::Length(help_h),   // help line
+        Constraint::Length(1),        // breathing room above the footer
+        Constraint::Length(1),        // footer
     ])
     .split(area);
 
@@ -2309,7 +2310,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     );
 
     // ---- footer: question, message or key hints
-    let footer = chunks[5];
+    let footer = chunks[6];
     let question = match &t.modal {
         Modal::Confirm(Confirm::Leave(_)) => {
             Some(" Save changes? [y] save and leave  [n] discard  [any] cancel".to_string())

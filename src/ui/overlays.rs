@@ -545,7 +545,7 @@ impl HelpOverlay<'_> {
 
         let content_y = area.y + 3;
         let footer_y = area.y + area.height - 1;
-        let content_rows = footer_y.saturating_sub(content_y) as usize;
+        let content_rows = footer_y.saturating_sub(1).saturating_sub(content_y) as usize;
         let total = lines.len();
         let max_scroll = total.saturating_sub(content_rows);
         self.layout.help_page = content_rows.max(1);
@@ -586,7 +586,7 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
         };
     }
     let iw = (area.width as usize).saturating_sub(2).max(1);
-    let rows = (area.height as usize).saturating_sub(3).max(1);
+    let rows = (area.height as usize).saturating_sub(4).max(1);
     let total = view.texts[view.tab.min(1)].split('\n').count();
     let _ = total;
     let (wrapped, wrapped_w) = if view.wrapped_w != iw || view.wrapped.is_empty() {
@@ -729,7 +729,7 @@ pub fn draw_search(
     // selection.
     let content_y = area.y + 3;
     let footer_y = area.y + area.height - 1;
-    let rows_n = footer_y.saturating_sub(content_y) as usize;
+    let rows_n = footer_y.saturating_sub(1).saturating_sub(content_y) as usize;
     let content_area = Rect::new(area.x + 1, content_y, iw as u16, rows_n as u16);
     let mut first = s.first;
     if sel < first {
@@ -993,7 +993,7 @@ fn draw_startup_picker(
         [" ▀▀  ▀▀▀▀", "▀    █▀▀▀", "▀"],
     ];
 
-    // First-run guide lines and the bottom hint share the bottom edge; only
+    // First-run guide lines sit above a blank row and the bottom hint; only
     // keep the guide when there is still room for the mark and the list.
     let guide_w = (area.width as usize).saturating_sub(4).max(1);
     let mut foot_lines: Vec<String> = p
@@ -1009,11 +1009,12 @@ fn draw_startup_picker(
     }
     let hint_y = area.y + area.height - 1;
     let foot_n = foot_lines.len() as u16;
-    let guide_y = hint_y.saturating_sub(foot_n);
+    let blank_above_hint = hint_y.saturating_sub(1);
+    let guide_y = blank_above_hint.saturating_sub(foot_n);
     let footer_top = if foot_n > 0 {
         guide_y.saturating_sub(1)
     } else {
-        hint_y
+        blank_above_hint
     };
     let content_h = footer_top.saturating_sub(area.y).max(1);
 

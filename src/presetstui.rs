@@ -1797,6 +1797,7 @@ fn draw_block_page(
         Constraint::Min(3),
         Constraint::Length(preview_h),
         Constraint::Length(1),
+        Constraint::Length(1),
     ])
     .split(area);
     let preset_name = edit.preset.as_ref().map(|p| p.name.as_str()).unwrap_or("");
@@ -1889,7 +1890,7 @@ fn draw_block_page(
         f.render_widget(Paragraph::new(lines), pv);
     }
 
-    let footer = chunks[4];
+    let footer = chunks[5];
     if let Some((msg, err)) = &be.note {
         let color = if *err { theme.error } else { theme.success };
         f.render_widget(
@@ -1918,6 +1919,7 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(3),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
     .split(area);
@@ -1981,7 +1983,7 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
         button.render(f, row_rect);
     }
 
-    let footer = chunks[3];
+    let footer = chunks[4];
     if let Some(key) = &t.confirm {
         let shown = t
             .items

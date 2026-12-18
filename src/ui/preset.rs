@@ -167,10 +167,10 @@ pub fn draw_preset_screen(
     }
     f.render_widget(Paragraph::new(Line::from(tab_spans)), tabs_area);
 
-    // Content: header, tabs, one blank row, rows, one footer row.
+    // Content: header, tabs, one blank row, rows, one blank row, one footer row.
     let content_y = area.y + 3;
     let footer_y = area.y + area.height - 1;
-    let avail = footer_y.saturating_sub(content_y) as usize;
+    let avail = footer_y.saturating_sub(1).saturating_sub(content_y) as usize;
     let mut sel = screen.sel;
     let mut scroll = screen.scroll;
     if sel >= rows.len() && !rows.is_empty() {

@@ -300,7 +300,9 @@ impl ModelPicker {
             Constraint::Length(1), // header
             Constraint::Length(1), // filter
             Constraint::Length(1), // status
+            Constraint::Length(1), // breathing room under the header
             Constraint::Min(1),    // model list
+            Constraint::Length(1), // breathing room above the footer
             Constraint::Length(1), // footer
         ])
         .split(area);
@@ -336,9 +338,9 @@ impl ModelPicker {
 
         let list_rect = Rect::new(
             area.x + 1,
-            chunks[3].y,
+            chunks[4].y,
             area.width.saturating_sub(2),
-            chunks[3].height,
+            chunks[4].height,
         );
         let h = list_rect.height as usize;
         let w = list_rect.width as usize;
@@ -455,7 +457,7 @@ impl ModelPicker {
                 ),
                 Style::default().fg(theme::muted()),
             )),
-            chunks[4],
+            chunks[6],
         );
     }
 }
