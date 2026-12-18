@@ -2327,9 +2327,17 @@ pub fn sc_keybind_conflict_config() {
     s.paste("keybinds:\n  stop: ctrl+c\n");
     check(
         wait_for_state(&s, Duration::from_secs(5), || {
-            s.text().contains("keybind conflict")
+            let t = s.text();
+            t.contains("keybind conflict")
+                && t.contains("`Ctrl+C`")
+                && t.contains("`stop`")
+                && t.contains("`quit_or_clear`")
         }),
-        "conflicting keybinds replace 'YAML valid' with 'keybind conflict'",
+        "conflicting keybinds replace 'YAML valid' with the key and both actions",
+    );
+    check(
+        s.text().contains("Both actions can fire"),
+        "the conflict detail explains why the pair clashes",
     );
     s.key("Ctrl+S");
     check(

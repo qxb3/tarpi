@@ -352,10 +352,6 @@ fn action_def(action: Action) -> &'static ActionDef {
         .expect("every action has a definition")
 }
 
-fn action_name(action: Action) -> &'static str {
-    action_def(action).name
-}
-
 fn closest_action(name: &str) -> Option<&'static str> {
     fn distance(a: &str, b: &str) -> usize {
         let a: Vec<char> = a.chars().collect();
@@ -475,12 +471,20 @@ impl Keybinds {
             binds.bindings.insert(def.action, chords);
         }
         if let Some((a, b, chord)) = binds.conflict() {
+            let da = action_def(a);
+            let db = action_def(b);
             return Err(format!(
-                "{CONFLICT_PREFIX} key `{}` is bound to both `{}` and `{}`; \
-                 pick a different key or set one to `none`",
+                "{CONFLICT_PREFIX} `{}` -> `{}` / `{}`. \
+                 Both actions can fire in the same context, so one would make the other unreachable. \
+                 `{}` ({}) vs `{}` ({}). \
+                 Change one of the keys or set one action to `none`.",
                 chord.label(),
-                action_name(a),
-                action_name(b)
+                da.name,
+                db.name,
+                da.name,
+                da.desc,
+                db.name,
+                db.desc
             ));
         }
         Ok(binds)
@@ -667,6 +671,10 @@ mod tests {
         assert!(e.starts_with(CONFLICT_PREFIX), "{e}");
         assert!(e.contains("Ctrl+C"), "{e}");
         assert!(e.contains("quit_or_clear") && e.contains("stop"), "{e}");
+        assert!(e.contains("clear a non-empty box; quit when it is empty"), "{e}");
+        assert!(e.contains("stop generating / cancel an edit / close a menu"), "{e}");
+        assert!(e.contains("one would make the other unreachable"), "{e}");
+        assert!(e.contains("set one action to `none`"), "{e}");
         let e = resolve("keybinds:\n  regenerate: ctrl+k\n").unwrap_err();
         assert!(e.contains("continue") && e.contains("regenerate"), "{e}");
         let e = resolve("keybinds:\n  send: left\n").unwrap_err();

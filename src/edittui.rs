@@ -2182,10 +2182,12 @@ impl ConfigScreen {
             ),
             Span::styled(" / config.yaml", Style::default().fg(theme.muted)),
         ];
-        let (status, color) = match config::check_text(&self.input.text) {
-            config::TextStatus::Valid => ("YAML valid", theme.success),
-            config::TextStatus::KeybindConflict => ("keybind conflict", theme.error),
-            config::TextStatus::Error => ("YAML error", theme.error),
+        let (status, color, conflict_detail) = match config::check_text(&self.input.text) {
+            config::TextStatus::Valid => ("YAML valid".to_string(), theme.success, None),
+            config::TextStatus::KeybindConflict { summary, detail } => {
+                (summary, theme.error, Some(detail))
+            }
+            config::TextStatus::Error => ("YAML error".to_string(), theme.error, None),
         };
         let mut right = String::new();
         if self.dirty() {
@@ -2324,6 +2326,14 @@ impl ConfigScreen {
                 Paragraph::new(Span::styled(
                     format!(" {}", fit_cols(msg, area.width.saturating_sub(2) as usize)),
                     Style::default().fg(color),
+                )),
+                footer,
+            );
+        } else if let Some(detail) = &conflict_detail {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    format!(" {}", fit_cols(detail, area.width.saturating_sub(2) as usize)),
+                    Style::default().fg(theme.error),
                 )),
                 footer,
             );

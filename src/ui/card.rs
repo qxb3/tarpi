@@ -118,11 +118,9 @@ pub fn draw_card_modal(
                 m.fields[0].text.clone()
             };
             let (status, color) = match crate::config::check_text(&text) {
-                crate::config::TextStatus::Valid => ("YAML valid", theme.success),
-                crate::config::TextStatus::KeybindConflict => {
-                    ("keybind conflict", theme.error)
-                }
-                crate::config::TextStatus::Error => ("YAML error", theme.error),
+                crate::config::TextStatus::Valid => ("YAML valid".to_string(), theme.success),
+                crate::config::TextStatus::KeybindConflict { summary, .. } => (summary, theme.error),
+                crate::config::TextStatus::Error => ("YAML error".to_string(), theme.error),
             };
             if m.dirty() {
                 bottom.push(Span::styled(" unsaved \u{b7} ", theme.muted_style()));
@@ -130,7 +128,7 @@ pub fn draw_card_modal(
                 bottom.push(Span::raw(" "));
             }
             bottom.push(Span::styled(
-                status.to_string(),
+                status,
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             ));
             bottom.push(Span::raw(" "));

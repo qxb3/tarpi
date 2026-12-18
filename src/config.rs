@@ -937,10 +937,12 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
 
 
 /// Lightweight live status for the `/config` header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextStatus {
     Valid,
-    KeybindConflict,
+    /// `summary` fits the header; `detail` names the key and both actions and
+    /// explains what each does.
+    KeybindConflict { summary: String, detail: String },
     Error,
 }
 
@@ -948,10 +950,23 @@ pub enum TextStatus {
 pub fn check_text(text: &str) -> TextStatus {
     match parse_text(text) {
         Ok(_) => TextStatus::Valid,
-        Err(e) if format!("{:#}", e).contains(crate::keybinds::CONFLICT_PREFIX) => {
-            TextStatus::KeybindConflict
+        Err(e) => {
+            let full = format!("{:#}", e);
+            if full.contains(crate::keybinds::CONFLICT_PREFIX) {
+                let detail = full
+                    .strip_prefix("config.yaml: ")
+                    .unwrap_or(&full)
+                    .to_string();
+                let summary = detail
+                    .split(". ")
+                    .next()
+                    .unwrap_or(&detail)
+                    .to_string();
+                TextStatus::KeybindConflict { summary, detail }
+            } else {
+                TextStatus::Error
+            }
         }
-        Err(_) => TextStatus::Error,
     }
 }
 
@@ -1059,7 +1074,14 @@ mod tests {
         let err = parse_text(conflict).unwrap_err().to_string();
         assert!(err.contains("keybind conflict"), "{err}");
         assert!(err.contains("quit_or_clear") && err.contains("stop"), "{err}");
-        assert_eq!(check_text(conflict), TextStatus::KeybindConflict);
+        let TextStatus::KeybindConflict { summary, detail } = check_text(conflict) else {
+            panic!("conflict should be classified as KeybindConflict");
+        };
+        assert_eq!(summary, "keybind conflict: `Ctrl+C` -> `stop` / `quit_or_clear`");
+        assert!(detail.contains("quit_or_clear"), "{detail}");
+        assert!(detail.contains("stop"), "{detail}");
+        assert!(detail.contains("quit when it is empty"), "{detail}");
+        assert!(detail.contains("stop generating"), "{detail}");
         assert_eq!(check_text("keybinds: [nope\n"), TextStatus::Error);
         assert_eq!(check_text(TEMPLATE), TextStatus::Valid);
         assert!(parse_text("keybinds:\n  quit_or_clear: none\n  stop: ctrl+c\n").is_ok());
