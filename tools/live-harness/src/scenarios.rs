@@ -1486,6 +1486,15 @@ pub fn sc_memory_recall() {
         "/memory window",
     );
     check(hit.is_some(), "/memory window opens");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("word matching")
+                && t.contains("Recall: word matching fallback")
+                && t.contains("embeddings setup incomplete")
+        }),
+        "/memory header and mode lines explain word matching fallback when embeddings are incomplete",
+    );
     s.capture("form-vector-memory");
     s.key("Esc");
     type_line(&s, "what did the accordion dragon do at dawn?");
@@ -1609,6 +1618,20 @@ pub fn sc_embedding_lore() {
         6,
         &["Tarpi", "Tarpi01"],
         "",
+    );
+    type_line(&s, "/lore");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("Lorebooks") && t.contains("embeddings on")
+        }),
+        "/lore header shows the embeddings on indicator",
+    );
+    s.capture("manager-lore-embeddings-on");
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "back to chat from lore"),
+        "Esc leaves /lore after checking the embeddings header",
     );
     type_line(&s, "noodle");
     check(
@@ -1865,6 +1888,22 @@ pub fn sc_embedding_memory() {
         &["Tarpi", "Tarpi01"],
         "",
     );
+    type_line(&s, "/memory");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("embeddings on")
+                && t.contains("Recall: HTTP embeddings via Lorebook connection")
+                && t.contains("Match is cosine similarity %")
+        }),
+        "/memory header and mode lines show embeddings on via the Lorebook connection",
+    );
+    s.capture("form-vector-memory-embeddings");
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "back to chat from memory"),
+        "Esc leaves /memory after checking the embeddings header",
+    );
     type_line(&s, "dragon");
     check(
         s.wait_for("Embedding memory reply.", "embedding memory reply"),
@@ -1889,6 +1928,20 @@ pub fn sc_embedding_memory() {
         4,
         &["Tarpi", "Tarpi01"],
         "",
+    );
+    type_line(&s2, "/memory");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let t = s2.text();
+            t.contains("embeddings on")
+                && t.contains("Recall: HTTP embeddings via Lorebook connection")
+        }),
+        "/memory header still shows embeddings on with Lorebooks disabled",
+    );
+    s2.key("Esc");
+    check(
+        s2.wait_for("SEND", "back to chat from memory 2"),
+        "Esc leaves /memory in the standalone session",
     );
     type_line(&s2, "dragon");
     check(

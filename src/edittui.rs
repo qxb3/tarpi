@@ -6,6 +6,7 @@
 use crate::cardedit::{CardModal, Pick};
 use crate::character::Character;
 use crate::config::{self, FileConfig, VectorMemoryConfig};
+use crate::embeddings::EmbeddingConfig;
 use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
 use crate::input::{Input, Mode};
 use crate::note::{self, Note};
@@ -68,6 +69,8 @@ struct Form {
     text: Option<TextBox>,
     /// The pointer position from the last mouse event, for hover highlights.
     hover: Option<Position>,
+    /// Optional quiet mode lines under the header (used by `/memory`).
+    info: Vec<String>,
 }
 
 impl Form {
@@ -90,6 +93,7 @@ impl Form {
             discard_armed: false,
             text: None,
             hover: None,
+            info: Vec::new(),
         }
     }
 
@@ -329,9 +333,15 @@ impl Form {
             return;
         }
         let preview_h = if area.height >= 18 { 4u16 } else { 0 };
+        let info_h = if area.height >= 10 {
+            self.info.len().min(2) as u16
+        } else {
+            0
+        };
         let chunks = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
+            Constraint::Length(info_h),
             Constraint::Min(3),
             Constraint::Length(preview_h),
             Constraint::Length(1),
@@ -353,11 +363,29 @@ impl Form {
             .then(|| Span::styled(right.to_string(), Style::default().fg(theme.muted)));
         render_status_line(f, chunks[0], title, right);
 
+        if info_h > 0 {
+            let lines: Vec<Line<'static>> = self
+                .info
+                .iter()
+                .take(2)
+                .map(|line| {
+                    Line::from(Span::styled(
+                        format!(
+                            "  {}",
+                            fit_cols(line, chunks[2].width.saturating_sub(2) as usize)
+                        ),
+                        Style::default().fg(theme.soft),
+                    ))
+                })
+                .collect();
+            f.render_widget(Paragraph::new(lines), chunks[2]);
+        }
+
         let inner = Rect::new(
-            chunks[2].x + 1,
-            chunks[2].y,
-            chunks[2].width.saturating_sub(2),
-            chunks[2].height,
+            chunks[3].x + 1,
+            chunks[3].y,
+            chunks[3].width.saturating_sub(2),
+            chunks[3].height,
         );
         self.rows_rect = inner;
         let h = inner.height as usize;
@@ -425,10 +453,10 @@ impl Form {
 
         if preview_h > 0 {
             let pv = Rect::new(
-                chunks[3].x + 1,
-                chunks[3].y,
-                chunks[3].width.saturating_sub(2),
-                chunks[3].height,
+                chunks[4].x + 1,
+                chunks[4].y,
+                chunks[4].width.saturating_sub(2),
+                chunks[4].height,
             );
             let text = self.card.fields.get(self.sel).map(|f| {
                 if self.card.pick_of(self.sel).is_some() {
@@ -463,7 +491,7 @@ impl Form {
             f.render_widget(Paragraph::new(lines), pv);
         }
 
-        let footer = chunks[5];
+        let footer = chunks[6];
         if let Some((msg, err)) = &self.note {
             let color = if *err { theme.error } else { theme.success };
             f.render_widget(
@@ -1904,9 +1932,64 @@ pub struct MemoryExit {
     pub note: Option<(String, bool)>,
 }
 
+/// Header status and quiet mode lines for `/memory`, clarifying which matcher
+/// will run for the current draft `Memory` toggle and embedding setup.
+fn memory_ui(emb: &EmbeddingConfig, memory_on: bool) -> (&'static str, Vec<String>) {
+    let source = if emb.memory_use_lorebook {
+        "Lorebook connection"
+    } else {
+        "separate connection"
+    };
+    let status = if memory_on {
+        if emb.memory_ready() {
+            "embeddings on "
+        } else if emb.memory_enabled {
+            "word matching \u{b7} embeddings incomplete "
+        } else {
+            "word matching "
+        }
+    } else if emb.memory_ready() {
+        "embeddings on \u{b7} memory off "
+    } else if emb.memory_enabled {
+        "memory off \u{b7} embeddings incomplete "
+    } else {
+        "memory off "
+    };
+    let info = if !memory_on {
+        let second = if emb.memory_ready() {
+            format!("Embeddings are on ({source}); turn Memory on to use them.")
+        } else if emb.memory_enabled {
+            "Embeddings setup is incomplete; fix it in /embedding, then turn Memory on.".to_string()
+        } else {
+            "Turn Memory on for word matching; enable embeddings in /embedding.".to_string()
+        };
+        vec![
+            "Memory is off \u{2014} no older messages are recalled.".to_string(),
+            second,
+        ]
+    } else if emb.memory_ready() {
+        vec![
+            format!("Recall: HTTP embeddings via {source} (replaces word matching)."),
+            "Match is cosine similarity %; configure embeddings in /embedding.".to_string(),
+        ]
+    } else if emb.memory_enabled {
+        vec![
+            "Recall: word matching fallback \u{2014} embeddings setup incomplete.".to_string(),
+            "Set URL and model in /embedding, or turn off Use embeddings.".to_string(),
+        ]
+    } else {
+        vec![
+            "Recall: offline word matching \u{2014} embeddings are off.".to_string(),
+            "Turn on Use embeddings in /embedding to recall by meaning.".to_string(),
+        ]
+    };
+    (status, info)
+}
+
 pub struct MemoryScreen {
     services: Arc<Services>,
     form: Form,
+    emb_cfg: EmbeddingConfig,
     changed: bool,
     quit: bool,
     discarded: bool,
@@ -1916,10 +1999,12 @@ pub struct MemoryScreen {
 impl MemoryScreen {
     pub fn new(services: Arc<Services>, cfg: &Input) -> MemoryScreen {
         let v = config::load_vector_memory_in(&services.root());
+        let emb_cfg = crate::embeddings::load_config_in(&services.root());
         let card = CardModal::vector(&v, cfg);
         MemoryScreen {
             services,
             form: Form::new(card, cfg),
+            emb_cfg,
             changed: false,
             quit: false,
             discarded: false,
@@ -1940,8 +2025,10 @@ impl MemoryScreen {
     }
 
     pub fn draw(&mut self, f: &mut Frame) {
-        self.form
-            .draw(f, f.area(), "Vector memory", "", "vector memory ");
+        let memory_on = self.form.card.value("enabled") == "on";
+        let (status, info) = memory_ui(&self.emb_cfg, memory_on);
+        self.form.info = info;
+        self.form.draw(f, f.area(), "Vector memory", "", status);
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
@@ -2021,7 +2108,11 @@ impl MemoryScreen {
         }
         self.changed = true;
         let msg = if v.enabled {
-            "vector memory saved (on)".to_string()
+            if self.emb_cfg.memory_ready() {
+                "vector memory saved (on - embeddings)".to_string()
+            } else {
+                "vector memory saved (on - word matching)".to_string()
+            }
         } else {
             "vector memory saved (off)".to_string()
         };
@@ -2561,5 +2652,55 @@ impl ConfigScreen {
         if close {
             self.quit = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_ui_explains_embeddings_word_fallback_and_independent_connection() {
+        let mut emb = EmbeddingConfig {
+            enabled: false,
+            url: "http://lore.test/v1".into(),
+            model: "embed".into(),
+            ..EmbeddingConfig::default()
+        };
+        let (status, info) = memory_ui(&emb, true);
+        assert_eq!(status, "embeddings on ");
+        assert!(
+            info[0].contains("HTTP embeddings via Lorebook connection"),
+            "{info:?}"
+        );
+
+        emb.memory_use_lorebook = false;
+        emb.memory_url = "http://mem.test/v1".into();
+        emb.memory_model = "mem-embed".into();
+        let (status, info) = memory_ui(&emb, true);
+        assert_eq!(status, "embeddings on ");
+        assert!(
+            info[0].contains("HTTP embeddings via separate connection"),
+            "{info:?}"
+        );
+
+        emb.memory_use_lorebook = true;
+        emb.url.clear();
+        let (status, info) = memory_ui(&emb, true);
+        assert_eq!(status, "word matching \u{b7} embeddings incomplete ");
+        assert!(info[0].contains("word matching fallback"), "{info:?}");
+
+        emb.memory_enabled = false;
+        let (status, info) = memory_ui(&emb, true);
+        assert_eq!(status, "word matching ");
+        assert!(info[0].contains("embeddings are off"), "{info:?}");
+
+        emb.enabled = true;
+        emb.url = "http://lore.test/v1".into();
+        emb.memory_enabled = true;
+        let (status, info) = memory_ui(&emb, false);
+        assert_eq!(status, "embeddings on \u{b7} memory off ");
+        assert!(info[0].contains("Memory is off"), "{info:?}");
+        assert!(info[1].contains("turn Memory on"), "{info:?}");
     }
 }

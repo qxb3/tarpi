@@ -753,7 +753,7 @@ pub fn sc_note_memory_pickers() {
         "Memory row selected first",
     );
     check(
-        line_containing(&s, "Memory").is_some_and(|l| l.contains("Off")),
+        selected_line(&s).is_some_and(|l| l.contains("Memory") && l.contains("Off")),
         "Memory starts Off",
     );
     s.key("Right");

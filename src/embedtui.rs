@@ -478,10 +478,10 @@ impl Tui {
     fn header_status(&self) -> &'static str {
         match self.scope {
             Scope::Memory if !self.emb.memory_enabled => "word matching ",
-            Scope::Memory if self.emb.memory_configured() => "HTTP on ",
+            Scope::Memory if self.emb.memory_configured() => "embeddings on ",
             Scope::Memory => "setup incomplete ",
             Scope::Lorebooks if !self.emb.enabled => "keyword keys only ",
-            Scope::Lorebooks if self.emb.ready() => "HTTP on ",
+            Scope::Lorebooks if self.emb.ready() => "embeddings on ",
             Scope::Lorebooks => "setup incomplete ",
         }
     }
@@ -1328,7 +1328,7 @@ mod tests {
         let mut t = Tui::with_config(&Input::default(), emb);
         t.on_key(key(KeyCode::Char('2')));
         let text = screen_text(&mut t);
-        assert!(text.contains("HTTP on"), "{text}");
+        assert!(text.contains("embeddings on"), "{text}");
         assert!(!text.contains("setup incomplete"), "{text}");
     }
 

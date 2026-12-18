@@ -220,6 +220,18 @@ impl EmbeddingConfig {
         self.memory_enabled && self.memory_configured()
     }
 
+    /// Short header indicator for `/lore`: shown when lorebook semantic
+    /// matching is switched on, and flags an incomplete setup.
+    pub fn lorebook_indicator(&self) -> Option<&'static str> {
+        if !self.enabled {
+            None
+        } else if self.configured() {
+            Some("embeddings on")
+        } else {
+            Some("embeddings setup incomplete")
+        }
+    }
+
     /// When `Use Lorebook conn.` is on, keep the separate memory URL, API key
     /// and model set to whatever the Lorebooks connection holds. Unticking the
     /// switch then starts from those values instead of an empty connection.
@@ -2102,6 +2114,22 @@ mod tests {
         let mut model = cfg.clone();
         model.model = "other".into();
         assert_ne!(base, key(&model, EmbedRole::Document, "enriched chunk"));
+    }
+
+    #[test]
+    fn lorebook_indicator_reflects_enabled_and_configured() {
+        let mut cfg = EmbeddingConfig::default();
+        assert_eq!(cfg.lorebook_indicator(), None);
+        cfg.enabled = true;
+        assert_eq!(
+            cfg.lorebook_indicator(),
+            Some("embeddings setup incomplete")
+        );
+        cfg.url = "http://127.0.0.1:8081/v1".into();
+        cfg.model = "embed".into();
+        assert_eq!(cfg.lorebook_indicator(), Some("embeddings on"));
+        cfg.enabled = false;
+        assert_eq!(cfg.lorebook_indicator(), None);
     }
 
     #[test]

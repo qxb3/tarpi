@@ -298,6 +298,8 @@ struct Tui {
     spell: Option<LoreSpell>,
     /// The pointer position from the last mouse event, for hover highlights.
     hover: Option<Position>,
+    /// Header indicator when lorebook embeddings are enabled (`None`: off).
+    embedding_badge: Option<&'static str>,
 }
 
 /// A list as it is typed in a window: the items joined with `, `. An item
@@ -443,6 +445,7 @@ impl Tui {
             char_name: char_name.to_string(),
             spell: None,
             hover: None,
+            embedding_badge: None,
         };
         t.cfg.copy_config(cfg);
         t.reload();
@@ -2164,6 +2167,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         .add_modifier(Modifier::BOLD);
     let dim = Style::default().fg(theme::muted());
     let mut title: Vec<Span<'static>> = vec![Span::styled(" Lorebooks", bold)];
+    if let Some(badge) = t.embedding_badge {
+        title.push(Span::styled(
+            format!("  \u{b7} {badge}"),
+            Style::default().fg(theme::accent()),
+        ));
+    }
     let right_text = match (t.screen, &t.cur) {
         (Screen::Book, Some(b)) => {
             title.push(Span::styled(" / ", dim));
@@ -2506,6 +2515,7 @@ pub(crate) struct LoreScreen {
 impl LoreScreen {
     pub fn new(cfg: &Input, avatar: &str, char_name: &str, spellcheck: bool) -> LoreScreen {
         let mut t = Tui::new(cfg, avatar, char_name);
+        t.embedding_badge = crate::embeddings::load_config().lorebook_indicator();
         t.spell = spellcheck.then(LoreSpell::new);
         if !t.problems.is_empty() {
             let msg = format!("could not read: {}", t.problems.join("; "));
@@ -2865,6 +2875,28 @@ mod tests {
         assert!(sp.key(&mut inp, &key(KeyCode::Tab)));
         assert!(!sp.key(&mut inp, &key(KeyCode::Char('x'))));
         assert!(sp.menu.is_none());
+    }
+
+    #[test]
+    fn header_shows_embeddings_indicator_when_enabled() {
+        let mut t = open();
+        let text = |t: &mut Tui| {
+            let backend = ratatui::backend::TestBackend::new(100, 30);
+            let mut term = ratatui::Terminal::new(backend).unwrap();
+            term.draw(|f| draw(f, t)).unwrap();
+            (0..100)
+                .map(|x| term.backend().buffer()[(x, 0)].symbol())
+                .collect::<String>()
+        };
+        let row = text(&mut t);
+        assert!(row.contains("Lorebooks"), "{row}");
+        assert!(!row.contains("embeddings"), "{row}");
+        t.embedding_badge = Some("embeddings on");
+        let row = text(&mut t);
+        assert!(row.contains("embeddings on"), "{row}");
+        t.embedding_badge = Some("embeddings setup incomplete");
+        let row = text(&mut t);
+        assert!(row.contains("embeddings setup incomplete"), "{row}");
     }
 
     #[test]
