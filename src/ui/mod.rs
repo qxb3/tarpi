@@ -41,7 +41,7 @@ pub use self::prose::{
     branch_zone, message_lines_with_images, message_lines_with_mode, strip_markup, swipe_zone,
 };
 pub use self::frame::*;
-pub use self::text::{fit_cols, macro_ranges, scroll_indicator, term_cols, wrap_rows};
+pub use self::text::{fit_cols, scroll_indicator, term_cols, text_styles, wrap_rows};
 pub use self::widgets::{
     is_hovered, modal_backdrop, render_line, render_status_line, screen_panel, Button, Component,
 };
@@ -360,12 +360,33 @@ mod tests {
             &[(0, 8)],
         );
         assert_eq!(line.spans[0].style, t.muted_style());
-        // The card window colours the macros of every field, focused or not.
+        // The chat composer colours prose and macros too.
+        let line = super::editor::input_row(
+            "*soft* \"talk\" {{char}}",
+            0,
+            &"*soft* \"talk\" {{char}}".chars().collect::<Vec<_>>(),
+            None,
+            &[],
+            false,
+            &[],
+            &[],
+        );
+        let style_of = |needle: &str| {
+            line.spans
+                .iter()
+                .find(|s| s.content == needle)
+                .map(|s| s.style)
+                .unwrap_or_else(|| panic!("missing span {needle:?}: {:?}", line.spans))
+        };
+        assert_eq!(style_of("*soft*").fg, t.prose_color(true, false, false));
+        assert_eq!(style_of("\"talk\"").fg, t.prose_color(false, true, false));
+        assert_eq!(style_of("{{char}}"), t.macro_style());
+        // The card window colours prose and macros of every field, focused or not.
         let mut app = sample_app();
         let mut ch = app.chat_session.character.clone();
-        ch.description = "about {{char}}".to_string();
+        ch.description = "about *soft* \"talk\" {{char}}".to_string();
         app.ui.windows.set_card_modal(Some(crate::cardedit::CardModal::new(&ch, &app.chat_session.input)));
-        let backend = TestBackend::new(80, 24);
+        let backend = TestBackend::new(100, 30);
         let mut term = Terminal::new(backend).unwrap();
         term.draw(|f| { app.draw_frame(f); }).unwrap();
         let buf = term.backend().buffer().clone();
@@ -377,7 +398,12 @@ mod tests {
         let y = (0..buf.area.height)
             .find(|&y| row_text(y).contains("{{char}}"))
             .expect("macro row");
-        let x = row_text(y).find("{{char}}").unwrap() as u16;
+        let row = row_text(y);
+        let soft = row.find("soft").unwrap() as u16;
+        assert_eq!(Some(buf[(soft, y)].fg), t.prose_color(true, false, false));
+        let talk = row.find("talk").unwrap() as u16;
+        assert_eq!(Some(buf[(talk, y)].fg), t.prose_color(false, true, false));
+        let x = row.find("{{char}}").unwrap() as u16;
         assert_eq!(buf[(x, y)].fg, t.macro_style().fg.unwrap());
         assert_eq!(buf[(x, y)].bg, buf[(x - 1, y)].bg);
         // And in a chat message, through the whole draw pass.

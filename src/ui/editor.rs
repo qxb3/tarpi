@@ -8,7 +8,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::text::{char_width, macro_ranges};
+use super::text::{char_width, text_styles};
 use crate::theme;
 
 /// Hard-wrap the input text to `width` columns and locate the cursor.
@@ -121,8 +121,9 @@ pub fn index_at(text: &str, width: usize, row: usize, col: usize) -> usize {
 }
 
 /// One display row of the input box, with the VISUAL selection (if any)
-/// drawn highlighted and the `{{macros}}` in the primary colour. `start` is
-/// the char index the row starts at.
+/// drawn highlighted, and `{{macros}}` and prose (`*narration*`, `"speech"`,
+/// `` `code` ``) coloured as in the chat. `start` is the char index the row
+/// starts at.
 #[allow(clippy::too_many_arguments)]
 pub fn input_row(
     row: &str,
@@ -134,12 +135,12 @@ pub fn input_row(
     misspelled: &[(usize, usize)],
     comment: &[(usize, usize)],
 ) -> Line<'static> {
-    let macros = macro_ranges(text);
+    let styles = text_styles(text);
     if sel.is_none()
         && found.is_empty()
         && misspelled.is_empty()
         && comment.is_empty()
-        && macros.is_empty()
+        && styles.iter().all(|s| *s == Style::default())
     {
         return Line::from(row.to_string());
     }
@@ -158,9 +159,6 @@ pub fn input_row(
         .underline_color(theme.spell_color());
     // `//` and `/* */` notes of a card (`/char`): muted, and no spell marks.
     let note_style = theme.muted_style();
-    // `{{char}}`, `{{user}}` and the other template macros: in the theme's
-    // primary colour, so they stand out from the text they sit in.
-    let macro_style = theme.macro_style();
     let style_at = |i: usize| -> Style {
         if sel.is_some_and(|(s, e)| i >= s && i < e) {
             sel_style
@@ -170,10 +168,8 @@ pub fn input_row(
             note_style
         } else if misspelled.iter().any(|&(s, e)| i >= s && i < e) {
             spell_style
-        } else if macros.iter().any(|&(s, e)| i >= s && i < e) {
-            macro_style
         } else {
-            Style::default()
+            styles.get(i).copied().unwrap_or_default()
         }
     };
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -203,8 +199,9 @@ pub fn input_row(
 }
 
 /// Wrap `text` to `width` columns and style it like the modal text editor:
-/// `base` for ordinary text, `comments` muted and `{{macros}}` in the theme's
-/// primary colour. The full-screen editors use this for their preview panes.
+/// `base` for ordinary text, `comments` muted, and `{{macros}}` plus prose
+/// colours from [`text_styles`]. The full-screen editors and lorebook detail
+/// panes use this.
 pub fn text_preview_rows(
     text: &str,
     width: usize,
@@ -212,43 +209,41 @@ pub fn text_preview_rows(
     comments: &[(usize, usize)],
 ) -> Vec<Line<'static>> {
     let chars: Vec<char> = text.chars().collect();
-    let macros = macro_ranges(&chars);
+    let styles = text_styles(&chars);
     let (rows, _, starts) = layout_input(text, 0, width.max(1));
     rows.iter()
         .enumerate()
-        .map(|(r, row)| comment_row(row, starts[r], base, comments, &macros))
+        .map(|(r, row)| comment_row(row, starts[r], base, comments, &styles))
         .collect()
 }
 
 /// One display row of a card field that is not being edited, with `//` and
-/// `/* */` notes drawn muted (`comment` holds their char ranges) and
-/// `{{macros}}` in the primary colour (`macros` holds their char ranges).
+/// `/* */` notes drawn muted (`comment` holds their char ranges) and the
+/// `{{macro}}` / prose styles from [`text_styles`] (`styles` has one per char
+/// of the full field text).
 pub fn comment_row(
     row: &str,
     start: usize,
     base: Style,
     comment: &[(usize, usize)],
-    macros: &[(usize, usize)],
+    styles: &[Style],
 ) -> Line<'static> {
-    if comment.is_empty() && macros.is_empty() {
+    if comment.is_empty() && styles.iter().all(|s| *s == Style::default()) {
         return Line::from(Span::styled(row.to_string(), base));
     }
     let theme = theme::current();
     let note = theme.muted_style();
-    let macro_style = theme.macro_style();
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut buf = String::new();
     let mut cur = base;
     for (offset, c) in row.chars().enumerate() {
         let idx = start + offset;
         let inside = comment.iter().any(|&(s, e)| idx >= s && idx < e);
-        let macro_inside = macros.iter().any(|&(s, e)| idx >= s && idx < e);
+        let styled = styles.get(idx).copied().unwrap_or_default();
         let st = if inside {
             note
-        } else if macro_inside {
-            macro_style
         } else {
-            base
+            base.patch(styled)
         };
         if !buf.is_empty() && st != cur {
             spans.push(Span::styled(std::mem::take(&mut buf), cur));

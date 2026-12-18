@@ -2,7 +2,10 @@
 //! wrapping to fit, digit grouping and centring a box.
 
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use unicode_width::UnicodeWidthChar;
+
+use crate::theme;
 
 /// Display width of one character in terminal columns.
 pub fn char_width(c: char) -> usize {
@@ -95,6 +98,224 @@ pub fn macro_ranges(text: &[char]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Styles for every character of editable raw text (the composer, card
+/// fields, lorebook text and the other text windows): `{{macros}}` get the
+/// theme's primary colour, and prose keeps its chat colours — `*narration*`
+/// bold in the narration colour, `"speech"` in the speech colour (with the
+/// nested narration-inside-speech shade), and `` `code` `` on the code
+/// background. Every markup character stays visible, unlike chat rendering.
+pub fn text_styles(text: &[char]) -> Vec<Style> {
+    let theme = theme::current();
+    let mut out = vec![Style::default(); text.len()];
+    if text.is_empty() {
+        return out;
+    }
+    let mut is_macro = vec![false; text.len()];
+    for (s, e) in macro_ranges(text) {
+        let s = s.min(text.len());
+        let e = e.min(text.len());
+        for slot in &mut is_macro[s..e] {
+            *slot = true;
+        }
+    }
+    let macro_style = theme.macro_style();
+    let mut in_quote = false;
+    let mut quote_outer = false;
+    let mut code = false;
+    let mut emph: Vec<(char, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < text.len() {
+        let c = text[i];
+        if code {
+            out[i] = styled(&theme, &emph, in_quote, quote_outer, true);
+            if c == '`' {
+                code = false;
+            }
+            i += 1;
+            continue;
+        }
+        if is_macro[i] {
+            out[i] = macro_style;
+            i += 1;
+            continue;
+        }
+        if c == '`' {
+            if backtick_close(text, i + 1, &is_macro).is_some() {
+                code = true;
+                out[i] = styled(&theme, &emph, in_quote, quote_outer, true);
+            } else {
+                out[i] = styled(&theme, &emph, in_quote, quote_outer, false);
+            }
+            i += 1;
+            continue;
+        }
+        if c == '*' || c == '_' {
+            let run = marker_run(text, i, c);
+            let can_open = can_open_marker(text, i, run, c);
+            let can_close = can_close_marker(text, i, run, c);
+            if let Some(&(top_c, top_run)) = emph.last() {
+                if top_c == c && top_run == run && can_close {
+                    let st = styled(&theme, &emph, in_quote, quote_outer, false);
+                    for k in 0..run.min(text.len() - i) {
+                        out[i + k] = st;
+                    }
+                    emph.pop();
+                    i += run;
+                    continue;
+                }
+            }
+            if can_open && emphasis_close(text, i + run, c, run, &is_macro) {
+                emph.push((c, run));
+                let st = styled(&theme, &emph, in_quote, quote_outer, false);
+                for k in 0..run.min(text.len() - i) {
+                    out[i + k] = st;
+                }
+                i += run;
+                continue;
+            }
+            let st = styled(&theme, &emph, in_quote, quote_outer, false);
+            for k in 0..run.min(text.len() - i) {
+                out[i + k] = st;
+            }
+            i += run;
+            continue;
+        }
+        if c == '"' || c == '\u{201C}' || c == '\u{201D}' {
+            let mut closes = false;
+            if c == '"' {
+                if in_quote {
+                    closes = true;
+                } else {
+                    in_quote = true;
+                    quote_outer = !is_narration(&emph);
+                }
+            } else if c == '\u{201C}' {
+                in_quote = true;
+                quote_outer = !is_narration(&emph);
+            } else {
+                closes = true;
+            }
+            out[i] = styled(&theme, &emph, in_quote, quote_outer, false);
+            if closes {
+                in_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        out[i] = styled(&theme, &emph, in_quote, quote_outer, false);
+        i += 1;
+    }
+    out
+}
+
+fn is_narration(emph: &[(char, usize)]) -> bool {
+    emph.iter().any(|&(_, run)| run % 2 == 1)
+}
+
+fn styled(
+    theme: &theme::Theme,
+    emph: &[(char, usize)],
+    quote: bool,
+    quote_outer: bool,
+    code: bool,
+) -> Style {
+    let mut italic = false;
+    let mut bold = false;
+    for &(_, run) in emph {
+        if run % 2 == 1 {
+            italic = true;
+        }
+        if run >= 2 {
+            bold = true;
+        }
+    }
+    crate::markup::mk_style(theme, italic, bold, quote, quote_outer, code)
+}
+
+fn marker_run(text: &[char], i: usize, marker: char) -> usize {
+    let mut n = 0;
+    while i + n < text.len() && text[i + n] == marker {
+        n += 1;
+    }
+    n
+}
+
+fn can_open_marker(text: &[char], i: usize, run: usize, marker: char) -> bool {
+    let Some(&next) = text.get(i + run) else {
+        return false;
+    };
+    if next == '\n' || next.is_whitespace() {
+        return false;
+    }
+    if marker == '_' && i > 0 && text[i - 1].is_alphanumeric() {
+        return false;
+    }
+    true
+}
+
+fn can_close_marker(text: &[char], i: usize, run: usize, marker: char) -> bool {
+    let Some(prev) = i.checked_sub(1).and_then(|p| text.get(p)).copied() else {
+        return false;
+    };
+    if prev == '\n' || prev.is_whitespace() {
+        return false;
+    }
+    if marker == '_' {
+        if let Some(&next) = text.get(i + run) {
+            if next.is_alphanumeric() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn emphasis_close(
+    text: &[char],
+    from: usize,
+    marker: char,
+    run: usize,
+    is_macro: &[bool],
+) -> bool {
+    let mut j = from;
+    while j < text.len() {
+        if text[j] == '\n' {
+            return false;
+        }
+        if is_macro[j] {
+            j += 1;
+            continue;
+        }
+        if text[j] == '`' {
+            if let Some(close) = backtick_close(text, j + 1, is_macro) {
+                j = close + 1;
+                continue;
+            }
+        }
+        if text[j] == marker {
+            let r = marker_run(text, j, marker);
+            if r == run && can_close_marker(text, j, r, marker) {
+                return true;
+            }
+            j += r;
+            continue;
+        }
+        j += 1;
+    }
+    false
+}
+
+fn backtick_close(text: &[char], from: usize, is_macro: &[bool]) -> Option<usize> {
+    let mut j = from;
+    while j < text.len() && text[j] != '\n' {
+        if !is_macro[j] && text[j] == '`' {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
 /// 1234567 -> "1,234,567".
 pub fn group_digits(n: usize) -> String {
     let s = n.to_string();
@@ -167,6 +388,46 @@ mod tests {
         assert!(macro_ranges(&chars("a {{char")).is_empty());
         assert!(macro_ranges(&chars("a {{\nchar}}")).is_empty());
         assert!(macro_ranges(&chars("no macros")).is_empty());
+    }
+
+    #[test]
+    fn raw_text_styles_colour_macros_prose_and_code() {
+        let t = theme::current();
+        let chars = |s: &str| s.chars().collect::<Vec<char>>();
+        let styles = text_styles(&chars("plain *soft* \"talk\" {{char}}"));
+        // Plain text stays uncoloured.
+        assert_eq!(styles[0], Style::default());
+        // `*narration*` is bold in the narration colour; the markers too.
+        let soft = "plain *".chars().count();
+        assert_eq!(styles[soft].fg, t.prose_color(true, false, false));
+        assert!(styles[soft].add_modifier.contains(ratatui::style::Modifier::BOLD));
+        assert_eq!(styles[soft], styles[soft + 3]);
+        // Speech is yellow; its quotes are included.
+        let talk = "plain *soft* \"".chars().count();
+        assert_eq!(styles[talk].fg, t.prose_color(false, true, false));
+        assert_eq!(styles[talk], styles[talk + 2]);
+        // Macros win over prose and are one token.
+        let macro_start = "plain *soft* \"talk\" ".chars().count();
+        for st in &styles[macro_start..] {
+            assert_eq!(*st, t.macro_style());
+        }
+        // A lone asterisk (maths, bullets) does not start narration.
+        for s in ["2 * 3 = 6", "* bullet", "snake_case_name"] {
+            assert!(
+                text_styles(&chars(s)).iter().all(|st| *st == Style::default()),
+                "{s:?} should stay plain"
+            );
+        }
+        // Narration inside speech is the lifted speech shade and bold.
+        let nested = text_styles(&chars("\"well *sigh* ok\""));
+        let sigh = "\"well *".chars().count();
+        assert_eq!(nested[sigh].fg, t.prose_color(true, true, true));
+        assert!(nested[sigh].add_modifier.contains(ratatui::style::Modifier::BOLD));
+        // Backtick code uses the code background and keeps `*` literal.
+        let code = text_styles(&chars("`*x*`"));
+        assert_eq!(code[1].bg, Some(t.code_bg()));
+        assert_eq!(code[1].fg, None);
+        assert_eq!(code[1], code[2]);
     }
 
     #[test]

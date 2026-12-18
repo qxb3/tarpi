@@ -1605,13 +1605,14 @@ pub fn draw_greet_edit(
     scroll = scroll.min(lines.len().saturating_sub(rows.max(1)));
     let sel = e.edit.input.selection();
     let hi = theme.highlight();
-    let macros = crate::ui::macro_ranges(&e.edit.input.text.chars().collect::<Vec<_>>());
-    let macro_style = theme.macro_style();
+    let styles = crate::ui::text_styles(&e.edit.input.text.chars().collect::<Vec<_>>());
     let mut shown: Vec<Line<'static>> = Vec::new();
     for r in scroll..(scroll + rows).min(lines.len()) {
         let row_end = starts[r] + lines[r].chars().count();
-        let has_macro = macros.iter().any(|&(a, b)| a < row_end && b > starts[r]);
-        if sel.is_some() || has_macro {
+        let has_style = styles
+            .get(starts[r]..row_end.min(styles.len()))
+            .is_some_and(|s| s.iter().any(|st| *st != Style::default()));
+        if sel.is_some() || has_style {
             let mut spans: Vec<Span<'static>> = Vec::new();
             let mut buf = String::new();
             let mut cur = Style::default();
@@ -1619,10 +1620,8 @@ pub fn draw_greet_edit(
                 let i = starts[r] + j;
                 let st = if sel.is_some_and(|(a, b)| i >= a && i < b) {
                     hi
-                } else if macros.iter().any(|&(a, b)| i >= a && i < b) {
-                    macro_style
                 } else {
-                    Style::default()
+                    styles.get(i).copied().unwrap_or_default()
                 };
                 if !buf.is_empty() && st != cur {
                     spans.push(Span::styled(std::mem::take(&mut buf), cur));

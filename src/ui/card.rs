@@ -10,7 +10,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
 use super::editor::{comment_row, input_row, layout_input};
-use super::text::{centered, cols_of, fit_cols};
+use super::text::{centered, cols_of, fit_cols, text_styles};
 use super::frame::CardRender;
 use super::widgets::{is_hovered, Button, Component, Panel};
 use crate::cardedit::{CardModal, Hit};
@@ -295,9 +295,9 @@ pub fn draw_card_modal(
             } else {
                 Vec::new()
             };
-            // `{{char}}`, `{{user}}` and the other template macros are drawn
-            // in the primary colour, in every field.
-            let macros = super::text::macro_ranges(&view.chars().collect::<Vec<_>>());
+            // `{{char}}`, `{{user}}` and the other template macros, and
+            // prose (`*narration*`, `"speech"`), are coloured in every field.
+            let styles = text_styles(&view.chars().collect::<Vec<_>>());
             let found: &[(usize, usize)] = if focused {
                 live.as_ref().map_or(&[], |l| l.marks.as_slice())
             } else {
@@ -379,7 +379,7 @@ pub fn draw_card_modal(
                             &notes,
                         ));
                     } else {
-                        lines.push(comment_row(row, starts[r], style, &notes, &macros));
+                        lines.push(comment_row(row, starts[r], style, &notes, &styles));
                     }
                     if let Some(n) = num {
                         lines[before].spans.insert(0, n);

@@ -1847,6 +1847,50 @@ fn pair_line(
     ])
 }
 
+/// Like [`pair_line`], but the value is prose text: macros and prose colours
+/// are drawn while editing or previewing a lorebook entry's text.
+fn pair_line_prose(
+    label: &str,
+    label_w: usize,
+    value: &str,
+    empty: bool,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let label_txt = format!("{:<w$}", clip(label, label_w), w = label_w);
+    let v = clip(value, width.saturating_sub(label_w + 4));
+    let label_style = if selected {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    let base = if empty {
+        Style::default().fg(theme::muted())
+    } else {
+        Style::default()
+    };
+    let mut spans = vec![
+        Span::raw("  "),
+        Span::styled(label_txt, label_style),
+        Span::styled(" ", Style::default()),
+    ];
+    let styles = crate::ui::text_styles(&v.chars().collect::<Vec<_>>());
+    let mut buf = String::new();
+    let mut cur = base;
+    for (c, st) in v.chars().zip(styles.into_iter()) {
+        let st = base.patch(st);
+        if !buf.is_empty() && st != cur {
+            spans.push(Span::styled(std::mem::take(&mut buf), cur));
+        }
+        cur = st;
+        buf.push(c);
+    }
+    if !buf.is_empty() {
+        spans.push(Span::styled(buf, cur));
+    }
+    Line::from(spans)
+}
+
 impl Tui {
     fn books_line(&self, i: usize, width: usize) -> Line<'static> {
         let b = &self.books[i];
@@ -1932,7 +1976,11 @@ impl Tui {
             )),
             BRow::Setting(f) => {
                 let (v, empty) = self.book_setting_value(f, b);
-                pair_line(bf_label(f), 18, &v, empty, selected, width)
+                if f == BF::Description {
+                    pair_line_prose(bf_label(f), 18, &v, empty, selected, width)
+                } else {
+                    pair_line(bf_label(f), 18, &v, empty, selected, width)
+                }
             }
             BRow::NoEntries => Line::from(Span::styled(
                 "(no entries: n adds one)".to_string(),
@@ -2009,7 +2057,12 @@ impl Tui {
         } else {
             v
         };
-        pair_line(ef_label(f), 22, &v, empty, idx == self.sels[2], width)
+        let selected = idx == self.sels[2];
+        if f == EF::Content {
+            pair_line_prose(ef_label(f), 22, &v, empty, selected, width)
+        } else {
+            pair_line(ef_label(f), 22, &v, empty, selected, width)
+        }
     }
 
     /// The text under the list: the description of the selected book, or the
@@ -2728,6 +2781,48 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn lorebook_text_colours_prose_and_macros() {
+        let mut t = open();
+        t.change(|b| {
+            let mut e = Item::new();
+            e.content = "*soft* \"talk\" {{char}}".to_string();
+            b.entries.push(e);
+        });
+        t.eidx = 0;
+        t.screen = Screen::Entry;
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, &mut t)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let th = theme::current();
+        let mut seen_talk = false;
+        let mut seen_macro = false;
+        for y in 0..buf.area.height {
+            let row = row_text(y);
+            if let Some(i) = row.find("talk") {
+                let x = row[..i].chars().count() as u16;
+                assert_eq!(Some(buf[(x, y)].fg), th.prose_color(false, true, false));
+                seen_talk = true;
+            }
+            if let Some(i) = row.find("{{char}}") {
+                let x = row[..i].chars().count() as u16;
+                assert_eq!(buf[(x, y)].fg, th.macro_style().fg.unwrap());
+                seen_macro = true;
+            }
+            if let Some(i) = row.find("soft") {
+                let x = row[..i].chars().count() as u16;
+                assert_eq!(Some(buf[(x, y)].fg), th.prose_color(true, false, false));
+            }
+        }
+        assert!(seen_talk && seen_macro, "lorebook text shown with colours");
     }
 
     #[test]

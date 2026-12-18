@@ -867,6 +867,8 @@ tarpi uses your terminal's own colours, so it looks right on light and dark term
 - `` `code` `` hides its backticks and sits on a background 5% lighter than the terminal's (5% darker on a light theme). Inside it everything is literal: `*`, `**` and quotes are not styled. Use more backticks (`` ``a ` b`` ``) for a backtick inside. An unclosed `` ` `` in a paragraph is shown as a plain backtick; while streaming, an open code span is closed for you.
 - `{{char}}`, `{{user}}` and other `{{macros}}` (in messages and text windows) get the theme's primary colour, adjusted towards black or white when it would wash out. A macro is one token, so `*` or `"` inside it doesn't change surrounding styles.
 
+The chat input box, character card fields, lorebook text and the other editable text windows use the same macro and prose colours while keeping the markup characters visible, so `*narration*`, `"speech"`, `` `code` `` and `{{macros}}` are easy to spot before sending or saving.
+
 Terminals that don't answer cost at most 300 ms once; then `COLORFGBG` and xterm-like colours are used.
 
 ---

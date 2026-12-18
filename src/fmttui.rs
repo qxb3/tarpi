@@ -1097,21 +1097,20 @@ pub(crate) fn draw_multi_marked(
         theme.warning
     });
     // `//` and `/* */` comments of a card field are quiet; `{{char}}`,
-    // `{{user}}` and the other template macros stand out in the primary
-    // colour. Both are drawn in every modal text editor.
+    // `{{user}}` and prose colours (`*narration*`, `"speech"`) are drawn in
+    // every modal text editor.
     let comments = if m.input.comments_enabled() {
         crate::cardedit::comment_ranges(&view)
     } else {
         Vec::new()
     };
     let note_style = Style::default().fg(theme.muted);
-    let macros = ui::macro_ranges(&view_chars);
-    let macro_style = theme.macro_style();
+    let styles = ui::text_styles(&view_chars);
     let any_style = sel.is_some()
         || !found.is_empty()
         || !comments.is_empty()
         || !marks.is_empty()
-        || !macros.is_empty();
+        || styles.iter().any(|s| *s != Style::default());
     let mut shown: Vec<Line> = Vec::new();
     for r in m.scroll..(m.scroll + rows).min(lines.len()) {
         if any_style {
@@ -1128,10 +1127,8 @@ pub(crate) fn draw_multi_marked(
                     note_style
                 } else if marks.iter().any(|&(a, b)| i >= a && i < b) {
                     wrong
-                } else if macros.iter().any(|&(a, b)| i >= a && i < b) {
-                    macro_style
                 } else {
-                    Style::default()
+                    styles.get(i).copied().unwrap_or_default()
                 };
                 if !buf.is_empty() && st != cur {
                     spans.push(Span::styled(std::mem::take(&mut buf), cur));
@@ -1542,7 +1539,7 @@ mod tests {
 
     #[test]
     fn modal_text_window_colours_comments_and_macros_and_scrolls() {
-        let mut text = "{{char}} // comment".to_string();
+        let mut text = "*soft* \"talk\" {{char}} // comment".to_string();
         for i in 0..30 {
             text.push_str(&format!("\nline {i}"));
         }
@@ -1564,8 +1561,12 @@ mod tests {
             .find(|&y| row_text(y).contains("{{char}}"))
             .expect("macro row");
         let row = row_text(y);
-        let x = row.find("{{char}}").unwrap() as u16;
         let t = theme::current();
+        let soft = row.find("soft").unwrap() as u16;
+        assert_eq!(Some(buf[(soft, y)].fg), t.prose_color(true, false, false));
+        let talk = row.find("talk").unwrap() as u16;
+        assert_eq!(Some(buf[(talk, y)].fg), t.prose_color(false, true, false));
+        let x = row.find("{{char}}").unwrap() as u16;
         assert_eq!(buf[(x, y)].fg, t.macro_style().fg.unwrap());
         let c = row.find("//").unwrap() as u16;
         assert_eq!(buf[(c, y)].fg, t.muted);

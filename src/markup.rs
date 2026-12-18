@@ -338,7 +338,7 @@ fn char_style(
 
 /// Narration is always bold, also when it sits inside speech; speech is not
 /// bold, also when it sits inside narration. Colours come from the theme.
-fn mk_style(
+pub(crate) fn mk_style(
     theme: &Theme,
     italic: bool,
     bold: bool,
