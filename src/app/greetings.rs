@@ -168,7 +168,10 @@ impl App {
     pub(super) async fn commit_edit_to_card(&mut self) {
         let Some(slot) = self.editing_slot() else {
             self.set_status(
-                "Ctrl+S saves to the card only while editing the card's greeting (first message)",
+                format!(
+                    "{} saves to the card only while editing the card's greeting (first message)",
+                    self.chat_session.keybinds.label(crate::keybinds::Action::SaveCard)
+                ),
                 false,
             );
             return;

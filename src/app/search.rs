@@ -5,6 +5,7 @@ use super::App;
 use super::KeyCode;
 use super::KeyEvent;
 use super::KeyModifiers;
+use crate::keybinds::Action;
 use crate::search::ChatSearch;
 
 impl App {
@@ -26,8 +27,8 @@ impl App {
         self.ui.reveal = Some(message);
     }
 
-    /// Keys in the search window: typing edits the query live, Up / Down
-    /// choose a result, Enter jumps to it and closes, Esc closes.
+    /// Keys in the search window: typing edits the query live, the configured
+    /// list keys choose a result, Send jumps to it and closes, Stop closes.
     pub(super) fn search_key(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -38,48 +39,49 @@ impl App {
         let mut jump = None;
         let mut edited = false;
         let page = search.page.max(1) as isize;
-        match k.code {
-            KeyCode::Esc => close = true,
-            KeyCode::Char('c') if ctrl => close = true,
-            KeyCode::Enter => {
-                if let Some(hit) = search.hits.get(search.sel) {
-                    jump = Some(hit.message);
-                    close = true;
-                }
+        if self.is_key(Action::Stop, &k) || self.is_key(Action::QuitOrClear, &k) {
+            close = true;
+        } else if self.is_key(Action::Send, &k) {
+            if let Some(hit) = search.hits.get(search.sel) {
+                jump = Some(hit.message);
+                close = true;
             }
-            KeyCode::Up => search.move_by(-1),
-            KeyCode::Down => search.move_by(1),
-            KeyCode::PageUp => search.move_by(-page),
-            KeyCode::PageDown => search.move_by(page),
-            KeyCode::Home => search.home(),
-            KeyCode::End => search.end(),
-            KeyCode::Backspace if !ctrl && !alt => {
-                if search.query.pop().is_some() {
-                    edited = true;
-                }
+        } else if self.is_key(Action::CursorUp, &k) || self.is_key(Action::MenuPrev, &k) {
+            search.move_by(-1);
+        } else if self.is_key(Action::CursorDown, &k) || self.is_key(Action::MenuNext, &k) {
+            search.move_by(1);
+        } else if self.is_key(Action::PageUp, &k) {
+            search.move_by(-page);
+        } else if self.is_key(Action::PageDown, &k) {
+            search.move_by(page);
+        } else if self.is_key(Action::LineStart, &k) {
+            search.home();
+        } else if self.is_key(Action::LineEnd, &k) {
+            search.end();
+        } else if self.is_key(Action::Backspace, &k) {
+            if search.query.pop().is_some() {
+                edited = true;
             }
-            KeyCode::Char('u') if ctrl => {
-                if !search.query.is_empty() {
-                    search.query.clear();
-                    edited = true;
-                }
+        } else if self.is_key(Action::ClearLine, &k) {
+            if !search.query.is_empty() {
+                search.query.clear();
+                edited = true;
             }
-            KeyCode::Char('w') if ctrl => {
-                let trimmed = search.query.trim_end();
-                let cut = trimmed
-                    .rfind(char::is_whitespace)
-                    .map(|i| i + 1)
-                    .unwrap_or(0);
-                if cut < search.query.len() {
-                    search.query.truncate(cut);
-                    edited = true;
-                }
+        } else if self.is_key(Action::DeleteWord, &k) {
+            let trimmed = search.query.trim_end();
+            let cut = trimmed
+                .rfind(char::is_whitespace)
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            if cut < search.query.len() {
+                search.query.truncate(cut);
+                edited = true;
             }
-            KeyCode::Char(c) if !ctrl && !alt => {
+        } else if let KeyCode::Char(c) = k.code {
+            if !ctrl && !alt {
                 search.query.push(c);
                 edited = true;
             }
-            _ => {}
         }
         if edited {
             search.refresh(

@@ -19,14 +19,15 @@ impl App {
         if !self.is_generating() {
             return false;
         }
-        self.set_status(
-            if self.chat_session.chat.is_one_shot() {
-                "still generating \u{2014} wait for the reply to finish"
-            } else {
-                "still generating \u{2014} press Esc to stop it first"
-            },
-            false,
-        );
+        let msg = if self.chat_session.chat.is_one_shot() {
+            "still generating \u{2014} wait for the reply to finish".to_string()
+        } else {
+            format!(
+                "still generating \u{2014} press {} to stop it first",
+                self.chat_session.keybinds.label(crate::keybinds::Action::Stop)
+            )
+        };
+        self.set_status(msg, false);
         true
     }
 

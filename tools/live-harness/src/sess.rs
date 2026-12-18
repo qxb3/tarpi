@@ -56,6 +56,8 @@ fn key_bytes(name: &str) -> String {
         "F8" => "\x1b[19~",
         "F9" => "\x1b[20~",
         "F10" => "\x1b[21~",
+        "F11" => "\x1b[23~",
+        "F12" => "\x1b[24~",
         other => return other.to_string(),
     }
     .to_string()

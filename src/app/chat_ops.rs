@@ -67,7 +67,8 @@ impl App {
             return;
         }
         if self.is_generating() {
-            self.set_status("stop the generation first (Esc)", false);
+            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            self.set_status(format!("stop the generation first ({stop})"), false);
             return;
         }
         let branched =
@@ -103,7 +104,8 @@ impl App {
 
     pub(super) async fn new_chat(&mut self) {
         if self.is_generating() {
-            self.set_status("stop the generation first (Esc)", false);
+            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            self.set_status(format!("stop the generation first ({stop})"), false);
             return;
         }
         let ids: Vec<String> = match chatstore::list_async(&self.runtime.services, self.chat_session.chat.avatar()).await {
@@ -126,7 +128,8 @@ impl App {
     /// starts a fresh chat.
     pub(super) async fn delete_chat(&mut self) {
         if self.is_generating() {
-            self.set_status("stop the generation first (Esc)", false);
+            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            self.set_status(format!("stop the generation first ({stop})"), false);
             return;
         }
         let file = self.chat_session.chat.file().to_string();
@@ -307,8 +310,10 @@ impl App {
         } else if len >= 2 || chat::is_generated(m) {
             self.start_generation(true).await;
         } else if self.chat_session.chat.messages().first().is_some_and(chat::is_summary_branch) {
+            let prev = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchPrev);
+            let next = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchNext);
             self.set_status(
-                "the summary has no swipes \u{2014} Ctrl+\u{2190}/\u{2192} switches summary branch",
+                format!("the summary has no swipes \u{2014} {prev} / {next} switches summary branch"),
                 false,
             );
         } else {

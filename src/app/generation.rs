@@ -352,14 +352,19 @@ impl App {
     /// is required.
     pub(super) async fn start_impersonate(&mut self) {
         if self.is_generating() {
-            self.set_status("still generating \u{2014} press Esc to stop it first", false);
+            self.set_status(
+                format!(
+                    "still generating \u{2014} press {} to stop it first",
+                    self.chat_session.keybinds.label(crate::keybinds::Action::Stop)
+                ),
+                false,
+            );
             return;
         }
         if self.chat_session.editing.is_some() {
-            self.set_status(
-                "finish editing first (Enter save \u{b7} Esc cancel)",
-                false,
-            );
+            let save = self.chat_session.keybinds.label(crate::keybinds::Action::Send);
+            let cancel = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            self.set_status(format!("finish editing first ({save} save \u{b7} {cancel} cancel)"), false);
             return;
         }
         self.chat_session.next_impersonate = true;
@@ -378,10 +383,9 @@ impl App {
             return;
         }
         if self.chat_session.editing.is_some() {
-            self.set_status(
-                "finish editing first (Enter save \u{b7} Esc cancel)",
-                false,
-            );
+            let save = self.chat_session.keybinds.label(crate::keybinds::Action::Send);
+            let cancel = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
+            self.set_status(format!("finish editing first ({save} save \u{b7} {cancel} cancel)"), false);
             return;
         }
         self.refresh_settings().await;
@@ -602,8 +606,9 @@ impl App {
                     self.chat_session.input.clear();
                     self.chat_session.input.insert_str(&text);
                     self.chat_session.input.enter_insert();
+                    let send = self.chat_session.keybinds.label(crate::keybinds::Action::Send);
                     self.set_status(
-                        "impersonation in the box \u{2014} edit and Enter to send",
+                        format!("impersonation in the box \u{2014} edit and {send} to send"),
                         false,
                     );
                 }

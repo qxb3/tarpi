@@ -3,11 +3,10 @@
 
 use super::App;
 use super::Comp;
-use super::KeyCode;
 use super::KeyEvent;
-use super::KeyModifiers;
 use super::Mode;
 use super::cmds;
+use crate::keybinds::Action;
 
 impl App {
     /// The commands the menu offers for `word`.
@@ -61,15 +60,14 @@ impl App {
     pub(super) fn history_key(&mut self, k: &KeyEvent) -> bool {
         if self.chat_session.input.mode != Mode::Insert
             || self.chat_session.editing.is_some()
-            || k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
             return false;
         }
-        let up = match k.code {
-            KeyCode::Up => true,
-            KeyCode::Down => false,
-            _ => return false,
-        };
+        let up = self.is_key(Action::HistoryPrev, k);
+        let down = self.is_key(Action::HistoryNext, k);
+        if !up && !down {
+            return false;
+        }
         // A walk only goes on while the box still shows the entry it put there.
         if let Some(p) = self.chat_session.hist.pos() {
             if self.chat_session.hist.get(p) != Some(&self.chat_session.input.text) {
@@ -130,13 +128,12 @@ impl App {
     /// the top one. Esc only hides the menu (see `hide_menu_key`).
     /// Returns false when the key is not for the menu.
     pub(super) fn completion_key(&mut self, k: &KeyEvent) -> bool {
-        if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        let step: i32 = if self.is_key(Action::Complete, k) || self.is_key(Action::MenuNext, k) {
+            1
+        } else if self.is_key(Action::MenuPrev, k) {
+            -1
+        } else {
             return false;
-        }
-        let step: i32 = match k.code {
-            KeyCode::Tab | KeyCode::Down => 1,
-            KeyCode::BackTab | KeyCode::Up => -1,
-            _ => return false,
         };
         let Some((list, sel, picked)) = self.completion() else {
             return false;
@@ -200,11 +197,7 @@ impl App {
     /// the box is left as it is. Returns
     /// false when no menu is showing (or for any other key).
     pub(super) fn hide_menu_key(&mut self, k: &KeyEvent) -> bool {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let esc = k.code == KeyCode::Esc && !ctrl && !alt;
-        let ctrl_c = k.code == KeyCode::Char('c') && ctrl && !alt;
-        if !esc && !ctrl_c {
+        if !self.is_key(Action::Stop, k) && !self.is_key(Action::QuitOrClear, k) {
             return false;
         }
         if self.ui.spell.has_menu() {
@@ -284,20 +277,18 @@ impl App {
     /// only hide the menu (see `hide_menu_key`).
     /// Returns false when the key is not for the menu.
     pub(super) fn path_key(&mut self, k: &KeyEvent) -> bool {
-        if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
-            return false;
-        }
         if !self.ui.path.is_open() {
-            // Tab on `/import <path>` opens the menu. While the command menu
-            // is cycling, Tab belongs to it, except on `/import ` itself
-            // (filled in by Tab): that goes on to the paths.
-            let cmd_menu_has_tab = match self.completion() {
+            // Complete on `/import <path>` opens the menu. While the command
+            // menu is cycling, it belongs to the menu, except on `/import `
+            // itself (already filled in): that goes on to the paths.
+            let opens = self.is_key(Action::Complete, k);
+            let cmd_menu_has_complete = match self.completion() {
                 Some((list, sel, picked)) => {
                     !(picked && list[sel].name == "import")
                 }
                 None => false,
             };
-            if k.code == KeyCode::Tab && self.path_usable() && !cmd_menu_has_tab {
+            if opens && self.path_usable() && !cmd_menu_has_complete {
                 let typed = crate::pathcomp::typed_arg(&self.chat_session.input.text).map(str::to_string);
                 if let Some(arg) = typed {
                     let list = self.ui.path.entries(&arg);
@@ -318,34 +309,36 @@ impl App {
             }
             return false;
         }
-        let step: i32 = match k.code {
-            KeyCode::Tab | KeyCode::Down => 1,
-            KeyCode::BackTab | KeyCode::Up => -1,
-            KeyCode::Enter => {
-                let Some((list, sel, picked)) = self.path_completion() else {
-                    return false;
-                };
-                let e = &list[sel];
-                if picked {
-                    if e.is_dir {
-                        // The folder is already in the box; forgetting the
-                        // cycle makes the menu list its contents.
-                        self.chat_session.comp = Comp::default();
-                        return true;
-                    }
-                    // A file that is filled in: import it.
-                    return false;
+        if self.is_key(Action::Send, k) {
+            let Some((list, sel, picked)) = self.path_completion() else {
+                return false;
+            };
+            let e = &list[sel];
+            if picked {
+                if e.is_dir {
+                    // The folder is already in the box; forgetting the
+                    // cycle makes the menu list its contents.
+                    self.chat_session.comp = Comp::default();
+                    return true;
                 }
-                // Nothing filled in yet: choose the highlighted entry.
-                let (insert, is_dir) = (e.insert.clone(), e.is_dir);
-                let cmd = self.path_cmd();
-                self.set_input_text(format!("/{cmd} {}", insert));
-                self.chat_session.comp = Comp::default();
-                // A folder: the menu goes on with what is inside. A file: the
-                // key goes on to send the command, which imports it.
-                return is_dir;
+                // A file that is filled in: import it.
+                return false;
             }
-            _ => return false,
+            // Nothing filled in yet: choose the highlighted entry.
+            let (insert, is_dir) = (e.insert.clone(), e.is_dir);
+            let cmd = self.path_cmd();
+            self.set_input_text(format!("/{cmd} {}", insert));
+            self.chat_session.comp = Comp::default();
+            // A folder: the menu goes on with what is inside. A file: the
+            // key goes on to send the command, which imports it.
+            return is_dir;
+        }
+        let step: i32 = if self.is_key(Action::Complete, k) || self.is_key(Action::MenuNext, k) {
+            1
+        } else if self.is_key(Action::MenuPrev, k) {
+            -1
+        } else {
+            return false;
         };
         let Some((list, sel, picked)) = self.path_completion() else {
             return false;

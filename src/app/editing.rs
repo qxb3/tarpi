@@ -36,7 +36,13 @@ impl App {
             return;
         }
         if self.is_generating() {
-            self.set_status("stop the generation first (Esc) to edit a message", false);
+            self.set_status(
+                format!(
+                    "stop the generation first ({}) to edit a message",
+                    self.chat_session.keybinds.label(crate::keybinds::Action::Stop)
+                ),
+                false,
+            );
             return;
         }
         let Some(m) = self.chat_session.chat.messages().get(idx) else {

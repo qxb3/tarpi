@@ -59,55 +59,46 @@ impl App {
             }
             ActiveModal::ShowHelp => {
                 // Searchable reference: typing filters, arrows/wheel scroll,
-                // Esc clears a search first and then closes the overlay.
+                // Stop clears a search first and then closes the overlay.
                 let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                 let alt = k.modifiers.contains(KeyModifiers::ALT);
                 let page = self.ui.layout.help_page.max(1);
-                match k.code {
-                    KeyCode::Esc => {
-                        if !self.ui.windows.help_query().is_empty() {
-                            self.ui.windows.help_clear();
-                            self.ui.layout.help_scroll = 0;
-                        } else {
-                            self.ui.windows.set_show_help(false);
-                            self.ui.layout.help_scroll = 0;
-                        }
-                    }
-                    KeyCode::Char('c') if ctrl => {
-                        self.ui.windows.set_show_help(false);
-                        self.ui.layout.help_scroll = 0;
-                    }
-                    KeyCode::F(1) => {
-                        self.ui.windows.set_show_help(false);
-                        self.ui.layout.help_scroll = 0;
-                    }
-                    KeyCode::Up => {
-                        self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_sub(1)
-                    }
-                    KeyCode::Down => {
-                        self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(1)
-                    }
-                    KeyCode::PageUp => {
-                        self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_sub(page)
-                    }
-                    KeyCode::PageDown => {
-                        self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(page)
-                    }
-                    KeyCode::Home => self.ui.layout.help_scroll = 0,
-                    KeyCode::End => self.ui.layout.help_scroll = usize::MAX,
-                    KeyCode::Backspace if !ctrl && !alt => {
-                        self.ui.windows.help_backspace();
-                        self.ui.layout.help_scroll = 0;
-                    }
-                    KeyCode::Char('u') if ctrl => {
+                if self.is_key(crate::keybinds::Action::Stop, &k) {
+                    if !self.ui.windows.help_query().is_empty() {
                         self.ui.windows.help_clear();
                         self.ui.layout.help_scroll = 0;
+                    } else {
+                        self.ui.windows.set_show_help(false);
+                        self.ui.layout.help_scroll = 0;
                     }
-                    KeyCode::Char(c) if !ctrl && !alt => {
+                } else if self.is_key(crate::keybinds::Action::Help, &k)
+                    || self.is_key(crate::keybinds::Action::QuitOrClear, &k)
+                {
+                    self.ui.windows.set_show_help(false);
+                    self.ui.layout.help_scroll = 0;
+                } else if self.is_key(crate::keybinds::Action::CursorUp, &k) {
+                    self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_sub(1);
+                } else if self.is_key(crate::keybinds::Action::CursorDown, &k) {
+                    self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(1);
+                } else if self.is_key(crate::keybinds::Action::PageUp, &k) {
+                    self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_sub(page);
+                } else if self.is_key(crate::keybinds::Action::PageDown, &k) {
+                    self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(page);
+                } else if self.is_key(crate::keybinds::Action::LineStart, &k) {
+                    self.ui.layout.help_scroll = 0;
+                } else if self.is_key(crate::keybinds::Action::LineEnd, &k) {
+                    self.ui.layout.help_scroll = usize::MAX;
+                } else if self.is_key(crate::keybinds::Action::Backspace, &k) {
+                    self.ui.windows.help_backspace();
+                    self.ui.layout.help_scroll = 0;
+                } else if self.is_key(crate::keybinds::Action::ClearLine, &k) {
+                    self.ui.windows.help_clear();
+                    self.ui.layout.help_scroll = 0;
+                } else if let KeyCode::Char(c) = k.code {
+                    if !ctrl && !alt {
                         self.ui.windows.help_push(c);
                         self.ui.layout.help_scroll = 0;
                     }
-                    _ => {}
                 }
             }
         }

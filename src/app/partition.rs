@@ -64,6 +64,8 @@ pub struct ChatSession {
     pub hist: HistoryState,
     /// Config `vim.enabled`: vim modes in the input box.
     pub vim: bool,
+    /// Config `keybinds:`: resolved chat shortcuts.
+    pub keybinds: crate::keybinds::Keybinds,
     /// Config `mouse.tap_to_move_cursor`.
     pub tap_move_cursor: bool,
     /// Config `mouse.open_keyboard_on_tap` (phones).

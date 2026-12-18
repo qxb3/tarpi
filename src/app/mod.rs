@@ -59,6 +59,8 @@ mod events;
 mod generation;
 mod greetings;
 mod import_flow;
+#[cfg(test)]
+mod keybind_tests;
 mod jobs;
 mod layout;
 mod lifecycle;
@@ -165,6 +167,16 @@ impl App {
     /// A fresh stamp for a job dispatched now.
     pub(crate) fn stamp(&mut self) -> Stamp {
         self.runtime.revisions.next(self.runtime.session.id, self.runtime.backend.rev())
+    }
+
+    /// Does `k` match the configured shortcut for `action`?
+    pub(super) fn is_key(&self, action: crate::keybinds::Action, k: &KeyEvent) -> bool {
+        self.chat_session.keybinds.matches(action, k)
+    }
+
+    /// The current keybind set (for the help overlay and status hints).
+    pub fn keybinds(&self) -> &crate::keybinds::Keybinds {
+        &self.chat_session.keybinds
     }
 
     /// Whether a job dispatched with `s` may still apply its result.

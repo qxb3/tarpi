@@ -1,5 +1,6 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Deserializer};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -31,6 +32,9 @@ pub struct FileConfig {
     /// `msg_seperator:` section (`msg_separator:` is read too).
     #[serde(rename = "msg_seperator", alias = "msg_separator")]
     msg_separator: Option<MsgSeparatorConfig>,
+    /// `keybinds:` — override any chat action's key(s); omitted actions keep
+    /// their built-in defaults (see [`crate::keybinds`]).
+    keybinds: Option<BTreeMap<String, crate::keybinds::KeybindSpec>>,
 }
 
 /// `sync:` section as written in the file (every key optional).
@@ -354,6 +358,12 @@ impl FileConfig {
         self.msg_separator.clone().unwrap_or_default()
     }
 
+    /// Resolved chat keybinds (defaults plus any `keybinds:` overrides).
+    pub fn keybinds(&self) -> crate::keybinds::Keybinds {
+        crate::keybinds::Keybinds::from_config(self.keybinds.as_ref())
+            .unwrap_or_else(|_| crate::keybinds::Keybinds::default())
+    }
+
 }
 
 /// A commented starting point, written the first time tarpi runs without
@@ -449,6 +459,55 @@ msg_seperator:
   # The character the line is made of: exactly one character. Put it in quotes
   # (YAML reads a bare - # * or ' as something else).
   char: \"\u{254C}\"
+
+# Keyboard shortcuts for the chat screen (the keys below are the defaults).
+# Each action takes one key or a list of keys:
+#   send: ctrl+enter
+#   edit_last: [ctrl+p, alt+p]
+#   help: none              # disable an action
+# Chords: ctrl / alt / shift + a key (enter, esc, tab, up, down, left,
+# right, home, end, pgup, pgdn, backspace, delete, insert, f1..f24, space,
+# plus, or one character). Leave any action out for its default.
+keybinds:
+  # chat
+  send: enter
+  newline: shift+enter
+  stop: esc
+  quit_or_clear: ctrl+c
+  delete_or_quit: ctrl+d
+  continue: ctrl+k
+  regenerate: ctrl+r
+  edit_last: ctrl+p
+  edit_user: ctrl+o
+  save_card: ctrl+s
+  help: f1
+  # navigation
+  swipe_prev: left
+  swipe_next: right
+  branch_prev: ctrl+left
+  branch_next: ctrl+right
+  page_up: pageup
+  page_down: pagedown
+  history_prev: up
+  history_next: down
+  complete: tab
+  menu_next: down
+  menu_prev: [up, backtab]
+  # editing
+  line_start: [home, ctrl+a]
+  line_end: [end, ctrl+e]
+  word_left: alt+left
+  word_right: alt+right
+  cursor_left: left
+  cursor_right: right
+  cursor_up: up
+  cursor_down: down
+  backspace: backspace
+  delete: delete
+  clear_line: ctrl+u
+  delete_word: ctrl+w
+  half_page_up: ctrl+u
+  half_page_down: ctrl+d
 ";
 
 /// `~/.config/tarpi`: where the settings that belong to this machine live
@@ -866,6 +925,9 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
             cfg.vim().leader
         );
     }
+    if let Err(e) = crate::keybinds::Keybinds::from_config(cfg.keybinds.as_ref()) {
+        bail!("{}: {}", yaml.display(), e);
+    }
     Ok(())
 }
 
@@ -942,6 +1004,33 @@ mod tests {
         assert_eq!(sep.glyph(), Some('\u{254C}'));
         // Same as leaving the section out.
         assert_eq!(MsgSeparatorConfig::default().ch, sep.ch);
+    }
+
+    #[test]
+    fn keybinds_section_overrides_defaults_and_template_matches_them() {
+        // The template carries exactly the built-in defaults.
+        assert_eq!(
+            parse_text(TEMPLATE).unwrap().keybinds(),
+            crate::keybinds::Keybinds::default()
+        );
+        // An empty section is the same as leaving it out.
+        assert_eq!(
+            parse_text("keybinds:\n").unwrap().keybinds(),
+            crate::keybinds::Keybinds::default()
+        );
+        // A partial section changes only what it names.
+        let cfg = parse_text("keybinds:\n  send: ctrl+enter\n  edit_last: [alt+p, f6]\n").unwrap();
+        let kb = cfg.keybinds();
+        assert_eq!(kb.compact(crate::keybinds::Action::Send), "Ctrl+Enter");
+        assert_eq!(kb.compact(crate::keybinds::Action::EditLast), "Alt+P/F6");
+        assert_eq!(kb.compact(crate::keybinds::Action::Regenerate), "Ctrl+R");
+        // Invalid action or key is rejected with a clear error.
+        let err = parse_text("keybinds:\n  sendd: ctrl+enter\n").unwrap_err().to_string();
+        assert!(err.contains("unknown keybind `sendd`"), "{err}");
+        assert!(err.contains("did you mean `send`?"), "{err}");
+        let err = parse_text("keybinds:\n  send: ctrl+\n").unwrap_err().to_string();
+        assert!(err.contains("keybinds.send"), "{err}");
+        assert!(err.contains("empty part around `+`"), "{err}");
     }
 
     #[test]

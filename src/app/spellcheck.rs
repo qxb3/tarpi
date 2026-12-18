@@ -3,11 +3,10 @@
 use super::App;
 use std::hash::{Hash, Hasher};
 use super::DefaultHasher;
-use super::KeyCode;
 use super::KeyEvent;
-use super::KeyModifiers;
 use super::Mode;
 use super::SpellMenu;
+use crate::keybinds::Action;
 
 impl App {
     /// Misspelled words (char ranges) of `text`, the text of the input box.
@@ -141,7 +140,6 @@ impl App {
         if !self.ui.spell.is_on()
             || self.ui.windows.config_edit()
             || !matches!(self.spell_input().mode, Mode::Insert | Mode::Normal)
-            || k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             || (self.ui.windows.card_modal().is_none()
                 && (self.completion().is_some() || self.path_completion().is_some()))
         {
@@ -149,24 +147,28 @@ impl App {
             return false;
         }
         if !self.ui.spell.has_menu() {
-            return k.code == KeyCode::Tab && self.spell_open();
+            return self.is_key(Action::Complete, k) && self.spell_open();
         }
+        let next = self.is_key(Action::Complete, k) || self.is_key(Action::MenuNext, k);
+        let prev = self.is_key(Action::MenuPrev, k);
+        let accept = self.is_key(Action::Send, k);
+        let cancel = self.is_key(Action::Stop, k) || self.is_key(Action::QuitOrClear, k);
         let Some(m) = self.ui.spell.menu_mut() else {
             return false;
         };
         let n = m.sugg.len().max(1);
-        match k.code {
-            KeyCode::Tab | KeyCode::Down => m.sel = (m.sel + 1) % n,
-            KeyCode::BackTab | KeyCode::Up => m.sel = (m.sel + n - 1) % n,
-            KeyCode::Enter => {
-                let i = m.sel;
-                self.spell_accept(i);
-            }
-            KeyCode::Esc => self.ui.spell.clear_menu(),
-            _ => {
-                self.ui.spell.clear_menu();
-                return false;
-            }
+        if next {
+            m.sel = (m.sel + 1) % n;
+        } else if prev {
+            m.sel = (m.sel + n - 1) % n;
+        } else if accept {
+            let i = m.sel;
+            self.spell_accept(i);
+        } else if cancel {
+            self.ui.spell.clear_menu();
+        } else {
+            self.ui.spell.clear_menu();
+            return false;
         }
         true
     }

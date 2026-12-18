@@ -24,7 +24,7 @@ mod card;
 mod chat;
 mod editor;
 mod frame;
-mod help;
+pub(crate) mod help;
 mod overlays;
 mod preset;
 mod prose;
@@ -130,6 +130,7 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
                 layout: &mut frame.layout,
                 query: &query,
                 recent: &recent,
+                keybinds: app.keybinds(),
             }
             .render(f, modal)
         }

@@ -9,7 +9,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-use super::help::SECTIONS;
+use super::help;
+use crate::keybinds::Keybinds;
 use super::text::{centered, cols_of, fit_cols, scroll_indicator, wrap_rows};
 use super::widgets::{
     dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
@@ -433,10 +434,11 @@ pub struct HelpOverlay<'a> {
     pub layout: &'a mut AppLayout,
     pub query: &'a str,
     pub recent: &'a [String],
+    pub keybinds: &'a Keybinds,
 }
 
 struct HelpRow {
-    key: &'static str,
+    key: String,
     desc: &'static str,
 }
 
@@ -478,16 +480,17 @@ impl HelpOverlay<'_> {
             return;
         }
         let query = self.query;
+        let all_sections = help::sections(self.keybinds);
         let mut sections: Vec<(&'static str, Vec<HelpRow>)> = Vec::new();
         if query.trim().is_empty() && !self.recent.is_empty() {
             let mut rows: Vec<HelpRow> = Vec::new();
             for name in self.recent {
-                'search: for sec in SECTIONS {
-                    for e in sec.entries {
+                'search: for sec in &all_sections {
+                    for e in &sec.entries {
                         let key = e.key.trim_start_matches('/');
                         let head = key.split_whitespace().next().unwrap_or("");
                         if head == name {
-                            rows.push(HelpRow { key: e.key, desc: e.desc });
+                            rows.push(HelpRow { key: e.key.clone(), desc: e.desc });
                             break 'search;
                         }
                     }
@@ -497,12 +500,12 @@ impl HelpOverlay<'_> {
                 sections.push(("Recent", rows));
             }
         }
-        for sec in SECTIONS {
+        for sec in &all_sections {
             let rows: Vec<HelpRow> = sec
                 .entries
                 .iter()
-                .filter(|e| Self::matches(query, e.key, e.desc, sec.title))
-                .map(|e| HelpRow { key: e.key, desc: e.desc })
+                .filter(|e| Self::matches(query, &e.key, e.desc, sec.title))
+                .map(|e| HelpRow { key: e.key.clone(), desc: e.desc })
                 .collect();
             if !rows.is_empty() {
                 sections.push((sec.title, rows));
@@ -523,7 +526,7 @@ impl HelpOverlay<'_> {
                 Style::default().fg(theme.muted).add_modifier(Modifier::BOLD),
             )));
             for row in rows {
-                lines.extend(Self::wrap_entry(row.key, row.desc, iw, theme));
+                lines.extend(Self::wrap_entry(&row.key, row.desc, iw, theme));
             }
         }
 
@@ -572,7 +575,11 @@ impl HelpOverlay<'_> {
 
         let footer = Rect::new(area.x, footer_y, area.width, 1);
         let left = vec![Span::styled(
-            " \u{2191}\u{2193} scroll \u{b7} Esc close",
+            format!(
+                " {} scroll \u{b7} {} close",
+                self.keybinds.compact(crate::keybinds::Action::CursorDown),
+                self.keybinds.compact(crate::keybinds::Action::Stop)
+            ),
             Style::default().fg(theme.muted),
         )];
         let right = scroll_indicator(scroll, content_rows.max(1), total)

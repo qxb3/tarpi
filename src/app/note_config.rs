@@ -112,6 +112,7 @@ impl App {
     pub fn apply_config(&mut self, cfg: &config::FileConfig) {
         self.runtime.revisions.bump_settings();
         self.chat_session.vim = cfg.vim().enabled;
+        self.chat_session.keybinds = cfg.keybinds();
         self.chat_session.input.configure(cfg.vim().enabled, cfg.vim().keys());
         self.chat_session.input.set_autopair(cfg.autopair.unwrap_or(true));
         self.ui.command_menu = cfg.command_menu.unwrap_or(true);

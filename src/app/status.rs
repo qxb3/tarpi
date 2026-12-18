@@ -229,10 +229,11 @@ impl App {
     pub fn status_line(&self) -> (String, bool) {
         if let Some(j) = self.runtime.jobs.summary_job() {
             let n = j.plan.parts.len();
+            let stop = self.chat_session.keybinds.label(crate::keybinds::Action::Stop);
             let text = if n > 1 {
-                format!("summarizing\u{2026} part {}/{} (Esc stops)", j.next + 1, n)
+                format!("summarizing\u{2026} part {}/{} ({stop} stops)", j.next + 1, n)
             } else {
-                "summarizing\u{2026} (Esc stops)".to_string()
+                format!("summarizing\u{2026} ({stop} stops)")
             };
             return (text, false);
         }
@@ -255,7 +256,9 @@ impl App {
             let how = if self.ui.terminal.touch() {
                 format!("tap \u{2039}{}/{}\u{203A} to switch greeting", cur + 1, total)
             } else {
-                format!("Ctrl+\u{2190}/\u{2192} switch greeting ({}/{})", cur + 1, total)
+                let prev = self.chat_session.keybinds.compact(crate::keybinds::Action::SwipePrev);
+                let next = self.chat_session.keybinds.compact(crate::keybinds::Action::SwipeNext);
+                format!("{prev} / {next} switch greeting ({}/{})", cur + 1, total)
             };
             return (how, false);
         }
@@ -264,7 +267,9 @@ impl App {
             let how = if self.ui.terminal.touch() {
                 format!("tap summary branch {}/{} to switch", cur + 1, total)
             } else {
-                format!("Ctrl+\u{2190}/\u{2192} switch summary branch ({}/{})", cur + 1, total)
+                let prev = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchPrev);
+                let next = self.chat_session.keybinds.compact(crate::keybinds::Action::BranchNext);
+                format!("{prev} / {next} switch summary branch ({}/{})", cur + 1, total)
             };
             return (how, false);
         }

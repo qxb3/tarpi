@@ -3,10 +3,8 @@
 
 use super::App;
 use super::Event;
-use super::KeyCode;
 use super::KeyEvent;
 use super::KeyEventKind;
-use super::KeyModifiers;
 use super::Mode;
 use super::PasteRoute;
 
@@ -74,8 +72,8 @@ impl App {
         // overwrite them anyway). Esc (stop, keeping the partial text)
         // and Ctrl+C (quit) still get through below.
         if self.impersonating()
-            && k.code != KeyCode::Esc
-            && !(k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c'))
+            && !self.is_key(crate::keybinds::Action::Stop, &k)
+            && !self.is_key(crate::keybinds::Action::QuitOrClear, &k)
         {
             return;
         }

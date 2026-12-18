@@ -204,6 +204,7 @@ impl App {
                 comp: Comp::default(),
                 hist: HistoryState::new(hist),
                 vim: true,
+                keybinds: crate::keybinds::Keybinds::default(),
                 tap_move_cursor: true,
                 tap_open_keyboard: true,
                 msg_sep: Some('\u{254C}'),

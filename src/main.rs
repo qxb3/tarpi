@@ -27,6 +27,7 @@ mod import_st;
 mod importask;
 mod input;
 mod jv;
+mod keybinds;
 mod leakguard;
 mod loreask;
 mod lorebook;

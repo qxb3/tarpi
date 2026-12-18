@@ -927,6 +927,15 @@ msg_seperator:
   enabled: true
   # The character the line is made of: exactly one character, in quotes
   char: "╌"
+
+# Chat shortcuts. Every action can be one key or a list; omitted actions keep
+# their defaults (the keys shown here). `none` disables an action.
+keybinds:
+  # send: enter
+  # newline: shift+enter
+  # stop: esc
+  # edit_last: [ctrl+p, alt+p]
+  # help: none
 ```
 
 - **`chars_per_token`**: characters per token when tarpi has no exact count; used to decide how much old history fits.
@@ -937,6 +946,7 @@ msg_seperator:
 - **`vim.enabled: false`**: removes modes and the mode tag; the box is plain text editing (Left/Right move the cursor when there's a draft, Home/End and Alt+Left/Right jump, Up/Down move through multi-line drafts or walk history on a one-line draft).
 - **`vim.normal_mode_keys`**: any sequence of 2+ characters, e.g. `jk`, typed quickly (about 0.6 s) in INSERT; the keys are removed.
 - **`vim.leader`**: `<leader>` key (default `space`; a non-alphanumeric character such as `,` or `\`, or the word `space`).
+- **`keybinds:`**: remap any chat shortcut. Each action takes one key (`send: ctrl+enter`) or a list (`edit_last: [ctrl+p, alt+p]`); `none` disables it and any action left out keeps its built-in default. Chords use `ctrl`, `alt`, `shift` plus `enter`, `esc`, `tab`, arrows, `home`, `end`, `pgup`, `pgdn`, `backspace`, `delete`, `insert`, `f1`–`f24`, `space`, `plus`, or a single character. Invalid actions/keys are refused when `/config` saves, and `?` in the help reference shows the configured keys. The full default list is written to `config.yaml` by the first run.
 - **`msg_seperator`** (`msg_separator` works too): the row between messages. `enabled: true` draws a faint line of `char` (default `╌`); `false` leaves an empty row. No line under the very last message. `char` must be exactly one visible character, in quotes. Changes apply to the open chat at once. An existing `config.yaml` is not rewritten; add the section by hand.
 - **`mouse.open_keyboard_on_tap: false`**: tarpi no longer switches mouse reporting off when tapping the box (on a phone).
 - **`mouse.tap_to_move_cursor: false`**: taps don't move the cursor.
