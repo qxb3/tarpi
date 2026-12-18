@@ -338,14 +338,16 @@ impl Form {
         } else {
             0
         };
+        let info_gap = if info_h > 0 { 1 } else { 0 };
         let chunks = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(info_h),
-            Constraint::Min(3),
+            Constraint::Length(1),        // header
+            Constraint::Length(1),        // breathing room under the header
+            Constraint::Length(info_h),   // quiet mode lines under the header
+            Constraint::Length(info_gap), // breathing room above the fields
+            Constraint::Min(3),           // fields
             Constraint::Length(preview_h),
-            Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(1), // breathing room above the footer
+            Constraint::Length(1), // footer
         ])
         .split(area);
 
@@ -382,10 +384,10 @@ impl Form {
         }
 
         let inner = Rect::new(
-            chunks[3].x + 1,
-            chunks[3].y,
-            chunks[3].width.saturating_sub(2),
-            chunks[3].height,
+            chunks[4].x + 1,
+            chunks[4].y,
+            chunks[4].width.saturating_sub(2),
+            chunks[4].height,
         );
         self.rows_rect = inner;
         let h = inner.height as usize;
@@ -453,10 +455,10 @@ impl Form {
 
         if preview_h > 0 {
             let pv = Rect::new(
-                chunks[4].x + 1,
-                chunks[4].y,
-                chunks[4].width.saturating_sub(2),
-                chunks[4].height,
+                chunks[5].x + 1,
+                chunks[5].y,
+                chunks[5].width.saturating_sub(2),
+                chunks[5].height,
             );
             let text = self.card.fields.get(self.sel).map(|f| {
                 if self.card.pick_of(self.sel).is_some() {
@@ -491,7 +493,7 @@ impl Form {
             f.render_widget(Paragraph::new(lines), pv);
         }
 
-        let footer = chunks[6];
+        let footer = chunks[7];
         if let Some((msg, err)) = &self.note {
             let color = if *err { theme.error } else { theme.success };
             f.render_widget(
