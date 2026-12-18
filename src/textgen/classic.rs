@@ -1067,9 +1067,9 @@ mod semantic_tests {
         let plain = build_prompt_inner(&args, None);
         assert!(!plain.prompt.contains(lore), "{}", plain.prompt);
         let semantic = SemanticLore {
-            query: vec![1.0, 0.0],
-            vectors: HashMap::from([(content_key(lore), vec![1.0, 0.0])]),
+            scores: HashMap::from([(content_key(lore), 1.0)]),
             min_score: 0.5,
+            margin: 0.0,
             max_results: 1,
         };
         let with_semantic = build_prompt_inner(&args, Some(&semantic));

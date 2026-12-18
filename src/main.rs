@@ -984,8 +984,12 @@ async fn run_tui(
                             dirty = true;
                         }
                     }
-                    Some(UiMsg::PromptReady { stamp, prompt }) => {
-                        if app.apply_prompt_ready(&stamp, &prompt) {
+                    Some(UiMsg::PromptReady {
+                        stamp,
+                        prompt,
+                        embedding_error,
+                    }) => {
+                        if app.apply_prompt_ready(&stamp, &prompt, embedding_error) {
                             dirty = true;
                             bypass = true;
                         }
@@ -1038,13 +1042,6 @@ async fn run_tui(
                     Some(UiMsg::TokenError(e)) => {
                         app.show_status(
                             format!("token count failed, using the estimate: {e}"),
-                            true,
-                        );
-                        dirty = true;
-                    }
-                    Some(UiMsg::EmbeddingError(e)) => {
-                        app.show_status(
-                            format!("embedding failed, using keywords only: {e}"),
                             true,
                         );
                         dirty = true;
@@ -1220,10 +1217,29 @@ async fn run_tui(
                 app.runtime.effects.push(Effect::SetMouse(true));
             }
             screen_token = Some(app.runtime.session.child());
+            let all = app.chat_session.chat.messages();
+            // Keep enough non-system turns for both query modes; calibration
+            // applies the configured mode when it builds the actual query.
+            let history = crate::embeddings::probe_history(
+                all,
+                crate::embeddings::QueryMode::Recent,
+                None,
+                false,
+            );
+            let probe = crate::embeddings::EmbeddingProbe {
+                avatar: app.chat_session.character.avatar.clone(),
+                ch: app.chat_session.character.clone(),
+                user_name: app.runtime.config.user_name().to_string(),
+                persona: app.runtime.config.persona_text().to_string(),
+                history,
+                continue_text: None,
+                empty_send: false,
+            };
             screen = Screen::Embedding(crate::embedtui::EmbeddingScreen::new(
                 &app.chat_session.input,
                 app.runtime.services.clone(),
                 inbox_tx.clone(),
+                probe,
             ));
             dirty = true;
             bypass = true;

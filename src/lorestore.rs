@@ -230,6 +230,7 @@ impl Item {
 
     fn engine(&self) -> LoreEntry {
         LoreEntry {
+            title: self.name.clone(),
             keys: self.keys.clone(),
             secondary: self.secondary.clone(),
             selective: self.selective,

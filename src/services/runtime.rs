@@ -73,10 +73,14 @@ pub enum UiMsg {
         stamp: Stamp,
         engine: std::sync::Arc<crate::regexscript::RegexEngine>,
     },
-    /// A Prompt-lane prompt build finished.
+    /// A Prompt-lane prompt build finished. `embedding_error` carries a
+    /// semantic-lore failure from earlier in the same job so it can be shown
+    /// after the prompt starts generation (instead of being cleared by the
+    /// generation start).
     PromptReady {
         stamp: Stamp,
         prompt: Box<crate::textgen::TgPrompt>,
+        embedding_error: Option<String>,
     },
     /// A Parse-lane character-image decode finished.
     ImageReady {
@@ -110,9 +114,6 @@ pub enum UiMsg {
     ImportAskDone(crate::import::AskOutcome),
     JobFailed(String),
     TokenError(String),
-    /// An embedding request failed while building a prompt; keyword matching
-    /// continues and the chat shows this reason on its status row.
-    EmbeddingError(String),
 }
 
 /// Reloaded file snapshots from a background check (see

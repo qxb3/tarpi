@@ -2890,6 +2890,319 @@ fn hovered_cells(s: &Sess) -> Vec<String> {
         .collect()
 }
 
+fn seed_embedding_manager(cfg: &Path, port: u16) {
+    let book = json!({
+        "name": "Embedding Stall Lore",
+        "entries": [{
+            "comment": "Rain lore", "enabled": true, "keys": [],
+            "content": "SEMANTIC-CAL-9: {{char}} serves noodle soup.",
+            "insertion_order": 10, "position": "before_char",
+            "extensions": {"position": 0, "depth": 4, "role": 0},
+        }],
+        "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}},
+    });
+    std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+    std::fs::write(
+        cfg.join("lorebooks/embedstall.json"),
+        serde_json::to_string(&book).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        cfg.join("embeddings.yaml"),
+        format!(
+            "enabled: true\nurl: http://127.0.0.1:{port}/v1/embeddings\napi_key: \"\"\nmodel: mock-embed\nmin_score: 10\nmargin: 0\nresults: 1\ntimeout_ms: 5000\n"
+        ),
+    )
+    .unwrap();
+    // End the fixture chat on a user message so the calibration probe's
+    // latest-message query is deterministically "noodle".
+    let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
+    let mut text = std::fs::read_to_string(&p).unwrap_or_default();
+    let msg = json!({
+        "name": "User",
+        "is_user": true,
+        "is_system": false,
+        "send_date": "2026-11-01T21:13:00",
+        "mes": "noodle",
+        "extra": {},
+    });
+    text.push_str(&msg.to_string());
+    text.push('\n');
+    std::fs::write(&p, text).unwrap();
+}
+
+pub fn sc_embedding_controls() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Embedding reply.".into()]);
+    let port = mock.port();
+    let (s, cfg) = launch_chat(
+        "interactembed",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_embedding_manager(cfg, port)),
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/embed");
+    check(
+        s.wait_for("1 Lorebooks", "embedding manager"),
+        "/embed opens the embedding manager",
+    );
+    check(
+        s.text().contains("2 Vector memory") && s.text().contains("Relative margin"),
+        "Lorebooks fields and both section tabs are visible",
+    );
+    s.capture("manager-embedding-lorebooks");
+
+    s.key("2");
+    check(
+        s.wait_for("not implemented yet", "embedding memory tab"),
+        "2 switches to the Vector memory tab",
+    );
+    s.key("1");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Relative margin") && s.text().contains("1 Lorebooks")
+        }),
+        "1 switches back to Lorebooks",
+    );
+    s.key("Tab");
+    check(
+        s.wait_for("not implemented yet", "Tab memory tab"),
+        "Tab switches to Vector memory",
+    );
+    s.key("BackTab");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Relative margin") && s.text().contains("1 Lorebooks")
+        }),
+        "BackTab switches back to Lorebooks",
+    );
+
+    // Query mode cycles and persists.
+    check(select_label(&s, "Query", true), "Query row selected");
+    check(
+        selected_line(&s).is_some_and(|l| l.contains("Latest message")),
+        "Query starts at Latest message",
+    );
+    s.key("Right");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            selected_line(&s).is_some_and(|l| l.contains("Recent window"))
+        }),
+        "Right switches Query to Recent window",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "query_mode: recent"),
+        "Recent window query_mode persisted",
+    );
+    s.key("Left");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            selected_line(&s).is_some_and(|l| l.contains("Latest message"))
+        }),
+        "Left switches Query back to Latest message",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "query_mode: latest"),
+        "Latest message query_mode persisted",
+    );
+
+    // Prefix mode: Auto -> Off -> Custom -> Off -> Auto.
+    check(select_label(&s, "Prefixes", true), "Prefixes row selected");
+    check(
+        selected_line(&s).is_some_and(|l| l.contains("Auto")),
+        "Prefixes starts at Auto",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Prefixes", "Off"),
+        "Right switches Prefixes to Off",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "prefix_mode: off"),
+        "prefix_mode off persisted",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Prefixes", "Custom"),
+        "Right switches Prefixes to Custom",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "prefix_mode: custom"),
+        "prefix_mode custom persisted",
+    );
+    s.key("Left");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            selected_line(&s).is_some_and(|l| l.contains("Prefixes") && l.contains("Off"))
+        }),
+        "Left returns Prefixes to Off",
+    );
+    s.key("Left");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            selected_line(&s).is_some_and(|l| l.contains("Prefixes") && l.contains("Auto"))
+        }),
+        "Left returns Prefixes to Auto",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "prefix_mode: auto"),
+        "prefix_mode auto persisted",
+    );
+
+    // Input type mode cycles and persists.
+    check(
+        select_label(&s, "Input type", true),
+        "Input type row selected",
+    );
+    check(
+        selected_line(&s).is_some_and(|l| l.contains("Auto")),
+        "Input type starts at Auto",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Input type", "On"),
+        "Right switches Input type to On",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "input_type: on"),
+        "input_type on persisted",
+    );
+    s.key("Left");
+    check(
+        wait_row(&s, "Input type", "Auto"),
+        "Left returns Input type to Auto",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "input_type: auto"),
+        "input_type auto persisted",
+    );
+
+    // Calibration report with absolute threshold.
+    s.key("t");
+    check(
+        s.wait_for("Embedding test", "calibration report"),
+        "t opens the calibration report",
+    );
+    let report = s.text();
+    check(
+        report.contains("Threshold: Min score 10%"),
+        "calibration shows the absolute threshold",
+    );
+    check(
+        report.contains("Query: noodle"),
+        "calibration embeds the latest chat query",
+    );
+    check(
+        report.contains("* 1. Rain lore") && report.contains("70.7%"),
+        "calibration shows top entry, score and qualifying marker",
+    );
+    check(
+        report.contains("Best: 70.7%") && report.contains("cutoff: 10.0%"),
+        "calibration shows best score and cutoff",
+    );
+    s.capture("dialog-embedding-calibration");
+    let requests = mock.gen_bodies("/v1/embeddings");
+    check(
+        requests
+            .iter()
+            .any(|b| b.get("input") == Some(&json!(["noodle"]))),
+        "calibration sent the latest message as the query",
+    );
+    check(
+        requests.iter().any(|b| {
+            b.get("input").and_then(Value::as_array).is_some_and(|a| {
+                a.iter().any(|v| {
+                    v.as_str() == Some("Rain lore: SEMANTIC-CAL-9: Tarpi serves noodle soup.")
+                })
+            })
+        }),
+        "calibration sent the enriched entry text",
+    );
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Relative margin") && s.text().contains("1 Lorebooks")
+        }),
+        "Esc closes the report back to the embedding form",
+    );
+
+    // Relative margin mode and its calibration threshold.
+    s.key("End");
+    check(
+        wait_until(Duration::from_secs(5), || has_selected(&s, "Timeout")),
+        "End selects the last row",
+    );
+    check(
+        select_label(&s, "Relative margin", false),
+        "Relative margin row selected",
+    );
+    check(
+        selected_line(&s).is_some_and(|l| l.contains("Relative margin") && l.contains("0%")),
+        "Relative margin starts at 0%",
+    );
+    s.key("Right");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            selected_line(&s).is_some_and(|l| l.contains("Relative margin") && l.contains("5%"))
+        }),
+        "Right steps Relative margin to 5%",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "margin: 5"),
+        "margin 5 persisted",
+    );
+    s.key("t");
+    check(
+        s.wait_for("Embedding test", "relative calibration report"),
+        "t reopens the calibration report",
+    );
+    let relative = s.text();
+    check(
+        relative.contains("Threshold: relative margin 5% (Min score ignored)"),
+        "calibration shows relative margin mode",
+    );
+    check(
+        relative.contains("Best: 70.7%") && relative.contains("cutoff: 65.7%"),
+        "calibration computes the relative cutoff from the best score",
+    );
+    s.key("Esc");
+    wait_for_state(&s, Duration::from_secs(5), || {
+        s.text().contains("Relative margin") && s.text().contains("1 Lorebooks")
+    });
+    s.key("Left");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            selected_line(&s).is_some_and(|l| l.contains("Relative margin") && l.contains("0%"))
+        }),
+        "Left returns Relative margin to 0%",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "margin: 0"),
+        "margin 0 persisted",
+    );
+
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back to chat after embedding"),
+        "q leaves the embedding manager",
+    );
+    type_line(&s, "/embedding");
+    check(
+        s.wait_for("1 Lorebooks", "embedding full command"),
+        "/embedding opens the embedding manager too",
+    );
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back after embedding full"),
+        "/embedding closes back to chat",
+    );
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("interact_api_controls", sc_api_controls),
@@ -2897,6 +3210,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_note_memory_pickers", sc_note_memory_pickers),
         ("interact_persona_card_forms", sc_persona_card_forms),
         ("interact_lore_controls", sc_lore_controls),
+        ("interact_embedding_controls", sc_embedding_controls),
         ("interact_chat_mouse_keys", sc_chat_mouse_keys),
         (
             "interact_search_and_button_hover",

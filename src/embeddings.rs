@@ -3,13 +3,16 @@
 //! This module only talks to an OpenAI-compatible `/v1/embeddings` endpoint.
 //! It is deliberately independent of the chat connection and of vector memory:
 //! lorebook entries keep their normal keyword/constant triggers, and when
-//! embeddings are enabled an entry can also fire when its content is close in
-//! meaning to the recent chat messages.
+//! embeddings are enabled an entry can also fire when its enriched content is
+//! close in meaning to the current chat turn.
 //!
 //! Settings live in `~/.config/tarpi/embeddings.yaml` and are edited from the
-//! `/embedding` window (`/embed` shorthand). Vectors are cached in memory by
-//! `(endpoint, model, text)`; an unavailable or failing endpoint simply leaves
-//! keyword matching in place.
+//! `/embedding` window (`/embed` shorthand). Entry and prompt-query vectors are
+//! cached in memory (LRU, shared `Arc` arrays) by endpoint + model + role +
+//! prefix + input type + final enriched/chunk text. `/embedding` calibration
+//! still sends its query directly to test the endpoint. An unavailable or
+//! failing endpoint simply leaves keyword matching in place and the main chat
+//! shows why.
 
 use crate::character::Character;
 use crate::chat;
@@ -19,17 +22,74 @@ use crate::services::Services;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::borrow::Cow;
+use std::collections::hash_map::Entry as MapEntry;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// Longest text sent per input, in characters. Embedding models usually have
-/// a short context; longer lorebook entries are represented by their beginning.
+/// Longest unchunked entry / query tail sent per input, in characters.
 pub const MAX_EMBED_CHARS: usize = 2000;
 /// Inputs per HTTP request (big books are split into batches).
 const BATCH_SIZE: usize = 64;
-/// How many recent messages can form the semantic query.
+/// How many recent messages can form a `Recent window` semantic query.
 const MAX_QUERY_MESSAGES: usize = 32;
+/// Long entries are split into roughly this many characters (the chunker aims
+/// under `ENTRY_CHUNK_MAX`) with about 15% overlap.
+const ENTRY_CHUNK_TARGET: usize = 800;
+const ENTRY_CHUNK_MAX: usize = 1000;
+const ENTRY_CHUNK_OVERLAP: usize = 120;
+/// Qwen3-Embedding is instruction-aware: put a retrieval instruction on the
+/// query only, documents stay bare (see the model card).
+pub const QWEN3_QUERY_PREFIX: &str =
+    "Instruct: Given a chat message, retrieve relevant lorebook entries.\nQuery: ";
+/// How many top entry scores the calibration report keeps for the UI.
+const CALIBRATION_TOP: usize = 8;
+/// Maximum cached embedding vectors (entry chunks + query vectors).
+const EMBEDDING_CACHE_LIMIT: usize = 4096;
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// What the semantic query is built from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryMode {
+    /// The latest non-system message, with special handling for continue and
+    /// empty-send prompts.
+    #[default]
+    Latest,
+    /// The previous behavior: join the recent scan-depth window.
+    Recent,
+}
+
+/// Whether model-specific query/document prefixes are used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PrefixMode {
+    /// Detect known model families (E5, Nomic, Qwen3); none for the rest.
+    #[default]
+    Auto,
+    /// No text prefixes.
+    Off,
+    /// Use the user's `query_prefix` / `entry_prefix` fields verbatim.
+    Custom,
+}
+
+/// When to send the OpenAI/OpenRouter `input_type` request field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InputTypeMode {
+    /// On OpenRouter endpoints, for model families that use query/document
+    /// task types (Cohere, Perplexity v2, Gemini, Voyage).
+    #[default]
+    Auto,
+    /// Always send the model's query/document input type, defaulting to
+    /// `search_query` / `search_document` for unknown models.
+    On,
+    /// Never send it.
+    Off,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,8 +103,22 @@ pub struct EmbeddingConfig {
     pub api_key: String,
     /// Embedding model name sent in the request.
     pub model: String,
+    /// Which chat text becomes the semantic query.
+    pub query_mode: QueryMode,
+    /// Whether model-specific query/document prefixes are used.
+    pub prefix_mode: PrefixMode,
+    /// Query-side prefix when `prefix_mode` is `custom`.
+    pub query_prefix: String,
+    /// Entry/document-side prefix when `prefix_mode` is `custom`.
+    pub entry_prefix: String,
+    /// Whether to send the `input_type` request field.
+    pub input_type: InputTypeMode,
     /// Minimum cosine similarity, in percent (0-100). Default 35.
+    /// 0 disables absolute-threshold semantic matching.
     pub min_score: usize,
+    /// Relative margin in percentage points; 0 uses `min_score` as an absolute
+    /// cutoff. Above 0, the best score anchors the cutoff (`best - margin`).
+    pub margin: usize,
     /// Most semantic-only entries a book may add per prompt. Default 3.
     pub results: usize,
     /// Request timeout in milliseconds. Default 5000.
@@ -58,7 +132,13 @@ impl Default for EmbeddingConfig {
             url: String::new(),
             api_key: String::new(),
             model: String::new(),
+            query_mode: QueryMode::Latest,
+            prefix_mode: PrefixMode::Auto,
+            query_prefix: String::new(),
+            entry_prefix: String::new(),
+            input_type: InputTypeMode::Auto,
             min_score: 35,
+            margin: 0,
             results: 3,
             timeout_ms: 5000,
         }
@@ -71,9 +151,14 @@ impl EmbeddingConfig {
         endpoint_url(&self.url)
     }
 
-    /// All required settings are present.
+    /// URL and model are present, whether or not matching is enabled.
+    pub fn configured(&self) -> bool {
+        !self.url.trim().is_empty() && !self.model.trim().is_empty()
+    }
+
+    /// All required settings are present and matching is switched on.
     pub fn ready(&self) -> bool {
-        self.enabled && !self.url.trim().is_empty() && !self.model.trim().is_empty()
+        self.enabled && self.configured()
     }
 
     fn to_yaml(&self) -> String {
@@ -132,48 +217,309 @@ pub fn save_config(cfg: &EmbeddingConfig) -> Result<()> {
     save_config_in(&crate::config::storage_root(), cfg)
 }
 
-/// In-memory vector cache shared by prompt jobs in one process. The key
-/// includes the endpoint, model, and text hash, so changing any of them
-/// naturally gets a fresh vector.
+/// Model-family query/document text prefixes. Prefixes belong to the model
+/// input contract and are never inferred for unknown families.
+pub fn auto_prefixes(model: &str) -> (&'static str, &'static str) {
+    let m = model.trim().to_lowercase();
+    let tokens: Vec<&str> = m
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.contains(&"e5") {
+        ("query: ", "passage: ")
+    } else if tokens.contains(&"nomic") {
+        ("search_query: ", "search_document: ")
+    } else if m.contains("qwen3") && (m.contains("embed") || tokens.contains(&"embedding")) {
+        (QWEN3_QUERY_PREFIX, "")
+    } else {
+        ("", "")
+    }
+}
+
+/// The actual prefixes used for a config: detected, disabled, or custom.
+pub fn effective_prefixes(cfg: &EmbeddingConfig) -> (String, String) {
+    match cfg.prefix_mode {
+        PrefixMode::Auto => {
+            let (q, e) = auto_prefixes(&cfg.model);
+            (q.to_string(), e.to_string())
+        }
+        PrefixMode::Off => (String::new(), String::new()),
+        PrefixMode::Custom => (cfg.query_prefix.clone(), cfg.entry_prefix.clone()),
+    }
+}
+
+fn is_openrouter_url(url: &str) -> bool {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.eq_ignore_ascii_case("openrouter.ai"))
+        })
+        .unwrap_or(false)
+}
+
+/// OpenRouter input_type values differ by provider. Perplexity v2 uses
+/// `query`/`document`; Cohere/Gemini/Voyage use
+/// `search_query`/`search_document`.
+fn input_type_values(model: &str) -> Option<(&'static str, &'static str)> {
+    let m = model.trim().to_lowercase();
+    if m.contains("pplx-embed-v2") {
+        Some(("query", "document"))
+    } else if m.starts_with("cohere/") || m.contains("gemini-embedding") || m.contains("voyage-") {
+        Some(("search_query", "search_document"))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+fn wants_input_type(cfg: &EmbeddingConfig) -> bool {
+    role_input_type(cfg, EmbedRole::Query).is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmbedRole {
+    Query,
+    Document,
+}
+
+impl EmbedRole {
+    fn label(self) -> &'static str {
+        match self {
+            EmbedRole::Query => "query",
+            EmbedRole::Document => "document",
+        }
+    }
+}
+
+fn role_prefix(cfg: &EmbeddingConfig, role: EmbedRole) -> String {
+    match cfg.prefix_mode {
+        PrefixMode::Auto => {
+            let (q, e) = auto_prefixes(&cfg.model);
+            match role {
+                EmbedRole::Query => q.to_string(),
+                EmbedRole::Document => e.to_string(),
+            }
+        }
+        PrefixMode::Off => String::new(),
+        PrefixMode::Custom => match role {
+            EmbedRole::Query => cfg.query_prefix.clone(),
+            EmbedRole::Document => cfg.entry_prefix.clone(),
+        },
+    }
+}
+
+fn role_input_type(cfg: &EmbeddingConfig, role: EmbedRole) -> Option<&'static str> {
+    if cfg.input_type == InputTypeMode::Off {
+        return None;
+    }
+    let auto = cfg.input_type == InputTypeMode::Auto;
+    if auto && !is_openrouter_url(&cfg.url) {
+        return None;
+    }
+    let values = input_type_values(&cfg.model);
+    if auto && values.is_none() {
+        return None;
+    }
+    let (query, document) = values.unwrap_or(("search_query", "search_document"));
+    Some(match role {
+        EmbedRole::Query => query,
+        EmbedRole::Document => document,
+    })
+}
+
+fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
+    let mut h = seed;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+fn hash_text(text: &str) -> u64 {
+    fnv1a(FNV_OFFSET, text.as_bytes())
+}
+
+fn hash_parts(parts: &[&str], seed: u64) -> u64 {
+    let mut h = seed;
+    for part in parts {
+        h = fnv1a(h, &(part.len() as u64).to_le_bytes());
+        h = fnv1a(h, part.as_bytes());
+    }
+    h
+}
+
+/// Fixed-size cache key: role/config scope hashes plus the final text hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    scope: u64,
+    scope_alt: u64,
+    text: u64,
+}
+
+/// Precomputed endpoint/prefix/input-type/cache scope for one embedding role.
+/// Building this once per batch avoids parsing the URL and allocating prefix
+/// and endpoint strings for every entry chunk.
+struct RoleSpec {
+    endpoint: String,
+    model: String,
+    prefix: String,
+    input_type: Option<&'static str>,
+    scope: CacheKey,
+}
+
+impl RoleSpec {
+    fn new(cfg: &EmbeddingConfig, role: EmbedRole) -> RoleSpec {
+        let endpoint = cfg.endpoint();
+        let model = cfg.model.trim().to_string();
+        let prefix = role_prefix(cfg, role);
+        let input_type = role_input_type(cfg, role);
+        let parts = [
+            endpoint.as_str(),
+            model.as_str(),
+            role.label(),
+            input_type.unwrap_or(""),
+            prefix.as_str(),
+        ];
+        let scope = CacheKey {
+            scope: hash_parts(&parts, FNV_OFFSET),
+            scope_alt: hash_parts(&parts, FNV_OFFSET ^ 0x9e37_79b9_7f4a_7c15),
+            text: 0,
+        };
+        RoleSpec {
+            endpoint,
+            model,
+            prefix,
+            input_type,
+            scope,
+        }
+    }
+
+    fn cache_key(&self, text: &str) -> CacheKey {
+        CacheKey {
+            text: hash_text(text),
+            ..self.scope
+        }
+    }
+}
+
+struct CacheEntry {
+    vector: Arc<[f32]>,
+    seq: u64,
+}
+
 #[derive(Default)]
+struct CacheState {
+    map: HashMap<CacheKey, CacheEntry>,
+    order: BTreeMap<u64, CacheKey>,
+    next_seq: u64,
+}
+
+/// In-memory vector cache shared by prompt jobs in one process. Keys combine a
+/// hashed role/config scope with the final enriched entry/chunk (or query)
+/// text, so changing endpoint, model, role, prefix, input type or text
+/// naturally gets a fresh vector. Vectors are shared as `Arc<[f32]>` so cache
+/// hits do not clone embedding arrays, and eviction is LRU instead of wiping
+/// the whole cache.
 pub struct EmbeddingCache {
-    map: Mutex<HashMap<String, Vec<f32>>>,
+    state: Mutex<CacheState>,
+    limit: usize,
+}
+
+impl Default for EmbeddingCache {
+    fn default() -> Self {
+        EmbeddingCache {
+            state: Mutex::new(CacheState::default()),
+            limit: EMBEDDING_CACHE_LIMIT,
+        }
+    }
 }
 
 impl EmbeddingCache {
-    fn get(&self, key: &str) -> Option<Vec<f32>> {
-        self.map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(key)
-            .cloned()
+    #[cfg(test)]
+    fn with_limit(limit: usize) -> EmbeddingCache {
+        EmbeddingCache {
+            state: Mutex::new(CacheState::default()),
+            limit: limit.max(1),
+        }
     }
 
-    fn put(&self, key: String, vector: Vec<f32>) {
-        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= 4096 && !map.contains_key(&key) {
-            map.clear();
+    fn get(&self, key: &CacheKey) -> Option<Arc<[f32]>> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let next_seq = st.next_seq.wrapping_add(1);
+        let (old_seq, vector) = {
+            let entry = st.map.get_mut(key)?;
+            let old = entry.seq;
+            entry.seq = next_seq;
+            (old, entry.vector.clone())
+        };
+        st.next_seq = next_seq;
+        st.order.remove(&old_seq);
+        st.order.insert(next_seq, *key);
+        Some(vector)
+    }
+
+    fn put(&self, key: CacheKey, vector: Arc<[f32]>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let next_seq = st.next_seq.wrapping_add(1);
+        st.next_seq = next_seq;
+        if st.map.contains_key(&key) {
+            let old_seq = {
+                let entry = st.map.get_mut(&key).expect("checked above");
+                let old = entry.seq;
+                entry.seq = next_seq;
+                entry.vector = vector;
+                old
+            };
+            st.order.remove(&old_seq);
+            st.order.insert(next_seq, key);
+            return;
         }
-        map.insert(key, vector);
+        let limit = self.limit.max(1);
+        while st.map.len() >= limit {
+            let Some((_, old_key)) = st.order.pop_first() else {
+                break;
+            };
+            st.map.remove(&old_key);
+        }
+        st.order.insert(next_seq, key);
+        st.map.insert(
+            key,
+            CacheEntry {
+                vector,
+                seq: next_seq,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .len()
     }
 }
 
 /// Precomputed semantic scores available to the synchronous prompt builder.
 #[derive(Clone, Debug, Default)]
 pub struct SemanticLore {
-    /// Normalized embedding of the recent chat query.
-    pub query: Vec<f32>,
-    /// Normalized entry vectors, keyed by [`content_key`] of the raw entry text.
-    pub vectors: HashMap<String, Vec<f32>>,
-    /// Minimum dot product (cosine similarity, vectors are unit length).
+    /// Best cosine score per raw entry content, keyed by [`content_key`].
+    pub scores: HashMap<u64, f32>,
+    /// Minimum absolute cosine score (fraction 0..=1) when `margin == 0`.
     pub min_score: f32,
+    /// Relative margin (fraction 0..=1); above 0 switches to best-score
+    /// anchored matching.
+    pub margin: f32,
     /// Maximum semantic-only entries added per book.
     pub max_results: usize,
 }
 
-/// Stable cache key for one lorebook entry's content.
-pub fn content_key(text: &str) -> String {
-    crate::mirror::hash_bytes(text.as_bytes())
+/// Stable cache key for one raw lorebook entry's content.
+pub fn content_key(text: &str) -> u64 {
+    hash_text(text)
 }
 
 /// Cosine similarity for two normalized vectors; `None` for missing or
@@ -189,31 +535,321 @@ pub fn similarity(a: &[f32], b: &[f32]) -> Option<f32> {
     out.is_finite().then_some(out)
 }
 
-fn truncate_embed(text: &str) -> String {
-    text.chars().take(MAX_EMBED_CHARS).collect()
+/// The score cutoff for one book. With `margin > 0`, matching is anchored on
+/// the best score (`best - margin`); otherwise `min_score` is the absolute
+/// cutoff. `None` means no semantic entry can qualify.
+pub fn threshold_cutoff(top: f32, min_score: f32, margin: f32) -> Option<f32> {
+    if !top.is_finite() || top <= 0.0 {
+        return None;
+    }
+    if margin > 0.0 {
+        Some((top - margin).max(0.0))
+    } else if min_score > 0.0 && top >= min_score {
+        Some(min_score)
+    } else {
+        None
+    }
 }
 
-/// Keep the newest text for the chat query: a long history can exceed the
-/// embedding input cap, and the latest messages matter most.
 fn truncate_embed_tail(text: &str) -> String {
     let mut chars: Vec<char> = text.chars().rev().take(MAX_EMBED_CHARS).collect();
     chars.reverse();
     chars.into_iter().collect()
 }
 
-/// The outcome of the `/embedding` screen's test request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+fn tail_chars(text: &str, n: usize) -> String {
+    let mut chars: Vec<char> = text.chars().rev().take(n).collect();
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+fn resolve_entry_macros<'a>(
+    text: &'a str,
+    user: &str,
+    char_name: &str,
+    persona: &str,
+) -> Cow<'a, str> {
+    if !text.contains("{{") && !text.contains('<') {
+        return Cow::Borrowed(text);
+    }
+    let named = crate::prompt::subst_display(text, user, char_name);
+    let with_persona = replace_simple_macro(&named, "persona", persona);
+    Cow::Owned(crate::prompt::strip_unknown_macros(&with_persona))
+}
+
+fn replace_simple_macro(text: &str, name: &str, value: &str) -> String {
+    if !text.contains("{{") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find("}}") {
+            Some(end) => {
+                let inner = &after[..end];
+                if inner.trim().eq_ignore_ascii_case(name) {
+                    out.push_str(value);
+                } else {
+                    out.push_str("{{");
+                    out.push_str(inner);
+                    out.push_str("}}");
+                }
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn entry_header(title: &str, keys: &[String]) -> String {
+    let title = title.trim();
+    let mut seen: Vec<String> = Vec::new();
+    let mut clean = Vec::new();
+    for key in keys {
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let lower = key.to_lowercase();
+        if !seen.contains(&lower) {
+            seen.push(lower);
+            clean.push(key.to_string());
+        }
+        if clean.len() >= 6 {
+            break;
+        }
+    }
+    let raw = match (title.is_empty(), clean.is_empty()) {
+        (false, false) => format!("{title} — {}: ", clean.join(", ")),
+        (false, true) => format!("{title}: "),
+        (true, false) => format!("{}: ", clean.join(", ")),
+        (true, true) => String::new(),
+    };
+    raw.chars().take(240).collect()
+}
+
+fn entry_label(entry: &crate::lorebook::Entry) -> String {
+    let title = entry.title.trim();
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    if let Some(key) = entry.keys.iter().find(|k| !k.trim().is_empty()) {
+        return key.trim().to_string();
+    }
+    let line = entry
+        .content
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    line.chars().take(48).collect()
+}
+
+fn entry_embed_chunks(
+    entry: &crate::lorebook::Entry,
+    user: &str,
+    char_name: &str,
+    persona: &str,
+) -> Vec<String> {
+    let content = resolve_entry_macros(&entry.content, user, char_name, persona);
+    let header = entry_header(&entry.title, &entry.keys);
+    let whole_limit = MAX_EMBED_CHARS.saturating_sub(header.chars().count());
+    if content.chars().count() <= whole_limit {
+        let mut out = String::with_capacity(header.len() + content.len());
+        out.push_str(&header);
+        out.push_str(content.as_ref());
+        vec![out]
+    } else {
+        chunk_text_with_limit(content.as_ref(), whole_limit)
+            .into_iter()
+            .map(|chunk| {
+                let mut out = String::with_capacity(header.len() + chunk.len());
+                out.push_str(&header);
+                out.push_str(&chunk);
+                out
+            })
+            .collect()
+    }
+}
+
+fn split_lines_keep(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in text.chars() {
+        cur.push(c);
+        if c == '\n' {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn hard_split_chars(s: &str, target: usize) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let target = target.max(1);
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let mut end = (start + target).min(chars.len());
+        if end < chars.len() {
+            let floor = start + target.saturating_sub(80);
+            if let Some(pos) = (floor..end).rev().find(|&i| chars[i].is_whitespace()) {
+                let cut = pos + 1;
+                if cut > start {
+                    end = cut;
+                }
+            }
+        }
+        let chunk: String = chars[start..end].iter().collect();
+        if !chunk.trim().is_empty() {
+            out.push(chunk);
+        }
+        if end <= start {
+            break;
+        }
+        start = end;
+    }
+    if out.is_empty() {
+        out.push(s.to_string());
+    }
+    out
+}
+
+fn split_sentences(line: &str, target: usize) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for i in 0..chars.len() {
+        if matches!(chars[i], '.' | '!' | '?') {
+            let mut j = i + 1;
+            if j < chars.len() && matches!(chars[j], '"' | '\'' | '\u{201d}' | '\u{2019}' | ')') {
+                j += 1;
+            }
+            let boundary = j >= chars.len() || chars[j].is_whitespace();
+            if boundary && j > start {
+                let seg: String = chars[start..j].iter().collect();
+                if seg.chars().count() > target {
+                    out.extend(hard_split_chars(&seg, target));
+                } else {
+                    out.push(seg);
+                }
+                start = j;
+            }
+        }
+    }
+    if start < chars.len() {
+        let seg: String = chars[start..].iter().collect();
+        if seg.chars().count() > target {
+            out.extend(hard_split_chars(&seg, target));
+        } else {
+            out.push(seg);
+        }
+    }
+    if out.is_empty() {
+        out.push(line.to_string());
+    }
+    out
+}
+
+/// Chunk a long entry by lines/paragraphs/sentences around `ENTRY_CHUNK_TARGET`
+/// with about 15% overlap; short entries stay whole.
+#[cfg(test)]
+fn chunk_text(text: &str) -> Vec<String> {
+    chunk_text_with_limit(text, MAX_EMBED_CHARS)
+}
+
+fn chunk_text_with_limit(text: &str, max_whole: usize) -> Vec<String> {
+    if text.chars().count() <= max_whole {
+        return vec![text.to_string()];
+    }
+    let mut units = Vec::new();
+    for line in split_lines_keep(text) {
+        if line.chars().count() > ENTRY_CHUNK_TARGET {
+            units.extend(split_sentences(&line, ENTRY_CHUNK_TARGET));
+        } else if !line.is_empty() {
+            units.push(line);
+        }
+    }
+    let mut chunks = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0usize;
+    for unit in units {
+        let ulen = unit.chars().count();
+        if ulen == 0 {
+            continue;
+        }
+        if cur_len > 0 && cur_len + ulen > ENTRY_CHUNK_MAX {
+            let emitted = cur.clone();
+            chunks.push(emitted.clone());
+            let overlap = tail_chars(&emitted, ENTRY_CHUNK_OVERLAP);
+            cur_len = overlap.chars().count();
+            cur = overlap;
+        }
+        cur.push_str(&unit);
+        cur_len += ulen;
+    }
+    if !cur.trim().is_empty() {
+        chunks.push(cur);
+    }
+    if chunks.is_empty() {
+        chunks.push(text.to_string());
+    }
+    chunks
+}
+
+/// A snapshot of the chat context used for semantic matching or calibration.
+#[derive(Clone, Debug, Default)]
+pub struct EmbeddingProbe {
+    pub avatar: String,
+    pub ch: Character,
+    pub user_name: String,
+    pub persona: String,
+    pub history: Vec<chat::Message>,
+    pub continue_text: Option<String>,
+    pub empty_send: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddingScore {
+    pub title: String,
+    /// Cosine similarity (fraction; display as percent).
+    pub score: f32,
+}
+
+/// The outcome of the `/embedding` screen's test/calibration request.
+#[derive(Debug, Clone, PartialEq)]
 pub struct EmbeddingTestResult {
     pub dimensions: usize,
     pub elapsed_ms: u128,
+    pub query: String,
+    pub threshold: usize,
+    pub margin: usize,
+    /// Effective score cutoff from the top score (fraction), when any entry
+    /// could qualify under the current threshold/margin.
+    pub cutoff: Option<f32>,
+    pub entries: usize,
+    /// Top entries by score, highest first.
+    pub scores: Vec<EmbeddingScore>,
 }
 
-/// Test the configured endpoint with one tiny input (used by `t` in the
-/// `/embedding` window). This does not require `enabled`: checking the URL,
-/// key and model before switching it on is useful.
-pub async fn test_endpoint(
-    http: &reqwest::Client,
+/// Test the configured endpoint and show how the active lorebook entries
+/// score against the current chat's semantic query. Works even when matching
+/// is switched off.
+pub async fn calibrate(
+    services: &Services,
     cfg: &EmbeddingConfig,
+    probe: Option<&EmbeddingProbe>,
 ) -> Result<EmbeddingTestResult, String> {
     if cfg.url.trim().is_empty() {
         return Err("set URL first".to_string());
@@ -221,17 +857,101 @@ pub async fn test_endpoint(
     if cfg.model.trim().is_empty() {
         return Err("set model first".to_string());
     }
-    let started = std::time::Instant::now();
-    let mut vectors =
-        embed_texts(http, cfg, &["tarpi embedding connection test".to_string()]).await?;
-    let dimensions = vectors
-        .pop()
-        .map(|v| v.len())
-        .filter(|n| *n > 0)
+    let started = Instant::now();
+    let collected = if let Some(probe) = probe {
+        let probe = probe.clone();
+        let query_mode = cfg.query_mode;
+        match tokio::task::spawn_blocking(move || collect_request(probe, query_mode, true)).await {
+            Ok(c) => c,
+            Err(e) => {
+                return Err(format!(
+                    "embedding task {}",
+                    crate::services::describe_join_failure(e)
+                ))
+            }
+        }
+    } else {
+        Collected::default()
+    };
+    let query = collected
+        .query
+        .filter(|q| !q.trim().is_empty())
+        .unwrap_or_else(|| "tarpi embedding connection test".to_string());
+    let query_input = truncate_embed_tail(&query);
+    let entries = collected.entries;
+    let entries_count = entries.len();
+    let mut flat = Vec::new();
+    let mut spans = Vec::with_capacity(entries.len());
+    let mut labels = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let start = flat.len();
+        flat.extend(entry.chunks);
+        spans.push((start, flat.len()));
+        labels.push(entry.label);
+    }
+    // Calibration always sends the query directly (never from cache) so a
+    // repeated `t` still verifies the endpoint, auth and model.
+    let (query_vectors, vectors) = tokio::try_join!(
+        embed_texts_role(
+            &services.http,
+            cfg,
+            std::slice::from_ref(&query_input),
+            EmbedRole::Query,
+        ),
+        embed_cached(
+            &services.http,
+            &services.embeddings,
+            cfg,
+            EmbedRole::Document,
+            &flat,
+        )
+    )?;
+    let query_vector = query_vectors
+        .into_iter()
+        .next()
         .ok_or_else(|| "embedding response had no vector".to_string())?;
+    let dimensions = query_vector.len();
+    if let Some(vector) = vectors.iter().find(|v| v.len() != query_vector.len()) {
+        return Err(format!(
+            "embedding dimensions do not match: query has {}, entry has {}",
+            query_vector.len(),
+            vector.len()
+        ));
+    }
+    let mut scores: Vec<EmbeddingScore> = labels
+        .into_iter()
+        .zip(spans)
+        .filter_map(|(label, (start, end))| {
+            let best = vectors[start..end]
+                .iter()
+                .filter_map(|v| similarity(&query_vector, v.as_ref()))
+                .fold(f32::NEG_INFINITY, f32::max);
+            best.is_finite().then_some(EmbeddingScore {
+                title: label,
+                score: best,
+            })
+        })
+        .collect();
+    scores.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.title.cmp(&b.title))
+    });
+    let min_score = (cfg.min_score.min(100) as f32) / 100.0;
+    let margin = (cfg.margin.min(100) as f32) / 100.0;
+    let top = scores.first().map(|s| s.score).unwrap_or(0.0);
+    let cutoff = threshold_cutoff(top, min_score, margin);
+    scores.truncate(CALIBRATION_TOP);
     Ok(EmbeddingTestResult {
         dimensions,
         elapsed_ms: started.elapsed().as_millis(),
+        query,
+        threshold: cfg.min_score,
+        margin: cfg.margin,
+        cutoff,
+        entries: entries_count,
+        scores,
     })
 }
 
@@ -242,25 +962,18 @@ pub async fn test_endpoint(
 pub async fn prepare(
     services: &Services,
     cfg: &EmbeddingConfig,
-    avatar: &str,
-    ch: &Character,
-    history: &[chat::Message],
-    continue_text: Option<&str>,
+    probe: EmbeddingProbe,
 ) -> Result<Option<SemanticLore>, String> {
     if !cfg.ready() {
         return Ok(None);
     }
-    let avatar = avatar.to_string();
-    let ch = ch.clone();
-    let history = history.to_vec();
-    let continue_text = continue_text.map(str::to_string);
+    let query_mode = cfg.query_mode;
     let collected = match tokio::task::spawn_blocking(move || {
-        collect_request(&avatar, &ch, &history, continue_text.as_deref())
+        collect_request(probe, query_mode, false)
     })
     .await
     {
-        Ok(Some(collected)) => collected,
-        Ok(None) => return Ok(None),
+        Ok(c) => c,
         Err(e) => {
             return Err(format!(
                 "embedding task {}",
@@ -268,140 +981,300 @@ pub async fn prepare(
             ))
         }
     };
-
-    let entry_inputs: Vec<String> = collected
-        .entries
-        .iter()
-        .map(|e| truncate_embed(e))
-        .collect();
-    let entry_vectors =
-        embed_cached(&services.http, &services.embeddings, cfg, &entry_inputs).await?;
-    let query_input = truncate_embed_tail(&collected.query);
-    let query = embed_texts(&services.http, cfg, std::slice::from_ref(&query_input))
-        .await?
+    let Collected { query, entries } = collected;
+    let Some(query) = query.filter(|q| !q.trim().is_empty()) else {
+        return Ok(None);
+    };
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut flat = Vec::new();
+    let mut spans = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let start = flat.len();
+        flat.extend(entry.chunks);
+        spans.push((entry.key, start, flat.len()));
+    }
+    let query_input = truncate_embed_tail(&query);
+    let query_texts = [query_input];
+    // Embedding the query is cached for prompt work, so `/prompt` previews,
+    // regenerations and swipes on the same message avoid a second HTTP call.
+    // On a first run, document and query requests overlap.
+    let (vectors, query_vectors) = tokio::try_join!(
+        embed_cached(
+            &services.http,
+            &services.embeddings,
+            cfg,
+            EmbedRole::Document,
+            &flat,
+        ),
+        embed_cached(
+            &services.http,
+            &services.embeddings,
+            cfg,
+            EmbedRole::Query,
+            &query_texts,
+        )
+    )?;
+    let query_vector = query_vectors
         .into_iter()
         .next()
         .ok_or_else(|| "embedding response had no vector".to_string())?;
-
-    let mut vectors = HashMap::new();
-    for (content, vector) in collected.entries.into_iter().zip(entry_vectors) {
-        vectors.insert(content_key(&content), vector);
+    if let Some(vector) = vectors.iter().find(|v| v.len() != query_vector.len()) {
+        return Err(format!(
+            "embedding dimensions do not match: query has {}, entry has {}",
+            query_vector.len(),
+            vector.len()
+        ));
+    }
+    let mut scores = HashMap::new();
+    for (key, start, end) in spans {
+        let best = vectors[start..end]
+            .iter()
+            .filter_map(|v| similarity(query_vector.as_ref(), v.as_ref()))
+            .fold(f32::NEG_INFINITY, f32::max);
+        if best.is_finite() {
+            scores.insert(key, best);
+        }
     }
     Ok(Some(SemanticLore {
-        query,
-        vectors,
+        scores,
         min_score: (cfg.min_score.min(100) as f32) / 100.0,
+        margin: (cfg.margin.min(100) as f32) / 100.0,
         max_results: cfg.results,
     }))
 }
 
+#[derive(Default)]
 struct Collected {
-    query: String,
-    entries: Vec<String>,
+    query: Option<String>,
+    entries: Vec<CollectedEntry>,
 }
 
-/// Gather the active books' non-constant entries and the recent query text.
-/// Runs on a blocking thread because the active lorebook files are on disk.
-fn collect_request(
-    avatar: &str,
-    ch: &Character,
+struct CollectedEntry {
+    key: u64,
+    label: String,
+    chunks: Vec<String>,
+}
+
+/// Snapshot only the history messages the semantic query can use. For
+/// `Latest` this is at most the latest non-system message and the last
+/// assistant message (for empty-send/blank-continue fallbacks); for `Recent`
+/// it is the last [`MAX_QUERY_MESSAGES`] non-system messages. This avoids
+/// cloning a long chat history into every prompt's embedding probe.
+pub fn probe_history(
+    history: &[chat::Message],
+    mode: QueryMode,
+    continue_text: Option<&str>,
+    empty_send: bool,
+) -> Vec<chat::Message> {
+    match mode {
+        QueryMode::Latest => {
+            if continue_text.is_some_and(|t| !t.trim().is_empty()) {
+                return Vec::new();
+            }
+            let blank_continue = continue_text.is_some();
+            let mut last = None;
+            let mut last_assistant = None;
+            for (i, m) in history.iter().enumerate().rev() {
+                if chat::is_system(m) {
+                    continue;
+                }
+                if last.is_none() {
+                    last = Some(i);
+                }
+                if last_assistant.is_none() && !chat::is_user(m) {
+                    last_assistant = Some(i);
+                }
+                if last.is_some() && last_assistant.is_some() {
+                    break;
+                }
+            }
+            if blank_continue {
+                return last_assistant
+                    .map(|i| vec![history[i].clone()])
+                    .unwrap_or_default();
+            }
+            if empty_send {
+                let mut idxs: Vec<usize> = [last, last_assistant].into_iter().flatten().collect();
+                idxs.sort_unstable();
+                idxs.dedup();
+                return idxs.into_iter().map(|i| history[i].clone()).collect();
+            }
+            last.map(|i| vec![history[i].clone()]).unwrap_or_default()
+        }
+        QueryMode::Recent => {
+            let mut tail: Vec<chat::Message> = history
+                .iter()
+                .rev()
+                .filter(|m| !chat::is_system(m))
+                .take(MAX_QUERY_MESSAGES)
+                .cloned()
+                .collect();
+            tail.reverse();
+            tail
+        }
+    }
+}
+
+/// Build the semantic query text for one request. `Latest` handles normal
+/// replies, `/continue`, and empty sends separately; `Recent` keeps the older
+/// scan-window behavior.
+fn build_query(
     history: &[chat::Message],
     continue_text: Option<&str>,
-) -> Option<Collected> {
-    let standalone = crate::lorestore::active_books(avatar);
-    let card_copied = crate::lorestore::replaces_card_book(avatar);
+    empty_send: bool,
+    mode: QueryMode,
+    max_scan_depth: Option<usize>,
+) -> Option<String> {
+    let non_system = || history.iter().filter(|m| !chat::is_system(m));
+    match mode {
+        QueryMode::Recent => {
+            let depth = max_scan_depth?;
+            if depth == 0 {
+                return None;
+            }
+            let mut messages: Vec<&str> = non_system().map(chat::mes).collect();
+            if let Some(text) = continue_text.filter(|t| !t.trim().is_empty()) {
+                messages.push(text);
+            }
+            if messages.is_empty() {
+                return None;
+            }
+            let take = depth.min(MAX_QUERY_MESSAGES);
+            let from = messages.len().saturating_sub(take);
+            let query = messages[from..].join("\n");
+            (!query.trim().is_empty()).then_some(query)
+        }
+        QueryMode::Latest => {
+            let last_assistant = || {
+                non_system()
+                    .rev()
+                    .find(|m| !chat::is_user(m))
+                    .map(chat::mes)
+            };
+            let latest = || non_system().next_back().map(chat::mes);
+            let query = if let Some(cont) = continue_text {
+                // `continue_text` is the assistant message being continued,
+                // already removed from `history` by the prompt snapshot. Do
+                // not pull in an earlier assistant reply from `history`.
+                let cont = cont.trim();
+                if !cont.is_empty() {
+                    cont.to_string()
+                } else {
+                    last_assistant().unwrap_or_default().trim().to_string()
+                }
+            } else if empty_send {
+                let assistant = last_assistant().unwrap_or_default();
+                if assistant.trim().is_empty() {
+                    latest().unwrap_or_default().to_string()
+                } else {
+                    assistant.to_string()
+                }
+            } else {
+                latest().unwrap_or("").to_string()
+            };
+            (!query.trim().is_empty()).then_some(query)
+        }
+    }
+}
+
+/// Gather the active books' non-constant entries and the semantic query text.
+/// Runs on a blocking thread because the active lorebook files are on disk.
+fn collect_request(probe: EmbeddingProbe, query_mode: QueryMode, labels: bool) -> Collected {
+    let standalone = crate::lorestore::active_books(&probe.avatar);
+    let card_copied = crate::lorestore::replaces_card_book(&probe.avatar);
     let mut books: Vec<&Lorebook> = Vec::new();
-    if let Some(book) = &ch.lorebook {
+    if let Some(book) = &probe.ch.lorebook {
         if !card_copied {
             books.push(book);
         }
     }
     books.extend(standalone.iter());
-    if books.is_empty() {
-        return None;
-    }
-    let max_depth = books
-        .iter()
-        .map(|b| b.scan_depth)
-        .filter(|d| *d > 0)
-        .max()?;
-    let mut messages: Vec<&str> = history
-        .iter()
-        .filter(|m| !chat::is_system(m))
-        .map(chat::mes)
-        .collect();
-    if let Some(t) = continue_text {
-        messages.push(t);
-    }
-    let take = max_depth.min(MAX_QUERY_MESSAGES);
-    let from = messages.len().saturating_sub(take);
-    let query = messages[from..].join("\n");
-    if query.trim().is_empty() {
-        return None;
-    }
-
-    let mut seen = HashSet::new();
+    let max_depth = books.iter().map(|b| b.scan_depth).filter(|d| *d > 0).max();
+    let query = build_query(
+        &probe.history,
+        probe.continue_text.as_deref(),
+        probe.empty_send,
+        query_mode,
+        max_depth,
+    );
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut entries = Vec::new();
-    for book in books {
+    for book in books.iter().copied() {
         for entry in &book.entries {
             if entry.constant || entry.content.trim().is_empty() {
                 continue;
             }
-            if seen.insert(entry.content.clone()) {
-                entries.push(entry.content.clone());
+            if seen.insert(entry.content.as_str()) {
+                let chunks =
+                    entry_embed_chunks(entry, &probe.user_name, &probe.ch.name, &probe.persona);
+                if !chunks.is_empty() {
+                    entries.push(CollectedEntry {
+                        key: content_key(&entry.content),
+                        label: if labels {
+                            entry_label(entry)
+                        } else {
+                            String::new()
+                        },
+                        chunks,
+                    });
+                }
             }
         }
     }
-    if entries.is_empty() {
-        return None;
-    }
-    Some(Collected { query, entries })
-}
-
-fn cache_key(cfg: &EmbeddingConfig, text: &str) -> String {
-    format!(
-        "{}\0{}\0{}",
-        cfg.endpoint(),
-        cfg.model.trim(),
-        crate::mirror::hash_bytes(text.as_bytes())
-    )
+    Collected { query, entries }
 }
 
 async fn embed_cached(
     http: &reqwest::Client,
     cache: &EmbeddingCache,
     cfg: &EmbeddingConfig,
+    role: EmbedRole,
     texts: &[String],
-) -> Result<Vec<Vec<f32>>, String> {
+) -> Result<Vec<Arc<[f32]>>, String> {
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let mut out: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
-    let mut misses: Vec<(usize, usize, String)> = Vec::new();
-    let mut miss_texts: Vec<String> = Vec::new();
-    let mut miss_pos: HashMap<String, usize> = HashMap::new();
+    let spec = RoleSpec::new(cfg, role);
+    let mut out: Vec<Option<Arc<[f32]>>> = vec![None; texts.len()];
+    let mut miss_texts: Vec<&str> = Vec::new();
+    let mut key_to_miss: HashMap<CacheKey, usize> = HashMap::new();
+    let mut pending: Vec<(usize, usize)> = Vec::new();
     for (i, text) in texts.iter().enumerate() {
-        let key = cache_key(cfg, text);
+        let key = spec.cache_key(text);
         if let Some(v) = cache.get(&key) {
             out[i] = Some(v);
-        } else if let Some(&m) = miss_pos.get(&key) {
-            misses.push((i, m, key));
-        } else {
-            let m = miss_texts.len();
-            miss_pos.insert(key.clone(), m);
-            miss_texts.push(text.clone());
-            misses.push((i, m, key));
+            continue;
+        }
+        match key_to_miss.entry(key) {
+            MapEntry::Occupied(e) => pending.push((i, *e.get())),
+            MapEntry::Vacant(e) => {
+                let m = miss_texts.len();
+                e.insert(m);
+                miss_texts.push(text.as_str());
+                pending.push((i, m));
+            }
         }
     }
     if !miss_texts.is_empty() {
-        let got = embed_texts(http, cfg, &miss_texts).await?;
-        for (i, m, key) in misses {
-            let vector = got
+        let got = embed_texts_spec(http, cfg, &spec, &miss_texts).await?;
+        if got.len() != miss_texts.len() {
+            return Err("embedding response missing".to_string());
+        }
+        let vectors: Vec<Arc<[f32]>> = got
+            .into_iter()
+            .map(|v| Arc::<[f32]>::from(v.into_boxed_slice()))
+            .collect();
+        for (key, m) in key_to_miss {
+            let vector = vectors
                 .get(m)
                 .cloned()
                 .ok_or_else(|| "embedding response missing".to_string())?;
-            cache.put(key, vector.clone());
-            out[i] = Some(vector);
+            cache.put(key, vector);
+        }
+        for (i, m) in pending {
+            out[i] = vectors.get(m).cloned();
         }
     }
     out.into_iter()
@@ -410,24 +1283,38 @@ async fn embed_cached(
         .collect::<Result<Vec<_>, _>>()
 }
 
-/// Send texts to the configured endpoint and parse the returned vectors.
-pub async fn embed_texts(
+/// Send texts to the configured endpoint using a precomputed role spec: apply
+/// the role prefix and optional `input_type`, then parse the returned vectors.
+async fn embed_texts_spec(
     http: &reqwest::Client,
     cfg: &EmbeddingConfig,
-    texts: &[String],
+    spec: &RoleSpec,
+    texts: &[&str],
 ) -> Result<Vec<Vec<f32>>, String> {
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let endpoint = cfg.endpoint();
+    let prepared: Vec<Cow<'_, str>> = texts
+        .iter()
+        .map(|text| {
+            if spec.prefix.is_empty() {
+                Cow::Borrowed(*text)
+            } else {
+                Cow::Owned(format!("{}{}", spec.prefix, text))
+            }
+        })
+        .collect();
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(100, 120_000));
-    let mut out = Vec::with_capacity(texts.len());
-    for chunk in texts.chunks(BATCH_SIZE) {
-        let body = json!({
-            "model": cfg.model.trim(),
+    let mut out = Vec::with_capacity(prepared.len());
+    for chunk in prepared.chunks(BATCH_SIZE) {
+        let mut body = json!({
+            "model": spec.model.as_str(),
             "input": chunk,
         });
-        let mut req = http.post(&endpoint).timeout(timeout).json(&body);
+        if let Some(kind) = spec.input_type {
+            body["input_type"] = json!(kind);
+        }
+        let mut req = http.post(&spec.endpoint).timeout(timeout).json(&body);
         let key = cfg.api_key.trim();
         if !key.is_empty() {
             req = req.bearer_auth(key);
@@ -455,6 +1342,32 @@ pub async fn embed_texts(
         out.extend(parse_embeddings_response(&value, chunk.len())?);
     }
     Ok(out)
+}
+
+/// Send texts to the configured endpoint without reading or writing the cache.
+async fn embed_texts_role(
+    http: &reqwest::Client,
+    cfg: &EmbeddingConfig,
+    texts: &[String],
+    role: EmbedRole,
+) -> Result<Vec<Vec<f32>>, String> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let spec = RoleSpec::new(cfg, role);
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    embed_texts_spec(http, cfg, &spec, &refs).await
+}
+
+/// Send query texts to the configured endpoint (test-friendly wrapper; prompt
+/// code uses the role-aware path).
+#[cfg(test)]
+pub async fn embed_texts(
+    http: &reqwest::Client,
+    cfg: &EmbeddingConfig,
+    texts: &[String],
+) -> Result<Vec<Vec<f32>>, String> {
+    embed_texts_role(http, cfg, texts, EmbedRole::Query).await
 }
 
 fn error_detail(body: &str) -> String {
@@ -559,7 +1472,13 @@ mod tests {
             url: "http://127.0.0.1:8081/v1".into(),
             api_key: "secret".into(),
             model: "nomic-embed-text".into(),
+            query_mode: QueryMode::Recent,
+            prefix_mode: PrefixMode::Custom,
+            query_prefix: "query: ".into(),
+            entry_prefix: "passage: ".into(),
+            input_type: InputTypeMode::Off,
             min_score: 42,
+            margin: 7,
             results: 5,
             timeout_ms: 2500,
         };
@@ -569,78 +1488,409 @@ mod tests {
     }
 
     #[test]
-    fn query_cap_keeps_the_newest_text() {
-        let text = format!("{}latest", "a".repeat(MAX_EMBED_CHARS));
-        let tail = truncate_embed_tail(&text);
-        assert_eq!(tail.chars().count(), MAX_EMBED_CHARS);
-        assert!(tail.ends_with("latest"));
-        assert_eq!(truncate_embed(&text).chars().count(), MAX_EMBED_CHARS);
-        assert!(!truncate_embed(&text).ends_with("latest"));
-        assert_eq!(truncate_embed_tail("short"), "short");
+    fn old_config_defaults_new_fields() {
+        let cfg = parse_config(
+            "enabled: true\nurl: http://127.0.0.1:8081/v1\nmodel: nomic-embed-text\nmin_score: 20\nresults: 2\ntimeout_ms: 1000\n",
+        );
+        assert_eq!(cfg.query_mode, QueryMode::Latest);
+        assert_eq!(cfg.prefix_mode, PrefixMode::Auto);
+        assert_eq!(cfg.query_prefix, "");
+        assert_eq!(cfg.entry_prefix, "");
+        assert_eq!(cfg.input_type, InputTypeMode::Auto);
+        assert_eq!(cfg.margin, 0);
     }
 
-    #[tokio::test]
-    async fn test_endpoint_reports_missing_settings_without_a_request() {
-        let http = reqwest::Client::new();
-        let mut cfg = EmbeddingConfig::default();
-        assert!(test_endpoint(&http, &cfg)
-            .await
-            .unwrap_err()
-            .contains("URL"));
-        cfg.url = "http://127.0.0.1:1/v1".into();
-        assert!(test_endpoint(&http, &cfg)
-            .await
-            .unwrap_err()
-            .contains("model"));
-    }
+    #[test]
+    fn model_families_get_their_expected_prefixes() {
+        assert_eq!(
+            auto_prefixes("intfloat/e5-large-v2"),
+            ("query: ", "passage: ")
+        );
+        assert_eq!(
+            auto_prefixes("multilingual-e5-large"),
+            ("query: ", "passage: ")
+        );
+        assert_eq!(
+            auto_prefixes("nomic-embed-text-v1.5"),
+            ("search_query: ", "search_document: ")
+        );
+        assert_eq!(
+            auto_prefixes("qwen/qwen3-embedding-8b"),
+            (QWEN3_QUERY_PREFIX, "")
+        );
+        assert_eq!(auto_prefixes("baai/bge-m3"), ("", ""));
+        assert_eq!(auto_prefixes("openai/text-embedding-3-small"), ("", ""));
+        assert_eq!(auto_prefixes("custom/embed-model"), ("", ""));
+        // Substring "nomic" in an unrelated name must not trigger Nomic prefixes.
+        assert_eq!(auto_prefixes("economic/embed-model"), ("", ""));
 
-    #[tokio::test]
-    async fn test_endpoint_shows_http_error_detail() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = Vec::new();
-            let mut tmp = [0u8; 1024];
-            loop {
-                let n = sock.read(&mut tmp).await.unwrap();
-                assert!(n > 0, "client closed before request");
-                buf.extend_from_slice(&tmp[..n]);
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
-                    let len = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                        })
-                        .unwrap_or(0);
-                    if buf.len() >= pos + 4 + len {
-                        break;
-                    }
-                }
-            }
-            let payload = r#"{"error":{"message":"User not found.","code":401}}"#;
-            let reply = format!(
-                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                payload.len(),
-                payload
-            );
-            sock.write_all(reply.as_bytes()).await.unwrap();
-        });
-        let cfg = EmbeddingConfig {
-            url: format!("http://{addr}/v1"),
-            model: "embed-model".into(),
+        let mut cfg = EmbeddingConfig {
+            model: "intfloat/e5-large-v2".into(),
             ..EmbeddingConfig::default()
         };
-        let err = test_endpoint(&reqwest::Client::new(), &cfg)
-            .await
-            .unwrap_err();
-        assert!(err.contains("401"), "{err}");
-        assert!(err.contains("User not found."), "{err}");
-        server.await.unwrap();
+        assert_eq!(
+            effective_prefixes(&cfg),
+            ("query: ".to_string(), "passage: ".to_string())
+        );
+        cfg.prefix_mode = PrefixMode::Off;
+        assert_eq!(effective_prefixes(&cfg), (String::new(), String::new()));
+        cfg.prefix_mode = PrefixMode::Custom;
+        cfg.query_prefix = "Q: ".into();
+        cfg.entry_prefix = "D: ".into();
+        assert_eq!(
+            effective_prefixes(&cfg),
+            ("Q: ".to_string(), "D: ".to_string())
+        );
+    }
+
+    #[test]
+    fn input_type_is_auto_only_for_supported_openrouter_models() {
+        let mut cfg = EmbeddingConfig {
+            url: "https://openrouter.ai/api/v1".into(),
+            model: "cohere/embed-v4".into(),
+            ..EmbeddingConfig::default()
+        };
+        assert!(wants_input_type(&cfg));
+        assert_eq!(
+            role_input_type(&cfg, EmbedRole::Query),
+            Some("search_query")
+        );
+        assert_eq!(
+            role_input_type(&cfg, EmbedRole::Document),
+            Some("search_document")
+        );
+        for model in ["google/gemini-embedding-001", "mongodb/voyage-4-lite"] {
+            cfg.model = model.into();
+            assert!(wants_input_type(&cfg), "{model}");
+            assert_eq!(
+                role_input_type(&cfg, EmbedRole::Query),
+                Some("search_query")
+            );
+            assert_eq!(
+                role_input_type(&cfg, EmbedRole::Document),
+                Some("search_document")
+            );
+        }
+        // Perplexity v2 uses query/document, not search_query/search_document.
+        for model in [
+            "perplexity/pplx-embed-v2-context-0.6b",
+            "pplx-embed-v2-context-0.6b",
+        ] {
+            cfg.model = model.into();
+            assert!(wants_input_type(&cfg), "{model}");
+            assert_eq!(role_input_type(&cfg, EmbedRole::Query), Some("query"));
+            assert_eq!(role_input_type(&cfg, EmbedRole::Document), Some("document"));
+        }
+        cfg.model = "perplexity/pplx-embed-v1-0.6b".into();
+        assert!(!wants_input_type(&cfg));
+        cfg.model = "openai/text-embedding-3-small".into();
+        assert!(!wants_input_type(&cfg));
+        cfg.model = "cohere/embed-v4".into();
+        assert!(wants_input_type(&cfg));
+        // Only the exact OpenRouter host triggers automatic input_type.
+        cfg.url = "http://127.0.0.1:8081/v1".into();
+        assert!(!wants_input_type(&cfg));
+        cfg.url = "https://notopenrouter.ai/api/v1".into();
+        assert!(!wants_input_type(&cfg));
+        cfg.url = "https://openrouter.ai.evil.test/api/v1".into();
+        assert!(!wants_input_type(&cfg));
+        cfg.url = "https://openrouter.ai/api/v1".into();
+        cfg.input_type = InputTypeMode::On;
+        assert!(wants_input_type(&cfg));
+        cfg.input_type = InputTypeMode::Off;
+        assert!(!wants_input_type(&cfg));
+    }
+
+    #[test]
+    fn query_builder_handles_latest_continue_empty_and_recent() {
+        let h = vec![
+            chat::assistant_message("Tarpi", "Morning", "m", "t", "t"),
+            chat::user_message("Bob", "mm"),
+            chat::assistant_message("Tarpi", "Lunch?", "m", "t", "t"),
+            chat::user_message("Bob", "sister"),
+        ];
+        assert_eq!(
+            build_query(&h, None, false, QueryMode::Latest, Some(15)).as_deref(),
+            Some("sister")
+        );
+        assert_eq!(
+            build_query(&h, None, false, QueryMode::Recent, Some(2)).as_deref(),
+            Some("Lunch?\nsister")
+        );
+        assert_eq!(
+            build_query(&h, Some("more"), false, QueryMode::Recent, Some(2)).as_deref(),
+            Some("sister\nmore")
+        );
+        // Continue: the assistant message being continued is already removed
+        // from history; an earlier assistant reply must not bleed into the
+        // semantic query.
+        let cont_history = vec![
+            chat::assistant_message("Tarpi", "Previous reply", "m", "t", "t"),
+            chat::user_message("Bob", "Hi"),
+        ];
+        assert_eq!(
+            build_query(
+                &cont_history,
+                Some("Current reply"),
+                false,
+                QueryMode::Latest,
+                Some(4)
+            )
+            .as_deref(),
+            Some("Current reply")
+        );
+        // A blank continued message falls back to the last assistant reply.
+        assert_eq!(
+            build_query(
+                &cont_history,
+                Some("   "),
+                false,
+                QueryMode::Latest,
+                Some(4)
+            )
+            .as_deref(),
+            Some("Previous reply")
+        );
+        // Recent performs no query at all when there is only a blank continue.
+        assert_eq!(
+            build_query(&[], Some("   "), false, QueryMode::Recent, Some(4)).as_deref(),
+            None
+        );
+        // Empty send: last assistant/character message.
+        let empty_history = vec![
+            chat::user_message("Bob", "sister"),
+            chat::assistant_message("Tarpi", "Who?", "m", "t", "t"),
+        ];
+        assert_eq!(
+            build_query(&empty_history, None, true, QueryMode::Latest, Some(4)).as_deref(),
+            Some("Who?")
+        );
+        // Empty send with a trailing assistant message uses that message even
+        // when an older assistant turn exists.
+        let older_turns = vec![
+            chat::user_message("Bob", "first"),
+            chat::assistant_message("Tarpi", "Old reply", "m", "t", "t"),
+            chat::user_message("Bob", "second"),
+            chat::assistant_message("Tarpi", "New reply", "m", "t", "t"),
+        ];
+        assert_eq!(
+            build_query(&older_turns, None, true, QueryMode::Latest, Some(4)).as_deref(),
+            Some("New reply")
+        );
+        // Empty send before any assistant message falls back to the latest
+        // non-system message.
+        let only_user = vec![chat::user_message("Bob", "sister")];
+        assert_eq!(
+            build_query(&only_user, None, true, QueryMode::Latest, Some(4)).as_deref(),
+            Some("sister")
+        );
+        // Recent window needs a positive scan depth.
+        assert_eq!(build_query(&h, None, false, QueryMode::Recent, None), None);
+        assert_eq!(build_query(&[], None, false, QueryMode::Latest, None), None);
+    }
+
+    #[test]
+    fn probe_history_trims_to_query_relevant_messages() {
+        let long = vec![
+            chat::user_message("Bob", "old"),
+            chat::assistant_message("Tarpi", "Old reply", "m", "t", "t"),
+            chat::user_message("Bob", "latest"),
+        ];
+        // Normal latest: only the latest non-system message.
+        let trimmed = probe_history(&long, QueryMode::Latest, None, false);
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(
+            build_query(&trimmed, None, false, QueryMode::Latest, Some(4)).as_deref(),
+            Some("latest")
+        );
+        // Non-blank continue needs no history at all.
+        assert!(probe_history(&long, QueryMode::Latest, Some("cont"), false).is_empty());
+        assert_eq!(
+            build_query(&long, Some("cont"), false, QueryMode::Latest, Some(4)).as_deref(),
+            Some("cont")
+        );
+        // Blank continue keeps the last assistant reply.
+        let blank = probe_history(&long, QueryMode::Latest, Some(" "), false);
+        assert_eq!(
+            build_query(&blank, Some(" "), false, QueryMode::Latest, Some(4)).as_deref(),
+            Some("Old reply")
+        );
+        // Empty send falls back to latest if the last assistant message is blank.
+        let blank_reply = vec![
+            chat::user_message("Bob", "first"),
+            chat::assistant_message("Tarpi", "   ", "m", "t", "t"),
+            chat::user_message("Bob", "second"),
+        ];
+        let empty = probe_history(&blank_reply, QueryMode::Latest, None, true);
+        assert_eq!(
+            build_query(&empty, None, true, QueryMode::Latest, Some(4)).as_deref(),
+            Some("second")
+        );
+        // Recent keeps the last 32 non-system messages and produces the same
+        // query as the full history.
+        let mut many: Vec<chat::Message> = (0..40)
+            .map(|i| chat::user_message("Bob", &format!("m{i}")))
+            .collect();
+        many.push(chat::assistant_message(
+            "Tarpi",
+            "last reply",
+            "m",
+            "t",
+            "t",
+        ));
+        let recent = probe_history(&many, QueryMode::Recent, None, false);
+        assert_eq!(recent.len(), 32);
+        assert_eq!(
+            build_query(&recent, None, false, QueryMode::Recent, Some(40)),
+            build_query(&many, None, false, QueryMode::Recent, Some(40))
+        );
+    }
+
+    #[test]
+    fn entry_enrichment_resolves_names_title_keys_and_strips_unknown_macros() {
+        let book = Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [{
+                "comment": "Luna",
+                "keys": ["sister", "little sister", "sister"],
+                "content": "{{char}} protects {{user}}, who is {{persona}}. {{unknown}}"
+            }] }
+        }))
+        .unwrap();
+        let entry = &book.entries[0];
+        let chunks = entry_embed_chunks(entry, "Boo", "Mirei", "the visitor");
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(
+            chunks[0],
+            "Luna — sister, little sister: Mirei protects Boo, who is the visitor. "
+        );
+        assert!(!chunks[0].contains("{{"));
+        assert_eq!(entry_label(entry), "Luna");
+    }
+
+    #[test]
+    fn long_entries_chunk_with_overlap_and_keep_the_header() {
+        let long: String = (0..8)
+            .map(|i| format!("Paragraph {i}: {}\n", "alpha beta gamma delta ".repeat(30)))
+            .collect();
+        let chunks = chunk_text(&long);
+        assert!(chunks.len() >= 2, "{} chunks", chunks.len());
+        for chunk in &chunks {
+            assert!(
+                chunk.chars().count() <= ENTRY_CHUNK_MAX,
+                "chunk too big: {}",
+                chunk.chars().count()
+            );
+        }
+        let overlap = tail_chars(&chunks[0], ENTRY_CHUNK_OVERLAP);
+        assert!(chunks[1].starts_with(&overlap));
+        assert!(chunks.iter().any(|c| c.contains("Paragraph 0")));
+        assert!(chunks.iter().any(|c| c.contains("Paragraph 7")));
+
+        let book = Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [{
+                "comment": "Long entry", "keys": ["alpha"], "content": long
+            }] }
+        }))
+        .unwrap();
+        let embedded = entry_embed_chunks(&book.entries[0], "Boo", "Mirei", "");
+        assert!(embedded.len() >= 2);
+        assert!(embedded
+            .iter()
+            .all(|c| c.starts_with("Long entry — alpha: ")));
+    }
+
+    #[test]
+    fn header_counts_toward_the_whole_entry_limit() {
+        let long_title = "T".repeat(220);
+        let keys = vec!["key".to_string()];
+        let content = "word ".repeat(370); // 1850 chars, under 2000 alone but over with header
+        let book = Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [{
+                "comment": long_title, "keys": keys, "content": content
+            }] }
+        }))
+        .unwrap();
+        let chunks = entry_embed_chunks(&book.entries[0], "User", "Char", "");
+        assert!(
+            chunks.len() >= 2,
+            "header pushes content over the input cap"
+        );
+        for chunk in &chunks {
+            assert!(
+                chunk.chars().count() <= MAX_EMBED_CHARS,
+                "chunk exceeds input cap: {}",
+                chunk.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn short_entries_stay_one_chunk() {
+        let chunks = chunk_text("A short entry.");
+        assert_eq!(chunks, vec!["A short entry.".to_string()]);
+    }
+
+    #[test]
+    fn threshold_cutoff_supports_absolute_and_relative_matching() {
+        assert_eq!(threshold_cutoff(0.0, 0.35, 0.0), None);
+        assert_eq!(threshold_cutoff(0.30, 0.35, 0.0), None);
+        assert_eq!(threshold_cutoff(0.60, 0.35, 0.0), Some(0.35));
+        // Relative margin anchors on the best score and ignores min_score.
+        assert_eq!(threshold_cutoff(0.30, 0.90, 0.05), Some(0.25));
+        assert_eq!(threshold_cutoff(0.60, 0.90, 0.05), Some(0.55));
+        assert_eq!(threshold_cutoff(0.0, 0.0, 0.05), None);
+    }
+
+    #[test]
+    fn cache_key_covers_scope_and_final_text() {
+        let cfg = EmbeddingConfig {
+            url: "http://127.0.0.1:8081/v1".into(),
+            model: "m".into(),
+            ..EmbeddingConfig::default()
+        };
+        let key = |cfg: &EmbeddingConfig, role, text| RoleSpec::new(cfg, role).cache_key(text);
+        let base = key(&cfg, EmbedRole::Document, "enriched chunk");
+        assert_eq!(base, key(&cfg, EmbedRole::Document, "enriched chunk"));
+        assert_ne!(base, key(&cfg, EmbedRole::Query, "enriched chunk"));
+        assert_ne!(base, key(&cfg, EmbedRole::Document, "other chunk"));
+
+        let mut prefixed = cfg.clone();
+        prefixed.prefix_mode = PrefixMode::Custom;
+        prefixed.entry_prefix = "E: ".into();
+        assert_ne!(base, key(&prefixed, EmbedRole::Document, "enriched chunk"));
+        let mut typed = cfg.clone();
+        typed.input_type = InputTypeMode::On;
+        assert_ne!(base, key(&typed, EmbedRole::Document, "enriched chunk"));
+        let mut endpoint = cfg.clone();
+        endpoint.url = "http://127.0.0.1:9090/v1".into();
+        assert_ne!(base, key(&endpoint, EmbedRole::Document, "enriched chunk"));
+        let mut model = cfg.clone();
+        model.model = "other".into();
+        assert_ne!(base, key(&model, EmbedRole::Document, "enriched chunk"));
+    }
+
+    fn cached_vector(value: f32) -> Arc<[f32]> {
+        Arc::<[f32]>::from(vec![value].into_boxed_slice())
+    }
+
+    #[test]
+    fn cache_shares_vectors_and_evicts_least_recently_used() {
+        let cache = EmbeddingCache::with_limit(2);
+        let key = |text| CacheKey {
+            scope: 1,
+            scope_alt: 2,
+            text,
+        };
+        cache.put(key(1), cached_vector(1.0));
+        cache.put(key(2), cached_vector(2.0));
+        let first = cache.get(&key(1)).unwrap();
+        let second = cache.get(&key(1)).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "cache hits share one vector");
+        cache.put(key(3), cached_vector(3.0));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key(2)).is_none(), "LRU entry was evicted");
+        assert!(cache.get(&key(1)).is_some());
+        assert!(cache.get(&key(3)).is_some());
     }
 
     #[test]
@@ -681,6 +1931,130 @@ mod tests {
         assert_eq!(similarity(&a, &b), Some(1.0));
         assert_eq!(similarity(&a, &[1.0]), None);
         assert_eq!(similarity(&[], &[]), None);
+    }
+
+    #[tokio::test]
+    async fn calibrate_reports_missing_settings_without_a_request() {
+        let services = Services::new().unwrap();
+        let mut cfg = EmbeddingConfig::default();
+        assert!(calibrate(&services, &cfg, None)
+            .await
+            .unwrap_err()
+            .contains("URL"));
+        cfg.url = "http://127.0.0.1:1/v1".into();
+        assert!(calibrate(&services, &cfg, None)
+            .await
+            .unwrap_err()
+            .contains("model"));
+    }
+
+    #[tokio::test]
+    async fn calibrate_without_probe_tests_endpoint_and_reports_no_entries() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 2048];
+            let (pos, len) = loop {
+                let n = sock.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "client closed before request");
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + len {
+                        break (pos, len);
+                    }
+                }
+            };
+            let body = String::from_utf8_lossy(&buf[pos + 4..pos + 4 + len]).to_string();
+            let payload = r#"{"data":[{"index":0,"embedding":[0.0,2.0]}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+            body
+        });
+        let cfg = EmbeddingConfig {
+            url: format!("http://{addr}/v1"),
+            model: "embed-model".into(),
+            min_score: 20,
+            margin: 0,
+            ..EmbeddingConfig::default()
+        };
+        let services = Services::new().unwrap();
+        let report = calibrate(&services, &cfg, None).await.unwrap();
+        assert_eq!(report.dimensions, 2);
+        assert_eq!(report.query, "tarpi embedding connection test");
+        assert_eq!(report.threshold, 20);
+        assert_eq!(report.margin, 0);
+        assert_eq!(report.cutoff, None);
+        assert_eq!(report.entries, 0);
+        assert!(report.scores.is_empty());
+        let body = server.await.unwrap();
+        assert!(
+            body.contains("\"input\":[\"tarpi embedding connection test\"]"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn calibrate_shows_http_error_detail() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "client closed before request");
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let payload = r#"{"error":{"message":"User not found.","code":401}}"#;
+            let reply = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let cfg = EmbeddingConfig {
+            url: format!("http://{addr}/v1"),
+            model: "embed-model".into(),
+            ..EmbeddingConfig::default()
+        };
+        let services = Services::new().unwrap();
+        let err = calibrate(&services, &cfg, None).await.unwrap_err();
+        assert!(err.contains("401"), "{err}");
+        assert!(err.contains("User not found."), "{err}");
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -743,5 +2117,166 @@ mod tests {
         );
         assert!(body.contains("\"model\":\"embed-model\""), "{body}");
         assert!(body.contains("\"input\":[\"hello\"]"), "{body}");
+        assert!(!body.contains("input_type"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn requests_apply_prefixes_and_role_input_type() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                let (head_end, content_len) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    assert!(n > 0, "client closed before request body");
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= pos + 4 + len {
+                            break (pos, len);
+                        }
+                    }
+                };
+                bodies.push(
+                    String::from_utf8_lossy(&buf[head_end + 4..head_end + 4 + content_len])
+                        .to_string(),
+                );
+                let payload = r#"{"data":[{"index":0,"embedding":[0.0,2.0]}]}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+        let cfg = EmbeddingConfig {
+            url: format!("http://{addr}/v1"),
+            model: "embed-model".into(),
+            prefix_mode: PrefixMode::Custom,
+            query_prefix: "Q: ".into(),
+            entry_prefix: "D: ".into(),
+            input_type: InputTypeMode::On,
+            ..EmbeddingConfig::default()
+        };
+        let http = reqwest::Client::new();
+        embed_texts_role(&http, &cfg, &["hello".to_string()], EmbedRole::Query)
+            .await
+            .unwrap();
+        embed_texts_role(&http, &cfg, &["doc".to_string()], EmbedRole::Document)
+            .await
+            .unwrap();
+        let bodies = server.await.unwrap();
+        assert!(
+            bodies[0].contains("\"input\":[\"Q: hello\"]"),
+            "{}",
+            bodies[0]
+        );
+        assert!(
+            bodies[0].contains("\"input_type\":\"search_query\""),
+            "{}",
+            bodies[0]
+        );
+        assert!(
+            bodies[1].contains("\"input\":[\"D: doc\"]"),
+            "{}",
+            bodies[1]
+        );
+        assert!(
+            bodies[1].contains("\"input_type\":\"search_document\""),
+            "{}",
+            bodies[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn embed_cache_dedupes_misses_and_serves_repeated_queries_without_http() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            let (pos, len) = loop {
+                let n = sock.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "client closed before request body");
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + len {
+                        break (pos, len);
+                    }
+                }
+            };
+            let body = String::from_utf8_lossy(&buf[pos + 4..pos + 4 + len]).to_string();
+            let payload =
+                r#"{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,1]}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+            body
+        });
+        let cfg = EmbeddingConfig {
+            url: format!("http://{addr}/v1"),
+            model: "embed-model".into(),
+            ..EmbeddingConfig::default()
+        };
+        let http = reqwest::Client::new();
+        let cache = EmbeddingCache::default();
+        let first = embed_cached(
+            &http,
+            &cache,
+            &cfg,
+            EmbedRole::Query,
+            &["a".to_string(), "a".to_string(), "b".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.len(), 3);
+        assert!(Arc::ptr_eq(&first[0], &first[1]), "duplicate input shared");
+        assert!(!Arc::ptr_eq(&first[0], &first[2]));
+        // All inputs are cached now; this call must not open another socket.
+        let second = embed_cached(
+            &http,
+            &cache,
+            &cfg,
+            EmbedRole::Query,
+            &["b".to_string(), "a".to_string()],
+        )
+        .await
+        .unwrap();
+        assert!(Arc::ptr_eq(&first[2], &second[0]));
+        assert!(Arc::ptr_eq(&first[0], &second[1]));
+        let body = server.await.unwrap();
+        assert!(
+            body.contains("\"input\":[\"a\",\"b\"]"),
+            "duplicate miss texts are sent once: {body}"
+        );
     }
 }

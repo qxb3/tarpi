@@ -12,7 +12,7 @@
 //! sticky / cooldown / delay, inclusion groups, per-entry scan depth and
 //! lorebook files of their own. A key is plain text.
 
-use crate::embeddings::{content_key, similarity, SemanticLore};
+use crate::embeddings::{content_key, SemanticLore};
 use crate::jv::*;
 use crate::prompt::est_tokens;
 use serde_json::Value;
@@ -35,6 +35,9 @@ pub enum Place {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
+    /// Display title (`comment`/`name` in the book file); used to enrich
+    /// semantic embedding text and the `/embedding` calibration list.
+    pub title: String,
     pub keys: Vec<String>,
     /// Used only when `selective`, as `logic` says.
     pub secondary: Vec<String>,
@@ -132,7 +135,12 @@ impl Entry {
                 }
             }
         };
+        let mut title = jstr(e, "comment");
+        if title.trim().is_empty() {
+            title = jstr(e, "name");
+        }
         Some(Entry {
+            title,
             keys: strings(e.get("keys")),
             secondary: strings(e.get("secondary_keys")),
             selective: jbool(e, "selective", false),
@@ -262,20 +270,18 @@ impl Lorebook {
             .collect();
         let mut semantic_on = vec![false; self.entries.len()];
         if let Some(sem) = semantic {
-            if self.scan_depth > 0
-                && sem.max_results > 0
-                && sem.min_score > 0.0
-                && !sem.query.is_empty()
-            {
+            // `scan_depth` bounds keyword scanning; semantic matching uses the
+            // configured query directly, so a book with scan_depth 0 still
+            // gets semantic matches when embeddings are enabled.
+            if sem.max_results > 0 && !sem.scores.is_empty() {
                 let mut scored: Vec<(usize, f32)> = self
                     .entries
                     .iter()
                     .enumerate()
                     .filter(|(i, e)| !keyword[*i] && !e.constant)
                     .filter_map(|(i, e)| {
-                        let vector = sem.vectors.get(&content_key(&e.content))?;
-                        let score = similarity(&sem.query, vector)?;
-                        (score >= sem.min_score && score > 0.0).then_some((i, score))
+                        let score = *sem.scores.get(&content_key(&e.content))?;
+                        score.is_finite().then_some((i, score))
                     })
                     .collect();
                 scored.sort_by(|a, b| {
@@ -283,8 +289,17 @@ impl Lorebook {
                         .unwrap_or(std::cmp::Ordering::Equal)
                         .then(a.0.cmp(&b.0))
                 });
-                for (i, _) in scored.into_iter().take(sem.max_results) {
-                    semantic_on[i] = true;
+                let top = scored.first().map(|(_, s)| *s).unwrap_or(0.0);
+                if let Some(cutoff) =
+                    crate::embeddings::threshold_cutoff(top, sem.min_score, sem.margin)
+                {
+                    for (i, _) in scored
+                        .into_iter()
+                        .filter(|(_, score)| *score >= cutoff && *score > 0.0)
+                        .take(sem.max_results)
+                    {
+                        semantic_on[i] = true;
+                    }
                 }
             }
         }
@@ -595,20 +610,15 @@ mod tests {
         book(entries)
     }
 
-    fn semantic(
-        query: &[f32],
-        entries: &[(&str, &[f32])],
-        min_score: f32,
-        max: usize,
-    ) -> SemanticLore {
-        let mut vectors = std::collections::HashMap::new();
-        for (content, vector) in entries {
-            vectors.insert(content_key(content), vector.to_vec());
+    fn semantic(entries: &[(&str, f32)], min_score: f32, max: usize) -> SemanticLore {
+        let mut scores = std::collections::HashMap::new();
+        for (content, score) in entries {
+            scores.insert(content_key(content), *score);
         }
         SemanticLore {
-            query: query.to_vec(),
-            vectors,
+            scores,
             min_score,
+            margin: 0.0,
             max_results: max,
         }
     }
@@ -620,7 +630,7 @@ mod tests {
             { "keys": ["captain"], "content": content },
             { "keys": ["dragon"], "content": "Unrelated dragon lore." }
         ]));
-        let sem = semantic(&[1.0, 0.0], &[(content, &[0.9, 0.1])], 0.5, 3);
+        let sem = semantic(&[(content, 0.9)], 0.5, 3);
         let on = b.activate_within_semantic(&msgs(&["the officer bowed"]), 3.2, 0, Some(&sem));
         assert_eq!(on.len(), 1);
         assert_eq!(on[0].content, content);
@@ -630,8 +640,8 @@ mod tests {
     fn keyword_matching_still_works_with_semantic_enabled() {
         let content = "The captain is secretly the queen's brother.";
         let b = semantic_book(json!([{ "keys": ["captain"], "content": content }]));
-        // Semantic vector is unrelated, but the key still activates the entry.
-        let sem = semantic(&[1.0, 0.0], &[(content, &[0.0, 1.0])], 0.5, 3);
+        // Semantic score is unrelated, but the key still activates the entry.
+        let sem = semantic(&[(content, 0.0)], 0.5, 3);
         let on = b.activate_within_semantic(&msgs(&["the captain waved"]), 3.2, 0, Some(&sem));
         assert_eq!(on.len(), 1);
         assert_eq!(on[0].content, content);
@@ -647,40 +657,80 @@ mod tests {
             { "keys": ["never"], "content": btext },
             { "keys": ["never"], "content": c }
         ]));
-        let sem = semantic(
-            &[1.0, 0.0],
-            &[(a, &[0.9, 0.1]), (btext, &[0.8, 0.2]), (c, &[0.1, 0.9])],
-            0.5,
-            1,
-        );
+        let sem = semantic(&[(a, 0.9), (btext, 0.8), (c, 0.1)], 0.5, 1);
         let on = book.activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&sem));
         assert_eq!(on.len(), 1, "only the best semantic match when max is 1");
         assert_eq!(on[0].content, a);
-        // Below threshold and missing/wrong-size vectors are ignored.
-        let low = semantic(&[1.0, 0.0], &[(a, &[0.2, 0.8])], 0.5, 3);
+        // Below threshold and missing entries are ignored.
+        let low = semantic(&[(a, 0.2)], 0.5, 3);
         assert!(book
             .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&low))
             .is_empty());
-        let mismatch = semantic(&[1.0, 0.0], &[(a, &[1.0])], 0.5, 3);
+        let missing = semantic(&[], 0.5, 3);
         assert!(book
-            .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&mismatch))
+            .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&missing))
+            .is_empty());
+        let nonfinite = semantic(&[(a, f32::NAN)], 0.5, 3);
+        assert!(book
+            .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&nonfinite))
             .is_empty());
     }
 
     #[test]
-    fn semantic_entries_still_respect_scan_depth_and_budget() {
+    fn semantic_matching_still_works_when_keyword_scan_depth_is_zero() {
+        let content = "The captain is secretly the queen's brother.";
+        let book = Lorebook::from_card_data(&json!({
+            "character_book": {
+                "scan_depth": 0,
+                "entries": [{ "keys": ["captain"], "content": content }]
+            }
+        }))
+        .unwrap();
+        let sem = semantic(&[(content, 0.9)], 0.5, 1);
+        let on = book.activate_within_semantic(&msgs(&["anything"]), 3.2, 0, Some(&sem));
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].content, content);
+    }
+
+    #[test]
+    fn semantic_relative_margin_anchors_on_the_best_score() {
+        let a = "Plain prose about a king.";
+        let btext = "Plain prose about a queen.";
+        let c = "Plain prose about a castle.";
+        let book = semantic_book(json!([
+            { "keys": ["never"], "content": a },
+            { "keys": ["never"], "content": btext },
+            { "keys": ["never"], "content": c }
+        ]));
+        let mut relative = semantic(&[(a, 0.30), (btext, 0.26), (c, 0.10)], 0.9, 2);
+        relative.margin = 0.05;
+        let on = book.activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&relative));
+        assert_eq!(on.len(), 2, "within 5 points of the 30% best");
+        assert_eq!(on[0].content, a);
+        assert_eq!(on[1].content, btext);
+        // Absolute threshold is ignored when a relative margin is set, but a
+        // non-positive top score still matches nothing.
+        let none = semantic(&[(a, 0.0), (btext, 0.0)], 0.9, 2);
+        let mut none = none;
+        none.margin = 0.05;
+        assert!(book
+            .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&none))
+            .is_empty());
+    }
+
+    #[test]
+    fn semantic_entries_still_respect_the_budget() {
         let content = "A long lore entry about the hidden kingdom.";
         let b = semantic_book(json!([
             { "keys": ["never"], "content": content },
             { "keys": ["never"], "content": "Another entry that is big enough to exceed the budget.", "insertion_order": 50 }
         ]));
         let sem = semantic(
-            &[1.0, 0.0],
             &[
-                (content, &[1.1, 0.0]),
+                (content, 1.1),
                 (
                     "Another entry that is big enough to exceed the budget.",
-                    &[1.0, 0.0],
+                    1.0,
                 ),
             ],
             0.5,
@@ -692,17 +742,5 @@ mod tests {
             "small room keeps only one entry: {:?}",
             on.len()
         );
-        // scan_depth 0 searches nothing, so even a perfect semantic match is off.
-        let zero = Lorebook::from_card_data(&json!({
-            "character_book": {
-                "scan_depth": 0,
-                "entries": [{ "keys": ["x"], "content": content }]
-            }
-        }))
-        .unwrap();
-        let sem = semantic(&[1.0, 0.0], &[(content, &[1.0, 0.0])], 0.5, 2);
-        assert!(zero
-            .activate_within_semantic(&msgs(&["x"]), 3.2, 0, Some(&sem))
-            .is_empty());
     }
 }

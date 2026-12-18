@@ -1262,8 +1262,12 @@ mod tests {
             warn: None,
         };
         assert!(
-            !a.apply_prompt_ready(&stale, &tp),
+            !a.apply_prompt_ready(&stale, &tp, Some("embedding down".into())),
             "stale job must not apply"
+        );
+        assert!(
+            a.ui.status.is_none(),
+            "stale job's embedding error is dropped"
         );
         assert!(
             a.runtime.jobs.pending_prompt().is_some(),

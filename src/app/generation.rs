@@ -95,21 +95,26 @@ impl App {
                 .lanes
                 .acquire(crate::services::Lane::Prompt, &services.stats)
                 .await;
+            let mut embedding_error = None;
             if let Some(cfg) = inputs.embedding_config.clone() {
-                match crate::embeddings::prepare(
-                    &services,
-                    &cfg,
-                    &inputs.avatar,
-                    &inputs.ch,
+                let history = crate::embeddings::probe_history(
                     &inputs.history,
+                    cfg.query_mode,
                     inputs.continue_text.as_deref(),
-                )
-                .await
-                {
+                    inputs.empty_send,
+                );
+                let probe = crate::embeddings::EmbeddingProbe {
+                    avatar: inputs.avatar.clone(),
+                    ch: inputs.ch.clone(),
+                    user_name: inputs.user_name.clone(),
+                    persona: inputs.persona.clone(),
+                    history,
+                    continue_text: inputs.continue_text.clone(),
+                    empty_send: inputs.empty_send,
+                };
+                match crate::embeddings::prepare(&services, &cfg, probe).await {
                     Ok(semantic) => inputs.semantic = semantic,
-                    Err(e) => {
-                        let _ = inbox.send(crate::services::UiMsg::EmbeddingError(e)).await;
-                    }
+                    Err(e) => embedding_error = Some(e),
                 }
             }
             let built =
@@ -120,6 +125,7 @@ impl App {
                         .send(crate::services::UiMsg::PromptReady {
                             stamp,
                             prompt: Box::new(tp),
+                            embedding_error,
                         })
                         .await;
                 }
@@ -236,7 +242,12 @@ impl App {
     /// A Prompt-lane build finished: apply it to the pending generation
     /// or `/prompt` view it was dispatched for (matched by job id), if
     /// its stamp is still current. Returns whether anything consumed it.
-    pub(crate) fn apply_prompt_ready(&mut self, stamp: &Stamp, tp: &textgen::TgPrompt) -> bool {
+    pub(crate) fn apply_prompt_ready(
+        &mut self,
+        stamp: &Stamp,
+        tp: &textgen::TgPrompt,
+        embedding_error: Option<String>,
+    ) -> bool {
         if let Some(pg) = self.runtime.jobs.pending_prompt() {
             if pg.stamp.job_id != stamp.job_id {
                 return false; // superseded by a newer dispatch; keep waiting for it
@@ -261,6 +272,12 @@ impl App {
                         pg.impersonate,
                         pg.box_before,
                     );
+                    if let Some(e) = embedding_error {
+                        self.show_status(
+                            format!("embedding failed, using keywords only: {e}"),
+                            true,
+                        );
+                    }
                 }
                 Err(e) => self.set_status(format!("{e:#}"), true),
             }
@@ -269,6 +286,9 @@ impl App {
         if self.runtime.jobs.take_view_for(stamp.job_id) {
             if self.stamp_current(stamp) {
                 self.apply_prompt_view(tp);
+                if let Some(e) = embedding_error {
+                    self.show_status(format!("embedding failed, using keywords only: {e}"), true);
+                }
             }
             return true;
         }

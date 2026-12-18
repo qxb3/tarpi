@@ -28,6 +28,7 @@ struct State {
     reasons: Mutex<VecDeque<String>>,
     delay_ms: Mutex<u64>,
     error: AtomicBool,
+    embedding_error: AtomicBool,
     hold: AtomicBool,
     release: AtomicBool,
     model_list: Mutex<Option<Vec<Value>>>,
@@ -69,6 +70,7 @@ impl MockServer {
                 reasons: Mutex::new(VecDeque::new()),
                 delay_ms: Mutex::new(delay_ms),
                 error: AtomicBool::new(false),
+                embedding_error: AtomicBool::new(false),
                 hold: AtomicBool::new(false),
                 release: AtomicBool::new(false),
                 model_list: Mutex::new(None),
@@ -111,6 +113,10 @@ impl MockServer {
     }
     pub fn set_error(&self, on: bool) {
         self.state.error.store(on, Ordering::SeqCst);
+    }
+    /// Make `/v1/embeddings` return an API error without affecting chat.
+    pub fn set_embedding_error(&self, on: bool) {
+        self.state.embedding_error.store(on, Ordering::SeqCst);
     }
     pub fn set_hold(&self, on: bool) {
         self.state.hold.store(on, Ordering::SeqCst);
@@ -349,6 +355,10 @@ impl MockServer {
     }
 
     fn handle_post(&self, stream: &mut TcpStream, path: &str, body: &Value) {
+        if path.ends_with("/embeddings") {
+            self.embeddings(stream, body);
+            return;
+        }
         match self.kind.as_str() {
             "st" => match path {
                 "/api/settings/get" => {
@@ -494,6 +504,55 @@ impl MockServer {
         }
     }
 
+    /// Deterministic OpenAI-shaped embedding response for harness scenarios.
+    /// A tiny topic vocabulary gives predictable cosine similarity: unrelated
+    /// text lands on separate axes, while shared topics line up.
+    fn embeddings(&self, stream: &mut TcpStream, body: &Value) {
+        if self.state.embedding_error.load(Ordering::SeqCst) {
+            self.send_json(
+                stream,
+                500,
+                &json!({"error": {"message": "mock embedding failure"}}),
+            );
+            return;
+        }
+        let inputs = body
+            .get("input")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let data: Vec<Value> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, input)| {
+                let text = match input {
+                    Value::String(s) => s.as_str(),
+                    other => {
+                        return json!({
+                            "object": "embedding",
+                            "index": i,
+                            "embedding": mock_embedding(&other.to_string()),
+                        })
+                    }
+                };
+                json!({
+                    "object": "embedding",
+                    "index": i,
+                    "embedding": mock_embedding(text),
+                })
+            })
+            .collect();
+        self.send_json(
+            stream,
+            200,
+            &json!({
+                "object": "list",
+                "model": body.get("model").cloned().unwrap_or_else(|| json!("mock-embed")),
+                "data": data,
+            }),
+        );
+    }
+
     fn chat(&self, stream: &mut TcpStream, reply: &str, stream_flag: bool) {
         let reason = self.reason();
         if !stream_flag {
@@ -558,6 +617,39 @@ impl MockServer {
         );
         let _ = stream.flush();
     }
+}
+
+fn fnv1a(text: &str) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+/// Small deterministic bag-of-topics vector used only by the live harness's
+/// embedding mock. Known chat/lore topics share axes; unknown text falls into
+/// one of the last four hash buckets so it stays orthogonal to those axes.
+fn mock_embedding(text: &str) -> Vec<f32> {
+    let lower = text.to_lowercase();
+    let mut v = vec![0.0f32; 8];
+    for (axis, word) in ["noodle", "rain", "sister", "dragon"].iter().enumerate() {
+        if lower.contains(word) {
+            v[axis] += 1.0;
+        }
+    }
+    if v[..4].iter().all(|x| *x == 0.0) {
+        let bucket = 4 + (fnv1a(&lower) as usize % 4);
+        v[bucket] = 1.0;
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        for x in &mut v {
+            *x /= norm;
+        }
+    }
+    v
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

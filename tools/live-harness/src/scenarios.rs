@@ -1543,6 +1543,167 @@ pub fn sc_lore() {
     s.stop();
 }
 
+pub fn sc_embedding_lore() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec![
+        "Semantic lore reply.".into(),
+        "Keyword fallback reply.".into(),
+    ]);
+    let port = mock.port();
+    let (s, _cfg) = launch_chat(
+        "embedlore",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            let long: String = (0..8)
+                .map(|i| {
+                    format!(
+                        "LONG-LORE-88 section {i}: {}\n",
+                        "alpha beta gamma delta ".repeat(30)
+                    )
+                })
+                .collect();
+            let book = json!({
+                "name": "Embedding Stall Lore",
+                "entries": [
+                    {
+                        "comment": "Semantic rain", "enabled": true, "keys": [],
+                        "content": "SEMANTIC-LORE-77: {{char}} remembers {{user}} beside the noodle stall in the rain.",
+                        "insertion_order": 10, "position": "before_char",
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                    {
+                        "comment": "Long lore", "enabled": true, "keys": [],
+                        "content": long,
+                        "insertion_order": 20, "position": "before_char",
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                    {
+                        "comment": "Keyword fallback", "enabled": true, "keys": ["lorekey"],
+                        "content": "KEYWORD-LORE-55: keyword fallback still fires.",
+                        "insertion_order": 30, "position": "before_char",
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                ],
+                "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}},
+            });
+            std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+            std::fs::write(
+                cfg.join("lorebooks/embedstall.json"),
+                serde_json::to_string(&book).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(
+                cfg.join("embeddings.yaml"),
+                format!(
+                    "enabled: true\nurl: http://127.0.0.1:{port}/v1/embeddings\napi_key: \"\"\nmodel: mock-embed\nquery_mode: latest\nprefix_mode: auto\ninput_type: auto\nmin_score: 10\nmargin: 0\nresults: 1\ntimeout_ms: 5000\n"
+                ),
+            )
+            .unwrap();
+        }),
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "noodle");
+    check(
+        s.wait_for("Semantic lore reply.", "semantic lore reply"),
+        "reply arrives with semantic lore enabled",
+    );
+    let emb = gen_bodies(&mock, "/v1/embeddings");
+    check(!emb.is_empty(), "embedding endpoint received requests");
+    check(
+        emb.iter()
+            .any(|b| b.get("input") == Some(&json!(["noodle"]))),
+        "semantic query embeds the latest message only",
+    );
+    let doc_req = emb.iter().find(|b| {
+        b.get("input").and_then(Value::as_array).is_some_and(|a| {
+            a.iter()
+                .any(|v| v.as_str().is_some_and(|t| t.starts_with("Semantic rain:")))
+        })
+    });
+    check(
+        doc_req.is_some(),
+        "entry embedding request contains the enriched entry title",
+    );
+    if let Some(req) = doc_req {
+        let inputs: Vec<&str> = req["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        check(
+            inputs.contains(&"Semantic rain: SEMANTIC-LORE-77: Tarpi remembers User beside the noodle stall in the rain."),
+            "entry title, character/user macros enriched before embedding",
+        );
+        check(
+            inputs.iter().all(|t| !t.contains("{{")),
+            "entry embedding text has no unresolved macros",
+        );
+        let long_chunks = inputs
+            .iter()
+            .filter(|t| t.starts_with("Long lore: "))
+            .count();
+        check(
+            long_chunks >= 2,
+            "long lore entry was chunked before embedding",
+        );
+        check(
+            inputs
+                .iter()
+                .any(|t| t.starts_with("Long lore: ") && t.len() >= 800),
+            "long entry chunk carries its header and substantial text",
+        );
+    }
+    let bodies = gen_bodies(&mock, "/completion");
+    check(
+        !bodies.is_empty() && jstr(bodies.last().unwrap(), "prompt").contains("SEMANTIC-LORE-77"),
+        "semantic lore entry reached the chat prompt without keys",
+    );
+    check(
+        !bodies.is_empty() && !jstr(bodies.last().unwrap(), "prompt").contains("LONG-LORE-88"),
+        "unrelated long entry stayed out of the prompt",
+    );
+
+    // Endpoint failure: keyword matching still works and the error indicator
+    // stays on the chat status row after the reply starts/finishes.
+    mock.set_embedding_error(true);
+    let emb_before = gen_bodies(&mock, "/v1/embeddings").len();
+    type_line(&s, "lorekey");
+    check(
+        s.wait_for("Keyword fallback reply.", "reply while embeddings fail"),
+        "reply arrives using keyword lore after an embedding failure",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            gen_bodies(&mock, "/v1/embeddings").len() > emb_before
+        }),
+        "failing embedding endpoint was attempted",
+    );
+    let failed_body = gen_bodies(&mock, "/completion")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    check(
+        jstr(&failed_body, "prompt").contains("KEYWORD-LORE-55"),
+        "keyword lore entry still reached the prompt when embeddings failed",
+    );
+    check(
+        !jstr(&failed_body, "prompt").contains("SEMANTIC-LORE-77"),
+        "semantic-only lore stayed out when embeddings failed",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            s.text().contains("embedding failed, using keywords only")
+        }),
+        "main chat keeps showing the embedding failure indicator",
+    );
+    s.stop();
+}
+
 pub fn sc_api_manager() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_scripted(vec!["After manager reply.".into()]);
@@ -2773,6 +2934,8 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "config_editor",
             "char_card",
             "lore",
+            "embedding_lore",
+            "interact_embedding_controls",
         ],
     ),
     (
@@ -2782,6 +2945,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "note",
             "memory",
             "lore",
+            "embedding_lore",
             "persona",
             "system_prompt",
             "small_input_editing",
@@ -2819,6 +2983,10 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "embeddings",
+        &["embedding_lore", "interact_embedding_controls"],
+    ),
+    (
         "interactions",
         &[
             "interact_api_controls",
@@ -2826,6 +2994,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "interact_note_memory_pickers",
             "interact_persona_card_forms",
             "interact_lore_controls",
+            "interact_embedding_controls",
             "interact_chat_mouse_keys",
             "interact_search_and_button_hover",
             "interact_api_models_per_connection",
@@ -2876,6 +3045,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("note", sc_note),
         ("memory", sc_memory_recall),
         ("lore", sc_lore),
+        ("embedding_lore", sc_embedding_lore),
         ("api_manager", sc_api_manager),
         ("formatting_manager", sc_formatting_manager),
         ("config_editor", sc_config_editor),

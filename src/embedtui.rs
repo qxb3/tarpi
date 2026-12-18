@@ -7,12 +7,15 @@
 //! straight to `~/.config/tarpi/embeddings.yaml`, and keyword matching always
 //! remains active whether embeddings are on, off, or failing.
 
-use crate::embeddings::{self, EmbeddingConfig};
+use crate::embeddings::{self, EmbeddingConfig, EmbeddingProbe};
 use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
 use crate::input::{Input, Mode};
 use crate::theme;
 use crate::tui::{keep_row_visible, nav_selection};
-use crate::ui::{arrows, fit_cols as clip, is_hovered, render_status_line, Button, Component};
+use crate::ui::{
+    arrows, centered, fit_cols as clip, is_hovered, modal_backdrop, render_status_line,
+    screen_panel, Button, Component,
+};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -30,7 +33,7 @@ enum Scope {
 }
 
 const SCOPES: [Scope; 2] = [Scope::Lorebooks, Scope::Memory];
-const SCOPE_LABELS: [&str; 2] = ["Lorebooks", "Vector memory"];
+const SCOPE_LABELS: [&str; 2] = ["1 Lorebooks", "2 Vector memory"];
 
 /// One setting on the Lorebooks page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,17 +42,29 @@ enum Field {
     Url,
     ApiKey,
     Model,
+    Query,
+    Prefixes,
+    QueryPrefix,
+    EntryPrefix,
+    InputType,
     MinScore,
+    Margin,
     Results,
     TimeoutMs,
 }
 
-const FIELDS: [Field; 7] = [
+const FIELDS: [Field; 13] = [
     Field::Enabled,
     Field::Url,
     Field::ApiKey,
     Field::Model,
+    Field::Query,
+    Field::Prefixes,
+    Field::QueryPrefix,
+    Field::EntryPrefix,
+    Field::InputType,
     Field::MinScore,
+    Field::Margin,
     Field::Results,
     Field::TimeoutMs,
 ];
@@ -71,6 +86,8 @@ struct Tui {
     testing: Option<u64>,
     /// Set when `t` asks `EmbeddingScreen` to spawn a test request.
     pending_test: Option<(u64, EmbeddingConfig)>,
+    /// Latest calibration report shown over the form until closed.
+    calibration: Option<embeddings::EmbeddingTestResult>,
     hover: Option<Position>,
     quit: bool,
 }
@@ -95,6 +112,7 @@ impl Tui {
             test_req: 0,
             testing: None,
             pending_test: None,
+            calibration: None,
             hover: None,
             quit: false,
         };
@@ -113,6 +131,9 @@ impl Tui {
     }
 
     fn set_scope(&mut self, scope: Scope) {
+        if self.scope == scope {
+            return;
+        }
         self.cancel_test();
         self.scope = scope;
         self.sel = 0;
@@ -157,7 +178,10 @@ impl Tui {
         let Some(f) = self.field() else {
             return;
         };
-        if matches!(f, Field::Url | Field::ApiKey | Field::Model) {
+        if matches!(
+            f,
+            Field::Url | Field::ApiKey | Field::Model | Field::QueryPrefix | Field::EntryPrefix
+        ) {
             return;
         }
         let next = stepped(f, &self.emb, dir);
@@ -168,7 +192,10 @@ impl Tui {
         let Some(f) = self.field() else {
             return;
         };
-        if f == Field::Enabled {
+        if matches!(
+            f,
+            Field::Enabled | Field::Query | Field::Prefixes | Field::InputType
+        ) {
             self.adjust(1);
             return;
         }
@@ -176,10 +203,19 @@ impl Tui {
             Field::Url => self.emb.url.clone(),
             Field::ApiKey => self.emb.api_key.clone(),
             Field::Model => self.emb.model.clone(),
+            Field::QueryPrefix => match self.emb.prefix_mode {
+                embeddings::PrefixMode::Custom => self.emb.query_prefix.clone(),
+                _ => embeddings::effective_prefixes(&self.emb).0,
+            },
+            Field::EntryPrefix => match self.emb.prefix_mode {
+                embeddings::PrefixMode::Custom => self.emb.entry_prefix.clone(),
+                _ => embeddings::effective_prefixes(&self.emb).1,
+            },
             Field::MinScore => self.emb.min_score.to_string(),
+            Field::Margin => self.emb.margin.to_string(),
             Field::Results => self.emb.results.to_string(),
             Field::TimeoutMs => self.emb.timeout_ms.to_string(),
-            Field::Enabled => return,
+            Field::Enabled | Field::Query | Field::Prefixes | Field::InputType => return,
         };
         let mut m = MultiEdit::open(&self.cfg, text, true);
         m.hint = Some("Enter accept  Esc cancel");
@@ -230,6 +266,18 @@ impl Tui {
             self.quit = true;
             return;
         }
+        if self.calibration.is_some() {
+            if !ctrl && !alt && matches!(k.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q'))
+            {
+                self.calibration = None;
+                return;
+            }
+            if !ctrl && !alt && k.code == KeyCode::Char('t') {
+                self.calibration = None;
+            } else {
+                return;
+            }
+        }
         if self.edit.is_some() {
             self.edit_key(k);
             return;
@@ -258,6 +306,14 @@ impl Tui {
             self.switch_scope(-1);
             return;
         }
+        if !ctrl && !alt && k.code == KeyCode::Char('1') {
+            self.set_scope(Scope::Lorebooks);
+            return;
+        }
+        if !ctrl && !alt && k.code == KeyCode::Char('2') {
+            self.set_scope(Scope::Memory);
+            return;
+        }
         self.status = None;
         if self.scope == Scope::Memory {
             return;
@@ -283,13 +339,16 @@ impl Tui {
         }
         self.testing = None;
         match res {
-            Ok(test) => self.say(
-                format!(
-                    "test ok: {} dimensions in {} ms",
-                    test.dimensions, test.elapsed_ms
-                ),
-                false,
-            ),
+            Ok(test) => {
+                self.say(
+                    format!(
+                        "test ok: {} dimensions in {} ms",
+                        test.dimensions, test.elapsed_ms
+                    ),
+                    false,
+                );
+                self.calibration = Some(test);
+            }
             Err(e) => self.say(format!("test failed: {e}"), true),
         }
     }
@@ -320,6 +379,12 @@ impl Tui {
         let pos = Position::new(m.column, m.row);
         self.hover = Some(pos);
         if matches!(m.kind, MouseEventKind::Moved) {
+            return;
+        }
+        if self.calibration.is_some() {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+                self.calibration = None;
+            }
             return;
         }
         if let Some((edit, _)) = &mut self.edit {
@@ -385,7 +450,10 @@ impl Tui {
 }
 
 fn numeric_field(f: Field) -> bool {
-    matches!(f, Field::MinScore | Field::Results | Field::TimeoutMs)
+    matches!(
+        f,
+        Field::MinScore | Field::Margin | Field::Results | Field::TimeoutMs
+    )
 }
 
 /// Drop everything but digits.
@@ -420,12 +488,27 @@ fn updated(f: Field, text: &str, cur: &EmbeddingConfig) -> Result<EmbeddingConfi
         Field::Url => next.url = t,
         Field::ApiKey => next.api_key = t,
         Field::Model => next.model = t,
+        Field::QueryPrefix => {
+            next.query_prefix = text.to_string();
+            next.prefix_mode = embeddings::PrefixMode::Custom;
+        }
+        Field::EntryPrefix => {
+            next.entry_prefix = text.to_string();
+            next.prefix_mode = embeddings::PrefixMode::Custom;
+        }
         Field::MinScore => {
             let n = parse_number(text, "min score")?;
             if n > 100 {
                 return Err("min score: a whole number from 0 to 100".to_string());
             }
             next.min_score = n as usize;
+        }
+        Field::Margin => {
+            let n = parse_number(text, "relative margin")?;
+            if n > 100 {
+                return Err("relative margin: a whole number from 0 to 100".to_string());
+            }
+            next.margin = n as usize;
         }
         Field::Results => {
             let n = parse_number(text, "max extra entries")?;
@@ -441,25 +524,66 @@ fn updated(f: Field, text: &str, cur: &EmbeddingConfig) -> Result<EmbeddingConfi
             }
             next.timeout_ms = n as u64;
         }
-        Field::Enabled => {}
+        Field::Enabled | Field::Query | Field::Prefixes | Field::InputType => {}
     }
     Ok(next)
 }
 
 /// One left/right step on an inline-adjustable field.
+fn cycle<T>(items: &[T], current: T, dir: i64) -> T
+where
+    T: Copy + PartialEq,
+{
+    let i = items.iter().position(|x| *x == current).unwrap_or(0) as i64;
+    let n = items.len() as i64;
+    items[((i + dir.signum()).rem_euclid(n)) as usize]
+}
+
 fn stepped(f: Field, cur: &EmbeddingConfig, dir: i64) -> EmbeddingConfig {
     let mut next = cur.clone();
     match f {
         Field::Enabled => next.enabled = !next.enabled,
+        Field::Query => {
+            next.query_mode = cycle(
+                &[embeddings::QueryMode::Latest, embeddings::QueryMode::Recent],
+                next.query_mode,
+                dir,
+            )
+        }
+        Field::Prefixes => {
+            next.prefix_mode = cycle(
+                &[
+                    embeddings::PrefixMode::Auto,
+                    embeddings::PrefixMode::Off,
+                    embeddings::PrefixMode::Custom,
+                ],
+                next.prefix_mode,
+                dir,
+            )
+        }
+        Field::InputType => {
+            next.input_type = cycle(
+                &[
+                    embeddings::InputTypeMode::Auto,
+                    embeddings::InputTypeMode::On,
+                    embeddings::InputTypeMode::Off,
+                ],
+                next.input_type,
+                dir,
+            )
+        }
         Field::MinScore => {
             next.min_score = (next.min_score as i64 + dir.signum() * 5).clamp(0, 100) as usize
+        }
+        Field::Margin => {
+            next.margin = (next.margin as i64 + dir.signum() * 5).clamp(0, 100) as usize
         }
         Field::Results => next.results = (next.results as i64 + dir.signum()).clamp(0, 32) as usize,
         Field::TimeoutMs => {
             next.timeout_ms =
                 ((next.timeout_ms as i64 + dir.signum() * 500).clamp(100, 120_000)) as u64
         }
-        Field::Url | Field::ApiKey | Field::Model => {}
+        Field::Url | Field::ApiKey | Field::Model | Field::QueryPrefix | Field::EntryPrefix => {}
     }
     next
 }
@@ -470,7 +594,13 @@ fn field_label(f: Field) -> &'static str {
         Field::Url => "URL",
         Field::ApiKey => "API key",
         Field::Model => "Model",
+        Field::Query => "Query",
+        Field::Prefixes => "Prefixes",
+        Field::QueryPrefix => "Query prefix",
+        Field::EntryPrefix => "Entry prefix",
+        Field::InputType => "Input type",
         Field::MinScore => "Min score (%)",
+        Field::Margin => "Relative margin (%)",
         Field::Results => "Max extra entries",
         Field::TimeoutMs => "Timeout (ms)",
     }
@@ -481,8 +611,14 @@ fn field_help(f: Field) -> &'static str {
         Field::Enabled => "On: use the HTTP embedding endpoint to match lorebook entries by meaning, alongside their normal keys. Off: keyword matching only. Left / Right switches it.",
         Field::Url => "Base URL of an OpenAI-compatible embeddings server (e.g. http://127.0.0.1:8081/v1), or a full /v1/embeddings endpoint. Enter edits it.",
         Field::ApiKey => "Optional bearer token for a hosted embeddings endpoint. Leave empty for local servers. Enter edits it.",
-        Field::Model => "The embedding model name sent to the endpoint, for example nomic-embed-text or bge-small-en-v1.5. Enter edits it.",
-        Field::MinScore => "How close in meaning (cosine similarity, in percent) a lorebook entry must be to the recent chat to be added. Default 35. Left / Right steps by 5, Enter types a number.",
+        Field::Model => "The embedding model name sent to the endpoint, for example nomic-embed-text, intfloat/e5-large-v2 or qwen/qwen3-embedding-8b. Enter edits it.",
+        Field::Query => "Latest message: embed the latest chat message (continue uses the assistant message being continued; empty send uses the last character message). Recent window: use the older scan-depth window fallback. Left / Right switches it.",
+        Field::Prefixes => "Auto: apply the known model-family query/document prefixes (E5 query:/passage:, Nomic search_query:/search_document:, Qwen3 instruction; none for BGE-M3/OpenAI). Off: none. Custom: use the two prefix rows below. Left / Right switches it.",
+        Field::QueryPrefix => "Text prepended to the query before embedding when Prefixes is Custom. Editing it switches Prefixes to Custom. In Auto it shows the detected prefix.",
+        Field::EntryPrefix => "Text prepended to every entry/chunk before embedding when Prefixes is Custom. Editing it switches Prefixes to Custom. In Auto it shows the detected prefix.",
+        Field::InputType => "Auto: send input_type on OpenRouter for models that use it (search_query/search_document for Cohere, Gemini and Voyage; query/document for Perplexity v2). On: always send it. Off: never send it. Left / Right switches it.",
+        Field::MinScore => "Absolute cosine-similarity cutoff in percent (0-100) used when Relative margin is 0. Default 35. 0 disables absolute threshold matching. Left / Right steps by 5, Enter types a number.",
+        Field::Margin => "Relative margin in percentage points. 0: use Min score as an absolute cutoff. Above 0: anchor on the best entry and accept entries within this many points of it (Min score is ignored). Left / Right steps by 5, Enter types a number.",
         Field::Results => "At most this many semantic-only lorebook entries a book may add to one prompt. Entries that match by key are still always included. Left / Right steps by 1, Enter types a number.",
         Field::TimeoutMs => "How long one embeddings request may take, in milliseconds (100 to 120000). On timeout or error tarpi falls back to keyword matching.",
     }
@@ -502,7 +638,31 @@ fn one_line(s: &str) -> String {
         .replace('\n', " \u{21b5} ")
 }
 
+fn query_mode_label(m: embeddings::QueryMode) -> &'static str {
+    match m {
+        embeddings::QueryMode::Latest => "Latest message",
+        embeddings::QueryMode::Recent => "Recent window",
+    }
+}
+
+fn prefix_mode_label(m: embeddings::PrefixMode) -> &'static str {
+    match m {
+        embeddings::PrefixMode::Auto => "Auto",
+        embeddings::PrefixMode::Off => "Off",
+        embeddings::PrefixMode::Custom => "Custom",
+    }
+}
+
+fn input_type_label(m: embeddings::InputTypeMode) -> &'static str {
+    match m {
+        embeddings::InputTypeMode::Auto => "Auto",
+        embeddings::InputTypeMode::On => "On",
+        embeddings::InputTypeMode::Off => "Off",
+    }
+}
+
 fn field_value(emb: &EmbeddingConfig, f: Field) -> (String, bool) {
+    let (qpre, epre) = embeddings::effective_prefixes(emb);
     match f {
         Field::Enabled => (on_off(emb.enabled).to_string(), false),
         Field::Url => {
@@ -526,7 +686,35 @@ fn field_value(emb: &EmbeddingConfig, f: Field) -> (String, bool) {
                 (one_line(&emb.model), false)
             }
         }
+        Field::Query => (arrows(query_mode_label(emb.query_mode)), false),
+        Field::Prefixes => (arrows(prefix_mode_label(emb.prefix_mode)), false),
+        Field::QueryPrefix => {
+            let v = if qpre.is_empty() {
+                "(none)".to_string()
+            } else {
+                one_line(&qpre)
+            };
+            match emb.prefix_mode {
+                embeddings::PrefixMode::Custom => (v, qpre.is_empty()),
+                embeddings::PrefixMode::Off => ("(off)".to_string(), true),
+                embeddings::PrefixMode::Auto => (format!("auto: {v}"), false),
+            }
+        }
+        Field::EntryPrefix => {
+            let v = if epre.is_empty() {
+                "(none)".to_string()
+            } else {
+                one_line(&epre)
+            };
+            match emb.prefix_mode {
+                embeddings::PrefixMode::Custom => (v, epre.is_empty()),
+                embeddings::PrefixMode::Off => ("(off)".to_string(), true),
+                embeddings::PrefixMode::Auto => (format!("auto: {v}"), false),
+            }
+        }
+        Field::InputType => (arrows(input_type_label(emb.input_type)), false),
         Field::MinScore => (arrows(&format!("{}%", emb.min_score)), false),
+        Field::Margin => (arrows(&format!("{}%", emb.margin)), false),
         Field::Results => (arrows(&format!("{} per book", emb.results)), false),
         Field::TimeoutMs => (arrows(&format!("{} ms", emb.timeout_ms)), false),
     }
@@ -675,9 +863,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     } else {
         let hints = match t.scope {
             Scope::Lorebooks => {
-                " \u{2191}\u{2193} select  Enter edit/toggle  \u{2190}\u{2192} change  t test  Tab section  q quit"
+                " \u{2191}\u{2193} select  Enter edit/toggle  \u{2190}\u{2192} change  t test  Tab/1-2 section  q quit"
             }
-            Scope::Memory => " Tab / Shift+Tab section  q quit",
+            Scope::Memory => " Tab / Shift+Tab or 1 / 2 section  q quit",
         };
         f.render_widget(
             Paragraph::new(Span::styled(clip(hints, area.width as usize), dim)),
@@ -690,6 +878,91 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let title = field_label(*field);
         draw_multi(f, area, title, m);
     }
+
+    if let Some(test) = &t.calibration {
+        draw_calibration(f, area, test);
+    }
+}
+
+fn draw_calibration(f: &mut Frame, area: Rect, test: &embeddings::EmbeddingTestResult) {
+    let width = area.width.saturating_sub(8).clamp(30, 78);
+    let inner_w = width.saturating_sub(2) as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let accent = Style::default()
+        .fg(theme::accent())
+        .add_modifier(Modifier::BOLD);
+    let muted = Style::default().fg(theme::muted());
+    lines.push(Line::from(Span::styled(
+        format!(
+            "ok · {} dimensions · {} ms · {} active entries",
+            test.dimensions, test.elapsed_ms, test.entries
+        ),
+        accent,
+    )));
+    lines.push(Line::from(format!(
+        "Query: {}",
+        clip(&one_line(&test.query), inner_w.saturating_sub(7))
+    )));
+    let threshold = if test.margin > 0 {
+        format!(
+            "Threshold: relative margin {}% (Min score ignored)",
+            test.margin
+        )
+    } else {
+        format!("Threshold: Min score {}%", test.threshold)
+    };
+    lines.push(Line::from(threshold));
+    if let Some(cutoff) = test.cutoff {
+        let top = test.scores.first().map(|s| s.score).unwrap_or(0.0);
+        lines.push(Line::from(Span::styled(
+            format!(
+                "Best: {:.1}% · cutoff: {:.1}% (* would match)",
+                top * 100.0,
+                cutoff * 100.0
+            ),
+            muted,
+        )));
+    } else if test.entries > 0 {
+        lines.push(Line::from(Span::styled(
+            "No entry clears the current threshold (* would match)".to_string(),
+            muted,
+        )));
+    }
+    lines.push(Line::from(""));
+    if test.scores.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No active lorebook entries to score.".to_string(),
+            muted,
+        )));
+    } else {
+        lines.push(Line::from(Span::styled("Top matches:".to_string(), muted)));
+        for (i, entry) in test.scores.iter().enumerate() {
+            let qualifies = test
+                .cutoff
+                .is_some_and(|cutoff| entry.score >= cutoff && entry.score > 0.0);
+            let mark = if qualifies { "*" } else { " " };
+            let title = clip(&one_line(&entry.title), inner_w.saturating_sub(24));
+            lines.push(Line::from(format!(
+                "{mark} {}. {:<w$} {:>6.1}%",
+                i + 1,
+                title,
+                entry.score * 100.0,
+                w = inner_w.saturating_sub(18).max(8)
+            )));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Esc / Enter close · t retest".to_string(),
+        muted,
+    )));
+    let height = (lines.len() as u16 + 2)
+        .min(area.height.saturating_sub(2))
+        .max(5);
+    let rect = centered(area, width, height);
+    modal_backdrop(f, area);
+    let inner = screen_panel(f, rect, "Embedding test", true);
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// The `/embedding` manager as a screen state: owned by the main loop, which
@@ -698,6 +971,7 @@ pub(crate) struct EmbeddingScreen {
     t: Tui,
     services: Arc<crate::services::Services>,
     inbox: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
+    probe: Option<EmbeddingProbe>,
 }
 
 impl EmbeddingScreen {
@@ -705,19 +979,22 @@ impl EmbeddingScreen {
         cfg: &Input,
         services: Arc<crate::services::Services>,
         inbox: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
+        probe: EmbeddingProbe,
     ) -> EmbeddingScreen {
         EmbeddingScreen {
             t: Tui::new(cfg),
             services,
             inbox,
+            probe: Some(probe),
         }
     }
 
     fn spawn_test(&self, req: u64, cfg: EmbeddingConfig) {
         let services = self.services.clone();
         let inbox = self.inbox.clone();
+        let probe = self.probe.clone();
         self.services.spawn_service(async move {
-            let res = embeddings::test_endpoint(&services.http, &cfg).await;
+            let res = embeddings::calibrate(&services, &cfg, probe.as_ref()).await;
             let _ = inbox
                 .send(crate::services::UiMsg::EmbeddingTest(req, res))
                 .await;
@@ -786,7 +1063,11 @@ mod tests {
         assert!(text.contains("Vector memory"), "{text}");
         assert!(text.contains("URL"), "{text}");
         assert!(text.contains("Model"), "{text}");
+        assert!(text.contains("Query"), "{text}");
+        assert!(text.contains("Prefixes"), "{text}");
+        assert!(text.contains("Input type"), "{text}");
         assert!(text.contains("Min score"), "{text}");
+        assert!(text.contains("Relative margin"), "{text}");
     }
 
     #[test]
@@ -800,6 +1081,20 @@ mod tests {
         t.on_key(key(KeyCode::Tab));
         assert_eq!(t.scope, Scope::Lorebooks);
         assert!(t.field().is_some());
+    }
+
+    #[test]
+    fn number_keys_switch_sections() {
+        let mut t = open();
+        t.on_key(key(KeyCode::Char('2')));
+        assert_eq!(t.scope, Scope::Memory);
+        t.on_key(key(KeyCode::Char('1')));
+        assert_eq!(t.scope, Scope::Lorebooks);
+        t.on_key(key(KeyCode::Char('1')));
+        assert_eq!(t.scope, Scope::Lorebooks);
+        // Unmodified only: Ctrl+1 / Ctrl+2 are not section keys.
+        t.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::CONTROL));
+        assert_eq!(t.scope, Scope::Lorebooks);
     }
 
     #[test]
@@ -820,8 +1115,34 @@ mod tests {
         assert_eq!(t.scope, Scope::Lorebooks);
     }
 
+    fn calibration_result() -> embeddings::EmbeddingTestResult {
+        embeddings::EmbeddingTestResult {
+            dimensions: 2048,
+            elapsed_ms: 1370,
+            query: "sister".into(),
+            threshold: 20,
+            margin: 0,
+            cutoff: Some(0.20),
+            entries: 4,
+            scores: vec![
+                embeddings::EmbeddingScore {
+                    title: "Luna".into(),
+                    score: 0.259,
+                },
+                embeddings::EmbeddingScore {
+                    title: "Jake".into(),
+                    score: 0.08,
+                },
+                embeddings::EmbeddingScore {
+                    title: "Tsuki".into(),
+                    score: 0.068,
+                },
+            ],
+        }
+    }
+
     #[test]
-    fn t_requests_a_test_and_reports_result_or_error() {
+    fn t_requests_a_test_shows_calibration_and_errors() {
         let emb = EmbeddingConfig {
             url: "https://example.test/v1".into(),
             model: "embed-model".into(),
@@ -834,25 +1155,31 @@ mod tests {
         assert_eq!(cfg.model, "embed-model");
         assert_eq!(t.testing, Some(1));
         assert!(t.status.is_none());
-        t.on_test(
-            req,
-            Ok(embeddings::EmbeddingTestResult {
-                dimensions: 2048,
-                elapsed_ms: 1370,
-            }),
-        );
+        t.on_test(req, Ok(calibration_result()));
         assert_eq!(
             t.status,
             Some(("test ok: 2048 dimensions in 1370 ms".to_string(), false))
         );
         assert!(t.testing.is_none());
-        // A stale reply is ignored.
+        assert!(t.calibration.is_some());
+        let text = screen_text(&mut t);
+        assert!(text.contains("Embedding test"), "{text}");
+        assert!(text.contains("Threshold: Min score 20%"), "{text}");
+        assert!(text.contains("Luna"), "{text}");
+        assert!(text.contains("25.9%"), "{text}");
+        assert!(text.contains("* 1. Luna"), "{text}");
+        // A stale reply is ignored, even while the modal is open.
         t.on_test(999, Err("old request".to_string()));
         assert_eq!(
             t.status,
             Some(("test ok: 2048 dimensions in 1370 ms".to_string(), false))
         );
-        // A failed key/endpoint reply is shown as an error.
+        assert!(t.calibration.is_some());
+        // Esc closes the calibration modal without quitting the screen.
+        t.on_key(key(KeyCode::Esc));
+        assert!(t.calibration.is_none());
+        assert!(!t.quit);
+        // A failed key/endpoint reply is shown as an error and opens no modal.
         t.on_key(key(KeyCode::Char('t')));
         let (req, _) = t.pending_test.take().expect("second test request");
         t.on_test(req, Err("embedding endpoint returned 401: bad key".into()));
@@ -863,6 +1190,7 @@ mod tests {
                 true,
             ))
         );
+        assert!(t.calibration.is_none());
         // Missing URL/model does not launch a request.
         let mut empty = open();
         empty.on_key(key(KeyCode::Char('t')));
@@ -871,6 +1199,23 @@ mod tests {
             empty.status,
             Some(("test needs URL and model set".to_string(), true))
         );
+    }
+
+    #[test]
+    fn calibration_modal_shows_relative_margin_threshold() {
+        let mut t = open();
+        t.calibration = Some({
+            let mut result = calibration_result();
+            result.margin = 5;
+            result.cutoff = Some(0.209);
+            result
+        });
+        let text = screen_text(&mut t);
+        assert!(
+            text.contains("Threshold: relative margin 5% (Min score ignored)"),
+            "{text}"
+        );
+        assert!(text.contains("Best: 25.9%"), "{text}");
     }
 
     #[test]
@@ -888,7 +1233,7 @@ mod tests {
     }
 
     #[test]
-    fn numeric_values_validate_and_step() {
+    fn numeric_and_option_values_validate_and_step() {
         let base = EmbeddingConfig::default();
         assert_eq!(
             updated(Field::MinScore, " 55 ", &base).unwrap().min_score,
@@ -896,6 +1241,8 @@ mod tests {
         );
         assert!(updated(Field::MinScore, "101", &base).is_err());
         assert!(updated(Field::Results, "-1", &base).is_err());
+        assert!(updated(Field::Margin, "101", &base).is_err());
+        assert_eq!(updated(Field::Margin, "25", &base).unwrap().margin, 25);
         assert!(updated(Field::TimeoutMs, "50", &base).is_err());
         assert_eq!(
             updated(Field::TimeoutMs, "120000", &base)
@@ -905,8 +1252,26 @@ mod tests {
         );
         let stepped_up = stepped(Field::MinScore, &base, 1);
         assert_eq!(stepped_up.min_score, 40);
+        let margin = stepped(Field::Margin, &base, 1);
+        assert_eq!(margin.margin, 5);
+        assert_eq!(stepped(Field::Margin, &margin, -1).margin, 0);
         let toggled = stepped(Field::Enabled, &base, 1);
         assert!(toggled.enabled);
+        assert_eq!(
+            stepped(Field::Query, &base, 1).query_mode,
+            embeddings::QueryMode::Recent
+        );
+        assert_eq!(
+            stepped(Field::Prefixes, &base, 1).prefix_mode,
+            embeddings::PrefixMode::Off
+        );
+        assert_eq!(
+            stepped(Field::InputType, &base, 1).input_type,
+            embeddings::InputTypeMode::On
+        );
+        let custom = updated(Field::QueryPrefix, "Q: ", &base).unwrap();
+        assert_eq!(custom.prefix_mode, embeddings::PrefixMode::Custom);
+        assert_eq!(custom.query_prefix, "Q: ");
         assert_eq!(keep_number("12ab3"), "123");
     }
 }
