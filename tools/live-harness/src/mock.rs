@@ -30,6 +30,7 @@ struct State {
     error: AtomicBool,
     hold: AtomicBool,
     release: AtomicBool,
+    model_list: Mutex<Option<Vec<Value>>>,
 }
 
 pub struct MockServer {
@@ -70,6 +71,7 @@ impl MockServer {
                 error: AtomicBool::new(false),
                 hold: AtomicBool::new(false),
                 release: AtomicBool::new(false),
+                model_list: Mutex::new(None),
             }),
         });
         let accept_srv = srv.clone();
@@ -94,6 +96,14 @@ impl MockServer {
     }
     pub fn set_reasons(&self, v: Vec<String>) {
         *self.state.reasons.lock().unwrap() = v.into_iter().collect();
+    }
+    /// Override the OpenAI-shaped `/v1/models` list this mock answers with.
+    pub fn set_models(&self, ids: &[&str]) {
+        let list = ids
+            .iter()
+            .map(|id| json!({"id": id, "context_length": 4096}))
+            .collect();
+        *self.state.model_list.lock().unwrap() = Some(list);
     }
     pub fn set_error(&self, on: bool) {
         self.state.error.store(on, Ordering::SeqCst);
@@ -293,7 +303,10 @@ impl MockServer {
                     &json!({"data": {"usage": 0, "is_free_tier": true}}),
                 ),
                 "/v1/models" => {
-                    if self.kind == "openrouter" {
+                    let custom = self.state.model_list.lock().unwrap().clone();
+                    if let Some(list) = custom {
+                        self.send_json(stream, 200, &json!({"data": list}));
+                    } else if self.kind == "openrouter" {
                         self.send_json(
                             stream,
                             200,

@@ -951,9 +951,9 @@ async fn run_tui(
                             dirty = true;
                         }
                     }
-                    Some(UiMsg::ApiProbe(name, res)) => {
+                    Some(UiMsg::ApiProbe(req, res)) => {
                         if let Screen::Api(s) = &mut screen {
-                            s.on_probe(name, res);
+                            s.on_probe(req, res);
                             dirty = true;
                         }
                     }
@@ -984,9 +984,9 @@ async fn run_tui(
                             bypass = true;
                         }
                     }
-                    Some(UiMsg::ApiModels(key, res)) => {
+                    Some(UiMsg::ApiModels(req, key, res)) => {
                         if let Screen::Api(s) = &mut screen {
-                            s.on_models(key, res);
+                            s.on_models(req, key, res);
                             dirty = true;
                         }
                     }

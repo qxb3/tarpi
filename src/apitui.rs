@@ -5,7 +5,7 @@
 //! comes from the connection kind (`conn::Provider::params`), so a new kind of
 //! connection needs no changes here.
 
-use crate::conn::{self, Connection, Info, ModelEntry, ParamDef, ParamKind, Store};
+use crate::conn::{self, Connection, Info, ModelEntry, ModelListKey, ParamDef, ParamKind, Store};
 use crate::services::Services;
 use crate::theme;
 use crate::ui::{is_hovered, Button, Component};
@@ -29,9 +29,16 @@ use tokio::sync::mpsc::{channel, Receiver, Sender};
 /// What a connection test came back with (`Err` = a message to show).
 type Probe = std::result::Result<Info, String>;
 
-/// A fetched model list: the address it was fetched from, then the list (or
-/// a message to show).
-type ModelsMsg = (String, std::result::Result<Vec<ModelEntry>, String>);
+/// A test reply: the request number that asked for it, then the result.
+type ProbeMsg = (u64, Probe);
+
+/// A fetched model list: the request number, the connection identity the
+/// fetch was for, then the list (or a message to show).
+type ModelsMsg = (
+    u64,
+    ModelListKey,
+    std::result::Result<Vec<ModelEntry>, String>,
+);
 
 // ------------------------------------------------------------------- state
 
@@ -99,18 +106,24 @@ struct Tui {
     rows_rect: Rect,
     track_x: u16,
     track_w: u16,
-    tx: Sender<(String, Probe)>,
-    /// The last model list fetched, with the address it came from.
-    models: Option<(String, Vec<ModelEntry>)>,
+    tx: Sender<ProbeMsg>,
+    /// Request number of the latest probe; replies for older ones are dropped.
+    probe_req: u64,
+    /// The last model list fetched, with the connection identity it came
+    /// from. A different connection must never reuse it.
+    models: Option<(ModelListKey, Vec<ModelEntry>)>,
     models_loading: bool,
     models_err: Option<String>,
+    /// Request number of the latest model-list fetch; replies for older ones
+    /// (another connection, or before an address/key edit) are dropped.
+    models_req: u64,
     /// Left/Right presses on the reasoning-effort selector made before the
     /// model list arrived (its levels come from the list): replayed when
     /// the list lands so the first presses are not dropped.
     pending_effort_steps: i32,
     mtx: Sender<ModelsMsg>,
     /// Shared services: the one HTTP client and the single-flight model
-    /// cache (keyed by `conn_rev`).
+    /// cache (keyed by connection identity and `conn_rev`).
     services: Arc<Services>,
     conn_rev: u64,
     /// Where the model picker drew its list, and the first entry shown.
@@ -123,7 +136,7 @@ struct Tui {
 impl Tui {
     fn new(
         store: Store,
-        tx: Sender<(String, Probe)>,
+        tx: Sender<ProbeMsg>,
         mtx: Sender<ModelsMsg>,
         services: Arc<Services>,
         conn_rev: u64,
@@ -154,9 +167,11 @@ impl Tui {
             track_x: 0,
             track_w: 0,
             tx,
+            probe_req: 0,
             models: None,
             models_loading: false,
             models_err: None,
+            models_req: 0,
             pending_effort_steps: 0,
             mtx,
             services,
@@ -211,16 +226,31 @@ impl Tui {
         }
     }
 
+    /// Forget any probe in flight for the previous test: its reply can no
+    /// longer describe this connection.
+    fn invalidate_probe(&mut self) {
+        self.probe_req = self.probe_req.wrapping_add(1);
+        self.info = None;
+        self.testing = false;
+    }
+
+    /// Drop the in-flight model-list request and its error/pending state.
+    /// The fetched list itself stays keyed by connection identity; a list for
+    /// another connection simply will not match `cached_models`.
+    fn invalidate_models(&mut self) {
+        self.models_req = self.models_req.wrapping_add(1);
+        self.models_loading = false;
+        self.models_err = None;
+        self.pending_effort_steps = 0;
+    }
+
     fn select_conn(&mut self, i: usize) {
         if i >= self.store.connections.len() {
             return;
         }
         self.cur = i;
-        self.info = None;
-        self.testing = false;
-        self.models_loading = false;
-        self.models_err = None;
-        self.pending_effort_steps = 0;
+        self.invalidate_probe();
+        self.invalidate_models();
         self.row = 1;
         self.scroll = 0;
         self.follow = true;
@@ -275,9 +305,9 @@ impl Tui {
         }
         // The test result names a model (and its context length): it no
         // longer describes this connection once the model changes, like a
-        // new address or key (those clear it in `commit_edit`).
+        // new address or key (those invalidate it in `commit_edit`).
         if d.key == "model" {
-            self.info = None;
+            self.invalidate_probe();
         }
     }
 
@@ -371,7 +401,7 @@ impl Tui {
             && self.cached_models().is_none()
             && !self.models_loading
         {
-            self.load_models();
+            self.load_models(false);
         }
     }
 
@@ -492,7 +522,7 @@ impl Tui {
             c.params.clear();
             self.dirty = true;
         }
-        self.info = None;
+        self.invalidate_probe();
         self.say("every setting is back to its default", false);
     }
 
@@ -577,9 +607,10 @@ impl Tui {
         self.conn()?.provider()?.model_source()
     }
 
-    /// Address the selected connection's model list comes from.
-    fn models_key(&self) -> Option<String> {
-        self.conn().map(|c| c.base())
+    /// Identity of the selected connection's model list (provider kind,
+    /// normalised address and API key), not merely its address.
+    fn models_key(&self) -> Option<ModelListKey> {
+        self.conn().map(|c| c.model_list_key())
     }
 
     /// The fetched list, if it is the selected connection's.
@@ -638,10 +669,15 @@ impl Tui {
             .unwrap_or(0)
     }
 
-    fn load_models(&mut self) {
+    /// Fetch the selected connection's model list. `force` bypasses a fresh
+    /// cached success (Ctrl+R in the picker); ordinary prefetches reuse it.
+    fn load_models(&mut self, force: bool) {
         let Some(c) = self.conn().cloned() else {
             return;
         };
+        let key = c.model_list_key();
+        self.models_req = self.models_req.wrapping_add(1);
+        let req = self.models_req;
         self.models_loading = true;
         self.models_err = None;
         let tx = self.mtx.clone();
@@ -649,44 +685,51 @@ impl Tui {
         let conn_rev = self.conn_rev;
         self.services.spawn_service(async move {
             // Single-flighted through the services model cache.
-            let res = services
-                .models_for(&c, conn_rev)
-                .await
-                .map(|arc| (*arc).clone());
-            let _ = tx.send((c.base(), res)).await;
+            let res = if force {
+                services.refresh_models(&c, conn_rev).await
+            } else {
+                services.models_for(&c, conn_rev).await
+            }
+            .map(|arc| (*arc).clone());
+            let _ = tx.send((req, key, res)).await;
         });
     }
 
-    fn on_models(&mut self, key: String, res: std::result::Result<Vec<ModelEntry>, String>) {
+    fn on_models(
+        &mut self,
+        req: u64,
+        key: ModelListKey,
+        res: std::result::Result<Vec<ModelEntry>, String>,
+    ) {
+        // A reply for an older request or another connection must not touch
+        // the selected connection's list or loading state.
+        if req != self.models_req || self.models_key().as_ref() != Some(&key) {
+            return;
+        }
         self.models_loading = false;
-        let current = self.models_key().as_deref() == Some(key.as_str());
         match res {
             Ok(list) => {
                 self.models = Some((key, list));
-                if current {
-                    self.models_err = None;
-                    // Put the highlight on the model in use, unless the person
-                    // already started typing or moving.
-                    let pos = if let Modal::PickModel { filter, sel } = &self.modal {
-                        if filter.is_empty() && *sel == 0 {
-                            Some(self.model_pos(filter))
-                        } else {
-                            None
-                        }
+                self.models_err = None;
+                // Put the highlight on the model in use, unless the person
+                // already started typing or moving.
+                let pos = if let Modal::PickModel { filter, sel } = &self.modal {
+                    if filter.is_empty() && *sel == 0 {
+                        Some(self.model_pos(filter))
                     } else {
                         None
-                    };
-                    if let (Some(p), Modal::PickModel { sel, .. }) = (pos, &mut self.modal) {
-                        *sel = p;
                     }
-                    self.replay_pending_effort();
+                } else {
+                    None
+                };
+                if let (Some(p), Modal::PickModel { sel, .. }) = (pos, &mut self.modal) {
+                    *sel = p;
                 }
+                self.replay_pending_effort();
             }
             Err(e) => {
-                if current {
-                    self.models_err = Some(e);
-                    self.pending_effort_steps = 0;
-                }
+                self.models_err = Some(e);
+                self.pending_effort_steps = 0;
             }
         }
     }
@@ -852,18 +895,30 @@ impl Tui {
                 self.dirty = true;
             }
             Row::Url => {
+                let old = self.conn().map(|c| c.url.clone()).unwrap_or_default();
+                let new = text.trim().to_string();
                 if let Some(c) = self.conn_mut() {
-                    c.url = text.trim().to_string();
+                    c.url = new.clone();
                 }
                 self.dirty = true;
-                self.info = None;
+                if old != new {
+                    self.invalidate_probe();
+                    self.invalidate_models();
+                    self.prefetch_models();
+                }
             }
             Row::Key => {
+                let old = self.conn().map(|c| c.api_key.clone()).unwrap_or_default();
+                let new = text.trim().to_string();
                 if let Some(c) = self.conn_mut() {
-                    c.api_key = text.trim().to_string();
+                    c.api_key = new.clone();
                 }
                 self.dirty = true;
-                self.info = None;
+                if old != new {
+                    self.invalidate_probe();
+                    self.invalidate_models();
+                    self.prefetch_models();
+                }
             }
             Row::Param(i) => {
                 let Some(d) = self.defs.get(i).copied() else {
@@ -916,17 +971,19 @@ impl Tui {
         let Some(c) = self.conn().cloned() else {
             return;
         };
+        self.probe_req = self.probe_req.wrapping_add(1);
+        let req = self.probe_req;
         self.testing = true;
         let tx = self.tx.clone();
         let http = self.services.http.clone();
         self.services.spawn_service(async move {
             let res = conn::probe(&http, &c).await.map_err(|e| format!("{:#}", e));
-            let _ = tx.send((c.name.clone(), res)).await;
+            let _ = tx.send((req, res)).await;
         });
     }
 
-    fn on_probe(&mut self, name: String, res: Probe) {
-        if self.conn().map(|c| c.name == name).unwrap_or(false) {
+    fn on_probe(&mut self, req: u64, res: Probe) {
+        if req == self.probe_req {
             self.info = Some(res);
             self.testing = false;
         }
@@ -986,10 +1043,9 @@ impl Tui {
         }
         self.dirty = true;
         self.cur = self.cur.min(self.store.connections.len().saturating_sub(1));
-        self.info = None;
-        self.testing = false;
+        self.invalidate_probe();
+        self.invalidate_models();
         self.row = 1;
-        self.pending_effort_steps = 0;
         self.rebuild();
         self.say(format!("deleted '{}' (press s to save)", gone.name), false);
         self.test();
@@ -1180,7 +1236,7 @@ impl Tui {
                         filter.clear();
                         sel = 0;
                     }
-                    KeyCode::Char('r') if ctrl => self.load_models(),
+                    KeyCode::Char('r') if ctrl => self.load_models(true),
                     KeyCode::Char(c) if !ctrl => {
                         filter.push(c);
                         sel = 0;
@@ -2060,7 +2116,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 /// `api.yaml` when it closes.
 pub(crate) struct ApiScreen {
     t: Tui,
-    rx: Option<Receiver<(String, Probe)>>,
+    rx: Option<Receiver<ProbeMsg>>,
     mrx: Option<Receiver<ModelsMsg>>,
 }
 
@@ -2120,8 +2176,8 @@ impl ApiScreen {
                             biased;
                             _ = tok.cancelled() => break,
                             r = rx.recv() => match r {
-                                Some((name, res)) => {
-                                    if tx.send(UiMsg::ApiProbe(name, res)).await.is_err() {
+                                Some((req, res)) => {
+                                    if tx.send(UiMsg::ApiProbe(req, res)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -2141,8 +2197,8 @@ impl ApiScreen {
                             biased;
                             _ = tok.cancelled() => break,
                             r = mrx.recv() => match r {
-                                Some((key, res)) => {
-                                    if tx.send(UiMsg::ApiModels(key, res)).await.is_err() {
+                                Some((req, key, res)) => {
+                                    if tx.send(UiMsg::ApiModels(req, key, res)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -2165,12 +2221,17 @@ impl ApiScreen {
         }
     }
 
-    pub fn on_probe(&mut self, name: String, res: Probe) {
-        self.t.on_probe(name, res);
+    pub fn on_probe(&mut self, req: u64, res: Probe) {
+        self.t.on_probe(req, res);
     }
 
-    pub fn on_models(&mut self, key: String, res: std::result::Result<Vec<ModelEntry>, String>) {
-        self.t.on_models(key, res);
+    pub fn on_models(
+        &mut self,
+        req: u64,
+        key: ModelListKey,
+        res: std::result::Result<Vec<ModelEntry>, String>,
+    ) {
+        self.t.on_models(req, key, res);
     }
 
     pub fn draw(&mut self, f: &mut Frame) {
@@ -2378,7 +2439,7 @@ mod tests {
                 ..ModelEntry::default()
             }]
         };
-        t.on_models(key.clone(), Ok(listed()));
+        t.on_models(0, key.clone(), Ok(listed()));
         assert_eq!(t.current_effort(), "high", "all queued presses replayed");
         // A stored level is the only choice while the list is missing;
         // the first press must still move once the list lands.
@@ -2387,7 +2448,7 @@ mod tests {
         t.set_param(eidx, Value::String("low".into()));
         t.adjust(1.0);
         assert_eq!(t.current_effort(), "low");
-        t.on_models(key.clone(), Ok(listed()));
+        t.on_models(0, key.clone(), Ok(listed()));
         assert_eq!(t.current_effort(), "medium", "first press moves off the stored level");
         // A failed fetch drops the queued press instead of replaying it
         // against some later list.
@@ -2395,9 +2456,44 @@ mod tests {
         t.models_loading = true;
         t.set_param(eidx, Value::String(String::new()));
         t.adjust(-1.0);
-        t.on_models(key, Err("offline".into()));
+        t.on_models(0, key, Err("offline".into()));
         assert_eq!(t.pending_effort_steps, 0);
         assert_eq!(t.current_effort(), "");
+    }
+
+    #[test]
+    fn model_replies_are_scoped_to_request_and_connection() {
+        let mut a = conn::Connection::new("chat", "a").unwrap();
+        a.url = "http://127.0.0.1:1".to_string();
+        let mut b = conn::Connection::new("chat", "b").unwrap();
+        b.url = "http://127.0.0.1:2".to_string();
+        let store = conn::Store {
+            active: "a".to_string(),
+            connections: vec![a, b],
+        };
+        let key_a = store.connections[0].model_list_key();
+        let key_b = store.connections[1].model_list_key();
+        assert_ne!(key_a, key_b);
+        let mut same_addr_other_key = store.connections[0].clone();
+        same_addr_other_key.api_key = "other".into();
+        assert_ne!(key_a, same_addr_other_key.model_list_key());
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        t.models_req = 2;
+        t.models_loading = true;
+        // An older request's reply is dropped without clearing loading.
+        t.on_models(1, key_a.clone(), Ok(vec![entry("stale", "")]));
+        assert!(t.models_loading, "older request leaves loading alone");
+        assert!(t.cached_models().is_none());
+        // A reply for another connection is dropped too.
+        t.on_models(2, key_b, Ok(vec![entry("other-connection", "")]));
+        assert!(t.models_loading, "other connection's reply ignored");
+        assert!(t.cached_models().is_none());
+        // The current request for the current connection lands.
+        t.on_models(2, key_a, Ok(vec![entry("own", "")]));
+        assert!(!t.models_loading);
+        assert_eq!(t.cached_models().unwrap()[0].id, "own");
     }
 
     #[test]

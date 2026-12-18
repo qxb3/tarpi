@@ -1644,6 +1644,122 @@ pub fn sc_search_and_button_hover() {
     s.stop();
 }
 
+/// A newly added connection must fetch its own `/v1/models`, even while the
+/// active connection's list is already cached in the same `/api` screen.
+pub fn sc_api_models_per_connection() {
+    let active = MockServer::start("chat", 10);
+    active.set_models(&["active-only-model"]);
+    let added = MockServer::start("chat", 10);
+    added.set_models(&["new-server-model", "new-server-other"]);
+    let (s, cfg) = launch_chat(
+        "interactapimodels",
+        Some(&active),
+        "chat",
+        None,
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/api");
+    check(s.wait_for("Connections", "api opens"), "/api opens the manager");
+
+    // Load and cache the active connection's model list first.
+    check(select_label(&s, "Model", true), "active Model row selected");
+    s.key("Enter");
+    check(
+        s.wait_for("active-only-model", "active model list"),
+        "active connection loads its own model list",
+    );
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Pick a model")
+        }),
+        "model picker closes",
+    );
+
+    // Add a second connection of the same kind (Chat completions).
+    s.key("n");
+    check(
+        s.wait_for("New connection: kind", "kind picker"),
+        "new connection kind picker opens",
+    );
+    s.key("Down");
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s)
+                .map(|l| l.contains("Chat completions"))
+                .unwrap_or(false)
+        }),
+        "Chat completions kind selected",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("new connection: set its address", "new connection selected"),
+        "new connection is selected",
+    );
+
+    // Point it at the second mock server.
+    check(select_label(&s, "Address", true), "new connection Address row selected");
+    s.key("Enter");
+    check(s.wait_for("Address:", "address editor"), "address editor opens");
+    s.key("Ctrl+U");
+    send(&s, &format!("http://127.0.0.1:{}", added.port()), 0.05);
+    s.key("Enter");
+    check(
+        wait_row(&s, "Address", &format!("127.0.0.1:{}", added.port())),
+        "new connection address is its own server",
+    );
+
+    // Its model picker must show the new server's models, fetched from it.
+    check(select_label(&s, "Model", true), "new connection Model row selected");
+    s.key("Enter");
+    check(s.wait_for("Pick a model", "new model picker"), "model picker opens");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            added.paths().iter().any(|p| p == "/v1/models")
+        }),
+        "new connection fetches its own /v1/models",
+    );
+    check(
+        s.wait_for("new-server-model", "new server model list"),
+        "new connection shows its own server's models",
+    );
+    check(
+        !s.text().contains("active-only-model"),
+        "active connection's models are not reused for the new connection",
+    );
+
+    send(&s, "other", 0.2);
+    check(
+        s.wait_for("new-server-other", "filtered new model"),
+        "filter finds the new server's model",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("model set to new-server-other", "new model picked"),
+        "model from the new server is picked",
+    );
+    s.key("s");
+    check(
+        wait_file(&cfg, "api.yaml", "model: new-server-other"),
+        "picked model for the new connection is saved",
+    );
+    let yaml = read_file(&cfg, "api.yaml");
+    check(
+        yaml.contains(&format!("http://127.0.0.1:{}", added.port())),
+        "new connection's own address is saved",
+    );
+    check(
+        yaml.contains("model: mock-model"),
+        "active connection's saved model is untouched",
+    );
+    s.key("q");
+    s.stop();
+}
+
 /// Non-blank cells currently drawn with reverse video (a hovered button).
 fn hovered_cells(s: &Sess) -> Vec<String> {
     s.styled_cells()
@@ -1667,5 +1783,6 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_lore_controls", sc_lore_controls),
         ("interact_chat_mouse_keys", sc_chat_mouse_keys),
         ("interact_search_and_button_hover", sc_search_and_button_hover),
+        ("interact_api_models_per_connection", sc_api_models_per_connection),
     ]
 }

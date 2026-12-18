@@ -179,7 +179,12 @@ mod tests {
         // wait for that fetch's guard too.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if services.model_inflight.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            if services
+                .model_inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+            {
                 break;
             }
             assert!(Instant::now() < deadline, "in-flight marker wedged");
@@ -228,17 +233,125 @@ mod tests {
         server.abort();
     }
 
+    /// Tiny HTTP server answering `/v1/models` with each body in turn (the
+    /// last body repeats). Returns its address, task abort handle and hit
+    /// counter.
+    async fn model_server(
+        services: &Services,
+        bodies: Vec<&'static str>,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::AbortHandle,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::atomic::Ordering;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_task = hits.clone();
+        let handle = services
+            .spawn_service_handle(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { break };
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let i = hits_task.fetch_add(1, Ordering::SeqCst);
+                    let body = bodies[i.min(bodies.len() - 1)];
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            })
+            .unwrap();
+        (addr, handle, hits)
+    }
+
+    #[tokio::test]
+    async fn model_lists_are_keyed_by_connection_not_just_revision() {
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let (addr_a, srv_a, hits_a) =
+            model_server(&services, vec![r#"{"data":[{"id":"model-a"}]}"#]).await;
+        let (addr_b, srv_b, hits_b) =
+            model_server(&services, vec![r#"{"data":[{"id":"model-b"}]}"#]).await;
+        let mut a = Connection::new("chat", "a").unwrap();
+        a.url = format!("http://{addr_a}");
+        let mut b = Connection::new("chat", "b").unwrap();
+        b.url = format!("http://{addr_b}");
+        // Same conn_rev for both, as every connection inside one /api screen
+        // has: each must fetch and receive its own server's list.
+        let list_a = services.models_for(&a, 11).await.unwrap();
+        let list_b = services.models_for(&b, 11).await.unwrap();
+        assert_eq!(
+            list_a.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["model-a"]
+        );
+        assert_eq!(
+            list_b.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["model-b"]
+        );
+        assert_eq!(hits_a.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(hits_b.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Same address but another kind or API key is a different list too.
+        let mut other_key = a.clone();
+        other_key.api_key = "another-key".into();
+        assert_ne!(a.model_list_key(), other_key.model_list_key());
+        let mut other_kind = a.clone();
+        other_kind.kind = "openai".into();
+        assert_ne!(a.model_list_key(), other_kind.model_list_key());
+        srv_a.abort();
+        srv_b.abort();
+    }
+
+    #[tokio::test]
+    async fn refresh_models_bypasses_fresh_cache() {
+        let services = std::sync::Arc::new(Services::new().unwrap());
+        let (addr, srv, hits) = model_server(
+            &services,
+            vec![
+                r#"{"data":[{"id":"old-model"}]}"#,
+                r#"{"data":[{"id":"new-model"}]}"#,
+            ],
+        )
+        .await;
+        let mut c = Connection::new("chat", "r").unwrap();
+        c.url = format!("http://{addr}");
+        let first = services.models_for(&c, 12).await.unwrap();
+        assert_eq!(first[0].id, "old-model");
+        // Ordinary repeat is served from cache.
+        let cached = services.models_for(&c, 12).await.unwrap();
+        assert_eq!(cached[0].id, "old-model");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Explicit reload must hit the server again and replace the list.
+        let refreshed = services.refresh_models(&c, 12).await.unwrap();
+        assert_eq!(refreshed[0].id, "new-model");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let cached = services.models_for(&c, 12).await.unwrap();
+        assert_eq!(cached[0].id, "new-model");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        srv.abort();
+    }
+
     #[test]
     fn model_cache_errors_are_never_fresh_successes_are() {
+        let key = Connection::new("chat", "a").unwrap().model_list_key();
+        let mut other_conn = Connection::new("chat", "b").unwrap();
+        other_conn.url = "http://127.0.0.1:2".to_string();
+        let other = other_conn.model_list_key();
         let mut c = ModelCache::default();
-        assert!(!c.fresh(1), "empty cache is not fresh");
+        assert!(!c.fresh(&key, 1), "empty cache is not fresh");
+        c.key = key.clone();
         c.conn_rev = 7;
         c.fetched_at = Some(Instant::now());
         c.error = None;
-        assert!(c.fresh(7), "fresh success");
-        assert!(!c.fresh(8), "wrong revision");
+        assert!(c.fresh(&key, 7), "fresh success");
+        assert!(!c.fresh(&key, 8), "wrong revision");
+        assert!(!c.fresh(&other, 7), "a different connection is never fresh");
         c.error = Some("boom".to_string());
-        assert!(!c.fresh(7), "an error is recorded for waiters, never served as fresh");
+        assert!(!c.fresh(&key, 7), "an error is recorded for waiters, never served as fresh");
     }
 
     #[tokio::test]
@@ -352,6 +465,7 @@ mod tests {
     #[tokio::test]
     async fn model_cache_fresh_value_skips_the_network() {
         let services = Services::new().unwrap();
+        let c = Connection::new("llamacpp", "cache-test").unwrap();
         let entries = Arc::new(vec![ModelEntry {
             id: "cached-model".into(),
             name: String::new(),
@@ -362,6 +476,7 @@ mod tests {
         }]);
         services.model_cache.send(ModelCache {
             seq: 1,
+            key: c.model_list_key(),
             conn_rev: 7,
             fetched_at: Some(Instant::now()),
             entries: entries.clone(),
@@ -369,7 +484,6 @@ mod tests {
         }).unwrap();
         // A connection that would fail any real request still gets the
         // fresh cache value for rev 7 — no fetch attempted.
-        let c = Connection::new("llamacpp", "cache-test").unwrap();
         let got = services.models_for(&c, 7).await.unwrap();
         assert_eq!(got[0].id, "cached-model");
     }

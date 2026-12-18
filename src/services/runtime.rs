@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::conn::{self, Connection, ModelEntry};
+use crate::conn::{self, Connection, ModelEntry, ModelListKey};
 use crate::gen::GenMsg;
 
 use super::lanes::Lanes;
@@ -55,8 +55,10 @@ pub enum UiMsg {
     /// A terminal event from the crossterm forwarder task.
     Term(crossterm::event::Event),
     /// `/api` screen job results, forwarded from its private channels.
-    ApiProbe(String, Result<crate::conn::Info, String>),
-    ApiModels(String, Result<Vec<crate::conn::ModelEntry>, String>),
+    /// Probe/list replies carry the request number so a result for an old
+    /// connection (or an older request on the same one) is ignored.
+    ApiProbe(u64, Result<crate::conn::Info, String>),
+    ApiModels(u64, ModelListKey, Result<Vec<crate::conn::ModelEntry>, String>),
     /// An External-lane clipboard job finished: (tool, char count) or the error.
     ClipboardDone(Result<(&'static str, usize), String>),
     /// A lane formatting-save finished.
@@ -229,8 +231,9 @@ impl Default for Session {
 }
 
 
-/// Model-list cache value: keyed by the connection revision it
-/// was fetched for, so a lagged reader resyncs from the value itself.
+/// Model-list cache value: keyed by the connection identity and revision it
+/// was fetched for, so a lagged reader resyncs from the value itself and one
+/// connection never serves another connection's list.
 #[derive(Clone, Default)]
 pub struct ModelCache {
     /// Publish sequence: incremented on every fetch result. Waiters in
@@ -239,6 +242,7 @@ pub struct ModelCache {
     /// already sitting in the cache is never returned to a caller who
     /// triggered a refetch.
     pub seq: u64,
+    pub key: ModelListKey,
     pub conn_rev: u64,
     pub fetched_at: Option<Instant>,
     pub entries: Arc<Vec<ModelEntry>>,
@@ -249,9 +253,11 @@ impl ModelCache {
     /// Only successes are fresh (5 min): an error is recorded so the
     /// callers who waited on that fetch can see it, but the *next*
     /// caller always refetches — a recovered server is retried on the
-    /// next request, never stuck behind a cached failure.
-    pub fn fresh(&self, conn_rev: u64) -> bool {
-        self.conn_rev == conn_rev
+    /// next request, never stuck behind a cached failure. The key must
+    /// match: revision alone is shared by every connection in `/api`.
+    pub fn fresh(&self, key: &ModelListKey, conn_rev: u64) -> bool {
+        self.key == *key
+            && self.conn_rev == conn_rev
             && self.error.is_none()
             && self
                 .fetched_at
@@ -271,12 +277,13 @@ pub struct Services {
     /// Held so `watch::send` never fails for lack of receivers (the cache
     /// must retain its value even when nobody is subscribed right now).
     _model_rx_keepalive: watch::Receiver<ModelCache>,
-    /// (conn_rev, fetch token, claimed-at). A std mutex, not tokio's:
-    /// the fetch task's drop guard must clear its own marker from
-    /// `Drop` (blocking lock on a never-across-an-await section),
-    /// and the unique token stops a finishing fetch from clearing a
-    /// newer fetch's marker for the same revision.
-    pub(super) model_inflight: Arc<StdMutex<Option<(u64, u64, Instant)>>>,
+    /// In-flight fetch per (connection key, conn_rev): (token, claimed-at).
+    /// A std mutex, not tokio's: the fetch task's drop guard must clear its
+    /// own marker from `Drop` (blocking lock on a never-across-an-await
+    /// section), and the unique token stops a finishing fetch from clearing a
+    /// newer fetch's marker for the same connection.
+    pub(super) model_inflight:
+        Arc<StdMutex<HashMap<(ModelListKey, u64), (u64, Instant)>>>,
     /// Monotonic counter for model-fetch tokens and publish sequences.
     model_seq: Arc<AtomicU64>,
     writers: Arc<StdMutex<HashMap<PathBuf, WriterHandle>>>,
@@ -302,7 +309,7 @@ impl Services {
             stats: Arc::new(Stats::new()),
             model_cache,
             _model_rx_keepalive: keepalive,
-            model_inflight: Arc::new(StdMutex::new(None)),
+            model_inflight: Arc::new(StdMutex::new(HashMap::new())),
             model_seq: Arc::new(AtomicU64::new(0)),
             writers: Arc::new(StdMutex::new(HashMap::new())),
             charstore: StoreWorker::spawn("tarpi-charstore"),
@@ -505,11 +512,32 @@ impl Services {
         conn: &Connection,
         conn_rev: u64,
     ) -> Result<Arc<Vec<ModelEntry>>, String> {
+        self.models_for_inner(conn, conn_rev, false).await
+    }
+
+    /// Fetch `conn`'s model list, bypassing a fresh success in the cache.
+    /// Used by the picker's explicit reload key; an in-flight fetch for the
+    /// same connection is still joined.
+    pub async fn refresh_models(
+        &self,
+        conn: &Connection,
+        conn_rev: u64,
+    ) -> Result<Arc<Vec<ModelEntry>>, String> {
+        self.models_for_inner(conn, conn_rev, true).await
+    }
+
+    async fn models_for_inner(
+        &self,
+        conn: &Connection,
+        conn_rev: u64,
+        force: bool,
+    ) -> Result<Arc<Vec<ModelEntry>>, String> {
+        let key = conn.model_list_key();
         // The cache sequence as seen before claiming/joining: the wait
         // below only accepts a publish newer than this.
         let seen_seq = {
             let c = self.model_cache.borrow();
-            if c.fresh(conn_rev) {
+            if !force && c.fresh(&key, conn_rev) {
                 return match &c.error {
                     Some(e) => Err(e.clone()),
                     None => Ok(c.entries.clone()),
@@ -517,19 +545,20 @@ impl Services {
             }
             c.seq
         };
-        // Claim the fetch, or join the one already running for this rev.
-        // A marker older than the fetch budget is stale (its task died
-        // without clearing): steal it and fetch again.
+        // Claim the fetch, or join the one already running for this
+        // connection and revision. A marker older than the fetch budget is
+        // stale (its task died without clearing): steal it and fetch again.
         let (claim, token) = {
             let mut guard = self.model_inflight.lock().unwrap_or_else(|e| e.into_inner());
-            let fresh_marker = guard.is_some_and(|(rev, _, at)| {
-                rev == conn_rev && at.elapsed() < Duration::from_secs(35)
-            });
+            let marker_key = (key.clone(), conn_rev);
+            let fresh_marker = guard
+                .get(&marker_key)
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(35));
             if fresh_marker {
                 (false, 0)
             } else {
                 let token = self.model_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                *guard = Some((conn_rev, token, Instant::now()));
+                guard.insert(marker_key, (token, Instant::now()));
                 (true, token)
             }
         };
@@ -539,29 +568,42 @@ impl Services {
             let cache_tx = self.model_cache.clone();
             let inflight = self.model_inflight.clone();
             let seq_counter = self.model_seq.clone();
+            let fetch_key = key.clone();
+            let marker_key = (key.clone(), conn_rev);
             self.spawn_service(async move {
                 // Drop guard: clear *this fetch's* marker (matched by
                 // unique token) on every exit path — completion, error,
                 // panic — so it can never wedge, and a slow fetch can
-                // never clear a newer fetch's marker for the same rev.
-                struct ClearOnDrop(Arc<StdMutex<Option<(u64, u64, Instant)>>>, u64);
+                // never clear a newer fetch's marker for the same key.
+                struct ClearOnDrop(
+                    Arc<StdMutex<HashMap<(ModelListKey, u64), (u64, Instant)>>>,
+                    (ModelListKey, u64),
+                    u64,
+                );
                 impl Drop for ClearOnDrop {
                     fn drop(&mut self) {
                         if let Ok(mut g) = self.0.lock() {
-                            if matches!(g.as_ref(), Some((_, tok, _)) if *tok == self.1) {
-                                *g = None;
+                            if matches!(g.get(&self.1), Some((tok, _)) if *tok == self.2) {
+                                g.remove(&self.1);
                             }
                         }
                     }
                 }
-                let _guard = ClearOnDrop(inflight, token);
+                let guard = ClearOnDrop(inflight, marker_key, token);
                 let (entries, error) = match conn::list_models(&http, &conn).await {
                     Ok(list) => (Arc::new(list), None),
                     Err(e) => (Arc::new(Vec::new()), Some(format!("{e:#}"))),
                 };
+                // Clear the in-flight marker before publishing. A waiter that
+                // joins a marker which has already published would otherwise
+                // wait for a publish newer than a value it already saw (and
+                // time out if another connection's list overwrote the cache
+                // in between).
+                drop(guard);
                 let seq = seq_counter.fetch_add(1, Ordering::SeqCst) + 1;
                 let _ = cache_tx.send_replace(ModelCache {
                     seq,
+                    key: fetch_key,
                     conn_rev,
                     fetched_at: Some(Instant::now()),
                     entries,
@@ -569,13 +611,17 @@ impl Services {
                 });
             });
         }
-        // Wait for a publish newer than `seen_seq` for this revision.
+        // Wait for a publish newer than `seen_seq` for this connection.
         let mut rx = self.model_cache.subscribe();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             {
                 let c = rx.borrow();
-                if c.seq > seen_seq && c.conn_rev == conn_rev && c.fetched_at.is_some() {
+                if c.seq > seen_seq
+                    && c.key == key
+                    && c.conn_rev == conn_rev
+                    && c.fetched_at.is_some()
+                {
                     return match &c.error {
                         Some(e) => Err(e.clone()),
                         None => Ok(c.entries.clone()),

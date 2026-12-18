@@ -335,6 +335,16 @@ pub trait Provider: Send + Sync {
     }
 }
 
+/// Identity of a model list: the server (kind and normalised address) and
+/// credentials the list comes from. Two connections with the same identity
+/// can share a fetched list; anything else must not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ModelListKey {
+    pub kind: String,
+    pub base: String,
+    pub api_key: String,
+}
+
 /// Where a kind of connection lists its models (see `Provider::model_source`).
 #[derive(Clone, Copy, Debug)]
 pub struct ModelSource {
@@ -569,6 +579,17 @@ impl Connection {
         match REMOTE_HOST.get() {
             Some(h) => with_remote_host(b, h),
             None => b.to_string(),
+        }
+    }
+
+    /// Cache identity for this connection's model list. Kind matters because
+    /// providers parse the answer differently; the API key matters because a
+    /// hosted endpoint can return a different list per key.
+    pub fn model_list_key(&self) -> ModelListKey {
+        ModelListKey {
+            kind: self.kind.clone(),
+            base: self.base(),
+            api_key: self.api_key.trim().to_string(),
         }
     }
 
