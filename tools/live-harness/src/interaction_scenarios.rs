@@ -2336,20 +2336,22 @@ pub fn sc_keybind_conflict_config() {
         "conflicting keybinds replace 'YAML valid' with the key and both actions",
     );
     check(
-        s.text().contains("Both actions can fire"),
-        "the conflict detail explains why the pair clashes",
+        !s.text().contains("Both actions can fire"),
+        "the verbose conflict detail is not repeated in the footer",
     );
     s.key("Ctrl+S");
     check(
         wait_for_state(&s, Duration::from_secs(5), || {
             let t = s.text();
-            t.contains("not saved") && t.contains("keybind conflict")
+            t.contains("not saved")
+                && t.contains("keybind conflict")
+                && !t.contains("Both actions can fire")
         }),
-        "saving a keybind conflict is refused with the conflicting actions",
+        "saving a keybind conflict is refused without the verbose footer detail",
     );
     check(
         s.text().contains("quit_or_clear") && s.text().contains("stop"),
-        "the conflict error names both actions",
+        "the header still names both actions",
     );
     let after = std::fs::read_to_string(cfg.join("config.yaml")).unwrap_or_default();
     check(after == before, "conflicting config was not written to disk");

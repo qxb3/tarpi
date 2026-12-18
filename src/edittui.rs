@@ -2182,12 +2182,10 @@ impl ConfigScreen {
             ),
             Span::styled(" / config.yaml", Style::default().fg(theme.muted)),
         ];
-        let (status, color, conflict_detail) = match config::check_text(&self.input.text) {
-            config::TextStatus::Valid => ("YAML valid".to_string(), theme.success, None),
-            config::TextStatus::KeybindConflict { summary, detail } => {
-                (summary, theme.error, Some(detail))
-            }
-            config::TextStatus::Error => ("YAML error".to_string(), theme.error, None),
+        let (status, color) = match config::check_text(&self.input.text) {
+            config::TextStatus::Valid => ("YAML valid".to_string(), theme.success),
+            config::TextStatus::KeybindConflict { summary, .. } => (summary, theme.error),
+            config::TextStatus::Error => ("YAML error".to_string(), theme.error),
         };
         let mut right = String::new();
         if self.dirty() {
@@ -2326,14 +2324,6 @@ impl ConfigScreen {
                 Paragraph::new(Span::styled(
                     format!(" {}", fit_cols(msg, area.width.saturating_sub(2) as usize)),
                     Style::default().fg(color),
-                )),
-                footer,
-            );
-        } else if let Some(detail) = &conflict_detail {
-            f.render_widget(
-                Paragraph::new(Span::styled(
-                    format!(" {}", fit_cols(detail, area.width.saturating_sub(2) as usize)),
-                    Style::default().fg(theme.error),
                 )),
                 footer,
             );
@@ -2593,7 +2583,12 @@ impl ConfigScreen {
         let cfg = match config::parse_text(&text) {
             Ok(c) => c,
             Err(e) => {
-                let msg = format!("not saved: {:#}", e);
+                let msg = match config::check_text(&text) {
+                    config::TextStatus::KeybindConflict { summary, .. } => {
+                        format!("not saved: {summary}")
+                    }
+                    _ => format!("not saved: {:#}", e),
+                };
                 self.note = Some((msg.clone(), true));
                 self.status = Some((msg, true));
                 return;
