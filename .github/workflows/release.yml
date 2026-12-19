@@ -98,7 +98,10 @@ jobs:
         if: matrix.apt != ''
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ${{ matrix.apt }}
+          # No --no-install-recommends: the cross libc headers ring's
+          # C build needs (bits/libc-header-start.h) only arrive via
+          # the recommended libc6-dev-*-cross packages.
+          sudo apt-get install -y -qq ${{ matrix.apt }}
       - name: Android NDK r30 (what arm_build.sh defaults to)
         if: matrix.kind == 'android'
         run: |
