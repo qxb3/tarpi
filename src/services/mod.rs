@@ -563,6 +563,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn store_async_save_succeeds_after_a_direct_save_changed_api_yaml() {
+        use crate::conn::Store;
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-writer-resync-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let services = Services::new().unwrap();
+        services.set_root(root.clone());
+
+        let mut initial = Store {
+            active: "mock".into(),
+            connections: vec![Connection::new("chat", "mock").unwrap()],
+        };
+        initial.connections[0].set("model", serde_json::json!("old"));
+        initial.save_in(&root).unwrap();
+        // Reading through the writer spawns its actor, which records the file's
+        // stat at this point.
+        let _ = Store::load_async(&services).await.unwrap();
+
+        // A direct save (what `/api` does) changes the file behind the writer.
+        initial.connections[0].set("model", serde_json::json!("saved-in-api"));
+        initial.save_in(&root).unwrap();
+
+        // `/models` loads through the writer, then saves through it again.
+        let mut loaded = Store::load_async(&services).await.unwrap();
+        loaded.connections[0].set("model", serde_json::json!("picked-in-models"));
+        loaded
+            .save_async(&services)
+            .await
+            .expect("save after a direct save must not hit a stale conflict");
+        let back = Store::load_in(&root).unwrap();
+        assert_eq!(
+            back.connections[0].params.get("model"),
+            Some(&serde_json::json!("picked-in-models"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn writer_coalesces_snapshots_and_acks_the_newest() {
         let services = Services::new().unwrap();
         let path = temp_file("coalesce");

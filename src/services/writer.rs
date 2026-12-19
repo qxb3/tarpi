@@ -421,6 +421,14 @@ async fn writer_loop(
                                 Err(e) => Err(crate::store::StorageError::io(&p, &e)),
                             }
                         }).await;
+                        // A successful read sees whatever is on disk now, including
+                        // changes written outside this actor (e.g. `/api`'s direct
+                        // `Store::save`). Resync the hand-edit guard to that file so
+                        // the caller's read-modify-write from here is accepted; keep
+                        // it when an older snapshot is still pending/conflicted.
+                        if matches!(res, Ok(Ok(_))) && mailbox.borrow().rev <= acked {
+                            guard = stat_guard(&path);
+                        }
                         let _ = reply.send(match res {
                             Ok(r) => r,
                             Err(e) => Err(crate::store::StorageError::Io {

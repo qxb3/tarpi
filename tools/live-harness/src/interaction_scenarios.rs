@@ -2013,6 +2013,79 @@ pub fn sc_models_command() {
     s.stop();
 }
 
+/// Saving in `/api` writes `api.yaml` directly; picking a model in `/models`
+/// right afterwards must still save and actually switch the next reply's model
+/// (the shared writer actor must not treat the `/api` save as a stale conflict).
+pub fn sc_models_after_api_save() {
+    let mock = MockServer::start("chat", 10);
+    mock.set_models(&["mock-model", "model-a", "model-b", "other"]);
+    let (s, cfg) = launch_chat(
+        "modelsafterapi",
+        Some(&mock),
+        "chat",
+        None,
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+
+    // `/api` saves api.yaml directly, behind the async writer actor.
+    type_line(&s, "/api");
+    check(
+        s.wait_for("Connections", "api opens"),
+        "/api opens before /models",
+    );
+    s.key("s");
+    check(s.wait_for("saved:", "api saved"), "/api saved api.yaml");
+    s.key("q");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send")),
+        "q returns from /api to the chat",
+    );
+
+    // Now pick a different model in /models.
+    type_line(&s, "/models");
+    check(
+        s.wait_for("Pick a model", "models screen"),
+        "/models opens after an /api save",
+    );
+    check(
+        s.wait_for("model-b", "models loaded"),
+        "/models loads the active connection's models",
+    );
+    send(&s, "b", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            let t = s.text();
+            t.contains("model-b") && !t.contains("model-a")
+        }),
+        "typing filters the model list",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("model set to model-b", "models picked"),
+        "Enter picks the model after an /api save",
+    );
+    check(
+        wait_file(&cfg, "api.yaml", "model: model-b"),
+        "/models saves the picked model to api.yaml at once",
+    );
+
+    mock.set_scripted(vec!["reply from the model after api save".into()]);
+    type_line(&s, "After /api save then /models");
+    check(
+        s.wait_for("reply from the model after api save", "reply"),
+        "the next reply arrives after /models picks",
+    );
+    let body = mock.last_body();
+    check(
+        body.get("model").and_then(|v| v.as_str()) == Some("model-b"),
+        "the next reply sends the model chosen in /models after /api saved",
+    );
+    s.stop();
+}
+
 /// A newly added connection must fetch its own `/v1/models`, even while the
 /// active connection's list is already cached in the same `/api` screen.
 pub fn sc_api_models_per_connection() {
@@ -3361,6 +3434,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
             sc_api_models_per_connection,
         ),
         ("interact_models_command", sc_models_command),
+        ("interact_models_after_api_save", sc_models_after_api_save),
         ("interact_keybinds_all", sc_keybinds_all),
         (
             "interact_keybind_conflict_config",
