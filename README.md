@@ -46,7 +46,7 @@ where there is no release binary it builds from source. Options go after
 | option | meaning |
 | --- | --- |
 | `--method binary\|source\|aur` | skip detection |
-| `--version v0.17.0` | install a specific release |
+| `--version v0.18.0` | install a specific release |
 | `--prefix DIR` | install somewhere else |
 
 Arch Linux: `yay -S tarpi-bin` (prebuilt) or `yay -S tarpi` (from source).
