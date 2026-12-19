@@ -1786,6 +1786,30 @@ pub fn sc_embedding_lore() {
         }),
         "stopped embedding never starts generation",
     );
+
+    // `/prompt` is a local preview: even with embeddings enabled and the
+    // endpoint held, it opens without sending an embedding request and labels
+    // that the preview did not fetch embeddings.
+    mock.set_embedding_hold(true);
+    let emb_before = gen_bodies(&mock, "/v1/embeddings").len();
+    type_line(&s, "/prompt");
+    check(
+        wait_until(Duration::from_secs(2), || {
+            let t = s.text();
+            t.contains("pre-prompt") && t.contains("embeddings not fetched in preview")
+        }),
+        "/prompt opens locally while embeddings are enabled and the endpoint is held",
+    );
+    check(
+        gen_bodies(&mock, "/v1/embeddings").len() == emb_before,
+        "/prompt preview sent no embedding request",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "back from prompt preview"),
+        "Esc closes the local /prompt preview",
+    );
+    mock.set_embedding_hold(false);
     s.stop();
 }
 

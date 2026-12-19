@@ -42,7 +42,7 @@ impl App {
             );
             inputs.dry_run = true;
             let tp = textgen::build_prompt_owned(&inputs);
-            self.apply_prompt_view(&tp);
+            self.apply_prompt_view(&tp, None);
             return;
         }
         self.runtime.jobs.set_pending_view(stamp);
@@ -50,7 +50,7 @@ impl App {
     }
 
     /// Render a built prompt into the `/prompt` window (two pages).
-    pub(crate) fn apply_prompt_view(&mut self, tp: &textgen::TgPrompt) {
+    pub(crate) fn apply_prompt_view(&mut self, tp: &textgen::TgPrompt, note: Option<String>) {
         let chars = tp.prompt.chars().count();
         let tokens = prompt::est_tokens(&tp.prompt, self.runtime.chars_per_token);
         let tidy = |t: &str| -> String {
@@ -104,6 +104,7 @@ impl App {
             texts: [tidy(pre), post_text],
             tab: 0,
             title,
+            note,
             scroll: 0,
             page: 10,
             wrapped: Vec::new(),

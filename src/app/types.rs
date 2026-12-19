@@ -325,6 +325,8 @@ pub struct PromptView {
     pub tab: usize,
     /// Window title: size of the whole prompt.
     pub title: String,
+    /// Quiet note under the header (for example a preview skipped embeddings).
+    pub note: Option<String>,
     /// First visible row (`ui::draw_prompt_modal` keeps it in range).
     pub scroll: usize,
     /// Text rows the window shows, for PgUp / PgDn (set when drawing).

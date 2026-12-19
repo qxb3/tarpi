@@ -81,6 +81,9 @@ pub enum UiMsg {
         stamp: Stamp,
         prompt: Box<crate::textgen::TgPrompt>,
         embedding_error: Option<String>,
+        /// Quiet note for a `/prompt` preview (for example embeddings were not
+        /// fetched); `None` for generations.
+        preview_note: Option<String>,
     },
     /// A Parse-lane character-image decode finished.
     ImageReady {

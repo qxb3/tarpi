@@ -110,12 +110,21 @@ impl App {
                     Some(cfg) => cfg,
                     None => crate::embeddings::load_config_in(&services.root()),
                 };
+                let vm = embedding_cfg
+                    .memory_ready()
+                    .then(|| crate::config::load_vector_memory_in(&services.root()));
+                let memory_embeddings = vm.as_ref().is_some_and(|vm| vm.enabled && vm.results > 0);
+                let wants_embeddings = embedding_cfg.ready() || memory_embeddings;
                 let mut embedding_error = None;
-                // Lorebooks and vector memory have separate on/off switches and
-                // connections. `prepare` checks the Lorebooks Enabled switch,
-                // while `prepare_memory` checks Use embeddings + its connection,
-                // so either one can run without the other.
-                if embedding_cfg.ready() || embedding_cfg.memory_ready() {
+                let mut preview_note = None;
+                // `/prompt` is a local preview: never block it on embedding
+                // HTTP requests. Use keyword lorebooks / offline word memory
+                // and say so in the preview title.
+                if inputs.dry_run {
+                    if wants_embeddings {
+                        preview_note = Some("embeddings not fetched in preview".to_string());
+                    }
+                } else if wants_embeddings {
                     let history = crate::embeddings::probe_history(
                         &inputs.history,
                         embedding_cfg.query_mode,
@@ -133,19 +142,19 @@ impl App {
                     };
                     let lore_fut = crate::embeddings::prepare(&services, &embedding_cfg, probe);
                     let memory_fut = async {
-                        if embedding_cfg.memory_ready() {
-                            let vm = crate::config::load_vector_memory_in(&services.root());
-                            crate::embeddings::prepare_memory(
-                                &services,
-                                &embedding_cfg,
-                                &vm,
-                                &inputs.history,
-                                inputs.continue_text.as_deref(),
-                            )
-                            .await
-                        } else {
-                            Ok(None)
+                        if memory_embeddings {
+                            if let Some(vm) = vm.as_ref() {
+                                return crate::embeddings::prepare_memory(
+                                    &services,
+                                    &embedding_cfg,
+                                    vm,
+                                    &inputs.history,
+                                    inputs.continue_text.as_deref(),
+                                )
+                                .await;
+                            }
                         }
+                        Ok(None)
                     };
                     let (lore_res, memory_res) = tokio::join!(lore_fut, memory_fut);
                     match lore_res {
@@ -170,6 +179,7 @@ impl App {
                                 stamp,
                                 prompt: Box::new(tp),
                                 embedding_error,
+                                preview_note,
                             })
                             .await;
                     }
@@ -297,6 +307,7 @@ impl App {
         stamp: &Stamp,
         tp: &textgen::TgPrompt,
         embedding_error: Option<String>,
+        preview_note: Option<String>,
     ) -> bool {
         if let Some(pg) = self.runtime.jobs.pending_prompt() {
             if pg.stamp.job_id != stamp.job_id {
@@ -335,7 +346,7 @@ impl App {
         }
         if self.runtime.jobs.take_view_for(stamp.job_id) {
             if self.stamp_current(stamp) {
-                self.apply_prompt_view(tp);
+                self.apply_prompt_view(tp, preview_note);
                 if let Some(e) = embedding_error {
                     self.show_status(format!("embedding failed, using keywords only: {e}"), true);
                 }
