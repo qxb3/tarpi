@@ -115,13 +115,18 @@ impl App {
     }
 
     /// Hash of everything the prompt is built from (chat and settings).
+    /// Keyed on the chat/config revisions instead of re-hashing every
+    /// message's text on every tick (a chat with inline base64 images
+    /// made that megabytes of hashing every 400 ms).
     pub(super) fn prompt_fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.runtime.config.version().hash(&mut h);
-        for m in self.chat_session.chat.messages() {
-            chat::is_user(m).hash(&mut h);
-            chat::mes(m).hash(&mut h);
-        }
+        let chat = &self.chat_session.chat;
+        chat.instance().hash(&mut h);
+        chat.revision().hash(&mut h);
+        chat.avatar().hash(&mut h);
+        chat.file().hash(&mut h);
+        chat.messages().len().hash(&mut h);
         h.finish()
     }
 

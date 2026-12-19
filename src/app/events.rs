@@ -487,6 +487,7 @@ mod tests {
             box_before: String::new(),
             reasoning: String::new(),
             end: None,
+            imp: crate::app::types::ImpState::new(),
         };
         for (text, tokens) in chunks {
             p.push_chunk(text, *tokens);

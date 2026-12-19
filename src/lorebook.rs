@@ -41,6 +41,10 @@ pub struct Entry {
     pub keys: Vec<String>,
     /// Used only when `selective`, as `logic` says.
     pub secondary: Vec<String>,
+    /// `keys`/`secondary` folded once at load (see `fold`): matching
+    /// re-folded every key on every check before.
+    pub(crate) folded_keys: Vec<String>,
+    pub(crate) folded_secondary: Vec<String>,
     pub selective: bool,
     /// How the secondary keys count (SillyTavern's `selectiveLogic`):
     /// 0 any one of them must appear, 3 every one must, 2 none may appear,
@@ -103,6 +107,21 @@ fn fold(s: &str) -> String {
     out
 }
 
+/// The search needles for `keys`: folded, and lowercased unless the
+/// entry is case-sensitive (the haystack side folds the same way).
+pub(crate) fn needles(keys: &[String], case_sensitive: bool) -> Vec<String> {
+    keys.iter()
+        .map(|k| {
+            let f = fold(k);
+            if case_sensitive {
+                f
+            } else {
+                f.to_lowercase()
+            }
+        })
+        .collect()
+}
+
 impl Entry {
     /// One entry of `character_book.entries`; `None` for one that is switched
     /// off or has no text, since it can never do anything.
@@ -139,14 +158,21 @@ impl Entry {
         if title.trim().is_empty() {
             title = jstr(e, "name");
         }
+        let keys = strings(e.get("keys"));
+        let secondary = strings(e.get("secondary_keys"));
+        let case_sensitive = jbool(e, "case_sensitive", false);
+        let folded_keys = needles(&keys, case_sensitive);
+        let folded_secondary = needles(&secondary, case_sensitive);
         Some(Entry {
             title,
-            keys: strings(e.get("keys")),
-            secondary: strings(e.get("secondary_keys")),
+            keys,
+            secondary,
+            folded_keys,
+            folded_secondary,
             selective: jbool(e, "selective", false),
             logic: ji64(ext, "selectiveLogic", 0).clamp(0, 3) as u8,
             constant: jbool(e, "constant", false),
-            case_sensitive: jbool(e, "case_sensitive", false),
+            case_sensitive,
             whole_words: jbool(ext, "matchWholeWords", false),
             order: ji64(e, "insertion_order", 100),
             place,
@@ -154,22 +180,18 @@ impl Entry {
         })
     }
 
-    /// Does this one key appear in the text? Both sides are folded the same
-    /// way (see `fold`), so a key typed with a straight apostrophe matches the
-    /// curly one a model writes. (`lower` is `text` lowercased.)
-    fn key_in(&self, key: &str, text: &str, lower: &str) -> bool {
-        let k = fold(key);
-        let (hay, needle) = if self.case_sensitive {
-            (text, k)
-        } else {
-            (lower, k.to_lowercase())
-        };
+    /// Does this one (already folded) key appear in the text? Both sides
+    /// are folded the same way (see `fold`), so a key typed with a
+    /// straight apostrophe matches the curly one a model writes.
+    /// (`lower` is `text` lowercased.)
+    fn key_in(&self, needle: &str, text: &str, lower: &str) -> bool {
+        let hay = if self.case_sensitive { text } else { lower };
         // SillyTavern: a multi-word key only has to appear; the word boundaries
         // are checked for a single word.
         if !self.whole_words || needle.split_whitespace().count() > 1 {
-            return hay.contains(needle.as_str());
+            return hay.contains(needle);
         }
-        hay.match_indices(needle.as_str()).any(|(i, _)| {
+        hay.match_indices(needle).any(|(i, _)| {
             let before = hay[..i].chars().next_back();
             let after = hay[i + needle.len()..].chars().next();
             !before.is_some_and(|c| c.is_alphanumeric())
@@ -177,12 +199,12 @@ impl Entry {
         })
     }
 
-    /// Does any of `keys` appear in the text?
+    /// Does any of the (folded) `keys` appear in the text?
     fn any_key_in(&self, keys: &[String], text: &str, lower: &str) -> bool {
         keys.iter().any(|k| self.key_in(k, text, lower))
     }
 
-    /// Does every one of `keys` appear in the text?
+    /// Does every one of the (folded) `keys` appear in the text?
     fn all_keys_in(&self, keys: &[String], text: &str, lower: &str) -> bool {
         keys.iter().all(|k| self.key_in(k, text, lower))
     }
@@ -191,7 +213,7 @@ impl Entry {
         if self.constant {
             return true;
         }
-        if !self.any_key_in(&self.keys, text, lower) {
+        if !self.any_key_in(&self.folded_keys, text, lower) {
             return false;
         }
         // A selective entry also looks at its secondary keys; one with none
@@ -200,10 +222,10 @@ impl Entry {
             return true;
         }
         match self.logic {
-            1 => !self.all_keys_in(&self.secondary, text, lower),
-            2 => !self.any_key_in(&self.secondary, text, lower),
-            3 => self.all_keys_in(&self.secondary, text, lower),
-            _ => self.any_key_in(&self.secondary, text, lower),
+            1 => !self.all_keys_in(&self.folded_secondary, text, lower),
+            2 => !self.any_key_in(&self.folded_secondary, text, lower),
+            3 => self.all_keys_in(&self.folded_secondary, text, lower),
+            _ => self.any_key_in(&self.folded_secondary, text, lower),
         }
     }
 }

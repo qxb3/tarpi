@@ -128,6 +128,7 @@ impl App {
                 box_before: String::new(),
                 reasoning: String::new(),
                 end: None,
+                imp: super::types::ImpState::new(),
             },
             handle,
         );

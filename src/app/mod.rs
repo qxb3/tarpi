@@ -142,8 +142,8 @@ use self::partition::{ChatSession, Runtime, UiState};
 pub use self::layout::Layout;
 use self::seed::Seed;
 pub use self::state::{
-    ConfigState, FileSnapshots, HistoryState, PathState, PointerState, RenderState, RevisionState,
-    SpellState, StatsState, TerminalState,
+    ConfigState, FileSnapshots, FrameLines, HistoryState, PathState, PointerState, RenderState,
+    RevisionState, SpellState, StatsState, TerminalState,
 };
 use self::types::*;
 pub use self::windows::{ActiveModal, PasteRoute, Windows};

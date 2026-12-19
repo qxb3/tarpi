@@ -120,7 +120,7 @@ impl MessageView<'_> {
         // click target; only the text itself is centered to the measure.
         let hit_area = Rect::new(area.x, area.y + pad, area.width, msg_h);
         let lines = if self.app.ui.startup_pick {
-            Vec::new()
+            crate::app::FrameLines::default()
         } else {
             let (lines, map) = self
                 .app
@@ -154,7 +154,9 @@ impl MessageView<'_> {
         }
         let end = total - *self.scroll;
         let start = end.saturating_sub(h);
-        let visible: Vec<Line<'static>> = lines[start..end].to_vec();
+        // Only the viewport's lines are materialized; the frame's
+        // segments are the render cache's shared `Arc`s.
+        let visible: Vec<Line<'static>> = lines.visible(start, end);
         f.render_widget(Paragraph::new(visible), msg_area);
         self.layout.msg_area = hit_area;
         self.layout.msg_text_x = mx;

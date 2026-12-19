@@ -123,6 +123,20 @@ fn fallback() -> Persona {
 /// re-parsing every persona file. A changed file misses and reloads.
 static LOAD_CACHE: CacheSlot<String, (Vec<Persona>, Vec<String>)> = CacheSlot::new();
 
+/// Bumped whenever a persona is saved or removed through this module:
+/// per-frame callers (spellcheck's name list) key their cache on it
+/// instead of re-stat-ing the persona directory every frame.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many persona writes this process has made (see `GENERATION`).
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn bump_generation() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn dir_in(root: &StorageRoot) -> Result<PathBuf> {
     root.persona_dir()
         .ok_or_else(|| anyhow!("no config directory on this system"))
@@ -209,7 +223,9 @@ fn save(p: &Persona) -> Result<()> {
     if !crate::store::valid_id_strict(&p.id) {
         bail!("bad persona id '{}'", p.id);
     }
-    persona_store()?.save(p)
+    persona_store()?.save(p)?;
+    bump_generation();
+    Ok(())
 }
 
 /// Make `id` the active persona.
@@ -249,6 +265,7 @@ fn put_with(
     p.title = title.to_string();
     p.description = description.to_string();
     store.save(&p)?;
+    bump_generation();
     Ok(p)
 }
 
@@ -311,7 +328,9 @@ pub async fn remove_async(services: &crate::services::Services, id: &str) -> Res
     }
     persona_store_in(&services.root())?
         .delete_async(&services.store_worker("persona"), id)
-        .await
+        .await?;
+    bump_generation();
+    Ok(())
 }
 
 /// What [`import`] did with one persona.

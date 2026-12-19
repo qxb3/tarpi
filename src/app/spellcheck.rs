@@ -202,8 +202,24 @@ impl App {
     }
 
     /// Tell the spell checker the names it must accept (character, persona).
+    /// Runs per frame from `prepare_draw`, so the persona directory is
+    /// only listed when something the list depends on changed (a persona
+    /// write bumps `persona::generation`); otherwise the checker's
+    /// existing list stands.
     pub fn spell_names(&mut self) {
         if !self.ui.spell.is_on() {
+            return;
+        }
+        let root = self.runtime.services.root();
+        let mut key_h = DefaultHasher::new();
+        crate::persona::generation().hash(&mut key_h);
+        root.key("persona").hash(&mut key_h);
+        self.chat_session.character.name.hash(&mut key_h);
+        self.chat_session.character.avatar.hash(&mut key_h);
+        self.runtime.config.user_name().hash(&mut key_h);
+        self.runtime.config.persona_title().hash(&mut key_h);
+        let key = key_h.finish();
+        if self.ui.spell.names_fresh(key) {
             return;
         }
         // The character (its name and card file name) and every persona
@@ -220,7 +236,7 @@ impl App {
             self.runtime.config.user_name().to_string(),
             self.runtime.config.persona_title().to_string(),
         ];
-        for p in crate::persona::list_in(&self.runtime.services.root()) {
+        for p in crate::persona::list_in(&root) {
             names.push(p.name);
             names.push(p.title);
         }
@@ -228,5 +244,6 @@ impl App {
         if let Some(sp) = self.ui.spell.checker_mut() {
             sp.set_names(&refs);
         }
+        self.ui.spell.set_names_key(key);
     }
 }

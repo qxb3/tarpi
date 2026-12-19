@@ -25,15 +25,46 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Hash of each chat file (by path) as this process last loaded or wrote it.
-/// `Option` only because a `HashMap` cannot be made in a `static` directly.
-static SEEN: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+/// What this process last loaded or wrote for one chat file: its
+/// content hash plus the length/mtime it had then. The metadata pair
+/// lets `write_guarded_text` skip re-reading and re-hashing the whole
+/// file when nothing else touched it (the common case): a file whose
+/// size and mtime still match is the file the hash was taken from.
+/// `Option` only because a `HashMap` cannot be made in a `static`.
+#[derive(Clone)]
+struct SeenEntry {
+    hash: String,
+    len: u64,
+    mtime: u128,
+    /// The `chat_metadata.integrity` of the remembered text: the fast
+    /// path may only skip the on-disk checks when the text being saved
+    /// carries the same integrity as the file last seen.
+    integrity: Option<String>,
+}
+
+fn integrity_of_text(text: &str) -> Option<String> {
+    let first = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .and_then(|l| serde_json::from_str::<Value>(l).ok());
+    integrity(first.as_ref())
+}
+
+static SEEN: Mutex<Option<HashMap<PathBuf, SeenEntry>>> = Mutex::new(None);
 
 fn remember(path: &Path, text: &str) {
+    // Stat after the write/read this entry describes; a missing stat
+    // (mtime 0) simply never takes the fast path.
+    let (len, mtime) = crate::cache::file_fingerprint(path).unwrap_or((text.len() as u64, 0));
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     seen.get_or_insert_with(HashMap::new).insert(
         path.to_path_buf(),
-        crate::mirror::hash_bytes(text.as_bytes()),
+        SeenEntry {
+            hash: crate::mirror::hash_bytes(text.as_bytes()),
+            len,
+            mtime,
+            integrity: integrity_of_text(text),
+        },
     );
 }
 
@@ -52,7 +83,7 @@ fn forget_under(dir: &Path) {
     }
 }
 
-fn seen(path: &Path) -> Option<String> {
+fn seen(path: &Path) -> Option<SeenEntry> {
     let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     seen.as_ref().and_then(|m| m.get(path).cloned())
 }
@@ -185,49 +216,86 @@ fn read_path(path: &Path) -> Result<Vec<Value>> {
     }
 }
 
-fn write(path: &Path, lines: &[Value]) -> Result<()> {
-    let text = lines
+fn serialize(lines: &[Value]) -> Result<String> {
+    lines
         .iter()
         .map(serde_json::to_string)
         .collect::<std::result::Result<Vec<_>, _>>()
-        .context("writing the chat")?
-        .join("\n");
-    crate::store::AtomicFile::new(path).write_string(&text)?;
-    remember(path, &text);
+        .context("writing the chat")
+        .map(|parts| parts.join("\n"))
+}
+
+fn write_text(path: &Path, text: &str) -> Result<()> {
+    crate::store::AtomicFile::new(path).write_string(text)?;
+    remember(path, text);
     Ok(())
+}
+
+fn write(path: &Path, lines: &[Value]) -> Result<()> {
+    write_text(path, &serialize(lines)?)
 }
 
 /// The guarded whole-chat write (integrity + seen-hash checks, then the
 /// atomic rename via `write`): the sync `save` and the writer
-/// actor's snapshot write both end here.
+/// actor's snapshot write both end here. (Production writes go
+/// through `write_guarded_text`; this remains for tests.)
+#[cfg(test)]
 pub(crate) fn write_guarded(path: &Path, lines: &[Value]) -> Result<()> {
-    if let Ok(old) = std::fs::read_to_string(path) {
-        let old_first = old
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .and_then(|l| serde_json::from_str::<Value>(l).ok());
-        if let (Some(a), Some(b)) = (integrity(old_first.as_ref()), integrity(lines.first())) {
-            if a != b {
-                bail!(
-                    "save refused: the chat file changed elsewhere (another terminal?). \
-                     Reopen tarpi to reload it."
-                );
-            }
+    write_guarded_text(path, &serialize(lines)?)
+}
+
+/// `write_guarded` over already-serialized chat text (the writer
+/// actor's snapshot): when the file's size/mtime still match what this
+/// process last read or wrote, the integrity/seen-hash checks it
+/// would pass are skipped instead of re-reading and re-hashing the
+/// whole file per save; any metadata mismatch falls back to them.
+pub(crate) fn write_guarded_text(path: &Path, text: &str) -> Result<()> {
+    let known = seen(path);
+    let unchanged = match (&known, crate::cache::file_fingerprint(path)) {
+        (Some(k), Some((len, mtime))) => {
+            k.mtime != 0
+                && k.len == len
+                && k.mtime == mtime
+                && k.integrity.is_some()
+                && k.integrity == integrity_of_text(text)
         }
-        // Same chat, but not the file this process last read or wrote: another
-        // device (or terminal) added to it since, and what is open here does not
-        // have those messages. Saving would erase them, here and, through the
-        // sync, on every device.
-        if let Some(known) = seen(path) {
-            if known != crate::mirror::hash_bytes(old.as_bytes()) {
-                bail!(
-                    "save refused: the chat file changed elsewhere (another device or terminal?). \
-                     Reopen tarpi to reload it."
-                );
+        _ => false,
+    };
+    if !unchanged {
+        if let Ok(old) = std::fs::read_to_string(path) {
+            let old_first = old
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .and_then(|l| serde_json::from_str::<Value>(l).ok());
+            let new_first = text
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .and_then(|l| serde_json::from_str::<Value>(l).ok());
+            if let (Some(a), Some(b)) =
+                (integrity(old_first.as_ref()), integrity(new_first.as_ref()))
+            {
+                if a != b {
+                    bail!(
+                        "save refused: the chat file changed elsewhere (another terminal?). \
+                         Reopen tarpi to reload it."
+                    );
+                }
+            }
+            // Same chat, but not the file this process last read or wrote: another
+            // device (or terminal) added to it since, and what is open here does not
+            // have those messages. Saving would erase them, here and, through the
+            // sync, on every device.
+            if let Some(known) = &known {
+                if known.hash != crate::mirror::hash_bytes(old.as_bytes()) {
+                    bail!(
+                        "save refused: the chat file changed elsewhere (another device or terminal?). \
+                         Reopen tarpi to reload it."
+                    );
+                }
             }
         }
     }
-    write(path, lines)
+    write_text(path, text)
 }
 
 /// Delete every chat of a character (its folder).
@@ -260,12 +328,12 @@ pub async fn save_async(
 ) -> Result<()> {
     use crate::services::SnapshotData;
     let path = chat_path_in(&services.root(), avatar, file)?;
-    let lines = lines.to_vec();
+    let text = serialize(lines)?;
     let writer = services.writer_for(&path);
     crate::services::flush_outcome(
         writer
             .write_snapshot_and_flush(
-                SnapshotData::ChatLines(std::sync::Arc::new(lines)),
+                SnapshotData::ChatText(std::sync::Arc::new(text)),
                 std::time::Duration::from_secs(2),
             )
             .await,

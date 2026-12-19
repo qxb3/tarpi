@@ -71,6 +71,36 @@ pub struct Pending {
     /// once `queue` has drained at the streaming speed (Esc completes it
     /// at once, keeping everything received).
     pub(super) end: Option<Outcome>,
+    /// Incremental leak-guard state for `/impersonate` (see
+    /// `sync_impersonate_box`): only the newly revealed suffix is
+    /// scrubbed per chunk instead of the whole text so far.
+    pub(super) imp: ImpState,
+}
+
+/// Incremental scrub state for an impersonation streaming into the
+/// input box: the guard, how much of the shown text it has eaten, the
+/// cleaned text accumulated so far (with any `Name:` prefix stripped
+/// once decided), and how much of it the box already shows.
+pub(super) struct ImpState {
+    pub(super) guard: crate::leakguard::LeakGuard,
+    pub(super) fed: usize,
+    pub(super) text: String,
+    pub(super) prefix_buf: String,
+    pub(super) prefix_done: bool,
+    pub(super) boxed: usize,
+}
+
+impl ImpState {
+    pub(super) fn new() -> ImpState {
+        ImpState {
+            guard: crate::leakguard::LeakGuard::new(&[], &[]),
+            fed: 0,
+            text: String::new(),
+            prefix_buf: String::new(),
+            prefix_done: false,
+            boxed: 0,
+        }
+    }
 }
 
 impl Pending {
@@ -93,6 +123,7 @@ impl Pending {
             box_before: String::new(),
             reasoning: String::new(),
             end: None,
+            imp: ImpState::new(),
         }
     }
 
@@ -429,6 +460,7 @@ mod tests {
             box_before: String::new(),
             reasoning: String::new(),
             end: None,
+            imp: ImpState::new(),
         }
     }
 

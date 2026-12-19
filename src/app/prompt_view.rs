@@ -71,7 +71,12 @@ impl App {
         inputs.persona.hash(&mut h);
         inputs.persona_position.hash(&mut h);
         format!("{:?}", inputs.note).hash(&mut h);
-        format!("{:?}", inputs.history).hash(&mut h);
+        // The history itself is keyed by the chat's revision/instance
+        // (see `prompt_fingerprint`): formatting every message to hash
+        // it here would rebuild the whole chat text per views.
+        self.chat_session.chat.instance().hash(&mut h);
+        self.chat_session.chat.revision().hash(&mut h);
+        inputs.history.len().hash(&mut h);
         inputs.chars_per_token.to_bits().hash(&mut h);
         inputs.continue_text.hash(&mut h);
         inputs.nudge.hash(&mut h);

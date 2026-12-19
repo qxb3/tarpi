@@ -16,6 +16,27 @@ use super::PendingGen;
 use super::Stamp;
 use super::NO_CONNECTION;
 
+/// Append one guard output delta to an impersonation's accumulated
+/// text, stripping a leading `Name:` prefix once the first output
+/// decides whether it is there (it may arrive split across chunks).
+fn push_imp_delta(imp: &mut super::types::ImpState, delta: &str, prefix: &str) {
+    if imp.prefix_done {
+        imp.text.push_str(delta);
+        return;
+    }
+    imp.prefix_buf.push_str(delta);
+    if let Some(rest) = imp.prefix_buf.strip_prefix(prefix) {
+        let rest = rest.trim_start().to_string();
+        imp.text.push_str(&rest);
+        imp.prefix_buf.clear();
+        imp.prefix_done = true;
+    } else if !prefix.starts_with(&imp.prefix_buf) {
+        let held = std::mem::take(&mut imp.prefix_buf);
+        imp.text.push_str(&held);
+        imp.prefix_done = true;
+    }
+}
+
 /// Whether the last non-system message of a prompt history is the character's
 /// (so an empty turn needs `send_if_empty` / the chat-completion cue).
 fn history_ends_on_character(history: &[chat::Message]) -> bool {
@@ -285,6 +306,7 @@ impl App {
                 box_before,
                 reasoning: String::new(),
                 end: None,
+                imp: super::types::ImpState::new(),
             },
             handle,
         );
@@ -440,23 +462,40 @@ impl App {
     /// stripped, cursor at the end). The final clean in
     /// `finish_generation` remains authoritative.
     pub(super) fn sync_impersonate_box(&mut self) {
-        let Some(shown) = self
-            .runtime
-            .jobs
-            .pending()
-            .filter(|p| p.impersonate)
-            .map(|p| p.shown_text().to_string())
-        else {
+        // Feed only the newly revealed suffix to the job's persistent
+        // guard and append its output to the box: scrubbing the whole
+        // text so far (and rebuilding the box) on every chunk made
+        // impersonation cost grow with its length squared. The final
+        // clean at finish stays authoritative.
+        let suffix: String = {
+            let Some(p) = self.runtime.jobs.pending().filter(|p| p.impersonate) else {
+                return;
+            };
+            let shown = p.shown_text();
+            shown[p.imp.fed.min(shown.len())..].to_string()
+        };
+        let user_prefix = format!("{}:", self.runtime.config.user_name());
+        let Some(p) = self.runtime.jobs.pending_mut().filter(|p| p.impersonate) else {
             return;
         };
-        let mut text = crate::leakguard::scrub(&shown);
-        let user_prefix = format!("{}:", self.runtime.config.user_name());
-        if let Some(rest) = text.strip_prefix(&user_prefix) {
-            text = rest.trim_start().to_string();
+        let out = p.imp.guard.push(&suffix);
+        p.imp.fed += suffix.len();
+        push_imp_delta(&mut p.imp, &out.text, &user_prefix);
+        // Append only the new tail when the box still shows exactly
+        // what we last put there (the common case); otherwise the
+        // user typed, and the box is rebuilt as before.
+        let input = &mut self.chat_session.input;
+        let at_end = input.cursor == input.text.chars().count();
+        if at_end && input.text == p.imp.text[..p.imp.boxed] {
+            let delta = p.imp.text[p.imp.boxed..].to_string();
+            input.insert_str(&delta);
+        } else {
+            input.clear();
+            let full = p.imp.text.clone();
+            input.insert_str(&full);
         }
-        self.chat_session.input.clear();
-        self.chat_session.input.insert_str(&text);
-        self.chat_session.input.enter_insert();
+        p.imp.boxed = p.imp.text.len();
+        input.enter_insert();
     }
 
     /// `/impersonate`: write the user's next message for them (into the

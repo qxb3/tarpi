@@ -233,6 +233,8 @@ impl Item {
             title: self.name.clone(),
             keys: self.keys.clone(),
             secondary: self.secondary.clone(),
+            folded_keys: crate::lorebook::needles(&self.keys, self.case_sensitive),
+            folded_secondary: crate::lorebook::needles(&self.secondary, self.case_sensitive),
             selective: self.selective,
             logic: self.logic,
             constant: self.constant,

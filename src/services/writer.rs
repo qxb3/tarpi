@@ -18,10 +18,13 @@ use super::stats::Stats;
 #[derive(Clone)]
 pub enum SnapshotData {
     Bytes(Vec<u8>),
-    /// Chat lines, written via chatstore's guarded write. Retryable:
-    /// the data stays in the mailbox until a write succeeds, unlike a
-    /// one-shot closure which a single failure would consume.
-    ChatLines(std::sync::Arc<Vec<serde_json::Value>>),
+    /// Serialized chat text (one JSON value per line), written via
+    /// chatstore's guarded write. Retryable: the data stays in the
+    /// mailbox until a write succeeds, unlike a one-shot closure which
+    /// a single failure would consume. Text, not values: the UI thread
+    /// serializes borrowed values in place instead of deep-cloning
+    /// every message's JSON into a snapshot.
+    ChatText(std::sync::Arc<String>),
 }
 
 /// Why a flush did not complete: the write *failed* (reported, and a
@@ -334,7 +337,7 @@ async fn write_snapshot_blocking(
                 crate::store::write_atomic(&path, &bytes, None)
                     .map_err(crate::store::StorageError::from_anyhow)?;
             }
-            SnapshotData::ChatLines(lines) => crate::chatstore::write_guarded(&path, &lines)
+            SnapshotData::ChatText(text) => crate::chatstore::write_guarded_text(&path, &text)
                 .map_err(crate::store::StorageError::from_anyhow)?,
         }
         Ok(stat_guard(&path))

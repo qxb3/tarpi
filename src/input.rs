@@ -787,6 +787,16 @@ fn parse_command(
 
 impl Input {
     fn byte_idx(&self, char_idx: usize) -> usize {
+        if char_idx == 0 {
+            return 0;
+        }
+        // ASCII text (the common case when typing): char index == byte
+        // index, so this is a plain clamp instead of decoding every
+        // char from the start on each keystroke. `is_ascii` itself is
+        // a fast byte scan and exact, so the result never differs.
+        if self.text.is_ascii() {
+            return char_idx.min(self.text.len());
+        }
         self.text
             .char_indices()
             .nth(char_idx)
@@ -2955,6 +2965,25 @@ mod tests {
         type_cmd(&mut i, "2");
         i.run_command().unwrap();
         assert_eq!(i.cursor, 2);
+    }
+
+    #[test]
+    fn byte_idx_ascii_fast_path_matches_char_scan() {
+        let mut i = Input {
+            text: "plain ascii".to_string(),
+            ..Default::default()
+        };
+        for idx in 0..=12 {
+            assert_eq!(i.byte_idx(idx), idx.min(11), "ascii idx {idx}");
+        }
+        assert_eq!(i.byte_idx(999), 11);
+        // Non-ASCII still walks chars: h(1) + é(2) + l+l+o.
+        i.text = "h\u{e9}llo".to_string();
+        assert_eq!(i.byte_idx(0), 0);
+        assert_eq!(i.byte_idx(1), 1);
+        assert_eq!(i.byte_idx(2), 3);
+        assert_eq!(i.byte_idx(5), 6);
+        assert_eq!(i.byte_idx(99), 6);
     }
 
     fn typed(text: &str, on: bool) -> Input {

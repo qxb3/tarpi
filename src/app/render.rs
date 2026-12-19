@@ -13,16 +13,6 @@ use ratatui::text::Span;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-/// Does `text` contain Markdown/HTML image syntax? Messages with pictures
-/// bypass the render cache so an image that finishes loading is shown at once.
-fn has_image_syntax(text: &str) -> bool {
-    text.contains("![")
-        || text
-            .as_bytes()
-            .windows(4)
-            .any(|w| w.eq_ignore_ascii_case(b"<img"))
-}
-
 impl App {
     /// How thinking blocks are shown (`thinking_display` in
     /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
@@ -58,10 +48,10 @@ impl App {
         idx: Option<usize>,
         reasoning: &str,
         width: usize,
-    ) -> Vec<Line<'static>> {
+    ) -> std::sync::Arc<[Line<'static>]> {
         let mode = self.thinking_mode();
         if mode == "hidden" || reasoning.trim().is_empty() {
-            return Vec::new();
+            return std::sync::Arc::from(Vec::new());
         }
         let default_expanded = mode == "expanded";
         let expanded = match idx {
@@ -76,7 +66,7 @@ impl App {
         markup.as_str().hash(&mut key_h);
         let key = key_h.finish();
         if let Some(hit) = render.cached_reasoning(key) {
-            return hit.clone();
+            return hit;
         }
         let theme = crate::theme::current();
         let style = Style::default().fg(theme.muted);
@@ -103,8 +93,9 @@ impl App {
         // One quiet row between thinking and the actual reply. It is part of
         // the thinking block's click range, so clicking it folds/unfolds too.
         out.push(Line::from(""));
-        render.cache_reasoning(key, out.clone());
-        out
+        let arc: std::sync::Arc<[Line<'static>]> = std::sync::Arc::from(out);
+        render.cache_reasoning(key, arc.clone());
+        arc
     }
 
     #[cfg(test)]
@@ -113,20 +104,22 @@ impl App {
         let (lines, map) = self.build_lines_with(&mut render, width);
         self.ui.render = render;
         self.ui.layout.line_map = map;
-        lines
+        lines.flatten()
     }
 
     /// The pure frame-building half of [`App::build_lines`]: reads the
-    /// conversation, writes only the explicit render state, and returns the
-    /// lines with the message line map for the caller to apply.
+    /// conversation, writes only the explicit render state, and returns
+    /// the shared line segments with the message line map for the
+    /// caller to apply. Segments are the cache's `Arc`s themselves:
+    /// building a frame clones no lines at all.
     pub fn build_lines_with(
         &self,
         render: &mut RenderState,
         width: usize,
-    ) -> (Vec<Line<'static>>, Vec<(usize, usize, usize)>) {
+    ) -> (super::state::FrameLines, Vec<(usize, usize, usize)>) {
         render.begin_frame();
         render.sync_render_theme(crate::theme::current());
-        let mut out: Vec<Line<'static>> = Vec::new();
+        let mut out = super::state::FrameLines::default();
         let mut map: Vec<(usize, usize, usize)> = Vec::new();
         let hide_last = self
             .runtime
@@ -142,50 +135,20 @@ impl App {
         });
         let editing_idx = self.chat_session.editing.as_ref().map(|e| e.idx);
         let count = self.chat_session.chat.messages().len();
-        // RP-preset display transforms, precomputed (they need `&mut self`
-        // for the cache while the loop below borrows the messages). Empty
-        // unless a preset with display scripts is active and markup is
-        // being rendered: raw/strip modes show the stored text itself, and
-        // rendered transforms are parsed by the same HTML/Markdown renderer.
         let mode = self.markup_mode();
-        let display_texts: Vec<String> = if mode != crate::markup::MarkupMode::Render
-            || self.chat_session.regex_engine.is_empty()
-            || !self.preset_display_native()
-        {
-            Vec::new()
-        } else {
-            let total_ns = self
-                .chat_session
-                .chat
-                .messages()
-                .iter()
-                .filter(|m| !chat::is_system(m))
-                .count();
-            // Collect first, transform second: the transform needs
-            // `&mut self` (the cache) while the messages are borrowed.
-            let mut jobs: Vec<(usize, String, bool, usize)> = Vec::new();
-            let mut counter = 0usize;
-            for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
-                if chat::is_system(m) {
-                    continue;
-                }
-                let depth = total_ns.saturating_sub(1 + counter);
-                counter += 1;
-                let continuing = idx + 1 == count && cont.is_some();
-                let raw = match &cont {
-                    Some((orig, chunk)) if continuing => {
-                        prose::close_for_display(&chat::join_continuation(orig, chunk))
-                    }
-                    _ => chat::mes(m).to_string(),
-                };
-                jobs.push((idx, raw, chat::is_user(m), depth));
-            }
-            jobs.iter()
-                .map(|(idx, raw, is_user, depth)| {
-                    self.preset_display_text(render, *idx, raw, *is_user, *depth)
-                })
-                .collect()
-        };
+        // RP-preset display transforms run only on a cache miss below
+        // (they need `&mut self` for the cache while the loop borrows the
+        // messages); raw/strip modes show the stored text itself.
+        let preset_display = mode == crate::markup::MarkupMode::Render
+            && !self.chat_session.regex_engine.is_empty()
+            && self.preset_display_native();
+        let total_ns = self
+            .chat_session
+            .chat
+            .messages()
+            .iter()
+            .filter(|m| !chat::is_system(m))
+            .count();
         let mut ns_counter = 0usize;
         for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
             if hide_last && idx + 1 == count {
@@ -205,32 +168,6 @@ impl App {
             let my_display = ns_counter;
             ns_counter += 1;
             let editing = editing_idx == Some(idx);
-            // {{user}} / {{char}} / <USER> are shown as the names (the stored
-            // text is left alone, so editing still shows what was written).
-            // The message being edited always shows its raw stored markup,
-            // even when the chat renders or strips markup for reading.
-            let text: String = if editing {
-                prompt::subst_display(
-                    chat::mes(m),
-                    self.runtime.config.user_name(),
-                    &self.chat_session.character.name,
-                )
-            } else if let Some(hit) = display_texts.get(my_display) {
-                hit.clone()
-            } else {
-                match &cont {
-                    Some((orig, chunk)) if continuing => prompt::subst_display(
-                        &prose::close_for_display(&chat::join_continuation(orig, chunk)),
-                        self.runtime.config.user_name(),
-                        &self.chat_session.character.name,
-                    ),
-                    _ => prompt::subst_display(
-                        chat::mes(m),
-                        self.runtime.config.user_name(),
-                        &self.chat_session.character.name,
-                    ),
-                }
-            };
             let msg_mode = if editing {
                 crate::markup::MarkupMode::Raw
             } else {
@@ -242,87 +179,135 @@ impl App {
             // under every message (or a blank row when it is off).
             let sep = self.chat_session.msg_sep;
             let stored_reasoning = if is_user { None } else { chat::reasoning_of(m) };
-            let stored_name = chat::name(m);
-            let msg_name: String = {
-                let n = stored_name;
-                if n.trim().is_empty() {
-                    if is_user {
-                        self.runtime.config.user_name().to_string()
-                    } else {
-                        self.chat_session.character.name.clone()
-                    }
+            let stored_name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let msg_name: &str = if stored_name.trim().is_empty() {
+                if is_user {
+                    self.runtime.config.user_name()
                 } else {
-                    n
+                    &self.chat_session.character.name
                 }
+            } else {
+                stored_name
             };
-            let markup = self.markup_mode();
-            // Every input that changes this message's drawn lines goes into
-            // the key; a repeat frame (typing, scrolling, hovering, a
-            // streaming reply below) reuses the lines instead of parsing the
-            // whole chat's Markup again.
+            // Every input that changes this message's drawn lines goes
+            // into the key — above all the chat revision, so a repeat
+            // frame (typing, scrolling, hovering, a streaming reply
+            // below) reuses the lines without building the display
+            // text, hashing it, or even scanning it for images. Image
+            // messages key on the image-load generation instead of
+            // bypassing the cache, so a finished picture shows at once.
+            // The continued last message hashes its streamed chunk
+            // (the one text that changes without a revision bump).
             let mut key_h = DefaultHasher::new();
+            self.chat_session.chat.instance().hash(&mut key_h);
+            self.chat_session.chat.revision().hash(&mut key_h);
+            crate::inlineimg::generation().hash(&mut key_h);
             idx.hash(&mut key_h);
             width.hash(&mut key_h);
-            text.hash(&mut key_h);
             msg_name.hash(&mut key_h);
+            self.runtime.config.user_name().hash(&mut key_h);
+            self.chat_session.character.name.hash(&mut key_h);
             is_user.hash(&mut key_h);
             swipe.hash(&mut key_h);
             branch.hash(&mut key_h);
             continuing.hash(&mut key_h);
+            if continuing {
+                if let Some((orig, chunk)) = &cont {
+                    orig.hash(&mut key_h);
+                    chunk.hash(&mut key_h);
+                }
+            }
             editing.hash(&mut key_h);
             sep.hash(&mut key_h);
             msg_mode.as_str().hash(&mut key_h);
-            markup.as_str().hash(&mut key_h);
-            stored_reasoning.hash(&mut key_h);
+            mode.as_str().hash(&mut key_h);
             self.thinking_mode().hash(&mut key_h);
             render.is_toggled(idx).hash(&mut key_h);
+            self.runtime.revisions.preset_rev().hash(&mut key_h);
+            preset_display.hash(&mut key_h);
             let cache_key = key_h.finish();
-            let cacheable = !has_image_syntax(&text);
-            let build = |render: &mut RenderState| {
-                let reasoning: Vec<Line<'static>> = match stored_reasoning {
-                    Some(r) => self.reasoning_lines(render, Some(idx), r, width),
-                    None => Vec::new(),
-                };
-                let reasoning_len = reasoning.len();
-                let (mlines, header_len, slots) = ui::message_lines_with_images(
-                    is_user, &msg_name, &text, width, swipe, branch, continuing, editing, sep,
-                    msg_mode, &reasoning,
-                );
-                (mlines, header_len, reasoning_len, slots)
-            };
-            let (mlines, header_len, reasoning_len, mut image_slots) = if cacheable {
-                if let Some(hit) = render.cached_message(cache_key) {
-                    (
-                        hit.lines.clone(),
-                        hit.header_len,
-                        hit.reasoning_len,
-                        hit.slots.clone(),
-                    )
-                } else {
-                    let built = build(render);
-                    render.cache_message(
-                        cache_key,
-                        CachedMessage {
-                            lines: built.0.clone(),
-                            header_len: built.1,
-                            reasoning_len: built.2,
-                            slots: built.3.clone(),
-                        },
-                    );
-                    built
+            if let Some(hit) = render.cached_message(cache_key) {
+                if hit.reasoning_len > 0 {
+                    let s = start + hit.header_len;
+                    render.push_reasoning_range((idx, s, s + hit.reasoning_len));
                 }
+                for slot in hit.slots.iter() {
+                    let mut slot = slot.clone();
+                    slot.line += start;
+                    render.push_image_slot(slot);
+                }
+                out.push(hit.lines.clone());
+                map.push((idx, start, out.len()));
+                continue;
+            }
+            // Cache miss: build the display text now. {{user}} /
+            // {{char}} / <USER> are shown as the names (the stored text
+            // is left alone, so editing still shows what was written).
+            // The message being edited always shows its raw stored
+            // markup, even when the chat renders or strips markup.
+            let text: String = if editing {
+                prompt::subst_display(
+                    chat::mes(m),
+                    self.runtime.config.user_name(),
+                    &self.chat_session.character.name,
+                )
+            } else if continuing {
+                match &cont {
+                    Some((orig, chunk)) => {
+                        let raw = prose::close_for_display(&chat::join_continuation(orig, chunk));
+                        if preset_display {
+                            let depth = total_ns.saturating_sub(1 + my_display);
+                            self.preset_display_text(render, idx, &raw, is_user, depth)
+                        } else {
+                            prompt::subst_display(
+                                &raw,
+                                self.runtime.config.user_name(),
+                                &self.chat_session.character.name,
+                            )
+                        }
+                    }
+                    None => prompt::subst_display(
+                        chat::mes(m),
+                        self.runtime.config.user_name(),
+                        &self.chat_session.character.name,
+                    ),
+                }
+            } else if preset_display {
+                let depth = total_ns.saturating_sub(1 + my_display);
+                self.preset_display_text(render, idx, chat::mes(m), is_user, depth)
             } else {
-                build(render)
+                prompt::subst_display(
+                    chat::mes(m),
+                    self.runtime.config.user_name(),
+                    &self.chat_session.character.name,
+                )
             };
+            let reasoning: std::sync::Arc<[Line<'static>]> = match stored_reasoning {
+                Some(r) => self.reasoning_lines(render, Some(idx), r, width),
+                None => std::sync::Arc::from(Vec::new()),
+            };
+            let reasoning_len = reasoning.len();
+            let (mlines, header_len, slots) = ui::message_lines_with_images(
+                is_user, msg_name, &text, width, swipe, branch, continuing, editing, sep, msg_mode,
+                &reasoning,
+            );
+            let cached = std::sync::Arc::new(CachedMessage {
+                lines: std::sync::Arc::from(mlines),
+                header_len,
+                reasoning_len,
+                slots: std::sync::Arc::from(slots),
+            });
+            render.cache_message(cache_key, cached.clone());
             if reasoning_len > 0 {
                 let s = start + header_len;
                 render.push_reasoning_range((idx, s, s + reasoning_len));
             }
-            for slot in &mut image_slots {
+            for slot in cached.slots.iter() {
+                let mut slot = slot.clone();
                 slot.line += start;
-                render.push_image_slot(slot.clone());
+                render.push_image_slot(slot);
             }
-            out.extend(mlines);
+            out.push(cached.lines.clone());
             map.push((idx, start, out.len()));
         }
         let mut last_in_map = true;
@@ -338,52 +323,99 @@ impl App {
         {
             if p.continue_from.is_none() {
                 last_in_map = false;
-                // Only the revealed part is drawn; `p.text` holds the rest
-                // (and is what gets saved when the reply finishes).
-                let shown = prose::close_for_display(p.shown_text());
-                let raw_text: String = if p.shown_text().is_empty() {
-                    "\u{2026}".to_string()
-                } else {
-                    shown
-                };
-                // Same display-only mode as saved messages; what will be
-                // saved is still `p.text`, markup and all.
-                let text = raw_text.as_str();
-                let pending_reasoning = p.reasoning.clone();
-                let mid = self.reasoning_lines(render, None, &pending_reasoning, width);
                 let base = out.len();
-                let (mlines, header_len, mut image_slots) = ui::message_lines_with_images(
-                    false,
-                    &self.chat_session.character.name.clone(),
-                    text,
-                    width,
-                    None,
-                    None,
-                    true,
-                    false,
-                    // Its trailing separator row is popped below, like
-                    // every last message's: no end separator under a
-                    // streaming reply (it would vanish when the reply
-                    // lands as the last message).
-                    self.chat_session.msg_sep,
-                    mode,
-                    &mid,
-                );
-                if !mid.is_empty() {
-                    let s = base + header_len;
-                    render.set_pending_range((s, s + mid.len()));
+                // Throttle the re-parse (~10 Hz on long replies): parsing
+                // the whole revealed text every frame made a long reply
+                // cost grow quadratically. Short replies parse per frame
+                // (cheap, and always exact); a long reply reuses its last
+                // parse for up to 100 ms while its shown text only grows.
+                let job_id = self.runtime.jobs.id();
+                let flipped = render.pending_flipped();
+                let reuse = render.pending_cache().is_some_and(|c| {
+                    c.job_id == job_id
+                        && c.width == width
+                        && c.mode == mode
+                        && c.flipped == flipped
+                        && p.shown_text().starts_with(&c.shown_prefix)
+                        && c.at.elapsed() < std::time::Duration::from_millis(100)
+                });
+                if reuse {
+                    let (lines, slots, header_len, mid_len) = {
+                        let c = render.pending_cache().expect("checked above");
+                        (c.lines.clone(), c.slots.clone(), c.header_len, c.mid_len)
+                    };
+                    if mid_len > 0 {
+                        render.set_pending_range((base + header_len, base + header_len + mid_len));
+                    }
+                    for slot in slots.iter() {
+                        let mut slot = slot.clone();
+                        slot.line += base;
+                        render.push_image_slot(slot);
+                    }
+                    out.push(lines);
+                } else {
+                    // Only the revealed part is drawn; `p.text` holds the rest
+                    // (and is what gets saved when the reply finishes).
+                    let shown = prose::close_for_display(p.shown_text());
+                    let raw_text: String = if p.shown_text().is_empty() {
+                        "\u{2026}".to_string()
+                    } else {
+                        shown
+                    };
+                    // Same display-only mode as saved messages; what will be
+                    // saved is still `p.text`, markup and all.
+                    let text = raw_text.as_str();
+                    let mid = self.reasoning_lines(render, None, &p.reasoning, width);
+                    let mid_len = mid.len();
+                    let (mlines, header_len, image_slots) = ui::message_lines_with_images(
+                        false,
+                        &self.chat_session.character.name,
+                        text,
+                        width,
+                        None,
+                        None,
+                        true,
+                        false,
+                        // Its trailing separator row is popped below, like
+                        // every last message's: no end separator under a
+                        // streaming reply (it would vanish when the reply
+                        // lands as the last message).
+                        self.chat_session.msg_sep,
+                        mode,
+                        &mid,
+                    );
+                    if mid_len > 0 {
+                        let s = base + header_len;
+                        render.set_pending_range((s, s + mid_len));
+                    }
+                    for slot in image_slots.iter() {
+                        let mut slot = slot.clone();
+                        slot.line += base;
+                        render.push_image_slot(slot);
+                    }
+                    let lines: std::sync::Arc<[Line<'static>]> = std::sync::Arc::from(mlines);
+                    if p.shown_text().len() >= 2048 {
+                        render.store_pending_cache(super::state::PendingCache {
+                            job_id,
+                            width,
+                            mode,
+                            flipped,
+                            shown_prefix: p.shown_text().to_string(),
+                            at: std::time::Instant::now(),
+                            header_len,
+                            mid_len,
+                            lines: lines.clone(),
+                            slots: std::sync::Arc::from(image_slots),
+                        });
+                    }
+                    out.push(lines);
                 }
-                for slot in &mut image_slots {
-                    slot.line += base;
-                    render.push_image_slot(slot.clone());
-                }
-                out.extend(mlines);
             }
         }
         // No separator line under the very last message: pop the trailing
         // row unconditionally (a streaming reply's included), and only
         // adjust the map when that row belonged to a saved message.
-        if out.pop().is_some() && last_in_map {
+        if out.pop_trailing() && last_in_map {
             if let Some(l) = map.last_mut() {
                 l.2 = l.2.saturating_sub(1);
             }

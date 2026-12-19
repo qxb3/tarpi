@@ -378,7 +378,7 @@ pub struct Checker {
     cache: RefCell<HashMap<u64, Vec<(usize, usize)>>>,
 }
 
-/// How many answers are kept before the cache is emptied.
+/// How many answers are kept before the oldest is evicted.
 const CACHE_MAX: usize = 128;
 
 /// Every word of every name, lowercase.
@@ -479,7 +479,10 @@ impl Checker {
         {
             let mut cache = self.cache.borrow_mut();
             if cache.len() >= CACHE_MAX {
-                cache.clear();
+                // Evict one entry, not the whole cache.
+                if let Some(oldest) = cache.keys().next().cloned() {
+                    cache.remove(&oldest);
+                }
             }
             cache.insert(key, found.clone());
         }

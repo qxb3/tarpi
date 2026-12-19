@@ -316,6 +316,10 @@ pub struct SpellState {
     menu: Option<SpellMenu>,
     key: u64,
     since: Instant,
+    /// Key the checker's name list was last built under (persona
+    /// generation + the identities it depends on): unchanged, the
+    /// per-frame persona directory scan is skipped entirely.
+    names_key: Option<u64>,
 }
 
 impl Default for SpellState {
@@ -325,6 +329,7 @@ impl Default for SpellState {
             menu: None,
             key: 0,
             since: Instant::now(),
+            names_key: None,
         }
     }
 }
@@ -348,11 +353,22 @@ impl SpellState {
         if on {
             if self.checker.is_none() {
                 self.checker = Some(crate::spell::Checker::new());
+                self.names_key = None;
             }
         } else {
             self.checker = None;
             self.menu = None;
+            self.names_key = None;
         }
+    }
+
+    /// Whether the name list was already built under `key`.
+    pub fn names_fresh(&self, key: u64) -> bool {
+        self.names_key == Some(key)
+    }
+
+    pub fn set_names_key(&mut self, key: u64) {
+        self.names_key = Some(key);
     }
 
     pub fn menu(&self) -> Option<&SpellMenu> {
@@ -519,14 +535,105 @@ impl TerminalState {
 
 /// One saved message's rendered lines, kept so redrawing the chat (typing,
 /// scrolling, hovering, a streaming reply) does not parse its Markup again.
+/// Shared behind `Arc`: a cache hit or store never deep-clones the lines.
 #[derive(Clone)]
 pub struct CachedMessage {
-    pub lines: Vec<ratatui::text::Line<'static>>,
+    pub lines: std::sync::Arc<[ratatui::text::Line<'static>]>,
     pub header_len: usize,
     /// Number of thinking-block lines placed between the header and the body.
     pub reasoning_len: usize,
-    pub slots: Vec<crate::inlineimg::ImageSlot>,
+    pub slots: std::sync::Arc<[crate::inlineimg::ImageSlot]>,
 }
+
+/// One frame's transcript as shared per-message segments, so building
+/// a frame never clones the cached lines: hits push an `Arc` clone.
+/// Only `visible` (the on-screen window) materializes `Line`s.
+#[derive(Default)]
+pub struct FrameLines {
+    /// `(lines, effective length)`: the length is the arc's, except
+    /// possibly the last segment after `pop_trailing` dropped the
+    /// end-of-transcript separator row.
+    segments: Vec<(std::sync::Arc<[ratatui::text::Line<'static>]>, usize)>,
+    total: usize,
+}
+
+impl FrameLines {
+    pub fn len(&self) -> usize {
+        self.total
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    pub fn push(&mut self, lines: std::sync::Arc<[ratatui::text::Line<'static>]>) {
+        let len = lines.len();
+        self.total += len;
+        self.segments.push((lines, len));
+    }
+
+    /// Drop the last line (the end-of-transcript separator row).
+    /// Returns whether there was a line to drop.
+    pub fn pop_trailing(&mut self) -> bool {
+        if self.total == 0 {
+            return false;
+        }
+        self.total -= 1;
+        for seg in self.segments.iter_mut().rev() {
+            if seg.1 > 0 {
+                seg.1 -= 1;
+                break;
+            }
+        }
+        true
+    }
+
+    /// Cloned `lines[start..end]`: the only materialization this type
+    /// does, sized by the caller's window (the viewport), not the chat.
+    pub fn visible(&self, start: usize, end: usize) -> Vec<ratatui::text::Line<'static>> {
+        let mut out = Vec::with_capacity(end.saturating_sub(start));
+        let mut base = 0usize;
+        for (arc, len) in &self.segments {
+            let seg_end = base + *len;
+            if seg_end > start && base < end {
+                let lo = start.max(base) - base;
+                let hi = end.min(seg_end) - base;
+                out.extend(arc[lo..hi].iter().cloned());
+            }
+            base = seg_end;
+            if base >= end {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Every line, cloned (the test wrapper's whole-transcript view).
+    #[cfg(test)]
+    pub fn flatten(&self) -> Vec<ratatui::text::Line<'static>> {
+        self.visible(0, self.total)
+    }
+}
+pub(super) struct PendingCache {
+    pub(super) job_id: u64,
+    pub(super) width: usize,
+    pub(super) mode: crate::markup::MarkupMode,
+    pub(super) flipped: bool,
+    /// The shown text at parse time; a later frame may reuse the parse
+    /// while its shown text still starts with this (same reply, grown).
+    pub(super) shown_prefix: String,
+    pub(super) at: Instant,
+    pub(super) header_len: usize,
+    pub(super) mid_len: usize,
+    pub(super) lines: std::sync::Arc<[ratatui::text::Line<'static>]>,
+    pub(super) slots: std::sync::Arc<[crate::inlineimg::ImageSlot]>,
+}
+
+/// Cache bound: past this, the least-recently-used entry is evicted —
+/// never the whole cache (a resize or a long chat used to rebuild
+/// every message on the next frames).
+const CACHE_MAX: usize = 512;
 
 /// Display-only render state: thinking-block flips, recorded line ranges and
 /// the preset display-transform cache. Nothing here is saved or sent.
@@ -536,14 +643,31 @@ pub struct RenderState {
     reasoning_ranges: Vec<(usize, usize, usize)>,
     pending_thinking_flipped: bool,
     pending_reasoning_range: Option<(usize, usize)>,
-    regex_cache: std::collections::HashMap<(usize, u64), String>,
+    regex_cache: std::collections::HashMap<(usize, u64), (String, u64)>,
     inline_slots: Vec<crate::inlineimg::ImageSlot>,
-    /// Rendered saved messages and reasoning blocks, keyed by a hash of every
-    /// input that affects their drawn lines (width, mode, text, ...).
-    message_cache: std::collections::HashMap<u64, CachedMessage>,
-    reasoning_cache: std::collections::HashMap<u64, Vec<ratatui::text::Line<'static>>>,
-    /// The theme the caches were built under; a change clears both.
+    /// Rendered saved messages and reasoning blocks. Values carry the
+    /// tick they were last used at, for bounded LRU eviction; keys hash
+    /// the chat revision and every other input that affects the lines.
+    message_cache: std::collections::HashMap<u64, (std::sync::Arc<CachedMessage>, u64)>,
+    reasoning_cache:
+        std::collections::HashMap<u64, (std::sync::Arc<[ratatui::text::Line<'static>]>, u64)>,
+    cache_tick: u64,
+    pending_cache: Option<PendingCache>,
+    /// The theme the caches were built under; a change clears them.
     cache_theme: Option<crate::theme::Theme>,
+}
+
+/// Remove the least-recently-used entry (smallest tick) from `map`.
+fn evict_oldest<K: Eq + std::hash::Hash + Clone, V>(
+    map: &mut std::collections::HashMap<K, (V, u64)>,
+) {
+    let oldest = map
+        .iter()
+        .min_by_key(|(_, (_, tick))| *tick)
+        .map(|(k, _)| k.clone());
+    if let Some(k) = oldest {
+        map.remove(&k);
+    }
 }
 
 impl RenderState {
@@ -553,11 +677,20 @@ impl RenderState {
             self.cache_theme = Some(theme);
             self.message_cache.clear();
             self.reasoning_cache.clear();
+            self.pending_cache = None;
         }
     }
 
-    pub fn cached_message(&self, key: u64) -> Option<&CachedMessage> {
-        self.message_cache.get(&key)
+    fn tick(&mut self) -> u64 {
+        self.cache_tick += 1;
+        self.cache_tick
+    }
+
+    pub fn cached_message(&mut self, key: u64) -> Option<std::sync::Arc<CachedMessage>> {
+        let tick = self.tick();
+        let hit = self.message_cache.get_mut(&key)?;
+        hit.1 = tick;
+        Some(hit.0.clone())
     }
 
     #[cfg(test)]
@@ -565,22 +698,43 @@ impl RenderState {
         self.message_cache.len()
     }
 
-    pub fn cache_message(&mut self, key: u64, value: CachedMessage) {
-        if self.message_cache.len() >= 512 {
-            self.message_cache.clear();
+    pub fn cache_message(&mut self, key: u64, value: std::sync::Arc<CachedMessage>) {
+        let tick = self.tick();
+        if !self.message_cache.contains_key(&key) && self.message_cache.len() >= CACHE_MAX {
+            evict_oldest(&mut self.message_cache);
         }
-        self.message_cache.insert(key, value);
+        self.message_cache.insert(key, (value, tick));
     }
 
-    pub fn cached_reasoning(&self, key: u64) -> Option<&Vec<ratatui::text::Line<'static>>> {
-        self.reasoning_cache.get(&key)
+    pub fn cached_reasoning(
+        &mut self,
+        key: u64,
+    ) -> Option<std::sync::Arc<[ratatui::text::Line<'static>]>> {
+        let tick = self.tick();
+        let hit = self.reasoning_cache.get_mut(&key)?;
+        hit.1 = tick;
+        Some(hit.0.clone())
     }
 
-    pub fn cache_reasoning(&mut self, key: u64, value: Vec<ratatui::text::Line<'static>>) {
-        if self.reasoning_cache.len() >= 512 {
-            self.reasoning_cache.clear();
+    pub fn cache_reasoning(
+        &mut self,
+        key: u64,
+        value: std::sync::Arc<[ratatui::text::Line<'static>]>,
+    ) {
+        let tick = self.tick();
+        if !self.reasoning_cache.contains_key(&key) && self.reasoning_cache.len() >= CACHE_MAX {
+            evict_oldest(&mut self.reasoning_cache);
         }
-        self.reasoning_cache.insert(key, value);
+        self.reasoning_cache.insert(key, (value, tick));
+    }
+
+    /// The streaming reply's last parse (see `PendingCache`).
+    pub(super) fn pending_cache(&self) -> Option<&PendingCache> {
+        self.pending_cache.as_ref()
+    }
+
+    pub(super) fn store_pending_cache(&mut self, cache: PendingCache) {
+        self.pending_cache = Some(cache);
     }
     pub fn is_toggled(&self, idx: usize) -> bool {
         self.thinking_toggled.contains(&idx)
@@ -668,15 +822,19 @@ impl RenderState {
         self.regex_cache.clear();
     }
 
-    pub fn regex_cached(&self, key: (usize, u64)) -> Option<String> {
-        self.regex_cache.get(&key).cloned()
+    pub fn regex_cached(&mut self, key: (usize, u64)) -> Option<String> {
+        let tick = self.tick();
+        let hit = self.regex_cache.get_mut(&key)?;
+        hit.1 = tick;
+        Some(hit.0.clone())
     }
 
     pub fn cache_regex(&mut self, key: (usize, u64), value: String) {
-        if self.regex_cache.len() > 512 {
-            self.regex_cache.clear();
+        let tick = self.tick();
+        if !self.regex_cache.contains_key(&key) && self.regex_cache.len() >= CACHE_MAX {
+            evict_oldest(&mut self.regex_cache);
         }
-        self.regex_cache.insert(key, value);
+        self.regex_cache.insert(key, (value, tick));
     }
 }
 
@@ -919,6 +1077,48 @@ mod tests {
         assert_eq!(r.preset_rev(), 1);
         r.clear_dirty_chat();
         assert_eq!(r.dirty_chat(), 0);
+    }
+
+    #[test]
+    fn frame_lines_slice_across_segments_and_pop_trailing() {
+        use ratatui::text::Line;
+        let seg = |words: &[&str]| {
+            std::sync::Arc::from(
+                words
+                    .iter()
+                    .map(|w| Line::from(w.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let text = |lines: &[Line<'static>]| {
+            lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut f = FrameLines::default();
+        assert!(f.is_empty());
+        assert!(!f.pop_trailing());
+        f.push(seg(&["a", "b"]));
+        f.push(seg(&[]));
+        f.push(seg(&["c", "d", "e"]));
+        assert_eq!(f.len(), 5);
+        assert_eq!(text(&f.visible(0, 5)), ["a", "b", "c", "d", "e"]);
+        assert_eq!(text(&f.visible(1, 4)), ["b", "c", "d"]);
+        assert_eq!(text(&f.visible(4, 99)), ["e"]);
+        assert!(f.visible(5, 5).is_empty());
+        // Popping the trailing separator row shortens the last segment
+        // without touching the shared arc's other lines.
+        assert!(f.pop_trailing());
+        assert_eq!(f.len(), 4);
+        assert_eq!(text(&f.visible(0, 99)), ["a", "b", "c", "d"]);
+        assert!(f.pop_trailing());
+        assert_eq!(text(&f.flatten()), ["a", "b", "c"]);
     }
 
     #[test]

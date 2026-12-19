@@ -275,6 +275,19 @@ pub struct ChatState {
     file: String,
     header: ChatMetadata,
     messages: Vec<Message>,
+    /// Bumped by every mutating accessor: the render cache and the
+    /// prompt fingerprint key on it instead of re-hashing every
+    /// message's text on every frame/tick.
+    rev: u64,
+    /// Identity of this loaded chat instance (never reused): two loads
+    /// of the same file differ here even at the same revision.
+    instance: u64,
+}
+
+static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_instance() -> u64 {
+    NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn now_iso() -> String {
@@ -372,7 +385,25 @@ impl ChatState {
             file: file.to_string(),
             header,
             messages,
+            rev: 0,
+            instance: next_instance(),
         }
+    }
+
+    /// Monotonic revision of this chat's contents: changes whenever a
+    /// mutating accessor was used. Keying caches/fingerprints on it
+    /// avoids hashing every message's text per frame/tick.
+    pub fn revision(&self) -> u64 {
+        self.rev
+    }
+
+    /// This loaded instance's unique id (see the `instance` field).
+    pub fn instance(&self) -> u64 {
+        self.instance
+    }
+
+    fn bump(&mut self) {
+        self.rev += 1;
     }
 
     pub fn avatar(&self) -> &str {
@@ -392,6 +423,7 @@ impl ChatState {
     }
 
     pub fn header_mut(&mut self) -> &mut ChatMetadata {
+        self.bump();
         &mut self.header
     }
 
@@ -406,11 +438,20 @@ impl ChatState {
         self.messages.len()
     }
 
+    // The `*_mut` accessors bump the revision up front: callers mutate
+    // through the returned reference, so this is the one place every
+    // message edit (direct indexing, swipe helpers, ...) passes through.
     pub fn message_mut(&mut self, idx: usize) -> Option<&mut Message> {
+        if idx < self.messages.len() {
+            self.bump();
+        }
         self.messages.get_mut(idx)
     }
 
     pub fn first_message_mut(&mut self) -> Option<&mut Message> {
+        if !self.messages.is_empty() {
+            self.bump();
+        }
         self.messages.first_mut()
     }
 
@@ -420,29 +461,43 @@ impl ChatState {
     }
 
     pub fn last_message_mut(&mut self) -> Option<&mut Message> {
+        if !self.messages.is_empty() {
+            self.bump();
+        }
         self.messages.last_mut()
     }
 
     pub fn push_message(&mut self, message: impl Into<Message>) {
+        self.bump();
         self.messages.push(message.into());
     }
 
     pub fn truncate_messages(&mut self, len: usize) {
+        self.bump();
         self.messages.truncate(len);
     }
 
     pub fn set_messages(&mut self, messages: Vec<Message>) {
+        self.bump();
         self.messages = messages;
     }
 
     /// Switch the summary branch held in the first message (`/branch`).
     pub fn switch_branch(&mut self, dir: i32) -> bool {
-        switch_branch(&mut self.messages, dir)
+        let changed = switch_branch(&mut self.messages, dir);
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// Delete the active summary branch; returns `(was, left)`.
     pub fn delete_branch(&mut self) -> Option<(usize, usize)> {
-        delete_branch(&mut self.messages)
+        let out = delete_branch(&mut self.messages);
+        if out.is_some() {
+            self.bump();
+        }
+        out
     }
 
     pub fn new_empty(avatar: &str, char_name: &str, file: &str) -> ChatState {
@@ -452,6 +507,8 @@ impl ChatState {
             file: file.to_string(),
             header: ChatMetadata::new(),
             messages: Vec::new(),
+            rev: 0,
+            instance: next_instance(),
         }
     }
 
@@ -473,6 +530,8 @@ impl ChatState {
             file: file.to_string(),
             header,
             messages,
+            rev: 0,
+            instance: next_instance(),
         }
     }
 
@@ -482,11 +541,25 @@ impl ChatState {
     }
 
     pub fn set_one_shot(&mut self) {
+        self.bump();
         self.header.set_one_shot();
     }
 
+    /// The chat file's text (header + messages, one JSON value per line),
+    /// serialized in place: no deep clone of every message's JSON just
+    /// to hand the writer a snapshot (see `mark_dirty`).
+    pub fn lines_text(&self) -> String {
+        let mut out = serde_json::to_string(&self.header.inner).unwrap_or_default();
+        for m in &self.messages {
+            out.push('\n');
+            out.push_str(&serde_json::to_string(&m.0).unwrap_or_default());
+        }
+        out
+    }
+
     /// The header followed by every message: one JSON value per line of the
-    /// `.jsonl` chat file.
+    /// `.jsonl` chat file. (Production saving uses `lines_text`.)
+    #[cfg(test)]
     pub fn lines(&self) -> Vec<Value> {
         let mut out = Vec::with_capacity(self.messages.len() + 1);
         out.push(self.header.to_value());
@@ -1297,6 +1370,32 @@ mod tests {
         assert_eq!(v["chat_metadata"]["note_depth"], json!(3));
         m.refresh_integrity();
         assert_ne!(m.integrity().as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn revision_bumps_on_every_mutation_and_instances_differ() {
+        let mut c = ChatState::new_empty("A.png", "Al", "A01");
+        let r0 = c.revision();
+        c.push_message(user_message("U", "hi"));
+        assert!(c.revision() > r0);
+        let r1 = c.revision();
+        c.message_mut(0).unwrap()["mes"] = json!("edited");
+        assert!(c.revision() > r1, "mutating through message_mut bumps");
+        let r2 = c.revision();
+        c.header_mut().set_str("note_prompt", "slow");
+        assert!(c.revision() > r2, "header_mut bumps");
+        // A fresh load of the same file is a different instance, and
+        // lines_text matches the lines() serialization.
+        let other = ChatState::from_lines("A.png", "Al", "A01", c.lines());
+        assert_ne!(other.instance(), c.instance());
+        assert_eq!(other.lines_text(), c.lines_text());
+        let joined = other
+            .lines()
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(other.lines_text(), joined);
     }
 
     #[test]

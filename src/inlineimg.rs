@@ -17,7 +17,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use image::{imageops::FilterType, RgbImage};
@@ -148,10 +149,10 @@ struct Registry {
     pending: VecDeque<ImageRequest>,
 }
 
-fn registry() -> &'static Mutex<Registry> {
-    static REG: OnceLock<Mutex<Registry>> = OnceLock::new();
+fn registry() -> &'static RwLock<Registry> {
+    static REG: OnceLock<RwLock<Registry>> = OnceLock::new();
     REG.get_or_init(|| {
-        Mutex::new(Registry {
+        RwLock::new(Registry {
             entries: HashMap::new(),
             order: VecDeque::new(),
             pending: VecDeque::new(),
@@ -399,78 +400,105 @@ fn image_id(key: &str) -> u32 {
     }
 }
 
+/// Bumped whenever a load lands: the chat render cache keys image
+/// messages on it, so a finished picture shows at once while repeat
+/// frames with no finished load reuse the cached lines.
+static IMAGE_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// How many image loads have landed in this process (see `IMAGE_GEN`).
+pub fn generation() -> u64 {
+    IMAGE_GEN.load(Ordering::Relaxed)
+}
+
 /// Resolve a source to a decoded picture. A missing source is queued for a
 /// background load and resolves to [`Status::Loading`] until it lands.
+/// The hit path takes only a read lock and borrows the key: resolving
+/// runs per image per frame, so it allocates nothing when cached.
 pub fn resolve(src: &str) -> Status {
     let src = src.trim();
     if src.is_empty() {
         return Status::Failed;
     }
-    let key = src.to_string();
-    let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = reg.entries.get(&key).cloned() {
-        let mut state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
-        match &*state {
-            EntryState::Ready(img) => return Status::Ready(img.clone()),
-            EntryState::Failed => return Status::Failed,
-            EntryState::Loading(started) => {
-                // A cancelled task must not leave an image loading forever.
-                if started.elapsed() < Duration::from_secs(30) {
-                    return Status::Loading;
-                }
-                *state = EntryState::Loading(Instant::now());
-                reg.pending.push_back(ImageRequest {
-                    key: key.clone(),
-                    src: key,
+    // One pass to find or create the entry: read lock first, write lock
+    // only to insert (double-checked under the write lock).
+    let entry = {
+        let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+        reg.entries.get(src).cloned()
+    };
+    let entry = match entry {
+        Some(e) => e,
+        None => {
+            let key = src.to_string();
+            let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = reg.entries.get(&key).cloned() {
+                e
+            } else {
+                let entry = Arc::new(Entry {
+                    state: Mutex::new(EntryState::Loading(Instant::now())),
                 });
-                return Status::Loading;
+                reg.entries.insert(key.clone(), entry.clone());
+                reg.order.push_back(key.clone());
+                reg.pending.push_back(ImageRequest {
+                    key,
+                    src: src.to_string(),
+                });
+                // Evict the oldest settled entries; never evict something still loading.
+                while reg.order.len() > MAX_CACHE_IMAGES {
+                    let Some(oldest) = reg.order.front().cloned() else {
+                        break;
+                    };
+                    let loading = reg
+                        .entries
+                        .get(&oldest)
+                        .map(|e| {
+                            matches!(
+                                *e.state.lock().unwrap_or_else(|x| x.into_inner()),
+                                EntryState::Loading(_)
+                            )
+                        })
+                        .unwrap_or(false);
+                    if loading {
+                        break;
+                    }
+                    reg.order.pop_front();
+                    reg.entries.remove(&oldest);
+                }
+                entry
             }
         }
-    }
-    let entry = Arc::new(Entry {
-        state: Mutex::new(EntryState::Loading(Instant::now())),
-    });
-    reg.entries.insert(key.clone(), entry);
-    reg.order.push_back(key.clone());
-    reg.pending.push_back(ImageRequest {
-        key: key.clone(),
-        src: key,
-    });
-    // Evict the oldest settled entries; never evict something still loading.
-    while reg.order.len() > MAX_CACHE_IMAGES {
-        let Some(oldest) = reg.order.front().cloned() else {
-            break;
-        };
-        let loading = reg
-            .entries
-            .get(&oldest)
-            .map(|e| {
-                matches!(
-                    *e.state.lock().unwrap_or_else(|x| x.into_inner()),
-                    EntryState::Loading(_)
-                )
-            })
-            .unwrap_or(false);
-        if loading {
-            break;
+    };
+    let mut state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
+    match &*state {
+        EntryState::Ready(img) => Status::Ready(img.clone()),
+        EntryState::Failed => Status::Failed,
+        EntryState::Loading(started) => {
+            // A cancelled task must not leave an image loading forever.
+            if started.elapsed() < Duration::from_secs(30) {
+                return Status::Loading;
+            }
+            *state = EntryState::Loading(Instant::now());
+            drop(state);
+            let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
+            reg.pending.push_back(ImageRequest {
+                key: src.to_string(),
+                src: src.to_string(),
+            });
+            Status::Loading
         }
-        reg.order.pop_front();
-        reg.entries.remove(&oldest);
     }
-    Status::Loading
 }
 
 /// Requests queued by [`resolve`] during a frame; the app drains them and
 /// loads each one off the UI thread.
 pub fn take_requests() -> Vec<ImageRequest> {
-    let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let mut reg = registry().write().unwrap_or_else(|e| e.into_inner());
     reg.pending.drain(..).collect()
 }
 
 /// Store the outcome of one request.
 pub fn complete(key: &str, result: Result<LoadedImage, String>) {
     let entry = {
-        let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let reg = registry().read().unwrap_or_else(|e| e.into_inner());
         reg.entries.get(key).cloned()
     };
     let Some(entry) = entry else {
@@ -481,6 +509,8 @@ pub fn complete(key: &str, result: Result<LoadedImage, String>) {
         Ok(img) => EntryState::Ready(Arc::new(img)),
         Err(_) => EntryState::Failed,
     };
+    drop(state);
+    IMAGE_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
 pub fn render_block(spec: &ImageSpec, max_cols: usize, max_rows: usize) -> BlockRender {
@@ -528,7 +558,7 @@ pub fn fit_cells(iw: u32, ih: u32, max_cols: u32, max_rows: u32, upscale: bool) 
 
 /// Return a ready picture from the cache without starting a load.
 pub fn ready(key: &str) -> Option<Arc<LoadedImage>> {
-    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let entry = reg.entries.get(key)?.clone();
     drop(reg);
     let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -540,7 +570,7 @@ pub fn ready(key: &str) -> Option<Arc<LoadedImage>> {
 
 /// Kitty upload bytes for a ready picture (sent once per terminal session).
 pub fn kitty_transmit_for(key: &str) -> Option<Arc<Vec<u8>>> {
-    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let entry = reg.entries.get(key)?.clone();
     drop(reg);
     let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -553,7 +583,7 @@ pub fn kitty_transmit_for(key: &str) -> Option<Arc<Vec<u8>>> {
 /// Tiny Kitty placement command for an already-uploaded picture.
 pub fn kitty_place_for(key: &str, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
     let id = image_id(key);
-    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let entry = reg.entries.get(key)?.clone();
     drop(reg);
     let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -578,7 +608,7 @@ pub fn escape_for(key: &str, proto: Proto, rect: Rect, placement_id: u32) -> Opt
         return None;
     }
     let img = {
-        let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let reg = registry().read().unwrap_or_else(|e| e.into_inner());
         let entry = reg.entries.get(key)?.clone();
         drop(reg);
         let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());

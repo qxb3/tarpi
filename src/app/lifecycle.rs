@@ -141,14 +141,16 @@ impl App {
     }
 
     /// Mark the chat dirty and publish a snapshot to its writer actor
-    ///: serialization + fs now happen in the writer, off the UI
-    /// task; a burst of marks coalesces to the newest snapshot.
+    ///: the fs work happens in the writer, off the UI task, and a
+    /// burst of marks coalesces to the newest snapshot. The snapshot
+    /// itself is serialized here from borrowed values (`lines_text`):
+    /// no deep clone of every message's JSON on the UI thread.
     pub(crate) fn mark_dirty(&mut self) {
         let rev = self.runtime.revisions.bump_chat();
-        let lines = self.chat_session.chat.lines();
+        let text = self.chat_session.chat.lines_text();
         self.runtime
             .chat_writer
-            .publish(rev, SnapshotData::ChatLines(std::sync::Arc::new(lines)));
+            .publish(rev, SnapshotData::ChatText(std::sync::Arc::new(text)));
     }
 
     /// Flush the newest published chat snapshot (contract #8): await its
