@@ -125,6 +125,10 @@ pub fn macro_ranges(text: &[char]) -> Vec<(usize, usize)> {
 /// bold in the narration colour, `"speech"` in the speech colour (with the
 /// nested narration-inside-speech shade), and `` `code` `` on the code
 /// background. Every markup character stays visible, unlike chat rendering.
+/// Being an editor, this is forgiving where Markdown is not: a space just
+/// inside the markers (`* narration *`), a still-unclosed opener while
+/// typing, and narration spanning lines of one paragraph all keep their
+/// colour (a lone `*` with the spaces of maths or a bullet stays plain).
 pub fn text_styles(text: &[char]) -> Vec<Style> {
     let theme = theme::current();
     let mut out = vec![Style::default(); text.len()];
@@ -170,6 +174,19 @@ pub fn text_styles(text: &[char]) -> Vec<Style> {
             i += 1;
             continue;
         }
+        if c == '\n' {
+            out[i] = styled(&theme, &emph, in_quote, quote_outer, false);
+            // A blank line ends the paragraph: emphasis never crosses it.
+            let mut j = i + 1;
+            while j < text.len() && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r') {
+                j += 1;
+            }
+            if j < text.len() && text[j] == '\n' {
+                emph.clear();
+            }
+            i += 1;
+            continue;
+        }
         if c == '*' || c == '_' {
             let run = marker_run(text, i, c);
             let can_open = can_open_marker(text, i, run, c);
@@ -185,7 +202,20 @@ pub fn text_styles(text: &[char]) -> Vec<Style> {
                     continue;
                 }
             }
-            if can_open && emphasis_close(text, i + run, c, run, &is_macro) {
+            // A space right after the opener (`* narration`) counts only
+            // when a matching closer with content follows in this
+            // paragraph; glued to a word, the opener colours even before
+            // its closer is typed (autopair usually supplies it anyway).
+            // The closing half of an empty pair (`** **`) never reopens:
+            // only spaces separate it from its opener.
+            let next_is_space = text
+                .get(i + run)
+                .is_some_and(|n| *n != '\n' && n.is_whitespace());
+            let after_empty_pair = next_is_space && preceded_by_marker(text, i, c);
+            if can_open
+                && !after_empty_pair
+                && (!next_is_space || emphasis_close(text, i + run, c, run, &is_macro))
+            {
                 emph.push((c, run));
                 let st = styled(&theme, &emph, in_quote, quote_outer, false);
                 for k in 0..run.min(text.len() - i) {
@@ -194,7 +224,15 @@ pub fn text_styles(text: &[char]) -> Vec<Style> {
                 i += run;
                 continue;
             }
-            let st = styled(&theme, &emph, in_quote, quote_outer, false);
+            // An empty pair (`**` from autopairing one `*`, `****`, or
+            // `** **` with only a space typed inside) opens nothing, but
+            // its markers still take the narration colour, like the
+            // markers of filled narration — not plain white.
+            let st = if emph.is_empty() && is_empty_pair(text, i, run, c) {
+                styled(&theme, &[(c, 1)], in_quote, quote_outer, false)
+            } else {
+                styled(&theme, &emph, in_quote, quote_outer, false)
+            };
             for k in 0..run.min(text.len() - i) {
                 out[i + k] = st;
             }
@@ -265,7 +303,7 @@ fn can_open_marker(text: &[char], i: usize, run: usize, marker: char) -> bool {
     let Some(&next) = text.get(i + run) else {
         return false;
     };
-    if next == '\n' || next.is_whitespace() {
+    if next == '\n' {
         return false;
     }
     if marker == '_' && i > 0 && text[i - 1].is_alphanumeric() {
@@ -278,8 +316,18 @@ fn can_close_marker(text: &[char], i: usize, run: usize, marker: char) -> bool {
     let Some(prev) = i.checked_sub(1).and_then(|p| text.get(p)).copied() else {
         return false;
     };
-    if prev == '\n' || prev.is_whitespace() {
+    if prev == '\n' {
         return false;
+    }
+    // A closer after a space (`narration *`) counts, unless it runs
+    // straight into a word, where it reads as the next opener instead
+    // (`*one *two*`).
+    if prev.is_whitespace() {
+        if let Some(&next) = text.get(i + run) {
+            if next.is_alphanumeric() {
+                return false;
+            }
+        }
     }
     if marker == '_' {
         if let Some(&next) = text.get(i + run) {
@@ -291,18 +339,97 @@ fn can_close_marker(text: &[char], i: usize, run: usize, marker: char) -> bool {
     true
 }
 
-fn emphasis_close(text: &[char], from: usize, marker: char, run: usize, is_macro: &[bool]) -> bool {
-    let mut j = from;
-    while j < text.len() {
-        if text[j] == '\n' {
+/// Whether only spaces separate the run at `i` from the nearest marker
+/// before it on its line — the closing half of an empty pair (`** **`).
+fn preceded_by_marker(text: &[char], i: usize, marker: char) -> bool {
+    let mut j = i;
+    while j > 0 {
+        j -= 1;
+        if text[j] == marker {
+            return true;
+        }
+        if text[j] != ' ' && text[j] != '\t' {
             return false;
         }
+    }
+    false
+}
+
+/// Whether the `*` run at `i` is one half (or the whole) of an empty
+/// pair: a same-length run separated only by spaces, or a run of 2+
+/// stars with nothing glued to either side (`**`, `****` — what
+/// autopairing leaves while the cursor sits inside).
+fn is_empty_pair(text: &[char], i: usize, run: usize, marker: char) -> bool {
+    if marker != '*' {
+        return false;
+    }
+    // Spaced neighbour: `* *`, `** **`.
+    let mut j = i;
+    while j > 0 && (text[j - 1] == ' ' || text[j - 1] == '\t') {
+        j -= 1;
+    }
+    if j < i && j > 0 && text[j - 1] == marker {
+        let mut k = j;
+        while k > 0 && text[k - 1] == marker {
+            k -= 1;
+        }
+        if j - k == run {
+            return true;
+        }
+    }
+    let mut j = i + run;
+    while j < text.len() && (text[j] == ' ' || text[j] == '\t') {
+        j += 1;
+    }
+    if j > i + run && j < text.len() && text[j] == marker {
+        let mut k = j;
+        while k < text.len() && text[k] == marker {
+            k += 1;
+        }
+        if k - j == run {
+            return true;
+        }
+    }
+    // Contiguous: `**`, `****` with no word glued to either side.
+    if run < 2 {
+        return false;
+    }
+    let prev_ok = i == 0 || text[i - 1].is_whitespace() || "\"'([{".contains(text[i - 1]);
+    let next_ok = i + run >= text.len()
+        || text[i + run].is_whitespace()
+        || "\"')]}.,;:!?".contains(text[i + run]);
+    prev_ok && next_ok
+}
+
+/// Whether a run of `marker` at `from` is closed later in the same
+/// paragraph (a blank line ends it), with something other than whitespace
+/// between — an empty `* *` is not narration. The first closer candidate
+/// decides: an empty pair must not steal a later pair's closer, and a
+/// glued opener of the same run (`** **bold**`) is not this one's content.
+fn emphasis_close(text: &[char], from: usize, marker: char, run: usize, is_macro: &[bool]) -> bool {
+    let mut j = from;
+    let mut content = false;
+    while j < text.len() {
+        if text[j] == '\n' {
+            // A blank line (only spaces to the next newline) ends the paragraph.
+            let mut k = j + 1;
+            while k < text.len() && (text[k] == ' ' || text[k] == '\t' || text[k] == '\r') {
+                k += 1;
+            }
+            if k < text.len() && text[k] == '\n' {
+                return false;
+            }
+            j += 1;
+            continue;
+        }
         if is_macro[j] {
+            content = true;
             j += 1;
             continue;
         }
         if text[j] == '`' {
             if let Some(close) = backtick_close(text, j + 1, is_macro) {
+                content = true;
                 j = close + 1;
                 continue;
             }
@@ -310,10 +437,21 @@ fn emphasis_close(text: &[char], from: usize, marker: char, run: usize, is_macro
         if text[j] == marker {
             let r = marker_run(text, j, marker);
             if r == run && can_close_marker(text, j, r, marker) {
-                return true;
+                return content;
+            }
+            if r == run
+                && can_open_marker(text, j, r, marker)
+                && text
+                    .get(j + r)
+                    .is_some_and(|n| *n != '\n' && !n.is_whitespace())
+            {
+                return false;
             }
             j += r;
             continue;
+        }
+        if !text[j].is_whitespace() {
+            content = true;
         }
         j += 1;
     }
@@ -449,6 +587,104 @@ mod tests {
         assert_eq!(code[1].bg, Some(t.code_bg()));
         assert_eq!(code[1].fg, None);
         assert_eq!(code[1], code[2]);
+    }
+
+    #[test]
+    fn narration_survives_spaces_inside_its_markers() {
+        // Typing `*` auto-pairs the closer, so these are what the composer
+        // shows mid-sentence: every character (spaces included) is dark
+        // grey, whether the spaces sit between the words or just inside
+        // the markers, still unclosed, or across lines of one paragraph.
+        let t = theme::current();
+        let narr = t.prose_color(true, false, false);
+        let all_narration = |s: &str| {
+            let styles = text_styles(&s.chars().collect::<Vec<char>>());
+            assert!(
+                styles.iter().all(|st| st.fg == narr),
+                "{s:?} should be all narration: {styles:?}"
+            );
+        };
+        all_narration("*soft words*");
+        all_narration("* soft words*");
+        all_narration("*soft words *");
+        all_narration("* soft words *");
+        all_narration("*soft words");
+        all_narration("*walks\nto the door*");
+        // Plain text around the narration stays plain.
+        let around = text_styles(&"hi * soft words * ok".chars().collect::<Vec<char>>());
+        assert_eq!(around[0].fg, None);
+        assert_eq!(around[around.len() - 1].fg, None);
+        // Emphasis does not cross a blank line.
+        let s = "*never closed\n\nplain words";
+        let styles = text_styles(&s.chars().collect::<Vec<char>>());
+        let plain = "plain".chars().count();
+        assert!(styles[styles.len() - plain..]
+            .iter()
+            .all(|st| *st == Style::default()));
+        // Lone asterisks stay plain (an empty pair is grey: see below).
+        for s in ["2 * 3 = 6", "* bullet", "snake_case_name"] {
+            assert!(
+                text_styles(&s.chars().collect::<Vec<char>>())
+                    .iter()
+                    .all(|st| *st == Style::default()),
+                "{s:?} should stay plain"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_emphasis_pair_is_grey_not_white() {
+        // `**|` (autopairing one `*`), `****`, and `** **` with only a
+        // space typed inside open nothing, but the markers take the
+        // narration colour like filled narration's — and must not steal
+        // a later pair's closer or colour the text after them.
+        let t = theme::current();
+        let narr = t.prose_color(true, false, false);
+        let grey_stars = |s: &str| {
+            let styles = text_styles(&s.chars().collect::<Vec<char>>());
+            for (idx, ch) in s.chars().enumerate() {
+                let st = styles[idx];
+                if ch == '*' {
+                    assert_eq!(st.fg, narr, "{s:?} star at {idx} should be grey: {st:?}");
+                    assert!(
+                        st.add_modifier.contains(ratatui::style::Modifier::BOLD),
+                        "{s:?} star at {idx} should be bold: {st:?}"
+                    );
+                } else if ch != ' ' {
+                    assert_eq!(st, Style::default(), "{s:?} char {ch:?} should stay plain");
+                }
+            }
+        };
+        for s in ["**", "****", "** **", "* *", "hi **** there"] {
+            grey_stars(s);
+        }
+        // A real pair after an empty one keeps its own colour, and the
+        // words after the empty pair stay plain.
+        let s = "** ** and **bold** words";
+        let styles = text_styles(&s.chars().collect::<Vec<char>>());
+        assert_eq!(styles[0].fg, narr);
+        let and_at = s.find("and").unwrap();
+        assert!(styles[and_at..and_at + 3]
+            .iter()
+            .all(|st| *st == Style::default()));
+        let bold_at = s.find("**bold**").unwrap();
+        assert!(styles[bold_at..bold_at + 8].iter().all(|st| st
+            .add_modifier
+            .contains(ratatui::style::Modifier::BOLD)
+            && st.fg == t.prose_color(false, false, false)));
+        let s = "* * and *soft* words";
+        let styles = text_styles(&s.chars().collect::<Vec<char>>());
+        assert_eq!(styles[0].fg, narr);
+        let soft_at = s.find("*soft*").unwrap();
+        assert!(styles[soft_at..soft_at + 6].iter().all(|st| st.fg == narr));
+        // A pair with content keeps its colour, spaces inside included.
+        let s = "** bold **";
+        assert!(text_styles(&s.chars().collect::<Vec<char>>())
+            .iter()
+            .all(
+                |st| st.add_modifier.contains(ratatui::style::Modifier::BOLD)
+                    && st.fg == t.prose_color(false, false, false)
+            ));
     }
 
     #[test]
