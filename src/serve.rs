@@ -15,7 +15,7 @@
 //!
 //! | op | Does |
 //! | --- | --- |
-//! | `hello` | `{"proto"}`: answered even before `auth`: `{"tarpi": version, "proto": 2, "token": bool, "sync": [items]}` (does this server want a token; which kinds of files it offers — its `sync: items:`)
+//! | `hello` | `{"proto"}`: answered even before `auth`: `{"tarpi": version, "proto": 3, "token": bool, "sync": [items]}` (does this server want a token; which kinds of files it offers — its `sync: items:`)
 //! | `auth` | `{"token"}`, or `{"proof"}` on an encrypted link (see `wire::proof`): `ok` (with the server's own `proof` on an encrypted link), or `401` and the server closes the link |
 //! | `manifest` | every shared file: path, size, modification time, hash (the body is the JSON list) |
 //! | `get` | `{"path"}`: the file's bytes in the body, its time in `mtime` |

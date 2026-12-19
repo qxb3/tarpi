@@ -639,8 +639,11 @@ pub fn sc_send_persist() {
         "assistant text recorded",
     );
     check(
-        last.get("swipes") == Some(&json!(["Persisted reply."])),
-        "first swipe recorded",
+        last.get("swipes").is_none()
+            && last.get("tarpi_swipes").is_some_and(|c| {
+                c.get("v") == Some(&json!(1)) && c.get("alts") == Some(&json!([null]))
+            }),
+        "first swipe recorded compactly",
     );
     s.stop();
 }
@@ -652,7 +655,9 @@ pub fn sc_swipe_flip() {
     type_line(&s, "give me a take");
     check(s.wait_for("First take", "first reply"), "first reply lands");
     wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Tarpi", "Tarpi01").get("swipes") == Some(&json!(["First take."]))
+        last_assistant(&cfg, "Tarpi", "Tarpi01")
+            .get("tarpi_swipes")
+            .is_some_and(|c| c.get("alts") == Some(&json!([null])))
     });
     type_line(&s, "/swipe");
     check(
@@ -660,10 +665,14 @@ pub fn sc_swipe_flip() {
         "second swipe lands",
     );
     let ok = wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Tarpi", "Tarpi01").get("swipes")
-            == Some(&json!(["First take.", "Second take."]))
+        let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
+        let alts = last
+            .get("tarpi_swipes")
+            .and_then(|c| c.get("alts"))
+            .and_then(|v| v.as_array());
+        last.get("swipes").is_none() && alts.is_some_and(|a| a.len() == 2 && a[1].is_null())
     });
-    check(ok, "both swipes stored");
+    check(ok, "both swipes stored as diffs");
     wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
     s.capture("chat-swipe-2-of-2");
     s.key("Left");

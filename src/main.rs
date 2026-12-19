@@ -773,13 +773,32 @@ async fn run_tui(
         // Draw coalescing wake-up: when a generation-driven frame is
         // dirty but inside the 33 ms budget, sleep only until the
         // budget expires (instead of waiting for the next event or the
-        // 250 ms tick). Recreated each iteration from `last_draw`, so
+        // 250 ms tick). A throttled streaming parse that was reused for
+        // newer text also schedules a wake-up, so the last tokens appear
+        // even if the model pauses. Recreated each iteration, so
         // intervening events just shorten the remaining wait.
-        let mut draw_sleep = Box::pin(tokio::time::sleep(if dirty && !bypass {
-            Duration::from_millis(33).saturating_sub(last_draw.elapsed())
+        let draw_wait = if dirty && !bypass {
+            Some(Duration::from_millis(33).saturating_sub(last_draw.elapsed()))
         } else {
-            Duration::from_secs(3600)
-        }));
+            None
+        };
+        let refresh_wait = if dirty {
+            // A dirty frame already sleeps only until its draw budget; a
+            // due refresh is picked up by that frame (and may reschedule).
+            None
+        } else {
+            app.ui
+                .render
+                .next_redraw_at()
+                .map(|at| at.saturating_duration_since(std::time::Instant::now()))
+        };
+        let wake_in = match (draw_wait, refresh_wait) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let mut draw_sleep = Box::pin(tokio::time::sleep(
+            wake_in.unwrap_or(Duration::from_secs(3600)),
+        ));
         tokio::select! {
             biased;
             _ = &mut draw_sleep => {

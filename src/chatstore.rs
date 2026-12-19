@@ -1,11 +1,12 @@
 //! Chats: tarpi's own folder, `~/.config/tarpi/chats/`.
 //!
 //! One folder per character (named like the card's avatar without `.png`, e.g.
-//! `chats/Tarpi/`), one `<chat>.jsonl` per chat. The files are the same
-//! SillyTavern `.jsonl` format as before: the first line is the header
-//! (`chat_metadata`, ...), every other line a message. Lines are kept as raw
-//! JSON, so fields written by SillyTavern or extensions survive a round trip,
-//! and a chat folder copied from SillyTavern's `data/<user>/chats/` works as is.
+//! `chats/Tarpi/`), one `<chat>.jsonl` per chat. The files keep the SillyTavern
+//! `.jsonl` layout: the first line is the header (`chat_metadata`, ...), every
+//! other line a message, with unknown fields preserved. Swipe alternatives are
+//! stored compactly as `tarpi_swipes` diffs against `mes` (a field SillyTavern
+//! ignores); standard `swipes` arrays are still read on load, so a chat folder
+//! copied from SillyTavern's `data/<user>/chats/` works as is.
 //!
 //! Saving refuses to overwrite a file whose `chat_metadata.integrity` differs
 //! from the one being saved (another terminal or program changed it), the same

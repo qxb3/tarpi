@@ -331,19 +331,35 @@ impl App {
                 // parse for up to 100 ms while its shown text only grows.
                 let job_id = self.runtime.jobs.id();
                 let flipped = render.pending_flipped();
+                let shown = p.shown_text();
                 let reuse = render.pending_cache().is_some_and(|c| {
                     c.job_id == job_id
                         && c.width == width
                         && c.mode == mode
                         && c.flipped == flipped
-                        && p.shown_text().starts_with(&c.shown_prefix)
-                        && c.at.elapsed() < std::time::Duration::from_millis(100)
+                        && shown.starts_with(&c.shown_prefix)
+                        && c.at.elapsed() < super::state::PENDING_PARSE_THROTTLE
                 });
                 if reuse {
-                    let (lines, slots, header_len, mid_len) = {
+                    let (lines, slots, header_len, mid_len, refresh_at) = {
                         let c = render.pending_cache().expect("checked above");
-                        (c.lines.clone(), c.slots.clone(), c.header_len, c.mid_len)
+                        // The shown text grew while the cached parse was still
+                        // fresh: the lines just pushed are slightly behind, so
+                        // schedule a frame when the throttle allows the re-parse
+                        // (a paused stream sends no other event to wake for it).
+                        let refresh_at = (shown != c.shown_prefix.as_str())
+                            .then(|| c.at + super::state::PENDING_PARSE_THROTTLE);
+                        (
+                            c.lines.clone(),
+                            c.slots.clone(),
+                            c.header_len,
+                            c.mid_len,
+                            refresh_at,
+                        )
                     };
+                    if let Some(at) = refresh_at {
+                        render.schedule_pending_refresh(at);
+                    }
                     if mid_len > 0 {
                         render.set_pending_range((base + header_len, base + header_len + mid_len));
                     }
@@ -583,5 +599,61 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::App;
+    use super::super::Pending;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use std::time::{Duration, Instant};
+
+    fn text(lines: &[ratatui::text::Line<'static>]) -> String {
+        lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn reused_streaming_parse_schedules_a_redraw() {
+        let chat = ChatState::new_empty("A.png", "Al", "A01");
+        let mut a = App::for_test(serde_json::json!({}), Character::default(), chat);
+        let long = "a long streamed line of prose\n".repeat(100);
+        assert!(long.len() >= 2048);
+        a.runtime.jobs.set_pending(Pending::streamed(&long));
+        a.build_lines(80);
+        assert!(
+            a.ui.render.next_redraw_at().is_none(),
+            "a fresh parse needs no scheduled redraw"
+        );
+
+        let marker = "UNIQUE_TAIL_MARKER";
+        let p = a.runtime.jobs.pending_mut().unwrap();
+        p.push_chunk(marker, 0);
+        p.reveal(0, Instant::now());
+        let stale = a.build_lines(80);
+        assert!(
+            !text(&stale).contains(marker),
+            "the throttled frame still reuses the old parse"
+        );
+        let at =
+            a.ui.render
+                .next_redraw_at()
+                .expect("a reused parse schedules a redraw");
+        let now = Instant::now();
+        assert!(at >= now && at <= now + Duration::from_millis(100));
+
+        let wait = at.saturating_duration_since(Instant::now()) + Duration::from_millis(2);
+        std::thread::sleep(wait);
+        let fresh = a.build_lines(80);
+        assert!(
+            text(&fresh).contains(marker),
+            "the scheduled redraw parses the new tokens"
+        );
+        assert!(a.ui.render.next_redraw_at().is_none());
     }
 }

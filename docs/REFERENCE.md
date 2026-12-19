@@ -704,7 +704,7 @@ By default it matches with a hashed bag of words, offline, with no model and no 
 
 ## Chats
 
-Each chat is a `.jsonl` file in `~/.config/tarpi/chats/<Name>/<chat>.jsonl` (one folder per character, named like the card file without extension): a header line, then one message per line; unknown fields are kept. You can open, copy or back it up as plain text.
+Each chat is a `.jsonl` file in `~/.config/tarpi/chats/<Name>/<chat>.jsonl` (one folder per character, named like the card file without extension): a header line, then one message per line; unknown fields are kept. You can open, copy or back it up as plain text. A message's current text is in `mes`; its swipes are stored compactly in `tarpi_swipes` as diffs against `mes`, with a hash of the base text so hand-editing `mes` safely discards stale alternatives instead of reconstructing wrong text (standard SillyTavern `swipes` arrays are still read on load).
 
 Saving refuses to overwrite a file another terminal changed in the meantime (`chat_metadata.integrity`); reopen tarpi to reload it. A chat open on two devices behaves like two terminals on one file: saving the stale copy is refused (`save refused ... Reopen tarpi`) and nothing is lost.
 

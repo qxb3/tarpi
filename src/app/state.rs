@@ -630,6 +630,9 @@ pub(super) struct PendingCache {
     pub(super) slots: std::sync::Arc<[crate::inlineimg::ImageSlot]>,
 }
 
+/// Long streaming replies re-parse at most this often (see `PendingCache`).
+pub(super) const PENDING_PARSE_THROTTLE: Duration = Duration::from_millis(100);
+
 /// Cache bound: past this, the least-recently-used entry is evicted —
 /// never the whole cache (a resize or a long chat used to rebuild
 /// every message on the next frames).
@@ -653,6 +656,10 @@ pub struct RenderState {
         std::collections::HashMap<u64, (std::sync::Arc<[ratatui::text::Line<'static>]>, u64)>,
     cache_tick: u64,
     pending_cache: Option<PendingCache>,
+    /// When a throttled stream parse was reused for newer text, the time
+    /// that text is due a fresh parse; the event loop wakes to draw it even
+    /// if the model pauses and sends nothing else.
+    pending_refresh: Option<Instant>,
     /// The theme the caches were built under; a change clears them.
     cache_theme: Option<crate::theme::Theme>,
 }
@@ -736,6 +743,18 @@ impl RenderState {
     pub(super) fn store_pending_cache(&mut self, cache: PendingCache) {
         self.pending_cache = Some(cache);
     }
+
+    /// A frame reused a throttled streaming parse for newer text: make sure
+    /// another frame is drawn once its re-parse is due, even if no further
+    /// chunks or input arrive.
+    pub(super) fn schedule_pending_refresh(&mut self, at: Instant) {
+        self.pending_refresh = Some(self.pending_refresh.map_or(at, |old| old.min(at)));
+    }
+
+    /// When the next scheduled streaming re-parse frame is due, if any.
+    pub fn next_redraw_at(&self) -> Option<Instant> {
+        self.pending_refresh
+    }
     pub fn is_toggled(&self, idx: usize) -> bool {
         self.thinking_toggled.contains(&idx)
     }
@@ -777,6 +796,7 @@ impl RenderState {
         self.reasoning_ranges.clear();
         self.pending_reasoning_range = None;
         self.inline_slots.clear();
+        self.pending_refresh = None;
     }
 
     pub fn push_image_slot(&mut self, slot: crate::inlineimg::ImageSlot) {

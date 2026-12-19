@@ -6,6 +6,7 @@ use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 /// One message of a chat: the JSON object the web UI stores, with a type
@@ -18,54 +19,108 @@ use uuid::Uuid;
 /// `Vec<Message>` cannot be filled with headers, greetings or other JSON by
 /// accident. `Message` derefs to `Value`, so the accessors that still take a
 /// `&Value` work unchanged.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Message(Value);
+#[derive(Debug, Clone)]
+pub struct Message {
+    value: Value,
+    /// Last compact on-disk form built from this message's content, shared
+    /// across saves until the value is mutated. Cleared on every mutable
+    /// access, so it never serves a stale serialization. Arc/Mutex keep
+    /// `Message` Send so prompt building can move chats to blocking tasks.
+    compact: Arc<Mutex<Option<Arc<Value>>>>,
+}
 
 impl Message {
     /// Wrap a message value read from a chat file.
     pub fn from_value(v: Value) -> Message {
-        Message(v)
+        Message {
+            value: v,
+            compact: Arc::new(Mutex::new(None)),
+        }
     }
 
     /// The message as the JSON object it is stored as.
     pub fn value(&self) -> &Value {
-        &self.0
+        &self.value
     }
 
     /// The message as the JSON object it is stored as, mutably.
     pub fn value_mut(&mut self) -> &mut Value {
-        &mut self.0
+        self.clear_compact();
+        &mut self.value
     }
 
     /// Unwrap for storage (a chat file line).
     pub fn into_value(self) -> Value {
-        self.0
+        self.value
+    }
+
+    fn clear_compact(&self) {
+        *self.compact.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The compact on-disk form of this message (diffs instead of full
+    /// swipe copies), computed once per content revision.
+    fn compact_value(&self) -> Arc<Value> {
+        if let Some(hit) = self
+            .compact
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return hit;
+        }
+        let built = Arc::new(compact_message_value(&self.value));
+        *self.compact.lock().unwrap_or_else(|e| e.into_inner()) = Some(built.clone());
+        built
+    }
+}
+
+impl PartialEq for Message {
+    fn eq(&self, other: &Message) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Serialize for Message {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.value.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Message {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Value::deserialize(deserializer).map(Message::from_value)
     }
 }
 
 impl From<Value> for Message {
     fn from(v: Value) -> Message {
-        Message(v)
+        Message::from_value(v)
     }
 }
 
 impl From<Message> for Value {
     fn from(m: Message) -> Value {
-        m.0
+        m.value
     }
 }
 
 impl Deref for Message {
     type Target = Value;
     fn deref(&self) -> &Value {
-        &self.0
+        &self.value
     }
 }
 
 impl DerefMut for Message {
     fn deref_mut(&mut self) -> &mut Value {
-        &mut self.0
+        self.value_mut()
     }
 }
 
@@ -73,13 +128,13 @@ impl DerefMut for Message {
 /// round-trip checks can compare against `json!({...})` directly.
 impl PartialEq<Value> for Message {
     fn eq(&self, other: &Value) -> bool {
-        &self.0 == other
+        &self.value == other
     }
 }
 
 impl PartialEq<Message> for Value {
     fn eq(&self, other: &Message) -> bool {
-        self == &other.0
+        self == &other.value
     }
 }
 
@@ -87,13 +142,14 @@ impl PartialEq<Message> for Value {
 impl std::ops::Index<&str> for Message {
     type Output = Value;
     fn index(&self, key: &str) -> &Value {
-        &self.0[key]
+        &self.value[key]
     }
 }
 
 impl std::ops::IndexMut<&str> for Message {
     fn index_mut(&mut self, key: &str) -> &mut Value {
-        &mut self.0[key]
+        self.clear_compact();
+        &mut self.value[key]
     }
 }
 
@@ -335,6 +391,370 @@ pub fn file_id(c: &Value) -> String {
 
 const BACKUP_TAG: &str = "_before-summary";
 
+/// On-disk key for the compact swipe list. The visible text stays in `mes`
+/// (like SillyTavern's current swipe); alternatives are stored as line/byte
+/// diffs against it instead of full copies, together with a hash of that base
+/// text so a hand-edited `mes` is refused instead of reconstructing garbage.
+/// Standard `swipes` arrays are still accepted on load (and win when both are
+/// present), and are reconstructed into `swipes` in memory.
+const DISK_SWIPES_KEY: &str = "tarpi_swipes";
+const DISK_SWIPES_VERSION: u64 = 1;
+
+fn split_lines_keep_newlines(s: &str) -> Vec<&str> {
+    s.split_inclusive('\n').collect()
+}
+
+fn line_offsets(lines: &[&str]) -> Vec<usize> {
+    let mut off = Vec::with_capacity(lines.len() + 1);
+    let mut pos = 0usize;
+    off.push(0);
+    for l in lines {
+        pos += l.len();
+        off.push(pos);
+    }
+    off
+}
+
+/// Line pairs `(i, j)` of a longest common subsequence. Capped: a very large
+/// changed block falls back to one replacement instead of a huge table.
+const DIFF_CELL_LIMIT: usize = 500_000;
+
+fn lcs_pairs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    if a.is_empty() || b.is_empty() {
+        return Vec::new();
+    }
+    let rows = a.len() + 1;
+    let cols = b.len() + 1;
+    if rows.saturating_mul(cols) > DIFF_CELL_LIMIT {
+        return Vec::new();
+    }
+    let mut table = vec![0u32; rows * cols];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            table[i * cols + j] = if a[i] == b[j] {
+                table[(i + 1) * cols + j + 1] + 1
+            } else {
+                table[(i + 1) * cols + j].max(table[i * cols + j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            out.push((i, j));
+            i += 1;
+            j += 1;
+        } else if table[(i + 1) * cols + j] >= table[i * cols + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+fn push_edit(edits: &mut Vec<Value>, base: &str, start: usize, end: usize, rep: &str) {
+    // Trim the unchanged bytes inside a replaced span (e.g. one word changed
+    // in a long paragraph that is a single line).
+    let base_seg = &base[start..end];
+    let mut pre = 0usize;
+    for (x, y) in base_seg.chars().zip(rep.chars()) {
+        if x != y {
+            break;
+        }
+        pre += x.len_utf8();
+    }
+    let rest_base = &base_seg[pre..];
+    let rest_rep = &rep[pre..];
+    let mut suf = 0usize;
+    let mut b_rev = rest_base.chars().rev();
+    let mut r_rev = rest_rep.chars().rev();
+    loop {
+        match (b_rev.next(), r_rev.next()) {
+            (Some(x), Some(y)) if x == y => suf += x.len_utf8(),
+            _ => break,
+        }
+    }
+    let new_start = start + pre;
+    let new_end = end - suf;
+    let new_rep = &rep[pre..rep.len() - suf];
+    if new_start == new_end && new_rep.is_empty() {
+        return;
+    }
+    edits.push(json!([new_start, new_end, new_rep]));
+}
+
+/// An alternative as edits `[start_byte, end_byte, replacement]` against the
+/// current `mes`; `null` means identical to it.
+fn diff_swipe(base: &str, alt: &str) -> Value {
+    if base == alt {
+        return Value::Null;
+    }
+    let a = split_lines_keep_newlines(base);
+    let b = split_lines_keep_newlines(alt);
+    let mut pre = 0usize;
+    while pre < a.len() && pre < b.len() && a[pre] == b[pre] {
+        pre += 1;
+    }
+    let max_post = a.len().saturating_sub(pre).min(b.len().saturating_sub(pre));
+    let mut post = 0usize;
+    while post < max_post && a[a.len() - 1 - post] == b[b.len() - 1 - post] {
+        post += 1;
+    }
+    let a_mid = &a[pre..a.len() - post];
+    let b_mid = &b[pre..b.len() - post];
+    let off = line_offsets(&a);
+    let pairs = lcs_pairs(a_mid, b_mid);
+    let mut edits: Vec<Value> = Vec::new();
+    if pairs.is_empty() {
+        let rep: String = b_mid.concat();
+        push_edit(&mut edits, base, off[pre], off[a.len() - post], &rep);
+    } else {
+        let (mut pi, mut pj) = (0usize, 0usize);
+        for (mi, mj) in pairs {
+            if mi > pi || mj > pj {
+                let rep: String = b_mid[pj..mj].concat();
+                push_edit(&mut edits, base, off[pre + pi], off[pre + mi], &rep);
+            }
+            pi = mi + 1;
+            pj = mj + 1;
+        }
+        if pi < a_mid.len() || pj < b_mid.len() {
+            let rep: String = b_mid[pj..].concat();
+            push_edit(
+                &mut edits,
+                base,
+                off[pre + pi],
+                off[pre + a_mid.len()],
+                &rep,
+            );
+        }
+    }
+    Value::Array(edits)
+}
+
+fn compact_swipes(base: &str, swipes: &[Value]) -> Option<Value> {
+    let mut alts = Vec::with_capacity(swipes.len());
+    for s in swipes {
+        let alt = s.as_str()?;
+        alts.push(diff_swipe(base, alt));
+    }
+    Some(json!({
+        "v": DISK_SWIPES_VERSION,
+        "base": crate::mirror::hash_bytes(base.as_bytes()),
+        "alts": alts,
+    }))
+}
+
+fn expand_swipes(base: &str, compact: &Value) -> Option<Value> {
+    let obj = compact.as_object()?;
+    if obj.get("v")?.as_u64()? != DISK_SWIPES_VERSION {
+        return None;
+    }
+    if obj.get("base")?.as_str()? != crate::mirror::hash_bytes(base.as_bytes()) {
+        return None;
+    }
+    let entries = obj.get("alts")?.as_array()?;
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.is_null() {
+            out.push(Value::String(base.to_string()));
+            continue;
+        }
+        let edits = entry.as_array()?;
+        let mut text = String::new();
+        let mut pos = 0usize;
+        for edit in edits {
+            let parts = edit.as_array()?;
+            if parts.len() != 3 {
+                return None;
+            }
+            let start = usize::try_from(parts[0].as_u64()?).ok()?;
+            let end = usize::try_from(parts[1].as_u64()?).ok()?;
+            let rep = parts[2].as_str()?;
+            if start < pos
+                || end < start
+                || end > base.len()
+                || !base.is_char_boundary(start)
+                || !base.is_char_boundary(end)
+            {
+                return None;
+            }
+            text.push_str(&base[pos..start]);
+            text.push_str(rep);
+            pos = end;
+        }
+        text.push_str(&base[pos..]);
+        out.push(Value::String(text));
+    }
+    Some(Value::Array(out))
+}
+
+fn compact_branch_slot(slot: &Value) -> Value {
+    let Value::Object(map) = slot else {
+        return slot.clone();
+    };
+    let mut out = Map::new();
+    for (k, v) in map {
+        if k == "first" {
+            out.insert(k.clone(), compact_message_value(v));
+        } else if k == "tail" {
+            if let Some(arr) = v.as_array() {
+                out.insert(
+                    k.clone(),
+                    Value::Array(arr.iter().map(compact_message_value).collect()),
+                );
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
+        } else {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn compact_branch_value(branch: &Value) -> Value {
+    let Value::Object(map) = branch else {
+        return branch.clone();
+    };
+    let mut out = Map::new();
+    for (k, v) in map {
+        if k == "branches" {
+            if let Some(arr) = v.as_array() {
+                out.insert(
+                    k.clone(),
+                    Value::Array(arr.iter().map(compact_branch_slot).collect()),
+                );
+                continue;
+            }
+        } else if k == "other" {
+            out.insert(k.clone(), compact_branch_slot(v));
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Value::Object(out)
+}
+
+/// One message as written to the chat file: full `swipes` are replaced by
+/// diffs against `mes`, including inside stored summary-branch messages.
+fn compact_message_value(v: &Value) -> Value {
+    let Value::Object(map) = v else {
+        return v.clone();
+    };
+    let mut out = Map::new();
+    for (k, val) in map {
+        match k.as_str() {
+            DISK_SWIPES_KEY | "swipes" => {}
+            BRANCH_KEY => {
+                out.insert(k.clone(), compact_branch_value(val));
+            }
+            _ => {
+                out.insert(k.clone(), val.clone());
+            }
+        }
+    }
+    if let Some(swipes) = map.get("swipes") {
+        let compact = swipes
+            .as_array()
+            .and_then(|a| compact_swipes(map.get("mes").and_then(Value::as_str).unwrap_or(""), a));
+        match compact {
+            Some(c) => {
+                out.insert(DISK_SWIPES_KEY.to_string(), c);
+            }
+            None => {
+                out.insert("swipes".to_string(), swipes.clone());
+            }
+        }
+    } else if let Some(existing) = map.get(DISK_SWIPES_KEY) {
+        out.insert(DISK_SWIPES_KEY.to_string(), existing.clone());
+    }
+    Value::Object(out)
+}
+
+fn expand_branch_slot(slot: &Value) -> Value {
+    let Value::Object(map) = slot else {
+        return slot.clone();
+    };
+    let mut out = Map::new();
+    for (k, v) in map {
+        if k == "first" {
+            out.insert(k.clone(), expand_message_value(v.clone()));
+        } else if k == "tail" {
+            if let Some(arr) = v.as_array() {
+                out.insert(
+                    k.clone(),
+                    Value::Array(
+                        arr.iter()
+                            .map(|m| expand_message_value(m.clone()))
+                            .collect(),
+                    ),
+                );
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
+        } else {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn expand_branch_value(branch: &Value) -> Value {
+    let Value::Object(map) = branch else {
+        return branch.clone();
+    };
+    let mut out = Map::new();
+    for (k, v) in map {
+        if k == "branches" {
+            if let Some(arr) = v.as_array() {
+                out.insert(
+                    k.clone(),
+                    Value::Array(arr.iter().map(expand_branch_slot).collect()),
+                );
+                continue;
+            }
+        } else if k == "other" {
+            out.insert(k.clone(), expand_branch_slot(v));
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Value::Object(out)
+}
+
+/// Expand compact swipe diffs back into the in-memory standard `swipes`
+/// array, and the same for any messages stored in summary-branch slots.
+/// A full standard `swipes` array wins over `tarpi_swipes` (an older build
+/// may have written fresh swipes beside the stale compact copy). A compact
+/// block whose base hash does not match `mes` (hand-edited text) is treated
+/// as unreadable and dropped rather than reconstructing wrong alternatives.
+fn expand_message_value(v: Value) -> Value {
+    let Value::Object(mut map) = v else {
+        return v;
+    };
+    let has_standard_swipes = map.get("swipes").is_some_and(Value::is_array);
+    let compact = map.remove(DISK_SWIPES_KEY);
+    if !has_standard_swipes {
+        if let Some(compact) = compact {
+            let base = map
+                .get("mes")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let Some(swipes) = expand_swipes(&base, &compact) {
+                map.insert("swipes".to_string(), swipes);
+            }
+        }
+    }
+    if let Some(branch) = map.remove(BRANCH_KEY) {
+        map.insert(BRANCH_KEY.to_string(), expand_branch_value(&branch));
+    }
+    Value::Object(map)
+}
+
 /// Is this chat file one of the full-chat copies `/summarize` keeps
 /// (`<chat>_before-summary`, `...2`, `...3`)? Those are not shown in `/chats`.
 pub fn is_summary_backup(id: &str) -> bool {
@@ -517,7 +937,7 @@ impl ChatState {
         let mut messages: Vec<Message> = Vec::new();
         for (idx, v) in lines.into_iter().enumerate() {
             if v.get("mes").is_some() {
-                messages.push(Message(v));
+                messages.push(Message::from_value(expand_message_value(v)));
             } else if idx == 0 {
                 header = Some(ChatMetadata::from_value(v));
             }
@@ -552,7 +972,7 @@ impl ChatState {
         let mut out = serde_json::to_string(&self.header.inner).unwrap_or_default();
         for m in &self.messages {
             out.push('\n');
-            out.push_str(&serde_json::to_string(&m.0).unwrap_or_default());
+            out.push_str(&serde_json::to_string(&*m.compact_value()).unwrap_or_default());
         }
         out
     }
@@ -563,7 +983,7 @@ impl ChatState {
     pub fn lines(&self) -> Vec<Value> {
         let mut out = Vec::with_capacity(self.messages.len() + 1);
         out.push(self.header.to_value());
-        out.extend(self.messages.iter().map(|m| m.0.clone()));
+        out.extend(self.messages.iter().map(|m| (*m.compact_value()).clone()));
         out
     }
 
@@ -574,7 +994,7 @@ impl ChatState {
         header.refresh_integrity();
         let mut out = Vec::with_capacity(self.messages.len() + 1);
         out.push(header.to_value());
-        out.extend(self.messages.iter().map(|m| m.0.clone()));
+        out.extend(self.messages.iter().map(|m| (*m.compact_value()).clone()));
         out
     }
 }
@@ -926,14 +1346,14 @@ pub fn switch_branch(messages: &mut Vec<Message>, dir: i32) -> bool {
     let cur_tail: Vec<Message> = messages.drain(1..).collect();
     slots[active] = json!({ "first": cur_first, "tail": cur_tail });
     let slot = std::mem::replace(&mut slots[target], Value::Null);
-    let mut next_first = Message(slot.get("first").cloned().unwrap_or(Value::Null));
+    let mut next_first = Message::from_value(slot.get("first").cloned().unwrap_or(Value::Null));
     let next_tail: Vec<Message> = slot
         .get("tail")
         .and_then(|t| t.as_array())
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .map(Message)
+        .map(Message::from_value)
         .collect();
     strip_branch(&mut next_first);
     next_first[BRANCH_KEY] = json!({ "active": target, "branches": slots });
@@ -952,14 +1372,14 @@ pub fn delete_branch(messages: &mut Vec<Message>) -> Option<(usize, usize)> {
     slots.remove(active);
     let target = active.saturating_sub(1).min(slots.len() - 1);
     let slot = std::mem::replace(&mut slots[target], Value::Null);
-    let mut next_first = Message(slot.get("first").cloned().unwrap_or(Value::Null));
+    let mut next_first = Message::from_value(slot.get("first").cloned().unwrap_or(Value::Null));
     let next_tail: Vec<Message> = slot
         .get("tail")
         .and_then(|t| t.as_array())
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .map(Message)
+        .map(Message::from_value)
         .collect();
     strip_branch(&mut next_first);
     let total = slots.len();
@@ -1025,7 +1445,7 @@ pub fn with_summary_branch(
     m["swipes"] = json!([summary]);
     m["swipe_info"] = json!([info]);
     m[BRANCH_KEY] = json!({ "active": new_active, "branches": slots });
-    vec![Message(m)]
+    vec![Message::from_value(m)]
 }
 
 // ------------------------------------------------------------------ editing
@@ -1429,6 +1849,257 @@ mod tests {
         m.set_variables(&[]);
         assert!(m.variables().is_empty());
         assert!(m.to_value()["chat_metadata"].get("variables").is_none());
+    }
+
+    #[test]
+    fn swipe_diffs_reconstruct_text_including_unicode_and_empty_values() {
+        let bases = [
+            "",
+            "a",
+            "a\nb\nc",
+            "héllo 世界\nsecond line\n",
+            "same\nsame\nsame",
+        ];
+        let alts = [
+            "",
+            "a",
+            "b",
+            "a\nx\nc",
+            "a\nb\nc\nd",
+            "héllo!\n世界\n",
+            "世界\n",
+            "same\n",
+            "new\nsame\nsame",
+            "same\nsame\nsame",
+        ];
+        for base in bases {
+            for alt in alts {
+                let diff = diff_swipe(base, alt);
+                let compact = json!({
+                    "v": DISK_SWIPES_VERSION,
+                    "base": crate::mirror::hash_bytes(base.as_bytes()),
+                    "alts": [diff],
+                });
+                let v = expand_swipes(base, &compact).unwrap();
+                let expanded = v[0].as_str().unwrap().to_string();
+                assert_eq!(expanded, alt, "base={base:?} alt={alt:?}");
+                // A different visible text invalidates the block.
+                if base != alt {
+                    let edited = format!("{base}!edited");
+                    assert!(expand_swipes(&edited, &compact).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saved_chats_store_swipe_diffs_and_load_full_swipes_again() {
+        let shared_tail = "This is the shared ending of the response.\nAnother long shared line.\n";
+        let base = format!("Opening line.\nThe middle sentence.\n{shared_tail}");
+        let alt1 = format!("Opening line.\nA changed middle sentence.\n{shared_tail}");
+        let alt2 = "A completely different reply.\nWith a second line.\n".to_string();
+        let alt3 = format!("{base}An extra paragraph at the end.\n");
+        let mut m = assistant_message("Al", &base, "m", "t0", "t1");
+        add_swipe(&mut m, &alt1, "m", "t2", "t3");
+        add_swipe(&mut m, &alt2, "m", "t4", "t5");
+        add_swipe(&mut m, &alt3, "m", "t6", "t7");
+        set_swipe(&mut m, 1);
+        m["custom_field"] = json!({"kept": true});
+
+        let mut c = ChatState::new_empty("A.png", "Al", "A01");
+        c.push_message(m.clone());
+        let text = c.lines_text();
+        let saved: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let saved_msg = &saved[1];
+        assert!(saved_msg.get("swipes").is_none(), "full swipes not written");
+        let compact_obj = saved_msg["tarpi_swipes"].as_object().unwrap();
+        assert_eq!(compact_obj["v"], json!(DISK_SWIPES_VERSION));
+        assert_eq!(
+            compact_obj["base"].as_str().unwrap(),
+            crate::mirror::hash_bytes(alt1.as_bytes())
+        );
+        let compact = compact_obj["alts"].as_array().unwrap();
+        assert_eq!(compact.len(), 4);
+        assert!(compact[1].is_null(), "the visible swipe equals mes");
+        // The near-identical swipe stores only its small middle difference.
+        let edits = compact[0].as_array().unwrap();
+        assert_eq!(edits.len(), 1);
+        let replacement = edits[0][2].as_str().unwrap();
+        assert!(replacement.len() < alt1.len() / 3, "{replacement:?}");
+        assert!(
+            serde_json::to_string(saved_msg).unwrap().len()
+                < serde_json::to_string(m.value()).unwrap().len(),
+            "saved message is smaller than the full swipe copies"
+        );
+        assert_eq!(saved_msg["custom_field"], json!({"kept": true}));
+
+        let reloaded = ChatState::from_lines("A.png", "Al", "A01", saved);
+        let got = reloaded.messages().first().unwrap();
+        assert_eq!(
+            got.get("swipes").and_then(|v| v.as_array()).unwrap().len(),
+            4
+        );
+        assert_eq!(
+            got["swipes"], m["swipes"],
+            "swipe texts round-trip in order"
+        );
+        assert_eq!(got["swipe_id"], json!(1));
+        assert_eq!(got["swipe_info"], m["swipe_info"]);
+        assert_eq!(got["custom_field"], m["custom_field"]);
+        assert_eq!(reloaded.lines_text(), c.lines_text());
+    }
+
+    #[test]
+    fn standard_sillytavern_swipes_still_load() {
+        let lines = vec![
+            json!({"chat_metadata": {"integrity": "abc"}}),
+            json!({
+                "name": "Al",
+                "is_user": false,
+                "mes": "Second take.",
+                "swipe_id": 1,
+                "swipes": ["First take.", "Second take."],
+                "swipe_info": [
+                    {"send_date": "t0", "extra": {}},
+                    {"send_date": "t1", "extra": {"api": "openai", "model": "m"}}
+                ],
+                "extra": {}
+            }),
+        ];
+        let loaded = ChatState::from_lines("A.png", "Al", "A01", lines);
+        let m = loaded.messages().first().unwrap();
+        assert_eq!(m["swipes"], json!(["First take.", "Second take."]));
+        assert_eq!(m["swipe_id"], json!(1));
+        assert_eq!(mes(m), "Second take.");
+    }
+
+    #[test]
+    fn hand_editing_mes_invalidates_compact_swipes() {
+        let mut m = assistant_message("Al", "First take.", "m", "t0", "t1");
+        add_swipe(&mut m, "Second take.", "m", "t2", "t3");
+        let mut c = ChatState::new_empty("A.png", "Al", "A01");
+        c.push_message(m);
+        let mut saved: Vec<Value> = c
+            .lines_text()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        saved[1]["mes"] = json!("Hand-edited visible text.");
+        let loaded = ChatState::from_lines("A.png", "Al", "A01", saved);
+        let got = loaded.messages().first().unwrap();
+        assert_eq!(mes(got), "Hand-edited visible text.");
+        assert!(got.get("swipes").is_none(), "bad diffs are not guessed");
+        assert!(got.get("tarpi_swipes").is_none());
+    }
+
+    #[test]
+    fn full_swipes_win_over_stale_compact_diffs() {
+        let lines = vec![
+            json!({"chat_metadata": {"integrity": "abc"}}),
+            json!({
+                "name": "Al",
+                "is_user": false,
+                "mes": "Second take.",
+                "swipe_id": 1,
+                "swipes": ["First take.", "Second take."],
+                "swipe_info": [],
+                "extra": {},
+                "tarpi_swipes": {
+                    "v": DISK_SWIPES_VERSION,
+                    "base": crate::mirror::hash_bytes(b"old base"),
+                    "alts": [null, null]
+                }
+            }),
+        ];
+        let loaded = ChatState::from_lines("A.png", "Al", "A01", lines);
+        let got = loaded.messages().first().unwrap();
+        assert_eq!(got["swipes"], json!(["First take.", "Second take."]));
+        assert!(got.get("tarpi_swipes").is_none());
+        // The next save rebuilds diffs from the full swipes, not the stale copy.
+        let saved: Vec<Value> = loaded
+            .lines_text()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(saved[1].get("swipes").is_none());
+        let reloaded = ChatState::from_lines("A.png", "Al", "A01", saved);
+        assert_eq!(
+            reloaded.messages()[0]["swipes"],
+            json!(["First take.", "Second take."])
+        );
+    }
+
+    #[test]
+    fn compact_form_is_cached_until_the_message_mutates() {
+        let mut m = assistant_message("Al", "Same line.\nSecond line.", "m", "t0", "t1");
+        add_swipe(&mut m, "Same line.\nChanged second line.", "m", "t2", "t3");
+        let mut c = ChatState::new_empty("A.png", "Al", "A01");
+        c.push_message(m);
+        let before = c.lines_text();
+        let a = c.messages()[0].compact_value();
+        let b = c.messages()[0].compact_value();
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "cached until mutated");
+        assert_eq!(c.lines_text(), before);
+
+        let msg = c.message_mut(0).unwrap();
+        set_text(msg, "completely rewritten visible text");
+        assert!(
+            msg.compact.lock().unwrap().is_none(),
+            "mutation clears the cache"
+        );
+        let after = c.lines_text();
+        assert_ne!(after, before);
+        let saved: Vec<Value> = after
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let loaded = ChatState::from_lines("A.png", "Al", "A01", saved);
+        let got = &loaded.messages()[0];
+        assert_eq!(mes(got), "completely rewritten visible text");
+        assert_eq!(got["swipe_id"], json!(1));
+        assert_eq!(got["swipes"][0], json!("Same line.\nSecond line."));
+        assert_eq!(got["swipes"][1], json!("completely rewritten visible text"));
+    }
+
+    #[test]
+    fn summary_branch_slots_round_trip_compact_swipes() {
+        let mut greets = vec!["First greeting paragraph.".to_string()];
+        greets.push("First greeting paragraph. With an alternate ending.".to_string());
+        let convo = vec![
+            greeting_message("Al", &greets),
+            user_message("Me", "hello"),
+            assistant_message("Al", "reply", "m", "t", "t"),
+        ];
+        let branched = with_summary_branch(&convo, "Al", "SUMMARY", "m", "t0", "t1");
+        let mut lines = vec![json!({"chat_metadata": {"integrity": "abc"}})];
+        lines.extend(branched.iter().map(|m| m.value().clone()));
+        let mut c = ChatState::new_empty("A.png", "Al", "A01");
+        // Build via the real loader so both sides start from the same shape.
+        let c0 = ChatState::from_lines("A.png", "Al", "A01", lines);
+        c.set_messages(c0.messages().to_vec());
+        let text = c.lines_text();
+        let saved: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let slot = &saved[1]["tarpi_branch"]["branches"][0];
+        assert!(slot["first"].get("swipes").is_none());
+        assert!(slot["first"]["tarpi_swipes"].is_object());
+        let reloaded = ChatState::from_lines("A.png", "Al", "A01", saved);
+        let first = &reloaded.messages()[0];
+        let original_first = &branched[0];
+        assert_eq!(
+            original_first[BRANCH_KEY]["branches"][0]["first"]["swipes"],
+            first[BRANCH_KEY]["branches"][0]["first"]["swipes"]
+        );
+        assert_eq!(
+            original_first[BRANCH_KEY]["branches"][0]["first"]["swipe_id"],
+            first[BRANCH_KEY]["branches"][0]["first"]["swipe_id"]
+        );
+        assert_eq!(reloaded.lines_text(), text);
     }
 
     #[test]

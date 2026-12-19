@@ -1330,7 +1330,7 @@ mod tests {
             offered_scope(&json!({ "sync": ["chat", "config"] })),
             Some(offered)
         );
-        assert_eq!(offered_scope(&json!({ "proto": 2 })), None);
+        assert_eq!(offered_scope(&json!({ "proto": PROTO })), None);
         assert_eq!(offered_scope(&json!({ "sync": "chat" })), None);
         assert_eq!(offered_scope(&json!({ "sync": ["bogus"] })), None);
         // --local-api is the one narrowing this side may do.

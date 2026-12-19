@@ -25,8 +25,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Version of the serve / connect protocol (the `hello` request, see `wire`).
-/// 1 was HTTP; 2 is the persistent TCP link.
-pub const PROTO: u32 = 2;
+/// 1 was HTTP; 2 is the persistent TCP link; 3 changed chat swipe storage to
+/// compact diffs, which a v2 build would read without its alternatives.
+pub const PROTO: u32 = 3;
 /// Port `tarpi serve` listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 7878;
 
