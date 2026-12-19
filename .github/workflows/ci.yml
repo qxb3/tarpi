@@ -5,13 +5,27 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+# A newer push supersedes a still-running CI for the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: test and release build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      # Cache dependency build artifacts between runs; the tarpi
+      # crate itself is always rebuilt.
+      - uses: Swatinem/rust-cache@v2
       - name: Tests
         run: cargo test --locked
       - name: Release build
