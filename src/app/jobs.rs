@@ -32,7 +32,7 @@ pub struct Jobs {
     /// A generation dispatched to the Prompt lane, awaiting its prompt.
     pending_prompt: Option<PendingGen>,
     /// A `/prompt` view dispatch awaiting its prompt.
-    pending_prompt_view: Option<crate::services::Stamp>,
+    pending_prompt_view: Option<(crate::services::Stamp, u64)>,
     /// Cancellation for the in-flight prompt build, if any.
     prompt_token: Option<CancellationToken>,
     /// A running `/summarize` (its passes are generated one after the other).
@@ -160,19 +160,23 @@ impl Jobs {
         self.pending_prompt.take()
     }
 
-    /// Remember a `/prompt` view that is waiting for its build.
-    pub fn set_pending_view(&mut self, stamp: crate::services::Stamp) {
-        self.pending_prompt_view = Some(stamp);
+    /// Remember a `/prompt` view that is waiting for its build, with the
+    /// prompt-state cache key its finished result should be stored under.
+    pub fn set_pending_view(&mut self, stamp: crate::services::Stamp, key: u64) {
+        self.pending_prompt_view = Some((stamp, key));
     }
 
-    /// Take the waiting view if it belongs to `job_id`; `false` (and nothing
-    /// taken) when the build belongs to a newer dispatch.
-    pub fn take_view_for(&mut self, job_id: u64) -> bool {
-        if self.pending_prompt_view.map(|s| s.job_id) == Some(job_id) {
-            self.pending_prompt_view = None;
-            true
+    /// Take the waiting view's cache key if it belongs to `job_id`; `None`
+    /// (and nothing taken) when the build belongs to a newer dispatch.
+    pub fn take_view_for(&mut self, job_id: u64) -> Option<u64> {
+        if self
+            .pending_prompt_view
+            .as_ref()
+            .is_some_and(|(s, _)| s.job_id == job_id)
+        {
+            self.pending_prompt_view.take().map(|(_, key)| key)
         } else {
-            false
+            None
         }
     }
 
@@ -375,20 +379,24 @@ mod tests {
     #[test]
     fn a_view_is_taken_only_by_its_own_job() {
         let mut jobs = Jobs::default();
-        jobs.set_pending_view(crate::services::Stamp {
-            session: 1,
-            chat_rev: 2,
-            settings_rev: 3,
-            preset_rev: 4,
-            conn_rev: 5,
-            job_id: 7,
-        });
-        assert!(
-            !jobs.take_view_for(6),
+        jobs.set_pending_view(
+            crate::services::Stamp {
+                session: 1,
+                chat_rev: 2,
+                settings_rev: 3,
+                preset_rev: 4,
+                conn_rev: 5,
+                job_id: 7,
+            },
+            99,
+        );
+        assert_eq!(
+            jobs.take_view_for(6),
+            None,
             "another dispatch must not consume it"
         );
-        assert!(jobs.take_view_for(7));
-        assert!(!jobs.take_view_for(7), "it is taken once");
+        assert_eq!(jobs.take_view_for(7), Some(99));
+        assert_eq!(jobs.take_view_for(7), None, "it is taken once");
     }
 
     #[test]
@@ -396,18 +404,21 @@ mod tests {
         let mut jobs = Jobs::default();
         let token = CancellationToken::new();
         jobs.set_prompt_token(token.clone());
-        jobs.set_pending_view(crate::services::Stamp {
-            session: 1,
-            chat_rev: 2,
-            settings_rev: 3,
-            preset_rev: 4,
-            conn_rev: 5,
-            job_id: 1,
-        });
+        jobs.set_pending_view(
+            crate::services::Stamp {
+                session: 1,
+                chat_rev: 2,
+                settings_rev: 3,
+                preset_rev: 4,
+                conn_rev: 5,
+                job_id: 1,
+            },
+            7,
+        );
         jobs.drop_prompt_jobs();
         assert!(token.is_cancelled(), "the build is stopped, not leaked");
         assert!(jobs.pending_prompt().is_none());
-        assert!(!jobs.take_view_for(1), "the waiting view is gone too");
+        assert_eq!(jobs.take_view_for(1), None, "the waiting view is gone too");
     }
 
     #[test]

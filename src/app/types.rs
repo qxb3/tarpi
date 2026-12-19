@@ -318,6 +318,7 @@ pub(super) struct PersonaEdit {
 /// The `/prompt` window: the prompt of the next reply, as text, on two
 /// pages: the pre-prompt (everything before the messages) and the
 /// post-prompt (the last `textgen::POST_MESSAGES` messages and the cue).
+#[derive(Clone)]
 pub struct PromptView {
     /// The two pages, tidied for the screen (no tabs or control characters).
     pub texts: [String; 2],
@@ -325,8 +326,6 @@ pub struct PromptView {
     pub tab: usize,
     /// Window title: size of the whole prompt.
     pub title: String,
-    /// Quiet note under the header (for example a preview skipped embeddings).
-    pub note: Option<String>,
     /// First visible row (`ui::draw_prompt_modal` keeps it in range).
     pub scroll: usize,
     /// Text rows the window shows, for PgUp / PgDn (set when drawing).

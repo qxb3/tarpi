@@ -1787,27 +1787,58 @@ pub fn sc_embedding_lore() {
         "stopped embedding never starts generation",
     );
 
-    // `/prompt` is a local preview: even with embeddings enabled and the
-    // endpoint held, it opens without sending an embedding request and labels
-    // that the preview did not fetch embeddings.
+    // `/prompt` opens instantly with the local keyword/word preview even
+    // while the embedding endpoint is held, then fills in semantic lorebook
+    // matches in the background and caches the finished prompt.
     mock.set_embedding_hold(true);
     let emb_before = gen_bodies(&mock, "/v1/embeddings").len();
     type_line(&s, "/prompt");
     check(
-        wait_until(Duration::from_secs(2), || {
-            let t = s.text();
-            t.contains("pre-prompt") && t.contains("embeddings not fetched in preview")
-        }),
+        wait_until(Duration::from_secs(2), || s.text().contains("pre-prompt")),
         "/prompt opens locally while embeddings are enabled and the endpoint is held",
     );
     check(
-        gen_bodies(&mock, "/v1/embeddings").len() == emb_before,
-        "/prompt preview sent no embedding request",
+        wait_until(Duration::from_secs(2), || {
+            gen_bodies(&mock, "/v1/embeddings").len() > emb_before
+        }),
+        "/prompt background build requested semantic embeddings",
+    );
+    check(
+        !s.text().contains("SEMANTIC-LORE-77"),
+        "held /prompt shows the local preview before semantic matches arrive",
+    );
+    mock.set_embedding_hold(false);
+    check(
+        wait_until(Duration::from_secs(5), || {
+            s.text().contains("SEMANTIC-LORE-77")
+        }),
+        "background embeddings fill semantic lorebook entries into /prompt",
     );
     s.key("Esc");
     check(
         s.wait_for("SEND", "back from prompt preview"),
-        "Esc closes the local /prompt preview",
+        "Esc closes the /prompt preview",
+    );
+    // Reopening the same prompt state uses the cached semantic preview with
+    // no further embedding request, even when the endpoint is held again.
+    mock.set_embedding_hold(true);
+    let emb_after = gen_bodies(&mock, "/v1/embeddings").len();
+    type_line(&s, "/prompt");
+    check(
+        wait_until(Duration::from_secs(2), || {
+            let t = s.text();
+            t.contains("pre-prompt") && t.contains("SEMANTIC-LORE-77")
+        }),
+        "cached /prompt reopens instantly with semantic lorebook entries",
+    );
+    check(
+        gen_bodies(&mock, "/v1/embeddings").len() == emb_after,
+        "cached /prompt sent no new embedding request",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "back from cached prompt preview"),
+        "Esc closes the cached /prompt preview",
     );
     mock.set_embedding_hold(false);
     s.stop();

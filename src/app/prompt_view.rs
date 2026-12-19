@@ -4,10 +4,12 @@ use super::prompt;
 use super::summary;
 use super::textgen;
 use super::App;
+use super::DefaultHasher;
 use super::KeyCode;
 use super::KeyEvent;
 use super::KeyModifiers;
 use super::PromptView;
+use std::hash::{Hash, Hasher};
 
 impl App {
     /// `/prompt`: show the prompt the next reply would be sent with, on two
@@ -18,9 +20,6 @@ impl App {
     pub(super) async fn show_prompt(&mut self) {
         // The same fresh settings, persona and system prompt a reply would use.
         self.refresh_settings().await;
-        // build on the Prompt lane from an owned snapshot; the
-        // window opens when the stamped result lands (apply_prompt_ready).
-        let stamp = self.stamp();
         let mut inputs = self.prompt_inputs(
             self.chat_session.chat.messages().len(),
             false,
@@ -29,28 +28,74 @@ impl App {
             false,
         );
         inputs.dry_run = true;
+        let key = self.preview_cache_key(&inputs);
+        if let Some(view) = self.runtime.metrics.preview_for(key) {
+            self.ui.windows.set_prompt_view(Some(view));
+            return;
+        }
         if self.runtime.inbox_tx.is_none() {
             if self.chat_session.engine_deferred {
                 self.refresh_regex_engine();
+                inputs = self.prompt_inputs(
+                    self.chat_session.chat.messages().len(),
+                    false,
+                    None,
+                    false,
+                    false,
+                );
+                inputs.dry_run = true;
             }
-            let mut inputs = self.prompt_inputs(
-                self.chat_session.chat.messages().len(),
-                false,
-                None,
-                false,
-                false,
-            );
-            inputs.dry_run = true;
             let tp = textgen::build_prompt_owned(&inputs);
-            self.apply_prompt_view(&tp, None);
+            self.apply_prompt_view(&tp);
             return;
         }
-        self.runtime.jobs.set_pending_view(stamp);
+        // Open instantly with the local (keyword/word) prompt, then let the
+        // Prompt lane add HTTP embedding matches in the background and cache
+        // the finished preview for this prompt state.
+        let local = textgen::build_prompt_owned(&inputs);
+        self.apply_prompt_view(&local);
+        let stamp = self.stamp();
+        self.runtime.jobs.set_pending_view(stamp, key);
         self.dispatch_prompt_job(inputs, stamp);
     }
 
+    /// Stable key for the complete prompt state (inputs plus embedding
+    /// settings), so the cached `/prompt` preview is reused only when nothing
+    /// it depends on changed.
+    fn preview_cache_key(&self, inputs: &textgen::PromptInputs) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.runtime.config.version().hash(&mut h);
+        format!("{:?}", inputs.config).hash(&mut h);
+        format!("{:?}", inputs.ch).hash(&mut h);
+        inputs.user_name.hash(&mut h);
+        inputs.persona.hash(&mut h);
+        inputs.persona_position.hash(&mut h);
+        format!("{:?}", inputs.note).hash(&mut h);
+        format!("{:?}", inputs.history).hash(&mut h);
+        inputs.chars_per_token.to_bits().hash(&mut h);
+        inputs.continue_text.hash(&mut h);
+        inputs.nudge.hash(&mut h);
+        inputs.avatar.hash(&mut h);
+        format!("{:?}", inputs.preset).hash(&mut h);
+        inputs.impersonate.hash(&mut h);
+        inputs.local_variables.hash(&mut h);
+        inputs.global_variables.hash(&mut h);
+        inputs.dry_run.hash(&mut h);
+        inputs.empty_send.hash(&mut h);
+        let root = self.runtime.services.root();
+        format!("{:?}", crate::embeddings::load_config_in(&root)).hash(&mut h);
+        format!("{:?}", crate::config::load_vector_memory_in(&root)).hash(&mut h);
+        h.finish()
+    }
+
     /// Render a built prompt into the `/prompt` window (two pages).
-    pub(crate) fn apply_prompt_view(&mut self, tp: &textgen::TgPrompt, note: Option<String>) {
+    pub(crate) fn apply_prompt_view(&mut self, tp: &textgen::TgPrompt) {
+        let view = self.build_prompt_view(tp);
+        self.ui.windows.set_prompt_view(Some(view));
+    }
+
+    /// Build the two-page `/prompt` view for `tp` without opening it.
+    pub(crate) fn build_prompt_view(&self, tp: &textgen::TgPrompt) -> PromptView {
         let chars = tp.prompt.chars().count();
         let tokens = prompt::est_tokens(&tp.prompt, self.runtime.chars_per_token);
         let tidy = |t: &str| -> String {
@@ -100,16 +145,15 @@ impl App {
         if let Some(w) = &tp.warn {
             title.push_str(&format!("\u{b7} {w} "));
         }
-        self.ui.windows.set_prompt_view(Some(PromptView {
+        PromptView {
             texts: [tidy(pre), post_text],
             tab: 0,
             title,
-            note,
             scroll: 0,
             page: 10,
             wrapped: Vec::new(),
             wrapped_w: 0,
-        }));
+        }
     }
 
     /// Keys in the `/prompt` window: scroll, Esc / q / Enter close.

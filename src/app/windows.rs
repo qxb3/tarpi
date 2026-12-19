@@ -355,7 +355,6 @@ mod tests {
             texts: [String::new(), String::new()],
             tab: 0,
             title: String::new(),
-            note: None,
             scroll: 0,
             page: 10,
             wrapped: Vec::new(),

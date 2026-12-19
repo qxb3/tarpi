@@ -12,6 +12,7 @@ use super::ChatStats;
 use super::Duration;
 use super::History;
 use super::Instant;
+use super::PromptView;
 use super::Services;
 use super::SpellMenu;
 use super::Stamp;
@@ -223,6 +224,9 @@ pub struct StatsState {
     tokens: tokens::Counter,
     prompt_text: String,
     prompt_fp: Option<u64>,
+    /// Last fully built `/prompt` preview for its input key (semantic matches
+    /// included), so reopening it is instant.
+    prompt_preview: Option<(u64, PromptView)>,
     stats: ChatStats,
     stats_at: Option<Instant>,
 }
@@ -233,6 +237,7 @@ impl StatsState {
             tokens: tokens::Counter::new(services),
             prompt_text: String::new(),
             prompt_fp: None,
+            prompt_preview: None,
             stats: ChatStats::default(),
             stats_at: None,
         }
@@ -254,6 +259,18 @@ impl StatsState {
     pub fn store_prompt(&mut self, fp: u64, text: String) {
         self.prompt_fp = Some(fp);
         self.prompt_text = text;
+    }
+
+    /// The cached `/prompt` preview for `key`, when its inputs have not moved.
+    pub fn preview_for(&self, key: u64) -> Option<PromptView> {
+        self.prompt_preview
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, view)| view.clone())
+    }
+
+    pub fn store_preview(&mut self, key: u64, view: PromptView) {
+        self.prompt_preview = Some((key, view));
     }
 
     /// A preset/formatting change invalidated the cached prompt.

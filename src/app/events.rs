@@ -1262,7 +1262,7 @@ mod tests {
             warn: None,
         };
         assert!(
-            !a.apply_prompt_ready(&stale, &tp, Some("embedding down".into()), None),
+            !a.apply_prompt_ready(&stale, &tp, Some("embedding down".into())),
             "stale job must not apply"
         );
         assert!(

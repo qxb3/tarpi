@@ -82,6 +82,7 @@ impl App {
     /// next reply on.
     pub fn embedding_closed(&mut self, rows: u16) {
         self.on_resize(rows);
+        self.runtime.config.bump_version();
         self.set_status(
             "back in the chat, using your embedding settings".to_string(),
             false,
@@ -315,6 +316,11 @@ impl App {
             lorebook: persona_snap.lorebook.clone(),
         };
         let runtime = crate::settings::PromptConfig::from_domain(&pi, sys, &formatting, api);
+        let changed = self.runtime.config.prompt() != &runtime
+            || self.runtime.config.user_name() != persona_snap.name
+            || self.runtime.config.persona_title() != persona_snap.title
+            || self.runtime.config.persona_text() != pi.description
+            || self.runtime.config.persona_position() != pi.position;
         self.runtime.config.set_persona(
             &persona_snap.name,
             &persona_snap.title,
@@ -323,7 +329,9 @@ impl App {
         );
         self.runtime.backend.apply_labels(&runtime.api);
         self.runtime.config.replace_runtime(runtime);
-        self.runtime.config.bump_version();
+        if changed {
+            self.runtime.config.bump_version();
+        }
         self.kick_file_snapshot_check();
     }
 

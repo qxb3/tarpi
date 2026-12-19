@@ -988,9 +988,8 @@ async fn run_tui(
                         stamp,
                         prompt,
                         embedding_error,
-                        preview_note,
                     }) => {
-                        if app.apply_prompt_ready(&stamp, &prompt, embedding_error, preview_note) {
+                        if app.apply_prompt_ready(&stamp, &prompt, embedding_error) {
                             dirty = true;
                             bypass = true;
                         }

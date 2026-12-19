@@ -630,16 +630,6 @@ pub fn draw_prompt(f: &mut Frame, area: Rect, view: &PromptView) -> PromptRender
     let right = (!stats.is_empty())
         .then(|| Span::styled(format!("{stats} "), Style::default().fg(theme.muted)));
     render_status_line(f, header, left, right);
-    if let Some(note) = &view.note {
-        let row = Rect::new(area.x, area.y + 1, area.width, 1);
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                format!(" {}", fit_cols(note, area.width.saturating_sub(2) as usize)),
-                Style::default().fg(theme::warning()),
-            )),
-            row,
-        );
-    }
 
     let content_area = Rect::new(area.x + 1, area.y + 2, iw as u16, rows as u16);
     let shown: Vec<Line<'static>> = wrapped

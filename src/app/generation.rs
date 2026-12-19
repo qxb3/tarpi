@@ -114,17 +114,11 @@ impl App {
                     .memory_ready()
                     .then(|| crate::config::load_vector_memory_in(&services.root()));
                 let memory_embeddings = vm.as_ref().is_some_and(|vm| vm.enabled && vm.results > 0);
-                let wants_embeddings = embedding_cfg.ready() || memory_embeddings;
                 let mut embedding_error = None;
-                let mut preview_note = None;
-                // `/prompt` is a local preview: never block it on embedding
-                // HTTP requests. Use keyword lorebooks / offline word memory
-                // and say so in the preview title.
-                if inputs.dry_run {
-                    if wants_embeddings {
-                        preview_note = Some("embeddings not fetched in preview".to_string());
-                    }
-                } else if wants_embeddings {
+                // For `/prompt` this runs in the background after the local
+                // preview is already on screen; the finished semantic prompt
+                // is cached for that prompt state.
+                if embedding_cfg.ready() || memory_embeddings {
                     let history = crate::embeddings::probe_history(
                         &inputs.history,
                         embedding_cfg.query_mode,
@@ -179,7 +173,6 @@ impl App {
                                 stamp,
                                 prompt: Box::new(tp),
                                 embedding_error,
-                                preview_note,
                             })
                             .await;
                     }
@@ -307,7 +300,6 @@ impl App {
         stamp: &Stamp,
         tp: &textgen::TgPrompt,
         embedding_error: Option<String>,
-        preview_note: Option<String>,
     ) -> bool {
         if let Some(pg) = self.runtime.jobs.pending_prompt() {
             if pg.stamp.job_id != stamp.job_id {
@@ -344,9 +336,19 @@ impl App {
             }
             return true;
         }
-        if self.runtime.jobs.take_view_for(stamp.job_id) {
+        if let Some(key) = self.runtime.jobs.take_view_for(stamp.job_id) {
             if self.stamp_current(stamp) {
-                self.apply_prompt_view(tp, preview_note);
+                let mut view = self.build_prompt_view(tp);
+                self.runtime.metrics.store_preview(key, view.clone());
+                // Keep the tab/scroll the user might already have moved while
+                // the semantic preview was building; do not reopen a closed view.
+                if let Some((tab, scroll)) =
+                    self.ui.windows.prompt_view().map(|v| (v.tab, v.scroll))
+                {
+                    view.tab = tab;
+                    view.scroll = scroll;
+                    self.ui.windows.set_prompt_view(Some(view));
+                }
                 if let Some(e) = embedding_error {
                     self.show_status(format!("embedding failed, using keywords only: {e}"), true);
                 }
