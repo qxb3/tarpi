@@ -661,6 +661,91 @@ fn sc_chat() {
     s.stop();
 }
 
+fn sc_empty_send() {
+    let mock = MockServer::start("preset-chat", 10);
+    mock.set_scripted(vec![
+        "Empty send reply.".into(),
+        "Regenerated empty reply.".into(),
+        "Swiped empty reply.".into(),
+    ]);
+    let (s, _cfg) = launch(
+        "emptysend",
+        "chat",
+        mock.port(),
+        Some(|cfg: &Path| {
+            std::fs::create_dir_all(cfg.join("presets")).unwrap();
+            let mut p = mini_preset();
+            p["send_if_empty"] = json!("EMPTY_SEND_CUE");
+            std::fs::write(
+                cfg.join("presets/mini.json"),
+                serde_json::to_string_pretty(&p).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(cfg.join("presets/active"), "mini\n").unwrap();
+            // Keep only the header and the character's greeting, so there is
+            // no user turn before the first generated reply.
+            let path = cfg.join("chats/Tarpi/Tarpi01.jsonl");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            lines.truncate(2);
+            std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        }),
+        (100, 30),
+    );
+    let last_is_cue = || {
+        let body = mock.last_body();
+        let msgs = body
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        msgs.iter()
+            .rev()
+            .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+            .is_some_and(|m| m.get("content").and_then(|v| v.as_str()) == Some("EMPTY_SEND_CUE"))
+    };
+
+    send(&s, "\r", 0.6);
+    check(
+        wait_for(&s, "Empty send reply.", "empty send reply"),
+        "empty send reply lands",
+    );
+    wait_for_state(&s, Duration::from_secs(5), || {
+        screen_text(&s).contains("Send")
+    });
+    check(
+        last_is_cue(),
+        "empty send uses the preset Send if empty cue as the final user turn",
+    );
+
+    type_line(&s, "/regen");
+    check(
+        wait_for(&s, "Regenerated empty reply.", "regenerated empty reply"),
+        "regenerated empty reply lands",
+    );
+    wait_for_state(&s, Duration::from_secs(5), || {
+        screen_text(&s).contains("Send")
+    });
+    check(
+        last_is_cue(),
+        "regenerate keeps the Send if empty cue when history ends on the character",
+    );
+
+    type_line(&s, "/swipe");
+    check(
+        wait_for(&s, "Swiped empty reply.", "swiped empty reply"),
+        "swiped empty reply lands",
+    );
+    wait_for_state(&s, Duration::from_secs(5), || {
+        screen_text(&s).contains("Send")
+    });
+    check(
+        last_is_cue(),
+        "swipe keeps the Send if empty cue when history ends on the character",
+    );
+    s.stop();
+}
+
 fn sc_think() {
     let mock = MockServer::start("preset-llamacpp", 10);
     mock.set_scripted(vec!["<think>secret plan</think>Visible answer here.".into()]);
@@ -1459,6 +1544,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("preset:vars", sc_vars),
         ("preset:blocks", sc_blocks),
         ("preset:chat", sc_chat),
+        ("preset:empty_send", sc_empty_send),
         ("preset:think", sc_think),
         ("preset:importst", sc_importst),
         ("preset:sync", sc_sync),

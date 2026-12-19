@@ -36,10 +36,12 @@ pub const MAX_INJECTION_DEPTH: usize = 10000;
 /// ST's own defaults for the prompt strings a preset may leave out.
 pub const DEFAULT_CONTINUE_NUDGE: &str =
     "[Continue your last message without repeating its original content.]";
-/// What an empty send asks for on a chat-completion connection when the
-/// preset leaves `send_if_empty` empty: the request needs a final user turn,
-/// otherwise history ends on the character's reply and many backends treat
-/// it as a partial assistant message to continue instead of a new turn.
+/// What an empty turn (an empty send, or regenerating/swiping when the kept
+/// history ends on the character's message) asks for on a chat-completion
+/// connection when the preset leaves `send_if_empty` empty: the request needs
+/// a final user turn, otherwise history ends on the character's reply and
+/// many backends treat it as a partial assistant message to continue instead
+/// of a new turn.
 pub const DEFAULT_SEND_IF_EMPTY: &str = "[Continue the story.]";
 pub const DEFAULT_NEW_CHAT: &str = "[Start a new Chat]";
 pub const DEFAULT_NEW_EXAMPLE: &str = "[Example Chat]";

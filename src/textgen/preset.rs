@@ -571,7 +571,6 @@ pub(super) fn build_preset_prompt(
     }
     let send_if_empty_raw = if a.empty_send
         && a.continue_text.is_none()
-        && a.nudge.is_none()
         && !a.impersonate
         && last_is_character(a.history)
     {

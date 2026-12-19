@@ -79,7 +79,7 @@ pub fn tags_for(name: &str) -> Vec<&'static str> {
             "vars" => &["prompt", "preset-prompt"][..],
             "blocks" | "blocksedit" | "manage" => &["prompt", "managers", "preset-prompt"][..],
             "lint" | "raw" | "nopreset" => &["prompt", "preset-prompt"][..],
-            "chat" | "think" => &["chat", "generation", "preset-chat"][..],
+            "chat" | "think" | "empty_send" => &["chat", "generation", "preset-chat"][..],
             "thinkstream" => &["chat", "generation", "mouse", "preset-chat"][..],
             "editmode" => &["chat", "input", "mouse", "preset-chat"][..],
             "apimodel" => &["managers", "api", "preset-api"][..],

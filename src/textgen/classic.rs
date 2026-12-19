@@ -53,8 +53,9 @@ pub struct TgArgs<'a> {
     /// True for `/prompt`/token inspection: ST does not squash system
     /// messages or otherwise mutate the live request shape on a dry run.
     pub dry_run: bool,
-    /// The user actually sent an empty input box: on a chat completion the
-    /// prompt gets the send-if-empty continuation cue as the final user turn.
+    /// This generation needs the send-if-empty cue (an empty input box, or a
+    /// regen/swipe whose earlier history still ends on the character's
+    /// message): on a chat completion it becomes the final user turn.
     pub empty_send: bool,
 }
 
@@ -674,7 +675,6 @@ fn build_prompt_inner(
     if a.empty_send
         && chat
         && a.continue_text.is_none()
-        && a.nudge.is_none()
         && !a.impersonate
         && last_is_character(a.history)
     {

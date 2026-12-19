@@ -16,6 +16,16 @@ use super::PendingGen;
 use super::Stamp;
 use super::NO_CONNECTION;
 
+/// Whether the last non-system message of a prompt history is the character's
+/// (so an empty turn needs `send_if_empty` / the chat-completion cue).
+fn history_ends_on_character(history: &[chat::Message]) -> bool {
+    history
+        .iter()
+        .rev()
+        .find(|m| !chat::is_system(m))
+        .is_some_and(|m| !chat::is_user(m))
+}
+
 impl App {
     /// Snapshot everything the prompt builder reads:
     /// owned clones taken at dispatch; the build itself runs on a lane.
@@ -485,7 +495,7 @@ impl App {
         // A nudge belongs to this one call, whether or not it gets to run.
         let nudge = self.chat_session.next_nudge.take();
         let impersonate = std::mem::take(&mut self.chat_session.next_impersonate);
-        let empty_send = std::mem::take(&mut self.chat_session.next_empty_send);
+        let mut empty_send = std::mem::take(&mut self.chat_session.next_empty_send);
         if self.is_generating() {
             return;
         }
@@ -510,6 +520,13 @@ impl App {
         } else {
             self.chat_session.chat.messages().len()
         };
+        // Regenerating or swiping a reply whose earlier history ends on the
+        // character's message has the same missing user turn as an empty send:
+        // use `send_if_empty` / the continuation cue there too.
+        if !empty_send && replace_last && !continue_last {
+            let history = &self.chat_session.chat.messages()[..history_end];
+            empty_send = history_ends_on_character(history);
+        }
 
         let continue_from = if continue_last {
             self.chat_session
@@ -894,5 +911,25 @@ impl App {
             ),
         }
         self.save().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::history_ends_on_character;
+    use crate::chat;
+
+    #[test]
+    fn regen_or_swipe_history_ending_on_character_needs_the_empty_send_cue() {
+        // After an empty send the reply follows the greeting directly; regen
+        // and swipe exclude that reply, leaving the character's message last.
+        let after_greeting = [chat::assistant_message("Tarpi", "Hello!", "m", "t", "t")];
+        assert!(history_ends_on_character(&after_greeting));
+        // A normal reply follows the user's message, so regen/swipe leave the
+        // user message last and need no cue.
+        let after_user = [chat::user_message("Bob", "Hi")];
+        assert!(!history_ends_on_character(&after_user));
+        // An empty kept history (first message) has no character turn to cue.
+        assert!(!history_ends_on_character(&[]));
     }
 }
