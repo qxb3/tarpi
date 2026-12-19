@@ -91,9 +91,38 @@ fn convert_command(args: ConvertArgs) -> Result<()> {
     Ok(())
 }
 
+/// Publish a new output file without ever replacing an existing path. Used as
+/// a fallback when `hard_link` is unavailable or denied (for example Termux /
+/// Android app sandboxes deny `link()` with EACCES).
+fn publish_without_overwrite(path: &Path, bytes: &[u8]) -> Result<()> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut f) => {
+            let res = f.write_all(bytes).and_then(|_| f.sync_all());
+            drop(f);
+            if let Err(e) = res {
+                let _ = std::fs::remove_file(path);
+                return Err(e).with_context(|| format!("writing {}", path.display()));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!(
+                "output already exists: {} (pass --force to overwrite)",
+                path.display()
+            )
+        }
+        Err(e) => Err(e).with_context(|| format!("writing {}", path.display())),
+    }
+}
+
 /// Write the packed model atomically. Without `--force`, publish via a hard
-/// link from a unique temp file so an existing output cannot be silently
-/// clobbered by a race; with `--force`, atomically replace it.
+/// link from a unique temp file when supported, falling back to exclusive
+/// create-new publication; either way an existing output cannot be silently
+/// clobbered by a race. With `--force`, atomically replace it.
 fn write_output_atomic(path: &Path, bytes: &[u8], force: bool) -> Result<()> {
     if force {
         return crate::store::write_atomic(path, bytes, None)
@@ -157,20 +186,9 @@ fn write_output_atomic(path: &Path, bytes: &[u8], force: bool) -> Result<()> {
                 path.display()
             );
         }
-        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+        Err(_) => {
             let _ = std::fs::remove_file(&tmp);
-            if path.exists() {
-                bail!(
-                    "output already exists: {} (pass --force to overwrite)",
-                    path.display()
-                );
-            }
-            crate::store::write_atomic(path, bytes, None)
-                .with_context(|| format!("writing {}", path.display()))
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e).with_context(|| format!("writing {}", path.display()))
+            publish_without_overwrite(path, bytes)
         }
     }
 }
@@ -204,9 +222,48 @@ struct TokenizerInfo {
     warnings: Vec<String>,
 }
 
+/// Detect a Git LFS pointer stub. Plain `git clone` of a Hugging Face repo
+/// leaves LFS-tracked files as ~130-byte text pointers unless git-lfs is
+/// installed and pulls them; parsing that as safetensors/JSON produces
+/// confusing errors like `HeaderTooLarge`.
+fn lfs_pointer_error(path: &Path, bytes: &[u8]) -> Option<anyhow::Error> {
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let first = text.lines().next()?;
+    if first != "version https://git-lfs.github.com/spec/v1"
+        && first != "version https://hawser.github.com/spec/v1"
+    {
+        return None;
+    }
+    let size = text.lines().find_map(|line| {
+        line.strip_prefix("size ")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    });
+    let detail = match size {
+        Some(size) => format!(" ({} bytes, pointer says {size} bytes)", bytes.len()),
+        None => format!(" ({} bytes)", bytes.len()),
+    };
+    Some(anyhow!(
+        "{} is a Git LFS pointer, not the real model file{detail}. Fetch the actual file first: run `git lfs pull` in the model directory, or download it directly from the model's Hugging Face page with e.g. `curl -L -o {} https://huggingface.co/<owner>/<model>/resolve/main/{}`, then retry",
+        path.display(),
+        path.display(),
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("model.safetensors")
+    ))
+}
+
+fn read_text_source(path: &Path, what: &str) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    if let Some(err) = lfs_pointer_error(path, &bytes) {
+        return Err(err.context(format!("reading {what} {}", path.display())));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| anyhow!("{what} {} is not valid UTF-8: {e}", path.display()))
+}
+
 fn load_tokenizer(path: &Path, split_camel: bool) -> Result<TokenizerInfo> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let text = read_text_source(path, "tokenizer")?;
     let json: Value =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     let model = json
@@ -347,8 +404,7 @@ fn check_config(model_dir: &Path, tok_path: &Path, cols: usize) -> Result<()> {
     let Some(path) = candidates.into_iter().find(|p| p.is_file()) else {
         return Ok(());
     };
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text = read_text_source(&path, "config")?;
     let cfg: Value =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     if let Some(hidden) = cfg.get("hidden_dim").and_then(Value::as_u64) {
@@ -433,13 +489,23 @@ impl SourceModel {
 }
 
 fn load_embeddings(path: &Path) -> Result<SourceModel> {
-    let file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    use std::io::Read;
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let len = file
         .metadata()
         .with_context(|| format!("reading {}", path.display()))?
         .len();
     if len == 0 {
         bail!("model.safetensors is empty");
+    }
+    if len <= 4096 {
+        let mut head = vec![0u8; len as usize];
+        file.read_exact(&mut head)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if let Some(err) = lfs_pointer_error(path, &head) {
+            return Err(err.context(format!("reading {}", path.display())));
+        }
     }
     // Safety: the mapping is read-only and treated as immutable for the
     // lifetime of SourceModel.
@@ -972,6 +1038,17 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_publish_fallback_never_overwrites() {
+        let dir = fixture_dir();
+        let out = dir.join("fallback.m2v");
+        publish_without_overwrite(&out, b"first").unwrap();
+        let err = publish_without_overwrite(&out, b"second").unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"first");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn converts_f16_and_split_camel_and_rejects_i8() {
         let dir = fixture_dir();
         write_fixture(&dir, "F16", "WordPiece", false);
@@ -1064,6 +1141,30 @@ mod tests {
 
         let dir = fixture_dir();
         assert!(prepare_pack(&dir, false).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reports_git_lfs_pointer_stubs_clearly() {
+        let dir = fixture_dir();
+        let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:9fb42e7cbc2991e70d8b0e617d5cd51a6f8acbef733a1c7ef86b458917ea870c\nsize 30720088\n";
+        std::fs::write(dir.join("model.safetensors"), pointer).unwrap();
+        std::fs::write(
+            dir.join("tokenizer.json"),
+            "{\"normalizer\": {\"type\": \"BertNormalizer\"}, \"pre_tokenizer\": {\"type\": \"BertPreTokenizer\"}, \"model\": {\"type\": \"WordPiece\", \"vocab\": {\"hello\": 0}}}",
+        )
+        .unwrap();
+        let err = format!("{:#}", prepare_pack(&dir, false).unwrap_err());
+        assert!(err.contains("Git LFS pointer"), "{err}");
+        assert!(err.contains("30720088"), "{err}");
+        assert!(err.contains("git lfs pull"), "{err}");
+        assert!(err.contains("curl -L"), "{err}");
+
+        // A pointer tokenizer.json is caught before JSON parsing too.
+        std::fs::write(dir.join("tokenizer.json"), pointer).unwrap();
+        let err = format!("{:#}", prepare_pack(&dir, false).unwrap_err());
+        assert!(err.contains("tokenizer"), "{err}");
+        assert!(err.contains("Git LFS pointer"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -195,6 +195,12 @@ Make a `.m2v` from a local Model2Vec model directory (`model.safetensors` +
 tarpi m2v convert <model-dir> <output.m2v> [--verify] [--split-camel] [--force]
 ```
 
+If you cloned a Hugging Face model repo with plain `git clone`, make sure
+`model.safetensors` is the real weights file, not a tiny Git LFS pointer
+(about 130 bytes). Fetch it without git-lfs on Termux, e.g.
+`curl -L -o blink-8M/model.safetensors https://huggingface.co/minishlab/blink-8M/resolve/main/model.safetensors`;
+the converter also detects LFS pointers and tells you how to fix them.
+
 Then in `/embedding`: press `n` → **Local**, set **Model file** to the `.m2v`
 path, and choose that connection for Lorebooks and/or Vector memory with
 `< >`. Supported local dimensions: 256, 384, 512; `.m2v` v1 requires a
