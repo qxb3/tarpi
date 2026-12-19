@@ -1,7 +1,7 @@
-//! HTTP embeddings for semantic lorebook matching.
+//! Embedding connections (Api HTTP endpoints or Local Model2Vec `.m2v` files)
+//! for semantic lorebook matching and vector memory.
 //!
-//! This module only talks to an OpenAI-compatible `/v1/embeddings` endpoint.
-//! It is independent of the chat connection: lorebook entries keep their
+//! Connections are independent of the chat connection: lorebook entries keep their
 //! normal keyword/constant triggers, and when embeddings are enabled an entry
 //! can also fire when its enriched content is close in meaning to the current
 //! chat turn. Vector memory can share that endpoint, or use a separate
@@ -93,33 +93,83 @@ pub enum InputTypeMode {
     Off,
 }
 
+/// What backend an embedding connection talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionKind {
+    /// An OpenAI-compatible `/v1/embeddings` HTTP endpoint.
+    #[default]
+    Api,
+    /// A local Model2Vec `.m2v` file supplied by the user.
+    Local,
+}
+
+impl ConnectionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ConnectionKind::Api => "Api",
+            ConnectionKind::Local => "Local",
+        }
+    }
+}
+
+/// Selector value meaning "no connection" for a scope when connections exist.
+pub const CONNECTION_OFF: &str = "off";
+
+/// One saved embedding connection (edited from the `/embedding` sidebar).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct EmbeddingConfig {
-    /// Use the endpoint for semantic lorebook matching. Off by default.
-    pub enabled: bool,
-    /// Also use the endpoint for vector-memory recall (`/memory`). Default
-    /// true; off keeps vector memory on its offline word matching.
-    pub memory_enabled: bool,
-    /// Vector memory shares the Lorebooks connection URL, API key and model.
-    /// Default true; false uses the separate `memory_*` fields. The request
-    /// timeout is always its own `memory_timeout_ms`.
-    pub memory_use_lorebook: bool,
-    /// Separate URL for vector memory when `memory_use_lorebook` is false.
-    pub memory_url: String,
-    /// Separate bearer token for vector memory.
-    pub memory_api_key: String,
-    /// Separate model name for vector memory.
-    pub memory_model: String,
-    /// Separate request timeout for vector memory, in milliseconds.
-    pub memory_timeout_ms: u64,
-    /// Base URL (`http://host:port/v1` or `http://host:port`) or a full
-    /// `/v1/embeddings` endpoint.
+pub struct EmbeddingConnection {
+    /// Stable reference id used by the scope selectors.
+    pub id: String,
+    /// Display name shown in the sidebar and selectors.
+    pub name: String,
+    pub kind: ConnectionKind,
+    /// Base URL or full `/embeddings` endpoint (Api).
     pub url: String,
-    /// Optional bearer token for hosted endpoints.
+    /// Optional bearer token (Api).
     pub api_key: String,
-    /// Embedding model name sent in the request.
+    /// Model name sent to the server (Api).
     pub model: String,
+    /// Path to a user-supplied `.m2v` model file (Local).
+    pub model_path: String,
+}
+
+impl Default for EmbeddingConnection {
+    fn default() -> Self {
+        EmbeddingConnection {
+            id: String::new(),
+            name: String::new(),
+            kind: ConnectionKind::Api,
+            url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            model_path: String::new(),
+        }
+    }
+}
+
+impl EmbeddingConnection {
+    pub fn new_id() -> String {
+        format!("c-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+    }
+
+    pub fn configured(&self) -> bool {
+        match self.kind {
+            ConnectionKind::Api => !self.url.trim().is_empty() && !self.model.trim().is_empty(),
+            ConnectionKind::Local => !self.model_path.trim().is_empty(),
+        }
+    }
+}
+
+/// Per-scope settings for Lorebook semantic matching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LorebooksConfig {
+    /// Use embeddings for semantic lorebook matching. Off by default.
+    pub enabled: bool,
+    /// Id of the connection this scope uses (empty = none).
+    pub connection: String,
     /// Which chat text becomes the semantic query.
     pub query_mode: QueryMode,
     /// Whether model-specific query/document prefixes are used.
@@ -142,9 +192,155 @@ pub struct EmbeddingConfig {
     pub timeout_ms: u64,
 }
 
-impl Default for EmbeddingConfig {
+impl Default for LorebooksConfig {
     fn default() -> Self {
-        EmbeddingConfig {
+        LorebooksConfig {
+            enabled: false,
+            connection: String::new(),
+            query_mode: QueryMode::Latest,
+            prefix_mode: PrefixMode::Auto,
+            query_prefix: String::new(),
+            entry_prefix: String::new(),
+            input_type: InputTypeMode::Auto,
+            min_score: 35,
+            margin: 0,
+            results: 3,
+            timeout_ms: 5000,
+        }
+    }
+}
+
+/// Per-scope settings for embedding-backed vector memory recall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryEmbeddingConfig {
+    /// Use embeddings for vector memory. Default true; off keeps offline word
+    /// matching. The smarter matcher is replaced, never combined.
+    pub enabled: bool,
+    /// Id of the connection this scope uses (empty = none).
+    pub connection: String,
+    /// Request timeout in milliseconds (Api only). Default 5000.
+    pub timeout_ms: u64,
+}
+
+impl Default for MemoryEmbeddingConfig {
+    fn default() -> Self {
+        MemoryEmbeddingConfig {
+            enabled: true,
+            connection: String::new(),
+            timeout_ms: 5000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmbeddingConfig {
+    /// Saved Api/Local embedding connections, in sidebar order.
+    pub connections: Vec<EmbeddingConnection>,
+    pub lorebooks: LorebooksConfig,
+    pub memory: MemoryEmbeddingConfig,
+}
+
+impl EmbeddingConfig {
+    /// Resolve a connection id to a saved connection. The explicit `off`
+    /// selector value means no connection; an empty or stale id falls back
+    /// to the first connection (or none when the list is empty).
+    pub fn connection_by_id(&self, id: &str) -> Option<&EmbeddingConnection> {
+        if id.trim().eq_ignore_ascii_case(CONNECTION_OFF) {
+            return None;
+        }
+        if let Some(c) = self.connections.iter().find(|c| c.id == id) {
+            Some(c)
+        } else {
+            self.connections.first()
+        }
+    }
+
+    pub fn lore_connection(&self) -> Option<&EmbeddingConnection> {
+        self.connection_by_id(&self.lorebooks.connection)
+    }
+
+    pub fn memory_connection(&self) -> Option<&EmbeddingConnection> {
+        self.connection_by_id(&self.memory.connection)
+    }
+
+    fn scope_connection(&self, target: EmbedTarget) -> Option<&EmbeddingConnection> {
+        match target {
+            EmbedTarget::Lorebooks => self.lore_connection(),
+            EmbedTarget::Memory => self.memory_connection(),
+        }
+    }
+
+    /// Selected connection values are present, whether or not matching is on.
+    pub fn configured(&self) -> bool {
+        self.lore_connection().is_some_and(|c| c.configured())
+    }
+
+    /// All required settings are present and lorebook matching is switched on.
+    pub fn ready(&self) -> bool {
+        self.lorebooks.enabled && self.configured()
+    }
+
+    /// The connection selected for vector memory is complete.
+    pub fn memory_configured(&self) -> bool {
+        self.memory_connection().is_some_and(|c| c.configured())
+    }
+
+    /// Memory embeddings are switched on and their connection is complete.
+    pub fn memory_ready(&self) -> bool {
+        self.memory.enabled && self.memory_configured()
+    }
+
+    /// Short header indicator for `/lore`: shown when lorebook semantic
+    /// matching is switched on, and flags an incomplete setup.
+    pub fn lorebook_indicator(&self) -> Option<&'static str> {
+        if !self.lorebooks.enabled {
+            None
+        } else if self.configured() {
+            Some("embeddings on")
+        } else {
+            Some("embeddings setup incomplete")
+        }
+    }
+
+    fn to_yaml(&self) -> String {
+        let body = serde_yaml::to_string(self).unwrap_or_default();
+        format!(
+            "# Embedding connections and setup. Managed by the /embedding window (/embed).\n\
+             # Api connections talk to an OpenAI-compatible /v1/embeddings server;\n\
+             # Local connections use a user-supplied Model2Vec .m2v file.\n{body}"
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct LegacyEmbeddingConfig {
+    enabled: bool,
+    memory_enabled: bool,
+    memory_use_lorebook: bool,
+    memory_url: String,
+    memory_api_key: String,
+    memory_model: String,
+    memory_timeout_ms: u64,
+    url: String,
+    api_key: String,
+    model: String,
+    query_mode: QueryMode,
+    prefix_mode: PrefixMode,
+    query_prefix: String,
+    entry_prefix: String,
+    input_type: InputTypeMode,
+    min_score: usize,
+    margin: usize,
+    results: usize,
+    timeout_ms: u64,
+}
+
+impl Default for LegacyEmbeddingConfig {
+    fn default() -> Self {
+        LegacyEmbeddingConfig {
             enabled: false,
             memory_enabled: true,
             memory_use_lorebook: true,
@@ -168,88 +364,70 @@ impl Default for EmbeddingConfig {
     }
 }
 
-impl EmbeddingConfig {
-    /// URL and model are present, whether or not matching is enabled.
-    pub fn configured(&self) -> bool {
-        !self.url.trim().is_empty() && !self.model.trim().is_empty()
-    }
-
-    /// All required settings are present and matching is switched on.
-    pub fn ready(&self) -> bool {
-        self.enabled && self.configured()
-    }
-
-    pub fn memory_connection_url(&self) -> &str {
-        if self.memory_use_lorebook {
-            &self.url
-        } else {
-            &self.memory_url
+impl LegacyEmbeddingConfig {
+    fn migrate(self) -> EmbeddingConfig {
+        let mut connections = Vec::new();
+        let has_lore = !self.url.trim().is_empty() || !self.model.trim().is_empty();
+        if has_lore {
+            connections.push(EmbeddingConnection {
+                id: "c1".to_string(),
+                name: "API".to_string(),
+                kind: ConnectionKind::Api,
+                url: self.url.clone(),
+                api_key: self.api_key.clone(),
+                model: self.model.clone(),
+                model_path: String::new(),
+            });
         }
-    }
-
-    pub fn memory_connection_api_key(&self) -> &str {
-        if self.memory_use_lorebook {
-            &self.api_key
-        } else {
-            &self.memory_api_key
+        let lore_id = connections
+            .first()
+            .map(|c| c.id.clone())
+            .unwrap_or_default();
+        let mut memory_id = lore_id.clone();
+        if !self.memory_use_lorebook {
+            let has_memory = !self.memory_url.trim().is_empty()
+                || !self.memory_model.trim().is_empty()
+                || !self.memory_api_key.trim().is_empty();
+            if has_memory {
+                let differs = self.memory_url != self.url
+                    || self.memory_model != self.model
+                    || self.memory_api_key != self.api_key
+                    || connections.is_empty();
+                if differs {
+                    connections.push(EmbeddingConnection {
+                        id: "c2".to_string(),
+                        name: "API 2".to_string(),
+                        kind: ConnectionKind::Api,
+                        url: self.memory_url,
+                        api_key: self.memory_api_key,
+                        model: self.memory_model,
+                        model_path: String::new(),
+                    });
+                    memory_id = "c2".to_string();
+                }
+            }
         }
-    }
-
-    pub fn memory_connection_model(&self) -> &str {
-        if self.memory_use_lorebook {
-            &self.model
-        } else {
-            &self.memory_model
+        EmbeddingConfig {
+            connections,
+            lorebooks: LorebooksConfig {
+                enabled: self.enabled,
+                connection: lore_id,
+                query_mode: self.query_mode,
+                prefix_mode: self.prefix_mode,
+                query_prefix: self.query_prefix,
+                entry_prefix: self.entry_prefix,
+                input_type: self.input_type,
+                min_score: self.min_score,
+                margin: self.margin,
+                results: self.results,
+                timeout_ms: self.timeout_ms,
+            },
+            memory: MemoryEmbeddingConfig {
+                enabled: self.memory_enabled,
+                connection: memory_id,
+                timeout_ms: self.memory_timeout_ms,
+            },
         }
-    }
-
-    /// Vector memory timeout is independent of the Lorebooks timeout, even
-    /// when the Lorebook connection is shared.
-    pub fn memory_connection_timeout_ms(&self) -> u64 {
-        self.memory_timeout_ms
-    }
-
-    /// Vector memory has a usable URL and model on its selected connection.
-    pub fn memory_configured(&self) -> bool {
-        !self.memory_connection_url().trim().is_empty()
-            && !self.memory_connection_model().trim().is_empty()
-    }
-
-    /// Memory embeddings are switched on and their connection is complete.
-    pub fn memory_ready(&self) -> bool {
-        self.memory_enabled && self.memory_configured()
-    }
-
-    /// Short header indicator for `/lore`: shown when lorebook semantic
-    /// matching is switched on, and flags an incomplete setup.
-    pub fn lorebook_indicator(&self) -> Option<&'static str> {
-        if !self.enabled {
-            None
-        } else if self.configured() {
-            Some("embeddings on")
-        } else {
-            Some("embeddings setup incomplete")
-        }
-    }
-
-    /// When `Use Lorebook conn.` is on, keep the separate memory URL, API key
-    /// and model set to whatever the Lorebooks connection holds. Unticking the
-    /// switch then starts from those values instead of an empty connection.
-    /// The memory timeout stays independent and is never overwritten.
-    pub fn sync_memory_connection(&mut self) {
-        if self.memory_use_lorebook {
-            self.memory_url = self.url.clone();
-            self.memory_api_key = self.api_key.clone();
-            self.memory_model = self.model.clone();
-        }
-    }
-
-    fn to_yaml(&self) -> String {
-        let body = serde_yaml::to_string(self).unwrap_or_default();
-        format!(
-            "# Embedding setup. Managed by the /embedding window (/embed).\n\
-             # Any OpenAI-compatible /v1/embeddings server works.\n{body}"
-        )
     }
 }
 
@@ -266,16 +444,26 @@ pub fn endpoint_url(raw: &str) -> String {
 }
 
 fn parse_config(text: &str) -> EmbeddingConfig {
-    let mut cfg = if text
+    if text
         .lines()
         .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
     {
-        EmbeddingConfig::default()
-    } else {
-        serde_yaml::from_str(text).unwrap_or_default()
+        return EmbeddingConfig::default();
+    }
+    let value: serde_yaml::Value = match serde_yaml::from_str(text) {
+        Ok(v) => v,
+        Err(_) => return EmbeddingConfig::default(),
     };
-    cfg.sync_memory_connection();
-    cfg
+    let has_connections = value
+        .as_mapping()
+        .is_some_and(|m| m.contains_key(serde_yaml::Value::String("connections".into())));
+    if has_connections {
+        serde_yaml::from_value::<EmbeddingConfig>(value).unwrap_or_default()
+    } else {
+        serde_yaml::from_value::<LegacyEmbeddingConfig>(value)
+            .unwrap_or_default()
+            .migrate()
+    }
 }
 
 pub fn load_config_in(root: &StorageRoot) -> EmbeddingConfig {
@@ -296,8 +484,7 @@ pub fn save_config_in(root: &StorageRoot, cfg: &EmbeddingConfig) -> Result<()> {
     let path = root
         .embeddings_path()
         .context("no config directory on this system")?;
-    let mut cfg = cfg.clone();
-    cfg.sync_memory_connection();
+    let cfg = cfg.clone();
     crate::store::write_atomic(&path, cfg.to_yaml().as_bytes(), None)
 }
 
@@ -320,15 +507,29 @@ pub fn auto_prefixes(model: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The actual prefixes used for a config: detected, disabled, or custom.
+/// The actual prefixes used for a config's selected lorebook connection.
+#[cfg(test)]
 pub fn effective_prefixes(cfg: &EmbeddingConfig) -> (String, String) {
-    match cfg.prefix_mode {
+    let model = cfg
+        .lore_connection()
+        .map(|c| c.model.as_str())
+        .unwrap_or("");
+    effective_prefixes_for(cfg, model)
+}
+
+/// The actual prefixes for a given model name: detected, disabled, or custom.
+#[cfg(test)]
+pub fn effective_prefixes_for(cfg: &EmbeddingConfig, model: &str) -> (String, String) {
+    match cfg.lorebooks.prefix_mode {
         PrefixMode::Auto => {
-            let (q, e) = auto_prefixes(&cfg.model);
+            let (q, e) = auto_prefixes(model);
             (q.to_string(), e.to_string())
         }
         PrefixMode::Off => (String::new(), String::new()),
-        PrefixMode::Custom => (cfg.query_prefix.clone(), cfg.entry_prefix.clone()),
+        PrefixMode::Custom => (
+            cfg.lorebooks.query_prefix.clone(),
+            cfg.lorebooks.entry_prefix.clone(),
+        ),
     }
 }
 
@@ -358,7 +559,15 @@ fn input_type_values(model: &str) -> Option<(&'static str, &'static str)> {
 
 #[cfg(test)]
 fn wants_input_type(cfg: &EmbeddingConfig) -> bool {
-    role_input_type_for(cfg, &cfg.url, &cfg.model, EmbedRole::Query).is_some()
+    let conn = cfg.lore_connection();
+    role_input_type_for(
+        cfg,
+        conn,
+        conn.map(|c| c.url.as_str()).unwrap_or(""),
+        conn.map(|c| c.model.as_str()).unwrap_or(""),
+        EmbedRole::Query,
+    )
+    .is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,9 +591,17 @@ enum EmbedTarget {
     Memory,
 }
 
-fn role_prefix_for(cfg: &EmbeddingConfig, model: &str, role: EmbedRole) -> String {
-    match cfg.prefix_mode {
+fn role_prefix_for(
+    cfg: &EmbeddingConfig,
+    kind: ConnectionKind,
+    model: &str,
+    role: EmbedRole,
+) -> String {
+    match cfg.lorebooks.prefix_mode {
         PrefixMode::Auto => {
+            if kind == ConnectionKind::Local {
+                return String::new();
+            }
             let (q, e) = auto_prefixes(model);
             match role {
                 EmbedRole::Query => q.to_string(),
@@ -393,22 +610,26 @@ fn role_prefix_for(cfg: &EmbeddingConfig, model: &str, role: EmbedRole) -> Strin
         }
         PrefixMode::Off => String::new(),
         PrefixMode::Custom => match role {
-            EmbedRole::Query => cfg.query_prefix.clone(),
-            EmbedRole::Document => cfg.entry_prefix.clone(),
+            EmbedRole::Query => cfg.lorebooks.query_prefix.clone(),
+            EmbedRole::Document => cfg.lorebooks.entry_prefix.clone(),
         },
     }
 }
 
 fn role_input_type_for(
     cfg: &EmbeddingConfig,
+    conn: Option<&EmbeddingConnection>,
     url: &str,
     model: &str,
     role: EmbedRole,
 ) -> Option<&'static str> {
-    if cfg.input_type == InputTypeMode::Off {
+    if conn.is_some_and(|c| c.kind == ConnectionKind::Local) {
         return None;
     }
-    let auto = cfg.input_type == InputTypeMode::Auto;
+    if cfg.lorebooks.input_type == InputTypeMode::Off {
+        return None;
+    }
+    let auto = cfg.lorebooks.input_type == InputTypeMode::Auto;
     if auto && !is_openrouter_url(url) {
         return None;
     }
@@ -425,7 +646,14 @@ fn role_input_type_for(
 
 #[cfg(test)]
 fn role_input_type(cfg: &EmbeddingConfig, role: EmbedRole) -> Option<&'static str> {
-    role_input_type_for(cfg, &cfg.url, &cfg.model, role)
+    let conn = cfg.lore_connection();
+    role_input_type_for(
+        cfg,
+        conn,
+        conn.map(|c| c.url.as_str()).unwrap_or(""),
+        conn.map(|c| c.model.as_str()).unwrap_or(""),
+        role,
+    )
 }
 
 fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
@@ -462,7 +690,9 @@ struct CacheKey {
 /// Building this once per batch avoids parsing the URL and allocating prefix
 /// and endpoint strings for every entry chunk.
 struct RoleSpec {
+    kind: ConnectionKind,
     endpoint: String,
+    model_path: String,
     model: String,
     api_key: String,
     timeout_ms: u64,
@@ -473,32 +703,44 @@ struct RoleSpec {
 
 impl RoleSpec {
     fn new(cfg: &EmbeddingConfig, target: EmbedTarget, role: EmbedRole) -> RoleSpec {
-        let (url, api_key, model, timeout_ms) = match target {
-            EmbedTarget::Lorebooks => (
-                cfg.url.as_str(),
-                cfg.api_key.as_str(),
-                cfg.model.as_str(),
-                cfg.timeout_ms,
-            ),
-            EmbedTarget::Memory if cfg.memory_use_lorebook => (
-                cfg.url.as_str(),
-                cfg.api_key.as_str(),
-                cfg.model.as_str(),
-                cfg.memory_timeout_ms,
-            ),
-            EmbedTarget::Memory => (
-                cfg.memory_url.as_str(),
-                cfg.memory_api_key.as_str(),
-                cfg.memory_model.as_str(),
-                cfg.memory_timeout_ms,
-            ),
+        let conn = cfg.scope_connection(target);
+        let kind = conn.map(|c| c.kind).unwrap_or(ConnectionKind::Api);
+        let connection_id = conn.map(|c| c.id.clone()).unwrap_or_default();
+        let url = conn
+            .filter(|c| c.kind == ConnectionKind::Api)
+            .map(|c| c.url.as_str())
+            .unwrap_or("");
+        let api_key = conn
+            .filter(|c| c.kind == ConnectionKind::Api)
+            .map(|c| c.api_key.as_str())
+            .unwrap_or("");
+        let model = conn.map(|c| c.model.as_str()).unwrap_or("");
+        let model_path = conn
+            .filter(|c| c.kind == ConnectionKind::Local)
+            .map(|c| c.model_path.clone())
+            .unwrap_or_default();
+        let timeout_ms = match target {
+            EmbedTarget::Lorebooks => cfg.lorebooks.timeout_ms,
+            EmbedTarget::Memory => cfg.memory.timeout_ms,
         };
-        let endpoint = endpoint_url(url);
+        let endpoint = if kind == ConnectionKind::Api {
+            endpoint_url(url)
+        } else {
+            String::new()
+        };
         let model = model.trim().to_string();
-        let prefix = role_prefix_for(cfg, &model, role);
-        let input_type = role_input_type_for(cfg, url, &model, role);
+        let prefix = role_prefix_for(cfg, kind, &model, role);
+        let input_type = role_input_type_for(cfg, conn, url, &model, role);
+        let kind_label = kind.label();
+        let endpoint_or_path = if kind == ConnectionKind::Local {
+            model_path.as_str()
+        } else {
+            endpoint.as_str()
+        };
         let parts = [
-            endpoint.as_str(),
+            kind_label,
+            connection_id.as_str(),
+            endpoint_or_path,
             model.as_str(),
             role.label(),
             input_type.unwrap_or(""),
@@ -510,7 +752,9 @@ impl RoleSpec {
             text: 0,
         };
         RoleSpec {
+            kind,
             endpoint,
+            model_path,
             model,
             api_key: api_key.trim().to_string(),
             timeout_ms,
@@ -984,16 +1228,28 @@ pub async fn calibrate(
     cfg: &EmbeddingConfig,
     probe: Option<&EmbeddingProbe>,
 ) -> Result<EmbeddingTestResult, String> {
-    if cfg.url.trim().is_empty() {
-        return Err("set URL first".to_string());
-    }
-    if cfg.model.trim().is_empty() {
-        return Err("set model first".to_string());
+    let Some(conn) = cfg.lore_connection() else {
+        return Err("add an embedding connection in /embedding first".to_string());
+    };
+    match conn.kind {
+        ConnectionKind::Api => {
+            if conn.url.trim().is_empty() {
+                return Err("set URL first".to_string());
+            }
+            if conn.model.trim().is_empty() {
+                return Err("set model first".to_string());
+            }
+        }
+        ConnectionKind::Local => {
+            if conn.model_path.trim().is_empty() {
+                return Err("set model file first".to_string());
+            }
+        }
     }
     let started = Instant::now();
     let collected = if let Some(probe) = probe {
         let probe = probe.clone();
-        let query_mode = cfg.query_mode;
+        let query_mode = cfg.lorebooks.query_mode;
         match tokio::task::spawn_blocking(move || collect_request(probe, query_mode, true)).await {
             Ok(c) => c,
             Err(e) => {
@@ -1073,8 +1329,8 @@ pub async fn calibrate(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(a.title.cmp(&b.title))
     });
-    let min_score = (cfg.min_score.min(100) as f32) / 100.0;
-    let margin = (cfg.margin.min(100) as f32) / 100.0;
+    let min_score = (cfg.lorebooks.min_score.min(100) as f32) / 100.0;
+    let margin = (cfg.lorebooks.margin.min(100) as f32) / 100.0;
     let top = scores.first().map(|s| s.score).unwrap_or(0.0);
     let cutoff = threshold_cutoff(top, min_score, margin);
     scores.truncate(CALIBRATION_TOP);
@@ -1082,8 +1338,8 @@ pub async fn calibrate(
         dimensions,
         elapsed_ms: started.elapsed().as_millis(),
         query,
-        threshold: cfg.min_score,
-        margin: cfg.margin,
+        threshold: cfg.lorebooks.min_score,
+        margin: cfg.lorebooks.margin,
         cutoff,
         entries: entries_count,
         scores,
@@ -1102,7 +1358,7 @@ pub async fn prepare(
     if !cfg.ready() {
         return Ok(None);
     }
-    let query_mode = cfg.query_mode;
+    let query_mode = cfg.lorebooks.query_mode;
     let collected = match tokio::task::spawn_blocking(move || {
         collect_request(probe, query_mode, false)
     })
@@ -1176,9 +1432,9 @@ pub async fn prepare(
     }
     Ok(Some(SemanticLore {
         scores,
-        min_score: (cfg.min_score.min(100) as f32) / 100.0,
-        margin: (cfg.margin.min(100) as f32) / 100.0,
-        max_results: cfg.results,
+        min_score: (cfg.lorebooks.min_score.min(100) as f32) / 100.0,
+        margin: (cfg.lorebooks.margin.min(100) as f32) / 100.0,
+        max_results: cfg.lorebooks.results,
     }))
 }
 
@@ -1534,6 +1790,21 @@ async fn embed_texts_spec(
             }
         })
         .collect();
+    if spec.kind == ConnectionKind::Local {
+        let path = spec.model_path.clone();
+        let texts: Vec<String> = prepared.iter().map(|t| t.to_string()).collect();
+        return tokio::task::spawn_blocking(move || {
+            let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+            crate::localembed::embed_texts(&path, &refs)
+        })
+        .await
+        .map_err(|e| {
+            format!(
+                "local embedding task {}",
+                crate::services::describe_join_failure(e)
+            )
+        })?;
+    }
     let timeout = Duration::from_millis(spec.timeout_ms.clamp(100, 120_000));
     let mut out = Vec::with_capacity(prepared.len());
     for chunk in prepared.chunks(BATCH_SIZE) {
@@ -1687,6 +1958,38 @@ fn normalize(v: &mut [f32]) {
 mod tests {
     use super::*;
 
+    fn api_conn(id: &str, name: &str, url: &str, model: &str, key: &str) -> EmbeddingConnection {
+        EmbeddingConnection {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: ConnectionKind::Api,
+            url: url.to_string(),
+            api_key: key.to_string(),
+            model: model.to_string(),
+            model_path: String::new(),
+        }
+    }
+
+    fn local_conn(id: &str, name: &str, path: &str) -> EmbeddingConnection {
+        EmbeddingConnection {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: ConnectionKind::Local,
+            url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            model_path: path.to_string(),
+        }
+    }
+
+    fn api_config(url: &str, model: &str) -> EmbeddingConfig {
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![api_conn("c1", "API", url, model, "")];
+        cfg.lorebooks.connection = "c1".to_string();
+        cfg.memory.connection = "c1".to_string();
+        cfg
+    }
+
     fn root() -> (StorageRoot, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("tarpi-embed-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1696,30 +1999,39 @@ mod tests {
     #[test]
     fn config_round_trips_and_defaults_off() {
         let (root, dir) = root();
-        assert!(!load_config_in(&root).enabled);
-        let cfg = EmbeddingConfig {
-            enabled: true,
-            memory_enabled: false,
-            memory_use_lorebook: false,
-            memory_url: "http://127.0.0.1:9090/v1".into(),
-            memory_api_key: "memory-secret".into(),
-            memory_model: "other-embed".into(),
-            memory_timeout_ms: 900,
-            url: "http://127.0.0.1:8081/v1".into(),
-            api_key: "secret".into(),
-            model: "nomic-embed-text".into(),
-            query_mode: QueryMode::Recent,
-            prefix_mode: PrefixMode::Custom,
-            query_prefix: "query: ".into(),
-            entry_prefix: "passage: ".into(),
-            input_type: InputTypeMode::Off,
-            min_score: 42,
-            margin: 7,
-            results: 5,
-            timeout_ms: 2500,
-        };
+        let d = load_config_in(&root);
+        assert!(!d.lorebooks.enabled);
+        assert!(d.connections.is_empty());
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![
+            api_conn(
+                "c1",
+                "Main",
+                "http://127.0.0.1:8081/v1",
+                "nomic-embed-text",
+                "secret",
+            ),
+            local_conn("c2", "Local", "/models/blink.m2v"),
+        ];
+        cfg.lorebooks.enabled = true;
+        cfg.lorebooks.connection = "c1".into();
+        cfg.lorebooks.query_mode = QueryMode::Recent;
+        cfg.lorebooks.prefix_mode = PrefixMode::Custom;
+        cfg.lorebooks.query_prefix = "query: ".into();
+        cfg.lorebooks.entry_prefix = "passage: ".into();
+        cfg.lorebooks.input_type = InputTypeMode::Off;
+        cfg.lorebooks.min_score = 42;
+        cfg.lorebooks.margin = 7;
+        cfg.lorebooks.results = 5;
+        cfg.lorebooks.timeout_ms = 2500;
+        cfg.memory.enabled = false;
+        cfg.memory.connection = "c2".into();
+        cfg.memory.timeout_ms = 900;
         save_config_in(&root, &cfg).unwrap();
         assert_eq!(load_config_in(&root), cfg);
+        let yaml = std::fs::read_to_string(dir.join("embeddings.yaml")).unwrap();
+        assert!(yaml.contains("connections:"));
+        assert!(yaml.contains("model_path: /models/blink.m2v"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1728,17 +2040,21 @@ mod tests {
         let cfg = parse_config(
             "enabled: true\nurl: http://127.0.0.1:8081/v1\nmodel: nomic-embed-text\nmin_score: 20\nresults: 2\ntimeout_ms: 1000\n",
         );
-        assert_eq!(cfg.query_mode, QueryMode::Latest);
-        assert_eq!(cfg.prefix_mode, PrefixMode::Auto);
-        assert_eq!(cfg.query_prefix, "");
-        assert_eq!(cfg.entry_prefix, "");
-        assert_eq!(cfg.input_type, InputTypeMode::Auto);
-        assert_eq!(cfg.margin, 0);
-        assert!(cfg.memory_enabled);
-        assert!(cfg.memory_use_lorebook);
-        assert_eq!(cfg.memory_url, "http://127.0.0.1:8081/v1");
-        assert_eq!(cfg.memory_model, "nomic-embed-text");
-        assert_eq!(cfg.memory_timeout_ms, 5000);
+        assert_eq!(cfg.lorebooks.query_mode, QueryMode::Latest);
+        assert_eq!(cfg.lorebooks.prefix_mode, PrefixMode::Auto);
+        assert_eq!(cfg.lorebooks.query_prefix, "");
+        assert_eq!(cfg.lorebooks.entry_prefix, "");
+        assert_eq!(cfg.lorebooks.input_type, InputTypeMode::Auto);
+        assert_eq!(cfg.lorebooks.margin, 0);
+        assert_eq!(cfg.lorebooks.min_score, 20);
+        assert_eq!(cfg.lorebooks.results, 2);
+        assert!(cfg.memory.enabled);
+        assert_eq!(cfg.connections.len(), 1);
+        assert_eq!(cfg.connections[0].url, "http://127.0.0.1:8081/v1");
+        assert_eq!(cfg.connections[0].model, "nomic-embed-text");
+        assert_eq!(cfg.lorebooks.connection, "c1");
+        assert_eq!(cfg.memory.connection, "c1");
+        assert_eq!(cfg.memory.timeout_ms, 5000);
     }
 
     #[test]
@@ -1762,35 +2078,34 @@ mod tests {
         assert_eq!(auto_prefixes("baai/bge-m3"), ("", ""));
         assert_eq!(auto_prefixes("openai/text-embedding-3-small"), ("", ""));
         assert_eq!(auto_prefixes("custom/embed-model"), ("", ""));
-        // Substring "nomic" in an unrelated name must not trigger Nomic prefixes.
         assert_eq!(auto_prefixes("economic/embed-model"), ("", ""));
 
-        let mut cfg = EmbeddingConfig {
-            model: "intfloat/e5-large-v2".into(),
-            ..EmbeddingConfig::default()
-        };
+        let mut cfg = api_config("http://127.0.0.1:8081/v1", "intfloat/e5-large-v2");
         assert_eq!(
             effective_prefixes(&cfg),
             ("query: ".to_string(), "passage: ".to_string())
         );
-        cfg.prefix_mode = PrefixMode::Off;
+        cfg.lorebooks.prefix_mode = PrefixMode::Off;
         assert_eq!(effective_prefixes(&cfg), (String::new(), String::new()));
-        cfg.prefix_mode = PrefixMode::Custom;
-        cfg.query_prefix = "Q: ".into();
-        cfg.entry_prefix = "D: ".into();
+        cfg.lorebooks.prefix_mode = PrefixMode::Custom;
+        cfg.lorebooks.query_prefix = "Q: ".into();
+        cfg.lorebooks.entry_prefix = "D: ".into();
         assert_eq!(
             effective_prefixes(&cfg),
             ("Q: ".to_string(), "D: ".to_string())
         );
+        // A Local connection never gets automatic family prefixes.
+        let mut local = EmbeddingConfig::default();
+        local.connections = vec![local_conn("c1", "Local", "/tmp/e5-model.m2v")];
+        local.lorebooks.connection = "c1".into();
+        assert_eq!(effective_prefixes(&local), (String::new(), String::new()));
+        let spec = RoleSpec::new(&local, EmbedTarget::Lorebooks, EmbedRole::Query);
+        assert_eq!(spec.prefix, "");
     }
 
     #[test]
     fn input_type_is_auto_only_for_supported_openrouter_models() {
-        let mut cfg = EmbeddingConfig {
-            url: "https://openrouter.ai/api/v1".into(),
-            model: "cohere/embed-v4".into(),
-            ..EmbeddingConfig::default()
-        };
+        let mut cfg = api_config("https://openrouter.ai/api/v1", "cohere/embed-v4");
         assert!(wants_input_type(&cfg));
         assert_eq!(
             role_input_type(&cfg, EmbedRole::Query),
@@ -1801,7 +2116,7 @@ mod tests {
             Some("search_document")
         );
         for model in ["google/gemini-embedding-001", "mongodb/voyage-4-lite"] {
-            cfg.model = model.into();
+            cfg.connections[0].model = model.into();
             assert!(wants_input_type(&cfg), "{model}");
             assert_eq!(
                 role_input_type(&cfg, EmbedRole::Query),
@@ -1812,34 +2127,38 @@ mod tests {
                 Some("search_document")
             );
         }
-        // Perplexity v2 uses query/document, not search_query/search_document.
         for model in [
             "perplexity/pplx-embed-v2-context-0.6b",
             "pplx-embed-v2-context-0.6b",
         ] {
-            cfg.model = model.into();
+            cfg.connections[0].model = model.into();
             assert!(wants_input_type(&cfg), "{model}");
             assert_eq!(role_input_type(&cfg, EmbedRole::Query), Some("query"));
             assert_eq!(role_input_type(&cfg, EmbedRole::Document), Some("document"));
         }
-        cfg.model = "perplexity/pplx-embed-v1-0.6b".into();
+        cfg.connections[0].model = "perplexity/pplx-embed-v1-0.6b".into();
         assert!(!wants_input_type(&cfg));
-        cfg.model = "openai/text-embedding-3-small".into();
+        cfg.connections[0].model = "openai/text-embedding-3-small".into();
         assert!(!wants_input_type(&cfg));
-        cfg.model = "cohere/embed-v4".into();
+        cfg.connections[0].model = "cohere/embed-v4".into();
         assert!(wants_input_type(&cfg));
-        // Only the exact OpenRouter host triggers automatic input_type.
-        cfg.url = "http://127.0.0.1:8081/v1".into();
+        cfg.connections[0].url = "http://127.0.0.1:8081/v1".into();
         assert!(!wants_input_type(&cfg));
-        cfg.url = "https://notopenrouter.ai/api/v1".into();
+        cfg.connections[0].url = "https://notopenrouter.ai/api/v1".into();
         assert!(!wants_input_type(&cfg));
-        cfg.url = "https://openrouter.ai.evil.test/api/v1".into();
+        cfg.connections[0].url = "https://openrouter.ai.evil.test/api/v1".into();
         assert!(!wants_input_type(&cfg));
-        cfg.url = "https://openrouter.ai/api/v1".into();
-        cfg.input_type = InputTypeMode::On;
+        cfg.connections[0].url = "https://openrouter.ai/api/v1".into();
+        cfg.lorebooks.input_type = InputTypeMode::On;
         assert!(wants_input_type(&cfg));
-        cfg.input_type = InputTypeMode::Off;
+        cfg.lorebooks.input_type = InputTypeMode::Off;
         assert!(!wants_input_type(&cfg));
+        // Local connections never send input_type.
+        let mut local = EmbeddingConfig::default();
+        local.connections = vec![local_conn("c1", "Local", "/tmp/m.m2v")];
+        local.lorebooks.connection = "c1".into();
+        local.lorebooks.input_type = InputTypeMode::On;
+        assert!(!wants_input_type(&local));
     }
 
     #[test]
@@ -2084,11 +2403,7 @@ mod tests {
 
     #[test]
     fn cache_key_covers_scope_and_final_text() {
-        let cfg = EmbeddingConfig {
-            url: "http://127.0.0.1:8081/v1".into(),
-            model: "m".into(),
-            ..EmbeddingConfig::default()
-        };
+        let cfg = api_config("http://127.0.0.1:8081/v1", "m");
         let key = |cfg: &EmbeddingConfig, role, text| {
             RoleSpec::new(cfg, EmbedTarget::Lorebooks, role).cache_key(text)
         };
@@ -2098,124 +2413,131 @@ mod tests {
         assert_ne!(base, key(&cfg, EmbedRole::Document, "other chunk"));
 
         let mut prefixed = cfg.clone();
-        prefixed.prefix_mode = PrefixMode::Custom;
-        prefixed.entry_prefix = "E: ".into();
+        prefixed.lorebooks.prefix_mode = PrefixMode::Custom;
+        prefixed.lorebooks.entry_prefix = "E: ".into();
         assert_ne!(base, key(&prefixed, EmbedRole::Document, "enriched chunk"));
         let mut typed = cfg.clone();
-        typed.input_type = InputTypeMode::On;
+        typed.lorebooks.input_type = InputTypeMode::On;
         assert_ne!(base, key(&typed, EmbedRole::Document, "enriched chunk"));
         let mut endpoint = cfg.clone();
-        endpoint.url = "http://127.0.0.1:9090/v1".into();
+        endpoint.connections[0].url = "http://127.0.0.1:9090/v1".into();
         assert_ne!(base, key(&endpoint, EmbedRole::Document, "enriched chunk"));
         let mut model = cfg.clone();
-        model.model = "other".into();
+        model.connections[0].model = "other".into();
         assert_ne!(base, key(&model, EmbedRole::Document, "enriched chunk"));
+
+        // Switching the selected connection invalidates the scope; Local and
+        // Api never share a cache key even with the same text and model name.
+        let mut switched = cfg.clone();
+        switched
+            .connections
+            .push(api_conn("c2", "Other", "http://127.0.0.1:9090/v1", "m", ""));
+        switched.lorebooks.connection = "c2".into();
+        assert_ne!(base, key(&switched, EmbedRole::Document, "enriched chunk"));
+
+        let mut local = EmbeddingConfig::default();
+        local.connections = vec![local_conn("c1", "Local", "/tmp/same.m2v")];
+        local.lorebooks.connection = "c1".into();
+        let local_key = key(&local, EmbedRole::Document, "enriched chunk");
+        assert_ne!(base, local_key);
+        let mut local_moved = local.clone();
+        local_moved.connections[0].model_path = "/tmp/moved.m2v".into();
+        assert_ne!(
+            local_key,
+            key(&local_moved, EmbedRole::Document, "enriched chunk")
+        );
     }
 
     #[test]
     fn lorebook_indicator_reflects_enabled_and_configured() {
         let mut cfg = EmbeddingConfig::default();
         assert_eq!(cfg.lorebook_indicator(), None);
-        cfg.enabled = true;
+        cfg.lorebooks.enabled = true;
         assert_eq!(
             cfg.lorebook_indicator(),
             Some("embeddings setup incomplete")
         );
-        cfg.url = "http://127.0.0.1:8081/v1".into();
-        cfg.model = "embed".into();
+        cfg.connections = vec![api_conn(
+            "c1",
+            "API",
+            "http://127.0.0.1:8081/v1",
+            "embed",
+            "",
+        )];
+        cfg.lorebooks.connection = "c1".into();
         assert_eq!(cfg.lorebook_indicator(), Some("embeddings on"));
-        cfg.enabled = false;
+        cfg.lorebooks.enabled = false;
         assert_eq!(cfg.lorebook_indicator(), None);
-    }
-
-    #[test]
-    fn sync_memory_connection_copies_lorebook_values_while_keeping_timeout() {
-        let mut cfg = EmbeddingConfig {
-            url: "http://lorebook.test/v1".into(),
-            api_key: "lb-key".into(),
-            model: "lb-model".into(),
-            timeout_ms: 5000,
-            memory_timeout_ms: 1234,
-            memory_use_lorebook: true,
-            ..EmbeddingConfig::default()
-        };
-        cfg.sync_memory_connection();
-        assert_eq!(cfg.memory_url, cfg.url);
-        assert_eq!(cfg.memory_api_key, cfg.api_key);
-        assert_eq!(cfg.memory_model, cfg.model);
-        assert_eq!(cfg.memory_timeout_ms, 1234, "timeout stays separate");
-
-        // Editing the Lorebooks connection keeps the snapshot current without
-        // touching the memory timeout.
-        cfg.url = "http://new.test/v1".into();
-        cfg.model = "new-model".into();
-        cfg.timeout_ms = 9000;
-        cfg.sync_memory_connection();
-        assert_eq!(cfg.memory_url, "http://new.test/v1");
-        assert_eq!(cfg.memory_model, "new-model");
-        assert_eq!(cfg.memory_timeout_ms, 1234);
-
-        // Unticking keeps the copied values as the starting point.
-        cfg.memory_use_lorebook = false;
-        cfg.url = "http://other.test/v1".into();
-        cfg.sync_memory_connection();
-        assert_eq!(cfg.memory_url, "http://new.test/v1");
-        assert_eq!(cfg.memory_model, "new-model");
-        assert_eq!(cfg.memory_timeout_ms, 1234);
-    }
-
-    #[test]
-    fn memory_connection_follows_tick_or_uses_its_own_fields() {
-        let mut cfg = EmbeddingConfig {
-            url: "http://lorebook.test/v1".into(),
-            api_key: "lb-key".into(),
-            model: "lb-model".into(),
-            timeout_ms: 5000,
-            memory_url: "http://memory.test/v1".into(),
-            memory_api_key: "mem-key".into(),
-            memory_model: "mem-model".into(),
-            memory_timeout_ms: 2500,
-            memory_use_lorebook: true,
-            ..EmbeddingConfig::default()
-        };
-        let shared = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
-        assert_eq!(shared.endpoint, "http://lorebook.test/v1/embeddings");
-        assert_eq!(shared.model, "lb-model");
-        assert_eq!(shared.api_key, "lb-key");
+        // A Local connection with only a path counts as configured for readiness;
+        // path validity is checked when used/tested.
+        cfg.lorebooks.enabled = true;
+        cfg.connections = vec![local_conn("c1", "Local", "/tmp/m.m2v")];
+        assert_eq!(cfg.lorebook_indicator(), Some("embeddings on"));
+        cfg.connections[0].model_path.clear();
         assert_eq!(
-            shared.timeout_ms, 2500,
-            "timeout stays separate even when sharing the Lorebook connection"
+            cfg.lorebook_indicator(),
+            Some("embeddings setup incomplete")
         );
-        assert_eq!(cfg.memory_connection_url(), "http://lorebook.test/v1");
-        assert_eq!(cfg.memory_connection_model(), "lb-model");
-        assert_eq!(cfg.memory_connection_api_key(), "lb-key");
-        assert_eq!(cfg.memory_connection_timeout_ms(), 2500);
-        assert!(cfg.memory_configured());
+    }
 
-        cfg.memory_use_lorebook = false;
-        let own = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
-        assert_eq!(own.endpoint, "http://memory.test/v1/embeddings");
-        assert_eq!(own.model, "mem-model");
-        assert_eq!(own.api_key, "mem-key");
-        assert_eq!(own.timeout_ms, 2500);
-        assert_eq!(cfg.memory_connection_url(), "http://memory.test/v1");
-        assert_eq!(cfg.memory_connection_model(), "mem-model");
-        assert_eq!(cfg.memory_connection_api_key(), "mem-key");
-        assert_eq!(cfg.memory_connection_timeout_ms(), 2500);
-        assert!(cfg.memory_configured());
-        assert_ne!(shared.scope, own.scope);
-        // The lorebook target is unaffected by the memory connection.
+    #[test]
+    fn independent_scope_connections_and_timeouts() {
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![
+            api_conn(
+                "c1",
+                "Lore",
+                "http://lorebook.test/v1",
+                "lb-model",
+                "lb-key",
+            ),
+            api_conn("c2", "Mem", "http://memory.test/v1", "mem-model", "mem-key"),
+        ];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.lorebooks.timeout_ms = 5000;
+        cfg.memory.connection = "c2".into();
+        cfg.memory.timeout_ms = 2500;
         let lore = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
         assert_eq!(lore.endpoint, "http://lorebook.test/v1/embeddings");
         assert_eq!(lore.model, "lb-model");
+        assert_eq!(lore.api_key, "lb-key");
+        assert_eq!(lore.timeout_ms, 5000);
+        let mem = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
+        assert_eq!(mem.endpoint, "http://memory.test/v1/embeddings");
+        assert_eq!(mem.model, "mem-model");
+        assert_eq!(mem.api_key, "mem-key");
+        assert_eq!(mem.timeout_ms, 2500);
+        assert_ne!(lore.scope, mem.scope);
 
-        let mut missing = cfg.clone();
-        missing.memory_url.clear();
-        assert!(!missing.memory_configured());
-        assert!(!missing.memory_ready());
-        missing.memory_use_lorebook = true;
-        assert!(missing.memory_configured());
-        assert!(missing.memory_ready());
+        // Both scopes can select the same connection; each keeps its own timeout.
+        cfg.memory.connection = "c1".into();
+        let mem = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
+        assert_eq!(mem.endpoint, "http://lorebook.test/v1/embeddings");
+        assert_eq!(mem.model, "lb-model");
+        assert_eq!(mem.api_key, "lb-key");
+        assert_eq!(mem.timeout_ms, 2500);
+    }
+
+    #[test]
+    fn memory_readiness_follows_its_selected_connection() {
+        let mut cfg = api_config("http://lorebook.test/v1", "lb-model");
+        assert!(cfg.memory_configured());
+        assert!(cfg.memory_ready());
+        cfg.memory.connection = "missing".into();
+        // Stale id falls back to the first connection.
+        assert_eq!(cfg.memory_connection().unwrap().id, "c1");
+        assert!(cfg.memory_configured());
+        cfg.memory.enabled = false;
+        assert!(!cfg.memory_ready());
+        cfg.memory.enabled = true;
+        cfg.connections.clear();
+        cfg.lorebooks.connection.clear();
+        cfg.memory.connection.clear();
+        assert!(!cfg.memory_configured());
+        assert!(!cfg.memory_ready());
+        assert!(cfg.memory_connection().is_none());
+        assert!(!cfg.configured());
+        assert!(!cfg.ready());
     }
 
     fn cached_vector(value: f32) -> Arc<[f32]> {
@@ -2285,16 +2607,31 @@ mod tests {
     #[tokio::test]
     async fn calibrate_reports_missing_settings_without_a_request() {
         let services = Services::new().unwrap();
+        let cfg = EmbeddingConfig::default();
+        assert!(calibrate(&services, &cfg, None)
+            .await
+            .unwrap_err()
+            .contains("connection"));
         let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![api_conn("c1", "API", "", "model", "")];
+        cfg.lorebooks.connection = "c1".into();
         assert!(calibrate(&services, &cfg, None)
             .await
             .unwrap_err()
             .contains("URL"));
-        cfg.url = "http://127.0.0.1:1/v1".into();
+        cfg.connections[0].url = "http://127.0.0.1:1/v1".into();
+        cfg.connections[0].model.clear();
         assert!(calibrate(&services, &cfg, None)
             .await
             .unwrap_err()
             .contains("model"));
+        let mut local = EmbeddingConfig::default();
+        local.connections = vec![local_conn("c1", "Local", "")];
+        local.lorebooks.connection = "c1".into();
+        assert!(calibrate(&services, &local, None)
+            .await
+            .unwrap_err()
+            .contains("model file"));
     }
 
     #[tokio::test]
@@ -2335,13 +2672,9 @@ mod tests {
             sock.write_all(reply.as_bytes()).await.unwrap();
             body
         });
-        let cfg = EmbeddingConfig {
-            url: format!("http://{addr}/v1"),
-            model: "embed-model".into(),
-            min_score: 20,
-            margin: 0,
-            ..EmbeddingConfig::default()
-        };
+        let mut cfg = api_config(&format!("http://{addr}/v1"), "embed-model");
+        cfg.lorebooks.min_score = 20;
+        cfg.lorebooks.margin = 0;
         let services = Services::new().unwrap();
         let report = calibrate(&services, &cfg, None).await.unwrap();
         assert_eq!(report.dimensions, 2);
@@ -2394,11 +2727,7 @@ mod tests {
             );
             sock.write_all(reply.as_bytes()).await.unwrap();
         });
-        let cfg = EmbeddingConfig {
-            url: format!("http://{addr}/v1"),
-            model: "embed-model".into(),
-            ..EmbeddingConfig::default()
-        };
+        let cfg = api_config(&format!("http://{addr}/v1"), "embed-model");
         let services = Services::new().unwrap();
         let err = calibrate(&services, &cfg, None).await.unwrap_err();
         assert!(err.contains("401"), "{err}");
@@ -2446,13 +2775,9 @@ mod tests {
             sock.write_all(reply.as_bytes()).await.unwrap();
             (head, body)
         });
-        let cfg = EmbeddingConfig {
-            enabled: true,
-            url: format!("http://{addr}/v1"),
-            api_key: "test-key".into(),
-            model: "embed-model".into(),
-            ..EmbeddingConfig::default()
-        };
+        let mut cfg = api_config(&format!("http://{addr}/v1"), "embed-model");
+        cfg.connections[0].api_key = "test-key".into();
+        cfg.lorebooks.enabled = true;
         let out = embed_texts(&reqwest::Client::new(), &cfg, &["hello".to_string()])
             .await
             .unwrap();
@@ -2513,15 +2838,11 @@ mod tests {
             }
             bodies
         });
-        let cfg = EmbeddingConfig {
-            url: format!("http://{addr}/v1"),
-            model: "embed-model".into(),
-            prefix_mode: PrefixMode::Custom,
-            query_prefix: "Q: ".into(),
-            entry_prefix: "D: ".into(),
-            input_type: InputTypeMode::On,
-            ..EmbeddingConfig::default()
-        };
+        let mut cfg = api_config(&format!("http://{addr}/v1"), "embed-model");
+        cfg.lorebooks.prefix_mode = PrefixMode::Custom;
+        cfg.lorebooks.query_prefix = "Q: ".into();
+        cfg.lorebooks.entry_prefix = "D: ".into();
+        cfg.lorebooks.input_type = InputTypeMode::On;
         let http = reqwest::Client::new();
         embed_texts_role(
             &http,
@@ -2619,17 +2940,21 @@ mod tests {
             }
         });
         let services = Services::new().unwrap();
-        let cfg = EmbeddingConfig {
-            enabled: true,
-            url: "http://127.0.0.1:1/v1".into(),
-            model: "lore-model".into(),
-            memory_use_lorebook: false,
-            memory_url: format!("http://{addr}/v1"),
-            memory_api_key: "memory-token".into(),
-            memory_model: "memory-model".into(),
-            memory_timeout_ms: 2000,
-            ..EmbeddingConfig::default()
-        };
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![
+            api_conn("c1", "Lore", "http://127.0.0.1:1/v1", "lore-model", ""),
+            api_conn(
+                "c2",
+                "Memory",
+                &format!("http://{addr}/v1"),
+                "memory-model",
+                "memory-token",
+            ),
+        ];
+        cfg.lorebooks.enabled = true;
+        cfg.lorebooks.connection = "c1".into();
+        cfg.memory.connection = "c2".into();
+        cfg.memory.timeout_ms = 2000;
         let vm = VectorMemoryConfig {
             enabled: true,
             results: 1,
@@ -2646,7 +2971,7 @@ mod tests {
             chat::user_message("Bob", "car?"),
         ];
         let mut memory_off = cfg.clone();
-        memory_off.memory_enabled = false;
+        memory_off.memory.enabled = false;
         assert!(
             prepare_memory(&services, &memory_off, &vm, &history, None)
                 .await
@@ -2714,11 +3039,7 @@ mod tests {
             sock.write_all(reply.as_bytes()).await.unwrap();
             body
         });
-        let cfg = EmbeddingConfig {
-            url: format!("http://{addr}/v1"),
-            model: "embed-model".into(),
-            ..EmbeddingConfig::default()
-        };
+        let cfg = api_config(&format!("http://{addr}/v1"), "embed-model");
         let http = reqwest::Client::new();
         let cache = EmbeddingCache::default();
         let first = embed_cached(
@@ -2734,7 +3055,6 @@ mod tests {
         assert_eq!(first.len(), 3);
         assert!(Arc::ptr_eq(&first[0], &first[1]), "duplicate input shared");
         assert!(!Arc::ptr_eq(&first[0], &first[2]));
-        // All inputs are cached now; this call must not open another socket.
         let second = embed_cached(
             &http,
             &cache,
@@ -2752,5 +3072,132 @@ mod tests {
             body.contains("\"input\":[\"a\",\"b\"]"),
             "duplicate miss texts are sent once: {body}"
         );
+    }
+    #[test]
+    fn legacy_config_migrates_separate_memory_connection() {
+        let cfg = parse_config(
+            "enabled: true\nurl: http://lore.test/v1\napi_key: lb\nmodel: lb-model\nmemory_enabled: true\nmemory_use_lorebook: false\nmemory_url: http://mem.test/v1\nmemory_api_key: mem\nmemory_model: mem-model\nmemory_timeout_ms: 1234\ntimeout_ms: 4321\n",
+        );
+        assert_eq!(cfg.connections.len(), 2);
+        assert_eq!(cfg.connections[0].id, "c1");
+        assert_eq!(cfg.connections[0].url, "http://lore.test/v1");
+        assert_eq!(cfg.connections[1].id, "c2");
+        assert_eq!(cfg.connections[1].url, "http://mem.test/v1");
+        assert_eq!(cfg.connections[1].model, "mem-model");
+        assert_eq!(cfg.lorebooks.connection, "c1");
+        assert_eq!(cfg.memory.connection, "c2");
+        assert_eq!(cfg.lorebooks.timeout_ms, 4321);
+        assert_eq!(cfg.memory.timeout_ms, 1234);
+        let lore = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
+        assert_eq!(lore.endpoint, "http://lore.test/v1/embeddings");
+        let mem = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
+        assert_eq!(mem.endpoint, "http://mem.test/v1/embeddings");
+        assert_eq!(mem.api_key, "mem");
+    }
+
+    #[tokio::test]
+    async fn local_connection_calibrates_and_embeds_without_network() {
+        use crate::localembed::write_test_model;
+        let dir = std::env::temp_dir().join(format!("tarpi-embed-local-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.m2v");
+        write_test_model(&path, 256);
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![local_conn("c1", "Local", path.to_str().unwrap())];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.memory.connection = "c1".into();
+        let services = Services::new().unwrap();
+        let report = calibrate(&services, &cfg, None).await.unwrap();
+        assert_eq!(report.dimensions, 256);
+        assert_eq!(report.entries, 0);
+        let http = reqwest::Client::new();
+        let cache = EmbeddingCache::default();
+        let first = embed_cached(
+            &http,
+            &cache,
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            &["hello world".to_string(), "hello world".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(first[0].len(), 256);
+        assert!(Arc::ptr_eq(&first[0], &first[1]));
+        // Switching the selected connection changes the cache scope.
+        let mut other = cfg.clone();
+        other
+            .connections
+            .push(local_conn("c2", "Other", path.to_str().unwrap()));
+        other.lorebooks.connection = "c2".into();
+        let spec_a = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
+        let spec_b = RoleSpec::new(&other, EmbedTarget::Lorebooks, EmbedRole::Query);
+        assert_ne!(spec_a.scope, spec_b.scope);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn local_connection_missing_or_invalid_path_errors_and_falls_back() {
+        let services = Services::new().unwrap();
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![local_conn("c1", "Local", "/definitely/missing.m2v")];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.memory.connection = "c1".into();
+        cfg.lorebooks.enabled = true;
+        assert!(cfg.ready());
+        let http = reqwest::Client::new();
+        let cache = EmbeddingCache::default();
+        let err = embed_cached(
+            &http,
+            &cache,
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            &["hello".to_string()],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("local embedding model"), "{err}");
+
+        // Local model path empty: setup incomplete, prepare/ memory return None
+        // rather than calling any network or local model.
+        let mut incomplete = cfg.clone();
+        incomplete.connections[0].model_path.clear();
+        assert!(!incomplete.ready());
+        assert!(!incomplete.memory_ready());
+        assert!(prepare(&services, &incomplete, EmbeddingProbe::default())
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn mixed_scope_connections_use_their_own_backend_and_prefix() {
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![
+            api_conn(
+                "c1",
+                "API",
+                "https://openrouter.ai/api/v1",
+                "cohere/embed-v4",
+                "k",
+            ),
+            local_conn("c2", "Local", "/tmp/m.m2v"),
+        ];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.lorebooks.prefix_mode = PrefixMode::Auto;
+        cfg.lorebooks.input_type = InputTypeMode::Auto;
+        cfg.memory.connection = "c2".into();
+        let lore = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
+        assert_eq!(lore.kind, ConnectionKind::Api);
+        assert_eq!(lore.input_type, Some("search_query"));
+        assert_eq!(lore.endpoint, "https://openrouter.ai/api/v1/embeddings");
+        let mem = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
+        assert_eq!(mem.kind, ConnectionKind::Local);
+        assert_eq!(mem.input_type, None);
+        assert_eq!(mem.model_path, "/tmp/m.m2v");
+        assert_eq!(mem.endpoint, "");
+        assert_eq!(mem.prefix, "");
+        assert_ne!(lore.scope, mem.scope);
     }
 }

@@ -1937,22 +1937,21 @@ pub struct MemoryExit {
 /// Header status and quiet mode lines for `/memory`, clarifying which matcher
 /// will run for the current draft `Memory` toggle and embedding setup.
 fn memory_ui(emb: &EmbeddingConfig, memory_on: bool) -> (&'static str, Vec<String>) {
-    let source = if emb.memory_use_lorebook {
-        "Lorebook connection"
-    } else {
-        "separate connection"
+    let source = match emb.memory_connection() {
+        Some(c) => format!("{} ({})", c.name, c.kind.label()),
+        None => "no connection".to_string(),
     };
     let status = if memory_on {
         if emb.memory_ready() {
             "embeddings on "
-        } else if emb.memory_enabled {
+        } else if emb.memory.enabled {
             "word matching \u{b7} embeddings incomplete "
         } else {
             "word matching "
         }
     } else if emb.memory_ready() {
         "embeddings on \u{b7} memory off "
-    } else if emb.memory_enabled {
+    } else if emb.memory.enabled {
         "memory off \u{b7} embeddings incomplete "
     } else {
         "memory off "
@@ -1960,7 +1959,7 @@ fn memory_ui(emb: &EmbeddingConfig, memory_on: bool) -> (&'static str, Vec<Strin
     let info = if !memory_on {
         let second = if emb.memory_ready() {
             format!("Embeddings are on ({source}); turn Memory on to use them.")
-        } else if emb.memory_enabled {
+        } else if emb.memory.enabled {
             "Embeddings setup is incomplete; fix it in /embedding, then turn Memory on.".to_string()
         } else {
             "Turn Memory on for word matching; enable embeddings in /embedding.".to_string()
@@ -1971,13 +1970,13 @@ fn memory_ui(emb: &EmbeddingConfig, memory_on: bool) -> (&'static str, Vec<Strin
         ]
     } else if emb.memory_ready() {
         vec![
-            format!("Recall: HTTP embeddings via {source} (replaces word matching)."),
+            format!("Recall: embeddings via {source} (replaces word matching)."),
             "Match is cosine similarity %; configure embeddings in /embedding.".to_string(),
         ]
-    } else if emb.memory_enabled {
+    } else if emb.memory.enabled {
         vec![
             "Recall: word matching fallback \u{2014} embeddings setup incomplete.".to_string(),
-            "Set URL and model in /embedding, or turn off Use embeddings.".to_string(),
+            "Select a complete connection in /embedding, or turn off Use embeddings.".to_string(),
         ]
     } else {
         vec![
@@ -2663,43 +2662,54 @@ mod tests {
 
     #[test]
     fn memory_ui_explains_embeddings_word_fallback_and_independent_connection() {
-        let mut emb = EmbeddingConfig {
-            enabled: false,
+        use crate::embeddings::{ConnectionKind, EmbeddingConnection};
+        let mut emb = EmbeddingConfig::default();
+        emb.connections = vec![EmbeddingConnection {
+            id: "c1".into(),
+            name: "Lore".into(),
+            kind: ConnectionKind::Api,
             url: "http://lore.test/v1".into(),
+            api_key: String::new(),
             model: "embed".into(),
-            ..EmbeddingConfig::default()
-        };
+            model_path: String::new(),
+        }];
+        emb.lorebooks.connection = "c1".into();
+        emb.memory.connection = "c1".into();
+        let (status, info) = memory_ui(&emb, true);
+        assert_eq!(status, "embeddings on ");
+        assert!(info[0].contains("embeddings via Lore (Api)"), "{info:?}");
+
+        emb.connections.push(EmbeddingConnection {
+            id: "c2".into(),
+            name: "MemLocal".into(),
+            kind: ConnectionKind::Local,
+            url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            model_path: "/tmp/m.m2v".into(),
+        });
+        emb.memory.connection = "c2".into();
         let (status, info) = memory_ui(&emb, true);
         assert_eq!(status, "embeddings on ");
         assert!(
-            info[0].contains("HTTP embeddings via Lorebook connection"),
+            info[0].contains("embeddings via MemLocal (Local)"),
             "{info:?}"
         );
 
-        emb.memory_use_lorebook = false;
-        emb.memory_url = "http://mem.test/v1".into();
-        emb.memory_model = "mem-embed".into();
-        let (status, info) = memory_ui(&emb, true);
-        assert_eq!(status, "embeddings on ");
-        assert!(
-            info[0].contains("HTTP embeddings via separate connection"),
-            "{info:?}"
-        );
-
-        emb.memory_use_lorebook = true;
-        emb.url.clear();
+        emb.memory.connection = "c1".into();
+        emb.connections[0].url.clear();
         let (status, info) = memory_ui(&emb, true);
         assert_eq!(status, "word matching \u{b7} embeddings incomplete ");
         assert!(info[0].contains("word matching fallback"), "{info:?}");
 
-        emb.memory_enabled = false;
+        emb.memory.enabled = false;
         let (status, info) = memory_ui(&emb, true);
         assert_eq!(status, "word matching ");
         assert!(info[0].contains("embeddings are off"), "{info:?}");
 
-        emb.enabled = true;
-        emb.url = "http://lore.test/v1".into();
-        emb.memory_enabled = true;
+        emb.lorebooks.enabled = true;
+        emb.connections[0].url = "http://lore.test/v1".into();
+        emb.memory.enabled = true;
         let (status, info) = memory_ui(&emb, false);
         assert_eq!(status, "embeddings on \u{b7} memory off ");
         assert!(info[0].contains("Memory is off"), "{info:?}");

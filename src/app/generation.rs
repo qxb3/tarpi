@@ -142,7 +142,7 @@ impl App {
                 if embedding_cfg.ready() || memory_embeddings {
                     let history = crate::embeddings::probe_history(
                         &inputs.history,
-                        embedding_cfg.query_mode,
+                        embedding_cfg.lorebooks.query_mode,
                         inputs.continue_text.as_deref(),
                         inputs.empty_send,
                     );

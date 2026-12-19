@@ -1862,7 +1862,7 @@ fn seed_embedding_memory(cfg: &Path, port: u16, lorebook_enabled: bool) {
     std::fs::write(
         cfg.join("embeddings.yaml"),
         format!(
-            "enabled: {lorebook_enabled}\nmemory_use_lorebook: true\nurl: http://127.0.0.1:{port}/v1/embeddings\napi_key: \"\"\nmodel: mock-embed\nmin_score: 10\nmargin: 0\nresults: 1\ntimeout_ms: 5000\n"
+            "connections:\n  - id: c1\n    name: Mock API\n    kind: api\n    url: http://127.0.0.1:{port}/v1/embeddings\n    api_key: \"\"\n    model: mock-embed\nlorebooks:\n  enabled: {lorebook_enabled}\n  connection: c1\n  query_mode: latest\n  prefix_mode: auto\n  input_type: auto\n  min_score: 10\n  margin: 0\n  results: 1\n  timeout_ms: 5000\nmemory:\n  enabled: true\n  connection: c1\n  timeout_ms: 5000\n"
         ),
     )
     .unwrap();
@@ -1957,7 +1957,7 @@ pub fn sc_embedding_memory() {
         wait_until(Duration::from_secs(5), || {
             let t = s.text();
             t.contains("embeddings on")
-                && t.contains("Recall: HTTP embeddings via Lorebook connection")
+                && t.contains("Recall: embeddings via Mock API (Api)")
                 && t.contains("Match is cosine similarity %")
         }),
         "/memory header and mode lines show embeddings on via the Lorebook connection",
@@ -1997,8 +1997,7 @@ pub fn sc_embedding_memory() {
     check(
         wait_until(Duration::from_secs(5), || {
             let t = s2.text();
-            t.contains("embeddings on")
-                && t.contains("Recall: HTTP embeddings via Lorebook connection")
+            t.contains("embeddings on") && t.contains("Recall: embeddings via Mock API (Api)")
         }),
         "/memory header still shows embeddings on with Lorebooks disabled",
     );
@@ -3262,6 +3261,10 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "lore",
             "embedding_lore",
             "interact_embedding_controls",
+            "embedding_local_chat",
+            "embedding_mixed_backends",
+            "embedding_local_fallback",
+            "embedding_legacy_migration",
         ],
     ),
     (
@@ -3315,6 +3318,13 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "embedding_lore",
             "embedding_memory",
             "interact_embedding_controls",
+            "embedding_local_chat",
+            "embedding_mixed_backends",
+            "embedding_local_fallback",
+            "embedding_legacy_migration",
+            "embedding_m2v_convert",
+            "embedding_m2v_convert_flags",
+            "embedding_empty_selectors",
         ],
     ),
     (
@@ -3326,6 +3336,12 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "interact_persona_card_forms",
             "interact_lore_controls",
             "interact_embedding_controls",
+            "embedding_local_chat",
+            "embedding_mixed_backends",
+            "embedding_local_fallback",
+            "embedding_legacy_migration",
+            "embedding_m2v_convert",
+            "embedding_m2v_convert_flags",
             "interact_chat_mouse_keys",
             "interact_search_and_button_hover",
             "interact_api_models_per_connection",

@@ -1,4 +1,5 @@
 mod ctx;
+mod embedding_scenarios;
 mod fixture;
 mod interaction_scenarios;
 mod mock;
@@ -236,6 +237,7 @@ fn main() {
         registry.extend(scenarios::core_registry());
         registry.extend(ui_scenarios::registry());
         registry.extend(interaction_scenarios::registry());
+        registry.extend(embedding_scenarios::registry());
     }
     if cli.suite == "presets" || cli.suite == "all" {
         registry.extend(preset_scenarios::registry());

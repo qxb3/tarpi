@@ -179,7 +179,7 @@ pub const COMMANDS: &[Cmd] = &[
         SECTION_TOOLS,
         "embedding",
         "embed",
-        "HTTP embeddings for lorebooks and vector memory",
+        "embedding connections (Api or Local) for lorebooks and vector memory",
     ),
     cmd(
         SECTION_TOOLS,

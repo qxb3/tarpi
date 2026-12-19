@@ -7,7 +7,7 @@
 //! 1. **embed**: text becomes a fixed-size vector. The offline fallback is a
 //!    hashed bag of words (each word adds to one of `DIM` slots, then the
 //!    vector is scaled to length 1), needing no model, network or extra
-//!    crate. When HTTP embeddings are enabled, `embeddings::prepare_memory`
+//!    crate. When embedding connections are enabled, `embeddings::prepare_memory`
 //!    embeds the same messages through the configured endpoint instead.
 //! 2. **store**: the chat file *is* the store. The vectors are cheap to make,
 //!    so they are made again for every reply and nothing is saved.

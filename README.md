@@ -92,7 +92,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | `/system` | system prompt |
 | `/presets` | RP presets (SillyTavern Chat Completion presets) |
 | `/lore` | lorebooks |
-| `/embedding` (`/embed`) | HTTP embeddings for lorebooks and vector memory |
+| `/embedding` (`/embed`) | embedding connections (Api or Local) for lorebooks and vector memory |
 | `/memory` | vector memory |
 | `/note` | this chat's Author's Note |
 | `/formatting` | context and instruct templates |
@@ -169,12 +169,59 @@ vector-memory.yaml     vector memory settings (/memory)
 persona/               personas
 characters/            Name.png / Name.json
 lorebooks/             lorebooks
-embeddings.yaml        HTTP embeddings (/embedding)
+embeddings.yaml        embedding connections (/embedding)
 presets/               RP presets
 chats/<Name>/*.jsonl   one folder per character
 ```
 
 Copy the folder to back it up.
+
+## local embeddings (Model2Vec)
+
+`/embedding` manages embedding **connections** in a top **Connections** group
+(`+ new connection` followed by the saved connections; press `e` on a selected
+connection to edit it): **Api** (OpenAI-compatible `/v1/embeddings` endpoint)
+or **Local** (a user-supplied Model2Vec `.m2v` file; tarpi never downloads
+models). Below it, the **Lorebooks** and **Vector memory** groups each pick one
+added connection with a `< >` selector.
+Local runs pure Rust, including on ARMv7 Linux and Termux ARMv7, and needs no
+embedding service.
+
+Make a `.m2v` from a local Model2Vec model directory (`model.safetensors` +
+`tokenizer.json`, downloaded by you) with:
+
+```
+tarpi m2v convert <model-dir> <output.m2v> [--verify] [--split-camel] [--force]
+```
+
+Then in `/embedding`: press `n` → **Local**, set **Model file** to the `.m2v`
+path, and choose that connection for Lorebooks and/or Vector memory with
+`< >`. Supported local dimensions: 256, 384, 512; `.m2v` v1 requires a
+WordPiece tokenizer with ≤ 65,535 vocabulary rows. Model files are local to
+each device and are not synced by `serve` / `connect`.
+
+Recommended models (model cards/licenses are on the linked pages; tarpi does
+not fetch them):
+
+- **Laptop/desktop (x86_64, aarch64):**
+  [potion-retrieval-32M](https://huggingface.co/minishlab/potion-retrieval-32M)
+  (512-d, high-recall retrieval, ~32 MB `.m2v`),
+  [potion-base-32M](https://huggingface.co/minishlab/potion-base-32M)
+  (512-d general, ~32 MB `.m2v`),
+  [blink-code-16M](https://huggingface.co/minishlab/blink-code-16M)
+  (256-d code/technical text; also pre-packed as `blink-code-16m-256.m2v`
+  17.9 MB in
+  [dataDaemon/m2v-models](https://huggingface.co/dataDaemon/m2v-models)),
+  [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M)
+  (256-d balanced, ~9 MB `.m2v`).
+- **ARM / Termux (ARMv7 and ARM64 phones, low RAM):** prefer the pre-packed
+  `blink-8m-256.m2v` (8.6 MB, 256-d, ~12 MB RSS, sub-millisecond embeddings
+  on 32-bit ARMv7) from
+  [dataDaemon/m2v-models](https://huggingface.co/dataDaemon/m2v-models);
+  source [minishlab/blink-8M](https://huggingface.co/minishlab/blink-8M).
+  `blink-code-16m-256.m2v` (17.9 MB) is the next-smallest pre-packed option.
+  Convert large 124 MB f32 512-d models on a computer and copy the `.m2v` to
+  the phone.
 
 ## sync between devices
 
@@ -219,10 +266,11 @@ device's own `api.yaml`.
 - No tool calling or group chats. On a Chat completions connection the
   server applies the model's chat template, so tarpi's instruct template is
   unused (the context template still applies).
-- Lorebooks use plain-text keys and no recursion; optional HTTP embeddings
-  can add semantic matches (set up in `/embedding` or `/embed`). Vector
-  memory can share the embeddings endpoint or set its own connection, with
-  offline word matching as its fallback.
+- Lorebooks use plain-text keys and no recursion; optional embedding
+  connections (Api HTTP endpoints or Local Model2Vec `.m2v` files) can add
+  semantic matches (set up in `/embedding` or `/embed`). Vector memory picks
+  its own connection with a `< >` selector, with offline word matching as its
+  fallback.
 - RP presets use the global prompt order only.
 - Token counts used for trimming are estimates until the backend reports
   exact numbers.

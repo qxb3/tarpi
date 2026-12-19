@@ -33,10 +33,12 @@ mod input;
 mod jv;
 mod keybinds;
 mod leakguard;
+mod localembed;
 mod loreask;
 mod lorebook;
 mod lorestore;
 mod loretui;
+mod m2vpack;
 mod markup;
 mod memory;
 mod mirror;
@@ -125,7 +127,7 @@ enum Arrival {
         "  /models         switch the active connection's model (a window; saved at once)\n",
         "  /formatting     context and instruct templates (story string, prefixes, suffixes)\n",
         "  /lore           lorebooks: write, import, edit and switch them on (a window)\n",
-        "  /embedding      HTTP embeddings for lorebooks and vector memory (/embed)\n",
+        "  /embedding      embedding connections (Api or Local) for lorebooks and vector memory (/embed)\n",
         "  /config         edit config.yaml in a window; applied as soon as you save\n",
         "  /char           view and edit this character's card\n",
         "  /char-img       show the card's picture in a square window\n",
@@ -144,6 +146,7 @@ enum Arrival {
         "\nSHARING BETWEEN DEVICES:\n",
         "  tarpi serve (s)         share your characters, chats and settings on the network\n",
         "  tarpi connect (c) [token]   use them from another device (sync: serve_url in config.yaml)\n",
+        "  tarpi m2v convert <dir> <out.m2v>   pack a local Model2Vec model for Local embeddings\n",
         "\nTyping / opens a command menu above the input box; the top entry is picked\n(Tab, Shift+Tab, Up, Down to change it, Enter to choose it).\nAfter /import, Tab opens a menu of the folders and card files of the path being\ntyped (Tab or Enter fills one in, a folder opens, a file is imported).\nWith only a / in the box, Up brings back the commands you ran before."
     )
 )]
@@ -182,6 +185,9 @@ enum Commands {
     /// Chat using the data of a machine that runs `tarpi serve`, keeping a copy in step
     #[command(disable_help_flag = true, visible_alias = "c")]
     Connect(Rest),
+    /// Convert a local Model2Vec model directory into a packed .m2v embedding model
+    #[command(disable_help_flag = true, visible_alias = "m")]
+    M2v(Rest),
 }
 
 /// Everything after a command's name, passed on unchanged (`--help` included).
@@ -1447,6 +1453,7 @@ async fn main() -> Result<()> {
     let early_exit: Option<Result<()>> = match cli.command.take() {
         Some(Commands::ImportSt(_)) => Some(import_st::run().await),
         Some(Commands::Serve(_)) => Some(serve::run(services.clone()).await),
+        Some(Commands::M2v(_)) => Some(m2vpack::run().await),
         Some(Commands::Connect(_)) => match connect::run(services.clone()).await? {
             Some(s) => {
                 sync_session = Some(s);

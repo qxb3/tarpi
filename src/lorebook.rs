@@ -271,7 +271,7 @@ impl Lorebook {
     }
 
     /// Like [`Self::activate_within`], plus optional semantic matches from
-    /// HTTP embeddings: keyword/constant entries always fire as before, and a
+    /// Embeddings: keyword/constant entries always fire as before, and a
     /// book may add up to `semantic.max_results` entries whose content vector
     /// is close enough to the query. The token budget and insertion order are
     /// still applied to the combined set.

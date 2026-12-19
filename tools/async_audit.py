@@ -66,6 +66,8 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/pathcomp.rs", "std::fs", "completion directory probes (stat-sized, measured cheap)"),
     ("src/main.rs", "std::fs", "formatting-save job backup copy (spawn_blocking section)"),
     ("src/embeddings.rs", "std::fs", "tiny embeddings.yaml config read for /embedding settings"),
+    ("src/localembed.rs", "std::fs", "local .m2v header/stat checks for UI status + blocking-worker model load (small bounded files)"),
+    ("src/m2vpack.rs", "std::fs", "m2v convert CLI subcommand runs synchronously before any chat loop"),
     # std::thread: the bounded worker pools themselves.
     ("src/services.rs", "std::thread", "StoreWorker threads (one per store)"),
     ("src/services/worker.rs", "std::thread", "StoreWorker threads (one per store)"),
