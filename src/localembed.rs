@@ -8,10 +8,12 @@ use m2v::{Embedder, OpenOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Dimensions the local backend can dispatch to.
 pub const SUPPORTED_DIMS: [u32; 3] = [256, 384, 512];
+/// Maximum tokens pooled per input by the local Model2Vec runtime.
+pub const MAX_TOKENS: usize = 512;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelInfo {
@@ -26,16 +28,196 @@ enum Loaded {
     D512(Arc<Embedder<512>>),
 }
 
-struct CacheEntry {
-    stamp: (Option<SystemTime>, u64),
+/// A resolved, memory-mapped local model. Cloning is cheap (Arc clones).
+#[derive(Clone)]
+pub struct ModelHandle {
     loaded: Loaded,
+    checked_at: Instant,
+    version: u64,
+    stamp: Stamp,
+    header_crc: u32,
+    canonical: PathBuf,
 }
 
-fn cache() -> &'static Mutex<HashMap<PathBuf, CacheEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
+impl ModelHandle {
+    /// Content/identity version for cache scoping. Changes when the file is
+    /// replaced (canonical path, stamp, size).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Canonical path of the resolved model file.
+    pub fn canonical_path(&self) -> &Path {
+        &self.canonical
+    }
+
+    pub fn embed_vecs(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+        let mut out = Vec::with_capacity(texts.len());
+        match &self.loaded {
+            Loaded::D256(e) => {
+                for text in texts {
+                    let mut v = [0f32; 256];
+                    e.embed_into(text, &mut v);
+                    out.push(v.to_vec());
+                }
+            }
+            Loaded::D384(e) => {
+                for text in texts {
+                    let mut v = [0f32; 384];
+                    e.embed_into(text, &mut v);
+                    out.push(v.to_vec());
+                }
+            }
+            Loaded::D512(e) => {
+                for text in texts {
+                    let mut v = [0f32; 512];
+                    e.embed_into(text, &mut v);
+                    out.push(v.to_vec());
+                }
+            }
+        }
+        out
+    }
+
+    /// Embed directly into shared slices, avoiding an intermediate
+    /// `Vec<Vec<f32>>` copy in the prompt caching path.
+    pub fn embed_arcs(&self, texts: &[&str]) -> Vec<Arc<[f32]>> {
+        let mut out = Vec::with_capacity(texts.len());
+        match &self.loaded {
+            Loaded::D256(e) => {
+                for text in texts {
+                    let mut v = [0f32; 256];
+                    e.embed_into(text, &mut v);
+                    out.push(Arc::from(v));
+                }
+            }
+            Loaded::D384(e) => {
+                for text in texts {
+                    let mut v = [0f32; 384];
+                    e.embed_into(text, &mut v);
+                    out.push(Arc::from(v));
+                }
+            }
+            Loaded::D512(e) => {
+                for text in texts {
+                    let mut v = [0f32; 512];
+                    e.embed_into(text, &mut v);
+                    out.push(Arc::from(v));
+                }
+            }
+        }
+        out
+    }
+}
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_MODELS: usize = 8;
+
+fn cache() -> &'static Mutex<HashMap<PathBuf, ModelHandle>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ModelHandle>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn stamp_of(meta: &std::fs::Metadata) -> Stamp {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Stamp {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        Stamp {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ValidationEntry {
+    stamp: Stamp,
+    result: Result<ModelInfo, String>,
+}
+
+fn validation_cache() -> &'static Mutex<HashMap<PathBuf, ValidationEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ValidationEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_lock() -> std::sync::MutexGuard<'static, HashMap<PathBuf, ModelHandle>> {
+    cache().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn validation_lock() -> std::sync::MutexGuard<'static, HashMap<PathBuf, ValidationEntry>> {
+    validation_cache().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn model_version(canonical: &Path, stamp: &Stamp, header_crc: u32) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    eat(canonical.as_os_str().as_encoded_bytes());
+    eat(&header_crc.to_le_bytes());
+    eat(&stamp.len.to_le_bytes());
+    if let Some(m) = stamp.modified {
+        if let Ok(d) = m.duration_since(std::time::UNIX_EPOCH) {
+            eat(&d.as_nanos().to_le_bytes());
+        }
+    }
+    #[cfg(unix)]
+    {
+        eat(&stamp.dev.to_le_bytes());
+        eat(&stamp.ino.to_le_bytes());
+    }
+    h
+}
+
+fn insert_handle(key: PathBuf, handle: ModelHandle) {
+    let mut map = cache_lock();
+    if !map.contains_key(&key) && map.len() >= MAX_MODELS {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, h)| h.checked_at)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, handle);
+}
+
+fn set_validation_error(canonical: &Path, stamp: Stamp, err: String) {
+    let mut map = validation_lock();
+    if map.len() >= 64 {
+        map.clear();
+    }
+    map.insert(
+        canonical.to_path_buf(),
+        ValidationEntry {
+            stamp,
+            result: Err(err),
+        },
+    );
+}
 /// Expand a leading `~/` (or bare `~`) to the user's home directory.
 pub fn expand_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
@@ -50,7 +232,8 @@ pub fn expand_path(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn read_header_dims(path: &Path) -> Result<u32, String> {
+/// Read the 64-byte `.m2v` header, returning `(dims, stored_crc32)`.
+fn read_header(path: &Path) -> Result<(u32, u32), String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|e| format!("local embedding model: {e}"))?;
     let mut head = [0u8; 64];
@@ -63,38 +246,85 @@ fn read_header_dims(path: &Path) -> Result<u32, String> {
     if version != m2v::format::VERSION_V1 {
         return Err(format!("unsupported .m2v format version: {version}"));
     }
-    Ok(u32::from_le_bytes([head[12], head[13], head[14], head[15]]))
+    Ok((
+        u32::from_le_bytes([head[12], head[13], head[14], head[15]]),
+        u32::from_le_bytes([head[28], head[29], head[30], head[31]]),
+    ))
 }
 
-/// Validate a user-supplied `.m2v` file and report its dimensions/size.
+/// Cheap, cached header/metadata check for a user-supplied `.m2v` file.
+///
+/// Full layout and CRC checksum validation is deliberately left to the
+/// one-time model load ([`resolve`] / [`embed_texts`] / calibration), so the
+/// UI can refresh status without re-reading a whole model on every edit.
 pub fn validate(raw_path: &str) -> Result<ModelInfo, String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         return Err("set model file first".to_string());
     }
     let path = expand_path(trimmed);
-    let meta = std::fs::metadata(&path).map_err(|e| format!("local embedding model: {e}"))?;
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            cache_lock().remove(&path);
+            return Err(format!("local embedding model: {e}"));
+        }
+    };
     if !meta.is_file() {
+        cache_lock().remove(&path);
         return Err("local embedding model: not a file".to_string());
     }
-    let dims = read_header_dims(&path)?;
-    if !SUPPORTED_DIMS.contains(&dims) {
-        return Err(format!(
-            "unsupported local embedding dimensions: {dims} (supported: 256, 384, 512)"
-        ));
+    let stamp = stamp_of(&meta);
+    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    {
+        let map = validation_lock();
+        if let Some(entry) = map.get(&key) {
+            if entry.stamp == stamp {
+                return entry.result.clone();
+            }
+        }
     }
-    // Open once to run m2v's full layout + checksum validation.
-    let _ = open_embedder_unchecked(&path, dims)?;
-    Ok(ModelInfo {
-        dims: dims as usize,
-        size: meta.len(),
-    })
+    // A changed file must not keep serving the old mmap within its refresh TTL.
+    {
+        let mut map = cache_lock();
+        if map.get(&path).is_some_and(|h| h.stamp != stamp) {
+            map.remove(&path);
+        }
+    }
+    let result = read_header(&path).and_then(|(dims, _)| {
+        if !SUPPORTED_DIMS.contains(&dims) {
+            return Err(format!(
+                "unsupported local embedding dimensions: {dims} (supported: 256, 384, 512)"
+            ));
+        }
+        Ok(ModelInfo {
+            dims: dims as usize,
+            size: meta.len(),
+        })
+    });
+    if result.is_err() {
+        cache_lock().remove(&path);
+    }
+    {
+        let mut map = validation_lock();
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(
+            key,
+            ValidationEntry {
+                stamp,
+                result: result.clone(),
+            },
+        );
+    }
+    result
 }
 
 fn open_embedder_unchecked(path: &Path, dims: u32) -> Result<Loaded, String> {
     let opts = OpenOptions {
         verify_checksum: true,
-        max_tokens: 256,
+        max_tokens: MAX_TOKENS,
     };
     let loaded = match dims {
         256 => Loaded::D256(Arc::new(
@@ -111,71 +341,107 @@ fn open_embedder_unchecked(path: &Path, dims: u32) -> Result<Loaded, String> {
     Ok(loaded)
 }
 
-fn load_cached(raw_path: &str) -> Result<Loaded, String> {
+fn normalized_path(raw_path: &str) -> Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         return Err("set model file first".to_string());
     }
-    let path = expand_path(trimmed);
-    let meta = std::fs::metadata(&path).map_err(|e| format!("local embedding model: {e}"))?;
+    Ok(expand_path(trimmed))
+}
+
+fn fresh_cached(path: &Path) -> Option<ModelHandle> {
+    let map = cache_lock();
+    map.get(path)
+        .filter(|h| h.checked_at.elapsed() < REFRESH_INTERVAL)
+        .cloned()
+}
+
+fn load_blocking(path: PathBuf) -> Result<ModelHandle, String> {
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            cache_lock().remove(&path);
+            return Err(format!("local embedding model: {e}"));
+        }
+    };
     if !meta.is_file() {
+        cache_lock().remove(&path);
         return Err("local embedding model: not a file".to_string());
     }
-    let stamp = (meta.modified().ok(), meta.len());
-    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    if let Ok(mut map) = cache().lock() {
-        if let Some(entry) = map.get(&key) {
-            if entry.stamp == stamp {
-                return Ok(entry.loaded.clone());
-            }
+    let stamp = stamp_of(&meta);
+    let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let (dims, header_crc) = match read_header(&path) {
+        Ok(header) => header,
+        Err(e) => {
+            cache_lock().remove(&path);
+            set_validation_error(&canonical, stamp, e.clone());
+            return Err(e);
         }
-        let dims = read_header_dims(&path)?;
-        let loaded = open_embedder_unchecked(&path, dims)?;
-        map.insert(
-            key,
-            CacheEntry {
-                stamp,
-                loaded: loaded.clone(),
-            },
-        );
-        Ok(loaded)
-    } else {
-        let dims = read_header_dims(&path)?;
-        open_embedder_unchecked(&path, dims)
+    };
+    let previous = {
+        let map = cache_lock();
+        map.get(&path).cloned()
+    };
+    if let Some(prev) = previous {
+        if prev.stamp == stamp && prev.canonical == canonical && prev.header_crc == header_crc {
+            let handle = ModelHandle {
+                checked_at: Instant::now(),
+                ..prev
+            };
+            insert_handle(path, handle.clone());
+            return Ok(handle);
+        }
+    }
+    let result = open_embedder_unchecked(&path, dims).map(|loaded| {
+        let version = model_version(&canonical, &stamp, header_crc);
+        ModelHandle {
+            loaded,
+            checked_at: Instant::now(),
+            version,
+            stamp,
+            header_crc,
+            canonical: canonical.clone(),
+        }
+    });
+    match result {
+        Ok(handle) => {
+            insert_handle(path, handle.clone());
+            Ok(handle)
+        }
+        Err(e) => {
+            // Forget any previously cached model for this path and surface the
+            // full-load error in the UI's cached validation status too.
+            cache_lock().remove(&path);
+            set_validation_error(&canonical, stamp, e.clone());
+            Err(e)
+        }
     }
 }
 
+/// Resolve a local model handle for async callers.
+///
+/// Cache hits are a cheap map lookup with no filesystem access. On a cold
+/// cache (or once per [`REFRESH_INTERVAL`]) the metadata/layout/checksum work
+/// runs on a blocking worker; the returned handle embeds purely in memory.
+pub async fn resolve(raw_path: &str) -> Result<ModelHandle, String> {
+    let path = normalized_path(raw_path)?;
+    if let Some(handle) = fresh_cached(&path) {
+        return Ok(handle);
+    }
+    tokio::task::spawn_blocking(move || load_blocking(path))
+        .await
+        .map_err(|e| format!("local embedding task: {e}"))?
+}
+
 /// Embed texts with a local `.m2v` model. Returned vectors are L2-normalized.
+#[cfg(test)]
 pub fn embed_texts(path: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let loaded = load_cached(path)?;
-    let mut out = Vec::with_capacity(texts.len());
-    match loaded {
-        Loaded::D256(e) => {
-            for text in texts {
-                let mut v = [0f32; 256];
-                e.embed_into(text, &mut v);
-                out.push(v.to_vec());
-            }
-        }
-        Loaded::D384(e) => {
-            for text in texts {
-                let mut v = [0f32; 384];
-                e.embed_into(text, &mut v);
-                out.push(v.to_vec());
-            }
-        }
-        Loaded::D512(e) => {
-            for text in texts {
-                let mut v = [0f32; 512];
-                e.embed_into(text, &mut v);
-                out.push(v.to_vec());
-            }
-        }
-    }
-    Ok(out)
+    let path = normalized_path(path)?;
+    let handle = load_blocking(path)?;
+    Ok(handle.embed_vecs(texts))
 }
 
 #[cfg(test)]
@@ -385,6 +651,61 @@ mod tests {
         assert!(validate(path.to_str().unwrap())
             .unwrap_err()
             .contains("unsupported local embedding dimensions: 64"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_handle_embeds_inline_and_reloads_on_change() {
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-localembed-resolve-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.m2v");
+        write_m2v(&path, 256);
+        let raw = path.to_str().unwrap();
+        assert_eq!(validate(raw).unwrap().dims, 256);
+        let h1 = resolve(raw).await.unwrap();
+        let v1 = h1.version();
+        assert_eq!(h1.canonical_path(), std::fs::canonicalize(&path).unwrap());
+        let h2 = resolve(raw).await.unwrap();
+        assert_eq!(h2.version(), v1, "fresh cache hit keeps the same handle");
+        let arcs = h2.embed_arcs(&["hello world", "foo"]);
+        assert_eq!(arcs.len(), 2);
+        assert_eq!(arcs[0].len(), 256);
+        assert_eq!(h2.embed_vecs(&["hello world"])[0].len(), 256);
+
+        // Replacing the file invalidates validation and the cached handle, and
+        // changes the embedding-cache-scope version.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        write_m2v(&path, 384);
+        assert_eq!(validate(raw).unwrap().dims, 384);
+        let h3 = resolve(raw).await.unwrap();
+        assert_ne!(h3.version(), v1);
+        assert_eq!(h3.embed_vecs(&["hello world"])[0].len(), 384);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn corrupt_payload_fails_once_on_load_and_reports_in_validate() {
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-localembed-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.m2v");
+        write_m2v(&path, 256);
+        let raw = path.to_str().unwrap();
+        assert!(validate(raw).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
+        // Header/stat validation stays cheap; the full CRC check happens on load.
+        assert!(validate(raw).is_ok());
+        let load_err = match resolve(raw).await {
+            Ok(_) => panic!("corrupt model should fail to load"),
+            Err(e) => e,
+        };
+        assert!(load_err.contains("local embedding model"), "{load_err}");
+        assert_eq!(validate(raw).unwrap_err(), load_err);
         let _ = std::fs::remove_dir_all(dir);
     }
 

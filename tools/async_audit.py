@@ -83,6 +83,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/preset.rs", "std::sync::Mutex", "preset list metadata-fingerprint cache (lock dropped before reload)"),
     ("src/sysprompt.rs", "std::sync::Mutex", "load_all (size, mtime) cache (lock dropped before reload)"),
     ("src/embeddings.rs", "std::sync::Mutex", "embedding vector cache (short sections, never across await)"),
+    ("src/localembed.rs", "std::sync::Mutex", "local model/validation metadata caches (short sections, lock dropped before model open/IO)"),
     # std::sync::mpsc: the two bounded worker pools' queues.
     ("src/services.rs", "std::sync::mpsc", "StoreWorker job queues"),
     ("src/services/worker.rs", "std::sync::mpsc", "StoreWorker job queues"),

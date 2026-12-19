@@ -185,7 +185,8 @@ or **Local** (a user-supplied Model2Vec `.m2v` file; tarpi never downloads
 models). Below it, the **Lorebooks** and **Vector memory** groups each pick one
 added connection with a `< >` selector.
 Local runs pure Rust, including on ARMv7 Linux and Termux ARMv7, and needs no
-embedding service.
+embedding service (AVX2+FMA on x86_64, NEON on aarch64, scalar fallback on
+32-bit ARMv7).
 
 Make a `.m2v` from a local Model2Vec model directory (`model.safetensors` +
 `tokenizer.json`, downloaded by you) with:
@@ -197,8 +198,11 @@ tarpi m2v convert <model-dir> <output.m2v> [--verify] [--split-camel] [--force]
 Then in `/embedding`: press `n` → **Local**, set **Model file** to the `.m2v`
 path, and choose that connection for Lorebooks and/or Vector memory with
 `< >`. Supported local dimensions: 256, 384, 512; `.m2v` v1 requires a
-WordPiece tokenizer with ≤ 65,535 vocabulary rows. Model files are local to
-each device and are not synced by `serve` / `connect`.
+WordPiece tokenizer with ≤ 65,535 vocabulary rows and pools up to 512 tokens
+per input. The converter memory-maps the source safetensors and quantizes row
+by row, rejects unsupported dtypes/dimensions/tokenizer/config combinations,
+and with `--verify` checks both token IDs and source-vector cosine parity.
+Model files are local to each device and are not synced by `serve` / `connect`.
 
 Recommended models (model cards/licenses are on the linked pages; tarpi does
 not fetch them):

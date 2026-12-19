@@ -288,7 +288,6 @@ impl Tui {
         self.cancel_test();
         self.emb = next;
         self.cur = self.cur.min(self.emb.connections.len().saturating_sub(1));
-        self.refresh_local_status();
         Ok(())
     }
 
@@ -362,6 +361,7 @@ impl Tui {
         self.cur = next.connections.len() - 1;
         self.apply(next);
         self.status = Some(("new connection added".to_string(), false));
+        self.refresh_local_status();
         self.rebuild_rows();
         self.sel = self
             .connection_row(self.cur)
@@ -388,6 +388,7 @@ impl Tui {
         self.cur = self.cur.min(next.connections.len().saturating_sub(1));
         self.apply(next);
         self.status = Some((format!("deleted '{}'", gone.name), false));
+        self.refresh_local_status();
         self.rebuild_rows();
         self.sel = if self.emb.connections.is_empty() {
             self.first_selectable()
@@ -445,7 +446,7 @@ impl Tui {
             Field::ApiKey => "Optional bearer token for a hosted embeddings endpoint. Leave empty for local servers. Enter edits it.",
             Field::Model => "The embedding model name sent to the endpoint, for example nomic-embed-text, intfloat/e5-large-v2 or qwen/qwen3-embedding-8b. Enter edits it.",
             Field::ModelPath => "Path to a user-supplied .m2v Model2Vec model file (~ is expanded). tarpi does not download models; convert a Model2Vec model with: tarpi m2v convert <model-dir> <out.m2v>. Enter edits it.",
-            Field::ModelStatus => "Local model file check: ready shows dimensions and size; invalid shows the load/checksum error. Press t to test the connection.",
+            Field::ModelStatus => "Local model file check: ready shows dimensions and size (header check); the full layout/checksum is verified when the model is loaded or tested with t.",
             Field::Enabled => "On: match lorebook entries by meaning through the selected connection, alongside their normal keys. Off: keyword matching only. Left / Right switches it.",
             Field::LoreConn => "Connection used for Lorebooks. Left / Right cycles through the added connections (no manual input).",
             Field::Query => "Latest message: embed the latest chat message (continue uses the assistant message being continued; empty send uses the last character message). Recent window: use the older scan-depth window fallback. Left / Right switches it.",
@@ -990,10 +991,8 @@ impl Tui {
                 };
                 match self.updated(field, &text) {
                     Ok(next) => {
-                        let next_local_path =
-                            next.connections.get(self.cur).map(|c| c.model_path.clone());
                         self.apply(next);
-                        if field == Field::ModelPath || next_local_path.is_some() {
+                        if field == Field::ModelPath {
                             self.refresh_local_status();
                         }
                         if matches!(self.modal, Modal::EditConnection { .. }) {

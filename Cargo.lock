@@ -2047,6 +2047,7 @@ dependencies = [
  "image",
  "libc",
  "m2v",
+ "memmap2",
  "pulldown-cmark",
  "ratatui",
  "regex",

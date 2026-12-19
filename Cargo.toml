@@ -16,6 +16,7 @@ chrono = "0.4"
 crc32fast = "1"
 half = "2"
 m2v = "0.10"
+memmap2 = "0.9"
 safetensors = "0.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 clap = { version = "4", features = ["derive", "env"] }

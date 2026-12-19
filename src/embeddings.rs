@@ -692,17 +692,27 @@ struct CacheKey {
 struct RoleSpec {
     kind: ConnectionKind,
     endpoint: String,
-    model_path: String,
     model: String,
     api_key: String,
     timeout_ms: u64,
     prefix: String,
     input_type: Option<&'static str>,
     scope: CacheKey,
+    local_handle: Option<crate::localembed::ModelHandle>,
 }
 
 impl RoleSpec {
+    #[cfg(test)]
     fn new(cfg: &EmbeddingConfig, target: EmbedTarget, role: EmbedRole) -> RoleSpec {
+        Self::build(cfg, target, role, None)
+    }
+
+    fn build(
+        cfg: &EmbeddingConfig,
+        target: EmbedTarget,
+        role: EmbedRole,
+        local: Option<&crate::localembed::ModelHandle>,
+    ) -> RoleSpec {
         let conn = cfg.scope_connection(target);
         let kind = conn.map(|c| c.kind).unwrap_or(ConnectionKind::Api);
         let connection_id = conn.map(|c| c.id.clone()).unwrap_or_default();
@@ -732,11 +742,19 @@ impl RoleSpec {
         let prefix = role_prefix_for(cfg, kind, &model, role);
         let input_type = role_input_type_for(cfg, conn, url, &model, role);
         let kind_label = kind.label();
+        let canonical_path = local
+            .map(|h| h.canonical_path().to_string_lossy().into_owned())
+            .unwrap_or_default();
         let endpoint_or_path = if kind == ConnectionKind::Local {
-            model_path.as_str()
+            if canonical_path.is_empty() {
+                model_path.as_str()
+            } else {
+                canonical_path.as_str()
+            }
         } else {
             endpoint.as_str()
         };
+        let local_version = local.map(|h| h.version().to_string()).unwrap_or_default();
         let parts = [
             kind_label,
             connection_id.as_str(),
@@ -745,6 +763,7 @@ impl RoleSpec {
             role.label(),
             input_type.unwrap_or(""),
             prefix.as_str(),
+            local_version.as_str(),
         ];
         let scope = CacheKey {
             scope: hash_parts(&parts, FNV_OFFSET),
@@ -754,13 +773,13 @@ impl RoleSpec {
         RoleSpec {
             kind,
             endpoint,
-            model_path,
             model,
             api_key: api_key.trim().to_string(),
             timeout_ms,
             prefix,
             input_type,
             scope,
+            local_handle: local.cloned(),
         }
     }
 
@@ -770,6 +789,20 @@ impl RoleSpec {
             ..self.scope
         }
     }
+}
+
+async fn role_spec(
+    cfg: &EmbeddingConfig,
+    target: EmbedTarget,
+    role: EmbedRole,
+) -> Result<RoleSpec, String> {
+    let local = match cfg.scope_connection(target) {
+        Some(c) if c.kind == ConnectionKind::Local => {
+            Some(crate::localembed::resolve(&c.model_path).await?)
+        }
+        _ => None,
+    };
+    Ok(RoleSpec::build(cfg, target, role, local.as_ref()))
 }
 
 struct CacheEntry {
@@ -1229,6 +1262,16 @@ pub async fn calibrate(
     probe: Option<&EmbeddingProbe>,
 ) -> Result<EmbeddingTestResult, String> {
     let Some(conn) = cfg.lore_connection() else {
+        if cfg
+            .lorebooks
+            .connection
+            .trim()
+            .eq_ignore_ascii_case(CONNECTION_OFF)
+        {
+            return Err(
+                "embedding connection is off: select a connection in /embedding first".to_string(),
+            );
+        }
         return Err("add an embedding connection in /embedding first".to_string());
     };
     match conn.kind {
@@ -1723,7 +1766,7 @@ async fn embed_cached(
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let spec = RoleSpec::new(cfg, target, role);
+    let spec = role_spec(cfg, target, role).await?;
     let mut out: Vec<Option<Arc<[f32]>>> = vec![None; texts.len()];
     let mut miss_texts: Vec<&str> = Vec::new();
     let mut key_to_miss: HashMap<CacheKey, usize> = HashMap::new();
@@ -1745,14 +1788,30 @@ async fn embed_cached(
         }
     }
     if !miss_texts.is_empty() {
-        let got = embed_texts_spec(http, &spec, &miss_texts).await?;
-        if got.len() != miss_texts.len() {
+        let vectors: Vec<Arc<[f32]>> = if spec.kind == ConnectionKind::Local {
+            let handle = spec
+                .local_handle
+                .clone()
+                .ok_or_else(|| "local model not resolved".to_string())?;
+            if spec.prefix.is_empty() {
+                handle.embed_arcs(&miss_texts)
+            } else {
+                let prepared: Vec<Cow<'_, str>> = miss_texts
+                    .iter()
+                    .map(|text| Cow::Owned(format!("{}{}", spec.prefix, text)))
+                    .collect();
+                let refs: Vec<&str> = prepared.iter().map(Cow::as_ref).collect();
+                handle.embed_arcs(&refs)
+            }
+        } else {
+            let got = embed_texts_spec(http, &spec, &miss_texts).await?;
+            got.into_iter()
+                .map(|v| Arc::<[f32]>::from(v.into_boxed_slice()))
+                .collect()
+        };
+        if vectors.len() != miss_texts.len() {
             return Err("embedding response missing".to_string());
         }
-        let vectors: Vec<Arc<[f32]>> = got
-            .into_iter()
-            .map(|v| Arc::<[f32]>::from(v.into_boxed_slice()))
-            .collect();
         for (key, m) in key_to_miss {
             let vector = vectors
                 .get(m)
@@ -1791,19 +1850,12 @@ async fn embed_texts_spec(
         })
         .collect();
     if spec.kind == ConnectionKind::Local {
-        let path = spec.model_path.clone();
-        let texts: Vec<String> = prepared.iter().map(|t| t.to_string()).collect();
-        return tokio::task::spawn_blocking(move || {
-            let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-            crate::localembed::embed_texts(&path, &refs)
-        })
-        .await
-        .map_err(|e| {
-            format!(
-                "local embedding task {}",
-                crate::services::describe_join_failure(e)
-            )
-        })?;
+        let handle = spec
+            .local_handle
+            .clone()
+            .ok_or_else(|| "local model not resolved".to_string())?;
+        let refs: Vec<&str> = prepared.iter().map(Cow::as_ref).collect();
+        return Ok(handle.embed_vecs(&refs));
     }
     let timeout = Duration::from_millis(spec.timeout_ms.clamp(100, 120_000));
     let mut out = Vec::with_capacity(prepared.len());
@@ -1855,7 +1907,7 @@ async fn embed_texts_role(
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let spec = RoleSpec::new(cfg, target, role);
+    let spec = role_spec(cfg, target, role).await?;
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     embed_texts_spec(http, &spec, &refs).await
 }
@@ -2632,6 +2684,14 @@ mod tests {
             .await
             .unwrap_err()
             .contains("model file"));
+        // An explicit `off` selection gets a specific message instead of
+        // telling the user to add a connection.
+        let mut off = EmbeddingConfig::default();
+        off.connections = vec![local_conn("c1", "Local", "/tmp/m.m2v")];
+        off.lorebooks.connection = CONNECTION_OFF.to_string();
+        let err = calibrate(&services, &off, None).await.unwrap_err();
+        assert!(err.contains("off"), "{err}");
+        assert!(err.contains("select a connection"), "{err}");
     }
 
     #[tokio::test]
@@ -3133,6 +3193,24 @@ mod tests {
         let spec_a = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
         let spec_b = RoleSpec::new(&other, EmbedTarget::Lorebooks, EmbedRole::Query);
         assert_ne!(spec_a.scope, spec_b.scope);
+        // Two path spellings of the same model file share one cache scope.
+        let alias = dir.join(".").join("tiny.m2v");
+        let h1 = crate::localembed::resolve(path.to_str().unwrap())
+            .await
+            .unwrap();
+        let h2 = crate::localembed::resolve(alias.to_str().unwrap())
+            .await
+            .unwrap();
+        let mut alias_cfg = cfg.clone();
+        alias_cfg.connections[0].model_path = alias.to_string_lossy().into_owned();
+        let base = RoleSpec::build(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query, Some(&h1));
+        let aliased = RoleSpec::build(
+            &alias_cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            Some(&h2),
+        );
+        assert_eq!(base.scope, aliased.scope);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3195,7 +3273,6 @@ mod tests {
         let mem = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
         assert_eq!(mem.kind, ConnectionKind::Local);
         assert_eq!(mem.input_type, None);
-        assert_eq!(mem.model_path, "/tmp/m.m2v");
         assert_eq!(mem.endpoint, "");
         assert_eq!(mem.prefix, "");
         assert_ne!(lore.scope, mem.scope);
