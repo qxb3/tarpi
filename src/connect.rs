@@ -1231,6 +1231,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         if cli.migrate {
             let stats = crate::gitsync::migrate_with_config(&cfg).await?;
             crate::gitsync::print_migrated(&stats);
+            crate::gitsync::print_warnings(sync.git.clean_api_keys, sync.git.public);
             return Ok(ConnectRun::Done);
         }
         let session = crate::gitsync::start_session(services.clone(), &cfg, true, true).await?;

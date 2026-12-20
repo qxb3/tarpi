@@ -252,6 +252,29 @@ pub fn sc_git_sync_cli_storage() {
         "--pull delivered A-PULL.json to B",
     );
 
+    // A local delete uploads a remote delete; the other device removes it.
+    std::fs::remove_file(cb.join("characters/A-PULL.json")).unwrap();
+    let (rc, out, err) = run_cli(&["git-sync", "--push"], &xb);
+    check(
+        rc == 0 && out.contains("deleted"),
+        &format!(
+            "--push reports a deletion ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        !git_names(&remote).contains("characters/A-PULL.json"),
+        "--push removed the deleted file from remote",
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--pull"], &xa);
+    check(
+        rc == 0 && out.contains("deleted") && !ca.join("characters/A-PULL.json").exists(),
+        &format!(
+            "--pull removed the remotely deleted file ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+
     // Migrate on a fresh device: downloads files, exits, no chat screen.
     let (xm, cm) = fixture::make_xdg("gitcli-m", 4, None::<fn(&Path)>);
     write_config(
@@ -399,6 +422,51 @@ pub fn sc_git_sync_conflicts_and_api_optin() {
     check(
         !git_show(&remote, "api.yaml").contains("A-UPLOADED-KEY"),
         "B pushed the cleaned api.yaml back to the repository",
+    );
+
+    // Toggling clean_api_keys on the same unchanged local API file must
+    // rehash its cached blob instead of reusing the previous mode's OID.
+    write_config(
+        &cb,
+        &git_config(
+            "git",
+            &remote,
+            "chat, system, api",
+            "    clean_api_keys: false\n",
+        ),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xb);
+    check(
+        rc == 0 && out.contains("uploaded") && out.contains("clean_api_keys is false"),
+        &format!(
+            "toggling clean_api_keys false pushes raw keys ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        git_show(&remote, "api.yaml").contains("B-OWN-API"),
+        "toggled raw mode uploaded B's key",
+    );
+    write_config(
+        &cb,
+        &git_config(
+            "git",
+            &remote,
+            "chat, system, api",
+            "    clean_api_keys: true\n",
+        ),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xb);
+    check(
+        rc == 0 && out.contains("uploaded"),
+        &format!(
+            "toggling clean_api_keys true pushes cleaned again ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        !git_show(&remote, "api.yaml").contains("B-OWN-API"),
+        "toggled clean mode removed the raw key from the repository again",
     );
 }
 

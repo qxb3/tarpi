@@ -93,6 +93,7 @@ ALLOW: list[tuple[str, str, str]] = [
     # External commands: only as External-lane blocking jobs.
     ("src/clipboard.rs", "process::Command", "clipboard tools, External lane with timeout"),
     ("src/gitsync.rs", "process::Command", "system git plumbing runs only inside blocking Git sync bodies / CLI before the loop"),
+    ("src/gitsync.rs", "std::thread", "scoped stdin writer in blocking git exec prevents pipe deadlocks; joined before return"),
     # tokio::spawn: no production entries remain — generation/import run
     # as session jobs, connect's loops as supervised service tasks
     # (AbortHandles kept by their owners). Test-only spawns are excluded

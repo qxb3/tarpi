@@ -132,7 +132,7 @@ impl<'de> Deserialize<'de> for SyncSection {
                 }
                 other => {
                     return Err(D::Error::custom(format!(
-                        "sync: unknown key `{other}` (expected use, server, git, or legacy serve_url/serve_trust_all/encrypted/items)"
+                        "sync: unknown key `{other}` (expected use, server, git, or legacy serve_url/serve_trust_all/encrypted/clean_api_keys/items)"
                     )))
                 }
             }
@@ -1216,7 +1216,7 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn valid_git_branch(s: &str) -> bool {
+pub(crate) fn valid_git_branch(s: &str) -> bool {
     let t = s.trim();
     !t.is_empty()
         && t == s
@@ -1230,6 +1230,9 @@ fn valid_git_branch(s: &str) -> bool {
         && !t
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+        && t.split('/').all(|c| {
+            !c.is_empty() && !c.starts_with('.') && !c.ends_with('.') && !c.ends_with(".lock")
+        })
 }
 
 fn valid_git_path(s: &str) -> bool {
@@ -1561,6 +1564,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("sync.git.branch"), "{err}");
+        for bad in [".hidden", "foo.lock", "a/.b"] {
+            let err = parse_text(&format!(
+                "sync:\n  git:\n    remote: x\n    branch: \"{bad}\"\n"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("sync.git.branch"), "{bad}: {err}");
+        }
         let err = parse_text("sync:\n  git:\n    remote: x\n    path: \"../escape\"\n")
             .unwrap_err()
             .to_string();

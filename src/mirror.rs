@@ -291,15 +291,77 @@ pub fn is_api_key_file(rel: &str) -> bool {
 
 /// Remove API key values from a shared YAML file (every `api_key` /
 /// `*_api_key` field becomes an empty string), preserving the rest of the
-/// configuration. Unparseable bytes are returned unchanged.
+/// configuration. If the YAML cannot be parsed, redact obvious API-key fields
+/// line-wise instead of leaking them unchanged.
 pub fn clean_api_keys_bytes(bytes: &[u8]) -> Vec<u8> {
     let Ok(mut value) = serde_yaml::from_slice::<serde_yaml::Value>(bytes) else {
-        return bytes.to_vec();
+        return redact_unparseable_api_keys(bytes);
     };
     clean_api_keys_value(&mut value);
     serde_yaml::to_string(&value)
         .map(String::into_bytes)
-        .unwrap_or_else(|_| bytes.to_vec())
+        .unwrap_or_else(|_| redact_unparseable_api_keys(bytes))
+}
+
+/// Find the byte index of a `:` after an `api_key` / `*_api_key` field on a
+/// line, allowing JSON-style quotes around the key.
+fn api_key_colon(line: &str) -> Option<usize> {
+    for (idx, _) in line.match_indices("api_key") {
+        let before = line[..idx].chars().next_back();
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') {
+            continue;
+        }
+        let mut pos = idx + "api_key".len();
+        while line[pos..].starts_with([' ', '\t']) {
+            pos += 1;
+        }
+        if let Some(rest) = line[pos..].strip_prefix(['"', '\'']) {
+            pos = line.len() - rest.len();
+            while line[pos..].starts_with([' ', '\t']) {
+                pos += 1;
+            }
+        }
+        if line[pos..].starts_with(':') {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn redact_unparseable_api_keys(bytes: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    let mut block_indent: Option<usize> = None;
+    for raw in text.split_inclusive('\n') {
+        let nl = if raw.ends_with("\r\n") {
+            "\r\n"
+        } else if raw.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let line = raw.strip_suffix(nl).unwrap_or(raw);
+        let leading = line.len() - line.trim_start().len();
+        if let Some(indent) = block_indent {
+            if leading > indent {
+                continue;
+            }
+            block_indent = None;
+        }
+        let Some(colon) = api_key_colon(line) else {
+            out.push_str(raw);
+            continue;
+        };
+        let after = line[colon + 1..].trim_start();
+        let block = after.starts_with('|') || after.starts_with('>');
+        out.push_str(&line[..=colon]);
+        out.push_str(" ''");
+        out.push_str(nl);
+        if block && !nl.is_empty() {
+            block_indent = Some(leading);
+        }
+    }
+    out.into_bytes()
 }
 
 fn clean_api_keys_value(value: &mut serde_yaml::Value) {
@@ -412,7 +474,7 @@ fn connection_api_keys(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Val
 /// stripped first.
 pub fn merge_api_keys(local: Option<&[u8]>, remote: &[u8]) -> Vec<u8> {
     let Ok(mut remote_val) = serde_yaml::from_slice::<serde_yaml::Value>(remote) else {
-        return remote.to_vec();
+        return clean_api_keys_bytes(remote);
     };
     clean_api_keys_value(&mut remote_val);
     let local_val = local.and_then(|b| serde_yaml::from_slice::<serde_yaml::Value>(b).ok());
@@ -504,8 +566,39 @@ pub fn backup_to_conflict(path: &Path) -> Result<std::path::PathBuf> {
     Ok(copy)
 }
 
+fn existing_conflict_copy(path: &Path, bytes: &[u8]) -> Option<std::path::PathBuf> {
+    let parent = path.parent()?;
+    let name = path.file_name()?.to_str()?;
+    let prefix = format!("{name}.conflict-");
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if !file_name.starts_with(&prefix) {
+            continue;
+        }
+        let candidate = entry.path();
+        let Ok(meta) = std::fs::metadata(&candidate) else {
+            continue;
+        };
+        if meta.is_file()
+            && meta.len() == bytes.len() as u64
+            && std::fs::read(&candidate).ok().as_deref() == Some(bytes)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Write bytes (a remote losing version) beside `path` as a conflict copy.
+/// If an identical conflict copy already exists (for example a push raced and
+/// the round is retried), reuse it instead of making duplicates.
 pub fn write_conflict_copy(path: &Path, bytes: &[u8]) -> Result<std::path::PathBuf> {
+    if let Some(existing) = existing_conflict_copy(path, bytes) {
+        return Ok(existing);
+    }
     let copy = conflict_path(path);
     write_atomic(&copy, bytes, None)?;
     Ok(copy)
@@ -1319,6 +1412,24 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .contains(".conflict-"));
+
+        // Writing the same remote losing bytes twice (a retried push conflict)
+        // reuses the existing conflict copy; different bytes get a new one.
+        let w1 = write_conflict_copy(&file, b"same").unwrap();
+        let w2 = write_conflict_copy(&file, b"same").unwrap();
+        assert_eq!(w1, w2);
+        let w3 = write_conflict_copy(&file, b"different").unwrap();
+        assert_ne!(w1, w3);
+        let count = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("api.yaml.conflict-")
+            })
+            .count();
+        assert_eq!(count, 3, "c1 plus two distinct content copies");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1352,6 +1463,31 @@ mod tests {
         assert!(text.contains("MEMORY-LOCAL"), "{text}");
         assert!(!text.contains("LEGACY-REMOTE"), "{text}");
         assert!(!text.contains("MEMORY-REMOTE"), "{text}");
+    }
+
+    #[test]
+    fn unparseable_api_yaml_is_redacted_instead_of_leaked() {
+        let broken =
+            b"connections:\n  - name: openai\n    api_key: STILL-SECRET\n    params: [broken\n";
+        let cleaned = clean_api_keys_bytes(broken);
+        let text = String::from_utf8(cleaned.clone()).unwrap();
+        assert!(!text.contains("STILL-SECRET"), "{text}");
+        assert!(text.contains("api_key: ''"), "{text}");
+
+        let json_like = b"{\"name\": \"x\", \"api_key\": \"FLOW-SECRET\", \"url\": \"http://x\"";
+        let text = String::from_utf8(clean_api_keys_bytes(json_like)).unwrap();
+        assert!(!text.contains("FLOW-SECRET"), "{text}");
+
+        let block = b"connections:\n  - name: x\n    api_key: |\n      LINE-SECRET\n      MORE-SECRET\n    url: http://x\n";
+        let text = String::from_utf8(clean_api_keys_bytes(block)).unwrap();
+        assert!(!text.contains("LINE-SECRET"), "{text}");
+        assert!(!text.contains("MORE-SECRET"), "{text}");
+        assert!(text.contains("url: http://x"), "{text}");
+
+        // A malformed remote copy must not pass raw keys through the merge path.
+        let merged = merge_api_keys(None, json_like);
+        let text = String::from_utf8(merged).unwrap();
+        assert!(!text.contains("FLOW-SECRET"), "{text}");
     }
 
     #[test]

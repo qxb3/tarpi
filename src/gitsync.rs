@@ -110,6 +110,10 @@ struct BlobCache {
     mtime: u64,
     fnv: String,
     blob: String,
+    /// Whether this blob was hashed after cleaning API keys. The same local
+    /// file has a different blob OID when `clean_api_keys` changes.
+    #[serde(default)]
+    cleaned: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,6 +122,15 @@ struct SyncState {
     version: u32,
     #[serde(default)]
     remote_commit: Option<String>,
+    /// The provider identity this state belongs to. If the configured remote,
+    /// branch or path changes, the old base map must not be applied to the new
+    /// repository (it would look like mass deletion or bogus conflicts).
+    #[serde(default)]
+    remote: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    prefix: Option<String>,
     /// Last agreed path → Git blob OID (what both sides had at the last sync).
     #[serde(default)]
     base: HashMap<String, String>,
@@ -127,7 +140,7 @@ struct SyncState {
 }
 
 fn state_version() -> u32 {
-    1
+    2
 }
 
 impl Default for SyncState {
@@ -135,6 +148,9 @@ impl Default for SyncState {
         SyncState {
             version: state_version(),
             remote_commit: None,
+            remote: None,
+            branch: None,
+            prefix: None,
             base: HashMap::new(),
             blobs: HashMap::new(),
         }
@@ -173,19 +189,7 @@ fn load_state(cache_dir: &Path) -> SyncState {
 }
 
 fn valid_branch(s: &str) -> bool {
-    let t = s.trim();
-    !t.is_empty()
-        && t == s
-        && !t.starts_with('-')
-        && !t.starts_with('/')
-        && !t.ends_with('/')
-        && !t.ends_with('.')
-        && !t.contains("..")
-        && !t.contains("@{")
-        && !t.contains("//")
-        && !t
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+    config::valid_git_branch(s)
 }
 
 fn valid_prefix(s: &str) -> bool {
@@ -260,6 +264,37 @@ fn auth_env(gc: &GitSyncConfig, cache_dir: &Path) -> Result<Vec<(String, String)
         other => bail!("sync.git.auth: expected auto, ssh, token or helper, got `{other}`"),
     }
     Ok(env)
+}
+
+/// Where the bare cache and sync state live. The default data folder keeps
+/// the documented `remote/git/`; other data roots (for example a `connect`
+/// server copy that also uses Git alongside the server provider) get their own
+/// cache so their base maps and blob objects never mix.
+fn cache_dir_for(local: &Path, root: &Path) -> PathBuf {
+    if root == local {
+        local.join("remote").join("git")
+    } else {
+        let key = hash_bytes(root.to_string_lossy().as_bytes());
+        local.join("remote").join(format!("git-{key}"))
+    }
+}
+
+pub fn print_warnings(clean_api_keys: bool, public: bool) {
+    if !clean_api_keys {
+        println!("warning: sync.git.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are synced into the repository");
+    }
+    if public {
+        println!("warning: sync.git.public is true; chats and settings are plaintext and permanent in Git history");
+    }
+}
+
+fn eprint_warnings(clean_api_keys: bool, public: bool) {
+    if !clean_api_keys {
+        eprintln!("warning: sync.git.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are synced into the repository");
+    }
+    if public {
+        eprintln!("warning: sync.git.public is true; chats and settings are plaintext and permanent in Git history");
+    }
 }
 
 fn is_non_fast_forward(text: &str) -> bool {
@@ -397,10 +432,31 @@ impl GitClient {
             }
         }
         let mut state = load_state(&cache_dir);
+        if state.version < state_version() {
+            // Blob cache entries from an older state format may lack the
+            // cleaning flag; rehash local files once (the base map stays).
+            state.blobs.clear();
+            state.version = state_version();
+        }
         if newly_created {
             // Blob objects from an older cache are gone; rehash local files next round.
             state.blobs.clear();
         }
+        let legacy_identity =
+            state.remote.is_none() && state.branch.is_none() && state.prefix.is_none();
+        let identity_changed = !legacy_identity
+            && (state.remote.as_deref() != Some(remote.as_str())
+                || state.branch.as_deref() != Some(gc.branch.as_str())
+                || state.prefix != gc.path);
+        if identity_changed {
+            // Different remote/branch/path: keep the local blob cache (Git blob
+            // OIDs don't depend on the path) but forget the old shared base.
+            state.base.clear();
+            state.remote_commit = None;
+        }
+        state.remote = Some(remote.clone());
+        state.branch = Some(gc.branch.clone());
+        state.prefix = gc.path.clone();
         let env = auth_env(gc, &cache_dir)?;
         let scanner = Arc::new(Mutex::new(Scanner::new(root.clone(), scope)));
         Ok(GitClient {
@@ -474,14 +530,30 @@ impl GitClient {
                 args.first().unwrap_or(&"")
             )
         })?;
+        let wait = |child: std::process::Child| {
+            child
+                .wait_with_output()
+                .with_context(|| format!("waiting for git {}", args.first().unwrap_or(&"")))
+        };
         if let Some(data) = input {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(data);
-            }
+            let Some(mut stdin) = child.stdin.take() else {
+                bail!("git {} stdin was not piped", args.first().unwrap_or(&""));
+            };
+            // Feed stdin while draining stdout/stderr: a large batch (for
+            // example many files fetched with `cat-file --batch`) can fill the
+            // child's stdout pipe before all of stdin is written. Waiting until
+            // after write_all would deadlock both processes.
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || {
+                    let _ = stdin.write_all(data);
+                });
+                let out = wait(child);
+                let _ = writer.join();
+                out
+            })
+        } else {
+            wait(child)
         }
-        child
-            .wait_with_output()
-            .with_context(|| format!("waiting for git {}", args.first().unwrap_or(&"")))
     }
 
     fn exec_ok(
@@ -611,8 +683,11 @@ impl GitClient {
             };
             let meta =
                 std::str::from_utf8(&chunk[..tab]).context("malformed git ls-tree metadata")?;
-            let raw_path = std::str::from_utf8(&chunk[tab + 1..])
-                .context("malformed git tree path (not UTF-8)")?;
+            let Ok(raw_path) = std::str::from_utf8(&chunk[tab + 1..]) else {
+                // A non-UTF-8 path cannot be one of tarpi's shared files;
+                // leave it alone in the tree rather than failing the sync.
+                continue;
+            };
             let mut parts = meta.split_whitespace();
             let mode = parts.next().unwrap_or("");
             let kind = parts.next().unwrap_or("");
@@ -674,8 +749,13 @@ impl GitClient {
         let mut local_fnv: HashMap<String, String> = HashMap::new();
         for e in found {
             local_fnv.insert(e.path.clone(), e.hash.clone());
+            let expected_cleaned = self.clean_api_keys && is_api_key_file(&e.path);
             if let Some(c) = self.state.blobs.get(&e.path) {
-                if c.size == e.size && c.mtime == e.mtime && c.fnv == e.hash {
+                if c.cleaned == expected_cleaned
+                    && c.size == e.size
+                    && c.mtime == e.mtime
+                    && c.fnv == e.hash
+                {
                     new_blobs.insert(e.path.clone(), c.clone());
                     continue;
                 }
@@ -728,6 +808,7 @@ impl GitClient {
                         mtime: e.mtime,
                         fnv: e.hash.clone(),
                         blob: oid.to_string(),
+                        cleaned: false,
                     },
                 );
             }
@@ -741,9 +822,10 @@ impl GitClient {
                     continue;
                 }
             };
+            let cleaned = self.clean_api_keys && is_api_key_file(&e.path);
             let to_hash: Vec<u8> = if e.path == "config.yaml" {
                 config_without_sync_bytes(&bytes)
-            } else if self.clean_api_keys && is_api_key_file(&e.path) {
+            } else if cleaned {
                 clean_api_keys_bytes(&bytes)
             } else {
                 bytes
@@ -762,6 +844,7 @@ impl GitClient {
                     mtime: e.mtime,
                     fnv: e.hash.clone(),
                     blob: oid,
+                    cleaned,
                 },
             );
         }
@@ -863,6 +946,7 @@ impl GitClient {
                     mtime: mtime_ms(&meta),
                     fnv: hash_bytes(&written),
                     blob: oid.to_string(),
+                    cleaned: self.clean_api_keys && is_api_key_file(rel),
                 },
             );
         }
@@ -906,10 +990,15 @@ impl GitClient {
                 }
                 TreeOp::Delete { rel } => {
                     let full = self.full_repo_path(rel);
+                    // `update-index --force-remove` refuses to run in a bare
+                    // repository ("must be run in a work tree"); the index-info
+                    // form removes the path without needing one.
+                    let zero = "0".repeat(40);
+                    let input = format!("0 {zero}\t{full}\n");
                     self.exec_ok(
-                        &["update-index", "--force-remove", "--", &full],
+                        &["update-index", "--index-info"],
                         &self.root,
-                        None,
+                        Some(input.as_bytes()),
                         &extra,
                     )?;
                 }
@@ -1124,6 +1213,15 @@ impl GitClient {
                     stats.pulled += 1;
                 }
                 (Action::ConflictPull(p), SyncMode::Once | SyncMode::Pull) => {
+                    // Same guard as a plain pull: if this device saved the file
+                    // after the scan, leave the newer local version alone for
+                    // the next round instead of overwriting it.
+                    if !copy_unchanged(
+                        &to_fs(&self.root, &p),
+                        local_fnv.get(&p).map(String::as_str),
+                    ) {
+                        continue;
+                    }
                     let conflict = self.backup_local(&p)?;
                     let Some(r) = remote.get(&p) else { continue };
                     let Some(bytes) = blobs.get(&r.hash) else {
@@ -1178,6 +1276,13 @@ impl GitClient {
                 }
                 (Action::ConflictPush(p), SyncMode::Once | SyncMode::Push) => {
                     let Some(l) = local.get(&p) else { continue };
+                    if l.size > MAX_FILE as u64 {
+                        bail!(
+                            "{} is too large to share (over {} MB)",
+                            p,
+                            MAX_FILE / (1024 * 1024)
+                        );
+                    }
                     let Some(r) = remote.get(&p) else { continue };
                     let Some(bytes) = blobs.get(&r.hash) else {
                         continue;
@@ -1190,13 +1295,6 @@ impl GitClient {
                             .and_then(|n| n.to_str())
                             .unwrap_or("conflict copy")
                     ));
-                    if l.size > MAX_FILE as u64 {
-                        bail!(
-                            "{} is too large to share (over {} MB)",
-                            p,
-                            MAX_FILE / (1024 * 1024)
-                        );
-                    }
                     ops.push(TreeOp::Put {
                         rel: p.clone(),
                         oid: l.hash.clone(),
@@ -1303,7 +1401,10 @@ impl GitClient {
                         local.clone()
                     };
                     let same = if e.path == "config.yaml" {
-                        false
+                        // Compare the shared settings without the machine-local
+                        // sync block, so a repeated migrate does not rewrite
+                        // config.yaml (and leave conflict copies) forever.
+                        config_without_sync_bytes(&local) == config_without_sync_bytes(bytes)
                     } else {
                         hash_bytes(&local_view) == hash_bytes(bytes)
                     };
@@ -1449,7 +1550,7 @@ pub async fn start_session(
     }
     let local = config::local_dir().ok_or_else(|| anyhow!("no config directory on this system"))?;
     let root = config::data_root().unwrap_or_else(|| local.clone());
-    let cache_dir = local.join("remote").join("git");
+    let cache_dir = cache_dir_for(&local, &root);
     let lock_path = local.join(".sync.lock");
     let clean_api = gc.clean_api_keys;
     let public = gc.public;
@@ -1469,6 +1570,10 @@ pub async fn start_session(
     .map_err(|e| anyhow!("opening git sync: {}", e))??;
     let client = Arc::new(Mutex::new(client));
 
+    if !announce {
+        // Ordinary `tarpi` sessions sync silently; still surface risky options.
+        eprint_warnings(clean_api, public);
+    }
     if announce {
         if scope.names().is_empty() {
             println!("Syncing with git {} (nothing selected) ...", remote_label);
@@ -1480,12 +1585,7 @@ pub async fn start_session(
                 scope.names().join(", ")
             );
         }
-        if !clean_api {
-            println!("warning: sync.git.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml will be synced into this repository");
-        }
-        if public {
-            println!("warning: sync.git.public is true; chats and settings are plaintext in this repository's history");
-        }
+        print_warnings(clean_api, public);
     }
 
     let first = {
@@ -1620,8 +1720,8 @@ pub async fn migrate_with_config(cfg: &config::FileConfig) -> Result<MigrateStat
         bail!("no git sync configured: set sync.git.remote in config.yaml");
     }
     let local = config::local_dir().ok_or_else(|| anyhow!("no config directory on this system"))?;
-    let cache_dir = local.join("remote").join("git");
     let root = config::data_root().unwrap_or_else(|| local.clone());
+    let cache_dir = cache_dir_for(&local, &root);
     let lock = local.join(".sync.lock");
     tokio::task::spawn_blocking(move || -> Result<MigrateStats> {
         let mut client = GitClient::open(root, cache_dir, lock, &gc)?;
@@ -1645,7 +1745,8 @@ pub async fn run_cli() -> Result<()> {
     let sync = cfg.sync();
     let gc = sync.git;
     let local = config::local_dir().ok_or_else(|| anyhow!("no config directory on this system"))?;
-    let cache_dir = local.join("remote").join("git");
+    let root = config::data_root().unwrap_or_else(|| local.clone());
+    let cache_dir = cache_dir_for(&local, &root);
     if cli.status {
         print!("{}", status_text(&gc, &cache_dir));
         return Ok(());
@@ -1664,7 +1765,6 @@ pub async fn run_cli() -> Result<()> {
     } else {
         Some(SyncMode::Once)
     };
-    let root = config::data_root().unwrap_or_else(|| local.clone());
     let lock = local.join(".sync.lock");
     let done = tokio::task::spawn_blocking(move || -> Result<CliDone> {
         let mut client = GitClient::open(root, cache_dir, lock, &gc)?;
@@ -1682,15 +1782,11 @@ pub async fn run_cli() -> Result<()> {
                 Some(t) => println!("git sync: {}", t),
                 None => println!("git sync: already in step"),
             }
-            if !clean_api {
-                println!("warning: sync.git.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are synced into the repository");
-            }
-            if public {
-                println!("warning: sync.git.public is true; chats and settings are plaintext and permanent in Git history");
-            }
+            print_warnings(clean_api, public);
         }
         CliDone::Migrated(stats) => {
             print_migrated(&stats);
+            print_warnings(clean_api, public);
         }
     }
     Ok(())
@@ -2043,6 +2139,7 @@ mod tests {
         );
 
         write_root_file(&root_a, "characters/Tarpi.json", "{}", 1_000);
+        write_root_file(&root_a, "persona/user.yaml", "name: User\n", 1_000);
         let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
         let sa = a.cycle().unwrap();
         assert_eq!(sa.commits_pushed, 1, "{sa:?}");
@@ -2070,6 +2167,22 @@ mod tests {
             std::fs::read_to_string(root_b.join("characters/Tarpi.json")).unwrap(),
             "{\"x\":1}"
         );
+
+        // Deleting a prefixed file removes only that path and leaves the
+        // repository's unrelated root files alone.
+        std::fs::remove_file(root_a.join("characters/Tarpi.json")).unwrap();
+        let sd = a.cycle().unwrap();
+        assert_eq!(sd.deleted, 1, "{sd:?}");
+        let names = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(names.contains("README.md"), "{names}");
+        assert!(
+            !names.contains("tarpi-data/characters/Tarpi.json"),
+            "{names}"
+        );
+        assert!(names.contains("tarpi-data/persona/user.yaml"), "{names}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2318,6 +2431,14 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(err.contains("sync.git.branch"), "{err}");
+        for bad in [".hidden", "foo.lock", "a/.b"] {
+            g.branch = bad.into();
+            let err = GitClient::open(base.join("r"), base.join("c2"), base.join("l"), &g)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(err.contains("sync.git.branch"), "{bad}: {err}");
+        }
         g.branch = "main".into();
         g.path = Some("../x".into());
         let err = GitClient::open(base.join("r"), base.join("c"), base.join("l"), &g)
@@ -2384,7 +2505,23 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         assert!(names.iter().any(|n| n.contains(".conflict-")), "{names:?}");
-        // Config retains local sync block if there was one (here local had none).
+        // Repeated migrate is a no-op: config.yaml is unchanged once its local
+        // sync block is excluded, and no extra conflict copy appears.
+        let conflicts_before = std::fs::read_dir(&root_b)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".conflict-"))
+            .count();
+        let stats2 = b.migrate().unwrap();
+        assert_eq!(stats2.downloaded, 0, "{stats2:?}");
+        assert_eq!(stats2.replaced, 0, "{stats2:?}");
+        assert!(!stats2.config);
+        let conflicts_after = std::fs::read_dir(&root_b)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".conflict-"))
+            .count();
+        assert_eq!(conflicts_before, conflicts_after);
         let _ = gb;
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2414,6 +2551,285 @@ mod tests {
         let mut c = open_client(&base.join("a"), &root, &remote, &g);
         let err = c.cycle().unwrap_err().to_string();
         assert!(err.contains("unsupported remote Git entry"), "{err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn toggling_clean_api_keys_rehashes_cached_api_blobs() {
+        let (base, remote) = make_remote("toggleclean");
+        let root = base.join("a/tarpi");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut g = gc("unused");
+        g.items = Some(vec!["api".into()]);
+        let raw = "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:8080/v1\n    api_key: TOGGLE-SECRET\n";
+        write_root_file(&root, "api.yaml", raw, 1_000);
+
+        let mut a = open_client(&base, &root, &remote, &g);
+        assert_eq!(a.cycle().unwrap().pushed, 1);
+        assert!(
+            !git_plain(&["show", "refs/heads/main:api.yaml"], &remote).contains("TOGGLE-SECRET")
+        );
+
+        // Switching to raw keys must rehash the unchanged local file instead
+        // of reusing the cleaned blob from the state cache.
+        g.clean_api_keys = false;
+        let mut raw_client = open_client(&base, &root, &remote, &g);
+        let s = raw_client.cycle().unwrap();
+        assert_eq!(s.pushed, 1, "raw toggle pushes: {s:?}");
+        assert!(git_plain(&["show", "refs/heads/main:api.yaml"], &remote).contains("TOGGLE-SECRET"));
+
+        // Switching back to cleaned must not reuse the raw blob either: the
+        // repository gets the cleaned copy again and the local key stays local.
+        g.clean_api_keys = true;
+        let mut clean_client = open_client(&base, &root, &remote, &g);
+        let s = clean_client.cycle().unwrap();
+        assert_eq!(s.pushed, 1, "clean toggle pushes: {s:?}");
+        assert!(
+            !git_plain(&["show", "refs/heads/main:api.yaml"], &remote).contains("TOGGLE-SECRET")
+        );
+        assert!(std::fs::read_to_string(root.join("api.yaml"))
+            .unwrap()
+            .contains("TOGGLE-SECRET"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn changing_remote_branch_or_path_resets_the_shared_base() {
+        let (base, remote) = make_remote("switch1");
+        let root = base.join("a/tarpi");
+        std::fs::create_dir_all(&root).unwrap();
+        write_root_file(
+            &root,
+            "characters/Tarpi.json",
+            "{\"name\":\"Tarpi\"}",
+            1_000,
+        );
+        let g = gc("unused");
+        let mut a = open_client(&base, &root, &remote, &g);
+        assert_eq!(a.cycle().unwrap().pushed, 1);
+
+        // A brand-new empty remote must not trip the empty-remote wipe guard.
+        let remote2 = base.join("remote2.git");
+        git_plain(
+            &["init", "--bare", "--quiet", remote2.to_str().unwrap()],
+            &base,
+        );
+        let mut b = open_client(&base, &root, &remote2, &g);
+        let s = b.cycle().unwrap();
+        assert_eq!(s.pushed, 1, "new remote push: {s:?}");
+        assert!(git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote2
+        )
+        .contains("characters/Tarpi.json"));
+
+        // Switching to a branch that does not exist yet also starts cleanly.
+        let mut gb = g.clone();
+        gb.branch = "other".into();
+        let mut c = open_client(&base, &root, &remote2, &gb);
+        let s = c.cycle().unwrap();
+        assert_eq!(s.pushed, 1, "new branch push: {s:?}");
+        assert!(git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/other"],
+            &remote2
+        )
+        .contains("characters/Tarpi.json"));
+
+        // Changing `path:` pushes under the new prefix without deleting the
+        // repository's existing files at the root.
+        let mut gp = g.clone();
+        gp.path = Some("sub".into());
+        let mut d = open_client(&base, &root, &remote2, &gp);
+        let s = d.cycle().unwrap();
+        assert_eq!(s.pushed, 1, "new prefix push: {s:?}");
+        let names = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote2,
+        );
+        assert!(names.contains("characters/Tarpi.json"), "{names}");
+        assert!(names.contains("sub/characters/Tarpi.json"), "{names}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deletions_propagate_to_remote_and_back() {
+        let (base, remote) = make_remote("delete");
+        let root_a = base.join("a/tarpi");
+        let root_b = base.join("b/tarpi");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        let g = gc("unused");
+        write_root_file(&root_a, "characters/A.json", "{\"a\":1}", 1_000);
+        write_root_file(&root_a, "characters/B.json", "{\"b\":1}", 1_000);
+        write_root_file(&root_a, "characters/C.json", "{\"c\":1}", 1_000);
+        let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
+        a.cycle().unwrap();
+        let mut b = open_client(&base.join("b"), &root_b, &remote, &g);
+        b.cycle().unwrap();
+
+        // Local delete on A becomes a remote delete; B receives it.
+        std::fs::remove_file(root_a.join("characters/A.json")).unwrap();
+        let sa = a.cycle().unwrap();
+        assert_eq!(sa.deleted, 1, "{sa:?}");
+        let names = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(!names.contains("characters/A.json"), "{names}");
+        assert!(names.contains("characters/B.json"), "{names}");
+        assert!(names.contains("characters/C.json"), "{names}");
+        let sb = b.cycle().unwrap();
+        assert_eq!(sb.deleted, 1, "{sb:?}");
+        assert!(!root_b.join("characters/A.json").exists());
+        assert!(root_b.join("characters/B.json").exists());
+
+        // A deletion on B propagates to the remote and then to A.
+        std::fs::remove_file(root_b.join("characters/B.json")).unwrap();
+        let sb2 = b.cycle().unwrap();
+        assert_eq!(sb2.deleted, 1, "{sb2:?}");
+        let names = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(!names.contains("characters/B.json"), "{names}");
+        assert!(names.contains("characters/C.json"), "{names}");
+        let sa2 = a.cycle().unwrap();
+        assert_eq!(sa2.deleted, 1, "{sa2:?}");
+        assert!(!root_a.join("characters/B.json").exists());
+        assert!(root_a.join("characters/C.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_edit_after_scan_is_not_overwritten_by_conflict_pull() {
+        let (base, remote) = make_remote("conflictguard");
+        let root_a = base.join("a/tarpi");
+        let root_b = base.join("b/tarpi");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        let g = gc("unused");
+        write_root_file(&root_a, "chats/Tarpi/Tarpi01.jsonl", "seed\n", 1_000);
+        let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
+        a.cycle().unwrap();
+        let mut b = open_client(&base.join("b"), &root_b, &remote, &g);
+        b.cycle().unwrap();
+
+        let path = "chats/Tarpi/Tarpi01.jsonl";
+        write_root_file(&root_a, path, "from-a\n", now_ms() + 60_000);
+        a.cycle().unwrap();
+        // Local B changed too, with an older mtime: a conflict pull.
+        write_root_file(&root_b, path, "from-b-old\n", 1);
+        let local_path = root_b.join(path);
+        let save_path = local_path.clone();
+        b.hooks.before_apply = Some(Box::new(move || {
+            write_atomic(&save_path, b"local-during-round\n", None).unwrap();
+        }));
+        let sb = b.cycle().unwrap();
+        assert_eq!(sb.pulled, 0, "{sb:?}");
+        assert_eq!(sb.conflicts, 0, "{sb:?}");
+        assert_eq!(
+            std::fs::read_to_string(&local_path).unwrap(),
+            "local-during-round\n"
+        );
+        let conflicts = std::fs::read_dir(root_b.join("chats/Tarpi"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".conflict-"))
+            .count();
+        assert_eq!(conflicts, 0, "no conflict copy before it can apply");
+
+        // Next round settles it normally and keeps the losing copy.
+        b.hooks.before_apply = None;
+        let sb2 = b.cycle().unwrap();
+        assert_eq!(sb2.conflicts, 1, "{sb2:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn server_copy_data_root_gets_its_own_cache_dir() {
+        let local = temp_dir("rootcache");
+        let default = cache_dir_for(&local, &local);
+        assert_eq!(default, local.join("remote").join("git"));
+        let copy_root = local.join("remote").join("127.0.0.1-7878");
+        let copy_cache = cache_dir_for(&local, &copy_root);
+        assert_ne!(copy_cache, default);
+        assert_eq!(copy_cache.parent(), Some(local.join("remote").as_path()));
+        assert!(copy_cache
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("git-")));
+        assert_eq!(copy_cache, cache_dir_for(&local, &copy_root));
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn large_batch_stdin_does_not_deadlock() {
+        let (base, remote) = make_remote("bigbatch");
+        let root = base.join("a/tarpi");
+        std::fs::create_dir_all(&root).unwrap();
+        let g = gc("unused");
+        let c = open_client(&base, &root, &remote, &g);
+        let blob = base.join("blob.txt");
+        std::fs::write(&blob, "payload\n").unwrap();
+        let oid = git_plain(
+            &[
+                "--git-dir",
+                c.repo.to_str().unwrap(),
+                "hash-object",
+                "-w",
+                blob.to_str().unwrap(),
+            ],
+            &base,
+        );
+        let mut input = String::new();
+        for _ in 0..5000 {
+            input.push_str(&oid);
+            input.push('\n');
+        }
+        let out = c
+            .exec(&["cat-file", "--batch"], &root, Some(input.as_bytes()), &[])
+            .unwrap();
+        assert!(out.status.success());
+        assert!(out.stdout.len() > 100_000);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_remote_paths_outside_shared_data_are_ignored() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let (base, remote) = make_remote("nonutf8");
+        let seed = base.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        git_plain(&["init", "--quiet", "."], &seed);
+        let weird = OsString::from_vec(b"bad\xff.txt".to_vec());
+        std::fs::write(seed.join(weird), "keep\n").unwrap();
+        git_plain(&["add", "-A"], &seed);
+        git_plain(&["commit", "--quiet", "-m", "seed"], &seed);
+        git_plain(
+            &[
+                "push",
+                "--quiet",
+                &remote.to_string_lossy(),
+                "HEAD:refs/heads/main",
+            ],
+            &seed,
+        );
+
+        let root = base.join("a/tarpi");
+        std::fs::create_dir_all(&root).unwrap();
+        write_root_file(&root, "characters/Tarpi.json", "{}", 1_000);
+        let g = gc("unused");
+        let mut c = open_client(&base.join("a"), &root, &remote, &g);
+        assert_eq!(c.cycle().unwrap().pushed, 1);
+        let names = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(names.contains("characters/Tarpi.json"), "{names}");
+        assert!(names.contains("bad"), "{names}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
