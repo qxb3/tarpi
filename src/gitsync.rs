@@ -102,9 +102,10 @@ pub struct MigrateStats {
     pub unchanged: usize,
     pub unreadable: usize,
     pub config: bool,
+    pub blobs_fetched: usize,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct BlobCache {
     size: u64,
     mtime: u64,
@@ -114,6 +115,67 @@ struct BlobCache {
     /// file has a different blob OID when `clean_api_keys` changes.
     #[serde(default)]
     cleaned: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RemoteTreeCache {
+    commit: String,
+    #[serde(default)]
+    commit_time_ms: u64,
+    scope: Vec<String>,
+    /// Path → (size, blob OID) for the fetched remote tree.
+    entries: HashMap<String, (u64, String)>,
+}
+
+impl RemoteTreeCache {
+    fn from_entries(
+        commit: &str,
+        commit_time_ms: u64,
+        scope: &[String],
+        entries: &HashMap<String, Entry>,
+    ) -> Self {
+        RemoteTreeCache {
+            commit: commit.to_string(),
+            commit_time_ms,
+            scope: scope.to_vec(),
+            entries: entries
+                .iter()
+                .map(|(path, e)| (path.clone(), (e.size, e.hash.clone())))
+                .collect(),
+        }
+    }
+
+    fn to_entries(&self) -> HashMap<String, Entry> {
+        self.entries
+            .iter()
+            .map(|(path, (size, oid))| {
+                (
+                    path.clone(),
+                    Entry {
+                        path: path.clone(),
+                        size: *size,
+                        mtime: 0,
+                        hash: oid.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn apply_ops(&mut self, ops: &[TreeOp], local: &HashMap<String, Entry>) {
+        for op in ops {
+            match op {
+                TreeOp::Put { rel, oid } => {
+                    if let Some(e) = local.get(rel) {
+                        self.entries.insert(rel.clone(), (e.size, oid.clone()));
+                    }
+                }
+                TreeOp::Delete { rel } => {
+                    self.entries.remove(rel);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -137,6 +199,10 @@ struct SyncState {
     /// Local path metadata cache so unchanged files do not spawn `git hash-object`.
     #[serde(default)]
     blobs: HashMap<String, BlobCache>,
+    /// The remote tree of the last fetched commit, so a round with an
+    /// unchanged remote commit skips spawning and parsing `git ls-tree`.
+    #[serde(default)]
+    remote_tree: Option<RemoteTreeCache>,
 }
 
 fn state_version() -> u32 {
@@ -153,6 +219,7 @@ impl Default for SyncState {
             prefix: None,
             base: HashMap::new(),
             blobs: HashMap::new(),
+            remote_tree: None,
         }
     }
 }
@@ -179,6 +246,7 @@ enum TreeOp {
 struct Hooks {
     before_push: Option<Box<dyn FnMut() + Send>>,
     before_apply: Option<Box<dyn FnMut() + Send>>,
+    before_list: Option<Box<dyn FnMut() + Send>>,
 }
 
 fn load_state(cache_dir: &Path) -> SyncState {
@@ -245,13 +313,13 @@ fn auth_env(gc: &GitSyncConfig, cache_dir: &Path) -> Result<Vec<(String, String)
                     anyhow!("sync.git.auth: token needs environment variable {name} to be set")
                 })?;
             let script = cache_dir.join("askpass.sh");
-            std::fs::create_dir_all(cache_dir)
-                .with_context(|| format!("creating {}", cache_dir.display()))?;
-            std::fs::write(
-                &script,
-                "#!/bin/sh\ncase \"$1\" in\n  *sername*|*SSH*) printf '%s\\n' \"${TARPI_GIT_USERNAME:-x-access-token}\" ;;\n  *) printf '%s\\n' \"$TARPI_GIT_TOKEN\" ;;\nesac\n",
-            )
-            .with_context(|| format!("writing {}", script.display()))?;
+            let script_text = "#!/bin/sh\ncase \"$1\" in\n  *sername*|*SSH*) printf '%s\\n' \"${TARPI_GIT_USERNAME:-x-access-token}\" ;;\n  *) printf '%s\\n' \"$TARPI_GIT_TOKEN\" ;;\nesac\n";
+            if std::fs::read_to_string(&script).ok().as_deref() != Some(script_text) {
+                std::fs::create_dir_all(cache_dir)
+                    .with_context(|| format!("creating {}", cache_dir.display()))?;
+                std::fs::write(&script, script_text)
+                    .with_context(|| format!("writing {}", script.display()))?;
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -453,12 +521,23 @@ impl GitClient {
             // OIDs don't depend on the path) but forget the old shared base.
             state.base.clear();
             state.remote_commit = None;
+            state.remote_tree = None;
+        }
+        if newly_created {
+            state.remote_tree = None;
         }
         state.remote = Some(remote.clone());
         state.branch = Some(gc.branch.clone());
         state.prefix = gc.path.clone();
         let env = auth_env(gc, &cache_dir)?;
-        let scanner = Arc::new(Mutex::new(Scanner::new(root.clone(), scope)));
+        let mut scanner = Scanner::new(root.clone(), scope);
+        scanner.seed_cache(
+            state
+                .blobs
+                .iter()
+                .map(|(path, b)| (path.clone(), b.size, b.mtime, b.fnv.clone())),
+        );
+        let scanner = Arc::new(Mutex::new(scanner));
         Ok(GitClient {
             root,
             cache_dir,
@@ -576,8 +655,26 @@ impl GitClient {
     }
 
     fn save_state(&self) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.state)?;
-        write_atomic(&self.cache_dir.join(".sync-state.json"), &bytes, None)
+        // Compact JSON keeps a large state file small and faster to parse on
+        // every startup; it is machine state, not meant for reading.
+        let bytes = serde_json::to_vec(&self.state)?;
+        let path = self.cache_dir.join(".sync-state.json");
+        if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
+            return Ok(());
+        }
+        write_atomic(&path, &bytes, None)
+    }
+
+    /// The OID stored in the cache's loose ref, without spawning `git rev-parse`
+    /// in the common case. Packed refs or missing refs fall back to Git.
+    fn read_ref_oid(&self) -> Option<String> {
+        let raw = std::fs::read_to_string(self.repo.join(self.remote_ref())).ok()?;
+        let oid = raw.trim();
+        if matches!(oid.len(), 40 | 64) && oid.chars().all(|c| c.is_ascii_hexdigit()) {
+            Some(oid.to_string())
+        } else {
+            None
+        }
     }
 
     fn log_status(&self, res: &Result<Stats>) {
@@ -612,13 +709,59 @@ impl GitClient {
         let _ = std::fs::write(self.cache_dir.join("sync.log"), line);
     }
 
+    fn ls_remote_head(&self, branch_ref: &str) -> Result<Option<String>> {
+        let ls = self.exec(
+            &["ls-remote", "--heads", &self.remote, branch_ref],
+            &self.root,
+            None,
+            &[],
+        )?;
+        if !ls.status.success() {
+            bail!(
+                "git ls-remote from {} failed: {}",
+                redact_remote(&self.remote),
+                redact_remote(String::from_utf8_lossy(&ls.stderr).trim())
+            );
+        }
+        let text = std::str::from_utf8(&ls.stdout).context("git ls-remote output not UTF-8")?;
+        for line in text.lines() {
+            if let Some(oid) = line.split_whitespace().next() {
+                if matches!(oid.len(), 40 | 64) && oid.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Ok(Some(oid.to_string()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Fetch the configured branch into the bare cache; returns its commit OID
-    /// (`None` when the remote repository has no such branch yet).
-    fn fetch_head(&self) -> Result<Option<String>> {
+    /// (`None` when the remote repository has no such branch yet). When the
+    /// remote's current commit is already the one cached for this scope, a
+    /// lightweight `ls-remote` confirms it instead of running a full fetch.
+    fn fetch_head(&self, scope_names: &[String]) -> Result<Option<String>> {
+        let cached_oid = self
+            .state
+            .remote_tree
+            .as_ref()
+            .filter(|c| c.scope == scope_names)
+            .filter(|c| self.state.remote_commit.as_deref() == Some(c.commit.as_str()))
+            .map(|c| c.commit.clone());
+        let branch_ref = format!("refs/heads/{}", self.branch);
+        if let Some(cached) = cached_oid {
+            let Some(remote_oid) = self.ls_remote_head(&branch_ref)? else {
+                return Ok(None);
+            };
+            if remote_oid == cached {
+                return Ok(Some(cached));
+            }
+        }
         let refspec = format!("+refs/heads/{0}:refs/remotes/tarpi/{0}", self.branch);
         let args = ["fetch", "--quiet", "--no-tags", &self.remote, &refspec];
         let out = self.exec(&args, &self.root, None, &[])?;
         if out.status.success() {
+            if let Some(oid) = self.read_ref_oid() {
+                return Ok(Some(oid));
+            }
             let rev = self.exec_ok(
                 &["rev-parse", "--verify", &self.remote_ref()],
                 &self.root,
@@ -632,7 +775,6 @@ impl GitClient {
             return Ok(Some(oid));
         }
         let fetch_err = redact_remote(String::from_utf8_lossy(&out.stderr).trim());
-        let branch_ref = format!("refs/heads/{}", self.branch);
         let ls = self.exec(
             &["ls-remote", "--heads", &self.remote, &branch_ref],
             &self.root,
@@ -738,11 +880,52 @@ impl GitClient {
         Ok(entries)
     }
 
+    fn list_remote(
+        &mut self,
+        head: &str,
+        scope_names: &[String],
+    ) -> Result<(HashMap<String, Entry>, u64, bool)> {
+        let cached = self
+            .state
+            .remote_tree
+            .as_ref()
+            .filter(|c| c.commit == head && c.scope == scope_names)
+            .map(|c| (c.to_entries(), c.commit_time_ms));
+        if let Some((entries, mut time)) = cached {
+            let mut changed = false;
+            if time == 0 {
+                time = self.head_commit_ms(head);
+                if let Some(c) = self.state.remote_tree.as_mut() {
+                    c.commit_time_ms = time;
+                }
+                changed = true;
+            }
+            return Ok((entries, time, changed));
+        }
+        if let Some(hook) = self.hooks.before_list.as_mut() {
+            hook();
+        }
+        let entries = self.remote_entries(head)?;
+        let time = self.head_commit_ms(head);
+        self.state.remote_tree = Some(RemoteTreeCache::from_entries(
+            head,
+            time,
+            scope_names,
+            &entries,
+        ));
+        Ok((entries, time, true))
+    }
+
     fn local_data(
         &mut self,
         found: &[Entry],
         extra_unreadable: Vec<String>,
-    ) -> Result<(HashMap<String, Entry>, HashMap<String, String>, Vec<String>)> {
+    ) -> Result<(
+        HashMap<String, Entry>,
+        HashMap<String, String>,
+        Vec<String>,
+        bool,
+    )> {
         let mut skip = extra_unreadable;
         let mut pending: Vec<&Entry> = Vec::new();
         let mut new_blobs: HashMap<String, BlobCache> = HashMap::new();
@@ -848,6 +1031,7 @@ impl GitClient {
                 },
             );
         }
+        let blobs_changed = self.state.blobs != new_blobs;
         self.state.blobs = new_blobs;
         let mut local = HashMap::new();
         for e in found {
@@ -863,7 +1047,7 @@ impl GitClient {
                 );
             }
         }
-        Ok((local, local_fnv, skip))
+        Ok((local, local_fnv, skip, blobs_changed))
     }
 
     fn fetch_blobs_batch(&self, oids: &HashSet<String>) -> Result<HashMap<String, Vec<u8>>> {
@@ -1089,14 +1273,14 @@ impl GitClient {
     }
 
     fn round(&mut self, mode: SyncMode) -> Result<(Stats, bool)> {
-        let head = self.fetch_head()?;
-        let head_time_ms = head
-            .as_deref()
-            .map(|h| self.head_commit_ms(h))
-            .unwrap_or_else(now_ms);
-        let mut remote = match &head {
-            Some(h) => self.remote_entries(h)?,
-            None => HashMap::new(),
+        let scope_names: Vec<String> = self.scope.names().into_iter().map(str::to_string).collect();
+        let head = self.fetch_head(&scope_names)?;
+        let (mut remote, head_time_ms, mut state_dirty) = match &head {
+            Some(h) => self.list_remote(h, &scope_names)?,
+            None => {
+                let dirty = self.state.remote_tree.take().is_some();
+                (HashMap::new(), now_ms(), dirty)
+            }
         };
 
         let sc = self.scanner.clone();
@@ -1105,7 +1289,8 @@ impl GitClient {
             let found = scanner.scan();
             (found, scanner.unreadable())
         };
-        let (local, local_fnv, skip) = self.local_data(&found, local_unreadable)?;
+        let (local, local_fnv, skip, blobs_changed) = self.local_data(&found, local_unreadable)?;
+        state_dirty |= blobs_changed;
 
         if remote.is_empty() && self.state.base.keys().any(|p| self.scope.includes(p)) {
             bail!(
@@ -1117,7 +1302,11 @@ impl GitClient {
             && skip.is_empty()
             && self.state.base.keys().any(|p| self.scope.includes(p))
         {
+            let before = self.state.base.len();
             self.state.base.retain(|p, _| !self.scope.includes(p));
+            if self.state.base.len() != before {
+                state_dirty = true;
+            }
         }
 
         if let Some(h) = &head {
@@ -1325,11 +1514,13 @@ impl GitClient {
 
         // No conflict path list for a pull-only/conflict-pull round with no push.
         if ops.is_empty() {
+            let base_changed = self.state.base != base_all;
+            let head_changed = self.state.remote_commit != head;
             self.state.base = base_all;
-            if head.is_some() {
-                self.state.remote_commit = head;
+            self.state.remote_commit = head;
+            if state_dirty || base_changed || head_changed {
+                self.save_state()?;
             }
-            self.save_state()?;
             stats.conflict_paths = conflict_paths;
             return Ok((stats, false));
         }
@@ -1361,7 +1552,23 @@ impl GitClient {
             return Ok((stats, true));
         }
         self.state.base = base_all;
-        self.state.remote_commit = Some(commit);
+        self.state.remote_commit = Some(commit.clone());
+        let commit_time_ms = self.head_commit_ms(&commit);
+        let mut cache = self
+            .state
+            .remote_tree
+            .take()
+            .unwrap_or_else(|| RemoteTreeCache {
+                commit: commit.clone(),
+                commit_time_ms,
+                scope: scope_names.clone(),
+                entries: HashMap::new(),
+            });
+        cache.commit = commit;
+        cache.commit_time_ms = commit_time_ms;
+        cache.scope = scope_names;
+        cache.apply_ops(&ops, &local);
+        self.state.remote_tree = Some(cache);
         self.save_state()?;
         stats.pushed += pushed_count;
         stats.deleted += deleted_remote_count;
@@ -1375,43 +1582,64 @@ impl GitClient {
     /// keeping differing local copies as conflict files. No state is saved.
     pub fn migrate(&mut self) -> Result<MigrateStats> {
         let _lock = SyncLock::acquire(&self.lock_path)?;
-        let head = self.fetch_head()?;
+        let scope_names: Vec<String> = self.scope.names().into_iter().map(str::to_string).collect();
+        let head = self.fetch_head(&scope_names)?;
         let Some(head) = head else {
             return Ok(MigrateStats::default());
         };
-        let head_time = self.head_commit_ms(&head);
-        let remote = self.remote_entries(&head)?;
-        let oids: HashSet<String> = remote.values().map(|e| e.hash.clone()).collect();
-        let blobs = self.fetch_blobs_batch(&oids)?;
+        let (remote, head_time, _) = self.list_remote(&head, &scope_names)?;
+
+        // Hash local files in one batch (and reuse the blob cache when there
+        // is one) and compare blob OIDs: unchanged files never need their
+        // remote blob downloaded just to be skipped.
+        let sc = self.scanner.clone();
+        let (found, local_unreadable) = {
+            let mut scanner = sc.lock().unwrap_or_else(|e| e.into_inner());
+            let found = scanner.scan();
+            let unreadable = scanner.unreadable();
+            let found: Vec<Entry> = found
+                .into_iter()
+                .filter(|e| remote.contains_key(&e.path))
+                .collect();
+            (found, unreadable)
+        };
+        let (local, _local_fnv, skip, _blobs_changed) =
+            self.local_data(&found, local_unreadable)?;
+        let mut need_oids: HashSet<String> = HashSet::new();
+        for e in remote.values() {
+            if is_skipped(&skip, &e.path) {
+                continue;
+            }
+            if !local.get(&e.path).is_some_and(|l| l.hash == e.hash) {
+                need_oids.insert(e.hash.clone());
+            }
+        }
+        let blobs = self.fetch_blobs_batch(&need_oids)?;
         let mut entries: Vec<Entry> = remote.into_values().collect();
         entries.sort_by_key(|e| e.path == "config.yaml");
-        let mut stats = MigrateStats::default();
+        let mut stats = MigrateStats {
+            blobs_fetched: blobs.len(),
+            ..Default::default()
+        };
         let mut first_err: Option<anyhow::Error> = None;
         for e in entries {
+            if is_skipped(&skip, &e.path) {
+                stats.unreadable += 1;
+                continue;
+            }
+            // The local blob OID already matches the remote one (including
+            // cleaned API keys and config without the machine-local sync block).
+            if local.get(&e.path).is_some_and(|l| l.hash == e.hash) {
+                stats.unchanged += 1;
+                continue;
+            }
             let Some(bytes) = blobs.get(&e.hash) else {
                 continue;
             };
             let dest = to_fs(&self.root, &e.path);
             let clean_api = self.clean_api_keys && is_api_key_file(&e.path);
             match std::fs::read(&dest) {
-                Ok(local) => {
-                    let local_view = if clean_api {
-                        clean_api_keys_bytes(&local)
-                    } else {
-                        local.clone()
-                    };
-                    let same = if e.path == "config.yaml" {
-                        // Compare the shared settings without the machine-local
-                        // sync block, so a repeated migrate does not rewrite
-                        // config.yaml (and leave conflict copies) forever.
-                        config_without_sync_bytes(&local) == config_without_sync_bytes(bytes)
-                    } else {
-                        hash_bytes(&local_view) == hash_bytes(bytes)
-                    };
-                    if same {
-                        stats.unchanged += 1;
-                        continue;
-                    }
+                Ok(_) => {
                     if let Err(err) = backup_to_conflict(&dest) {
                         if first_err.is_none() {
                             first_err = Some(err);
@@ -2493,6 +2721,7 @@ mod tests {
         let stats = b.migrate().unwrap();
         assert_eq!(stats.downloaded, 2, "{stats:?}");
         assert_eq!(stats.replaced, 1, "{stats:?}");
+        assert_eq!(stats.blobs_fetched, 2, "{stats:?}");
         assert!(stats.config);
         assert_eq!(
             std::fs::read_to_string(root_b.join("characters/Tarpi.json")).unwrap(),
@@ -2515,6 +2744,7 @@ mod tests {
         let stats2 = b.migrate().unwrap();
         assert_eq!(stats2.downloaded, 0, "{stats2:?}");
         assert_eq!(stats2.replaced, 0, "{stats2:?}");
+        assert_eq!(stats2.blobs_fetched, 0, "{stats2:?}");
         assert!(!stats2.config);
         let conflicts_after = std::fs::read_dir(&root_b)
             .unwrap()
@@ -2830,6 +3060,50 @@ mod tests {
         );
         assert!(names.contains("characters/Tarpi.json"), "{names}");
         assert!(names.contains("bad"), "{names}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unchanged_remote_commit_reuses_cached_remote_tree() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (base, remote) = make_remote("treecache");
+        let root_a = base.join("a/tarpi");
+        let root_b = base.join("b/tarpi");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        let g = gc("unused");
+        write_root_file(
+            &root_a,
+            "characters/Tarpi.json",
+            "{\"name\":\"Tarpi\"}",
+            1_000,
+        );
+        let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
+        a.cycle().unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let mut b = open_client(&base.join("b"), &root_b, &remote, &g);
+        b.hooks.before_list = Some(Box::new(move || {
+            c.fetch_add(1, Ordering::Relaxed);
+        }));
+        assert_eq!(b.cycle().unwrap().pulled, 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "initial tree listed once");
+
+        // Same remote commit: the cached tree is reused, no ls-tree spawn.
+        let s = b.cycle().unwrap();
+        assert_eq!(s.blobs_fetched, 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // A local push updates the cache for the newly pushed commit too.
+        write_root_file(&root_b, "characters/New.json", "{\"name\":\"New\"}", 2_000);
+        let s = b.cycle().unwrap();
+        assert_eq!(s.pushed, 1, "{s:?}");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let s = b.cycle().unwrap();
+        assert_eq!(s.commits_pushed, 0, "{s:?}");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(&base);
     }
 

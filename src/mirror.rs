@@ -691,6 +691,18 @@ impl Scanner {
         }
     }
 
+    /// Seed the metadata cache from a persisted scan (for example the Git
+    /// sync state), so unchanged files need only a `stat`, not a full read and
+    /// hash, on the next process start.
+    pub fn seed_cache<I>(&mut self, entries: I)
+    where
+        I: IntoIterator<Item = (String, u64, u64, String)>,
+    {
+        for (path, size, mtime, hash) in entries {
+            self.cache.insert(path, (size, mtime, hash));
+        }
+    }
+
     /// What the last [`Scanner::scan`] found but could not read: file paths,
     /// and folders written with a trailing `/` (everything below them).
     pub fn unreadable(&self) -> Vec<String> {
@@ -1249,6 +1261,28 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn seeded_scanner_uses_cached_hash_until_size_or_mtime_changes() {
+        let root = temp_root("seedscan");
+        let rel = "chats/Tarpi/Tarpi01.jsonl";
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"hello\n").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let size = meta.len();
+        let mtime = mtime_ms(&meta);
+        let mut sc = Scanner::new(root.clone(), Scope::parse(&["chat".into()]).unwrap());
+        sc.seed_cache([(rel.to_string(), size, mtime, "seeded-hash".to_string())]);
+        let found = sc.scan();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].hash, "seeded-hash");
+        // A changed size makes the seeded entry stale and rehashes the file.
+        std::fs::write(&path, b"hello there\n").unwrap();
+        let found = sc.scan();
+        assert_eq!(found[0].hash, hash_bytes(b"hello there\n"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
