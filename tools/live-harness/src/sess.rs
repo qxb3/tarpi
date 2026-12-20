@@ -4,7 +4,7 @@
 //! the screen every few ms instead of sleeping fixed intervals.
 
 use crate::ctx::{check_extra, record_timing};
-use crate::screen::Screen;
+use crate::screen::{Screen, Snapshot};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
@@ -29,19 +29,29 @@ fn key_bytes(name: &str) -> String {
             let c = rest.chars().next().unwrap().to_ascii_uppercase();
             return ((c as u32 & 0x1f) as u8 as char).to_string();
         }
+        if rest == "Space" {
+            return "\0".to_string();
+        }
     }
     match name {
         "Enter" => "\r",
+        "Shift+Enter" => "\x1b[13;2u",
         // CSI-u Esc avoids the lone-ESC escape-sequence ambiguity in crossterm.
         "Esc" | "Escape" => "\x1b[27u",
         "Tab" => "\t",
         "BackTab" => "\x1b[Z",
         "Backspace" => "\x7f",
         "Space" => " ",
+        "Delete" => "\x1b[3~",
+        "Insert" => "\x1b[2~",
         "Up" => "\x1b[A",
         "Down" => "\x1b[B",
         "Right" => "\x1b[C",
         "Left" => "\x1b[D",
+        "Ctrl+Left" => "\x1b[1;5D",
+        "Ctrl+Right" => "\x1b[1;5C",
+        "Alt+Left" => "\x1b[1;3D",
+        "Alt+Right" => "\x1b[1;3C",
         "Home" => "\x1b[H",
         "End" => "\x1b[F",
         "PageUp" => "\x1b[5~",
@@ -58,13 +68,24 @@ fn key_bytes(name: &str) -> String {
         "F10" => "\x1b[21~",
         "F11" => "\x1b[23~",
         "F12" => "\x1b[24~",
-        other => return other.to_string(),
+        // A single character is typed literally (`q`, `V`, ...).
+        other if other.chars().count() == 1 => other,
+        other => panic!("unknown key name {other:?}"),
     }
     .to_string()
 }
 
 impl Sess {
     pub fn start(xdg: &Path, args: &[&str], size: (usize, usize)) -> Sess {
+        Self::start_with_palette(xdg, args, size, crate::screenshot::DARK)
+    }
+
+    pub fn start_with_palette(
+        xdg: &Path,
+        args: &[&str],
+        size: (usize, usize),
+        palette: crate::screenshot::TerminalPalette,
+    ) -> Sess {
         let (cols, rows) = size;
         let mut master: libc::c_int = -1;
         let mut slave: libc::c_int = -1;
@@ -106,6 +127,12 @@ impl Sess {
                 if libc::setsid() == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // Make the pty our controlling terminal so keys that the
+                // termios layer handles (and job control) behave like a real
+                // terminal, not a bare pipe.
+                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 Ok(())
             });
         }
@@ -121,14 +148,16 @@ impl Sess {
             let mut carry: Vec<u8> = Vec::new();
             loop {
                 match file.read(&mut buf) {
-                    Ok(0) | Err(_) => return,
+                    Ok(0) => return,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return,
                     Ok(n) => {
                         carry.extend_from_slice(&buf[..n]);
                         let text = decode_incremental(&mut carry);
                         if text.is_empty() {
                             continue;
                         }
-                        let replies = crate::screenshot::terminal_replies(&text);
+                        let replies = crate::screenshot::terminal_replies_for(&text, &palette);
                         if !replies.is_empty() {
                             let bytes = replies.as_bytes();
                             let mut off = 0;
@@ -174,6 +203,28 @@ impl Sess {
 
     pub fn styled_cells(&self) -> Vec<(String, String)> {
         self.screen.lock().unwrap().styled_cells()
+    }
+
+    pub fn styled_rows(&self) -> Vec<Vec<(String, String)>> {
+        self.screen.lock().unwrap().styled_rows()
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.screen.lock().unwrap().snapshot()
+    }
+
+    /// Foreground process group of our pty, if any (the child's pid when the
+    /// child made the pty its controlling terminal).
+    pub fn foreground_pgrp(&self) -> Option<i32> {
+        if self.master < 0 {
+            return None;
+        }
+        let pgrp = unsafe { libc::tcgetpgrp(self.master) };
+        (pgrp >= 0).then_some(pgrp)
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.proc.lock().unwrap().as_ref().map(|p| p.id())
     }
 
     /// Screen rows that contain reverse-video cells (selected list rows,
@@ -535,5 +586,24 @@ impl Drop for Sess {
             }
             self.master = -1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_bytes_maps_named_keys_and_rejects_unknown_names() {
+        assert_eq!(key_bytes("Enter"), "\r");
+        assert_eq!(key_bytes("Ctrl+U"), "\x15");
+        assert_eq!(key_bytes("Delete"), "\x1b[3~");
+        assert_eq!(key_bytes("q"), "q");
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown key name")]
+    fn key_bytes_rejects_unknown_names() {
+        let _ = key_bytes("BogusKey");
     }
 }

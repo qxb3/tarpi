@@ -62,7 +62,7 @@ pub fn check_extra(cond: bool, label: &str, extra: &str) -> bool {
         if cond || extra.is_empty() {
             println!("  [{status}] {label}");
         } else {
-            println!("  [{status}] {label} -- {}", &extra[..extra.len().min(600)]);
+            println!("  [{status}] {label} -- {}", clip_extra(extra));
         }
     }
     if !cond {
@@ -74,4 +74,31 @@ pub fn check_extra(cond: bool, label: &str, extra: &str) -> bool {
             .push(format!("{}: {label}", current_name()));
     }
     cond
+}
+
+/// At most 600 bytes of failure context, cut on a char boundary (the screen
+/// is full of multi-byte box-drawing characters).
+fn clip_extra(extra: &str) -> &str {
+    let mut end = extra.len().min(600);
+    while end > 0 && !extra.is_char_boundary(end) {
+        end -= 1;
+    }
+    &extra[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_extra_never_splits_a_utf8_character() {
+        let s = format!("{}{}", "a".repeat(599), "é");
+        assert_eq!(clip_extra(&s), "a".repeat(599));
+        let s = "é".repeat(500);
+        let cut = clip_extra(&s);
+        assert_eq!(cut, "é".repeat(300));
+        assert_eq!(clip_extra("short"), "short");
+        let ascii = "x".repeat(1000);
+        assert_eq!(clip_extra(&ascii).len(), 600);
+    }
 }

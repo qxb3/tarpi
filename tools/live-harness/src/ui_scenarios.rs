@@ -96,9 +96,12 @@ pub fn sc_ui_forms() {
     );
     s.capture("position-editor-depth");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("+ new persona") && s.text().contains("Zed")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("+ new persona") && s.text().contains("Zed")
+        }),
+        "position editor closes back to persona picker",
+    );
     s.key("e");
     check(
         s.wait_for_any(&["Description", "Title"], "persona edit form")
@@ -164,7 +167,10 @@ pub fn sc_ui_forms() {
     );
     s.capture("form-system-prompt-new");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("SYSFULL"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("SYSFULL")),
+        "new system prompt form closes back to picker",
+    );
     s.key("Down");
     s.key("e");
     check(
@@ -177,11 +183,17 @@ pub fn sc_ui_forms() {
     );
     s.capture("form-system-prompt-edit");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("+ new system prompt") && s.text().contains("SYSFULL")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("+ new system prompt") && s.text().contains("SYSFULL")
+        }),
+        "system prompt edit form closes back to picker",
+    );
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "system prompt picker closes back to chat",
+    );
 
     // /config: dirty guard before discarding.
     type_line(&s, "/config");
@@ -192,11 +204,17 @@ pub fn sc_ui_forms() {
     s.send_settle("G", Duration::from_millis(60));
     s.send_settle("o", Duration::from_millis(60));
     s.send_settle("# ui-marker", Duration::from_millis(80));
-    wait_for_state(&s, Duration::from_secs(2), || {
-        s.text().contains("ui-marker")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            s.text().contains("ui-marker")
+        }),
+        "config editor shows the typed marker",
+    );
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(2), || s.text().contains("NORMAL"));
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || s.text().contains("NORMAL")),
+        "config editor returns to NORMAL mode",
+    );
     s.key("Esc");
     check(
         s.wait_for("unsaved changes: Esc again discards", "config dirty guard"),
@@ -204,7 +222,10 @@ pub fn sc_ui_forms() {
     );
     s.capture("form-config-unsaved-guard");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "discarding config returns to chat",
+    );
     s.stop();
 }
 
@@ -509,9 +530,12 @@ pub fn sc_ui_colors() {
     );
     s.capture("colors-input");
     s.key("Ctrl+U");
-    wait_for_state(&s, Duration::from_secs(2), || {
-        !s.text().contains("Occupation:")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            !s.text().contains("Occupation:")
+        }),
+        "Ctrl+U clears the composer draft",
+    );
 
     // /char card fields: description with macro and prose.
     type_line(&s, "/char");
@@ -525,14 +549,20 @@ pub fn sc_ui_colors() {
     );
     s.capture("colors-card");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send")),
+        "card form closes back to chat",
+    );
 
     // /prompt: macros and prose in the prompt viewer too.
     type_line(&s, "/prompt");
     check(s.wait_for("pre-prompt", "prompt viewer"), "/prompt opens");
     s.capture("colors-prompt");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("Send")),
+        "prompt viewer closes back to chat",
+    );
 
     // /lore: entry detail and its text editor.
     type_line(&s, "/lore");
@@ -602,7 +632,10 @@ pub fn sc_ui_managers() {
     );
     s.capture("form-api-edit");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API ")),
+        "api edit closes back to the API screen",
+    );
 
     s.key("n");
     check(
@@ -612,7 +645,10 @@ pub fn sc_ui_managers() {
     );
     s.capture("modal-api-kind-picker");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API ")),
+        "kind picker closes back to the API screen",
+    );
 
     s.key("p");
     check(
@@ -622,7 +658,10 @@ pub fn sc_ui_managers() {
     );
     s.capture("modal-api-preset-picker");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API ")),
+        "api preset picker closes back to the API screen",
+    );
 
     s.key("R");
     check(
@@ -632,7 +671,10 @@ pub fn sc_ui_managers() {
     );
     s.capture("dialog-api-reset-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API ")),
+        "api reset confirm closes back to the API screen",
+    );
 
     s.key("d");
     check(
@@ -642,12 +684,18 @@ pub fn sc_ui_managers() {
     );
     s.capture("dialog-api-delete-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API "));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API ")),
+        "api delete confirm closes back to the API screen",
+    );
 
     s.key("a");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("will be used")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("will be used")
+        }),
+        "toggling the API active flag marks it used",
+    );
     s.key("q");
     check(
         s.wait_for_any(&["Save changes?", "discard"], "quit confirm")
@@ -656,7 +704,10 @@ pub fn sc_ui_managers() {
     );
     s.capture("dialog-api-quit-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "discarding API changes returns to chat",
+    );
 
     // /formatting text editor, presets and confirms.
     type_line(&s, "/formatting");
@@ -672,9 +723,12 @@ pub fn sc_ui_managers() {
     );
     s.capture("form-formatting-story-string");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("Formatting")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Formatting")
+        }),
+        "formatting text editor closes back to formatting manager",
+    );
 
     s.key("p");
     check(
@@ -687,9 +741,12 @@ pub fn sc_ui_managers() {
     );
     s.capture("modal-formatting-presets");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("Formatting")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Formatting")
+        }),
+        "formatting presets picker closes back to manager",
+    );
 
     s.key("R");
     check(
@@ -699,18 +756,22 @@ pub fn sc_ui_managers() {
     );
     s.capture("dialog-formatting-reset-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("Formatting")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Formatting")
+        }),
+        "formatting reset confirm closes back to manager",
+    );
 
     // Dirty the formatting (toggle a setting) then ask to quit.
     for _ in 0..4 {
         s.key("Down");
     }
     s.key("Space");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("unsaved changes")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("unsaved")),
+        "toggling a formatting setting marks the header unsaved",
+    );
     s.key("q");
     check(
         s.wait_for_any(&["Save changes?", "discard"], "formatting quit confirm")
@@ -719,7 +780,10 @@ pub fn sc_ui_managers() {
     );
     s.capture("dialog-formatting-quit-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "discarding formatting changes returns to chat",
+    );
     s.stop();
 }
 

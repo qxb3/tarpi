@@ -39,6 +39,44 @@ pub const PALETTE: [Rgb; 16] = [
     (0xff, 0xff, 0xff), // bright white
 ];
 
+/// Everything tarpi asks the terminal about its colours (`OSC 10`, `OSC 11`,
+/// `OSC 4;1..6`). A scenario can choose a light or dark scheme per session.
+#[derive(Clone, Copy)]
+pub struct TerminalPalette {
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub palette: [Rgb; 16],
+}
+
+pub const DARK: TerminalPalette = TerminalPalette {
+    fg: FG,
+    bg: BG,
+    palette: PALETTE,
+};
+
+pub const LIGHT: TerminalPalette = TerminalPalette {
+    fg: (0x1f, 0x23, 0x28),
+    bg: (0xf5, 0xf7, 0xf9),
+    palette: [
+        (0x1f, 0x23, 0x28), // black
+        (0xcf, 0x22, 0x2e), // red
+        (0x2e, 0x7d, 0x32), // green
+        (0x9a, 0x67, 0x00), // yellow
+        (0x1f, 0x5f, 0xd0), // blue
+        (0x8b, 0x3f, 0xc4), // magenta
+        (0x00, 0x7c, 0x91), // cyan
+        (0x6c, 0x75, 0x7d), // white
+        (0x5c, 0x67, 0x73), // bright black
+        (0xd7, 0x3a, 0x45), // bright red
+        (0x3f, 0x91, 0x46), // bright green
+        (0xb5, 0x78, 0x00), // bright yellow
+        (0x31, 0x70, 0xe0), // bright blue
+        (0xa3, 0x52, 0xd9), // bright magenta
+        (0x0a, 0x91, 0xa8), // bright cyan
+        (0x9a, 0xa0, 0xa6), // bright white
+    ],
+};
+
 const CELL_W: f32 = 9.0;
 const CELL_H: f32 = 21.0;
 const FONT_SIZE: f32 = 14.5;
@@ -65,15 +103,20 @@ fn osc_color(index: &str, c: Rgb) -> String {
 
 /// Answers the colour/device queries tarpi sends to its terminal. Without
 /// these, the app has to fall back after 300 ms and may guess wrong.
+#[cfg(test)]
 pub fn terminal_replies(data: &str) -> String {
+    terminal_replies_for(data, &DARK)
+}
+
+pub fn terminal_replies_for(data: &str, scheme: &TerminalPalette) -> String {
     let mut out = String::new();
     if data.contains("\x1b]10;?") {
-        out.push_str(&osc_color("10", FG));
+        out.push_str(&osc_color("10", scheme.fg));
     }
     if data.contains("\x1b]11;?") {
-        out.push_str(&osc_color("11", BG));
+        out.push_str(&osc_color("11", scheme.bg));
     }
-    for (n, c) in (1..=6).zip(PALETTE.iter().skip(1)) {
+    for (n, c) in (1..=6).zip(scheme.palette.iter().skip(1)) {
         let query = format!("\x1b]4;{};?", n);
         if data.contains(&query) {
             out.push_str(&osc_color(&format!("4;{}", n), *c));

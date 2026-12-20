@@ -221,12 +221,35 @@ fn run_one(name: &'static str, fns: &HashMap<&'static str, ScenarioFn>) {
 
 static RESULTS: Mutex<Option<HashMap<&'static str, (u64, u64)>>> = Mutex::new(None);
 
+fn validate_suite(suite: &str) -> Result<(), String> {
+    match suite {
+        "core" | "presets" | "all" => Ok(()),
+        other => Err(format!(
+            "unknown suite {other:?} (expected core, presets or all)"
+        )),
+    }
+}
+
+fn check_duplicate_scenarios(registry: &[(&'static str, ScenarioFn)]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for (name, _) in registry {
+        if !seen.insert(*name) {
+            return Err(format!("duplicate scenario registered: {name}"));
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         let _g = ctx::PRINT_LOCK.lock().unwrap();
         eprintln!("  [panic] {info}");
     }));
     let cli = parse_args();
+    if let Err(e) = validate_suite(&cli.suite) {
+        println!("{e}");
+        std::process::exit(2);
+    }
     let shot_dir = cli
         .screenshots
         .clone()
@@ -253,6 +276,10 @@ fn main() {
             .any(|m| "unit".starts_with(&m.to_lowercase()) || m.to_lowercase() == "unit");
     if wants_unit {
         registry.push(("unit", scenarios::sc_unit));
+    }
+    if let Err(e) = check_duplicate_scenarios(&registry) {
+        println!("{e}");
+        std::process::exit(2);
     }
     let fns: HashMap<&'static str, ScenarioFn> = registry.iter().copied().collect();
 
@@ -285,6 +312,10 @@ fn main() {
     } else {
         names
     };
+    if names.is_empty() {
+        println!("no scenarios selected");
+        std::process::exit(2);
+    }
     if cli.list {
         for n in &names {
             println!("{n}  [{}]", tags_for(n).join(", "));
@@ -427,4 +458,23 @@ fn main() {
 
 pub fn root_path() -> &'static Path {
     Box::leak(fixture::root().into_boxed_path())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_rejects_unknown_suites_and_duplicate_names() {
+        assert!(validate_suite("core").is_ok());
+        assert!(validate_suite("presets").is_ok());
+        assert!(validate_suite("all").is_ok());
+        assert!(validate_suite("typo").is_err());
+
+        fn dummy() {}
+        let ok = [("a", dummy as ScenarioFn), ("b", dummy)];
+        assert!(check_duplicate_scenarios(&ok).is_ok());
+        let dup = [("a", dummy as ScenarioFn), ("a", dummy)];
+        assert!(check_duplicate_scenarios(&dup).is_err());
+    }
 }

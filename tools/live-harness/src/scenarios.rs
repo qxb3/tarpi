@@ -276,7 +276,10 @@ pub fn sc_startup_picker() {
     );
     s.stop();
     let s = Sess::start(&xdg, &[], (100, 30));
-    s.wait_for_timeout("Tarpi", Duration::from_secs(15), "startup picker 2", false);
+    check(
+        s.wait_for_timeout("Tarpi", Duration::from_secs(15), "startup picker 2", false),
+        "second launch shows the startup picker before Esc",
+    );
     s.key("Esc");
     let rc = s.wait_exit(Duration::from_secs(5));
     check(
@@ -295,16 +298,22 @@ pub fn sc_backend_llama() {
         s.wait_for("Llama says hi", "llama reply"),
         "llama.cpp streamed reply lands",
     );
-    wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Tarpi", "Tarpi01")
-            .get("mes")
-            .and_then(|v| v.as_str())
-            == Some("Llama says hi. *waves*")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_assistant(&cfg, "Tarpi", "Tarpi01")
+                .get("mes")
+                .and_then(|v| v.as_str())
+                == Some("Llama says hi. *waves*")
+        }),
+        "llama.cpp reply persisted",
+    );
     // The token counter asks /tokenize after the reply lands.
-    wait_until(Duration::from_secs(5), || {
-        paths(&mock).contains(&"/tokenize".to_string())
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            paths(&mock).contains(&"/tokenize".to_string())
+        }),
+        "token counter requests /tokenize",
+    );
     let ps = paths(&mock);
     check(
         ps.contains(&"/completion".to_string()),
@@ -362,12 +371,15 @@ pub fn sc_backend_openai() {
         s.wait_for("OpenAI text reply", "openai reply"),
         "openai text-completion reply lands",
     );
-    wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Tarpi", "Tarpi01")
-            .get("mes")
-            .and_then(|v| v.as_str())
-            == Some("OpenAI text reply.")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_assistant(&cfg, "Tarpi", "Tarpi01")
+                .get("mes")
+                .and_then(|v| v.as_str())
+                == Some("OpenAI text reply.")
+        }),
+        "openai text-completion reply persisted",
+    );
     let reqs: Vec<_> = mock
         .requests()
         .into_iter()
@@ -438,12 +450,15 @@ pub fn sc_backend_chat() {
         s.wait_for("Chat completion reply", "chat reply"),
         "chat-completions reply lands",
     );
-    wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Tarpi", "Tarpi01")
-            .get("mes")
-            .and_then(|v| v.as_str())
-            == Some("Chat completion reply.")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_assistant(&cfg, "Tarpi", "Tarpi01")
+                .get("mes")
+                .and_then(|v| v.as_str())
+                == Some("Chat completion reply.")
+        }),
+        "chat-completions reply persisted",
+    );
     let bodies = gen_bodies(&mock, "/v1/chat/completions");
     check(
         !bodies.is_empty(),
@@ -498,9 +513,12 @@ pub fn sc_backend_openrouter() {
         s.wait_for("OpenRouter reply here", "or reply"),
         "openrouter reply lands",
     );
-    wait_until(Duration::from_secs(5), || {
-        paths(&mock).contains(&"/v1/key".to_string())
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            paths(&mock).contains(&"/v1/key".to_string())
+        }),
+        "openrouter probe hits /v1/key",
+    );
     let ps = paths(&mock);
     check(
         ps.contains(&"/v1/completions".to_string()),
@@ -529,12 +547,15 @@ pub fn sc_backend_ollama() {
         s.wait_for("Ollama local reply", "ollama reply"),
         "ollama NDJSON reply lands",
     );
-    wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Tarpi", "Tarpi01")
-            .get("mes")
-            .and_then(|v| v.as_str())
-            == Some("Ollama local reply.")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_assistant(&cfg, "Tarpi", "Tarpi01")
+                .get("mes")
+                .and_then(|v| v.as_str())
+                == Some("Ollama local reply.")
+        }),
+        "ollama reply persisted",
+    );
     let bodies = gen_bodies(&mock, "/api/generate");
     check(
         !bodies.is_empty(),
@@ -627,7 +648,10 @@ pub fn sc_send_persist() {
             && jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Persisted reply."
     });
     check(ok, "user message appended to jsonl");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "chat returns to Send after persisting",
+    );
     s.capture("main-chat");
     let last = last_assistant(&cfg, "Tarpi", "Tarpi01");
     check(
@@ -654,11 +678,14 @@ pub fn sc_swipe_flip() {
     let (s, cfg) = launch_chat_simple("swipe", Some(&mock), "llamacpp");
     type_line(&s, "give me a take");
     check(s.wait_for("First take", "first reply"), "first reply lands");
-    wait_until(Duration::from_secs(5), || {
-        last_assistant(&cfg, "Tarpi", "Tarpi01")
-            .get("tarpi_swipes")
-            .is_some_and(|c| c.get("alts") == Some(&json!([null])))
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_assistant(&cfg, "Tarpi", "Tarpi01")
+                .get("tarpi_swipes")
+                .is_some_and(|c| c.get("alts") == Some(&json!([null])))
+        }),
+        "first swipe stored compactly",
+    );
     type_line(&s, "/swipe");
     check(
         s.wait_for("Second take", "second swipe"),
@@ -673,7 +700,10 @@ pub fn sc_swipe_flip() {
         last.get("swipes").is_none() && alts.is_some_and(|a| a.len() == 2 && a[1].is_null())
     });
     check(ok, "both swipes stored as diffs");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "chat returns to Send after swipe",
+    );
     s.capture("chat-swipe-2-of-2");
     s.key("Left");
     check(
@@ -698,9 +728,12 @@ pub fn sc_regen_continue() {
     let (s, cfg) = launch_chat_simple("regen", Some(&mock), "llamacpp");
     type_line(&s, "say something");
     check(s.wait_for("Original reply", "orig"), "original reply lands");
-    wait_until(Duration::from_secs(5), || {
-        jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Original reply."
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Original reply."
+        }),
+        "original reply persisted",
+    );
     type_line(&s, "/regen");
     check(
         s.wait_for("Regenerated reply", "regen"),
@@ -803,11 +836,17 @@ pub fn sc_stop_generation() {
     s.capture("chat-streaming-generation");
     s.key("Esc");
     check(s.alive(), "tarpi alive after Esc-stop");
-    wait_until_file(
-        cfg.join("chats/Tarpi/Tarpi01.jsonl"),
-        Duration::from_secs(5),
+    check(
+        wait_until_file(
+            cfg.join("chats/Tarpi/Tarpi01.jsonl"),
+            Duration::from_secs(5),
+        ),
+        "chat file exists after Esc-stop",
     );
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "chat returns to Send after stop",
+    );
     let msgs = chat_msgs(&cfg, "Tarpi", "Tarpi01");
     check(!msgs.is_empty(), "chat file still valid jsonl after stop");
     mock.set_hold(false);
@@ -947,9 +986,12 @@ pub fn sc_input_paste_vim_substitute() {
     for _ in 0..24 {
         s.key("Backspace");
     }
-    wait_for_state(&s, Duration::from_secs(2), || {
-        !s.text().contains("alpha line") && !s.text().contains("beta line")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            !s.text().contains("alpha line") && !s.text().contains("beta line")
+        }),
+        "Backspace clears the pasted lines",
+    );
     s.send_settle("qq", Duration::from_millis(80));
     check(
         s.wait_for("NORMAL", "normal mode"),
@@ -967,7 +1009,10 @@ pub fn sc_input_paste_vim_substitute() {
     check(s.wait_for("VISUAL", "visual mode"), "v enters VISUAL mode");
     s.capture("input-vim-visual");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(2), || !s.text().contains("VISUAL"));
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || !s.text().contains("VISUAL")),
+        "Esc leaves VISUAL mode",
+    );
     s.send_settle("V", Duration::from_millis(40));
     check(
         s.wait_for("V-LINE", "visual line mode"),
@@ -975,7 +1020,10 @@ pub fn sc_input_paste_vim_substitute() {
     );
     s.capture("input-vim-visual-line");
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(2), || !s.text().contains("V-LINE"));
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || !s.text().contains("V-LINE")),
+        "Esc leaves V-LINE mode",
+    );
     s.send_settle(":s/gamma/delta/", Duration::from_millis(60));
     let preview = s.text();
     check(
@@ -1020,24 +1068,52 @@ pub fn sc_spellcheck() {
         &["Tarpi", "Tarpi01"],
         "",
     );
-    s.send_settle("teh wrld", Duration::from_millis(200));
-    let cells = s.styled_cells();
-    let plain: Vec<_> = cells
-        .iter()
-        .filter(|(c, _)| !"tehwrld".contains(c.as_str()))
-        .collect();
-    let marked: Vec<_> = cells
-        .iter()
-        .filter(|(c, _)| "teh".contains(c.as_str()))
-        .collect();
-    check(!marked.is_empty(), "typed text rendered");
-    if !plain.is_empty() && !marked.is_empty() {
-        let plain_style = &plain[plain.len() / 2].1;
-        check(
-            marked.iter().any(|c| &c.1 != plain_style),
-            &format!("misspelling carries a distinct style ({marked:?})"),
-        );
-    }
+    s.send_settle("the wrld", Duration::from_millis(20));
+    // Check only the composer row: a "t"/"e"/"h" in the chat above must not
+    // stand in for the typed misspelling, and a missing row must fail.
+    let row_text =
+        |row: &Vec<(String, String)>| -> String { row.iter().map(|(t, _)| t.as_str()).collect() };
+    let composer_row = || -> Option<Vec<(String, String)>> {
+        s.styled_rows()
+            .into_iter()
+            .find(|row| row_text(row).contains("the wrld"))
+    };
+    check(
+        wait_until(Duration::from_secs(5), || composer_row().is_some()),
+        "typed text rendered on the composer row",
+    );
+    let underlined_at = |row: &Vec<(String, String)>, byte_idx: usize| -> bool {
+        let text = row_text(row);
+        let char_idx = text[..byte_idx].chars().count();
+        let Some((_, sig)) = row.get(char_idx) else {
+            return false;
+        };
+        sig.split('|')
+            .nth(2)
+            .is_some_and(|flags| flags.contains('u'))
+    };
+    let wrong_underlined = || -> bool {
+        composer_row()
+            .and_then(|row| row_text(&row).find("wrld").map(|i| underlined_at(&row, i)))
+            .unwrap_or(false)
+    };
+    // The spell mark is drawn on the next frame after the edit, so poll
+    // instead of reading one immediate snapshot.
+    check(
+        wait_until(Duration::from_secs(5), wrong_underlined),
+        "misspelled word carries the spell underline on the composer row",
+    );
+    let correct_plain = composer_row()
+        .and_then(|row| {
+            row_text(&row)
+                .find("the wrld")
+                .map(|i| !underlined_at(&row, i))
+        })
+        .unwrap_or(false);
+    check(
+        correct_plain,
+        "correct word on the composer row is not underlined",
+    );
     s.capture("input-spellcheck-underline");
     s.key("Tab");
     let menu = wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Tab next"));
@@ -1127,9 +1203,12 @@ pub fn sc_help_and_quit_paths() {
     for _ in 0..12 {
         s.key("Backspace");
     }
-    wait_for_state(&s, Duration::from_secs(2), || {
-        !s.text().contains("draftkept")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            !s.text().contains("draftkept")
+        }),
+        "Backspace clears the draft after help",
+    );
     type_line(&s, "/quit");
     check(
         s.wait_exit(Duration::from_secs(5)) == Some(0),
@@ -1208,7 +1287,10 @@ pub fn sc_chats_picker() {
         "Enter switches to the picked chat",
     );
     type_line(&s, "/chats");
-    s.wait_for("Tarpi02", "chats again");
+    check(
+        s.wait_for("Tarpi02", "chats again"),
+        "/chats reopens with Tarpi02 listed",
+    );
     s.key("Down");
     s.key("d");
     let ask = s.wait_for_any(&["Delete", "delete"], "delete ask");
@@ -1276,7 +1358,10 @@ pub fn sc_chars_picker() {
     check(ask.is_some(), "d asks before deleting a character");
     s.capture("picker-characters-delete-confirm");
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(2), || s.text().contains("Guest"));
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || s.text().contains("Guest")),
+        "cancelling character delete keeps Guest in the picker",
+    );
     s.key("Home");
     s.key("Enter");
     let hit = s.wait_for_any_timeout(
@@ -1397,22 +1482,29 @@ pub fn sc_note() {
     mock.set_scripted(vec!["Noted reply.".into()]);
     let (s, cfg) = launch_chat_simple("note", Some(&mock), "llamacpp");
     type_line(&s, "/note");
-    check(s.wait_for("note", "note form"), "Author's Note form opens");
-    s.wait_for_timeout("Role", Duration::from_secs(15), "note form rendered", false);
+    check(
+        s.wait_for("Position", "note form"),
+        "Author's Note form opens (its Position field is shown)",
+    );
+    check(
+        s.wait_for("Role", "note form rendered"),
+        "Author's Note form renders its fields",
+    );
     s.key("Enter");
-    s.wait_for_timeout(
-        "Author's note",
-        Duration::from_secs(5),
-        "note text editor",
-        false,
+    check(
+        s.wait_for("Ctrl+S accept", "note text editor"),
+        "Enter opens the Author's Note text editor",
     );
     s.send_settle("i", Duration::from_millis(50));
     for ch in "NOTETEXT-123 remember the pickles".chars() {
         s.send_settle(&ch.to_string(), Duration::from_millis(5));
     }
-    wait_for_state(&s, Duration::from_secs(2), || {
-        s.text().contains("NOTETEXT-123")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            s.text().contains("NOTETEXT-123")
+        }),
+        "typed note text appears in the editor",
+    );
     s.capture("form-authors-note");
     s.key("Ctrl+S");
     let hit = s.wait_for_any(&["author's note saved", "saved"], "note saved");
@@ -1762,9 +1854,12 @@ pub fn sc_embedding_lore() {
         "still shows generating while the embedding request is pending",
     );
     s.key("Ctrl+U");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        !s.text().contains("draft while embedding")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !s.text().contains("draft while embedding")
+        }),
+        "Ctrl+U clears the draft while embedding is pending",
+    );
     mock.set_embedding_hold(false);
     check(
         s.wait_for("Slow embedding reply.", "slow embedding reply"),
@@ -2043,9 +2138,12 @@ pub fn sc_api_manager() {
         mock.paths().iter().filter(|p| *p == "/props").count() > n_before
     });
     check(ok, "'t' re-probes the server (/props hit)");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("connected")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("connected")
+        }),
+        "API manager shows connected after probe",
+    );
     s.capture("manager-api-connected");
     s.send_settle("s", Duration::from_millis(150));
     let ok = wait_until(Duration::from_secs(5), || {
@@ -2079,7 +2177,10 @@ pub fn sc_formatting_manager() {
     check(hit.is_some(), "/formatting manager opens");
     s.capture("manager-formatting");
     s.send_settle("s", Duration::from_millis(150));
-    wait_until_file(cfg.join("formatting.yaml"), Duration::from_secs(5));
+    check(
+        wait_until_file(cfg.join("formatting.yaml"), Duration::from_secs(5)),
+        "formatting save created formatting.yaml",
+    );
     s.key("q");
     check(
         s.wait_for("SEND", "back"),
@@ -2105,9 +2206,12 @@ pub fn sc_config_editor() {
     s.send_settle("G", Duration::from_millis(60));
     s.send_settle("o", Duration::from_millis(60));
     s.send_settle("# full-marker-9", Duration::from_millis(80));
-    wait_for_state(&s, Duration::from_secs(2), || {
-        s.text().contains("full-marker-9")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            s.text().contains("full-marker-9")
+        }),
+        "config editor shows the typed marker",
+    );
     s.capture("form-config-modified");
     s.key("Ctrl+S");
     let ok = wait_until(Duration::from_secs(5), || {
@@ -2196,9 +2300,12 @@ pub fn sc_greetings() {
         "iAlt greeting seven seven seven.",
         Duration::from_millis(80),
     );
-    wait_for_state(&s, Duration::from_secs(2), || {
-        s.text().contains("Alt greeting seven seven seven.")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            s.text().contains("Alt greeting seven seven seven.")
+        }),
+        "greeting editor shows typed greeting",
+    );
     s.capture("form-new-greeting-typed");
     s.key("Enter");
     let hit = s.wait_for_any(
@@ -2303,7 +2410,10 @@ pub fn sc_import_card_tabmenu() {
         s.send_settle(&ch.to_string(), Duration::from_millis(8));
     }
     let src_name = src.file_name().unwrap().to_string_lossy().into_owned();
-    wait_for_state(&s, Duration::from_secs(2), || s.text().contains(&src_name));
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || s.text().contains(&src_name)),
+        "typed import path is shown in the composer",
+    );
     s.key("Tab");
     s.key("Enter");
     check(
@@ -2472,7 +2582,10 @@ pub fn sc_import_png_card() {
         s.text().contains("Pixel waves in eight-bit glory.")
     });
     check(opened, "picking Pixel opens its chat");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "Pixel chat is ready",
+    );
     type_line(&s, "/char-img");
     let modal = s.wait_for("any key closes", "picture modal");
     check(modal, "/char-img opens the picture modal for a PNG card");
@@ -2592,9 +2705,12 @@ pub fn sc_one_shot() {
             == Some(&json!(true))
     });
     check(locked, "lock persisted in chat metadata");
-    wait_for_state(&s, Duration::from_secs(5), || {
-        s.text().contains("one-shot \u{b7} read-only")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("one-shot \u{b7} read-only")
+        }),
+        "screen shows the one-shot read-only tag",
+    );
     s.capture("chat-one-shot-locked");
     let n = chat_msgs(&cfg, "Tarpi", "Tarpi01").len();
     type_line(&s, "/undo");
@@ -2617,7 +2733,10 @@ pub fn sc_no_connection() {
     );
     let _ = cfg;
     let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
-    s.wait_for_timeout("SEND", Duration::from_secs(15), "chat", false);
+    check(
+        s.wait_for_timeout("SEND", Duration::from_secs(15), "chat", false),
+        "chat opens with no API connection",
+    );
     type_line(&s, "hello?");
     let hit = s.wait_for_any_timeout(
         &["no API connection", "no connection", "API connection"],
@@ -2693,9 +2812,7 @@ fn serve_setup(tag: &str, mock: &Arc<MockServer>) -> ServeSetup {
         if !token.lock().unwrap().is_empty() {
             break;
         }
-        wait_until(Duration::from_millis(50), || {
-            lines.lock().unwrap().contains("[no token]")
-        });
+        std::thread::sleep(Duration::from_millis(50));
         if lines.lock().unwrap().contains("[no token]") {
             break;
         }
@@ -2794,10 +2911,15 @@ pub fn sc_sync_live_connect() {
         Duration::from_secs(25),
         "connected chat",
     );
-    check(hit.is_some(), "connect opens the synced chat screen");
-    wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send"));
+    check(
+        hit.is_some(),
+        "connect opens the synced character picker/chat",
+    );
     s.key("Enter");
-    s.wait_splash();
+    check(
+        s.wait_for("SEND", "synced chat ready"),
+        "synced chat reaches the Send state after picking Tarpi",
+    );
     type_line(&s, "hello across the wire");
     check(
         s.wait_for("Sync round-trip reply", "sync reply"),
@@ -2841,6 +2963,518 @@ pub fn sc_quit_mid_generation() {
     );
     mock.release();
     s.stop();
+}
+
+fn seed_alias_greeting(cfg: &Path) {
+    plain_greeting(cfg);
+    let p = fixture::chat_path(cfg, "Tarpi", "Tarpi01");
+    let mut lines: Vec<Value> = std::fs::read_to_string(&p)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    if let Some(first) = lines.get_mut(1) {
+        let mes = first["mes"].clone();
+        first["swipes"] = json!([mes, "SECOND-GREETING-FOR-DELETE"]);
+        first["swipe_id"] = json!(0);
+        first["swipe_info"] = json!([
+            {"send_date": "2026-11-01T21:12:00", "extra": {}},
+            {"send_date": "2026-11-01T21:12:00", "extra": {}}
+        ]);
+    }
+    std::fs::write(
+        &p,
+        format!(
+            "{}\n",
+            lines
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    )
+    .unwrap();
+}
+
+fn seed_alias_fixture(cfg: &Path) {
+    seed_guest(cfg);
+    plain_greeting(cfg);
+    seed_second_chat(cfg);
+    std::fs::write(
+        cfg.join("persona/zed.yaml"),
+        "name: Zed\ntitle: The Tester\ndescription: \"Zed is a professional tester.\"\nposition: 0\ndepth: 2\nrole: 0\nlorebook: \"\"\n",
+    )
+    .unwrap();
+    let book = json!({
+        "name": "Stall Lore",
+        "entries": [{
+            "comment": "Broth stirring", "enabled": true, "keys": ["noodle"],
+            "content": "LOREFACT-42: the broth is stirred counterclockwise.",
+            "insertion_order": 10, "position": "before_char",
+            "extensions": {"position": 0, "depth": 4, "role": 0},
+        }],
+        "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}},
+    });
+    std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+    std::fs::write(
+        cfg.join("lorebooks/stall.json"),
+        serde_json::to_string(&book).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        cfg.join("system-prompt.jsonl"),
+        format!(
+            "{}\n",
+            json!({"id": "sysfull", "name": "SYSFULL", "content": "SYSFULL-CONTENT-777 speaks like a pirate.", "post_history": "", "active": false})
+        ),
+    )
+    .unwrap();
+}
+
+/// A lone raw ESC byte (what terminals without the kitty keyboard protocol
+/// send) must work just like the CSI-u Esc the rest of the harness sends.
+pub fn sc_lone_esc() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, _cfg) = launch_chat_simple("loneesc", Some(&mock), "llamacpp");
+    s.key("F1");
+    check(s.wait_for("Help", "help opens"), "F1 opens help");
+    s.send_settle("\x1b", Duration::from_millis(80));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !s.text().contains("Search  ")
+        }),
+        "a lone raw 0x1b ESC closes help",
+    );
+    // The same raw ESC opens/closes a form too, after the command menu.
+    type_line(&s, "/note");
+    check(
+        s.wait_for("Position", "note form"),
+        "/note opens the Author's Note form",
+    );
+    s.send_settle("\x1b", Duration::from_millis(120));
+    let closed = wait_for_state(&s, Duration::from_secs(5), || {
+        !s.text().contains("Position") && s.text().contains("INSERT")
+    });
+    check(closed, "a lone raw 0x1b ESC closes the form back to chat");
+    s.stop();
+}
+
+/// A light terminal (white background, dark foreground through OSC 10/11 and
+/// a light OSC 4 palette) must take the light-theme prose colours.
+pub fn sc_light_terminal() {
+    use crate::screen::TermColor;
+    let mock = MockServer::start("llamacpp", 10);
+    let (xdg, cfg) = fixture::make_xdg("lightterm", 6, None::<fn(&Path)>);
+    fixture::write_api(&cfg, "llamacpp", mock.port(), "", None, "");
+    let s = crate::sess::Sess::start_with_palette(
+        &xdg,
+        &["Tarpi", "Tarpi01"],
+        (100, 30),
+        crate::screenshot::LIGHT,
+    );
+    check(s.wait_splash(), "chat opens with a light terminal palette");
+    s.send_settle("*soft* \"talk\"", Duration::from_millis(30));
+    check(
+        wait_until(Duration::from_secs(5), || {
+            s.text()
+                .lines()
+                .any(|l| l.contains("soft") && l.contains("talk"))
+        }),
+        "prose draft appears in the composer",
+    );
+    let styled = || -> (bool, bool) {
+        let snap = s.snapshot();
+        let Some(row) = snap.cells.iter().find(|row| {
+            let t: String = row.iter().map(|c| c.text.as_str()).collect();
+            t.contains("soft") && t.contains("talk")
+        }) else {
+            return (false, false);
+        };
+        let text: String = row.iter().map(|c| c.text.as_str()).collect();
+        let cell = |needle: &str| -> Option<&crate::screen::Cell> {
+            let byte = text.find(needle)?;
+            let idx = text[..byte].chars().count();
+            row.get(idx)
+        };
+        let narration = cell("soft")
+            .and_then(|c| c.style.fg)
+            .is_some_and(|c| matches!(c, TermColor::Rgb(r, g, b) if r == g && g == b && r > 128));
+        let speech = cell("talk").and_then(|c| c.style.fg)
+            == Some(TermColor::Rgb(
+                crate::screenshot::LIGHT.palette[3].0,
+                crate::screenshot::LIGHT.palette[3].1,
+                crate::screenshot::LIGHT.palette[3].2,
+            ));
+        (narration, speech)
+    };
+    check(
+        wait_until(Duration::from_secs(5), || styled().0),
+        "light-theme narration is a light grey from the reported palette",
+    );
+    check(
+        styled().1,
+        "light-theme speech is the reported light yellow",
+    );
+    s.stop();
+}
+
+/// The pty is the child's controlling terminal, Ctrl+C behaves on it, and
+/// leaving the alternate screen restores the main screen.
+pub fn sc_terminal_ctrl_c() {
+    let mock = MockServer::start("chat", 10);
+    let (s, _cfg) = launch_chat_simple("termctrlc", Some(&mock), "chat");
+    let pid = s.pid().expect("tarpi pid");
+    check(
+        s.foreground_pgrp() == Some(pid as i32),
+        "the pty foreground process group is tarpi (controlling terminal)",
+    );
+    s.send_settle("draft", Duration::from_millis(50));
+    s.key("Ctrl+C");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("draft") && s.alive()
+        }),
+        "Ctrl+C clears a non-empty draft on the controlling terminal",
+    );
+    s.key("Ctrl+C");
+    check(
+        s.wait_exit(Duration::from_secs(5)) == Some(0),
+        "Ctrl+C on an empty box exits 0",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || s.text().trim().is_empty()),
+        "leaving the alternate screen restores the main screen",
+    );
+    s.stop();
+}
+
+/// Passes over the 40 slash-command aliases that were never typed by the
+/// harness, checking each drives its command rather than "unknown command".
+pub fn sc_slash_aliases() {
+    // ---- UI/menu aliases (one session, seeded with every target) ----
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, _cfg) = launch_chat(
+        "aliasmenus",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_alias_fixture(cfg)),
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    let chat_ready = || {
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("SEND") || s.text().contains("INSERT")
+        })
+    };
+
+    for alias in ["an", "author", "authors-note"] {
+        type_line(&s, &format!("/{alias}"));
+        check(
+            s.wait_for("Position", alias),
+            &format!("/{alias} opens the Author's Note form"),
+        );
+        s.key("Esc");
+        s.key("Esc");
+        check(chat_ready(), &format!("/{alias} closes back to chat"));
+    }
+
+    type_line(&s, "/character");
+    check(
+        s.wait_for("Description", "character alias"),
+        "/character opens the character card form",
+    );
+    s.key("Esc");
+    s.key("Esc");
+    check(chat_ready(), "/character closes back to chat");
+
+    type_line(&s, "/charimg");
+    let hit = s.wait_for_any_timeout(
+        &["no picture", "has no picture", "no image"],
+        Duration::from_secs(10),
+        "charimg alias",
+    );
+    check(
+        hit.is_some(),
+        "/charimg reports the JSON card has no picture",
+    );
+
+    for alias in ["conn", "connection"] {
+        type_line(&s, &format!("/{alias}"));
+        check(
+            s.wait_for("Connections", alias),
+            &format!("/{alias} opens the API connection manager"),
+        );
+        s.key("q");
+        check(chat_ready(), &format!("/{alias} closes back to chat"));
+    }
+
+    type_line(&s, "/find config file");
+    check(
+        s.wait_for("Enter jump", "find alias"),
+        "/find opens the chat search window with results",
+    );
+    s.key("Esc");
+    check(chat_ready(), "/find closes back to chat");
+
+    type_line(&s, "/format");
+    let hit = s.wait_for_any(
+        &["Story", "Instruct", "template", "Context"],
+        "format alias",
+    );
+    check(hit.is_some(), "/format opens the formatting manager");
+    s.key("q");
+    check(chat_ready(), "/format closes back to chat");
+
+    type_line(&s, "/h");
+    check(s.wait_for("Help", "h alias"), "/h opens help");
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Search  ")
+        }),
+        "/h closes help",
+    );
+
+    for alias in ["lorebook", "lorebooks", "world-info", "worldinfo"] {
+        type_line(&s, &format!("/{alias}"));
+        check(
+            s.wait_for("Stall Lore", alias),
+            &format!("/{alias} opens the lorebook manager"),
+        );
+        s.key("Esc");
+        check(chat_ready(), &format!("/{alias} closes back to chat"));
+    }
+
+    for alias in ["me", "personas"] {
+        type_line(&s, &format!("/{alias}"));
+        check(
+            s.wait_for("Zed", alias),
+            &format!("/{alias} opens the persona picker"),
+        );
+        s.key("Esc");
+        check(chat_ready(), &format!("/{alias} closes back to chat"));
+    }
+
+    type_line(&s, "/open");
+    check(
+        s.wait_for("Tarpi02", "open alias"),
+        "/open lists the chats in the picker",
+    );
+    s.key("Esc");
+    check(chat_ready(), "/open closes back to chat");
+
+    type_line(&s, "/switch");
+    check(
+        s.wait_for("Guest", "switch alias"),
+        "/switch lists the characters in the picker",
+    );
+    s.key("Esc");
+    check(chat_ready(), "/switch closes back to chat");
+
+    for alias in ["sys", "sysprompt", "system-prompt"] {
+        type_line(&s, &format!("/{alias}"));
+        check(
+            s.wait_for("SYSFULL", alias),
+            &format!("/{alias} opens the system prompt picker"),
+        );
+        s.key("Esc");
+        check(chat_ready(), &format!("/{alias} closes back to chat"));
+    }
+    s.stop();
+
+    // ---- greeting editor / delete aliases (plain greeting fixture) ----
+    let (s, _cfg) = launch_chat(
+        "aliasgreet",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_alias_greeting(cfg)),
+        (100, 30),
+        1,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/ng");
+    let hit = s.wait_for_any(&["Enter save", "Save card"], "ng alias");
+    check(hit.is_some(), "/ng opens the new-greeting editor");
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("SEND") || s.text().contains("INSERT")
+        }),
+        "/ng closes back to chat on Esc",
+    );
+    type_line(&s, "/dg");
+    let hit = s.wait_for_any(
+        &[
+            "Delete greeting",
+            "removed from this chat",
+            "delete greeting",
+        ],
+        "dg alias",
+    );
+    check(hit.is_some(), "/dg asks before deleting the greeting");
+    s.key("n");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("SEND") || s.text().contains("INSERT")
+        }),
+        "/dg cancel stays in chat",
+    );
+    s.stop();
+
+    // ---- generation / branch / undo aliases ----
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec![
+        " continued c".into(),
+        " continued cont".into(),
+        "Regenerated alias.".into(),
+        "Rerolled alias.".into(),
+        "Impersonated alias text.".into(),
+        "Summary alias one.".into(),
+        "Summary alias two.".into(),
+        "Summary alias three.".into(),
+    ]);
+    let (s, cfg) = launch_chat(
+        "aliasgen",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    let msg_count = || {
+        chat_msgs(&cfg, "Tarpi", "Tarpi01")
+            .into_iter()
+            .filter(|m| m.get("mes").is_some())
+            .count()
+    };
+    let last_mes = || jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes");
+
+    type_line(&s, "/c");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            last_mes().contains("continued c")
+        }),
+        "/c continues the last reply",
+    );
+    type_line(&s, "/cont");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            last_mes().contains("continued cont")
+        }),
+        "/cont continues the last reply",
+    );
+    type_line(&s, "/regenerate");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            last_mes() == "Regenerated alias."
+        }),
+        "/regenerate replaces the last reply",
+    );
+    type_line(&s, "/reroll");
+    check(
+        wait_until(Duration::from_secs(10), || last_mes() == "Rerolled alias."),
+        "/reroll replaces the last reply",
+    );
+
+    let before_imp = msg_count();
+    type_line(&s, "/imp");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            s.text().contains("Impersonated alias text.")
+        }),
+        "/imp streams an impersonated reply into the box",
+    );
+    check(
+        msg_count() == before_imp,
+        "/imp does not write the impersonation into the chat file",
+    );
+    s.key("Ctrl+U");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !s.text().contains("Impersonated alias text.")
+        }),
+        "draft cleared after /imp",
+    );
+
+    // Summarize aliases: delete the summary branch between runs, using the
+    // two deletebranch aliases too.
+    for (alias, confirm_alias) in [
+        ("summ", Some("db")),
+        ("summarise", Some("deletebrach")),
+        ("summary", None),
+    ] {
+        type_line(&s, &format!("/{alias}"));
+        check(
+            wait_until(Duration::from_secs(25), || msg_count() == 1),
+            &format!("/{alias} makes the summary branch"),
+        );
+        if let Some(del) = confirm_alias {
+            type_line(&s, &format!("/{del}"));
+            check(
+                wait_until(Duration::from_secs(10), || msg_count() == 6),
+                &format!("/{del} restores the full conversation branch"),
+            );
+        }
+    }
+    type_line(&s, "/deletebranch");
+    check(
+        wait_until(Duration::from_secs(10), || msg_count() == 6),
+        "canonical /deletebranch restores the full conversation before undo",
+    );
+
+    type_line(&s, "/delete");
+    check(
+        wait_until(Duration::from_secs(10), || msg_count() == 5),
+        "/delete undoes the last message",
+    );
+    type_line(&s, "/u");
+    check(
+        wait_until(Duration::from_secs(10), || msg_count() == 4),
+        "/u undoes the last message",
+    );
+    s.stop();
+
+    // ---- lifecycle aliases each need a fresh session ----
+    for alias in ["nc", "newchat"] {
+        let (s, cfg) = launch_chat_simple(&format!("alias{alias}"), Some(&mock), "llamacpp");
+        type_line(&s, &format!("/{alias}"));
+        check(
+            wait_until(Duration::from_secs(10), || {
+                chat_msgs(&cfg, "Tarpi", "Tarpi01")
+                    .into_iter()
+                    .filter(|m| m.get("mes").is_some())
+                    .count()
+                    == 1
+            }),
+            &format!("/{alias} deletes this chat and starts a fresh one"),
+        );
+        s.stop();
+    }
+
+    let (s, _cfg) = launch_chat_simple("aliasoneshot", Some(&mock), "llamacpp");
+    type_line(&s, "/oneshot");
+    let hit = s.wait_for_any(&["again to confirm", "lose editing"], "oneshot alias");
+    check(
+        hit.is_some(),
+        "/oneshot arms one-shot mode with its warning",
+    );
+    s.stop();
+
+    for alias in ["exit", "q"] {
+        let (s, _cfg) = launch_chat_simple(&format!("aliasquit{alias}"), Some(&mock), "llamacpp");
+        type_line(&s, &format!("/{alias}"));
+        check(
+            s.wait_exit(Duration::from_secs(5)) == Some(0),
+            &format!("/{alias} quits cleanly"),
+        );
+        s.stop();
+    }
 }
 
 pub fn sc_audit() {
@@ -3286,10 +3920,11 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "input_paste_vim",
             "command_menu_history",
+            "slash_aliases",
             "spellcheck",
             "mouse_scroll",
-            "help_quit",
             "small_input_editing",
+            "help_quit",
         ],
     ),
     ("mouse", &["mouse_scroll", "input_paste_vim"]),
@@ -3297,6 +3932,9 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         "terminal",
         &[
             "resize_small",
+            "lone_esc",
+            "light_terminal",
+            "terminal_ctrl_c",
             "help_quit",
             "startup_picker",
             "mouse_scroll",
@@ -3348,6 +3986,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "interact_models_command",
             "interact_models_after_api_save",
             "interact_keybinds_all",
+            "interact_default_keybinds",
             "interact_keybind_conflict_config",
         ],
     ),
@@ -3384,6 +4023,10 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("spellcheck", sc_spellcheck),
         ("mouse_scroll", sc_mouse_scroll),
         ("resize_small", sc_resize_small),
+        ("lone_esc", sc_lone_esc),
+        ("light_terminal", sc_light_terminal),
+        ("terminal_ctrl_c", sc_terminal_ctrl_c),
+        ("slash_aliases", sc_slash_aliases),
         ("help_quit", sc_help_and_quit_paths),
         ("new_command", sc_new_chat_command),
         ("chats_picker", sc_chats_picker),

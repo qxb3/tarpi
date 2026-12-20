@@ -231,14 +231,37 @@ pub fn chat_path(cfg: &Path, avatar: &str, file: &str) -> PathBuf {
 
 pub fn chat_msgs(cfg: &Path, avatar: &str, file: &str) -> Vec<Value> {
     let p = chat_path(cfg, avatar, file);
-    match fs::read_to_string(&p) {
-        Ok(text) => text
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect(),
-        Err(_) => Vec::new(),
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    let (values, errors) = parse_chat_lines(&text);
+    for (line, err) in errors {
+        crate::ctx::check_extra(
+            false,
+            &format!("chat file {} line {line} is valid jsonl", p.display()),
+            &err,
+        );
     }
+    values
+}
+
+/// Parse a chat jsonl file's messages, keeping every malformed line as an
+/// error instead of silently dropping it (a corrupt file must fail checks
+/// that claim to read the chat).
+fn parse_chat_lines(text: &str) -> (Vec<Value>, Vec<(usize, String)>) {
+    let mut values = Vec::new();
+    let mut errors = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) => values.push(v),
+            Err(e) => errors.push((idx + 1, e.to_string())),
+        }
+    }
+    (values, errors)
 }
 
 pub fn header(cfg: &Path, avatar: &str, file: &str) -> Value {
@@ -254,4 +277,17 @@ pub fn last_assistant(cfg: &Path, avatar: &str, file: &str) -> Value {
         .rev()
         .find(|m| m.get("is_user").and_then(|v| v.as_bool()) != Some(true))
         .unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_chat_lines_are_reported_not_dropped() {
+        let (values, errors) = parse_chat_lines("{\"a\":1}\nnot json\n{\"b\":2}\n");
+        assert_eq!(values.len(), 2);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, 2);
+    }
 }

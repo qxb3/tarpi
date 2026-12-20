@@ -566,9 +566,12 @@ pub fn sc_formatting_controls() {
         "R asks before resetting every formatting setting",
     );
     s.key("n");
-    wait_for_state(&s, Duration::from_secs(3), || {
-        !s.text().contains("Reset every setting")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Reset every setting")
+        }),
+        "reset-all confirm closes back to formatting manager",
+    );
     // Leaving with unsaved changes asks first; discard returns to chat.
     s.key("q");
     check(
@@ -2343,12 +2346,7 @@ fn chat_last(cfg: &Path, user: Option<bool>) -> String {
         .unwrap_or_default()
 }
 
-fn seed_keybind_fixture(cfg: &Path) {
-    // All 36 actions are remapped to keys that differ from their defaults.
-    let mut conf = std::fs::read_to_string(cfg.join("config.yaml")).unwrap_or_default();
-    conf.push_str(KEYBINDS_YAML);
-    std::fs::write(cfg.join("config.yaml"), conf).unwrap();
-
+fn seed_swipe_branch_chat(cfg: &Path) {
     // Seed a second swipe on the last reply and a summary branch on message 0.
     let path = fixture::chat_path(cfg, "Tarpi", "Tarpi01");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -2391,6 +2389,14 @@ fn seed_keybind_fixture(cfg: &Path) {
         .join("\n")
         + "\n";
     std::fs::write(path, out).unwrap();
+}
+
+fn seed_keybind_fixture(cfg: &Path) {
+    // All 36 actions are remapped to keys that differ from their defaults.
+    let mut conf = std::fs::read_to_string(cfg.join("config.yaml")).unwrap_or_default();
+    conf.push_str(KEYBINDS_YAML);
+    std::fs::write(cfg.join("config.yaml"), conf).unwrap();
+    seed_swipe_branch_chat(cfg);
 }
 
 /// Overrides every configurable keybind and proves each one drives its action.
@@ -2886,6 +2892,514 @@ pub fn sc_keybinds_all() {
     s.stop();
 }
 
+/// Exercises the shipped default keymap (no `keybinds:` override):
+/// every action and both defaults for the actions that share a key in
+/// different modes (`Ctrl+U`, `Ctrl+D`), plus the default-only actions.
+pub fn sc_default_keybinds() {
+    let mock = MockServer::start("chat", 10);
+    mock.set_scripted(vec![
+        "KB reply one.".into(),
+        "HALTME-PARTIAL-REPLY-NEVER-FINISHED".into(),
+        " ANOTHER-END".into(),
+        "Regenerated answer.".into(),
+    ]);
+    let (s, cfg) = launch_chat(
+        "defaultkeybinds",
+        Some(&mock),
+        "chat",
+        Some(&|cfg: &Path| seed_swipe_branch_chat(cfg)),
+        (100, 30),
+        32,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("SEND") || s.text().contains("INSERT")
+        }),
+        "chat ready with the shipped default keymap",
+    );
+
+    // help (F1) / stop (Esc)
+    s.key("F1");
+    check(
+        s.wait_for("Help", "help via F1"),
+        "F1 (help) opens the help reference",
+    );
+    check(
+        s.wait_for("Shift+Enter", "help shows default keys"),
+        "help shows the default Shift+Enter key",
+    );
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Search  ")
+        }),
+        "Esc (stop) closes help",
+    );
+
+    // swipe_next (Right) / swipe_prev (Left) with an empty box
+    s.key("Right");
+    check(
+        s.wait_for("UNIQUE SECOND SWIPE", "swipe next"),
+        "Right (swipe_next) shows the next swipe",
+    );
+    s.key("Left");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("She sets the bowl down") && !s.text().contains("UNIQUE SECOND SWIPE")
+        }),
+        "Left (swipe_prev) returns to the first swipe",
+    );
+
+    // branch_next (Ctrl+Right) / branch_prev (Ctrl+Left)
+    s.key("Ctrl+Right");
+    check(
+        s.wait_for("UNIQUE SUMMARY BRANCH", "branch next"),
+        "Ctrl+Right (branch_next) shows the summary branch",
+    );
+    s.key("Ctrl+Left");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("She sets the bowl down")
+                && !s.text().contains("UNIQUE SUMMARY BRANCH")
+        }),
+        "Ctrl+Left (branch_prev) returns to the conversation",
+    );
+
+    // page_up (PageUp), page_down (PageDown), save_card (Ctrl+S)
+    for _ in 0..20 {
+        s.key("PageUp");
+    }
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("She ladles broth")
+        }),
+        "PageUp (page_up) scrolls to the top",
+    );
+    check(
+        click_screen_row(&s, "She ladles broth", 40),
+        "clicked the greeting message",
+    );
+    check(
+        s.wait_for("Card save", "greeting edit"),
+        "greeting opened for editing",
+    );
+    send(&s, " SAVED", 0.05);
+    s.key("Ctrl+S");
+    check(
+        s.wait_for("saved to the character card", "card saved via Ctrl+S"),
+        "Ctrl+S (save_card) saves the edited greeting to the card",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(cfg.join("characters/Tarpi.json"))
+                .map(|t| t.contains("SAVED"))
+                .unwrap_or(false)
+        }),
+        "card file contains the saved greeting",
+    );
+    for _ in 0..20 {
+        s.key("PageDown");
+    }
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("She sets the bowl down")
+        }),
+        "PageDown (page_down) scrolls back to the bottom",
+    );
+
+    // send (Enter)
+    send(&s, "KB_SEND", 0.06);
+    s.key("Enter");
+    check(
+        s.wait_for("KB reply one.", "reply via Enter"),
+        "Enter (send) sends and gets the reply",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, Some(true)) == "KB_SEND"
+        }),
+        "Enter send persisted the user message",
+    );
+
+    // newline (Shift+Enter) / clear_line (Ctrl+U in INSERT)
+    send(&s, "NLONE", 0.04);
+    s.key("Shift+Enter");
+    send(&s, "NLTWO", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = input_box_text(&s.text());
+            t.contains("NLONE") && t.contains("NLTWO")
+        }),
+        "Shift+Enter (newline) inserts a newline in the draft",
+    );
+    s.key("Ctrl+U");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !input_box_text(&s.text()).contains("NLONE")
+        }),
+        "Ctrl+U (clear_line) clears the draft in INSERT mode",
+    );
+
+    // history_prev (Up) / history_next (Down)
+    s.key("Up");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("KB_SEND")
+        }),
+        "Up (history_prev) recalls the last message",
+    );
+    s.key("Down");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
+        "Down (history_next) returns to the empty draft",
+    );
+
+    // stop (Esc) while a held stream is in flight
+    mock.set_hold(true);
+    send(&s, "KB_HALT", 0.04);
+    s.key("Enter");
+    check(
+        s.wait_for("HALTM", "held stream begins"),
+        "held reply starts streaming",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("stopped (partial reply kept)", "stop via Esc"),
+        "Esc (stop) stops the generation and keeps the partial reply",
+    );
+    mock.set_hold(false);
+    mock.release();
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let last = chat_last(&cfg, None);
+            last.starts_with("HALTM") && !last.contains("NEVER-FINISHED")
+        }),
+        "stopped reply saved only the partial text",
+    );
+
+    // continue (Ctrl+K)
+    s.key("Ctrl+K");
+    check(
+        s.wait_for("ANOTHER-END", "continue via Ctrl+K"),
+        "Ctrl+K (continue) continues the last reply",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, None).contains("ANOTHER-END")
+        }),
+        "continued reply persisted",
+    );
+
+    // regenerate (Ctrl+R)
+    s.key("Ctrl+R");
+    check(
+        s.wait_for("Regenerated answer.", "regenerate via Ctrl+R"),
+        "Ctrl+R (regenerate) replaces the reply",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, None) == "Regenerated answer."
+        }),
+        "regenerated reply persisted",
+    );
+
+    // edit_last (Ctrl+P) and edit_user (Ctrl+O)
+    s.key("Ctrl+P");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("Regenerated answer.")
+        }),
+        "Ctrl+P (edit_last) loads the last reply into the box",
+    );
+    send(&s, " EDITED", 0.05);
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, None).contains("EDITED")
+        }),
+        "Ctrl+P edit saved back to the reply with Enter",
+    );
+    s.key("Ctrl+O");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("KB_HALT")
+        }),
+        "Ctrl+O (edit_user) loads your last message",
+    );
+    send(&s, " EDITED_USER", 0.05);
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_last(&cfg, Some(true)).contains("EDITED_USER")
+        }),
+        "Ctrl+O edit saved back to the user message",
+    );
+
+    // complete (Tab) / menu_next (Down) / menu_prev (Up, BackTab)
+    send(&s, "/", 0.08);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/")
+        }),
+        "slash opens the command menu",
+    );
+    s.key("Tab");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/chats")
+        }),
+        "Tab (complete) completes the command",
+    );
+    s.key("Down");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = input_box_text(&s.text());
+            t.contains("/char") && !t.contains("/chats")
+        }),
+        "Down (menu_next) picks the next command",
+    );
+    s.key("BackTab");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/chats")
+        }),
+        "BackTab (menu_prev) picks the previous command",
+    );
+    s.key("Ctrl+U");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
+        "Ctrl+U clears the command draft",
+    );
+
+    // cursor_left (Left), cursor_right (Right), backspace, delete (Delete)
+    send(&s, "abcdef", 0.06);
+    s.key("Left");
+    send(&s, "X", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abcdeXf")
+        }),
+        "Left (cursor_left) moves the cursor left",
+    );
+    s.key("Right");
+    send(&s, "Y", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abcdeXfY")
+        }),
+        "Right (cursor_right) moves the cursor right",
+    );
+    s.key("Backspace");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abcdeXf")
+        }),
+        "Backspace deletes before the cursor",
+    );
+    s.key("Left");
+    s.key("Delete");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("abcdeX")
+        }),
+        "Delete deletes at the cursor",
+    );
+    s.key("Ctrl+U");
+
+    // delete_word (Ctrl+W)
+    send(&s, "one two three", 0.06);
+    s.key("Ctrl+W");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = input_box_text(&s.text());
+            t.contains("one two") && !t.contains("three")
+        }),
+        "Ctrl+W (delete_word) deletes the previous word",
+    );
+    s.key("Ctrl+U");
+
+    // word_left (Alt+Left), word_right (Alt+Right), line_start (Home/Ctrl+A),
+    // line_end (End/Ctrl+E)
+    send(&s, "word1 word2", 0.06);
+    s.key("Alt+Left");
+    send(&s, "X", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("word1 Xword2")
+        }),
+        "Alt+Left (word_left) moves one word left",
+    );
+    s.key("Alt+Right");
+    send(&s, "Z", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("word1 Xword2Z")
+        }),
+        "Alt+Right (word_right) moves one word right",
+    );
+    s.key("Home");
+    send(&s, "A", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("Aword1 Xword2Z")
+        }),
+        "Home (line_start) moves to the line start",
+    );
+    s.key("Ctrl+E");
+    send(&s, "B", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("Aword1 Xword2ZB")
+        }),
+        "Ctrl+E (line_end) moves to the line end",
+    );
+    s.key("Ctrl+A");
+    send(&s, "C", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("CAword1 Xword2ZB")
+        }),
+        "Ctrl+A (line_start) also moves to the line start",
+    );
+    s.key("End");
+    send(&s, "D", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("CAword1 Xword2ZBD")
+        }),
+        "End (line_end) also moves to the line end",
+    );
+    s.key("Ctrl+U");
+
+    // cursor_up (Up) / cursor_down (Down) in a multi-line draft while editing
+    s.key("Ctrl+P");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("Regenerated answer.")
+        }),
+        "Ctrl+P reopens the last reply for the cursor test",
+    );
+    s.key("Ctrl+U");
+    send(&s, "lineA", 0.04);
+    s.key("Shift+Enter");
+    send(&s, "lineB", 0.04);
+    s.key("Up");
+    send(&s, "UP", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("lineAUP")
+        }),
+        "Up (cursor_up) moves the cursor up a line",
+    );
+    s.key("Down");
+    send(&s, "DN", 0.04);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("lineBDN")
+        }),
+        "Down (cursor_down) moves the cursor down a line",
+    );
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !s.text().contains("Card save")
+        }),
+        "Esc cancels the cursor-test edit",
+    );
+    s.key("Ctrl+U");
+
+    // half_page_up (Ctrl+U) / half_page_down (Ctrl+D) in NORMAL mode
+    let lines: String = (0..12)
+        .map(|i| format!("L{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.paste(&lines);
+    send(&s, "qq", 0.25);
+    check(
+        s.wait_for("NORMAL", "normal mode"),
+        "qq enters NORMAL mode for half-page bindings",
+    );
+    s.key("Ctrl+U");
+    send(&s, "i", 0.05);
+    send(&s, "HALFUP", 0.05);
+    check(
+        s.wait_for("HALFUP", "half page up marker"),
+        "Ctrl+U (half_page_up in NORMAL) moves the cursor up",
+    );
+    let up_row = s
+        .text()
+        .lines()
+        .find(|l| l.contains("HALFUP"))
+        .unwrap_or("")
+        .to_string();
+    check(
+        !up_row.contains("L11"),
+        "half_page_up did not stay on the last line",
+    );
+    s.key("Ctrl+U");
+
+    s.paste(&lines);
+    send(&s, "qq", 0.25);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("NORMAL")),
+        "NORMAL mode again",
+    );
+    send(&s, "gg", 0.2);
+    s.key("Ctrl+D");
+    send(&s, "i", 0.05);
+    send(&s, "HALFDOWN", 0.05);
+    check(
+        s.wait_for("HALFDOWN", "half page down marker"),
+        "Ctrl+D (half_page_down in NORMAL) moves the cursor down",
+    );
+    let down_row = s
+        .text()
+        .lines()
+        .find(|l| l.contains("HALFDOWN"))
+        .unwrap_or("")
+        .to_string();
+    check(
+        !down_row.contains("L0"),
+        "half_page_down did not stay on the first line",
+    );
+    s.key("Ctrl+U");
+
+    // delete_or_quit (Ctrl+D in INSERT deletes at cursor, quits when empty)
+    send(&s, "DELTXT", 0.05);
+    s.key("Ctrl+A");
+    s.key("Ctrl+D");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("ELTXT")
+        }),
+        "Ctrl+D (delete_or_quit) deletes at the cursor when the box is non-empty",
+    );
+    s.key("Ctrl+U");
+
+    // quit_or_clear (Ctrl+C clears a non-empty draft, quits when empty)
+    send(&s, "QUITDRAFT", 0.05);
+    s.key("Ctrl+C");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
+        "Ctrl+C (quit_or_clear) clears a non-empty draft",
+    );
+    check(s.alive(), "tarpi stays alive after clearing with Ctrl+C");
+    s.key("Ctrl+C");
+    check(
+        s.wait_exit(Duration::from_secs(5)) == Some(0),
+        "Ctrl+C quits cleanly when the box is empty",
+    );
+    s.stop();
+}
+
 /// `/config` flags conflicting keybinds in its header and refuses to save them.
 pub fn sc_keybind_conflict_config() {
     let mock = MockServer::start("llamacpp", 10);
@@ -2933,7 +3447,10 @@ pub fn sc_keybind_conflict_config() {
         "conflicting config was not written to disk",
     );
     s.key("Esc");
-    wait_for_state(&s, Duration::from_secs(2), || s.text().contains("NORMAL"));
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || s.text().contains("NORMAL")),
+        "config editor returns to NORMAL after Esc",
+    );
     s.key("Esc");
     check(
         wait_for_state(&s, Duration::from_secs(2), || {
@@ -2987,6 +3504,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_models_command", sc_models_command),
         ("interact_models_after_api_save", sc_models_after_api_save),
         ("interact_keybinds_all", sc_keybinds_all),
+        ("interact_default_keybinds", sc_default_keybinds),
         (
             "interact_keybind_conflict_config",
             sc_keybind_conflict_config,

@@ -269,6 +269,50 @@ pub fn matches(word: &str) -> Vec<&'static Cmd> {
     by_name
 }
 
+/// Older spellings that still run as commands (`App::submit_inner`), though
+/// the completion menu deliberately does not offer them. An exact one must
+/// run as typed instead of being replaced by the top completion on Enter:
+/// `/me` is the persona picker, not `/memory`, and `/delete` is undo, not
+/// `/deletebranch`.
+pub fn is_legacy_alias(word: &str) -> bool {
+    matches!(
+        word,
+        "?" | "exit"
+            | "chat"
+            | "open"
+            | "character"
+            | "charimg"
+            | "characters"
+            | "switch"
+            | "personas"
+            | "me"
+            | "sys"
+            | "sysprompt"
+            | "system-prompt"
+            | "authors-note"
+            | "author"
+            | "settings"
+            | "oneshot"
+            | "connection"
+            | "conn"
+            | "format"
+            | "lorebook"
+            | "lorebooks"
+            | "world-info"
+            | "worldinfo"
+            | "embeddings"
+            | "regenerate"
+            | "reroll"
+            | "cont"
+            | "delete"
+            | "del"
+            | "newchat"
+            | "deletebrach"
+            | "summarise"
+            | "summary"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +331,15 @@ mod tests {
         assert_eq!(names("char"), vec!["char", "chars", "char-img"]);
         assert_eq!(names("chars"), vec!["chars"]);
         assert!(names("characters").is_empty());
+    }
+
+    #[test]
+    fn legacy_aliases_are_exact_words_not_completion_prefixes() {
+        assert!(is_legacy_alias("me"));
+        assert!(is_legacy_alias("delete"));
+        assert!(is_legacy_alias("character"));
+        assert!(!is_legacy_alias("memory"));
+        assert!(!is_legacy_alias("deletebranch"));
     }
 
     #[test]

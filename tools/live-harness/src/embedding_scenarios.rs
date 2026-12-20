@@ -47,7 +47,9 @@ fn select_label(s: &Sess, label: &str, _down: bool) -> bool {
         return true;
     }
     s.key("Home");
-    let _ = wait_until(Duration::from_millis(400), || selected_line(s).is_some());
+    if !wait_until(Duration::from_millis(400), || selected_line(s).is_some()) {
+        return has_selected(s, label);
+    }
     for _ in 0..80 {
         if has_selected(s, label) {
             return true;
@@ -64,12 +66,16 @@ fn select_label(s: &Sess, label: &str, _down: bool) -> bool {
 
 fn select_connection_row(s: &Sess, name: &str) -> bool {
     s.key("Home");
-    let _ = wait_until(Duration::from_millis(400), || {
+    if !wait_until(Duration::from_millis(400), || {
         selected_line(s).is_some_and(|l| l.contains("+ new connection"))
-    });
+    }) {
+        return false;
+    }
     for _ in 0..32 {
         s.key("Down");
-        let _ = wait_until(Duration::from_millis(150), || selected_line(s).is_some());
+        if !wait_until(Duration::from_millis(150), || selected_line(s).is_some()) {
+            continue;
+        }
         if selected_line(s).is_some_and(|l| {
             l.contains(name) && !l.contains('\u{2039}') && !l.contains("+ new connection")
         }) {
@@ -1363,7 +1369,6 @@ pub fn sc_embedding_empty_selectors() {
 
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
-        ("interact_embedding_controls", sc_embedding_connections_ui),
         ("embedding_local_chat", sc_embedding_local_chat),
         ("embedding_mixed_backends", sc_embedding_mixed_backends),
         ("embedding_local_fallback", sc_embedding_local_fallback),

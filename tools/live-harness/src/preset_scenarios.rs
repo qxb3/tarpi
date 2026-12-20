@@ -283,15 +283,21 @@ fn sc_picker() {
         wait_for(&s, "Evening, traveler", "reply lands"),
         "reply lands",
     );
-    wait_until(Duration::from_secs(5), || {
-        last_body_prompt(&mock).contains("hello there")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_body_prompt(&mock).contains("hello there")
+        }),
+        "wire prompt contains the typed message",
+    );
     // Tracker display transforms render on the next frames; wait for
     // the native rendering (the python version slept 0.8s here).
-    wait_until(Duration::from_secs(5), || {
-        let scr = screen_text(&s);
-        scr.contains("Vale") && !scr.contains("**scene**")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let scr = screen_text(&s);
+            scr.contains("Vale") && !scr.contains("**scene**")
+        }),
+        "native tracker rendering appears on screen",
+    );
     let prompt = last_body_prompt(&mock);
     check(
         prompt.contains("Rule: reply structure"),
@@ -317,10 +323,13 @@ fn sc_picker() {
     }
     // Display transforms render on following frames; poll for the
     // transformed card instead of assuming the scroll settle was enough.
-    wait_until(Duration::from_secs(5), || {
-        let scr = screen_text(&s);
-        scr.contains("Vale Day") && !scr.contains("**scene**") && !scr.contains("#7E8C54")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let scr = screen_text(&s);
+            scr.contains("Vale Day") && !scr.contains("**scene**") && !scr.contains("#7E8C54")
+        }),
+        "transformed tracker card renders after scrolling up",
+    );
     let scr = screen_text(&s);
     check(scr.contains("Vale"), "tracker region rendered on screen");
     check_extra(
@@ -340,16 +349,19 @@ fn sc_picker() {
     );
     s.capture("chat-preset-tracker-native");
     // Stored chat keeps the raw text; poll the file for the landed reply.
-    wait_until(Duration::from_secs(5), || {
-        chat_lines(&cfg)
-            .iter()
-            .rev()
-            .find(|m| m.get("is_user").and_then(|v| v.as_bool()) != Some(true))
-            .and_then(|m| m.get("mes"))
-            .and_then(|v| v.as_str())
-            .map(|t| t.contains("#7E8C54"))
-            .unwrap_or(false)
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_lines(&cfg)
+                .iter()
+                .rev()
+                .find(|m| m.get("is_user").and_then(|v| v.as_bool()) != Some(true))
+                .and_then(|m| m.get("mes"))
+                .and_then(|v| v.as_str())
+                .map(|t| t.contains("#7E8C54"))
+                .unwrap_or(false)
+        }),
+        "stored chat keeps the raw tracker text",
+    );
     let msgs = chat_lines(&cfg);
     let last = msgs
         .iter()
@@ -378,7 +390,10 @@ fn sc_vars() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "+ new preset", "picker");
+    check(
+        wait_for(&s, "+ new preset", "picker"),
+        "preset picker opens",
+    );
     send(&s, "e", 0.5);
     send(&s, "\t", 0.4);
     send(&s, "\t", 0.4);
@@ -404,10 +419,16 @@ fn sc_vars() {
     send(&s, "\x1b", 0.4);
     mock.set_scripted(vec!["A plain reply.".into()]);
     type_line(&s, "still there?");
-    wait_for(&s, "A plain reply", "reply after toggle");
-    wait_until(Duration::from_secs(5), || {
-        last_body_prompt(&mock).contains("still there?")
-    });
+    check(
+        wait_for(&s, "A plain reply", "reply after toggle"),
+        "reply lands after toggling the tracker off",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            last_body_prompt(&mock).contains("still there?")
+        }),
+        "wire prompt contains the follow-up message",
+    );
     let prompt = last_body_prompt(&mock);
     check(
         !prompt.contains("Rule: output scene sheet"),
@@ -450,7 +471,10 @@ fn sc_blocks() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "+ new preset", "picker");
+    check(
+        wait_for(&s, "+ new preset", "picker"),
+        "preset picker opens",
+    );
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
     check(
@@ -578,9 +602,12 @@ fn sc_chat() {
         !screen_text(&s).contains("pondering the rain"),
         "thinking starts collapsed (default)",
     );
-    wait_for_state(&s, Duration::from_secs(5), || {
-        screen_text(&s).contains("Send")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            screen_text(&s).contains("Send")
+        }),
+        "chat returns to Send after thinking reply",
+    );
     s.capture("chat-thinking-collapsed");
     for (row_i, line) in screen_text(&s).lines().enumerate() {
         if line.contains("thinking") {
@@ -594,15 +621,18 @@ fn sc_chat() {
         "clicking the header expands it",
     );
     s.capture("chat-thinking-expanded");
-    wait_until(Duration::from_secs(5), || {
-        chat_lines(&cfg)
-            .last()
-            .and_then(|m| m.get("extra"))
-            .and_then(|e| e.get("reasoning"))
-            .and_then(|v| v.as_str())
-            .map(|r| r.contains("pondering the rain"))
-            .unwrap_or(false)
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_lines(&cfg)
+                .last()
+                .and_then(|m| m.get("extra"))
+                .and_then(|e| e.get("reasoning"))
+                .and_then(|v| v.as_str())
+                .map(|r| r.contains("pondering the rain"))
+                .unwrap_or(false)
+        }),
+        "reasoning text persisted in the chat file",
+    );
     let msgs = chat_lines(&cfg);
     let last = msgs
         .iter()
@@ -710,9 +740,12 @@ fn sc_empty_send() {
         wait_for(&s, "Empty send reply.", "empty send reply"),
         "empty send reply lands",
     );
-    wait_for_state(&s, Duration::from_secs(5), || {
-        screen_text(&s).contains("Send")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            screen_text(&s).contains("Send")
+        }),
+        "chat returns to Send after empty send",
+    );
     check(
         last_is_cue(),
         "empty send uses the preset Send if empty cue as the final user turn",
@@ -723,9 +756,12 @@ fn sc_empty_send() {
         wait_for(&s, "Regenerated empty reply.", "regenerated empty reply"),
         "regenerated empty reply lands",
     );
-    wait_for_state(&s, Duration::from_secs(5), || {
-        screen_text(&s).contains("Send")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            screen_text(&s).contains("Send")
+        }),
+        "chat returns to Send after regenerating",
+    );
     check(
         last_is_cue(),
         "regenerate keeps the Send if empty cue when history ends on the character",
@@ -736,9 +772,12 @@ fn sc_empty_send() {
         wait_for(&s, "Swiped empty reply.", "swiped empty reply"),
         "swiped empty reply lands",
     );
-    wait_for_state(&s, Duration::from_secs(5), || {
-        screen_text(&s).contains("Send")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            screen_text(&s).contains("Send")
+        }),
+        "chat returns to Send after swiping",
+    );
     check(
         last_is_cue(),
         "swipe keeps the Send if empty cue when history ends on the character",
@@ -761,17 +800,23 @@ fn sc_think() {
         wait_for(&s, "Visible answer here", "visible reply"),
         "visible reply shown",
     );
-    wait_for_state(&s, Duration::from_secs(5), || {
-        screen_text(&s).contains("Send")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            screen_text(&s).contains("Send")
+        }),
+        "chat returns to Send after think-tag reply",
+    );
     s.capture("chat-think-stripped");
-    wait_until(Duration::from_secs(5), || {
-        chat_lines(&cfg)
-            .last()
-            .and_then(|m| m.get("mes"))
-            .and_then(|v| v.as_str())
-            == Some("Visible answer here.")
-    });
+    check(
+        wait_until(Duration::from_secs(5), || {
+            chat_lines(&cfg)
+                .last()
+                .and_then(|m| m.get("mes"))
+                .and_then(|v| v.as_str())
+                == Some("Visible answer here.")
+        }),
+        "stripped think-tag reply persisted",
+    );
     let msgs = chat_lines(&cfg);
     let last = msgs
         .iter()
@@ -935,7 +980,10 @@ fn sc_lint() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "+ new preset", "picker");
+    check(
+        wait_for(&s, "+ new preset", "picker"),
+        "preset picker opens",
+    );
     send(&s, "e", 0.5);
     send(&s, "\t\t\t", 0.8);
     check(wait_for(&s, "lint (2)", "lint screen"), "lint screen opens");
@@ -957,7 +1005,10 @@ fn sc_manage() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "+ new preset", "picker");
+    check(
+        wait_for(&s, "+ new preset", "picker"),
+        "preset picker opens",
+    );
     send(&s, "d", 0.5);
     check(
         wait_for(&s, "Delete 'MiniVoyage'? y = yes", "delete confirm"),
@@ -1049,7 +1100,10 @@ fn sc_manage() {
     });
     check(ok, "active pointer is the built-in none");
     type_line(&s, "/presets");
-    wait_for(&s, "+ new preset", "picker for import");
+    check(
+        wait_for(&s, "+ new preset", "picker for import"),
+        "preset picker reopens for import",
+    );
     send(&s, "\x1b", 0.4);
     type_line(
         &s,
@@ -1060,7 +1114,10 @@ fn sc_manage() {
         "import command dedups",
     );
     type_line(&s, "/presets");
-    wait_for(&s, "+ new preset", "picker again");
+    check(
+        wait_for(&s, "+ new preset", "picker again"),
+        "preset picker reopens before deleting",
+    );
     send(&s, "\x1b[B", 0.3);
     send(&s, "d", 0.4);
     send(&s, "y", 0.7);
@@ -1085,7 +1142,10 @@ fn sc_blocksedit() {
         (100, 30),
     );
     type_line(&s, "/presets");
-    wait_for(&s, "+ new preset", "picker");
+    check(
+        wait_for(&s, "+ new preset", "picker"),
+        "preset picker opens",
+    );
     send(&s, "e", 0.5);
     send(&s, "\t", 0.5);
     check(
@@ -1232,10 +1292,13 @@ fn sc_raw() {
         wait_for(&s, "Evening, traveler", "reply lands"),
         "reply lands",
     );
-    wait_for_state(&s, Duration::from_secs(5), || {
-        let scr = screen_text(&s);
-        scr.contains("<!--") && scr.contains("region: Vale")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let scr = screen_text(&s);
+            scr.contains("<!--") && scr.contains("region: Vale")
+        }),
+        "raw mode shows the tracker syntax before the check",
+    );
     let scr = screen_text(&s);
     check(
         scr.contains("<!--") && scr.contains("region: Vale"),
@@ -1269,9 +1332,12 @@ fn sc_presetimport() {
     for ch in "/import ~/tarpi-preset-live-test".chars() {
         send(&s, &ch.to_string(), 0.03);
     }
-    wait_for_state(&s, Duration::from_secs(2), || {
-        screen_text(&s).contains("/import ~/tarpi-preset-live-test")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(2), || {
+            screen_text(&s).contains("/import ~/tarpi-preset-live-test")
+        }),
+        "typed import path is shown in the composer",
+    );
     send(&s, "\t", 0.7);
     check(
         wait_for(&s, "/import ~/tarpi-preset-live-test/", "folder filled"),
@@ -1422,9 +1488,12 @@ fn sc_thinkstream() {
         screen_text(&s).contains("pondering slowly"),
         "expanded state sticks after landing",
     );
-    wait_for_state(&s, Duration::from_secs(5), || {
-        screen_text(&s).contains("Send")
-    });
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            screen_text(&s).contains("Send")
+        }),
+        "chat returns to Send after the slow stream",
+    );
     s.capture("chat-thinking-expanded-final");
     let ok = wait_until(Duration::from_secs(5), || {
         chat_lines(&cfg)

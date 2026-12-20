@@ -125,6 +125,9 @@ impl MockServer {
         self.state.embedding_hold.store(on, Ordering::SeqCst);
     }
     pub fn set_hold(&self, on: bool) {
+        if on {
+            self.state.release.store(false, Ordering::SeqCst);
+        }
         self.state.hold.store(on, Ordering::SeqCst);
     }
     pub fn release(&self) {
@@ -249,14 +252,16 @@ impl MockServer {
         let _ = stream.flush();
     }
 
-    fn pace(&self, stream: &mut TcpStream) {
+    fn pace(&self, _stream: &mut TcpStream) {
         if self.state.hold.load(Ordering::SeqCst) {
             // Stream hangs until released (bounded at 60 s like Python).
+            // Only sleep and re-check the flag: a blocking peek() would park
+            // this handler until the client disconnects, so release() could
+            // never let a held stream finish.
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             while std::time::Instant::now() < deadline && !self.state.release.load(Ordering::SeqCst)
             {
                 std::thread::sleep(Duration::from_millis(10));
-                let _ = stream.peek(&mut [0u8; 1]); // early exit is fine; writes will fail later
             }
         } else if self.delay() > 0 {
             std::thread::sleep(Duration::from_millis(self.delay()));
@@ -663,4 +668,44 @@ fn mock_embedding(text: &str) -> Vec<f32> {
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_unblocks_a_held_stream() {
+        let mock = MockServer::start("llamacpp", 0);
+        mock.set_hold(true);
+        let body = r#"{"stream":true}"#;
+        let req = format!(
+            "POST /completion HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let port = mock.port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            let _ = stream.read_to_string(&mut out);
+            let _ = tx.send(out);
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            rx.try_recv().is_err(),
+            "stream should still be held before release()"
+        );
+        mock.release();
+        let out = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("released stream finished");
+        assert!(
+            out.contains("\"content\":\"Mock \"") && out.contains("eply."),
+            "{out:?}"
+        );
+    }
 }
