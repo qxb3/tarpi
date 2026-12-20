@@ -180,13 +180,339 @@ fn parse_dimension(raw: &str) -> Option<u32> {
     (n > 0).then_some(n)
 }
 
+/// CommonMark refuses emphasis whose content starts or ends with whitespace
+/// (`*hi *`, `* hi*`, `* hi *`), so a hand-typed message — or an auto-paired
+/// `*` left with a stray space — shows the asterisks literally. Move that
+/// interior whitespace just outside the markers before parsing, adding a
+/// space only when the words would otherwise glue to the marker.
+///
+/// Code spans, fenced blocks, HTML tags and bullets are left alone, and
+/// numeric-only content (`2 * 3 * 4`) is not mistaken for emphasis.
+fn forgive_emphasis_spacing(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return String::new();
+    }
+    let prot = protected_mask(&chars);
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < n {
+        let c = chars[i];
+        if !prot[i] && (c == '*' || c == '_') {
+            let run = marker_run(&chars, i, c);
+            if run <= 3 && can_open_marker(&chars, i, run, c) {
+                if let Some(pair) = find_emphasis_close(&chars, i + run, c, run, &prot) {
+                    let content = &chars[pair.lead_end..pair.trail_start];
+                    if content.iter().any(|ch| ch.is_alphabetic()) {
+                        let lead_ws = pair.lead_end > i + run;
+                        let trail_ws = pair.trail_start < pair.closer;
+                        if lead_ws && i > 0 && chars[i - 1].is_alphanumeric() {
+                            out.push(' ');
+                        }
+                        for _ in 0..run {
+                            out.push(c);
+                        }
+                        out.extend(content);
+                        for _ in 0..run {
+                            out.push(c);
+                        }
+                        if trail_ws
+                            && chars
+                                .get(pair.closer + run)
+                                .is_some_and(|next| next.is_alphanumeric())
+                        {
+                            out.push(' ');
+                        }
+                        i = pair.closer + run;
+                        continue;
+                    }
+                }
+            }
+            for _ in 0..run {
+                out.push(c);
+            }
+            i += run;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// A closing marker found for an emphasis opener, with the whitespace-free
+/// bounds of its content.
+struct EmphasisPair {
+    closer: usize,
+    lead_end: usize,
+    trail_start: usize,
+}
+
+fn marker_run(chars: &[char], i: usize, marker: char) -> usize {
+    let mut n = 0;
+    while i + n < chars.len() && chars[i + n] == marker {
+        n += 1;
+    }
+    n
+}
+
+fn can_open_marker(chars: &[char], i: usize, run: usize, marker: char) -> bool {
+    let Some(&next) = chars.get(i + run) else {
+        return false;
+    };
+    if next == '\n' {
+        return false;
+    }
+    if marker == '_' && i > 0 && chars[i - 1].is_alphanumeric() {
+        return false;
+    }
+    // `* ` at the start of a line (or after `>`) is a bullet, not emphasis.
+    if marker == '*' && next.is_whitespace() && at_line_start(chars, i) {
+        return false;
+    }
+    true
+}
+
+fn can_close_marker(chars: &[char], i: usize, run: usize, marker: char) -> bool {
+    let Some(prev) = i.checked_sub(1).and_then(|p| chars.get(p)).copied() else {
+        return false;
+    };
+    if prev == '\n' {
+        return false;
+    }
+    // A closer after a space counts unless it runs straight into a word,
+    // where it reads as the next opener instead (`*one *two*`).
+    if prev.is_whitespace() && chars.get(i + run).is_some_and(|n| n.is_alphanumeric()) {
+        return false;
+    }
+    if marker == '_' && chars.get(i + run).is_some_and(|n| n.is_alphanumeric()) {
+        return false;
+    }
+    true
+}
+
+/// Whether only spaces/tabs (and an optional `>` blockquote marker) sit
+/// before `i` on its line.
+fn at_line_start(chars: &[char], i: usize) -> bool {
+    let mut j = i;
+    while j > 0 {
+        j -= 1;
+        match chars[j] {
+            ' ' | '\t' => continue,
+            '>' | '\n' => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Find the closer for an emphasis opener, staying in the same paragraph.
+/// Whitespace just inside the pair is allowed; an empty pair is not.
+fn find_emphasis_close(
+    chars: &[char],
+    from: usize,
+    marker: char,
+    run: usize,
+    prot: &[bool],
+) -> Option<EmphasisPair> {
+    let n = chars.len();
+    let mut j = from;
+    let mut content = false;
+    while j < n {
+        let c = chars[j];
+        if c == '\n' {
+            // A blank line (only spaces to the next newline) ends the paragraph.
+            let mut k = j + 1;
+            while k < n && matches!(chars[k], ' ' | '\t' | '\r') {
+                k += 1;
+            }
+            if k < n && chars[k] == '\n' {
+                return None;
+            }
+            j += 1;
+            continue;
+        }
+        if prot[j] {
+            content = true;
+            j += 1;
+            continue;
+        }
+        if c == marker {
+            let r = marker_run(chars, j, marker);
+            if r == run && can_close_marker(chars, j, r, marker) {
+                if !content {
+                    return None;
+                }
+                let mut trail_start = j;
+                while trail_start > from && matches!(chars[trail_start - 1], ' ' | '\t') {
+                    trail_start -= 1;
+                }
+                let mut lead_end = from;
+                while lead_end < j && matches!(chars[lead_end], ' ' | '\t') {
+                    lead_end += 1;
+                }
+                if lead_end >= trail_start {
+                    return None;
+                }
+                return Some(EmphasisPair {
+                    closer: j,
+                    lead_end,
+                    trail_start,
+                });
+            }
+            // A glued opener of the same run belongs to a later pair
+            // (`*one *two*`): this opener is not emphasis after all.
+            if r == run
+                && can_open_marker(chars, j, r, marker)
+                && chars
+                    .get(j + r)
+                    .is_some_and(|next| *next != '\n' && !next.is_whitespace())
+            {
+                return None;
+            }
+            j += r;
+            continue;
+        }
+        if !c.is_whitespace() {
+            content = true;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Characters that Markdown treats literally: fenced code blocks, inline
+/// code spans and HTML tags/comments. Emphasis repair must not touch them.
+fn protected_mask(chars: &[char]) -> Vec<bool> {
+    let n = chars.len();
+    let mut prot = vec![false; n];
+
+    // Fenced code blocks, line by line.
+    let mut line_start = 0usize;
+    let mut fence: Option<(char, usize)> = None;
+    while line_start < n {
+        let line_end = chars[line_start..]
+            .iter()
+            .position(|&c| c == '\n')
+            .map(|p| line_start + p)
+            .unwrap_or(n);
+        let mut j = line_start;
+        while j < line_end && chars[j] == ' ' {
+            j += 1;
+        }
+        let fence_run = if j < line_end && (chars[j] == '`' || chars[j] == '~') {
+            let m = chars[j];
+            let mut k = j;
+            while k < line_end && chars[k] == m {
+                k += 1;
+            }
+            (k - j >= 3).then_some((m, k - j))
+        } else {
+            None
+        };
+        if let Some((fc, flen)) = fence {
+            for slot in &mut prot[line_start..line_end] {
+                *slot = true;
+            }
+            if let Some((mc, mlen)) = fence_run {
+                if mc == fc && mlen >= flen {
+                    fence = None;
+                }
+            }
+        } else if let Some((mc, mlen)) = fence_run {
+            fence = Some((mc, mlen));
+            for slot in &mut prot[line_start..line_end] {
+                *slot = true;
+            }
+        }
+        line_start = line_end + 1;
+    }
+
+    // Inline code spans and HTML tags/comments outside the fences.
+    let mut i = 0usize;
+    while i < n {
+        if prot[i] {
+            i += 1;
+            continue;
+        }
+        match chars[i] {
+            '`' => {
+                let run = marker_run(chars, i, '`');
+                let mut j = i + run;
+                let mut close = None;
+                while j < n && chars[j] != '\n' {
+                    if chars[j] == '`' {
+                        let r = marker_run(chars, j, '`');
+                        if r == run {
+                            close = Some(j + r);
+                            break;
+                        }
+                        j += r;
+                    } else {
+                        j += 1;
+                    }
+                }
+                match close {
+                    Some(end) => {
+                        for slot in &mut prot[i..end] {
+                            *slot = true;
+                        }
+                        i = end;
+                    }
+                    None => i += run,
+                }
+            }
+            '<' => match html_tag_end(chars, i) {
+                Some(end) => {
+                    for slot in &mut prot[i..end] {
+                        *slot = true;
+                    }
+                    i = end;
+                }
+                None => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
+    prot
+}
+
+/// End (exclusive) of an HTML tag or comment starting at `start`.
+fn html_tag_end(chars: &[char], start: usize) -> Option<usize> {
+    let next = chars.get(start + 1).copied()?;
+    if !(next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?')) {
+        return None;
+    }
+    if chars[start..].starts_with(&['<', '!', '-', '-']) {
+        let mut j = start + 4;
+        while j + 2 < chars.len() {
+            if chars[j] == '-' && chars[j + 1] == '-' && chars[j + 2] == '>' {
+                return Some(j + 3);
+            }
+            j += 1;
+        }
+        return Some(chars.len());
+    }
+    let mut j = start + 1;
+    while j < chars.len() {
+        match chars[j] {
+            '>' => return Some(j + 1),
+            '\n' => return None,
+            _ => j += 1,
+        }
+    }
+    None
+}
+
 fn render_rich_doc(text: &str) -> RenderDoc {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_GFM);
-    let parser = Parser::new_ext(text, options);
+    let repaired = forgive_emphasis_spacing(text);
+    let parser = Parser::new_ext(&repaired, options);
     let mut html = String::new();
     pulldown_cmark::html::push_html(&mut html, parser);
 
@@ -1294,6 +1620,43 @@ mod tests {
         assert_eq!(
             rows("snake_case stays", MarkupMode::Render),
             vec!["snake_case stays"]
+        );
+    }
+
+    #[test]
+    fn emphasis_tolerates_spaces_just_inside_the_markers() {
+        let t = theme::current();
+        let narr = t.prose_color(true, false, false);
+        for text in ["*hi *", "**hi **", "_hi _", "***hi ***"] {
+            assert_eq!(rows(text, MarkupMode::Render), vec!["hi"], "{text:?}");
+        }
+        // Leading-space emphasis works mid-line (a line-leading `* ` is a bullet).
+        for text in ["said * hi*", "said * hi *"] {
+            assert_eq!(rows(text, MarkupMode::Render), vec!["said hi"], "{text:?}");
+        }
+        // Words stay separated when the stray space was the only separator.
+        assert_eq!(rows("said* hi*", MarkupMode::Render), vec!["said hi"]);
+        assert_eq!(
+            rows("she nodded *hi * and left", MarkupMode::Render),
+            vec!["she nodded hi and left"]
+        );
+        // The words keep the prose colours.
+        assert_eq!(style_at("*hi *", "hi").fg, narr);
+        assert!(style_at("**hi **", "hi")
+            .add_modifier
+            .contains(Modifier::BOLD));
+
+        // Maths, bullets, code and HTML are not rewritten.
+        assert_eq!(rows("2 * 3 * 4", MarkupMode::Render), vec!["2 * 3 * 4"]);
+        assert_eq!(
+            rows("* bullet * two", MarkupMode::Render),
+            vec!["\u{2022} bullet * two"]
+        );
+        assert_eq!(rows("`*hi *`", MarkupMode::Render), vec!["*hi *"]);
+        assert_eq!(rows("```\n*hi *\n```", MarkupMode::Render), vec!["*hi *"]);
+        assert_eq!(
+            rows("<span title=\"*hi *\">x</span>", MarkupMode::Render),
+            vec!["x"]
         );
     }
 }
