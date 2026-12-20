@@ -98,6 +98,8 @@ struct State {
     /// `sync.items`: the kinds of files this machine offers to connecting
     /// devices (the connecting side cannot choose more than this).
     offer: mirror::Scope,
+    /// `sync.clean_api_keys`: strip API keys from synced API/embedding files.
+    clean_api_keys: bool,
     scanner: std::sync::Arc<std::sync::Mutex<Scanner>>,
     /// The actor that scans on an interval and publishes digests.
     scanner_actor: mirror::ScannerActor,
@@ -169,6 +171,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     let sync = cfg.sync();
     let trust_all = sync.serve_trust_all;
     let encrypted = sync.encrypted;
+    let clean_api_keys = sync.clean_api_keys;
     let offer = sync.offer();
     let root = config::data_root().ok_or_else(|| anyhow!("no config directory on this system"))?;
     std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
@@ -227,6 +230,11 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     } else {
         println!("  warning  the link is NOT encrypted (sync: encrypted: false): use it on a network you trust");
     }
+    if !clean_api_keys {
+        println!(
+            "  warning  sync.server.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are shared with connecting devices"
+        );
+    }
     if offer != mirror::Scope::LEGACY {
         println!("  shares   {}  (sync: items)", offer.names().join(", "));
     }
@@ -243,6 +251,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         trust_all,
         encrypted,
         offer,
+        clean_api_keys,
         write_lock: tokio::sync::Mutex::new(()),
         changes: tokio::sync::watch::channel(0u64).0,
         http: crate::conn::build_client()?,
@@ -333,7 +342,7 @@ async fn session(mut sock: TcpStream, peer: SocketAddr, st: Arc<State>) {
                         // ask for more.
                         tx.send_async(Message::ok(
                             m.id,
-                            json!({ "tarpi": env!("CARGO_PKG_VERSION"), "proto": PROTO, "token": !st.trust_all, "sync": st.offer.names() }),
+                            json!({ "tarpi": env!("CARGO_PKG_VERSION"), "proto": PROTO, "token": !st.trust_all, "sync": st.offer.names(), "clean_api_keys": st.clean_api_keys }),
                         ))
                         .await;
                     }
@@ -491,8 +500,28 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
     let st2 = st.clone();
     let scanned = tokio::task::spawn_blocking(move || {
         let mut scanner = st2.scanner.lock().unwrap_or_else(|e| e.into_inner());
-        let files = scanner.scan();
-        (files, scanner.unreadable())
+        let mut files = scanner.scan();
+        let mut unreadable = scanner.unreadable();
+        if st2.clean_api_keys {
+            let mut kept = Vec::new();
+            for mut e in files {
+                if mirror::is_api_key_file(&e.path) {
+                    match std::fs::read(mirror::to_fs(&st2.root, &e.path)) {
+                        Ok(raw) => {
+                            let cleaned = mirror::clean_api_keys_bytes(&raw);
+                            e.hash = mirror::hash_bytes(&cleaned);
+                            e.size = cleaned.len() as u64;
+                            kept.push(e);
+                        }
+                        Err(_) => unreadable.push(e.path),
+                    }
+                } else {
+                    kept.push(e);
+                }
+            }
+            files = kept;
+        }
+        (files, unreadable)
     })
     .await;
     match scanned {
@@ -531,9 +560,12 @@ fn get_file(st: &Arc<State>, m: &Message) -> Message {
         Err(r) => return r,
     };
     let path = mirror::to_fs(&st.root, &rel);
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(mut bytes) = std::fs::read(&path) else {
         return Message::fail(m.id, 404, "no such file");
     };
+    if st.clean_api_keys && mirror::is_api_key_file(&rel) {
+        bytes = mirror::clean_api_keys_bytes(&bytes);
+    }
     if bytes.len() > MAX_BODY {
         return Message::fail(m.id, 413, "file too large");
     }
@@ -543,9 +575,16 @@ fn get_file(st: &Arc<State>, m: &Message) -> Message {
     Message::ok(m.id, json!({ "mtime": mtime })).with_body(bytes)
 }
 
-/// The hash of the file as it is now, `None` when there is none.
-fn current_hash(path: &std::path::Path) -> Option<String> {
-    std::fs::read(path).ok().map(|b| mirror::hash_bytes(&b))
+/// The hash of a file as shared: API/embedding YAML hashed after cleaning when
+/// `clean` is on.
+fn shared_hash(path: &std::path::Path, rel: &str, clean: bool) -> Option<String> {
+    let raw = std::fs::read(path).ok()?;
+    let bytes = if clean && mirror::is_api_key_file(rel) {
+        mirror::clean_api_keys_bytes(&raw)
+    } else {
+        raw
+    };
+    Some(mirror::hash_bytes(&bytes))
 }
 
 /// `base` of a request: `None` means "the file must not exist".
@@ -572,7 +611,7 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
     let mtime: Option<u64> = m.head.get("mtime").and_then(|v| v.as_u64());
 
     let _guard = st.write_lock.lock().await;
-    let now = current_hash(&path);
+    let now = shared_hash(&path, &rel, st.clean_api_keys);
     if now.as_deref() != base_of(m) {
         println!(
             "{}  {}  refused {}: it changed here in the meantime",
@@ -582,9 +621,20 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
         );
         return changed(m.id, now);
     }
+    let incoming = if st.clean_api_keys && mirror::is_api_key_file(&rel) {
+        mirror::clean_api_keys_bytes(&m.body)
+    } else {
+        m.body.clone()
+    };
+    let stored = if st.clean_api_keys && mirror::is_api_key_file(&rel) {
+        let existing = std::fs::read(&path).ok();
+        mirror::merge_api_keys(existing.as_deref(), &incoming)
+    } else {
+        incoming.clone()
+    };
     {
         let p = path.clone();
-        let body = m.body.clone();
+        let body = stored;
         if let Err(e) = tokio::task::spawn_blocking(move || mirror::write_atomic(&p, &body, mtime))
             .await
             .map_err(|e| anyhow!(e))
@@ -606,7 +656,7 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
     );
     Message::ok(
         m.id,
-        json!({ "hash": mirror::hash_bytes(&m.body), "mtime": mtime }),
+        json!({ "hash": mirror::hash_bytes(&incoming), "mtime": mtime }),
     )
 }
 
@@ -618,7 +668,7 @@ async fn delete_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message 
     let path = mirror::to_fs(&st.root, &rel);
 
     let _guard = st.write_lock.lock().await;
-    let Some(now) = current_hash(&path) else {
+    let Some(now) = shared_hash(&path, &rel, st.clean_api_keys) else {
         return Message::ok(m.id, json!({ "deleted": false }));
     };
     if Some(now.as_str()) != base_of(m) {

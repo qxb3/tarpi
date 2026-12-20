@@ -217,10 +217,15 @@ pub fn write_api(
             .map(|l| format!("      {l}\n"))
             .collect()
     };
+    let params = if model_line.is_empty() && extra.is_empty() {
+        "    params: {}\n".to_string()
+    } else {
+        format!("    params:\n      {model_line}{extra}")
+    };
     write(
         &cfg.join("api.yaml"),
         &format!(
-            "active: {name}\nconnections:\n  - name: {name}\n    kind: {k}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{key}'\n    params:\n      {model_line}{extra}"
+            "active: {name}\nconnections:\n  - name: {name}\n    kind: {k}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{key}'\n{params}"
         ),
     );
 }

@@ -51,10 +51,11 @@ tarpi -l               # list characters
 tarpi tarpi -l         # list Tarpi's chats
 tarpi import-st <url>  # copy characters, personas, prompts and presets from SillyTavern
 tarpi serve            # share your data with other devices (short: s)
-tarpi connect [token]  # use another machine's data (short: c)
+tarpi connect [token]  # sync with the provider selected by `sync: use:` (server or git)
+tarpi git-sync         # sync local data with the Git repository under `sync.git:`
 ```
 
-That is the whole command line: `[character] [chat]`, `-n` (new chat) and `-l` (list), plus `import-st`, `serve` and `connect`.
+That is the whole command line: `[character] [chat]`, `-n` (new chat) and `-l` (list), plus `import-st`, `serve`, `connect` and `git-sync`.
 
 - `s` and `c` are short for `serve` and `connect`, so a character named `s` or `c` can't be given by name on the command line.
 - Character names match the card name or file name, ignoring case; a unique part is enough.
@@ -94,7 +95,7 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/api` | API settings: server address, model and samplers. Quit with `q` / Esc to return to the chat; the next reply uses what you saved. |
 | `/models` | Switch the active connection's model in the same full-screen picker as `/api`. Picking saves to `api.yaml` at once and applies to the next reply; Esc cancels. Works on connections with a server model list (Chat completions, OpenRouter, Ollama). |
 | `/formatting` | Context template, instruct template and reply cleanup (see [Formatting](#formatting)). |
-| `/config` | Open `config.yaml` in a window. Ctrl+S (or `:w`) checks the YAML, writes it and applies it at once; the window stays open, `:wq` saves and closes. A YAML mistake is reported and nothing is written. Vim modes work here, with `#` comments drawn muted. Two settings, `serve_url` and `serve_trust_all`, are only read when `serve` / `connect` start. |
+| `/config` | Open `config.yaml` in a window. Ctrl+S (or `:w`) checks the YAML, writes it and applies it at once; the window stays open, `:wq` saves and closes. A YAML mistake is reported and nothing is written. Vim modes work here, with `#` comments drawn muted. Settings under `sync:` are read when `serve` / `connect` / `git-sync` start. |
 | `/new` | Start a new chat with this character (keeps the current one). |
 | `/newchat` or `/nc` | Delete this chat and start a new one. |
 | `/new-greeting` or `/ng` | Write a new alternate greeting in a window (see [Greetings and card save](#greetings-and-card-save)). |
@@ -782,9 +783,31 @@ Details:
 
 ## Sharing between devices
 
-One computer keeps the data; your other devices connect to it and see the same characters, chats and settings.
+tarpi can sync its shared files through two providers under the same `sync:` section: the existing `serve` / `connect` TCP provider and a Git repository provider (GitHub, GitLab, Codeberg, any self-hosted or bare Git remote). Both work alongside each other; neither replaces the other.
 
-### Setup
+```yaml
+sync:
+  # Default provider for `tarpi connect`: server | git. Omitted: server.
+  use: server
+  # Existing serve / connect provider.
+  server:
+    serve_url: 192.168.1.20:7878   # host:port; the port may be left out for 7878
+    clean_api_keys: true           # strip API keys from synced api/embeddings files
+  # Optional Git repository storage provider.
+  # git:
+  #   remote: git@github.com:you/tarpi-data.git
+  #   branch: main
+  #   path: tarpi                 # optional subfolder in the repository
+  #   items: [chat, api, formatting, system, config, preset]
+  #   clean_api_keys: true        # false stores raw API keys in the repository (risky)
+  #   public: false
+  #   auth: auto                  # auto | ssh | token | helper
+  #   interval_secs: 60
+```
+
+`tarpi connect` uses the provider named by `sync.use:` (`server` when omitted). `tarpi connect --use server` and `tarpi connect --use git` override the choice for one run; `tarpi serve` is always the server provider's serving command. Existing flat `sync:` keys (`sync: { serve_url: ..., items: ... }`) and `sync: [items]` are still read as the `server` category.
+
+### Setup for the server provider
 
 **1. On the computer that keeps the data:**
 
@@ -798,7 +821,9 @@ It prints an address, a port and a **token** (a password), and keeps running.
 
 ```yaml
 sync:
-  serve_url: 192.168.1.20:7878   # host:port; the port may be left out for 7878
+  use: server
+  server:
+    serve_url: 192.168.1.20:7878   # host:port; the port may be left out for 7878
 ```
 
 **3. On the other device**, first time only, with the token:
@@ -818,34 +843,115 @@ tarpi serve -p 9000          # another port
 tarpi serve --new-token      # replace the token
 
 tarpi connect <token>        # first time (the token is remembered)
-tarpi connect                # afterwards
-tarpi connect --local-api    # keep this device's own API connection
-tarpi connect --migrate      # one-way: download what the server offers into this device, then exit
+tarpi connect                # uses sync: use:
+tarpi connect --use server   # force the TCP server provider for this run
+tarpi connect --use git      # force the Git repository provider for this run
+tarpi connect --local-api    # keep this device's own API connection (server provider)
+tarpi connect --migrate      # one-way: download what the chosen provider offers, then exit
 ```
 
 `TARPI_TOKEN` can supply the token instead. `serve_url` is `host:port` (an old-style `http://` prefix is ignored). Without it, `connect` says it is missing.
 
 ### What is shared
 
-**The serving machine chooses.** A connecting device syncs exactly what the server offers and cannot ask for more. On the serving machine, list kinds under `sync: items:` in `config.yaml`:
+**The server provider's serving machine chooses.** A connecting device syncs exactly what the server offers and cannot ask for more. On the serving machine, list kinds under `sync: server: items:` in `config.yaml` (or the legacy `sync: items:`):
 
 ```yaml
 sync:
-  items: [chat, api, formatting, system, config, preset]
+  server:
+    items: [chat, api, formatting, system, config, preset]
 ```
 
-(The whole section may be just `sync: [chat, api, system]`.) Left out, a server shares `chat`, `api` and `system`.
+(The whole section may be just `sync: [chat, api, system]`.) Left out, a server shares `chat`, `api` and `system`; the Git provider uses the same item names under `sync.git.items:` and the same legacy default. Both providers have a separate `clean_api_keys` option, default `true`: syncing `api.yaml` or `embeddings.yaml` sends the connections, URLs, models and settings but blanks every `api_key` / `*_api_key` field, preserving each device's own keys locally when pulling. Setting `clean_api_keys: false` stores raw API keys in the synced data/repository and is an explicit risky choice (the server and Git sync commands print a warning, and `git-sync --status` reports it). For the server provider the serving machine's `sync.server.clean_api_keys` governs and is advertised to connecting devices; for Git each device's `sync.git.clean_api_keys` governs its own sync.
 
 | item | files | note |
 | --- | --- | --- |
 | `chat` | `chats/`, `characters/`, `lorebooks/`, `persona/` | the chats and everything they're made of, together |
-| `api` | `api.yaml` | a client can keep its own with `--local-api` |
+| `api` | `api.yaml` | a client can keep its own with `--local-api`; API keys are cleaned by default (`clean_api_keys`) and local keys stay per device |
 | `formatting` | `formatting.yaml` | the client then reads and writes the shared copy |
 | `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml` | system prompts, vector memory and embedding connection settings (local `.m2v` files are per-device) |
-| `config` | `config.yaml` | the client reads the shared settings once connected (its own `serve_url` still comes from its own file); `/config` while connected edits the shared copy |
+| `config` | `config.yaml` | the client reads the shared settings once connected (its own `sync:` provider block still comes from its own file); Git stores the shared config without the machine-local `sync:` block and keeps the local block when pulling |
 | `preset` | `presets/*.json` | RP preset files; the active preset is per machine and never shared |
 
 `command_history`, `dictionary.txt` and the token are never shared. Narrowing the list later simply stops syncing those files; listing them again resumes.
+
+### Git repository storage
+
+The Git provider stores files in any Git repository — GitHub, GitLab, Codeberg, a self-hosted Gitea/Forgejo, or a bare repo reachable by `file://`, SSH or HTTPS. No working tree is checked out: tarpi keeps a bare cache under `~/.config/tarpi/remote/git/repo.git` (with `.sync-state.json` and `sync.log` beside it) and uses Git plumbing to fetch the branch, read the remote tree, transfer only changed blobs, and make one commit/push per round.
+
+```yaml
+sync:
+  use: git
+  git:
+    remote: git@github.com:you/tarpi-data.git   # or https://gitlab.com/you/tarpi-data.git
+    branch: main
+    path: tarpi          # optional; omit to use the repository root
+    items: [chat, api, formatting, system, config, preset]
+    clean_api_keys: true # blank api_key fields in synced api/embeddings files (default)
+    public: false        # set true only if you understand the repository may be public
+    auth: auto           # auto uses system Git/SSH agent/credential helper
+    # token_env: TARPI_GIT_TOKEN   # auth: token reads the token from this env var
+    interval_secs: 60    # background auto-sync cadence; 0 disables the timer
+```
+
+- **API keys are cleaned by default.** `clean_api_keys: true` (the default) syncs `api.yaml` and `embeddings.yaml` with every `api_key` field blanked, so connection addresses/models/settings travel while each device keeps its own keys locally (pulling merges local keys back into the cleaned copy). Set `clean_api_keys: false` to sync raw API keys; `--status` reports `api keys: NOT cleaned` and sync warns. This option is separate from the same option under `sync.server.clean_api_keys: true` (where `serve` cleans API/embedding keys on the wire and each device keeps its own).
+- **Private or public.** Private repositories are recommended. Set `public: true` to acknowledge that a repository may be public; chats, cards and settings are then plaintext and permanent in Git history (tags/forks/reflogs can retain them). `clean_api_keys` is a separate option; leaving it `true` keeps API keys out of the repository even on a public one.
+- **Authentication.** `auto` (default) lets system Git use the SSH agent or credential helper with terminal prompts disabled; `ssh` forces non-interactive SSH (`BatchMode`); `token` reads the token from the environment variable named by `token_env` (default `TARPI_GIT_TOKEN`) through a private askpass helper and never writes it to config or the repository; `helper` delegates to Git's credential helper. Embedded `user:password@` credentials in http(s) URLs are rejected. See [Getting a Git token](#getting-a-git-token) below.
+- **Commands.**
+
+```
+tarpi git-sync --once       # one two-way sync round (default)
+tarpi git-sync --pull       # one-way pull of remote changes into local data
+tarpi git-sync --push       # one-way push of local changes to the remote
+tarpi git-sync --status     # provider, branch, path, scope, API key cleaning, last commit/log
+tarpi git-sync --migrate    # one-way download everything remote offers into ~/.config/tarpi
+```
+
+  `tarpi connect --use git` performs an initial sync and keeps syncing in the background while the chat runs (and once more on quit). When `sync.git.remote` is set, ordinary `tarpi` chat sessions also sync at startup and in the background; when both `server` and `git` providers are configured, the two providers share a round lock and run one at a time, so overlapping scopes converge instead of racing.
+- **Only changed data moves.** Unchanged files are not rehashed or transferred; a round with no changes fetches ref/tree metadata only and makes no commit. A one-file change hashes, writes and pushes one blob and produces one commit. A subfolder `path:` leaves unrelated files in the repository untouched; a missing branch is created on first push.
+- **Conflicts between devices** follow the same file-level rules as `serve` / `connect` (no line/message merge): only one side changed → that version wins; both changed the same path (or both created it) → newer wins by local mtime vs the last commit touching that path, ties go to the remote, and the loser is kept locally as `<file>.conflict-<time>` (never committed); modify vs delete keeps the modification; unchanged deletes propagate. A rejected non-fast-forward push is re-fetched, replanned and retried a bounded number of times (never force-pushed); auth/protected-branch errors fail immediately. If the local file changed after the scan, a pull/delete leaves it for the next round instead of overwriting it. Force-pushed/rewritten remote history is fetched into the cache and merged by tree content against the local base. Empty-remote/empty-local wipe guards, unreadable-file skipping and size limits match the server provider.
+- **Shared `config.yaml`.** Syncing the `config` item never overwrites a device's own `sync:` provider definitions: Git commits `config.yaml` without the machine-local `sync:` block and merges that block back when pulling. `tarpi connect` with the server provider likewise overlays the local `sync:` section over a shared config copy.
+
+#### Getting a Git token
+
+For an HTTPS remote (`https://...`), create a token in the hosting service's settings, give it write access to the data repository, and copy it when it is shown (most services show it only once):
+
+| Host | Where to create it | Permissions needed |
+| --- | --- | --- |
+| GitHub / GitHub Enterprise | **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token** (or **Tokens (classic)**) | Fine-grained: select the data repository, **Contents: Read and write** (Metadata read-only is added automatically). Classic: `repo` for a private repository (`public_repo` for a public one). |
+| GitLab / self-managed GitLab | **Preferences → Access Tokens → Add new token** (or a project/group access token with a role that can push) | `write_repository` (and `read_repository` if you prefer to list both). |
+| Codeberg / Gitea / Forgejo | **Settings → Applications / Access Tokens** | Repository write permission (for example `write:repository`). |
+| Self-hosted bare HTTP Git | your Git server's user/token settings | push/fetch access to the repository. |
+
+Then configure the HTTPS URL and `auth: token`:
+
+```yaml
+sync:
+  git:
+    remote: https://github.com/you/tarpi-data.git
+    auth: token
+    # token_env: TARPI_GIT_TOKEN   # default; change to read another variable
+```
+
+Export the token in the environment where tarpi runs, not in `config.yaml`:
+
+```bash
+export TARPI_GIT_TOKEN=your_token_here   # GitHub, GitLab, Codeberg, etc.
+tarpi git-sync --once                    # verify authentication once
+```
+
+If tarpi is started from a terminal, export it in your shell profile; if it is started by a service/launcher, add the environment variable there. The token is passed only to the Git child process through a private askpass helper; it is never written into config, the repository, or command-line arguments. The askpass helper sends `TARPI_GIT_USERNAME` if set (default `x-access-token`); on GitLab, `export TARPI_GIT_USERNAME=oauth2` is the usual HTTPS username. `public: true` does not grant Git access—it only acknowledges that the repository may be public.
+
+**SSH instead of a token:** create an SSH key (`ssh-keygen -t ed25519`) and add its `.pub` file to the host's SSH keys page (GitHub **Settings → SSH and GPG keys**, GitLab **Preferences → SSH Keys**, or the host's equivalent), then use an SSH remote such as `git@github.com:you/tarpi-data.git` with `auth: auto` or `auth: ssh`. `auth: ssh` never prompts for a password or passphrase interactively, so use an unencrypted key or an ssh-agent.
+
+#### Automatic sync flow
+
+`sync.git.remote` is what enables Git sync; `sync.use: git` only makes `tarpi connect` choose Git as its primary provider. Once a remote is configured:
+
+1. **At startup:** ordinary `tarpi` chat sessions run one two-way Git round before the character list/chat opens. `tarpi connect --use git` (or plain `tarpi connect` with `sync.use: git`) also runs an initial round; an initial sync failure stops `connect --use git`. A normal chat keeps its local data if a round fails and retries in the background; a configuration/open error (such as a missing token variable) is printed and auto-sync stays off until it is fixed. If both `server` and `git` are configured and `connect` uses the server, both providers run alongside each other.
+2. **While chatting:** the scanner notices local saves and triggers a round after a short debounce (about 350 ms). The `interval_secs` timer (default `60`) also runs periodic rounds as a safety net; `0` disables only that timer, not the startup, change-triggered, or shutdown rounds. A round fetches branch/tree metadata, compares local files and remote blobs with the saved state, transfers only changed blobs, and commits/pushes only if something was uploaded. When both providers are configured, a shared round lock runs their rounds one at a time so their changes converge instead of racing.
+3. **On quit:** a final round sends changes made during the last seconds. If that round fails, the error is printed when the chat closes and local changes stay on the device for the next round/start.
+4. **Manual control:** `tarpi git-sync --once` runs the same two-way round and exits; `--pull`, `--push`, `--status`, and `--migrate` do one-way/status/migration work. They are optional conveniences, not a required wrapper around the automatic flow.
 
 ### How serve works
 
@@ -888,10 +994,10 @@ It keeps a **copy** of the server's data in `~/.config/tarpi/remote/<host>-<port
 ### Security
 
 - `serve_trust_all` (under `sync:`, default `false`) decides whether a token is needed. With `false`, `serve` creates and requires the token, and `connect` asks for it. With `true`, **anyone who can reach the port gets in without a token**. Only do that on a network you fully trust. `connect` needs no setting: it asks the server.
-- `encrypted` (default `true`) encrypts the whole link: every connection gets fresh keys (X25519 + ChaCha20-Poly1305), so nobody on the network can read chats, characters or API keys, and tampered, dropped or repeated messages end the link. The token is not sent; each side proves it knows it, tied to the connection's keys. **Set it the same on both devices.** If they differ, nothing connects: `connect` prints `encryption settings do not match` with both values, and `serve` logs `refused: encryption mismatch`. `serve` reads the setting at start, so restart it after changing it. A tarpi from before this setting can't connect to an encrypted one; update both.
+- `encrypted` (default `true`) encrypts the whole link: every connection gets fresh keys (X25519 + ChaCha20-Poly1305), so nobody on the network can read chats, characters or shared settings (or API keys when `clean_api_keys: false`), and tampered, dropped or repeated messages end the link. The token is not sent; each side proves it knows it, tied to the connection's keys. **Set it the same on both devices.** If they differ, nothing connects: `connect` prints `encryption settings do not match` with both values, and `serve` logs `refused: encryption mismatch`. `serve` reads the setting at start, so restart it after changing it. A tarpi from before this setting can't connect to an encrypted one; update both.
 - With `serve_trust_all: true` there is no token, so the link is protected from listening in, but nothing tells the real server from an impostor. Use a token on any network you don't fully trust.
 - With `encrypted: false` the connection is **plain TCP**: only on a network you trust, or use `--local` with an SSH tunnel (`ssh -L 7878:127.0.0.1:7878 server`, then `serve_url: 127.0.0.1:7878` and `tarpi connect`).
-- Anyone with the token can read and change every shared file, **including any API key in `api.yaml`**.
+- Anyone with the token can read and change every shared file. API keys in `api.yaml` / `embeddings.yaml` are cleaned by default (`clean_api_keys: true`); setting `clean_api_keys: false` shares raw keys, including over the server link or in a Git repository.
 - `--new-token` locks everyone out until they get the new one.
 - If the port doesn't answer from another device, check the serving machine's firewall.
 

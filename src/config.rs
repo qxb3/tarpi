@@ -40,31 +40,39 @@ pub struct FileConfig {
 /// `sync:` section as written in the file (every key optional).
 #[derive(Debug, Clone, Default)]
 struct SyncSection {
-    serve_url: Option<String>,
-    serve_trust_all: Option<bool>,
-    encrypted: Option<bool>,
-    /// The `items:` list, when written (see [`SyncConfig::items`]).
-    items: Option<Vec<String>>,
+    /// Default provider for `tarpi connect`: `server` or `git`.
+    use_provider: Option<String>,
+    /// Existing `serve` / `connect` provider (`sync.server:` or legacy flat keys).
+    server: Option<SyncMap>,
+    /// Generic Git remote storage (`sync.git:`).
+    git: Option<GitSyncMap>,
 }
 
-/// The `sync:` map as written (every key optional).
+/// The `sync:` server map as written (every key optional).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct SyncMap {
     serve_url: Option<String>,
     serve_trust_all: Option<bool>,
     encrypted: Option<bool>,
+    clean_api_keys: Option<bool>,
     #[serde(alias = "only")]
     items: Option<Vec<String>>,
 }
 
-/// `sync:` written either as the usual map or, on the serving machine, as a
-/// plain list of the items to share: `sync: [chat, api, system]`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum SyncForm {
-    List(Vec<String>),
-    Map(SyncMap),
+/// The `sync.git:` map as written (every key optional).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct GitSyncMap {
+    remote: Option<String>,
+    branch: Option<String>,
+    path: Option<String>,
+    items: Option<Vec<String>>,
+    auth: Option<String>,
+    token_env: Option<String>,
+    public: Option<bool>,
+    clean_api_keys: Option<bool>,
+    interval_secs: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for SyncSection {
@@ -72,24 +80,145 @@ impl<'de> Deserialize<'de> for SyncSection {
     where
         D: Deserializer<'de>,
     {
-        match SyncForm::deserialize(deserializer)? {
-            SyncForm::List(items) => Ok(SyncSection {
-                items: Some(items),
-                ..Default::default()
-            }),
-            SyncForm::Map(m) => Ok(SyncSection {
-                serve_url: m.serve_url,
-                serve_trust_all: m.serve_trust_all,
-                encrypted: m.encrypted,
-                items: m.items,
-            }),
+        use serde::de::Error as DeError;
+        let value = serde_yaml::Value::deserialize(deserializer)?;
+        let map = match value {
+            serde_yaml::Value::Null => return Ok(SyncSection::default()),
+            // The serving machine's shorthand: `sync: [chat, api, system]`.
+            serde_yaml::Value::Sequence(seq) => {
+                let items: Vec<String> = serde_yaml::from_value(serde_yaml::Value::Sequence(seq))
+                    .map_err(D::Error::custom)?;
+                return Ok(SyncSection {
+                    server: Some(SyncMap {
+                        items: Some(items),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+            serde_yaml::Value::Mapping(m) => m,
+            _ => return Err(D::Error::custom(
+                "sync: expected a mapping (use/server/git or legacy flat keys) or a list of items",
+            )),
+        };
+        let mut sec = SyncSection::default();
+        let mut legacy = serde_yaml::Mapping::new();
+        for (k, v) in map {
+            let Some(key) = k.as_str() else {
+                return Err(D::Error::custom("sync: keys must be strings"));
+            };
+            match key {
+                "use" => {
+                    let s: String = serde_yaml::from_value(v).map_err(D::Error::custom)?;
+                    sec.use_provider = Some(s);
+                }
+                "server" => {
+                    if !v.is_null() {
+                        sec.server = Some(
+                            serde_yaml::from_value(v).map_err(D::Error::custom)?,
+                        );
+                    }
+                }
+                "git" => {
+                    if !v.is_null() {
+                        sec.git = Some(
+                            serde_yaml::from_value(v).map_err(D::Error::custom)?,
+                        );
+                    }
+                }
+                "serve_url" | "serve_trust_all" | "encrypted" | "clean_api_keys" | "items"
+                | "only" => {
+                    legacy.insert(k, v);
+                }
+                other => {
+                    return Err(D::Error::custom(format!(
+                        "sync: unknown key `{other}` (expected use, server, git, or legacy serve_url/serve_trust_all/encrypted/items)"
+                    )))
+                }
+            }
         }
+        if !legacy.is_empty() {
+            if sec.server.is_some() || sec.git.is_some() {
+                return Err(D::Error::custom(
+                    "sync: legacy flat keys cannot be mixed with server/git sections",
+                ));
+            }
+            let m: SyncMap = serde_yaml::from_value(serde_yaml::Value::Mapping(legacy))
+                .map_err(D::Error::custom)?;
+            sec.server = Some(m);
+        }
+        Ok(sec)
+    }
+}
+
+/// Git-backed sync provider settings with defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitSyncConfig {
+    /// Any Git remote URL (`file://`, SSH, HTTPS, self-hosted). None when not set.
+    pub remote: Option<String>,
+    /// Remote branch to store the files on. Default `main`.
+    pub branch: String,
+    /// Optional subfolder inside the repository. None means repository root.
+    pub path: Option<String>,
+    /// `items:` categories to sync; None means the legacy default (`chat`,
+    /// `api`, `system`), with API keys cleaned unless `clean_api_keys` is off.
+    pub items: Option<Vec<String>>,
+    /// `auto`, `ssh`, `token`, or `helper`.
+    pub auth: String,
+    /// Environment variable holding the HTTPS token for `auth: token`.
+    pub token_env: Option<String>,
+    /// Explicit acknowledgement that the repository may be public.
+    pub public: bool,
+    /// Strip API keys (`api_key` fields) from synced `api.yaml` and
+    /// `embeddings.yaml` before they enter the repository. Default true;
+    /// `false` stores raw keys (explicitly risky).
+    pub clean_api_keys: bool,
+    /// Background polling interval; 0 disables the timer.
+    pub interval_secs: u64,
+}
+
+impl Default for GitSyncConfig {
+    fn default() -> Self {
+        GitSyncConfig {
+            remote: None,
+            branch: "main".to_string(),
+            path: None,
+            items: None,
+            auth: "auto".to_string(),
+            token_env: None,
+            public: false,
+            clean_api_keys: true,
+            interval_secs: 60,
+        }
+    }
+}
+
+impl GitSyncConfig {
+    pub fn is_configured(&self) -> bool {
+        self.remote.as_deref().is_some_and(|r| !r.trim().is_empty())
+    }
+
+    /// Effective scope; item selection is the same `items:` list as the
+    /// server provider. API keys are cleaned by default (`clean_api_keys`).
+    pub fn raw_scope(&self) -> crate::mirror::Scope {
+        match &self.items {
+            Some(items) => {
+                crate::mirror::Scope::parse(items).unwrap_or(crate::mirror::Scope::LEGACY)
+            }
+            None => crate::mirror::Scope::LEGACY,
+        }
+    }
+
+    pub fn effective_scope(&self) -> crate::mirror::Scope {
+        self.raw_scope()
     }
 }
 
 /// The sharing settings with their defaults filled in (see [`FileConfig::sync`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfig {
+    /// Default provider for `tarpi connect`: `server` or `git`.
+    pub use_provider: String,
     /// Address of the machine that runs `tarpi serve`, e.g. "192.168.1.20:7878"
     /// (port 7878 if left out). `tarpi connect` uses it. Default: none.
     pub serve_url: Option<String>,
@@ -101,6 +230,9 @@ pub struct SyncConfig {
     /// `true` (default): the link between `serve` and `connect` is encrypted.
     /// Both sides must have the same setting; they tell each other when not.
     pub encrypted: bool,
+    /// `true` (default): strip API keys from synced `api.yaml` /
+    /// `embeddings.yaml`; local keys are preserved on each device.
+    pub clean_api_keys: bool,
     /// `items:`: what `tarpi serve` shares with connecting devices —
     /// `chat` (chats, characters, lorebooks and personas together), `api`,
     /// `formatting`, `system` and `config`. Only the serving machine's list
@@ -108,6 +240,8 @@ pub struct SyncConfig {
     /// choose more. `None` (the key left out): the server shares `chat`,
     /// `api` and `system`, as it always has. Validated by `load`.
     pub items: Option<Vec<String>>,
+    /// Git-backed storage provider settings (`sync.git:`).
+    pub git: GitSyncConfig,
 }
 
 impl SyncConfig {
@@ -333,11 +467,29 @@ impl FileConfig {
     /// The `sync:` settings, with the defaults filled in.
     pub fn sync(&self) -> SyncConfig {
         let sec = self.sync.clone().unwrap_or_default();
+        let server = sec.server.unwrap_or_default();
+        let g = sec.git.unwrap_or_default();
         SyncConfig {
-            serve_url: sec.serve_url,
-            serve_trust_all: sec.serve_trust_all.unwrap_or(false),
-            encrypted: sec.encrypted.unwrap_or(true),
-            items: sec.items,
+            use_provider: sec.use_provider.unwrap_or_else(|| "server".to_string()),
+            serve_url: server.serve_url,
+            serve_trust_all: server.serve_trust_all.unwrap_or(false),
+            encrypted: server.encrypted.unwrap_or(true),
+            clean_api_keys: server.clean_api_keys.unwrap_or(true),
+            items: server.items,
+            git: GitSyncConfig {
+                remote: g.remote,
+                branch: g.branch.unwrap_or_else(|| "main".to_string()),
+                path: g
+                    .path
+                    .map(|p| p.trim().trim_matches('/').to_string())
+                    .filter(|p| !p.is_empty()),
+                items: g.items,
+                auth: g.auth.unwrap_or_else(|| "auto".to_string()),
+                token_env: g.token_env,
+                public: g.public.unwrap_or(false),
+                clean_api_keys: g.clean_api_keys.unwrap_or(true),
+                interval_secs: g.interval_secs.unwrap_or(60),
+            },
         }
     }
 
@@ -391,39 +543,70 @@ const TEMPLATE: &str = "\
 # Off by default.
 # spellcheck: false
 
-# Sharing between devices (`tarpi serve` / `tarpi connect`).
+# Sharing between devices (`tarpi serve` / `tarpi connect`) and Git storage.
+# Each provider is its own category under `sync:`.
 sync:
-  # serve_url: the machine that runs `tarpi serve`, for `tarpi connect` on this
-  # device (host:port; the port may be left out for 7878).
-  # serve_url: 192.168.1.20:7878
-  # serve_trust_all: true needs no token: `tarpi serve` (on the serving
-  # machine) lets every client in without one, and `tarpi connect` finds that
-  # out from the server and does not ask for one (it only matters on the
-  # serving machine). Anyone who can reach the port can then read and change
-  # everything shared, API keys included, so only use it on a network you
-  # fully trust. With `encrypted: true` they cannot listen in, but the server
-  # cannot be told from an impostor either. false: the token `tarpi serve`
-  # prints is required.
-  serve_trust_all: false
-  # encrypted: true encrypts everything between `tarpi serve` and `tarpi
-  # connect` (X25519 key exchange, ChaCha20-Poly1305), and the token is proved
-  # without being sent, so nobody on the network can read the chats or the API
-  # keys, or change them on the way. Set it the same on both devices: one that
-  # is set differently says so and does not connect. false: plain TCP, only
-  # for a network you trust (or through an SSH tunnel).
-  encrypted: true
-  # items: what `tarpi serve` (on this machine) shares with connecting
-  # devices. Only the serving machine's list counts: a device running
-  # `tarpi connect` syncs what the server offers and cannot choose more.
-  # Each name is a kind of file: chat (chats, characters, lorebooks and
-  # personas together), api (api.yaml), formatting (formatting.yaml),
-  # system (system-prompt.jsonl, vector-memory.yaml and embeddings.yaml), config
-  # (config.yaml), preset (presets/*.json; which preset is active stays
-  # per machine). Left out, a server shares chat, api and system, as it
-  # always has; formatting.yaml and config.yaml then stay on each machine.
-  # (On the serving machine the section may also be written as a plain
-  # list: `sync: [chat, api, system]`.)
-  # items: [chat, api, system]
+  # use: default provider for `tarpi connect`: server | git. Omitted: server.
+  # `tarpi connect --use server` or `--use git` overrides this for one run.
+  use: server
+  # server: the existing `tarpi serve` / `tarpi connect` TCP provider.
+  server:
+    # serve_url: the machine that runs `tarpi serve`, for `tarpi connect` on this
+    # device (host:port; the port may be left out for 7878).
+    # serve_url: 192.168.1.20:7878
+    # serve_trust_all: true needs no token: `tarpi serve` (on the serving
+    # machine) lets every client in without one, and `tarpi connect` finds that
+    # out from the server and does not ask for one (it only matters on the
+    # serving machine). Anyone who can reach the port can then read and change
+    # everything shared (including API keys when clean_api_keys is false), so
+    # only use it on a network you fully trust. With `encrypted: true` they
+    # cannot listen in, but the server
+    # cannot be told from an impostor either. false: the token `tarpi serve`
+    # prints is required.
+    serve_trust_all: false
+    # encrypted: true encrypts everything between `tarpi serve` and `tarpi
+    # connect` (X25519 key exchange, ChaCha20-Poly1305), and the token is proved
+    # without being sent, so nobody on the network can read the chats or shared
+    # settings (or API keys when clean_api_keys is false), or change them on the
+    # way. Set it the same on both devices: one that
+    # is set differently says so and does not connect. false: plain TCP, only
+    # for a network you trust (or through an SSH tunnel).
+    encrypted: true
+    # clean_api_keys: true strips api_key fields from synced api.yaml and
+    # embeddings.yaml (local keys are preserved on each device; the synced
+    # copies only carry the connections' addresses/models/settings). Set false
+    # to sync raw API keys — only if you understand the risk.
+    clean_api_keys: true
+    # items: what `tarpi serve` (on this machine) shares with connecting
+    # devices. Only the serving machine's list counts: a device running
+    # `tarpi connect` syncs what the server offers and cannot choose more.
+    # Each name is a kind of file: chat (chats, characters, lorebooks and
+    # personas together), api (api.yaml), formatting (formatting.yaml),
+    # system (system-prompt.jsonl, vector-memory.yaml and embeddings.yaml), config
+    # (config.yaml), preset (presets/*.json; which preset is active stays
+    # per machine). Left out, a server shares chat, api and system, as it
+    # always has; formatting.yaml and config.yaml then stay on each machine.
+    # (On the serving machine the section may also be written as a plain
+    # list: `sync: [chat, api, system]`.)
+    # items: [chat, api, system]
+  # git: optional Git storage provider (GitHub, GitLab, self-hosted, any Git
+  # remote). Works alongside the server provider.
+  # git:
+  #   remote: git@github.com:you/tarpi-data.git
+  #   branch: main
+  #   # path: tarpi          # optional subfolder in the repository
+  #   # items: [chat, api, formatting, system, config, preset]
+  #   # clean_api_keys: true strips api_key fields from api.yaml and
+  #   # embeddings.yaml before they enter this repository; API keys stay local.
+  #   # Set false to store raw API keys in the repository (risky).
+  #   clean_api_keys: true
+  #   # Public repositories are allowed only with public: true (warned).
+  #   public: false
+  #   # auth: auto | ssh | token | helper (token read from environment)
+  #   auth: auto
+  #   # token_env: TARPI_GIT_TOKEN
+  #   # Background auto-sync interval; 0 disables the timer.
+  #   interval_secs: 60
 
 mouse:
   # Phones (Termux): tapping the input box opens the on-screen keyboard.
@@ -857,7 +1040,7 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
     let Some(yaml) = root.config_path() else {
         return Ok(FileConfig::default());
     };
-    let cfg = if yaml.exists() {
+    let mut cfg = if yaml.exists() {
         let text = std::fs::read_to_string(&yaml)
             .with_context(|| format!("reading {}", yaml.display()))?;
         // An empty (or all-comment) file parses as "nothing set".
@@ -883,6 +1066,31 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
         }
         FileConfig::default()
     };
+
+    // `tarpi connect` can read config.yaml from a server's shared copy. The
+    // local `sync:` provider definitions (server address, git remote/auth,
+    // default provider) belong to this machine and must survive that pull.
+    if root.config_shared {
+        if let Some(local_yaml) = root
+            .local_dir()
+            .map(|d| d.join("config.yaml"))
+            .filter(|p| p != &yaml && p.exists())
+        {
+            let text = std::fs::read_to_string(&local_yaml)
+                .with_context(|| format!("reading {}", local_yaml.display()))?;
+            if !text.trim().is_empty()
+                && !text
+                    .lines()
+                    .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+            {
+                let local: FileConfig = serde_yaml::from_str(&text)
+                    .with_context(|| format!("parsing {}", local_yaml.display()))?;
+                if local.sync.is_some() {
+                    cfg.sync = local.sync;
+                }
+            }
+        }
+    }
 
     validate(&cfg, &yaml)?;
     Ok(cfg)
@@ -911,11 +1119,88 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
             cfg.msg_separator().ch
         );
     }
-    if let Some(items) = &cfg.sync().items {
+    let sync = cfg.sync();
+    if let Some(items) = &sync.items {
         // The names the serving machine may list under `sync: items:`.
         if let Err(e) = crate::mirror::Scope::parse(items) {
             bail!("{}: sync: {}", yaml.display(), e);
         }
+    }
+    if sync.use_provider != "server" && sync.use_provider != "git" {
+        bail!(
+            "{}: sync.use: expected `server` or `git`, got `{}`",
+            yaml.display(),
+            sync.use_provider
+        );
+    }
+    let git_block = cfg.sync.as_ref().and_then(|s| s.git.as_ref()).is_some();
+    if git_block || sync.git.is_configured() {
+        let g = &sync.git;
+        if !g.is_configured() {
+            bail!("{}: sync.git.remote is required", yaml.display());
+        }
+        if let Some(remote) = &g.remote {
+            let r = remote.trim();
+            if r.is_empty() || r.chars().any(char::is_control) || r.starts_with('-') {
+                bail!(
+                    "{}: sync.git.remote: expected a Git URL or path without control characters",
+                    yaml.display()
+                );
+            }
+            if let Some((scheme, rest)) = r.split_once("://") {
+                let authority = rest.split('/').next().unwrap_or("");
+                if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+                    && authority.contains('@')
+                {
+                    bail!(
+                        "{}: sync.git.remote must not embed credentials in an http(s) URL; use auth/token_env or a credential helper",
+                        yaml.display()
+                    );
+                }
+            }
+        }
+        if !valid_git_branch(&g.branch) {
+            bail!(
+                "{}: sync.git.branch: invalid branch name `{}`",
+                yaml.display(),
+                g.branch
+            );
+        }
+        if let Some(path) = &g.path {
+            if !valid_git_path(path) {
+                bail!(
+                    "{}: sync.git.path: invalid repository path `{}`",
+                    yaml.display(),
+                    path
+                );
+            }
+        }
+        if let Some(items) = &g.items {
+            if let Err(e) = crate::mirror::Scope::parse(items) {
+                bail!("{}: sync.git.items: {}", yaml.display(), e);
+            }
+        }
+        if !matches!(g.auth.as_str(), "auto" | "ssh" | "token" | "helper") {
+            bail!(
+                "{}: sync.git.auth: expected auto, ssh, token or helper, got `{}`",
+                yaml.display(),
+                g.auth
+            );
+        }
+        if let Some(env) = &g.token_env {
+            if env.trim().is_empty() || env.chars().any(char::is_whitespace) {
+                bail!(
+                    "{}: sync.git.token_env: invalid environment variable name",
+                    yaml.display()
+                );
+            }
+        }
+    }
+    if sync.use_provider == "git" && !sync.git.is_configured() {
+        bail!(
+            "{}: sync.use: `git` requires sync.git.remote to be set",
+            yaml.display()
+        );
     }
     if cfg.vim().enabled && cfg.vim().leader_char().is_none() {
         bail!(
@@ -929,6 +1214,32 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
         bail!("{}: {}", yaml.display(), e);
     }
     Ok(())
+}
+
+fn valid_git_branch(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t == s
+        && !t.starts_with('-')
+        && !t.starts_with('/')
+        && !t.ends_with('/')
+        && !t.ends_with('.')
+        && !t.contains("..")
+        && !t.contains("@{")
+        && !t.contains("//")
+        && !t
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+}
+
+fn valid_git_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 400
+        && !s.starts_with('/')
+        && !s.ends_with('/')
+        && !s.contains(['\\', '\0'])
+        && !s.chars().any(char::is_control)
+        && s.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
 /// Lightweight live status for the `/config` header.
@@ -1093,10 +1404,13 @@ mod tests {
         assert_eq!(
             d,
             SyncConfig {
+                use_provider: "server".to_string(),
                 serve_url: None,
                 serve_trust_all: false,
                 encrypted: true,
-                items: None
+                clean_api_keys: true,
+                items: None,
+                git: GitSyncConfig::default(),
             }
         );
         assert_eq!(parse_text(TEMPLATE).unwrap().sync(), d);
@@ -1184,6 +1498,136 @@ mod tests {
         assert!(parse_text("msg_seperator:\n  char: \"\u{ff5c}\"\n").is_ok());
         // Not checked while the line is off.
         assert!(parse_text("msg_seperator:\n  enabled: false\n  char: \"ab\"\n").is_ok());
+    }
+
+    #[test]
+    fn nested_sync_providers_use_selector_and_git_defaults() {
+        let cfg = parse_text(
+            "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: git@github.com:me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    items: [chat, api, formatting, system, config, preset]\n    auth: token\n    token_env: MY_TOKEN\n    public: true\n    interval_secs: 0\n",
+        )
+        .unwrap();
+        let s = cfg.sync();
+        assert_eq!(s.use_provider, "git");
+        assert_eq!(s.serve_url.as_deref(), Some("10.0.0.2:9000"));
+        assert!(s.serve_trust_all);
+        assert!(!s.encrypted);
+        assert_eq!(s.offer().names(), vec!["chat", "system"]);
+        assert_eq!(
+            s.git.remote.as_deref(),
+            Some("git@github.com:me/tarpi-data.git")
+        );
+        assert_eq!(s.git.branch, "data");
+        assert_eq!(s.git.path.as_deref(), Some("tarpi/data"));
+        assert_eq!(s.git.auth, "token");
+        assert_eq!(s.git.token_env.as_deref(), Some("MY_TOKEN"));
+        assert!(s.git.public);
+        assert!(s.git.clean_api_keys, "clean_api_keys defaults true for git");
+        assert!(s.clean_api_keys, "clean_api_keys defaults true for server");
+        assert_eq!(s.git.interval_secs, 0);
+        assert!(
+            s.git.effective_scope().api,
+            "api is in the legacy items set"
+        );
+        // Separate options for server and git.
+        let cfg = parse_text(
+            "sync:\n  server:\n    serve_trust_all: true\n    clean_api_keys: false\n  git:\n    remote: git@github.com:me/x.git\n    clean_api_keys: false\n",
+        )
+        .unwrap();
+        let s = cfg.sync();
+        assert!(!s.clean_api_keys);
+        assert!(!s.git.clean_api_keys);
+        // Legacy flat key also maps to the server provider.
+        let cfg = parse_text("sync:\n  serve_url: x:1\n  clean_api_keys: false\n").unwrap();
+        assert!(!cfg.sync().clean_api_keys);
+        assert!(cfg.sync().git.clean_api_keys);
+        let cfg = parse_text("sync:\n  git:\n    remote: git@github.com:me/x.git\n").unwrap();
+        assert_eq!(
+            cfg.sync().git.effective_scope().names(),
+            vec!["chat", "api", "system"]
+        );
+    }
+
+    #[test]
+    fn sync_validation_rejects_bad_provider_settings() {
+        let err = parse_text("sync:\n  use: cloud\n").unwrap_err().to_string();
+        assert!(err.contains("sync.use"), "{err}");
+        let err = parse_text("sync:\n  use: git\n").unwrap_err().to_string();
+        assert!(err.contains("requires sync.git.remote"), "{err}");
+        let err = parse_text("sync:\n  git:\n    clean_api_keys: false\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sync.git.remote is required"), "{err}");
+        let err = parse_text("sync:\n  git:\n    remote: x\n    branch: \"bad branch\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sync.git.branch"), "{err}");
+        let err = parse_text("sync:\n  git:\n    remote: x\n    path: \"../escape\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sync.git.path"), "{err}");
+        let err = parse_text("sync:\n  git:\n    remote: x\n    auth: magic\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sync.git.auth"), "{err}");
+        let err = parse_text("sync:\n  git:\n    remote: https://user:token@example.com/r.git\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("must not embed credentials"), "{err}");
+        let err = parse_text("sync:\n  git:\n    remote: x\n    token_env: \"  \"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("token_env"), "{err}");
+        let err = parse_text("sync:\n  git:\n    remote: x\n    items: [nope]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sync.git.items"), "{err}");
+        let err = format!("{:#}", parse_text("sync:\n  mystery: {}\n").unwrap_err());
+        assert!(err.contains("unknown key `mystery`"), "{err}");
+        let err = format!(
+            "{:#}",
+            parse_text("sync:\n  serve_url: x\n  git:\n    remote: y\n").unwrap_err()
+        );
+        assert!(err.contains("cannot be mixed"), "{err}");
+    }
+
+    #[test]
+    fn shared_config_keeps_local_sync_provider_block() {
+        let base = std::env::temp_dir().join(format!(
+            "tarpi-cfg-shared-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let local = base.join("local");
+        let data = base.join("data");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("config.yaml"),
+            "chars_per_token: 4.5\nsync:\n  use: server\n  git:\n    remote: shared-remote.git\n",
+        )
+        .unwrap();
+        std::fs::write(
+            local.join("config.yaml"),
+            "chars_per_token: 3.2\nsync:\n  use: git\n  server:\n    serve_url: localhost:9999\n  git:\n    remote: local-remote.git\n",
+        )
+        .unwrap();
+        let root = StorageRoot {
+            local: Some(local),
+            data: Some(data),
+            api_local: false,
+            formatting_shared: false,
+            config_shared: true,
+        };
+        let cfg = load_in(&root).unwrap();
+        assert_eq!(
+            cfg.chars_per_token,
+            Some(4.5),
+            "shared settings come from shared copy"
+        );
+        let s = cfg.sync();
+        assert_eq!(s.use_provider, "git", "local provider selector survives");
+        assert_eq!(s.git.remote.as_deref(), Some("local-remote.git"));
+        assert_eq!(s.serve_url.as_deref(), Some("localhost:9999"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -51,7 +51,8 @@
 
 use crate::config;
 use crate::mirror::{
-    hash_bytes, is_skipped, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action, Entry,
+    clean_api_keys_bytes, copy_unchanged_for, hash_bytes, is_api_key_file, is_skipped,
+    merge_api_keys, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action, Entry,
     Manifest, Scanner, Scope, DEFAULT_PORT, PROTO,
 };
 use crate::wire::{self, Message};
@@ -109,6 +110,10 @@ struct ConnectCli {
     /// opens. A local file that differs is kept as <file>.conflict-<time>.
     #[arg(long)]
     migrate: bool,
+
+    /// Provider for this run: `server` or `git` (overrides `sync: use:`).
+    #[arg(long = "use", value_name = "PROVIDER", value_parser = ["server", "git"])]
+    provider: Option<String>,
 }
 
 /// The server's address as `host:port` (the default port is added when there
@@ -434,14 +439,8 @@ impl Rpc {
 /// hash there; `None`: the listing found no such file)? Asked right before a
 /// step that replaces or deletes this device's copy, because the chat screen
 /// may have saved the file since the listing was made. A file that cannot be
-/// read now counts as changed.
-fn copy_unchanged(path: &std::path::Path, scanned: Option<&str>) -> bool {
-    match std::fs::read(path) {
-        Ok(bytes) => scanned.is_some_and(|h| h == hash_bytes(&bytes)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => scanned.is_none(),
-        Err(_) => false,
-    }
-}
+/// read now counts as changed. (Implementation lives in `mirror` so the Git
+/// provider applies the identical race guard.)
 
 /// The state of one connection: where the server is, where the copy is, and
 /// what both sides agreed on last time.
@@ -453,12 +452,15 @@ pub struct Client {
     /// What the server offers (`sync: items:` on the serving machine),
     /// narrowed by `--local-api`; only these files are synced.
     scope: Scope,
+    /// Server's `sync.server.clean_api_keys`: API/embedding keys are cleaned
+    /// on the wire and merged locally, preserving this device's own keys.
+    clean_api_keys: bool,
     state: HashMap<String, String>,
     scanner: Arc<std::sync::Mutex<Scanner>>,
 }
 
 impl Client {
-    fn new(addr: String, rpc: Rpc, root: PathBuf, scope: Scope) -> Client {
+    fn new(addr: String, rpc: Rpc, root: PathBuf, scope: Scope, clean_api_keys: bool) -> Client {
         let state = std::fs::read_to_string(root.join(".sync-state.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<HashMap<String, String>>(&t).ok())
@@ -469,6 +471,7 @@ impl Client {
             scanner: Arc::new(std::sync::Mutex::new(Scanner::new(root.clone(), scope))),
             root,
             scope,
+            clean_api_keys,
             state,
         }
     }
@@ -561,11 +564,17 @@ impl Client {
     async fn pull(&mut self, rel: &str) -> Result<()> {
         let (bytes, mtime) = self.download(rel).await?;
         let dest = to_fs(&self.root, rel);
-        let hash = hash_bytes(&bytes);
-        tokio::task::spawn_blocking(move || write_atomic(&dest, &bytes, Some(mtime)))
+        let clean = self.clean_api_keys && is_api_key_file(rel);
+        let write_bytes = if clean {
+            let old = std::fs::read(&dest).ok();
+            merge_api_keys(old.as_deref(), &bytes)
+        } else {
+            bytes.clone()
+        };
+        tokio::task::spawn_blocking(move || write_atomic(&dest, &write_bytes, Some(mtime)))
             .await
             .map_err(|e| anyhow!(e))??;
-        self.state.insert(rel.to_string(), hash);
+        self.state.insert(rel.to_string(), hash_bytes(&bytes));
         Ok(())
     }
 
@@ -584,9 +593,14 @@ impl Client {
             .await
             .map_err(|e| anyhow!(e))??
         };
-        let hash = hash_bytes(&bytes);
+        let send_bytes = if self.clean_api_keys && is_api_key_file(rel) {
+            clean_api_keys_bytes(&bytes)
+        } else {
+            bytes
+        };
+        let hash = hash_bytes(&send_bytes);
         if self
-            .upload(rel, bytes, remote_hash.as_deref(), mtime)
+            .upload(rel, send_bytes, remote_hash.as_deref(), mtime)
             .await?
         {
             self.state.insert(rel.to_string(), hash);
@@ -599,14 +613,8 @@ impl Client {
     /// Keep this device's version of a file before the server's replaces it.
     async fn backup_local(&self, rel: &str) -> Result<()> {
         let path = to_fs(&self.root, rel);
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file")
-            .to_string();
-        let copy = path.with_file_name(format!("{}.conflict-{}", name, now_ms()));
         let rel_owned = rel.to_string();
-        tokio::task::spawn_blocking(move || std::fs::copy(&path, &copy))
+        tokio::task::spawn_blocking(move || crate::mirror::backup_to_conflict(&path))
             .await
             .map_err(|e| anyhow!(e))?
             .with_context(|| format!("keeping a copy of {} before replacing it", rel_owned))?;
@@ -617,15 +625,11 @@ impl Client {
     async fn backup_remote(&self, rel: &str) -> Result<()> {
         let (bytes, _) = self.download(rel).await?;
         let path = to_fs(&self.root, rel);
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file")
-            .to_string();
-        let copy = path.with_file_name(format!("{}.conflict-{}", name, now_ms()));
-        tokio::task::spawn_blocking(move || write_atomic(&copy, &bytes, None))
+        tokio::task::spawn_blocking(move || crate::mirror::write_conflict_copy(&path, &bytes))
             .await
             .map_err(|e| anyhow!(e))?
+            .map(|_| ())
+            .map_err(|e| e.context(format!("keeping the server's copy of {}", rel)))
     }
 
     async fn apply(
@@ -649,9 +653,11 @@ impl Client {
                 // while to arrive): if this device changed the file since, the
                 // download would wipe that change out. Leave it; the next
                 // round sees both versions and settles it as a conflict.
-                if !copy_unchanged(
+                if !copy_unchanged_for(
                     &to_fs(&self.root, &p),
+                    &p,
                     local.get(&p).map(|e| e.hash.as_str()),
+                    self.clean_api_keys,
                 ) {
                     return Ok(());
                 }
@@ -671,9 +677,13 @@ impl Client {
                 let unchanged = {
                     let d = dest.clone();
                     let want = local.get(&p).map(|e| e.hash.clone());
-                    tokio::task::spawn_blocking(move || copy_unchanged(&d, want.as_deref()))
-                        .await
-                        .unwrap_or(false)
+                    let rel = p.clone();
+                    let clean = self.clean_api_keys;
+                    tokio::task::spawn_blocking(move || {
+                        copy_unchanged_for(&d, &rel, want.as_deref(), clean)
+                    })
+                    .await
+                    .unwrap_or(false)
                 };
                 if !unchanged {
                     return Ok(());
@@ -720,6 +730,9 @@ impl Client {
     /// One round: compare, then bring both sides level. Carries on past a file
     /// that fails (and reports the first failure at the end).
     pub async fn cycle(&mut self) -> Result<Stats> {
+        let _lock = crate::config::local_dir()
+            .map(|d| crate::mirror::SyncLock::acquire(&d.join(".sync.lock")))
+            .transpose()?;
         let (remote, remote_unreadable) = self.remote_manifest().await?;
         if remote.is_empty() && self.state.keys().any(|p| self.scope.includes(p)) {
             bail!(
@@ -728,10 +741,24 @@ impl Client {
             );
         }
         let sc = self.scanner.clone();
+        let root = self.root.clone();
+        let clean = self.clean_api_keys;
         let (found, local_unreadable) = tokio::task::spawn_blocking(move || {
             let mut scanner = sc.lock().unwrap_or_else(|e| e.into_inner());
-            let found = scanner.scan();
-            (found, scanner.unreadable())
+            let mut found = scanner.scan();
+            let unreadable = scanner.unreadable();
+            if clean {
+                for e in &mut found {
+                    if is_api_key_file(&e.path) {
+                        if let Ok(raw) = std::fs::read(to_fs(&root, &e.path)) {
+                            let cleaned = clean_api_keys_bytes(&raw);
+                            e.hash = hash_bytes(&cleaned);
+                            e.size = cleaned.len() as u64;
+                        }
+                    }
+                }
+            }
+            (found, unreadable)
         })
         .await
         .context("listing the local files")?;
@@ -806,9 +833,20 @@ impl Client {
             let dest = to_fs(&self.root, &rel);
             let local_hash = {
                 let d = dest.clone();
-                tokio::task::spawn_blocking(move || std::fs::read(&d).ok().map(|b| hash_bytes(&b)))
-                    .await
-                    .unwrap_or(None)
+                let rel = rel.clone();
+                let clean = self.clean_api_keys && is_api_key_file(&rel);
+                tokio::task::spawn_blocking(move || {
+                    std::fs::read(&d).ok().map(|raw| {
+                        let b = if clean {
+                            clean_api_keys_bytes(&raw)
+                        } else {
+                            raw
+                        };
+                        hash_bytes(&b)
+                    })
+                })
+                .await
+                .unwrap_or(None)
             };
             let act = migrate_action(local_hash.as_deref(), &entry.hash);
             if act == MigrateAction::Skip {
@@ -824,9 +862,18 @@ impl Client {
                 if hash_bytes(&bytes) != entry.hash {
                     bail!("{} changed on the server while migrating (got different bytes than listed)", rel);
                 }
-                tokio::task::spawn_blocking(move || write_atomic(&dest, &bytes, Some(mtime)))
-                    .await
-                    .map_err(|e| anyhow!(e))??;
+                let clean = self.clean_api_keys && is_api_key_file(&rel);
+                tokio::task::spawn_blocking(move || {
+                    let write_bytes = if clean {
+                        let old = std::fs::read(&dest).ok();
+                        merge_api_keys(old.as_deref(), &bytes)
+                    } else {
+                        bytes
+                    };
+                    write_atomic(&dest, &write_bytes, Some(mtime))
+                })
+                .await
+                .map_err(|e| anyhow!(e))??;
                 Ok::<(), anyhow::Error>(())
             };
             match step.await {
@@ -1078,7 +1125,17 @@ async fn open(
             private(&token_file);
         }
     }
-    Ok(Client::new(addr, rpc, dest, scope))
+    let clean_api_keys = hello
+        .head
+        .get("clean_api_keys")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !clean_api_keys {
+        println!(
+            "warning: the server has sync.server.clean_api_keys false: raw API keys in api.yaml/embeddings.yaml are synced over this link"
+        );
+    }
+    Ok(Client::new(addr, rpc, dest, scope, clean_api_keys))
 }
 
 /// `--migrate`: connect, download everything the server offers into this
@@ -1136,11 +1193,19 @@ async fn migrate(
     Ok(())
 }
 
+/// What `connect::run` chose to do: start the server provider's session, the
+/// Git provider's session, or exit (after `--migrate`).
+pub enum ConnectRun {
+    Session(Session),
+    Git(crate::gitsync::Session),
+    Done,
+}
+
 /// Connect, bring the local copy up to date, and start keeping it in step.
 /// Returns the running sync; the caller then opens the chat as usual and calls
 /// `Session::finish` after it. With `--migrate` there is no session: the
-/// migration has already happened and `None` tells the caller to exit.
-pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<Option<Session>> {
+/// migration has already happened and `Done` tells the caller to exit.
+pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<ConnectRun> {
     // argv is `tarpi connect ...`; drop the program name so "connect" plays
     // the part of the binary name in clap's messages.
     // `tarpi c` is short for `tarpi connect`; usage texts should say the long name.
@@ -1151,10 +1216,32 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         }
     }
     let cli = ConnectCli::parse_from(argv);
+    let cfg = config::load()?;
+    let sync = cfg.sync();
+    let which = cli
+        .provider
+        .clone()
+        .unwrap_or_else(|| sync.use_provider.clone());
+    if which == "git" {
+        if !sync.git.is_configured() {
+            bail!(
+                "--use git: `sync.git.remote` is not set in config.yaml (add sync: git: remote: ...)"
+            );
+        }
+        if cli.migrate {
+            let stats = crate::gitsync::migrate_with_config(&cfg).await?;
+            crate::gitsync::print_migrated(&stats);
+            return Ok(ConnectRun::Done);
+        }
+        let session = crate::gitsync::start_session(services.clone(), &cfg, true, true).await?;
+        return match session {
+            Some(s) => Ok(ConnectRun::Git(s)),
+            None => bail!("--use git: `sync.git.remote` is not set in config.yaml"),
+        };
+    }
     if cli.migrate {
-        return migrate(cli.token.clone(), cli.local_api, &services)
-            .await
-            .map(|()| None);
+        migrate(cli.token.clone(), cli.local_api, &services).await?;
+        return Ok(ConnectRun::Done);
     }
     let mut client = open(cli.token.clone(), cli.local_api, false, &services).await?;
     let root = client.root.clone();
@@ -1268,7 +1355,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         })
         .expect("connect runs on the tokio runtime");
 
-    Ok(Some(Session {
+    Ok(ConnectRun::Session(Session {
         client,
         rpc,
         task,
@@ -1303,6 +1390,7 @@ mod tests {
 
     #[test]
     fn a_copy_changed_since_the_listing_is_not_replaced() {
+        use crate::mirror::copy_unchanged;
         let p = temp_file("unchanged");
         std::fs::write(&p, b"one").unwrap();
         let listed = hash_bytes(b"one");
@@ -1375,9 +1463,15 @@ mod tests {
         let cli = ConnectCli::parse_from(["connect", "--migrate"]);
         assert!(cli.migrate);
         assert!(!cli.local_api);
+        assert!(cli.provider.is_none());
         let cli = ConnectCli::parse_from(["connect", "tok123"]);
         assert!(!cli.migrate);
         assert_eq!(cli.token.as_deref(), Some("tok123"));
+        let cli = ConnectCli::parse_from(["connect", "--use", "git"]);
+        assert_eq!(cli.provider.as_deref(), Some("git"));
+        let cli = ConnectCli::parse_from(["connect", "--use=server"]);
+        assert_eq!(cli.provider.as_deref(), Some("server"));
+        assert!(ConnectCli::try_parse_from(["connect", "--use", "bogus"]).is_err());
     }
 
     #[test]

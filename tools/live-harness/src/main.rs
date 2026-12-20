@@ -1,6 +1,7 @@
 mod ctx;
 mod embedding_scenarios;
 mod fixture;
+mod git_scenarios;
 mod interaction_scenarios;
 mod mock;
 mod preset_scenarios;
@@ -261,6 +262,7 @@ fn main() {
         registry.extend(ui_scenarios::registry());
         registry.extend(interaction_scenarios::registry());
         registry.extend(embedding_scenarios::registry());
+        registry.extend(git_scenarios::registry());
     }
     if cli.suite == "presets" || cli.suite == "all" {
         registry.extend(preset_scenarios::registry());

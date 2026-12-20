@@ -18,7 +18,7 @@
 //! `/`, and compared by a content hash (FNV-1a, 64 bit: this finds changes, it
 //! is not a security measure).
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -281,6 +281,285 @@ pub fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Shared YAML files that carry API key fields (`api.yaml` connections and
+/// `embeddings.yaml` API connections).
+pub fn is_api_key_file(rel: &str) -> bool {
+    rel == "api.yaml" || rel == "embeddings.yaml"
+}
+
+/// Remove API key values from a shared YAML file (every `api_key` /
+/// `*_api_key` field becomes an empty string), preserving the rest of the
+/// configuration. Unparseable bytes are returned unchanged.
+pub fn clean_api_keys_bytes(bytes: &[u8]) -> Vec<u8> {
+    let Ok(mut value) = serde_yaml::from_slice::<serde_yaml::Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    clean_api_keys_value(&mut value);
+    serde_yaml::to_string(&value)
+        .map(String::into_bytes)
+        .unwrap_or_else(|_| bytes.to_vec())
+}
+
+fn clean_api_keys_value(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            let keys: Vec<serde_yaml::Value> = map.keys().cloned().collect();
+            for key in keys {
+                let is_key = key.as_str().is_some_and(is_api_key_field);
+                if is_key {
+                    if let Some(v) = map.get_mut(&key) {
+                        *v = serde_yaml::Value::String(String::new());
+                    }
+                } else if let Some(v) = map.get_mut(&key) {
+                    clean_api_keys_value(v);
+                }
+            }
+        }
+        serde_yaml::Value::Sequence(seq) => {
+            for item in seq {
+                clean_api_keys_value(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_api_key_field(k: &str) -> bool {
+    k == "api_key" || k.ends_with("_api_key")
+}
+
+/// Copy local API-key values into `remote` at matching YAML paths, skipping
+/// `connections` lists (those are matched by connection name/id).
+fn overlay_local_api_keys(local: &serde_yaml::Value, remote: &mut serde_yaml::Value) {
+    match (local, remote) {
+        (serde_yaml::Value::Mapping(lmap), serde_yaml::Value::Mapping(rmap)) => {
+            let keys: Vec<serde_yaml::Value> = rmap.keys().cloned().collect();
+            for key in keys {
+                let Some(ks) = key.as_str() else { continue };
+                if ks == "connections" {
+                    continue;
+                }
+                if is_api_key_field(ks) {
+                    if let Some(lv) = lmap.get(&key) {
+                        if lv.as_str().is_some_and(|s| !s.is_empty()) {
+                            rmap.insert(key, lv.clone());
+                        }
+                    }
+                } else if let (Some(lv), Some(rv)) = (lmap.get(&key), rmap.get_mut(&key)) {
+                    overlay_local_api_keys(lv, rv);
+                }
+            }
+        }
+        (serde_yaml::Value::Sequence(lseq), serde_yaml::Value::Sequence(rseq)) => {
+            if lseq.len() == rseq.len() {
+                for (lv, rv) in lseq.iter().zip(rseq.iter_mut()) {
+                    overlay_local_api_keys(lv, rv);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn connection_ident(v: &serde_yaml::Value) -> Option<String> {
+    let map = v.as_mapping()?;
+    for key in ["name", "id"] {
+        if let Some(s) = map
+            .get(serde_yaml::Value::String(key.to_string()))
+            .and_then(|v| v.as_str())
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+fn connection_api_keys(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Value> {
+    let mut keys = HashMap::new();
+    let Some(map) = v.as_mapping() else {
+        return keys;
+    };
+    let Some(conns) = map
+        .get(serde_yaml::Value::String("connections".to_string()))
+        .and_then(|v| v.as_sequence())
+    else {
+        return keys;
+    };
+    for conn in conns {
+        let Some(id) = connection_ident(conn) else {
+            continue;
+        };
+        let Some(cmap) = conn.as_mapping() else {
+            continue;
+        };
+        for (k, val) in cmap {
+            let Some(ks) = k.as_str() else { continue };
+            if is_api_key_field(ks) {
+                if val.as_str().is_some_and(|s| !s.is_empty()) {
+                    keys.insert(format!("{id}\u{0}{ks}"), val.clone());
+                }
+            }
+        }
+    }
+    keys
+}
+
+/// Build the synced (cleaned) view of `remote` and merge local API keys back
+/// for matching connections, so pulling a cleaned config never erases this
+/// device's keys and pushing never sends them. Remote key fields are always
+/// stripped first.
+pub fn merge_api_keys(local: Option<&[u8]>, remote: &[u8]) -> Vec<u8> {
+    let Ok(mut remote_val) = serde_yaml::from_slice::<serde_yaml::Value>(remote) else {
+        return remote.to_vec();
+    };
+    clean_api_keys_value(&mut remote_val);
+    let local_val = local.and_then(|b| serde_yaml::from_slice::<serde_yaml::Value>(b).ok());
+    let local_keys = local_val
+        .as_ref()
+        .map(connection_api_keys)
+        .unwrap_or_default();
+    if let Some(lv) = local_val.as_ref() {
+        overlay_local_api_keys(lv, &mut remote_val);
+    }
+    if !local_keys.is_empty() {
+        if let Some(conns) = remote_val
+            .as_mapping_mut()
+            .and_then(|m| m.get_mut(serde_yaml::Value::String("connections".to_string())))
+            .and_then(|v| v.as_sequence_mut())
+        {
+            for conn in conns {
+                let Some(id) = connection_ident(conn) else {
+                    continue;
+                };
+                if let Some(cmap) = conn.as_mapping_mut() {
+                    let keys: Vec<serde_yaml::Value> = cmap.keys().cloned().collect();
+                    for k in keys {
+                        let Some(ks) = k.as_str() else { continue };
+                        if is_api_key_field(ks) {
+                            if let Some(v) = local_keys.get(&format!("{id}\u{0}{ks}")) {
+                                cmap.insert(k, v.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    serde_yaml::to_string(&remote_val)
+        .map(String::into_bytes)
+        .unwrap_or_else(|_| remote.to_vec())
+}
+
+/// Is the file at `path` still what the last listing saw (`scanned` is its
+/// FNV content hash there; `None`: the listing found no such file)? Checked
+/// right before a sync step replaces or deletes a local copy, because the
+/// chat screen may have saved the file since the listing was made. A file
+/// that cannot be read now counts as changed.
+pub fn copy_unchanged(path: &Path, scanned: Option<&str>) -> bool {
+    match std::fs::read(path) {
+        Ok(bytes) => scanned.is_some_and(|h| h == hash_bytes(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => scanned.is_none(),
+        Err(_) => false,
+    }
+}
+
+/// Like [`copy_unchanged`], but when `clean_api` applies to `rel` the current
+/// bytes are cleaned the same way the listing hashed them.
+pub fn copy_unchanged_for(path: &Path, rel: &str, scanned: Option<&str>, clean_api: bool) -> bool {
+    match std::fs::read(path) {
+        Ok(raw) => {
+            let bytes = if clean_api && is_api_key_file(rel) {
+                clean_api_keys_bytes(&raw)
+            } else {
+                raw
+            };
+            scanned.is_some_and(|h| h == hash_bytes(&bytes))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => scanned.is_none(),
+        Err(_) => false,
+    }
+}
+
+/// Path for a conflict copy next to `path`: `<file>.conflict-<time>` (with a
+/// numeric suffix only if that exact name already exists).
+pub fn conflict_path(path: &Path) -> std::path::PathBuf {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let stamp = now_ms();
+    let mut candidate = path.with_file_name(format!("{}.conflict-{}", name, stamp));
+    let mut n = 1u32;
+    while candidate.exists() {
+        candidate = path.with_file_name(format!("{}.conflict-{}-{}", name, stamp, n));
+        n += 1;
+    }
+    candidate
+}
+
+/// Copy a local file aside before a sync replaces it; returns the copy's path.
+pub fn backup_to_conflict(path: &Path) -> Result<std::path::PathBuf> {
+    let copy = conflict_path(path);
+    std::fs::copy(path, &copy)
+        .with_context(|| format!("keeping a copy of {} before replacing it", path.display()))?;
+    Ok(copy)
+}
+
+/// Write bytes (a remote losing version) beside `path` as a conflict copy.
+pub fn write_conflict_copy(path: &Path, bytes: &[u8]) -> Result<std::path::PathBuf> {
+    let copy = conflict_path(path);
+    write_atomic(&copy, bytes, None)?;
+    Ok(copy)
+}
+
+/// Process-wide sync round lock (cross-process advisory `flock`). The server
+/// provider and Git provider use the same lock file so overlapping scopes
+/// never apply a round at the same time.
+pub struct SyncLock {
+    file: std::fs::File,
+}
+
+impl SyncLock {
+    pub fn acquire(lock_path: &Path) -> Result<SyncLock> {
+        if let Some(parent) = lock_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .with_context(|| format!("opening sync lock {}", lock_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            loop {
+                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+                if rc == 0 {
+                    break;
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err).with_context(|| format!("locking {}", lock_path.display()));
+            }
+        }
+        Ok(SyncLock { file })
+    }
+}
+
+impl Drop for SyncLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+        let _ = &self.file;
+    }
 }
 
 /// Write `bytes` to `path` without ever leaving a half-written file there
@@ -1004,6 +1283,94 @@ mod tests {
         .await
         .expect("actor republishes after request_scan");
         assert!(changed.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_lock_serializes_rounds_and_conflict_names_are_unique() {
+        let root = temp_root("lock");
+        let lock_path = root.join("sync.lock");
+        let first = SyncLock::acquire(&lock_path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lp = lock_path.clone();
+        let waiter = std::thread::spawn(move || {
+            let second = SyncLock::acquire(&lp).unwrap();
+            let _ = tx.send(());
+            drop(second);
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(120))
+                .is_err(),
+            "second lock must block while first is held"
+        );
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("second lock acquires after first drops");
+        waiter.join().unwrap();
+
+        let file = root.join("api.yaml");
+        std::fs::write(&file, b"a").unwrap();
+        let c1 = conflict_path(&file);
+        std::fs::write(&c1, b"b").unwrap();
+        let c2 = conflict_path(&file);
+        assert_ne!(c1, c2);
+        assert!(c2
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains(".conflict-"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn api_keys_are_cleaned_and_local_keys_merged_back_by_connection() {
+        let local = b"active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://old:1/v1\n    api_key: LOCAL-SECRET\n  - id: c2\n    name: other\n    kind: openai\n    url: http://other:1/v1\n    api_key: OTHER-SECRET\n";
+        let cleaned = clean_api_keys_bytes(local);
+        let text = String::from_utf8(cleaned.clone()).unwrap();
+        assert!(!text.contains("LOCAL-SECRET"), "{text}");
+        assert!(!text.contains("OTHER-SECRET"), "{text}");
+        assert!(
+            text.contains("openai") && text.contains("api_key"),
+            "{text}"
+        );
+
+        let remote = b"active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://new:2/v1\n    api_key: REMOTE-SECRET\n";
+        let merged = merge_api_keys(Some(local), remote);
+        let text = String::from_utf8(merged).unwrap();
+        assert!(text.contains("http://new:2/v1"), "{text}");
+        assert!(text.contains("LOCAL-SECRET"), "{text}");
+        assert!(!text.contains("OTHER-SECRET"), "{text}");
+        assert!(!text.contains("REMOTE-SECRET"), "{text}");
+
+        // Legacy top-level embeddings key fields are preserved too.
+        let local_emb = b"enabled: true\nurl: http://lore:1/v1\napi_key: LEGACY-LOCAL\nmemory_url: http://mem:1/v1\nmemory_api_key: MEMORY-LOCAL\n";
+        let remote_emb = b"enabled: true\nurl: http://lore:2/v1\napi_key: LEGACY-REMOTE\nmemory_url: http://mem:2/v1\nmemory_api_key: MEMORY-REMOTE\n";
+        let merged = merge_api_keys(Some(local_emb), remote_emb);
+        let text = String::from_utf8(merged).unwrap();
+        assert!(text.contains("http://lore:2/v1"), "{text}");
+        assert!(text.contains("LEGACY-LOCAL"), "{text}");
+        assert!(text.contains("MEMORY-LOCAL"), "{text}");
+        assert!(!text.contains("LEGACY-REMOTE"), "{text}");
+        assert!(!text.contains("MEMORY-REMOTE"), "{text}");
+    }
+
+    #[test]
+    fn unchanged_clean_api_file_is_recognized_when_only_the_key_changed() {
+        let root = temp_root("copyclean");
+        let path = root.join("api.yaml");
+        let one = b"connections:\n  - name: openai\n    kind: openai\n    url: http://x:1/v1\n    api_key: key-one\n";
+        let two = b"connections:\n  - name: openai\n    kind: openai\n    url: http://x:1/v1\n    api_key: key-two\n";
+        std::fs::write(&path, one).unwrap();
+        let listed = hash_bytes(&clean_api_keys_bytes(one));
+        assert!(copy_unchanged_for(&path, "api.yaml", Some(&listed), true));
+        std::fs::write(&path, two).unwrap();
+        assert!(copy_unchanged_for(&path, "api.yaml", Some(&listed), true));
+        // Without cleaning, the key change counts as a change.
+        assert!(!copy_unchanged_for(&path, "api.yaml", Some(&listed), false));
+        // A URL change is a change even with cleaning.
+        let changed = b"connections:\n  - name: openai\n    kind: openai\n    url: http://y:1/v1\n    api_key: key-two\n";
+        std::fs::write(&path, changed).unwrap();
+        assert!(!copy_unchanged_for(&path, "api.yaml", Some(&listed), true));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

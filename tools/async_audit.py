@@ -59,6 +59,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/preset.rs", "std::fs", "sync bodies via writer/lane facades"),
     ("src/sysprompt.rs", "std::fs", "sync bodies on the sysprompt store worker"),
     ("src/connect.rs", "std::fs", "small state/token/log files; bulk apply IO in spawn_blocking"),
+    ("src/gitsync.rs", "std::fs", "Git sync blocking round bodies run in spawn_blocking; tiny CLI/status/log/state files"),
     ("src/serve.rs", "std::fs", "route bodies on supervised service tasks (hash reads)"),
     ("src/import.rs", "std::fs", "import job blocking body (owned JoinHandle)"),
     ("src/spell.rs", "std::fs", "dictionary loaded once at construction (startup)"),
@@ -76,6 +77,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/connect.rs", "std::sync::Mutex", "pending-request map (D10, insert/remove only) + JoinSet registry"),
     ("src/chatstore.rs", "std::sync::Mutex", "SEEN hash map (short sections)"),
     ("src/mirror.rs", "std::sync::Mutex", "Scanner shared with the actor (lock held only in scan)"),
+    ("src/gitsync.rs", "std::sync::Mutex", "Git scanner shared with ScannerActor; round mutex held in blocking task, never across async work"),
     ("src/serve.rs", "std::sync::Mutex", "Scanner shared with the actor (lock held only in scan)"),
     ("src/pathcomp.rs", "std::sync::Mutex", "completion cache"),
     ("src/regexscript.rs", "std::sync::Mutex", "fancy pool receiver stand-in"),
@@ -90,6 +92,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/regexscript.rs", "std::sync::mpsc", "fancy pool job/reply channels"),
     # External commands: only as External-lane blocking jobs.
     ("src/clipboard.rs", "process::Command", "clipboard tools, External lane with timeout"),
+    ("src/gitsync.rs", "process::Command", "system git plumbing runs only inside blocking Git sync bodies / CLI before the loop"),
     # tokio::spawn: no production entries remain — generation/import run
     # as session jobs, connect's loops as supervised service tasks
     # (AbortHandles kept by their owners). Test-only spawns are excluded

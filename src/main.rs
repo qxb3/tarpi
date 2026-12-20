@@ -20,6 +20,7 @@ mod embedtui;
 mod fmttui;
 mod formatting;
 mod gen;
+mod gitsync;
 mod greetask;
 mod greetedit;
 mod health;
@@ -145,7 +146,9 @@ enum Arrival {
         "  /help           all keys and commands\n",
         "\nSHARING BETWEEN DEVICES:\n",
         "  tarpi serve (s)         share your characters, chats and settings on the network\n",
-        "  tarpi connect (c) [token]   use them from another device (sync: serve_url in config.yaml)\n",
+        "  tarpi connect (c) [token]   sync with the provider chosen by `sync: use:` (server or git)\n",
+        "  tarpi connect --use server | --use git   pick a provider for this run only\n",
+        "  tarpi git-sync [--once|--pull|--push|--status|--migrate]   Git repository storage sync\n",
         "  tarpi m2v convert <dir> <out.m2v>   pack a local Model2Vec model for Local embeddings\n",
         "\nTyping / opens a command menu above the input box; the top entry is picked\n(Tab, Shift+Tab, Up, Down to change it, Enter to choose it).\nAfter /import, Tab opens a menu of the folders and card files of the path being\ntyped (Tab or Enter fills one in, a folder opens, a file is imported).\nWith only a / in the box, Up brings back the commands you ran before."
     )
@@ -185,6 +188,9 @@ enum Commands {
     /// Chat using the data of a machine that runs `tarpi serve`, keeping a copy in step
     #[command(disable_help_flag = true, visible_alias = "c")]
     Connect(Rest),
+    /// Sync locally with the Git repository configured under `sync.git:`
+    #[command(disable_help_flag = true)]
+    GitSync(Rest),
     /// Convert a local Model2Vec model directory into a packed .m2v embedding model
     #[command(disable_help_flag = true, visible_alias = "m")]
     M2v(Rest),
@@ -1443,6 +1449,7 @@ async fn main() -> Result<()> {
     // `connect` is the chat CLI too, on a copy of another machine's data: it
     // syncs first (see `connect`), then you pick a character as usual.
     let mut sync_session: Option<connect::Session> = None;
+    let mut git_session: Option<gitsync::Session> = None;
     // Process-wide services: one shared HTTP client,
     // lanes, model cache and stats, built once for every round (and
     // handed to serve/connect so their tasks/reporter live in it).
@@ -1453,15 +1460,20 @@ async fn main() -> Result<()> {
     let early_exit: Option<Result<()>> = match cli.command.take() {
         Some(Commands::ImportSt(_)) => Some(import_st::run().await),
         Some(Commands::Serve(_)) => Some(serve::run(services.clone()).await),
+        Some(Commands::GitSync(_)) => Some(gitsync::run_cli().await),
         Some(Commands::M2v(_)) => Some(m2vpack::run().await),
         Some(Commands::Connect(_)) => match connect::run(services.clone()).await? {
-            Some(s) => {
+            connect::ConnectRun::Session(s) => {
                 sync_session = Some(s);
                 None
             }
-            // `connect --migrate`: the migration already happened; exit
-            // without opening the chat screen.
-            None => Some(Ok(())),
+            connect::ConnectRun::Git(s) => {
+                git_session = Some(s);
+                None
+            }
+            // `connect --migrate` (either provider): the migration already
+            // happened; exit without opening the chat screen.
+            connect::ConnectRun::Done => Some(Ok(())),
         },
         None => None,
     };
@@ -1475,6 +1487,15 @@ async fn main() -> Result<()> {
         return result;
     }
     let cfg = config::load_in(&services.root())?;
+    // Optional Git storage provider: sync at startup and keep it in step in
+    // the background (including alongside a `connect --use server` copy when
+    // both providers are configured; the shared round lock orders them).
+    if git_session.is_none() {
+        match gitsync::start_session(services.clone(), &cfg, false, false).await {
+            Ok(s) => git_session = s,
+            Err(e) => eprintln!("tarpi: git sync: {:#}", e),
+        }
+    }
     // Characters load on the charstore worker, before the
     // lorebook repair that needs the list.
     let characters = charstore::list_async(&services).await?;
@@ -1785,6 +1806,9 @@ async fn main() -> Result<()> {
     }
     // `tarpi connect`: send what changed during the last seconds.
     if let Some(session) = sync_session {
+        session.finish().await;
+    }
+    if let Some(session) = git_session {
         session.finish().await;
     }
     services.shutdown_workers();

@@ -2758,10 +2758,21 @@ struct ServeSetup {
 }
 
 fn serve_setup(tag: &str, mock: &Arc<MockServer>) -> ServeSetup {
+    serve_setup_clean(tag, mock, true)
+}
+
+fn serve_setup_clean(tag: &str, mock: &Arc<MockServer>, clean_api_keys: bool) -> ServeSetup {
     let (server_xdg, scfg) = make_xdg(tag, 6, None::<fn(&Path)>);
     std::fs::write(
         scfg.join("config.yaml"),
-        "sync:\n  items: [chat, api]\n  serve_trust_all: true\n  encrypted: false\n",
+        format!(
+            "sync:\n  items: [chat, api]\n  serve_trust_all: true\n  encrypted: false\n{}",
+            if clean_api_keys {
+                ""
+            } else {
+                "  clean_api_keys: false\n"
+            }
+        ),
     )
     .unwrap();
     fixture::write_api(&scfg, "llamacpp", mock.port(), "", None, "");
@@ -2937,6 +2948,153 @@ pub fn sc_sync_live_connect() {
     });
     check(ok, "client edit synced back to the server copy");
     s.stop();
+    stop_proc(&mut srv.proc);
+}
+
+pub fn sc_sync_server_clean_api_keys() {
+    let mock = MockServer::start("llamacpp", 10);
+    let mut srv = serve_setup_clean("srvclean", &mock, true);
+    let server_api_path = srv.scfg.join("api.yaml");
+    std::fs::write(
+        &server_api_path,
+        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:7777/v1\n    api_key: SERVER-OWN-API\n",
+    )
+    .unwrap();
+
+    let client_xdg = fixture::root()
+        .join("target/live-harness")
+        .join("full-srvclean-client");
+    let _ = std::fs::remove_dir_all(&client_xdg);
+    std::fs::create_dir_all(client_xdg.join("tarpi")).unwrap();
+    std::fs::write(
+        client_xdg.join("tarpi/api.yaml"),
+        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://old:1/v1\n    api_key: CLIENT-OWN-API\n",
+    )
+    .unwrap();
+    std::fs::write(
+        client_xdg.join("tarpi/config.yaml"),
+        format!(
+            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
+            srv.port
+        ),
+    )
+    .unwrap();
+
+    let (rc, out, err) = run_cli(&["connect", "--migrate"], &client_xdg);
+    check(
+        rc == 0,
+        &format!("migrate from clean server exits 0 ({out}{err})"),
+    );
+    check(
+        !out.contains("clean_api_keys false"),
+        &format!("clean default server does not warn about raw keys ({out:?})"),
+    );
+    let client_api = std::fs::read_to_string(client_xdg.join("tarpi/api.yaml")).unwrap_or_default();
+    check(
+        client_api.contains("127.0.0.1:7777/v1")
+            && client_api.contains("CLIENT-OWN-API")
+            && !client_api.contains("SERVER-OWN-API"),
+        &format!("migrate merges server api config with the client's own key ({client_api:?})"),
+    );
+    let server_api = std::fs::read_to_string(&server_api_path).unwrap_or_default();
+    check(
+        server_api.contains("SERVER-OWN-API") && !server_api.contains("CLIENT-OWN-API"),
+        "migrate never wrote the client key to the server",
+    );
+
+    // While a connect session syncs the remote copy, change the shared URL and
+    // keep the client's own key: the upload is cleaned, and the server merges
+    // its own key into it.
+    let s = Sess::start(&client_xdg, &["connect"], (100, 30));
+    let hit = s.wait_for_any_timeout(
+        &["Tarpi", "SEND"],
+        Duration::from_secs(25),
+        "connected chat",
+    );
+    check(hit.is_some(), "connect from migrated copy opens chat");
+    if hit.is_some() {
+        s.key("Enter");
+        let _ = s.wait_for_timeout("SEND", Duration::from_secs(10), "ready", false);
+    }
+    let remote_api_path = client_xdg
+        .join("tarpi/remote")
+        .join(format!("127.0.0.1-{}", srv.port))
+        .join("api.yaml");
+    let ready = wait_until(Duration::from_secs(10), || remote_api_path.exists());
+    check(ready, "connect created the remote sync copy");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&remote_api_path)
+        .unwrap();
+    std::io::Write::write_all(
+        &mut f,
+        b"active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://edited:2/v1\n    api_key: CLIENT-OWN-API\n",
+    )
+    .unwrap();
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(120))
+        .unwrap();
+    drop(f);
+    let pushed = wait_until(Duration::from_secs(15), || {
+        std::fs::read_to_string(&server_api_path)
+            .map(|t| t.contains("edited:2"))
+            .unwrap_or(false)
+    });
+    check(pushed, "client uploaded edited API config to the server");
+    let server_api = std::fs::read_to_string(&server_api_path).unwrap_or_default();
+    check(
+        server_api.contains("edited:2")
+            && server_api.contains("SERVER-OWN-API")
+            && !server_api.contains("CLIENT-OWN-API"),
+        &format!("clean upload stored server URL and the server's own key ({server_api:?})"),
+    );
+    let client_api = std::fs::read_to_string(&remote_api_path).unwrap_or_default();
+    check(
+        client_api.contains("CLIENT-OWN-API") && !client_api.contains("SERVER-OWN-API"),
+        "client kept its local key after the upload",
+    );
+    type_line(&s, "/quit");
+    let _ = s.wait_exit(Duration::from_secs(8));
+    s.stop();
+    stop_proc(&mut srv.proc);
+
+    // clean_api_keys false: the server shares raw keys over the link and
+    // warns; the client receives them as-is.
+    let mut srv = serve_setup_clean("srvraw", &mock, false);
+    let server_api_path = srv.scfg.join("api.yaml");
+    std::fs::write(
+        &server_api_path,
+        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:7777/v1\n    api_key: SERVER-RAW-API\n",
+    )
+    .unwrap();
+    let raw_xdg = fixture::root()
+        .join("target/live-harness")
+        .join("full-srvraw-client");
+    let _ = std::fs::remove_dir_all(&raw_xdg);
+    std::fs::create_dir_all(raw_xdg.join("tarpi")).unwrap();
+    std::fs::write(
+        raw_xdg.join("tarpi/api.yaml"),
+        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://old:1/v1\n    api_key: CLIENT-RAW-API\n",
+    )
+    .unwrap();
+    std::fs::write(
+        raw_xdg.join("tarpi/config.yaml"),
+        format!(
+            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
+            srv.port
+        ),
+    )
+    .unwrap();
+    let (rc, out, err) = run_cli(&["connect", "--migrate"], &raw_xdg);
+    check(
+        rc == 0 && out.contains("clean_api_keys false"),
+        &format!("clean_api_keys false migration warns about raw keys ({out}{err})"),
+    );
+    let raw_api = std::fs::read_to_string(raw_xdg.join("tarpi/api.yaml")).unwrap_or_default();
+    check(
+        raw_api.contains("SERVER-RAW-API") && !raw_api.contains("CLIENT-RAW-API"),
+        &format!("raw API key synced when clean_api_keys is false ({raw_api:?})"),
+    );
     stop_proc(&mut srv.proc);
 }
 
@@ -3834,7 +3992,19 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "import_lorebook",
         ],
     ),
-    ("sync", &["sync_migrate_conflict", "sync_live"]),
+    (
+        "sync",
+        &[
+            "sync_migrate_conflict",
+            "sync_live",
+            "sync_server_clean_api_keys",
+            "git_sync_cli_storage",
+            "git_sync_conflicts_and_api_optin",
+            "git_connect_use_selector",
+            "git_sync_live_chat",
+            "git_sync_alongside_server",
+        ],
+    ),
     ("audit", &["audit"]),
     (
         "errors",
@@ -4053,6 +4223,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("no_connection", sc_no_connection),
         ("sync_migrate_conflict", sc_sync_migrate_conflict),
         ("sync_live", sc_sync_live_connect),
+        ("sync_server_clean_api_keys", sc_sync_server_clean_api_keys),
         ("quit_mid_generation", sc_quit_mid_generation),
         ("audit", sc_audit),
     ]
