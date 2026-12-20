@@ -1,8 +1,8 @@
 # Maintainer: qxb3 <qxbthree@gmail.com>
 pkgname=tarpi
-pkgver=0.10.2
+pkgver=0.19.0
 pkgrel=1
-pkgdesc="Roleplay from the command line (character-card terminal chat client)"
+pkgdesc="Roleplay from the command line."
 arch=('x86_64' 'aarch64' 'armv7h')
 url="https://github.com/qxb3/tarpi"
 license=('MIT')
@@ -10,7 +10,7 @@ depends=('glibc' 'gcc-libs')
 makedepends=('cargo')
 conflicts=('tarpi-bin')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('59dd6762a008dd11260a8f8a509407867d289b753e1d77cb7cbf161848a185e7')
+sha256sums=('c532e99e12240186e8c697e0584d34bdc07eba983f5dc25a214c6a860db49c33')
 
 build() {
   cd "$pkgname-$pkgver"
