@@ -192,6 +192,15 @@ fn pick_kind_scroll(rows: &[PickRow], sel: usize, mut scroll: usize, visible: us
     scroll.min(rows_len.saturating_sub(visible))
 }
 
+/// Direction of a grid move on the stacked connections bar.
+#[derive(Clone, Copy)]
+enum GridDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 struct Tui {
     store: Store,
     /// Selected connection.
@@ -215,6 +224,12 @@ struct Tui {
     drag: bool,
     // Where things were drawn, for the mouse.
     list_rect: Rect,
+    /// First visible connection row in the wide list (it windows around
+    /// the selected connection on short terminals).
+    list_start: usize,
+    /// Clickable connection segments of the stacked (narrow) layout:
+    /// rect + connection index (`None` = the `+ new` segment).
+    conn_segments: Vec<(Rect, Option<usize>)>,
     rows_rect: Rect,
     track_x: u16,
     track_w: u16,
@@ -277,6 +292,8 @@ impl Tui {
             quit: false,
             drag: false,
             list_rect: Rect::default(),
+            list_start: 0,
+            conn_segments: Vec::new(),
             rows_rect: Rect::default(),
             track_x: 0,
             track_w: 0,
@@ -373,6 +390,70 @@ impl Tui {
         self.rebuild();
         self.test();
         self.prefetch_models();
+    }
+
+    /// The stacked (narrow) connections bar is showing (segments drawn).
+    fn stacked_list(&self) -> bool {
+        !self.conn_segments.is_empty()
+    }
+
+    /// Grid navigation on the stacked connections bar: Left/Right step
+    /// through the segments in reading order (wrapping), Up/Down jump to
+    /// the nearest segment in the row above/below (wrapping to the
+    /// opposite edge; on a single-row grid they fall back to Left/Right).
+    fn move_conn_grid(&mut self, dir: GridDir) {
+        if self.store.connections.is_empty() || self.list_rect.width == 0 {
+            return;
+        }
+        let rows = conn_segment_rows(self, self.list_rect.width as usize);
+        // (row, x offset, connection index) in reading order.
+        let mut pos: Vec<(usize, u16, usize)> = Vec::new();
+        for (r, row) in rows.iter().enumerate() {
+            for (x, _, idx, _) in row {
+                if let Some(i) = idx {
+                    pos.push((r, *x, *i));
+                }
+            }
+        }
+        let Some(cur_at) = pos.iter().position(|(_, _, i)| *i == self.cur) else {
+            return;
+        };
+        let (cur_row, cur_x, _) = pos[cur_at];
+        let nearest_in_row = |r: usize| -> Option<usize> {
+            pos.iter()
+                .filter(|(pr, _, _)| *pr == r)
+                .min_by_key(|(_, x, _)| (x.abs_diff(cur_x), *x))
+                .map(|(_, _, i)| *i)
+        };
+        let last_row = pos.last().map(|(r, _, _)| *r).unwrap_or(0);
+        let target = match dir {
+            GridDir::Left => pos[(cur_at + pos.len() - 1) % pos.len()].2,
+            GridDir::Right => pos[(cur_at + 1) % pos.len()].2,
+            GridDir::Down => {
+                let t = nearest_in_row(cur_row + 1)
+                    .or_else(|| nearest_in_row(0))
+                    .unwrap_or(self.cur);
+                if t == self.cur {
+                    pos[(cur_at + 1) % pos.len()].2
+                } else {
+                    t
+                }
+            }
+            GridDir::Up => {
+                let t = nearest_in_row(cur_row.saturating_sub(1))
+                    .filter(|_| cur_row > 0)
+                    .or_else(|| nearest_in_row(last_row))
+                    .unwrap_or(self.cur);
+                if t == self.cur {
+                    pos[(cur_at + pos.len() - 1) % pos.len()].2
+                } else {
+                    t
+                }
+            }
+        };
+        if target != self.cur {
+            self.select_conn(target);
+        }
     }
 
     fn move_row(&mut self, dir: i32) {
@@ -1430,7 +1511,10 @@ impl Tui {
                 self.modal = Modal::Confirm(Confirm::ResetAll)
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                if self.focus_list {
+                if self.focus_list && self.stacked_list() {
+                    // Grid bar: spatially up (wide list keeps ±1 below).
+                    self.move_conn_grid(GridDir::Up);
+                } else if self.focus_list {
                     if self.cur > 0 {
                         self.select_conn(self.cur - 1);
                     }
@@ -1439,7 +1523,9 @@ impl Tui {
                 }
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                if self.focus_list {
+                if self.focus_list && self.stacked_list() {
+                    self.move_conn_grid(GridDir::Down);
+                } else if self.focus_list {
                     if self.cur + 1 < self.store.connections.len() {
                         self.select_conn(self.cur + 1);
                     }
@@ -1456,6 +1542,12 @@ impl Tui {
                 for _ in 0..8 {
                     self.move_row(1);
                 }
+            }
+            KeyCode::Left | KeyCode::Char('h') if self.focus_list && self.stacked_list() => {
+                self.move_conn_grid(GridDir::Left)
+            }
+            KeyCode::Right | KeyCode::Char('l') if self.focus_list && self.stacked_list() => {
+                self.move_conn_grid(GridDir::Right)
             }
             KeyCode::Left | KeyCode::Char('h') if !self.focus_list => self.adjust(-big),
             KeyCode::Right | KeyCode::Char('l') if !self.focus_list => self.adjust(big),
@@ -1638,9 +1730,24 @@ impl Tui {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.list_rect.contains(pos) {
+                // Stacked (narrow) layout: hit-test the drawn segments.
+                let segment = self
+                    .conn_segments
+                    .iter()
+                    .find(|(r, _)| r.contains(pos))
+                    .map(|(_, idx)| *idx);
+                if let Some(idx) = segment {
                     self.focus_list = true;
-                    let idx = (m.row - self.list_rect.y).saturating_sub(1) as usize;
+                    match idx {
+                        Some(i) => self.select_conn(i),
+                        None => self.new_connection(),
+                    }
+                } else if self.list_rect.contains(pos) && self.conn_segments.is_empty() {
+                    // Wide layout: rows below the "Connections" header,
+                    // windowed by `list_start` when the list is scrolled.
+                    self.focus_list = true;
+                    let idx =
+                        self.list_start + (m.row - self.list_rect.y).saturating_sub(1) as usize;
                     if idx < self.store.connections.len() {
                         self.select_conn(idx);
                     } else if idx == self.store.connections.len() {
@@ -2014,6 +2121,164 @@ fn draw_kind_picker(f: &mut Frame, area: Rect, t: &mut Tui) {
     );
 }
 
+/// One segment of the stacked connections bar: (x offset, padded text,
+/// connection index or `None` for `+ new`, is-active).
+type ConnSeg = (u16, String, Option<usize>, bool);
+
+/// Lay the connections out as wrapping segments (` name ` chips, `+ new`
+/// last) for terminals too narrow for the two-column list.
+fn conn_segment_rows(t: &Tui, inner_w: usize) -> Vec<Vec<ConnSeg>> {
+    let mut rows: Vec<Vec<ConnSeg>> = vec![Vec::new()];
+    let mut x = 0usize;
+    let push = |rows: &mut Vec<Vec<ConnSeg>>, x: &mut usize, text: String, idx, active| {
+        let seg_w = text.chars().count();
+        if *x > 0 && *x + 1 + seg_w > inner_w {
+            rows.push(Vec::new());
+            *x = 0;
+        }
+        rows.last_mut()
+            .unwrap()
+            .push((*x as u16, text, idx, active));
+        *x += seg_w + 1;
+    };
+    for (i, c) in t.store.connections.iter().enumerate() {
+        let active = c.name == t.store.active;
+        let marker = if active { "*" } else { " " };
+        let text = fit_cols(&format!(" {}{} ", marker, c.name), inner_w.max(1));
+        push(&mut rows, &mut x, text, Some(i), active);
+    }
+    let text = fit_cols(" + new ", inner_w.max(1));
+    push(&mut rows, &mut x, text, None, false);
+    rows
+}
+
+/// The stacked connections block: a "Connections" header plus segment rows
+/// (windowed around the selected connection when they don't all fit).
+fn draw_connections_stacked(f: &mut Frame, t: &mut Tui, block: Rect, seg_rows: &[Vec<ConnSeg>]) {
+    t.conn_segments.clear();
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "Connections",
+            Style::default()
+                .fg(theme::muted())
+                .add_modifier(Modifier::BOLD),
+        )),
+        Rect::new(block.x, block.y, block.width, 1),
+    );
+    let cap = block.height.saturating_sub(1) as usize;
+    if cap == 0 || seg_rows.is_empty() {
+        return;
+    }
+    let total = seg_rows.len();
+    let cur_row = seg_rows
+        .iter()
+        .position(|r| r.iter().any(|s| s.2 == Some(t.cur)))
+        .unwrap_or(0);
+    let start = if total <= cap {
+        0
+    } else {
+        cur_row
+            .saturating_sub(cap.saturating_sub(1) / 2)
+            .min(total - cap)
+    };
+    for (vi, row) in seg_rows.iter().skip(start).take(cap).enumerate() {
+        let y = block.y + 1 + vi as u16;
+        for (off, text, idx, active) in row {
+            let rect = Rect::new(
+                block.x + *off,
+                y,
+                (text.chars().count() as u16).min(block.width),
+                1,
+            );
+            let selected = *idx == Some(t.cur);
+            let style = if selected && t.focus_list {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else if idx.is_none() {
+                Style::default().fg(theme::muted())
+            } else if *active {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::fg())
+            };
+            let mut button = Button::row(Line::from(Span::styled(text.clone(), style)))
+                .selected(selected && t.focus_list && matches!(t.modal, Modal::None))
+                .hovered(matches!(t.modal, Modal::None) && is_hovered(rect, t.hover));
+            button.render(f, rect);
+            t.conn_segments.push((rect, *idx));
+        }
+    }
+}
+
+/// The wide two-column connections list, windowed around the selected
+/// connection so short terminals still show it (and `+ new`).
+fn draw_connections_wide(f: &mut Frame, t: &mut Tui, la: Rect) {
+    let w = la.width as usize;
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "Connections",
+            Style::default()
+                .fg(theme::muted())
+                .add_modifier(Modifier::BOLD),
+        )),
+        Rect::new(la.x, la.y, la.width, 1),
+    );
+    let total = t.store.connections.len() + 1; // + the `+ new` row
+    let visible = (la.height as usize).saturating_sub(1);
+    let start = if visible == 0 || total <= visible {
+        0
+    } else {
+        t.cur.min(total - visible)
+    };
+    t.list_start = start;
+    for vi in 0..visible {
+        let i = start + vi;
+        if i >= total {
+            break;
+        }
+        let y = la.y + 1 + vi as u16;
+        let row_rect = Rect::new(la.x, y, la.width, 1);
+        if i == t.store.connections.len() {
+            let mut button = Button::row(Line::from(Span::styled(
+                "  + new",
+                Style::default().fg(theme::muted()),
+            )))
+            .hovered(matches!(t.modal, Modal::None) && is_hovered(row_rect, t.hover));
+            button.render(f, row_rect);
+            continue;
+        }
+        let c = &t.store.connections[i];
+        let selected = i == t.cur;
+        let active = c.name == t.store.active;
+        // Active connection: a leading `*`; the selected row gets the
+        // shared highlighted-row background instead of a cursor glyph.
+        let (marker, marker_style) = if active {
+            ("* ", Style::default().fg(theme::success()))
+        } else {
+            ("  ", Style::default())
+        };
+        let name = fit_cols(&c.name, w.saturating_sub(2));
+        let style = if selected && t.focus_list {
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD)
+        } else if active {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::fg())
+        };
+        let line = Line::from(vec![
+            Span::styled(marker, marker_style),
+            Span::styled(name, style),
+        ]);
+        let mut button = Button::row(line)
+            .selected(selected && t.focus_list && matches!(t.modal, Modal::None))
+            .hovered(matches!(t.modal, Modal::None) && is_hovered(row_rect, t.hover));
+        button.render(f, row_rect);
+    }
+}
+
 fn draw(f: &mut Frame, t: &mut Tui) {
     let area = f.area();
     if area.width < 30 || area.height < 8 {
@@ -2102,75 +2367,48 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         body.width.saturating_sub(2),
         body.height,
     );
-    let (list_area, set_area) = if row_body.width >= 65 {
+    // Wide terminals keep the two-column layout; narrower ones stack the
+    // connections as a segment bar on top of the settings (they used to
+    // disappear entirely below 65 columns).
+    t.conn_segments.clear();
+    let set_area = if row_body.width >= 65 {
         let parts = Layout::horizontal([
             Constraint::Length(22),
             Constraint::Length(2),
             Constraint::Min(30),
         ])
         .split(row_body);
-        (Some(parts[0]), parts[2])
+        t.list_rect = parts[0];
+        draw_connections_wide(f, t, parts[0]);
+        parts[2]
+    } else if row_body.height == 0 || row_body.width == 0 {
+        t.list_rect = Rect::default();
+        row_body
     } else {
-        (None, row_body)
+        let seg_rows = conn_segment_rows(t, row_body.width as usize);
+        let need = seg_rows.len() + 1; // header + segment rows
+                                       // Leave at least one settings row when the body allows it.
+        let conn_h = need
+            .min((row_body.height as usize).saturating_sub(1).max(1))
+            .min(row_body.height as usize) as u16;
+        let block = Rect::new(row_body.x, row_body.y, row_body.width, conn_h.max(1));
+        t.list_rect = block;
+        draw_connections_stacked(f, t, block, &seg_rows);
+        // A blank row between the connections bar and the settings, when
+        // the body has room for it plus a few settings rows (on very short
+        // terminals the settings keep the space instead).
+        let spacer = if row_body.height.saturating_sub(conn_h) >= 4 {
+            1
+        } else {
+            0
+        };
+        Rect::new(
+            row_body.x,
+            row_body.y + conn_h + spacer,
+            row_body.width,
+            row_body.height.saturating_sub(conn_h + spacer),
+        )
     };
-
-    t.list_rect = list_area.unwrap_or_default();
-    if let Some(la) = list_area {
-        let w = la.width as usize;
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                "Connections",
-                Style::default()
-                    .fg(theme::muted())
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Rect::new(la.x, la.y, la.width, 1),
-        );
-        for (i, c) in t.store.connections.iter().enumerate() {
-            let y = la.y + 1 + i as u16;
-            if y >= la.y + la.height {
-                break;
-            }
-            let selected = i == t.cur;
-            let active = c.name == t.store.active;
-            // Active connection: a leading `*`; the selected row gets the
-            // shared highlighted-row background instead of a cursor glyph.
-            let (marker, marker_style) = if active {
-                ("* ", Style::default().fg(theme::success()))
-            } else {
-                ("  ", Style::default())
-            };
-            let name = fit_cols(&c.name, w.saturating_sub(2));
-            let style = if selected && t.focus_list {
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD)
-            } else if active {
-                Style::default().add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme::fg())
-            };
-            let line = Line::from(vec![
-                Span::styled(marker, marker_style),
-                Span::styled(name, style),
-            ]);
-            let row_rect = Rect::new(la.x, y, la.width, 1);
-            let mut button = Button::row(line)
-                .selected(selected && t.focus_list && matches!(t.modal, Modal::None))
-                .hovered(matches!(t.modal, Modal::None) && is_hovered(row_rect, t.hover));
-            button.render(f, row_rect);
-        }
-        let new_y = la.y + 1 + t.store.connections.len() as u16;
-        if new_y < la.y + la.height {
-            let row_rect = Rect::new(la.x, new_y, la.width, 1);
-            let mut button = Button::row(Line::from(Span::styled(
-                "  + new",
-                Style::default().fg(theme::muted()),
-            )))
-            .hovered(matches!(t.modal, Modal::None) && is_hovered(row_rect, t.hover));
-            button.render(f, row_rect);
-        }
-    }
 
     let inner = set_area;
     t.rows_rect = inner;
@@ -3238,5 +3476,185 @@ mod tests {
         }
         assert!(text.contains("Filter: beaver"), "{text}");
         assert!(!text.contains('\u{258f}'), "no fake cursor glyph: {text}");
+    }
+
+    fn api_tui_with_conns(names: &[&str], active: &str) -> Tui {
+        let store = conn::Store {
+            active: active.to_string(),
+            connections: names
+                .iter()
+                .map(|n| conn::Connection::new("chat", n).unwrap())
+                .collect(),
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0)
+    }
+
+    fn draw_api(t: &mut Tui, w: u16, h: u16) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, t)).unwrap();
+        let buf = term.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    #[test]
+    fn narrow_terminal_still_shows_connections_stacked() {
+        let mut t = api_tui_with_conns(&["local", "cloud", "third"], "local");
+        let text = draw_api(&mut t, 40, 16);
+        assert!(text.contains("Connections"), "{text}");
+        for name in ["local", "cloud", "third"] {
+            assert!(text.contains(name), "{name} missing:\n{text}");
+        }
+        assert!(text.contains("+ new"), "{text}");
+        assert!(text.contains("Address"), "settings still below:\n{text}");
+        // A blank row separates the connections bar from the settings.
+        let lines: Vec<&str> = text.lines().collect();
+        let seg_row = lines.iter().position(|l| l.contains("+ new")).unwrap();
+        let settings_row = lines
+            .iter()
+            .position(|l| l.trim() == "Connection")
+            .expect("settings header drawn");
+        assert!(
+            settings_row >= seg_row + 2,
+            "blank spacer between connections and settings:\n{text}"
+        );
+        assert!(t.list_rect.width > 0, "Tab can focus the connections bar");
+        assert!(!t.conn_segments.is_empty(), "segments recorded for clicks");
+
+        // Clicking the second segment selects that connection.
+        let seg = t
+            .conn_segments
+            .iter()
+            .find(|(_, idx)| *idx == Some(1))
+            .map(|(r, _)| *r)
+            .expect("second segment drawn");
+        t.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: seg.x + 1,
+            row: seg.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(t.cur, 1);
+        assert!(t.focus_list);
+
+        // Tab leaves and re-enters the connections bar even when narrow.
+        t.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(!t.focus_list);
+        t.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(t.focus_list);
+    }
+
+    #[test]
+    fn tab_and_down_switch_connection_on_narrow_terminal() {
+        let mut t = api_tui_with_conns(&["local", "cloud", "third"], "local");
+        let text = draw_api(&mut t, 44, 16);
+        assert!(
+            text.lines().next().is_some_and(|l| l.contains("local")),
+            "header shows the active connection:\n{text}"
+        );
+        t.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(t.focus_list, "Tab focuses the stacked connections bar");
+        t.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(t.cur, 1, "Down moves to the next connection");
+        let text = draw_api(&mut t, 44, 16);
+        assert!(
+            text.lines().next().is_some_and(|l| l.contains("cloud")),
+            "header switched to cloud:\n{text}"
+        );
+        assert!(!t.dirty, "switching connections alone is not a change");
+        t.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert!(t.quit, "q quits /api straight back to the chat");
+    }
+
+    #[test]
+    fn stacked_connections_navigate_as_a_grid() {
+        // Six 7-char names at 44 cols lay out 3 per row, 2 rows:
+        //   aaaaaaa bbbbbbb ccccccc
+        //   ddddddd eeeeeee fffffff
+        let names = [
+            "aaaaaaa", "bbbbbbb", "ccccccc", "ddddddd", "eeeeeee", "fffffff",
+        ];
+        let mut t = api_tui_with_conns(&names, "aaaaaaa");
+        let _ = draw_api(&mut t, 44, 16);
+        assert_eq!(t.conn_segments.len(), 7, "6 connections + +new drawn");
+        t.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(t.focus_list);
+        let key = |t: &mut Tui, code| {
+            t.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+            t.cur
+        };
+        assert_eq!(key(&mut t, KeyCode::Down), 3, "Down: a → d (same column)");
+        assert_eq!(key(&mut t, KeyCode::Right), 4, "Right: d → e");
+        assert_eq!(key(&mut t, KeyCode::Up), 1, "Up: e → b");
+        assert_eq!(key(&mut t, KeyCode::Char('h')), 0, "h: b → a");
+        assert_eq!(key(&mut t, KeyCode::Char('l')), 1, "l: a → b");
+        assert_eq!(key(&mut t, KeyCode::Left), 0, "Left: b → a");
+        assert_eq!(
+            key(&mut t, KeyCode::Left),
+            5,
+            "Left at the grid start wraps to the last segment"
+        );
+        assert_eq!(
+            key(&mut t, KeyCode::Down),
+            2,
+            "Down on the last row wraps to the first row, same column"
+        );
+        assert_eq!(
+            key(&mut t, KeyCode::Up),
+            5,
+            "Up on the first row wraps to the last row, same column"
+        );
+        assert_eq!(
+            key(&mut t, KeyCode::Right),
+            0,
+            "Right wraps from the last segment back to the first"
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_with_many_connections_windows_around_selected() {
+        let names: Vec<String> = (0..14).map(|i| format!("conn{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut t = api_tui_with_conns(&refs, "conn00");
+        t.select_conn(13);
+        let text = draw_api(&mut t, 44, 12);
+        assert!(text.contains("Connections"), "{text}");
+        assert!(
+            text.contains("conn13"),
+            "selected connection visible:\n{text}"
+        );
+        assert!(text.contains("+ new"), "{text}");
+        assert!(text.contains("Address"), "settings still visible:\n{text}");
+    }
+
+    #[test]
+    fn short_wide_terminal_windows_the_connection_list() {
+        let names: Vec<String> = (0..12).map(|i| format!("conn{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut t = api_tui_with_conns(&refs, "conn00");
+        t.select_conn(11);
+        let text = draw_api(&mut t, 80, 10);
+        assert!(text.contains("Connections"), "{text}");
+        assert!(
+            text.contains("conn11"),
+            "selected connection in window:\n{text}"
+        );
+        assert!(text.contains("+ new"), "{text}");
+        assert!(
+            !text.contains("conn00"),
+            "window scrolled past the first:\n{text}"
+        );
+        assert_eq!(t.list_start, 8);
     }
 }

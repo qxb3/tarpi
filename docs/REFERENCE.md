@@ -285,8 +285,8 @@ Profiles are data rows with a wire protocol (`OpenAiChat`, `Anthropic`, `Gemini`
 
 | Key / click | What it does |
 | --- | --- |
-| Up / Down (`j` / `k`) | Select a setting (in the list: a connection). |
-| Left / Right (`h` / `l`) | Step a slider by one, flip a switch. Shift+arrows, `H` / `L`: 10 steps. |
+| Up / Down (`j` / `k`) | Select a setting (in the list: a connection; on a narrow terminal's stacked connections grid: the segment in the row above/below). |
+| Left / Right (`h` / `l`) | Step a slider by one, flip a switch (in the stacked grid: the previous/next segment). Shift+arrows, `H` / `L`: 10 steps. |
 | Home / End | Slider to minimum / maximum. |
 | Enter | Type an exact value (sliders, numbers, text, address, key). Flips a switch. |
 | Click / drag on a slider, wheel | Set with the mouse. The wheel scrolls. |

@@ -3593,6 +3593,118 @@ fn hovered_cells(s: &Sess) -> Vec<String> {
         .collect()
 }
 
+/// On a small terminal the `/api` Connections list used to disappear
+/// entirely. Open `/api` wide, shrink the terminal, and the connections
+/// must remain as a stacked bar (still keyboard-switchable), with the
+/// settings below it.
+pub fn sc_api_small_terminal() {
+    let mock = MockServer::start("chat", 10);
+    let (s, cfg) = launch_chat(
+        "apismall",
+        Some(&mock),
+        "chat",
+        None,
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    let url = format!("http://127.0.0.1:{}", mock.port());
+    let conn = |name: &str, model: &str| {
+        format!(
+            "  - name: {name}\n    kind: chat\n    url: {url}\n    api_key: 'k'\n    params:\n      model: {model}\n"
+        )
+    };
+    std::fs::write(
+        cfg.join("api.yaml"),
+        format!(
+            "schema: 3\nactive: local\nconnections:\n{}{}{}{}",
+            conn("local", "m-one"),
+            conn("cloud", "m-two"),
+            conn("third", "m-three"),
+            ""
+        ),
+    )
+    .unwrap();
+    type_line(&s, "/api");
+    check(
+        s.wait_for("Connections", "api wide"),
+        "/api opens wide with the connections list",
+    );
+    check(
+        s.wait_for("third", "wide list"),
+        "all connections listed wide",
+    );
+    s.resize(44, 16);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("Connections")
+                && t.contains("local")
+                && t.contains("cloud")
+                && t.contains("third")
+                && t.contains("+ new")
+                && t.contains("Address")
+        }),
+        "shrinking to 44x16 keeps Connections (stacked) and the settings",
+    );
+    s.capture("api-stacked-44x16");
+    // The stacked bar is keyboard-operable: Tab focuses it, Down switches
+    // (the header then names the new connection; the Model row itself is
+    // below the fold at this height).
+    s.key("Tab");
+    s.key("Down");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().lines().next().is_some_and(|l| l.contains("cloud"))
+        }),
+        "Tab+Down on the stacked bar switches connection",
+    );
+    // At 30 columns the bar wraps to a second row (+ new alone): arrows
+    // navigate the grid — Down wraps/falls back along the row, Right and
+    // Left step through it with wraparound.
+    s.resize(30, 16);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("Connections") && t.contains("third") && t.contains("+ new")
+        }),
+        "30 columns still shows the stacked connections grid",
+    );
+    s.capture("api-stacked-30x16");
+    let header_has = |needle: &str| {
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().lines().next().is_some_and(|l| l.contains(needle))
+        })
+    };
+    s.key("Down");
+    check(
+        header_has("third"),
+        "Down on the wrapped grid moves to the next segment",
+    );
+    s.key("Right");
+    check(
+        header_has("local"),
+        "Right wraps from the last connection to the first",
+    );
+    s.key("Left");
+    check(
+        header_has("third"),
+        "Left wraps from the first connection back to the last",
+    );
+    s.resize(100, 30);
+    check(
+        s.wait_for("Connections", "wide again"),
+        "growing back restores the two-column list",
+    );
+    send(&s, "q", 0.25);
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Send")),
+        "q returns to the chat",
+    );
+    s.stop();
+}
+
 /// Dragging in the chat input box selects text: with vim modes on the
 /// drag enters VISUAL mode (the mode tag under the box), releasing copies
 /// the selection, and a vim operator (`d`) then acts on exactly the
@@ -3684,6 +3796,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_models_reasoning_modal", sc_models_reasoning_modal),
         ("interact_models_after_api_save", sc_models_after_api_save),
         ("interact_mouse_text_selection", sc_mouse_text_selection),
+        ("interact_api_small_terminal", sc_api_small_terminal),
         ("interact_keybinds_all", sc_keybinds_all),
         ("interact_default_keybinds", sc_default_keybinds),
         (
