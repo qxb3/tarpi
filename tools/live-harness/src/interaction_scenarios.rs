@@ -174,8 +174,8 @@ pub fn sc_api_controls() {
     // Enter opens the exact-value editor; Ctrl+U clears, typed number commits.
     s.key("Enter");
     check(
-        s.wait_for("Temperature:", "slider edit footer"),
-        "Enter on a slider opens its exact-value editor",
+        s.wait_for("Enter accept", "slider edit modal"),
+        "Enter on a slider opens its exact-value editor modal",
     );
     s.key("Ctrl+U");
     send(&s, "1.37", 0.05);
@@ -244,8 +244,8 @@ pub fn sc_api_controls() {
     );
     s.key("Enter");
     check(
-        s.wait_for("Address:", "address editor"),
-        "Enter on Address opens its text editor",
+        s.wait_for("Enter accept", "address editor modal"),
+        "Enter on Address opens its text editor modal",
     );
     s.key("Ctrl+U");
     send(&s, "http://127.0.0.1:9999", 0.05);
@@ -2280,8 +2280,8 @@ pub fn sc_api_models_per_connection() {
     );
     s.key("Enter");
     check(
-        s.wait_for("Address:", "address editor"),
-        "address editor opens",
+        s.wait_for("Enter accept", "address editor modal"),
+        "address editor modal opens",
     );
     s.key("Ctrl+U");
     send(&s, &format!("http://127.0.0.1:{}", added.port()), 0.05);

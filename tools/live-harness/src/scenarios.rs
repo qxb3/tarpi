@@ -1529,11 +1529,13 @@ pub fn sc_api_provider_picker() {
         }),
         "Enter adds BeaverNet with its catalog default URL (grayed, no locked label)",
     );
-    // The catalog address row is locked: Enter opens no Address editor.
+    // The catalog address row is locked: Enter opens no Address editor
+    // (the settings list, with its Connections column, stays on screen
+    // instead of a modal covering it).
     s.key("Down");
     s.send_settle("\r", Duration::from_millis(120));
     check(
-        !s.text().contains("Address:"),
+        s.text().contains("Connections"),
         "catalog profile Address row does not open the editor",
     );
     s.send_settle("s", Duration::from_millis(150));

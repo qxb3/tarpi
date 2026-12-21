@@ -6,6 +6,8 @@
 //! connection needs no changes here.
 
 use crate::conn::{self, Connection, Info, ModelEntry, ModelListKey, ParamDef, ParamKind, Store};
+use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
+use crate::input::{Input, Mode};
 use crate::modelpick::{ModelOutcome, ModelPicker, ModelUpdate, ModelsMsg};
 use crate::services::Services;
 use crate::theme;
@@ -53,11 +55,12 @@ enum Confirm {
 
 enum Modal {
     None,
-    /// Typing a value for the selected row.
+    /// Typing a value for the selected row, in the shared modal text
+    /// editor (vim modes, mouse selection, wrapping — like every other
+    /// text window in tarpi).
     Edit {
         title: String,
-        buf: Vec<char>,
-        cur: usize,
+        edit: Box<MultiEdit>,
     },
     Confirm(Confirm),
     /// Choosing the provider/kind of a new connection (searchable catalog).
@@ -257,14 +260,29 @@ struct Tui {
     kind_rows: Rect,
     kind_start: usize,
     kind_visible: usize,
-    /// The edit modal's footer line as last drawn (rect + head width), for
-    /// mouse selection there.
-    edit_area: Rect,
-    edit_head: u16,
-    /// A mouse press in the edit modal (char index + cell).
-    edit_mouse: Option<(usize, u16, u16)>,
-    /// A live mouse selection's start char index in the edit modal.
-    edit_sel: Option<usize>,
+    /// Template for the modal text editor's vim settings (copied into
+    /// every `MultiEdit` it opens).
+    edit_cfg: Input,
+}
+
+/// The modal editor template before `/config` is applied: vim on with
+/// the default `qq` escape (tests use this; the real screen replaces it
+/// from the loaded config in `ApiScreen::new`).
+fn default_edit_cfg() -> Input {
+    let mut cfg = Input::default();
+    cfg.configure(true, vec!['q', 'q']);
+    cfg
+}
+
+/// Build the modal editor template from the loaded `/config`.
+fn edit_cfg_from(cfg: &crate::config::FileConfig) -> Input {
+    let mut input = Input::default();
+    input.configure(cfg.vim().enabled, cfg.vim().keys());
+    if let Some(l) = cfg.vim().leader_char() {
+        input.set_leader(l);
+    }
+    input.set_tap_move_cursor(cfg.mouse().tap_to_move_cursor);
+    input
 }
 
 impl Tui {
@@ -311,10 +329,7 @@ impl Tui {
             kind_rows: Rect::default(),
             kind_start: 0,
             kind_visible: PICK_KIND_VISIBLE,
-            edit_area: Rect::default(),
-            edit_head: 0,
-            edit_mouse: None,
-            edit_sel: None,
+            edit_cfg: default_edit_cfg(),
         };
         t.rebuild();
         t
@@ -1000,19 +1015,22 @@ impl Tui {
         if matches!(row, Row::Url) && self.conn().is_some_and(|c| address_locked(&c.kind)) {
             return;
         }
-        let (title, text) = match row {
+        let (title, text, single) = match row {
             Row::Header(_) | Row::Blank => return,
             Row::Name => (
                 "Name".to_string(),
                 self.conn().map(|c| c.name.clone()).unwrap_or_default(),
+                true,
             ),
             Row::Url => (
                 "Address".to_string(),
                 self.conn().map(|c| c.url.clone()).unwrap_or_default(),
+                true,
             ),
             Row::Key => (
                 "API key".to_string(),
                 self.conn().map(|c| c.api_key.clone()).unwrap_or_default(),
+                true,
             ),
             Row::Param(i) => {
                 let Some(d) = self.defs.get(i).copied() else {
@@ -1032,14 +1050,21 @@ impl Tui {
                     return;
                 }
                 let v = self.value(&d);
-                (d.label.to_string(), d.format(&v))
+                // JSON/grammar values are edited multi-line (Ctrl+S
+                // accepts); everything else is a one-line field.
+                let single = !matches!(d.key, "extra_body" | "grammar");
+                (d.label.to_string(), d.format(&v), single)
             }
         };
-        let buf: Vec<char> = text.chars().collect();
-        let cur = buf.len();
-        self.edit_mouse = None;
-        self.edit_sel = None;
-        self.modal = Modal::Edit { title, buf, cur };
+        let mut edit = MultiEdit::open(&self.edit_cfg, text, single);
+        // Quick-edit feel: typing starts immediately at the end, like the
+        // old footer editor (vim is one Esc/qq away inside the modal).
+        edit.input.cursor = edit.input.len_chars();
+        edit.input.enter_insert();
+        self.modal = Modal::Edit {
+            title,
+            edit: Box::new(edit),
+        };
     }
 
     /// Apply typed text to the selected row. `Err` keeps the editor open.
@@ -1299,64 +1324,53 @@ impl Tui {
 
     // ------------------------------------------------------------- events
 
-    fn on_key(&mut self, k: KeyEvent) {
+    fn on_key(&mut self, k: KeyEvent) -> Option<String> {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, KeyCode::Char('c')) {
             self.try_quit();
-            return;
+            return None;
         }
-        match std::mem::replace(&mut self.modal, Modal::None) {
-            Modal::Edit {
-                title,
-                mut buf,
-                mut cur,
-            } => {
-                let mut keep = true;
-                match k.code {
-                    KeyCode::Esc => keep = false,
-                    KeyCode::Enter => {
-                        let text: String = buf.iter().collect();
-                        match self.commit_edit(&text) {
-                            Ok(()) => {
-                                self.status = None;
-                                keep = false;
-                            }
-                            Err(m) => self.say(m, true),
+        // The modal text editor owns its keys while open (vim modes,
+        // motions, `:s`, mouse selection results arrive via its
+        // clipboard slot). Accept commits through the same `commit_edit`
+        // the footer editor used; a rejected value reopens the modal.
+        if matches!(self.modal, Modal::Edit { .. }) {
+            let Modal::Edit { title, mut edit } = std::mem::replace(&mut self.modal, Modal::None)
+            else {
+                unreachable!()
+            };
+            // The old footer editor cleared the whole value on Ctrl+U;
+            // keep that in INSERT mode (NORMAL/VISUAL keep the modal
+            // editor's own Ctrl+U half-page motion).
+            if ctrl && k.code == KeyCode::Char('u') && edit.input.mode == Mode::Insert {
+                edit.input.clear();
+                self.modal = Modal::Edit { title, edit };
+                return None;
+            }
+            let clip = match multi_edit_key(&mut edit, k) {
+                EditEnd::Keep => {
+                    let clip = edit.clipboard.take();
+                    self.modal = Modal::Edit { title, edit };
+                    clip
+                }
+                EditEnd::Cancel => edit.clipboard.take(),
+                EditEnd::Accept(text) => {
+                    let clip = edit.clipboard.take();
+                    match self.commit_edit(&text) {
+                        Ok(()) => self.status = None,
+                        Err(m) => {
+                            self.say(m, true);
+                            self.modal = Modal::Edit { title, edit };
                         }
                     }
-                    KeyCode::Char('u') if ctrl => {
-                        self.edit_sel = None;
-                        self.edit_mouse = None;
-                        buf.clear();
-                        cur = 0;
-                    }
-                    KeyCode::Char(c) if !ctrl => {
-                        self.edit_sel = None;
-                        self.edit_mouse = None;
-                        buf.insert(cur, c);
-                        cur += 1;
-                    }
-                    KeyCode::Backspace if cur > 0 => {
-                        self.edit_sel = None;
-                        self.edit_mouse = None;
-                        buf.remove(cur - 1);
-                        cur -= 1;
-                    }
-                    KeyCode::Delete if cur < buf.len() => {
-                        self.edit_sel = None;
-                        self.edit_mouse = None;
-                        buf.remove(cur);
-                    }
-                    KeyCode::Left => cur = cur.saturating_sub(1),
-                    KeyCode::Right => cur = (cur + 1).min(buf.len()),
-                    KeyCode::Home => cur = 0,
-                    KeyCode::End => cur = buf.len(),
-                    _ => {}
+                    clip
                 }
-                if keep {
-                    self.modal = Modal::Edit { title, buf, cur };
-                }
-            }
+            };
+            return clip;
+        }
+        match std::mem::replace(&mut self.modal, Modal::None) {
+            // Handled above, before this match.
+            Modal::Edit { .. } => unreachable!(),
             Modal::Confirm(what) => {
                 let choice = confirm_choice(&k);
                 match what {
@@ -1472,7 +1486,7 @@ impl Tui {
             }
             Modal::PickModel => {
                 let Some(c) = self.conn().cloned() else {
-                    return;
+                    return None;
                 };
                 match self.picker.key(&k, &c) {
                     ModelOutcome::None => self.modal = Modal::PickModel,
@@ -1482,6 +1496,7 @@ impl Tui {
             }
             Modal::None => self.on_key_plain(k),
         }
+        None
     }
 
     fn on_key_plain(&mut self, k: KeyEvent) {
@@ -1585,78 +1600,36 @@ impl Tui {
     }
 
     fn on_paste(&mut self, s: &str) {
-        self.edit_sel = None;
-        self.edit_mouse = None;
         match &mut self.modal {
-            Modal::Edit { buf, cur, .. } => {
-                for c in s.chars().filter(|c| !c.is_control()) {
-                    buf.insert(*cur, c);
-                    *cur += 1;
+            Modal::Edit { edit, .. } => {
+                if edit.input.mode == Mode::Command {
+                    return;
                 }
+                let text = s.replace("\r\n", "\n").replace('\r', "\n");
+                if edit.single {
+                    // One line: a pasted line break becomes `\n`, other
+                    // control characters are dropped (as in every
+                    // MultiEdit window).
+                    let one: String = text
+                        .chars()
+                        .filter(|c| *c == '\n' || !c.is_control())
+                        .map(|c| {
+                            if c == '\n' {
+                                "\\n".to_string()
+                            } else {
+                                c.to_string()
+                            }
+                        })
+                        .collect();
+                    edit.input.paste_text(&one);
+                } else {
+                    edit.input.paste_text(&text);
+                }
+                edit.input.clamp_normal();
             }
             Modal::PickModel => self.picker.paste(s),
             _ => {}
         }
-    }
-
-    /// Mouse in the footer edit modal: a drag past a couple of cells
-    /// selects text (highlighted, copied to the clipboard on release);
-    /// a plain click just moves the cursor, as before.
-    fn on_mouse_edit(&mut self, m: MouseEvent) -> Option<String> {
-        let pos = Position::new(m.column, m.row);
-        let (len, cur) = match &self.modal {
-            Modal::Edit { buf, cur, .. } => (buf.len(), *cur),
-            _ => return None,
-        };
-        let idx_at = |col: u16| -> usize {
-            let start = self.edit_area.x + self.edit_head;
-            (col.saturating_sub(start) as usize).min(len)
-        };
-        match m.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                if self.edit_area.contains(pos) {
-                    let idx = idx_at(m.column);
-                    self.edit_mouse = Some((idx, m.column, m.row));
-                    self.edit_sel = None;
-                    if let Modal::Edit { cur: c, .. } = &mut self.modal {
-                        *c = idx;
-                    }
-                } else {
-                    // Pressing outside the editor line clears the selection.
-                    self.edit_mouse = None;
-                    self.edit_sel = None;
-                }
-            }
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some((from, px, py)) = self.edit_mouse {
-                    if self.edit_sel.is_none() && m.column.abs_diff(px).max(m.row.abs_diff(py)) <= 2
-                    {
-                        return None;
-                    }
-                    if self.edit_sel.is_none() {
-                        self.edit_sel = Some(from);
-                    }
-                    let idx = idx_at(m.column);
-                    if let Modal::Edit { cur: c, .. } = &mut self.modal {
-                        *c = idx;
-                    }
-                }
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                self.edit_mouse = None;
-                let from = self.edit_sel?;
-                let lo = from.min(cur).min(len);
-                let hi = (from.max(cur) + 1).min(len);
-                if lo >= hi {
-                    return None;
-                }
-                if let Modal::Edit { buf, .. } = &self.modal {
-                    return Some(buf[lo..hi].iter().collect());
-                }
-            }
-            _ => {}
-        }
-        None
     }
 
     fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
@@ -1665,8 +1638,9 @@ impl Tui {
         if matches!(m.kind, MouseEventKind::Moved) {
             return None;
         }
-        if matches!(self.modal, Modal::Edit { .. }) {
-            return self.on_mouse_edit(m);
+        if let Modal::Edit { edit, .. } = &mut self.modal {
+            multi_edit_mouse(edit, m);
+            return edit.clipboard.take();
         }
         if matches!(self.modal, Modal::PickModel) {
             self.on_mouse_picker(m);
@@ -2300,6 +2274,12 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         draw_kind_picker(f, area, t);
         return;
     }
+    // Text fields open in the shared modal text editor, like everywhere
+    // else in tarpi (the settings list stays behind the backdrop).
+    if let Modal::Edit { title, edit } = &mut t.modal {
+        draw_multi(f, area, title, edit);
+        return;
+    }
     let chunks = Layout::vertical([
         Constraint::Length(1), // header
         Constraint::Length(1), // breathing room under the header
@@ -2460,40 +2440,10 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         button.render(f, row_rect);
     }
 
-    // ---- footer: editor, question, message or key hints
+    // ---- footer: question, message or key hints (text fields edit in
+    // their modal above instead of this strip)
     let footer = chunks[4];
     match &t.modal {
-        Modal::Edit { title, buf, cur } => {
-            let head = format!(" {}: ", title);
-            t.edit_area = footer;
-            t.edit_head = head.chars().count() as u16;
-            let fg = Style::default().fg(theme::fg());
-            let mut spans = vec![Span::styled(
-                head.clone(),
-                Style::default().fg(theme::muted()),
-            )];
-            match t.edit_sel.filter(|_| !buf.is_empty()) {
-                Some(from) => {
-                    let lo = from.min(*cur).min(buf.len());
-                    let hi = (from.max(*cur) + 1).min(buf.len());
-                    let part = |a: usize, b: usize| -> String {
-                        buf.get(a..b)
-                            .map(|s| s.iter().collect())
-                            .unwrap_or_default()
-                    };
-                    spans.push(Span::styled(part(0, lo), fg));
-                    spans.push(Span::styled(
-                        part(lo, hi),
-                        Style::default().add_modifier(Modifier::REVERSED),
-                    ));
-                    spans.push(Span::styled(part(hi, buf.len()), fg));
-                }
-                None => spans.push(Span::styled(buf.iter().collect::<String>(), fg)),
-            }
-            f.render_widget(Paragraph::new(Line::from(spans)), footer);
-            let x = footer.x + head.chars().count() as u16 + *cur as u16;
-            f.set_cursor_position((x.min(footer.x + footer.width.saturating_sub(1)), footer.y));
-        }
         Modal::Confirm(what) => {
             let name = t.conn().map(|c| c.name.clone()).unwrap_or_default();
             let q = match what {
@@ -2612,7 +2562,11 @@ impl ApiScreen {
 
         let (tx, rx) = channel(16);
         let (mtx, mrx) = channel(16);
+        let file_cfg = crate::config::load_in(&services.root()).ok();
         let mut tui = Tui::new(store, tx, mtx, services, conn_rev);
+        if let Some(cfg) = &file_cfg {
+            tui.edit_cfg = edit_cfg_from(cfg);
+        }
         tui.dirty = fresh;
         if fresh {
             tui.say(
@@ -2657,10 +2611,7 @@ impl ApiScreen {
 
     pub fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
-            Event::Key(k) if k.kind != KeyEventKind::Release => {
-                self.t.on_key(k);
-                None
-            }
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
             Event::Mouse(m) => self.t.on_mouse(m),
             Event::Paste(s) => {
                 self.t.on_paste(&s);
@@ -3520,6 +3471,100 @@ mod tests {
             text.push('\n');
         }
         text
+    }
+
+    #[test]
+    fn text_fields_open_in_the_modal_editor() {
+        let mut t = api_tui_with_conns(&["local"], "local");
+        t.row = t.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
+        t.begin_edit();
+        // The modal editor opens on the current value, ready to type.
+        match &t.modal {
+            Modal::Edit { title, edit } => {
+                assert_eq!(title, "Address");
+                assert_eq!(edit.input.text, "http://127.0.0.1:8000");
+                assert!(edit.single, "address is a one-line field");
+                assert_eq!(edit.input.mode, Mode::Insert);
+                assert_eq!(edit.input.cursor, edit.input.len_chars());
+            }
+            _ => panic!("expected the modal editor"),
+        }
+        // Typing appends (Insert at end); Enter accepts and commits.
+        for c in "/v1".chars() {
+            assert_eq!(
+                t.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
+                None
+            );
+        }
+        t.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(t.modal, Modal::None), "Enter closes the modal");
+        assert_eq!(t.conn().unwrap().url, "http://127.0.0.1:8000/v1");
+    }
+
+    #[test]
+    fn modal_editor_draws_over_the_settings() {
+        let mut t = api_tui_with_conns(&["local"], "local");
+        t.row = t.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
+        t.begin_edit();
+        let text = draw_api(&mut t, 80, 20);
+        assert!(
+            text.contains("Address"),
+            "modal titled by the field:\n{text}"
+        );
+        assert!(
+            text.contains("http://127.0.0.1:8000"),
+            "current value in the modal:\n{text}"
+        );
+        assert!(
+            !text.contains("Connections"),
+            "settings list cleared behind the modal backdrop:\n{text}"
+        );
+    }
+
+    #[test]
+    fn modal_editor_escape_cancels_without_committing() {
+        let mut t = api_tui_with_conns(&["local"], "local");
+        t.row = t.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
+        let before = t.conn().unwrap().url.clone();
+        t.begin_edit();
+        t.on_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        // Esc: INSERT → NORMAL (still open); Esc again arms; Esc cancels.
+        t.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(
+            matches!(t.modal, Modal::Edit { .. }),
+            "first Esc only leaves INSERT"
+        );
+        t.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        t.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(t.modal, Modal::None), "repeated Esc cancels");
+        assert_eq!(t.conn().unwrap().url, before, "nothing committed");
+    }
+
+    #[test]
+    fn multiline_text_fields_accept_with_ctrl_s() {
+        let mut t = api_tui_with_conns(&["local"], "local");
+        let row = t
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Param(i) if t.defs[*i].key == "extra_body"))
+            .expect("extra_body row");
+        t.row = row;
+        t.begin_edit();
+        match &t.modal {
+            Modal::Edit { edit, .. } => {
+                assert!(!edit.single, "extra_body edits multi-line");
+            }
+            _ => panic!("expected the modal editor"),
+        }
+        for c in "{\"a\":1}".chars() {
+            t.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        t.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(matches!(t.modal, Modal::None), "Ctrl+S accepts");
+        assert_eq!(
+            t.conn().unwrap().params.get("extra_body"),
+            Some(&serde_json::json!("{\"a\":1}"))
+        );
     }
 
     #[test]
