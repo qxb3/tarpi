@@ -73,10 +73,12 @@ enum Modal {
     PickModel,
 }
 
-/// Catalog-profile connections have a fixed provider address; the generic
-/// completion endpoints (`openai` text, `chat` chat) keep an editable one.
+/// Hosted catalog-profile connections have a fixed provider address; the
+/// generic completion endpoints (`openai` text, `chat` chat) and the
+/// local/self-hosted profiles keep an editable one (a local server can
+/// live at any host/port, so its catalog URL is only a default).
 fn address_locked(kind: &str) -> bool {
-    conn::catalog::profile(kind).is_some()
+    conn::catalog::profile(kind).is_some_and(|p| p.category != conn::catalog::Category::Local)
 }
 
 /// Rows of the grouped provider picker visible at once (headers and blank
@@ -896,7 +898,7 @@ impl Tui {
         let Some(row) = self.rows.get(self.row).copied() else {
             return;
         };
-        // Catalog profiles use their fixed provider address; nothing to edit.
+        // Hosted catalog profiles use their fixed provider address; nothing to edit.
         if matches!(row, Row::Url) && self.conn().is_some_and(|c| address_locked(&c.kind)) {
             return;
         }
@@ -1820,22 +1822,26 @@ fn draw_kind_picker(f: &mut Frame, area: Rect, t: &mut Tui) {
         chunks[0],
     );
 
-    // Filter line is always visible and clear.
-    let filter_text = filter.clone();
-    let filter_style = Style::default().fg(theme::fg());
+    // Filter line is always visible and clear; the real terminal cursor
+    // sits after the typed text, like the model picker's filter.
+    let head = " Filter: ";
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
-                " Filter: ",
+                head,
                 Style::default()
                     .fg(theme::accent())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(filter_text, filter_style),
-            Span::styled("\u{258f}", Style::default().fg(theme::accent())),
+            Span::raw(filter.clone()),
         ])),
         chunks[1],
     );
+    let cx = chunks[1].x + head.chars().count() as u16 + filter.chars().count() as u16;
+    f.set_cursor_position((
+        cx.min(chunks[1].x + chunks[1].width.saturating_sub(1)),
+        chunks[1].y,
+    ));
 
     // Result count line.
     let count_color = if total == 0 {
@@ -2979,6 +2985,22 @@ mod tests {
         assert!(address_locked("nanogpt"));
         assert!(!address_locked("chat"));
         assert!(!address_locked("openai"));
+        // Local/self-hosted profiles keep an editable address: their
+        // catalog URL is only a default for whatever host/port is used.
+        for local in [
+            "ollama_chat",
+            "llamacpp_server",
+            "vllm",
+            "sglang",
+            "lmstudio",
+            "koboldcpp",
+            "tabbyapi",
+            "localai",
+            "mlxlm",
+            "dockermodelrunner",
+        ] {
+            assert!(!address_locked(local), "{local} address stays editable");
+        }
 
         // A generic chat connection pointed at a supported catalog URL
         // automatically becomes that profile; its address is then locked.
@@ -3040,5 +3062,65 @@ mod tests {
         t2.commit_edit("https://api.sandbase.ai/v1").unwrap();
         assert_eq!(t2.conn().unwrap().kind, "chat");
         assert!(!address_locked(&t2.conn().unwrap().kind));
+
+        // A local/self-hosted profile keeps its kind but takes a custom
+        // address (any host/port), seeded from the catalog default.
+        let mut c3 = conn::Connection::new("llamacpp_server", "homelab").unwrap();
+        c3.url = "http://127.0.0.1:8080".to_string();
+        let store3 = conn::Store {
+            active: "homelab".to_string(),
+            connections: vec![c3],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t3 = Tui::new(store3, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        t3.row = t3.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
+        t3.begin_edit();
+        assert!(
+            matches!(t3.modal, Modal::Edit { .. }),
+            "local profile address edits"
+        );
+        t3.commit_edit("http://192.168.1.20:9999").unwrap();
+        assert_eq!(t3.conn().unwrap().kind, "llamacpp_server");
+        assert_eq!(t3.conn().unwrap().url, "http://192.168.1.20:9999");
+    }
+
+    #[test]
+    fn catalog_picker_filter_uses_terminal_cursor_like_model_picker() {
+        use ratatui::backend::{Backend, TestBackend};
+        use ratatui::Terminal;
+        let c = conn::Connection::new("chat", "x").unwrap();
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        t.modal = Modal::PickKind {
+            sel: 0,
+            scroll: 0,
+            filter: "beaver".to_string(),
+        };
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut t)).unwrap();
+        // " Filter: " (9 cols) + "beaver" (6 cols) on the filter line (row 1);
+        // no fake block glyph is drawn in the filter text.
+        assert_eq!(
+            term.backend_mut().get_cursor_position().unwrap(),
+            Position::new(15, 1)
+        );
+        let buf = term.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("Filter: beaver"), "{text}");
+        assert!(!text.contains('\u{258f}'), "no fake cursor glyph: {text}");
     }
 }
