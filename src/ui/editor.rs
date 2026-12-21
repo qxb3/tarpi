@@ -59,65 +59,134 @@ pub fn layout_input(
     (lines, cur_pos, starts)
 }
 
+/// Display-row spans of the wrapped text without building the row strings:
+/// each row's start char index and char length (the newline ending a row is
+/// not counted), plus the cursor's (row, col) and the total char count.
+/// Mouse drags land here per event, so this stays one allocation-light scan
+/// instead of `layout_input`'s string-per-line build.
+fn row_spans(
+    text: &str,
+    cursor: usize,
+    width: usize,
+) -> (Vec<usize>, Vec<usize>, (usize, usize), usize) {
+    let width = width.max(1);
+    let mut starts: Vec<usize> = vec![0];
+    let mut lens: Vec<usize> = vec![0];
+    let mut col = 0usize;
+    let mut cur_pos = (0usize, 0usize);
+    let mut total = 0usize;
+
+    for (i, ch) in text.chars().enumerate() {
+        total = i + 1;
+        if ch == '\n' {
+            if i == cursor {
+                cur_pos = (starts.len() - 1, col);
+            }
+            starts.push(i + 1);
+            lens.push(0);
+            col = 0;
+            continue;
+        }
+        let w = char_width(ch);
+        if col + w > width && col > 0 {
+            starts.push(i);
+            lens.push(0);
+            col = 0;
+        }
+        if i == cursor {
+            cur_pos = (starts.len() - 1, col);
+        }
+        *lens.last_mut().unwrap() += 1;
+        col += w;
+    }
+    if cursor >= total {
+        cur_pos = (starts.len() - 1, col);
+    }
+    cur_pos.1 = cur_pos.1.min(width.saturating_sub(1));
+    (starts, lens, cur_pos, total)
+}
+
+/// Char index inside display row `row` (starting at char `start`, `len`
+/// chars) landing at or before column `col`: the shared tail of
+/// [`index_at`] and [`vertical_target`]. `wrapped` rows have no spot past
+/// their last char.
+fn row_index_at(
+    text: &str,
+    start: usize,
+    len: usize,
+    col: usize,
+    wrapped: bool,
+    keep_column: bool,
+) -> usize {
+    let mut w = 0usize;
+    let mut n = 0usize;
+    for c in text.chars().skip(start).take(len) {
+        let cw = char_width(c);
+        // Clicking (index_at) stops before a char that would pass the
+        // column; keeping the cursor column (vertical_target) steps onto
+        // every char that starts before it. They differ only for chars
+        // wider than the remaining space.
+        if keep_column {
+            if w >= col {
+                break;
+            }
+        } else if w + cw > col {
+            break;
+        }
+        w += cw;
+        n += 1;
+    }
+    if wrapped && n >= len && len > 0 {
+        n = len - 1;
+    }
+    start + n
+}
+
+/// Whether display row `row` ended by wrapping rather than a newline:
+/// the next row starts exactly where this row's chars end.
+fn row_wrapped(starts: &[usize], lens: &[usize], row: usize) -> bool {
+    row + 1 < starts.len() && starts[row + 1] == starts[row] + lens[row]
+}
+
 /// New cursor (char index) after pressing Up (`dir < 0`) or Down in the
 /// wrapped input box, keeping the on-screen column.
 pub fn vertical_target(text: &str, cursor: usize, width: usize, dir: i32) -> usize {
-    let (lines, (row, col), starts) = layout_input(text, cursor, width);
-    let total = text.chars().count();
+    let (starts, lens, (row, col), total) = row_spans(text, cursor, width);
     let target = if dir < 0 {
         if row == 0 {
             return 0;
         }
         row - 1
     } else {
-        if row + 1 >= lines.len() {
+        if row + 1 >= starts.len() {
             return total;
         }
         row + 1
     };
-    let start = starts[target];
-    let row_len = lines[target].chars().count();
-    let mut w = 0usize;
-    let mut n = 0usize;
-    for c in lines[target].chars() {
-        if w >= col {
-            break;
-        }
-        w += char_width(c);
-        n += 1;
-    }
-    // A row that ended by wrapping has no spot of its own past its last char.
-    let wrapped = target + 1 < starts.len() && starts[target + 1] == start + row_len;
-    if wrapped && n >= row_len && row_len > 0 {
-        n = row_len - 1;
-    }
-    start + n
+    row_index_at(
+        text,
+        starts[target],
+        lens[target],
+        col,
+        row_wrapped(&starts, &lens, target),
+        true,
+    )
 }
 
 /// Char index of the spot a mouse click landed on in the wrapped input box.
 /// `row` is the display row (counted from the first row of the text, not of
 /// the visible part) and `col` the column inside the box.
 pub fn index_at(text: &str, width: usize, row: usize, col: usize) -> usize {
-    let (lines, _, starts) = layout_input(text, 0, width);
-    let row = row.min(lines.len() - 1);
-    let start = starts[row];
-    let row_len = lines[row].chars().count();
-    let mut w = 0usize;
-    let mut n = 0usize;
-    for c in lines[row].chars() {
-        let cw = char_width(c);
-        if w + cw > col {
-            break;
-        }
-        w += cw;
-        n += 1;
-    }
-    // A row that ended by wrapping has no spot of its own past its last char.
-    let wrapped = row + 1 < starts.len() && starts[row + 1] == start + row_len;
-    if wrapped && n >= row_len && row_len > 0 {
-        n = row_len - 1;
-    }
-    start + n
+    let (starts, lens, _, _) = row_spans(text, 0, width);
+    let row = row.min(starts.len() - 1);
+    row_index_at(
+        text,
+        starts[row],
+        lens[row],
+        col,
+        row_wrapped(&starts, &lens, row),
+        false,
+    )
 }
 
 /// One display row of the input box, with the VISUAL selection (if any)
@@ -272,4 +341,118 @@ pub fn comment_row(
         spans.push(Span::styled(buf, cur));
     }
     Line::from(spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The pre-optimization implementations, kept as the oracle: both new
+    // span-based helpers must agree with them on every generated case.
+    fn index_at_ref(text: &str, width: usize, row: usize, col: usize) -> usize {
+        let (lines, _, starts) = layout_input(text, 0, width);
+        let row = row.min(lines.len() - 1);
+        let start = starts[row];
+        let row_len = lines[row].chars().count();
+        let mut w = 0usize;
+        let mut n = 0usize;
+        for c in lines[row].chars() {
+            let cw = char_width(c);
+            if w + cw > col {
+                break;
+            }
+            w += cw;
+            n += 1;
+        }
+        let wrapped = row + 1 < starts.len() && starts[row + 1] == start + row_len;
+        if wrapped && n >= row_len && row_len > 0 {
+            n = row_len - 1;
+        }
+        start + n
+    }
+
+    fn vertical_target_ref(text: &str, cursor: usize, width: usize, dir: i32) -> usize {
+        let (lines, (row, col), starts) = layout_input(text, cursor, width);
+        let total = text.chars().count();
+        let target = if dir < 0 {
+            if row == 0 {
+                return 0;
+            }
+            row - 1
+        } else {
+            if row + 1 >= lines.len() {
+                return total;
+            }
+            row + 1
+        };
+        let start = starts[target];
+        let row_len = lines[target].chars().count();
+        let mut w = 0usize;
+        let mut n = 0usize;
+        for c in lines[target].chars() {
+            if w >= col {
+                break;
+            }
+            w += char_width(c);
+            n += 1;
+        }
+        let wrapped = target + 1 < starts.len() && starts[target + 1] == start + row_len;
+        if wrapped && n >= row_len && row_len > 0 {
+            n = row_len - 1;
+        }
+        start + n
+    }
+
+    fn gen_texts() -> Vec<String> {
+        // Deterministic pseudo-random texts (LCG), mixing narrow, wide,
+        // accented and newline chars so wrap/newline edges all occur.
+        let alphabet = ['a', 'b', ' ', '\n', '\u{4e16}', '\u{e9}', 'x'];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        let mut out = Vec::new();
+        for _ in 0..60 {
+            let len = next() % 40;
+            let mut t = String::new();
+            for _ in 0..len {
+                t.push(alphabet[next() % alphabet.len()]);
+            }
+            out.push(t);
+        }
+        out.push(String::new());
+        out.push("\n".to_string());
+        out.push("abc".to_string());
+        out
+    }
+
+    #[test]
+    fn spans_match_the_layout_based_oracle() {
+        for text in gen_texts() {
+            let total = text.chars().count();
+            for width in 1..=8usize {
+                for row in 0..8usize {
+                    for col in 0..10usize {
+                        assert_eq!(
+                            index_at(&text, width, row, col),
+                            index_at_ref(&text, width, row, col),
+                            "index_at text={text:?} width={width} row={row} col={col}"
+                        );
+                    }
+                }
+                for cursor in 0..=(total + 1) {
+                    for dir in [-1i32, 1i32] {
+                        assert_eq!(
+                            vertical_target(&text, cursor, width, dir),
+                            vertical_target_ref(&text, cursor, width, dir),
+                            "vertical text={text:?} width={width} cursor={cursor} dir={dir}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -27,7 +27,7 @@ use tokio::sync::mpsc::{channel, Receiver, Sender};
 pub(crate) type ModelsMsg = (
     u64,
     ModelListKey,
-    std::result::Result<Vec<ModelEntry>, String>,
+    std::result::Result<Arc<Vec<ModelEntry>>, String>,
 );
 
 /// What a key or mouse event in the picker asks the owner to do.
@@ -48,7 +48,7 @@ pub struct ModelPicker {
     pub(crate) filter: Vec<char>,
     pub(crate) sel: usize,
     pub(crate) top: usize,
-    pub(crate) models: Option<(ModelListKey, Vec<ModelEntry>)>,
+    pub(crate) models: Option<(ModelListKey, Arc<Vec<ModelEntry>>)>,
     pub(crate) loading: bool,
     pub(crate) err: Option<String>,
     pub(crate) req: u64,
@@ -104,7 +104,7 @@ impl ModelPicker {
     pub fn cached_for(&self, conn: &Connection) -> Option<&Vec<ModelEntry>> {
         let key = conn.model_list_key();
         match &self.models {
-            Some((k, list)) if *k == key => Some(list),
+            Some((k, list)) if *k == key => Some(list.as_ref()),
             _ => None,
         }
     }
@@ -113,7 +113,7 @@ impl ModelPicker {
         self.current_key
             .as_ref()
             .and_then(|key| match &self.models {
-                Some((k, list)) if k == key => Some(list),
+                Some((k, list)) if k == key => Some(list.as_ref()),
                 _ => None,
             })
     }
@@ -143,12 +143,13 @@ impl ModelPicker {
         let conn = conn.clone();
         let conn_rev = self.conn_rev;
         self.services.spawn_service(async move {
+            // The shared `Arc` list travels as-is: no deep clone of every
+            // entry on every fetch.
             let res = if force {
                 services.refresh_models(&conn, conn_rev).await
             } else {
                 services.models_for(&conn, conn_rev).await
-            }
-            .map(|arc| (*arc).clone());
+            };
             let _ = tx.send((req, key, res)).await;
         });
     }
@@ -157,7 +158,7 @@ impl ModelPicker {
         &mut self,
         req: u64,
         key: ModelListKey,
-        res: std::result::Result<Vec<ModelEntry>, String>,
+        res: std::result::Result<Arc<Vec<ModelEntry>>, String>,
     ) -> ModelUpdate {
         if req != self.req || self.expected_key.as_ref() != Some(&key) {
             return ModelUpdate::Stale;
@@ -181,12 +182,46 @@ impl ModelPicker {
         }
     }
 
-    /// The model-list entries matching the current filter.
-    pub fn match_ids(&self) -> Vec<String> {
-        let text: String = self.filter.iter().collect();
+    /// The current filter as lowercase words (built once per query, not
+    /// once per entry).
+    fn filter_words(&self) -> Vec<String> {
+        self.filter
+            .iter()
+            .collect::<String>()
+            .split_whitespace()
+            .map(|w| w.to_lowercase())
+            .collect()
+    }
+
+    /// How many entries match the current filter (no id cloning: key and
+    /// mouse handling only need the count, plus the one picked id).
+    fn match_count(&self) -> usize {
+        let words = self.filter_words();
         match self.cached() {
-            Some(list) => filter_models(list, &text)
-                .into_iter()
+            Some(list) => list.iter().filter(|m| entry_matches(m, &words)).count(),
+            None => 0,
+        }
+    }
+
+    /// The id of the `idx`-th entry matching the current filter.
+    fn match_id_at(&self, idx: usize) -> Option<String> {
+        let words = self.filter_words();
+        self.cached()?
+            .iter()
+            .filter(|m| entry_matches(m, &words))
+            .nth(idx)
+            .map(|m| m.id.clone())
+    }
+
+    /// The model-list entries matching the current filter (tests; the
+    /// interactive paths use `match_count`/`match_id_at` instead).
+    #[cfg(test)]
+    pub fn match_ids(&self) -> Vec<String> {
+        let words = self.filter_words();
+        match self.cached() {
+            Some(list) => list
+                .iter()
+                .filter(|m| entry_matches(m, &words))
                 .map(|m| m.id.clone())
                 .collect(),
             None => Vec::new(),
@@ -194,12 +229,13 @@ impl ModelPicker {
     }
 
     fn model_pos(&self, conn: &Connection) -> usize {
-        let text: String = self.filter.iter().collect();
+        let words = self.filter_words();
         let list = self.cached_for(conn);
         let cur = current_model_of(conn);
         match list {
-            Some(list) => filter_models(list, &text)
+            Some(list) => list
                 .iter()
+                .filter(|m| entry_matches(m, &words))
                 .position(|m| m.id == cur)
                 .unwrap_or(0),
             None => 0,
@@ -207,10 +243,11 @@ impl ModelPicker {
     }
 
     fn model_pos_by_current(&self) -> usize {
-        let text: String = self.filter.iter().collect();
+        let words = self.filter_words();
         match self.cached() {
-            Some(list) => filter_models(list, &text)
+            Some(list) => list
                 .iter()
+                .filter(|m| entry_matches(m, &words))
                 .position(|m| m.id == self.current)
                 .unwrap_or(0),
             None => 0,
@@ -219,7 +256,6 @@ impl ModelPicker {
 
     pub fn key(&mut self, k: &KeyEvent, conn: &Connection) -> ModelOutcome {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let ids = self.match_ids();
         match k.code {
             KeyCode::Esc => return ModelOutcome::Cancel,
             KeyCode::Enter => {
@@ -227,8 +263,8 @@ impl ModelPicker {
                 let typed = typed.trim();
                 // The highlighted match, or (when nothing matches) what was
                 // typed, so a model missing from the list still works.
-                let chosen = match ids.get(self.sel) {
-                    Some(id) => Some(id.clone()),
+                let chosen = match self.match_id_at(self.sel) {
+                    Some(id) => Some(id),
                     None if !typed.is_empty() => Some(typed.to_string()),
                     None => None,
                 };
@@ -242,8 +278,9 @@ impl ModelPicker {
             | KeyCode::PageDown
             | KeyCode::Home
             | KeyCode::End => {
-                let mut sel = self.sel.min(ids.len().saturating_sub(1));
-                nav_selection(k, &mut sel, ids.len(), 10, false);
+                let n = self.match_count();
+                let mut sel = self.sel.min(n.saturating_sub(1));
+                nav_selection(k, &mut sel, n, 10, false);
                 self.sel = sel;
             }
             KeyCode::Char('u') if ctrl => {
@@ -270,23 +307,26 @@ impl ModelPicker {
     }
 
     pub fn mouse(&mut self, m: &MouseEvent) -> ModelOutcome {
-        let ids = self.match_ids();
-        let last = ids.len().saturating_sub(1);
-        let mut sel = self.sel.min(last);
         match m.kind {
-            MouseEventKind::ScrollUp => sel = sel.saturating_sub(3),
-            MouseEventKind::ScrollDown => sel = (sel + 3).min(last),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let last = self.match_count().saturating_sub(1);
+                let sel = self.sel.min(last);
+                self.sel = if m.kind == MouseEventKind::ScrollUp {
+                    sel.saturating_sub(3)
+                } else {
+                    (sel + 3).min(last)
+                };
+            }
             MouseEventKind::Down(MouseButton::Left)
                 if self.rect.contains(Position::new(m.column, m.row)) =>
             {
                 let idx = self.top + (m.row - self.rect.y) as usize;
-                if let Some(id) = ids.get(idx) {
-                    return ModelOutcome::Pick(id.clone());
+                if let Some(id) = self.match_id_at(idx) {
+                    return ModelOutcome::Pick(id);
                 }
             }
             _ => {}
         }
-        self.sel = sel;
         ModelOutcome::None
     }
 
@@ -476,18 +516,37 @@ fn current_model_of(conn: &Connection) -> String {
         .unwrap_or_default()
 }
 
+/// Whether `hay` contains `needle` (already lowercase), any case: an
+/// allocation-free ASCII scan in the common case, falling back to a
+/// lowercased copy only for non-ASCII text.
+fn contains_ci(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle.is_ascii() {
+        hay.as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+    } else {
+        hay.to_lowercase().contains(needle)
+    }
+}
+
+/// Whether the entry matches every (already lowercased) filter word in its
+/// id or name, without building a combined haystack per entry.
+fn entry_matches(m: &ModelEntry, words: &[String]) -> bool {
+    words
+        .iter()
+        .all(|w| contains_ci(&m.id, w) || contains_ci(&m.name, w))
+}
+
 /// Models whose id or name has every word of `filter` (any case).
 pub(crate) fn filter_models<'a>(list: &'a [ModelEntry], filter: &str) -> Vec<&'a ModelEntry> {
     let words: Vec<String> = filter
         .split_whitespace()
         .map(|w| w.to_lowercase())
         .collect();
-    list.iter()
-        .filter(|m| {
-            let hay = format!("{} {}", m.id, m.name).to_lowercase();
-            words.iter().all(|w| hay.contains(w.as_str()))
-        })
-        .collect()
+    list.iter().filter(|m| entry_matches(m, &words)).collect()
 }
 
 /// `131072` -> `131k`, `1048576` -> `1M`.
@@ -838,7 +897,7 @@ impl ModelsScreen {
         &mut self,
         req: u64,
         key: ModelListKey,
-        res: std::result::Result<Vec<ModelEntry>, String>,
+        res: std::result::Result<Arc<Vec<ModelEntry>>, String>,
     ) {
         let _ = self.picker.on_result(req, key, res);
     }
@@ -1069,7 +1128,7 @@ mod tests {
     fn picker_with(conn: &Connection, list: Vec<ModelEntry>) -> ModelPicker {
         let (tx, _rx) = channel(16);
         let mut p = ModelPicker::new(Arc::new(Services::new().unwrap()), 0, tx);
-        p.models = Some((conn.model_list_key(), list));
+        p.models = Some((conn.model_list_key(), Arc::new(list)));
         p.begin(conn, Vec::new());
         p
     }
@@ -1144,15 +1203,27 @@ mod tests {
         let req = p.req;
         let key = conn.model_list_key();
         assert!(matches!(
-            p.on_result(req.wrapping_sub(1), key.clone(), Ok(vec![entry("x", "")])),
+            p.on_result(
+                req.wrapping_sub(1),
+                key.clone(),
+                Ok(Arc::new(vec![entry("x", "")])),
+            ),
             ModelUpdate::Stale
         ));
         assert!(matches!(
-            p.on_result(req, other.model_list_key(), Ok(vec![entry("x", "")])),
+            p.on_result(
+                req,
+                other.model_list_key(),
+                Ok(Arc::new(vec![entry("x", "")])),
+            ),
             ModelUpdate::Stale
         ));
         assert!(matches!(
-            p.on_result(req, key, Ok(vec![entry("a", ""), entry("beta", "")])),
+            p.on_result(
+                req,
+                key,
+                Ok(Arc::new(vec![entry("a", ""), entry("beta", "")])),
+            ),
             ModelUpdate::Loaded
         ));
         assert!(!p.loading);
@@ -1258,7 +1329,7 @@ mod tests {
         let mut screen = ModelsScreen::new(services, 0).unwrap();
         screen.picker.models = Some((
             screen.conn.model_list_key(),
-            vec![entry("mock-model", ""), entry("picked-model", "")],
+            Arc::new(vec![entry("mock-model", ""), entry("picked-model", "")]),
         ));
         screen.picker.begin(&screen.conn, Vec::new());
         // begin() kept the cached list (no network fetch); filter to the target.
@@ -1298,7 +1369,7 @@ mod tests {
         };
         store.save_in(&root).unwrap();
         let mut screen = ModelsScreen::new(services, 0).unwrap();
-        screen.picker.models = Some((screen.conn.model_list_key(), list));
+        screen.picker.models = Some((screen.conn.model_list_key(), Arc::new(list)));
         screen.picker.begin(&screen.conn, Vec::new());
         (screen, dir)
     }

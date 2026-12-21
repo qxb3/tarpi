@@ -60,7 +60,7 @@ pub enum UiMsg {
     ApiModels(
         u64,
         ModelListKey,
-        Result<Vec<crate::conn::ModelEntry>, String>,
+        Result<std::sync::Arc<Vec<crate::conn::ModelEntry>>, String>,
     ),
     /// `/embedding` screen test result: request number and dimensions/time (or error).
     EmbeddingTest(u64, Result<crate::embeddings::EmbeddingTestResult, String>),

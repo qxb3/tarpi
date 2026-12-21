@@ -823,7 +823,7 @@ impl Tui {
         &mut self,
         req: u64,
         key: ModelListKey,
-        res: std::result::Result<Vec<ModelEntry>, String>,
+        res: std::result::Result<Arc<Vec<ModelEntry>>, String>,
     ) {
         match self.picker.on_result(req, key, res) {
             ModelUpdate::Stale => {}
@@ -2435,7 +2435,7 @@ impl ApiScreen {
         &mut self,
         req: u64,
         key: ModelListKey,
-        res: std::result::Result<Vec<ModelEntry>, String>,
+        res: std::result::Result<Arc<Vec<ModelEntry>>, String>,
     ) {
         self.t.on_models(req, key, res);
     }
@@ -2517,7 +2517,7 @@ mod tests {
         let key = t.models_key().unwrap();
         t.picker.models = Some((
             key,
-            vec![
+            Arc::new(vec![
                 ModelEntry {
                     id: "test-model".into(),
                     efforts: vec!["low".into(), "high".into()],
@@ -2544,7 +2544,7 @@ mod tests {
                     ],
                     ..ModelEntry::default()
                 },
-            ],
+            ]),
         ));
         t.row = t
             .rows
@@ -2679,11 +2679,11 @@ mod tests {
         let key = t.models_key().unwrap();
         t.picker.expected_key = Some(key.clone());
         let listed = || {
-            vec![ModelEntry {
+            Arc::new(vec![ModelEntry {
                 id: "test-model".into(),
                 efforts: vec!["low".into(), "medium".into(), "high".into()],
                 ..ModelEntry::default()
-            }]
+            }])
         };
         t.on_models(0, key.clone(), Ok(listed()));
         assert_eq!(t.current_effort(), "high", "all queued presses replayed");
@@ -2735,15 +2735,19 @@ mod tests {
         t.picker.expected_key = Some(key_a.clone());
         t.picker.loading = true;
         // An older request's reply is dropped without clearing loading.
-        t.on_models(1, key_a.clone(), Ok(vec![entry("stale", "")]));
+        t.on_models(1, key_a.clone(), Ok(Arc::new(vec![entry("stale", "")])));
         assert!(t.picker.loading, "older request leaves loading alone");
         assert!(t.cached_models().is_none());
         // A reply for another connection is dropped too.
-        t.on_models(2, key_b, Ok(vec![entry("other-connection", "")]));
+        t.on_models(
+            2,
+            key_b.clone(),
+            Ok(Arc::new(vec![entry("other-connection", "")])),
+        );
         assert!(t.picker.loading, "other connection's reply ignored");
         assert!(t.cached_models().is_none());
         // The current request for the current connection lands.
-        t.on_models(2, key_a, Ok(vec![entry("own", "")]));
+        t.on_models(2, key_a, Ok(Arc::new(vec![entry("own", "")])));
         assert!(!t.picker.loading);
         assert_eq!(t.cached_models().unwrap()[0].id, "own");
     }
@@ -2779,7 +2783,7 @@ mod tests {
         t.on_models(
             1,
             key,
-            Ok(vec![
+            Ok(Arc::new(vec![
                 ModelEntry {
                     id: "big-model".into(),
                     context: Some(524288),
@@ -2796,7 +2800,7 @@ mod tests {
                     context: Some(524288),
                     ..ModelEntry::default()
                 },
-            ]),
+            ])),
         );
         assert_eq!(slider_max(&t, "max_context"), 524288.0);
         assert_eq!(slider_max(&t, "max_tokens"), 65536.0);

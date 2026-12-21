@@ -2159,42 +2159,75 @@ pub async fn list_models(http: &reqwest::Client, c: &Connection) -> Result<Vec<M
     }
     // Some servers publish reasoning levels per model on a separate detail
     // endpoint (Ollama `/api/show`). Enrich only entries that need it; a
-    // failed detail request leaves the list usable.
-    if list
-        .iter()
-        .any(|e| e.efforts.is_empty() && e.reasoning.is_none())
-    {
-        for entry in &mut list {
-            if !entry.efforts.is_empty() || entry.reasoning.is_some() {
-                continue;
-            }
-            let Some((path, body)) = p.model_detail_request(&entry.id) else {
-                break;
-            };
-            let url = format!("{}{}", c.base(), path);
-            let rb = http.post(&url).timeout(Duration::from_secs(5)).json(&body);
-            let rb = p.auth(rb, c);
-            let Ok(resp) = rb.send().await else { continue };
-            if !resp.status().is_success() {
-                continue;
-            }
-            let Ok(detail) = resp.json::<Value>().await else {
-                continue;
-            };
-            p.apply_model_detail(entry, &detail);
+    // failed detail request leaves the list usable. The detail requests
+    // are independent, so they run concurrently (bounded) instead of one
+    // round trip per model serially.
+    enrich_model_details(http, c, p, &mut list).await;
+    Ok(list)
+}
+
+/// Fetch the per-model detail enrichment (`model_detail_request`) for the
+/// entries that lack it, concurrently (at most 8 in flight), and apply each
+/// answer to its own entry. Order and the "no detail request" stop match
+/// the old serial loop; failures just leave the entry unenriched.
+async fn enrich_model_details(
+    http: &reqwest::Client,
+    c: &Connection,
+    p: &'static dyn Provider,
+    list: &mut [ModelEntry],
+) {
+    use futures_util::StreamExt;
+    // Collect the work first (the provider may have no detail request).
+    let mut jobs: Vec<(usize, String, Value)> = Vec::new();
+    for (i, entry) in list.iter().enumerate() {
+        if !entry.efforts.is_empty() || entry.reasoning.is_some() {
+            continue;
+        }
+        match p.model_detail_request(&entry.id) {
+            Some((path, body)) => jobs.push((i, format!("{}{}", c.base(), path), body)),
+            None => break,
         }
     }
-    Ok(list)
+    if jobs.is_empty() {
+        return;
+    }
+    let mut results = futures_util::stream::iter(jobs.into_iter().map(|(i, url, body)| {
+        let http = http.clone();
+        async move {
+            let rb = http.post(&url).timeout(Duration::from_secs(5)).json(&body);
+            let rb = p.auth(rb, c);
+            let detail = match rb.send().await {
+                Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+                _ => None,
+            };
+            (i, detail)
+        }
+    }))
+    .buffer_unordered(8);
+    while let Some((i, detail)) = results.next().await {
+        if let Some(detail) = detail {
+            if let Some(entry) = list.get_mut(i) {
+                p.apply_model_detail(entry, &detail);
+            }
+        }
+    }
 }
 
 /// Merge entries from an extra catalog into the primary list by id, keeping
 /// the primary entry's values and filling only what it lacked.
 fn merge_models(list: &mut Vec<ModelEntry>, extra: Vec<ModelEntry>) {
+    use std::collections::HashMap;
+    let mut by_id: HashMap<String, usize> = HashMap::with_capacity(list.len());
+    for (i, x) in list.iter().enumerate() {
+        by_id.entry(x.id.clone()).or_insert(i);
+    }
     for e in extra {
         if e.id.is_empty() {
             continue;
         }
-        if let Some(existing) = list.iter_mut().find(|x| x.id == e.id) {
+        let existing_at = by_id.get(e.id.as_str()).copied();
+        if let Some(idx) = existing_at {
+            let existing = &mut list[idx];
             if existing.name.is_empty() {
                 existing.name = e.name;
             }
@@ -2214,6 +2247,7 @@ fn merge_models(list: &mut Vec<ModelEntry>, extra: Vec<ModelEntry>) {
                 existing.reasoning = e.reasoning;
             }
         } else {
+            by_id.insert(e.id.clone(), list.len());
             list.push(e);
         }
     }

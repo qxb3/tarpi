@@ -813,7 +813,19 @@ impl Input {
     }
 
     pub fn len_chars(&self) -> usize {
+        // ASCII fast path (same trick as `byte_idx`): the byte scan is
+        // exact, and this runs per keystroke / drag event.
+        if self.text.is_ascii() {
+            return self.text.len();
+        }
         self.text.chars().count()
+    }
+
+    fn char_at(&self, idx: usize) -> Option<char> {
+        if self.text.is_ascii() {
+            return self.text.as_bytes().get(idx).map(|b| *b as char);
+        }
+        self.text.chars().nth(idx)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1286,21 +1298,26 @@ impl Input {
         if self.mode != Mode::Normal && self.mode != Mode::Visual {
             return;
         }
-        let ch = self.chars();
-        if ch.is_empty() {
+        // Allocation-free version of the old char-vector clamp (this runs
+        // on every NORMAL/VISUAL key and every mouse-drag event).
+        let len = self.len_chars();
+        if len == 0 {
             self.cursor = 0;
             return;
         }
-        if self.cursor > ch.len() {
-            self.cursor = ch.len();
+        if self.cursor > len {
+            self.cursor = len;
         }
-        if self.cursor == ch.len() && ch[ch.len() - 1] == '\n' {
+        if self.cursor == len && self.char_at(len - 1) == Some('\n') {
             return;
         }
-        if self.cursor >= ch.len() {
-            self.cursor = ch.len() - 1;
+        if self.cursor >= len {
+            self.cursor = len - 1;
         }
-        if ch[self.cursor] == '\n' && self.cursor > 0 && ch[self.cursor - 1] != '\n' {
+        if self.char_at(self.cursor) == Some('\n')
+            && self.cursor > 0
+            && self.char_at(self.cursor - 1) != Some('\n')
+        {
             self.cursor -= 1;
         }
     }
@@ -1787,16 +1804,62 @@ impl Input {
         (lo, (hi + 1).min(len), false)
     }
 
+    /// Char index where the line containing `idx` starts (just past the
+    /// previous newline), without materializing the whole text as chars.
+    fn line_start_at(&self, idx: usize) -> usize {
+        let len = self.len_chars();
+        let b = self.byte_idx(idx.min(len));
+        match self.text[..b].rfind('\n') {
+            Some(p) => {
+                if self.text.is_ascii() {
+                    p + 1
+                } else {
+                    self.text[..=p].chars().count()
+                }
+            }
+            None => 0,
+        }
+    }
+
+    /// Char index of the newline ending the line containing `idx` (or the
+    /// text length when there is none).
+    fn line_end_at(&self, idx: usize) -> usize {
+        let len = self.len_chars();
+        let idx = idx.min(len);
+        let b = self.byte_idx(idx);
+        match self.text[b..].find('\n') {
+            Some(p) => {
+                if self.text.is_ascii() {
+                    idx + p
+                } else {
+                    idx + self.text[b..b + p].chars().count()
+                }
+            }
+            None => len,
+        }
+    }
+
     /// Range to highlight while in VISUAL mode (half-open, in chars).
     /// With vim off a live mouse selection highlights the same way, without
-    /// the mode ever changing.
+    /// the mode ever changing. Allocation-free: the editors call this on
+    /// every frame, including every mouse-drag tick.
     pub fn selection(&self) -> Option<(usize, usize)> {
         if self.mode == Mode::Visual {
-            let ch = self.chars();
-            let (s, e, lines) = self.visual_bounds(&ch);
-            // A linewise selection also covers the newline that ends it.
-            let e = if lines && e < ch.len() { e + 1 } else { e };
-            return Some((s, e));
+            let len = self.len_chars();
+            if self.vis_line {
+                let a = self.anchor.min(len);
+                let b = self.cursor.min(len);
+                let s = self.line_start_at(a.min(b));
+                let le = self.line_end_at(a.max(b));
+                // A linewise selection also covers the newline that ends it.
+                let e = if le < len { le + 1 } else { le };
+                return Some((s, e));
+            }
+            let a = self.anchor.min(len);
+            let b = self.cursor.min(len);
+            let lo = a.min(b);
+            let hi = a.max(b);
+            return Some((lo, (hi + 1).min(len)));
         }
         let from = self.mouse_from?;
         let len = self.len_chars();
