@@ -23,9 +23,16 @@ fn line_containing(s: &Sess, needle: &str) -> Option<String> {
 }
 
 fn has_connection_row(s: &Sess, name: &str) -> bool {
+    // Wide terminals put the form beside the connections column, so a
+    // connection row's line continues into the right column: match the
+    // name at the line start, followed by the column padding (two+
+    // spaces) or the line end — `API` must not match the `API 2` row.
     s.text().lines().any(|l| {
         let t = l.trim();
-        t == name || t.strip_prefix("* ").map(str::trim) == Some(name)
+        let t = t.strip_prefix("* ").map(str::trim_start).unwrap_or(t);
+        t == name
+            || t.strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with("  "))
     })
 }
 
@@ -42,10 +49,9 @@ fn has_selected(s: &Sess, label: &str) -> bool {
         .any(|(_, text)| text.contains(label))
 }
 
-fn select_label(s: &Sess, label: &str, _down: bool) -> bool {
-    if has_selected(s, label) {
-        return true;
-    }
+/// Walk the focused area from its top (Home, then Down) until `label`
+/// is selected; the walk clamps at the area's end.
+fn walk_area(s: &Sess, label: &str) -> bool {
     s.key("Home");
     if !wait_until(Duration::from_millis(400), || selected_line(s).is_some()) {
         return has_selected(s, label);
@@ -64,25 +70,51 @@ fn select_label(s: &Sess, label: &str, _down: bool) -> bool {
     has_selected(s, label)
 }
 
+fn select_label(s: &Sess, label: &str, _down: bool) -> bool {
+    if has_selected(s, label) {
+        return true;
+    }
+    // Arrows stay inside the focused area now (Tab crosses), so try
+    // the current area first, then Tab into the other area and retry.
+    if walk_area(s, label) {
+        return true;
+    }
+    s.key("Tab");
+    walk_area(s, label)
+}
+
 fn select_connection_row(s: &Sess, name: &str) -> bool {
+    let on_row = |s: &Sess| {
+        selected_line(s)
+            .is_some_and(|l| l.contains(name) && !l.contains('\u{2039}') && !l.contains("+ new"))
+    };
+    if on_row(s) {
+        return true;
+    }
+    // Home goes to the top of the focused area: if that is the first
+    // form field, Tab crosses into the Connections list first.
     s.key("Home");
-    if !wait_until(Duration::from_millis(400), || {
-        selected_line(s).is_some_and(|l| l.contains("+ new connection"))
-    }) {
+    if !wait_until(Duration::from_millis(400), || selected_line(s).is_some()) {
         return false;
     }
-    for _ in 0..32 {
-        s.key("Down");
-        if !wait_until(Duration::from_millis(150), || selected_line(s).is_some()) {
-            continue;
-        }
-        if selected_line(s).is_some_and(|l| {
-            l.contains(name) && !l.contains('\u{2039}') && !l.contains("+ new connection")
-        }) {
-            return true;
+    if selected_line(s).is_some_and(|l| l.contains("Enabled")) {
+        s.key("Tab");
+        s.key("Home");
+        if !wait_until(Duration::from_millis(400), || selected_line(s).is_some()) {
+            return false;
         }
     }
-    false
+    for _ in 0..32 {
+        if on_row(s) {
+            return true;
+        }
+        let before = selected_line(s);
+        s.key("Down");
+        if !wait_until(Duration::from_millis(400), || selected_line(s) != before) {
+            return on_row(s);
+        }
+    }
+    on_row(s)
 }
 
 fn wait_row(s: &Sess, label: &str, needle: &str) -> bool {
@@ -452,7 +484,7 @@ pub fn sc_embedding_connections_ui() {
         wait_until(Duration::from_secs(5), || {
             let t = s.text();
             t.contains("Connections")
-                && t.contains("+ new connection")
+                && t.contains("+ new")
                 && has_connection_row(&s, "Mock API")
                 && !t.contains("Mock API (Api)\n")
                 && t.contains("e edit")
@@ -474,11 +506,10 @@ pub fn sc_embedding_connections_ui() {
             .unwrap_or(usize::MAX)
     };
     check(
-        at("Connections") < at("+ new connection")
-            && at("+ new connection") < at("* Mock API")
-            && at("* Mock API") < at("Lorebooks")
+        at("Connections") <= at("Lorebooks")
+            && at("* Mock API") < at("+ new")
             && at("Lorebooks") < at("Vector memory"),
-        "sections are stacked Connections (new + existing) → Lorebooks → Vector memory",
+        "Connections sit beside Lorebooks/Vector memory (existing connections first, + new last)",
     );
     s.capture("manager-embedding-connections");
 
@@ -514,7 +545,11 @@ pub fn sc_embedding_connections_ui() {
             .is_some(),
         "Enter on an edit modal field opens its text editor",
     );
-    s.key("i");
+    check(
+        wait_until(Duration::from_secs(3), || s.text().contains("INSERT")),
+        "connection field editor opens in INSERT mode with vim on",
+    );
+    // Already in INSERT at the end of the text: clear and retype.
     s.key("Ctrl+U");
     send(&s, "live-key", 0.02);
     s.key("Enter");
@@ -599,7 +634,7 @@ pub fn sc_embedding_connections_ui() {
             .is_some(),
         "Enter on Model file opens the path editor",
     );
-    s.key("i");
+    // Opens in INSERT at the end: clear and type the path.
     s.key("Ctrl+U");
     let path = cfg.join("models/local.m2v");
     send(&s, &path.display().to_string(), 0.02);
@@ -645,6 +680,10 @@ pub fn sc_embedding_connections_ui() {
     );
 
     // Change the Lorebooks selector to Local with < > and verify it persists.
+    // Park the pointer first: a stale hover from earlier clicks renders
+    // its row reversed too, which the selection tracking below would
+    // otherwise mistake for the keyboard selection.
+    s.mouse_move(1, 1);
     check(
         select_label(&s, "Enabled", true),
         "Lorebooks Enabled row selected",
@@ -887,6 +926,44 @@ pub fn sc_embedding_connections_ui() {
                 && t.matches("‹ Mock API ›").count() >= 2
         }),
         "UI shows one Api connection selected by both scope selectors",
+    );
+    // After deletion the Connections list has focus on Mock API:
+    // Down reaches + new at the end and clamps there (never spilling
+    // into Lorebooks); Tab is the only way into the form.
+    s.mouse_move(1, 1);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("Mock API"))
+        }),
+        "Mock API selected in the Connections list",
+    );
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("+ new"))
+        }),
+        "Down from the last connection lands on + new",
+    );
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("+ new"))
+        }),
+        "Down at + new stays in the Connections list (no spill into Lorebooks)",
+    );
+    s.key("Tab");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("Enabled"))
+        }),
+        "Tab enters the form at Enabled",
+    );
+    s.key("Tab");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("Mock API"))
+        }),
+        "Tab returns to the Connections list",
     );
     s.key("q");
     check(
@@ -1341,8 +1418,10 @@ pub fn sc_embedding_empty_selectors() {
         "both connection selectors show none without parentheses",
     );
     check(
-        s.text().lines().any(|l| l.trim() == "+ new connection"),
-        "Connections group still offers + new connection",
+        s.text()
+            .lines()
+            .any(|l| l.trim_start().starts_with("+ new")),
+        "Connections group still offers + new",
     );
     check(
         select_label(&s, "Enabled", true),

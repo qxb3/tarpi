@@ -2,12 +2,15 @@
 //! and the Lorebooks / Vector memory scopes, opened from inside a chat like
 //! `/api` and `/lore`.
 //!
-//! One stacked form grouped top-to-bottom: **Connections** (`+ new
-//! connection` and the saved **Api** / **Local** connections, with the
-//! selected connection's settings), then **Lorebooks** and **Vector memory**,
-//! each with a `< >` selector over the added connections. Settings save
-//! straight to `~/.config/tarpi/embeddings.yaml`; keyword/word matching
-//! remains active whether embeddings are on, off, or failing.
+//! Layout mirrors `/api`: on wide terminals the **Connections** list sits
+//! in a left column beside the rest of the form (**Lorebooks**, then
+//! **Vector memory**, each with a `< >` selector over the added
+//! connections); on narrow terminals the connections become a stacked
+//! segment bar on top and the rest follows below. The selected
+//! connection's own settings stay in the Edit-connection modal (`e`).
+//! Settings save straight to `~/.config/tarpi/embeddings.yaml`;
+//! keyword/word matching remains active whether embeddings are on, off,
+//! or failing.
 
 use crate::embeddings::{
     self, ConnectionKind, EmbeddingConfig, EmbeddingConnection, EmbeddingProbe,
@@ -29,6 +32,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use std::sync::Arc;
+
+/// Direction of a grid move on the stacked connections bar.
+#[derive(Clone, Copy)]
+enum GridDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
@@ -88,9 +100,27 @@ struct Tui {
     cur: usize,
     rows: Vec<Row>,
     sel: usize,
+    /// Scroll offset within the rest-of-form rows (everything below the
+    /// Connections group).
     scroll: usize,
     follow: bool,
+    /// Where the rest-of-form rows were drawn (for the mouse).
     rows_rect: Rect,
+    /// Where the connections column/bar was drawn (wide list or stacked
+    /// block), for the mouse.
+    conn_rect: Rect,
+    /// First visible item in the wide connections column (below its
+    /// header), for mouse mapping.
+    conn_list_start: usize,
+    /// Clickable connection segments of the stacked (narrow) bar:
+    /// rect + connection index (`None` = the `+ new` segment).
+    conn_segments: Vec<(Rect, Option<usize>)>,
+    /// Keyboard focus area: `true` = the Connections list/bar (the
+    /// default — selection starts there); `false` = the rest of the
+    /// form. Tab is the only way across: arrows, Home/End and paging
+    /// stay within the focused area (like `/api`), so Down from the
+    /// last connection never spills into Lorebooks.
+    focus_list: bool,
     edit: Option<(Box<MultiEdit>, Field)>,
     modal: Modal,
     status: Option<(String, bool)>,
@@ -128,6 +158,10 @@ impl Tui {
             scroll: 0,
             follow: true,
             rows_rect: Rect::default(),
+            conn_rect: Rect::default(),
+            conn_list_start: 0,
+            conn_segments: Vec::new(),
+            focus_list: true,
             edit: None,
             modal: Modal::None,
             status: None,
@@ -175,16 +209,16 @@ impl Tui {
     fn rebuild_rows(&mut self) {
         let mut rows = Vec::new();
         rows.push(Row::Header("Connections"));
-        rows.push(Row::NewConnection);
         for (i, c) in self.emb.connections.iter().enumerate() {
             rows.push(Row::Connection(i));
             let _ = c;
         }
         if self.emb.connections.is_empty() {
             rows.push(Row::Note(
-                "No connections yet — press Enter on + new connection or n to add one.".to_string(),
+                "No connections yet — press Enter on + new or n to add one.".to_string(),
             ));
         }
+        rows.push(Row::NewConnection);
         rows.push(Row::Blank);
         rows.push(Row::Header("Lorebooks"));
         rows.push(Row::Field(Field::Enabled));
@@ -217,16 +251,60 @@ impl Tui {
         ));
         self.rows = rows;
         if self.sel >= self.rows.len() || !is_selectable(&self.rows[self.sel]) {
-            self.sel = self.first_selectable();
+            self.sel = self.fallback_row();
         }
     }
 
+    /// Index of the blank row separating the Connections group from the
+    /// rest of the form (or the row count when there is none).
+    fn conn_group_end(&self) -> usize {
+        self.rows
+            .iter()
+            .position(|r| matches!(r, Row::Blank))
+            .unwrap_or(self.rows.len())
+    }
+
+    /// First row of the rest-of-form group (Lorebooks onward).
+    fn rest_start(&self) -> usize {
+        let end = self.conn_group_end();
+        if end < self.rows.len() {
+            end + 1
+        } else {
+            end
+        }
+    }
+
+    /// Unified row index of the first selectable entry in the
+    /// Connections list (the first connection, or `+ new` when empty).
     fn first_selectable(&self) -> usize {
         self.rows.iter().position(is_selectable).unwrap_or(0)
     }
 
-    fn last_selectable(&self) -> usize {
-        self.rows.iter().rposition(is_selectable).unwrap_or(0)
+    /// Unified row indices of the rest-of-form fields (Lorebooks on).
+    fn form_nav_rows(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, Row::Field(_)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The selectable rows of the focused area (Connections list while
+    /// it has focus, otherwise the rest of the form). Keyboard movement
+    /// never leaves this set; Tab crosses between areas.
+    fn area_nav_rows(&self) -> Vec<usize> {
+        if self.focus_list {
+            self.conn_nav_rows()
+        } else {
+            self.form_nav_rows()
+        }
+    }
+
+    /// Where selection lands when its row vanishes: the top of the
+    /// focused area.
+    fn fallback_row(&self) -> usize {
+        self.area_nav_rows().first().copied().unwrap_or(0)
     }
 
     fn after_selection(&mut self) {
@@ -253,20 +331,124 @@ impl Tui {
         self.after_selection();
     }
 
+    /// Step within the focused area only, clamped at both ends: Down
+    /// from the last connection stays put (Tab reaches the form), and
+    /// Up from the first form field stays put (Tab reaches the list).
     fn move_selection(&mut self, dir: i64) {
-        if self.rows.is_empty() {
+        let nav = self.area_nav_rows();
+        if nav.is_empty() {
             return;
         }
-        let mut i = self.sel as i64;
-        for _ in 0..self.rows.len() {
-            i += dir.signum();
-            if i < 0 || i >= self.rows.len() as i64 {
-                return;
+        let at = nav.iter().position(|&r| r == self.sel).unwrap_or_else(|| {
+            if dir >= 0 {
+                0
+            } else {
+                nav.len() - 1
             }
-            if is_selectable(&self.rows[i as usize]) {
-                self.set_selection(i as usize);
-                return;
+        });
+        let next = (at as i64 + dir.signum()).clamp(0, nav.len() as i64 - 1) as usize;
+        self.set_selection(nav[next]);
+    }
+
+    /// Unified row indices of the connections entries (each connection,
+    /// then `+ new` at the end) — the stops when the list has focus.
+    fn conn_nav_rows(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, Row::NewConnection | Row::Connection(_)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The stacked (narrow) connections bar is showing (segments drawn).
+    fn stacked_list(&self) -> bool {
+        !self.conn_segments.is_empty()
+    }
+
+    /// Step within the connections entries only (wide list focus),
+    /// clamped at both ends.
+    fn list_step(&mut self, dir: i64) {
+        let nav = self.conn_nav_rows();
+        if nav.is_empty() {
+            return;
+        }
+        let at = nav.iter().position(|&r| r == self.sel).unwrap_or_else(|| {
+            let cur_row = self.connection_row(self.cur).unwrap_or(usize::MAX);
+            nav.iter().position(|&r| r == cur_row).unwrap_or(0)
+        });
+        let next = (at as i64 + dir.signum()).clamp(0, nav.len() as i64 - 1) as usize;
+        self.set_selection(nav[next]);
+    }
+
+    /// Grid navigation on the stacked connections bar: Left/Right step
+    /// through the segments in reading order (wrapping, `+ new`
+    /// included), Up/Down jump to the nearest segment in the row
+    /// above/below (wrapping; single-row falls back to Left/Right) —
+    /// the same rules as `/api`'s bar.
+    fn move_conn_grid(&mut self, dir: GridDir) {
+        if self.conn_rect.width == 0 {
+            return;
+        }
+        let seg_rows = emb_conn_segment_rows(self, self.conn_rect.width as usize);
+        let new_row = self
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::NewConnection));
+        // (row, x offset, unified row index) in reading order.
+        let mut pos: Vec<(usize, u16, usize)> = Vec::new();
+        for (r, row) in seg_rows.iter().enumerate() {
+            for (x, _, idx, _) in row {
+                let unified = match idx {
+                    Some(ci) => self.connection_row(*ci),
+                    None => new_row,
+                };
+                if let Some(u) = unified {
+                    pos.push((r, *x, u));
+                }
             }
+        }
+        if pos.is_empty() {
+            return;
+        }
+        let Some(cur_at) = pos.iter().position(|(_, _, u)| *u == self.sel) else {
+            return;
+        };
+        let (cur_row, cur_x, _) = pos[cur_at];
+        let nearest_in_row = |r: usize| -> Option<usize> {
+            pos.iter()
+                .filter(|(pr, _, _)| *pr == r)
+                .min_by_key(|(_, x, _)| (x.abs_diff(cur_x), *x))
+                .map(|(_, _, u)| *u)
+        };
+        let last_row = pos.last().map(|(r, _, _)| *r).unwrap_or(0);
+        let target = match dir {
+            GridDir::Left => pos[(cur_at + pos.len() - 1) % pos.len()].2,
+            GridDir::Right => pos[(cur_at + 1) % pos.len()].2,
+            GridDir::Down => {
+                let t = nearest_in_row(cur_row + 1)
+                    .or_else(|| nearest_in_row(0))
+                    .unwrap_or(self.sel);
+                if t == self.sel {
+                    pos[(cur_at + 1) % pos.len()].2
+                } else {
+                    t
+                }
+            }
+            GridDir::Up => {
+                let t = nearest_in_row(cur_row.saturating_sub(1))
+                    .filter(|_| cur_row > 0)
+                    .or_else(|| nearest_in_row(last_row))
+                    .unwrap_or(self.sel);
+                if t == self.sel {
+                    pos[(cur_at + pos.len() - 1) % pos.len()].2
+                } else {
+                    t
+                }
+            }
+        };
+        if target != self.sel {
+            self.set_selection(target);
         }
     }
 
@@ -362,6 +544,7 @@ impl Tui {
         self.apply(next);
         self.status = Some(("new connection added".to_string(), false));
         self.refresh_local_status();
+        self.focus_list = true;
         self.rebuild_rows();
         self.sel = self
             .connection_row(self.cur)
@@ -389,6 +572,7 @@ impl Tui {
         self.apply(next);
         self.status = Some((format!("deleted '{}'", gone.name), false));
         self.refresh_local_status();
+        self.focus_list = true;
         self.rebuild_rows();
         self.sel = if self.emb.connections.is_empty() {
             self.first_selectable()
@@ -870,6 +1054,19 @@ impl Tui {
             | Field::MemConn => return,
         };
         let mut m = MultiEdit::open(&self.cfg, text, true);
+        // A connection field in the Edit-connection modal opens ready to
+        // type even with the vim modes on (like /api's text fields):
+        // INSERT mode with the cursor at the very end, instead of the
+        // NORMAL-at-start a MultiEdit otherwise opens with.
+        if m.input.vim_enabled()
+            && matches!(
+                f,
+                Field::Name | Field::Url | Field::ApiKey | Field::Model | Field::ModelPath
+            )
+        {
+            m.input.cursor = m.input.len_chars();
+            m.input.enter_insert();
+        }
         m.hint = Some("Enter accept  Esc cancel");
         self.edit = Some((Box::new(m), f));
         self.status = None;
@@ -1121,8 +1318,45 @@ impl Tui {
         self.status = None;
         let page = self.rows_rect.height.max(1) as usize;
         match k.code {
-            KeyCode::Up | KeyCode::Char('k') if !ctrl && !alt => self.move_selection(-1),
-            KeyCode::Down | KeyCode::Char('j') if !ctrl && !alt => self.move_selection(1),
+            // Tab is the only way between the Connections list/bar and
+            // the rest of the form (like /api); arrows never cross.
+            // Into the list: selection jumps to the current connection
+            // (or `+ new`); into the form: to its first field.
+            KeyCode::Tab | KeyCode::BackTab if !ctrl && !alt => {
+                self.focus_list = !self.focus_list;
+                let target = if self.focus_list {
+                    self.connection_row(self.cur).or_else(|| {
+                        self.rows
+                            .iter()
+                            .position(|r| matches!(r, Row::NewConnection))
+                    })
+                } else {
+                    self.form_nav_rows().first().copied()
+                };
+                if let Some(i) = target {
+                    self.sel = i;
+                    self.follow = true;
+                    self.after_selection();
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') if !ctrl && !alt => {
+                if self.focus_list && self.stacked_list() {
+                    self.move_conn_grid(GridDir::Up);
+                } else if self.focus_list {
+                    self.list_step(-1);
+                } else {
+                    self.move_selection(-1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') if !ctrl && !alt => {
+                if self.focus_list && self.stacked_list() {
+                    self.move_conn_grid(GridDir::Down);
+                } else if self.focus_list {
+                    self.list_step(1);
+                } else {
+                    self.move_selection(1);
+                }
+            }
             KeyCode::PageUp => {
                 for _ in 0..page {
                     self.move_selection(-1);
@@ -1134,14 +1368,45 @@ impl Tui {
                 }
             }
             KeyCode::Home => {
-                let idx = self.first_selectable();
-                self.set_selection(idx);
+                if let Some(&idx) = self.area_nav_rows().first() {
+                    self.set_selection(idx);
+                }
             }
             KeyCode::End => {
-                let idx = self.last_selectable();
-                self.set_selection(idx);
+                if let Some(&idx) = self.area_nav_rows().last() {
+                    self.set_selection(idx);
+                }
             }
+            KeyCode::Enter if self.focus_list => match self.rows.get(self.sel).cloned() {
+                Some(Row::NewConnection) => self.begin_action(),
+                Some(Row::Connection(i)) => {
+                    self.cur = i;
+                    self.cancel_test();
+                    self.status = None;
+                    self.refresh_local_status();
+                    self.modal = Modal::EditConnection { sel: 0 };
+                }
+                _ => self.begin_action(),
+            },
             KeyCode::Enter => self.begin_action(),
+            KeyCode::Left | KeyCode::Char('h')
+                if !ctrl && !alt && self.focus_list && self.stacked_list() =>
+            {
+                self.move_conn_grid(GridDir::Left)
+            }
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ')
+                if !ctrl && !alt && self.focus_list && self.stacked_list() =>
+            {
+                self.move_conn_grid(GridDir::Right)
+            }
+            KeyCode::Left | KeyCode::Char('h') if !ctrl && !alt && self.focus_list => {
+                self.list_step(-1)
+            }
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ')
+                if !ctrl && !alt && self.focus_list =>
+            {
+                self.list_step(1)
+            }
             KeyCode::Left | KeyCode::Char('h') if !ctrl && !alt => self.adjust(-1),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') if !ctrl && !alt => {
                 self.adjust(1)
@@ -1202,6 +1467,7 @@ impl Tui {
                     }
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.modal = Modal::None;
+                        self.focus_list = true;
                         self.rebuild_rows();
                         self.sel = self
                             .connection_row(self.cur)
@@ -1302,14 +1568,45 @@ impl Tui {
                 self.follow = false;
                 self.scroll += 3;
             }
-            MouseEventKind::Down(MouseButton::Left) if self.rows_rect.contains(pos) => {
-                let r = self.scroll + (m.row - self.rows_rect.y) as usize;
-                if r < self.rows.len() && is_selectable(&self.rows[r]) {
-                    let was = self.sel == r;
-                    self.status = None;
-                    self.set_selection(r);
-                    if was {
-                        self.begin_action();
+            MouseEventKind::Down(MouseButton::Left) => {
+                // Stacked (narrow) bar: hit-test the drawn segments.
+                let segment = self
+                    .conn_segments
+                    .iter()
+                    .find(|(r, _)| r.contains(pos))
+                    .map(|(_, idx)| *idx);
+                let row = if let Some(idx) = segment {
+                    match idx {
+                        Some(ci) => self.connection_row(ci),
+                        None => self
+                            .rows
+                            .iter()
+                            .position(|r| matches!(r, Row::NewConnection)),
+                    }
+                } else if self.conn_rect.contains(pos) && self.conn_segments.is_empty() {
+                    // Wide column: header fixed on top, items windowed by
+                    // `conn_list_start` (connections, then `+ new` last).
+                    let item = self.conn_list_start
+                        + (m.row - self.conn_rect.y).saturating_sub(1) as usize;
+                    Some(1 + item)
+                } else if self.rows_rect.contains(pos) {
+                    Some(self.rest_start() + self.scroll + (m.row - self.rows_rect.y) as usize)
+                } else {
+                    None
+                };
+                if let Some(r) = row {
+                    if r < self.rows.len() && is_selectable(&self.rows[r]) {
+                        let was = self.sel == r;
+                        self.status = None;
+                        // The clicked area takes keyboard focus, so
+                        // arrows continue from the click and Tab
+                        // crosses to the other area.
+                        self.focus_list =
+                            matches!(self.rows[r], Row::NewConnection | Row::Connection(_));
+                        self.set_selection(r);
+                        if was {
+                            self.begin_action();
+                        }
                     }
                 }
             }
@@ -1472,6 +1769,240 @@ fn input_type_label(m: embeddings::InputTypeMode) -> &'static str {
     }
 }
 
+impl Tui {
+    /// One form row drawn into `rect` at column width `w`.
+    fn draw_row(&self, f: &mut Frame, rect: Rect, i: usize, w: usize) {
+        let selected = i == self.sel && self.modal == Modal::None;
+        match &self.rows[i] {
+            Row::Header(h) => {
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        clip(h, w),
+                        Style::default()
+                            .fg(theme::muted())
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    rect,
+                );
+            }
+            Row::Blank => {}
+            Row::Note(note) => {
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        clip(&format!("  {note}"), w),
+                        Style::default().fg(theme::muted()),
+                    )),
+                    rect,
+                );
+            }
+            Row::NewConnection => {
+                let style = Style::default().fg(theme::muted());
+                let line = Line::from(Span::styled("  + new", style));
+                let mut button = Button::row(line)
+                    .selected(selected)
+                    .hovered(self.modal == Modal::None && is_hovered(rect, self.hover));
+                button.render(f, rect);
+            }
+            Row::Connection(ci) => {
+                let Some(c) = self.emb.connections.get(*ci) else {
+                    return;
+                };
+                let in_use =
+                    self.emb.lorebooks.connection == c.id || self.emb.memory.connection == c.id;
+                let (marker, marker_style) = if in_use {
+                    ("* ", Style::default().fg(theme::success()))
+                } else {
+                    ("  ", Style::default())
+                };
+                let text = c.name.clone();
+                let style = if selected || *ci == self.cur {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme::fg())
+                };
+                let line = Line::from(vec![
+                    Span::styled(marker, marker_style),
+                    Span::styled(clip(&text, w.saturating_sub(2)), style),
+                ]);
+                let mut button = Button::row(line)
+                    .selected(selected)
+                    .hovered(self.modal == Modal::None && is_hovered(rect, self.hover));
+                button.render(f, rect);
+            }
+            Row::Field(fld) => {
+                let mut button = Button::row(self.field_line(*fld, selected, w))
+                    .selected(selected)
+                    .hovered(self.modal == Modal::None && is_hovered(rect, self.hover));
+                button.render(f, rect);
+            }
+        }
+    }
+}
+
+/// One segment of the stacked connections bar: (x offset, padded text,
+/// connection index or `None` for `+ new`, in-use marker).
+type EmbSeg = (u16, String, Option<usize>, bool);
+
+/// Lay the connections out as wrapping segments for narrow terminals
+/// (the same stacked bar as `/api`).
+fn emb_conn_segment_rows(t: &Tui, inner_w: usize) -> Vec<Vec<EmbSeg>> {
+    let mut rows: Vec<Vec<EmbSeg>> = vec![Vec::new()];
+    let mut x = 0usize;
+    let push = |rows: &mut Vec<Vec<EmbSeg>>, x: &mut usize, text: String, idx, active| {
+        let seg_w = text.chars().count();
+        if *x > 0 && *x + 1 + seg_w > inner_w {
+            rows.push(Vec::new());
+            *x = 0;
+        }
+        rows.last_mut()
+            .unwrap()
+            .push((*x as u16, text, idx, active));
+        *x += seg_w + 1;
+    };
+    for (i, c) in t.emb.connections.iter().enumerate() {
+        let in_use = t.emb.lorebooks.connection == c.id || t.emb.memory.connection == c.id;
+        let marker = if in_use { "*" } else { " " };
+        let text = clip(&format!(" {}{} ", marker, c.name), inner_w.max(1));
+        push(&mut rows, &mut x, text, Some(i), in_use);
+    }
+    push(
+        &mut rows,
+        &mut x,
+        clip(" + new ", inner_w.max(1)),
+        None,
+        false,
+    );
+    rows
+}
+
+/// The stacked connections block: a "Connections" header plus segment
+/// rows (windowed around the selected connection when they don't fit).
+fn draw_conn_stacked(f: &mut Frame, t: &mut Tui, block: Rect, seg_rows: &[Vec<EmbSeg>]) {
+    t.conn_segments.clear();
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "Connections",
+            Style::default()
+                .fg(theme::muted())
+                .add_modifier(Modifier::BOLD),
+        )),
+        Rect::new(block.x, block.y, block.width, 1),
+    );
+    let cap = block.height.saturating_sub(1) as usize;
+    if cap == 0 || seg_rows.is_empty() {
+        return;
+    }
+    let total = seg_rows.len();
+    let cur_row = seg_rows
+        .iter()
+        .position(|r| r.iter().any(|s| s.2 == Some(t.cur)))
+        .unwrap_or(0);
+    let start = if total <= cap {
+        0
+    } else {
+        cur_row
+            .saturating_sub(cap.saturating_sub(1) / 2)
+            .min(total - cap)
+    };
+    for (vi, row) in seg_rows.iter().skip(start).take(cap).enumerate() {
+        let y = block.y + 1 + vi as u16;
+        for (off, text, idx, in_use) in row {
+            let rect = Rect::new(
+                block.x + *off,
+                y,
+                (text.chars().count() as u16).min(block.width),
+                1,
+            );
+            let seg_row = match idx {
+                Some(ci) => t.connection_row(*ci),
+                None => t.rows.iter().position(|r| matches!(r, Row::NewConnection)),
+            };
+            let selected = seg_row == Some(t.sel);
+            let style = if selected || *idx == Some(t.cur) {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else if idx.is_none() {
+                Style::default().fg(theme::muted())
+            } else if *in_use {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::fg())
+            };
+            let mut button = Button::row(Line::from(Span::styled(text.clone(), style)))
+                .selected(selected && t.modal == Modal::None)
+                .hovered(t.modal == Modal::None && is_hovered(rect, t.hover));
+            button.render(f, rect);
+            t.conn_segments.push((rect, *idx));
+        }
+    }
+}
+
+/// The wide connections column: fixed header, items windowed around the
+/// selected row. The connections come first, `+ new` last.
+fn draw_conn_group_wide(f: &mut Frame, t: &mut Tui, la: Rect, split: usize) {
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "Connections",
+            Style::default()
+                .fg(theme::muted())
+                .add_modifier(Modifier::BOLD),
+        )),
+        Rect::new(la.x, la.y, la.width, 1),
+    );
+    let total = split.saturating_sub(1);
+    let visible = la.height.saturating_sub(1) as usize;
+    let sel_item = if t.sel >= 1 && t.sel < split {
+        Some(t.sel - 1)
+    } else {
+        None
+    };
+    let start = if visible == 0 || total <= visible {
+        0
+    } else {
+        sel_item.map(|s| s.min(total - visible)).unwrap_or(0)
+    };
+    t.conn_list_start = start;
+    for vi in 0..visible {
+        let i = 1 + start + vi;
+        if i >= split {
+            break;
+        }
+        let y = la.y + 1 + vi as u16;
+        t.draw_row(f, Rect::new(la.x, y, la.width, 1), i, la.width as usize);
+    }
+}
+
+/// The rest of the form (Lorebooks, Vector memory) in `area`, scrolled
+/// by `t.scroll` over the rest rows only.
+fn draw_rest_rows(f: &mut Frame, t: &mut Tui, area: Rect, rest_start: usize) {
+    let h = area.height as usize;
+    let w = area.width as usize;
+    let rest_len = t.rows.len().saturating_sub(rest_start);
+    let mapped = t.sel.saturating_sub(rest_start);
+    let mut first = mapped;
+    if first > 0
+        && matches!(
+            t.rows.get(rest_start + first - 1),
+            Some(Row::Header(_) | Row::Blank)
+        )
+    {
+        first -= 1;
+    }
+    if first > 0
+        && matches!(
+            t.rows.get(rest_start + first - 1),
+            Some(Row::Header(_) | Row::Blank)
+        )
+    {
+        first -= 1;
+    }
+    keep_row_visible(t.follow, &mut t.scroll, mapped, first, rest_len, h);
+    let end = (t.scroll + h).min(rest_len);
+    for vi in t.scroll..end {
+        let y = area.y + (vi - t.scroll) as u16;
+        t.draw_row(f, Rect::new(area.x, y, area.width, 1), rest_start + vi, w);
+    }
+}
+
 fn draw(f: &mut Frame, t: &mut Tui) {
     let area = f.area();
     if area.width < 30 || area.height < 9 {
@@ -1503,7 +2034,9 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     let right = Span::styled(t.header_status(), dim);
     render_status_line(f, chunks[0], title, Some(right));
 
-    // ---- body: one full-width stacked form: Connections, Lorebooks, Vector memory
+    // ---- body: wide terminals put Connections in a left column beside
+    // the rest of the form; narrow ones stack it as a segment bar on top
+    // (the same responsive pattern as /api).
     let body = chunks[2];
     let inner = Rect::new(
         body.x + 1,
@@ -1511,95 +2044,51 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         body.width.saturating_sub(2),
         body.height,
     );
-    t.rows_rect = inner;
-    let h = inner.height as usize;
-    let w = inner.width as usize;
     if t.rows.is_empty() {
         return;
     }
-    let mut first = t.sel.min(t.rows.len().saturating_sub(1));
-    if first > 0
-        && matches!(
-            t.rows.get(first.wrapping_sub(1)),
-            Some(Row::Header(_) | Row::Blank)
+    let split = t.conn_group_end();
+    let rest_start = t.rest_start();
+    t.conn_segments.clear();
+    let rest_area = if inner.width >= 65 {
+        let parts = Layout::horizontal([
+            Constraint::Length(22),
+            Constraint::Length(2),
+            Constraint::Min(30),
+        ])
+        .split(inner);
+        t.conn_rect = parts[0];
+        draw_conn_group_wide(f, t, parts[0], split);
+        parts[2]
+    } else if inner.height == 0 || inner.width == 0 {
+        t.conn_rect = Rect::default();
+        inner
+    } else {
+        let seg_rows = emb_conn_segment_rows(t, inner.width as usize);
+        let need = seg_rows.len() + 1; // header + segment rows
+                                       // Leave at least one rest row when the body allows it.
+        let conn_h = need
+            .min((inner.height as usize).saturating_sub(1).max(1))
+            .min(inner.height as usize) as u16;
+        let block = Rect::new(inner.x, inner.y, inner.width, conn_h.max(1));
+        t.conn_rect = block;
+        draw_conn_stacked(f, t, block, &seg_rows);
+        // A blank row between the bar and the rest, when the body has
+        // room for it plus a few rest rows (as in /api).
+        let spacer = if inner.height.saturating_sub(conn_h) >= 4 {
+            1
+        } else {
+            0
+        };
+        Rect::new(
+            inner.x,
+            inner.y + conn_h + spacer,
+            inner.width,
+            inner.height.saturating_sub(conn_h + spacer),
         )
-    {
-        first -= 1;
-    }
-    if first > 0 && matches!(t.rows.get(first - 1), Some(Row::Header(_) | Row::Blank)) {
-        first -= 1;
-    }
-    keep_row_visible(t.follow, &mut t.scroll, t.sel, first, t.rows.len(), h);
-    let end = (t.scroll + h).min(t.rows.len());
-    for i in t.scroll..end {
-        let y = inner.y + (i - t.scroll) as u16;
-        let rect = Rect::new(inner.x, y, inner.width, 1);
-        match &t.rows[i] {
-            Row::Header(h) => {
-                f.render_widget(
-                    Paragraph::new(Span::styled(
-                        clip(h, w),
-                        Style::default()
-                            .fg(theme::muted())
-                            .add_modifier(Modifier::BOLD),
-                    )),
-                    rect,
-                );
-            }
-            Row::Blank => {}
-            Row::Note(note) => {
-                f.render_widget(
-                    Paragraph::new(Span::styled(
-                        clip(&format!("  {note}"), w),
-                        Style::default().fg(theme::muted()),
-                    )),
-                    rect,
-                );
-            }
-            Row::NewConnection => {
-                let selected = i == t.sel && t.modal == Modal::None;
-                let style = Style::default().fg(theme::muted());
-                let line = Line::from(Span::styled("  + new connection", style));
-                let mut button = Button::row(line)
-                    .selected(selected)
-                    .hovered(t.modal == Modal::None && is_hovered(rect, t.hover));
-                button.render(f, rect);
-            }
-            Row::Connection(ci) => {
-                let selected = i == t.sel && t.modal == Modal::None;
-                let Some(c) = t.emb.connections.get(*ci) else {
-                    continue;
-                };
-                let in_use = t.emb.lorebooks.connection == c.id || t.emb.memory.connection == c.id;
-                let (marker, marker_style) = if in_use {
-                    ("* ", Style::default().fg(theme::success()))
-                } else {
-                    ("  ", Style::default())
-                };
-                let text = c.name.clone();
-                let style = if selected || *ci == t.cur {
-                    Style::default().add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme::fg())
-                };
-                let line = Line::from(vec![
-                    Span::styled(marker, marker_style),
-                    Span::styled(clip(&text, w.saturating_sub(2)), style),
-                ]);
-                let mut button = Button::row(line)
-                    .selected(selected)
-                    .hovered(t.modal == Modal::None && is_hovered(rect, t.hover));
-                button.render(f, rect);
-            }
-            Row::Field(fld) => {
-                let selected = i == t.sel && t.modal == Modal::None;
-                let mut button = Button::row(t.field_line(*fld, selected, w))
-                    .selected(selected)
-                    .hovered(t.modal == Modal::None && is_hovered(rect, t.hover));
-                button.render(f, rect);
-            }
-        }
-    }
+    };
+    t.rows_rect = rest_area;
+    draw_rest_rows(f, t, rest_area, rest_start);
 
     f.render_widget(
         Paragraph::new(format!(" {}", t.help()))
@@ -1634,9 +2123,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         let hints = if matches!(t.modal, Modal::EditConnection { .. }) {
             " ↑↓ select  Enter edit  Esc close"
         } else if matches!(t.rows.get(t.sel), Some(Row::Connection(_))) {
-            " ↑↓ select  e edit  d delete  n new connection  t test  q quit"
+            " ↑↓ select  Tab form  e edit  d delete  n new  t test  q quit"
+        } else if t.focus_list {
+            " ↑↓←→ connections  Enter new  Tab form  t test  q quit"
         } else {
-            " ↑↓ select  Enter edit/toggle  ←→ change  n new connection  d delete  t test  q quit"
+            " ↑↓ select  Tab connections  Enter edit/toggle  ←→ change  n new  d delete  t test  q quit"
         };
         f.render_widget(
             Paragraph::new(Span::styled(clip(hints, area.width as usize), dim)),
@@ -1964,6 +2455,20 @@ mod tests {
         }
     }
 
+    fn screen_text_size(t: &mut Tui, w: u16, h: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, t)).unwrap();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| term.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn screen_text(t: &mut Tui) -> String {
         let backend = ratatui::backend::TestBackend::new(120, 40);
         let mut term = ratatui::Terminal::new(backend).unwrap();
@@ -1979,14 +2484,14 @@ mod tests {
     }
 
     #[test]
-    fn opens_with_stacked_connections_lorebooks_and_vector_memory_groups() {
+    fn opens_with_side_by_side_connections_and_rest_groups() {
         let mut t = open();
         let text = screen_text(&mut t);
         assert!(text.contains("Embeddings"), "{text}");
         assert!(text.contains("Connections"), "{text}");
-        assert!(text.contains("+ new connection"), "{text}");
+        assert!(text.contains("+ new"), "{text}");
         assert!(
-            text.lines().any(|l| l.trim() == "* API"),
+            text.lines().any(|l| l.trim_start().starts_with("* API")),
             "connection list row has no kind tag: {text}"
         );
         assert!(!text.contains("Settings ·"), "{text}");
@@ -2004,18 +2509,251 @@ mod tests {
         let row = |needle: &str| {
             lines
                 .iter()
-                .position(|l| l.trim() == needle)
+                .position(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("missing row {needle}: {text}"))
         };
-        assert!(row("Connections") < row("+ new connection"));
-        assert!(row("+ new connection") < row("* API"));
-        assert!(row("* API") < row("Lorebooks"));
+        // Wide layout: Connections column beside the rest of the form.
+        assert_eq!(
+            row("Connections"),
+            row("Lorebooks"),
+            "headers share a screen row side by side:\n{text}"
+        );
+        assert!(
+            row("* API") < row("+ new"),
+            "+ new sits at the end of the list"
+        );
         assert!(row("Lorebooks") < row("Vector memory"));
-        // Selected connection row shows the edit hint; Enter/toggle rows do not.
+        // Selected connection row shows the edit hint; + new does not.
         assert!(text.contains("e edit"), "{text}");
-        t.on_key(key(KeyCode::Home));
+        t.on_key(key(KeyCode::End));
+        assert!(
+            matches!(t.rows.get(t.sel), Some(Row::NewConnection)),
+            "End in list focus lands on + new at the end"
+        );
         let text = screen_text(&mut t);
         assert!(!text.contains("e edit"), "{text}");
+    }
+
+    #[test]
+    fn narrow_terminal_stacks_connections_bar_above_the_form() {
+        let mut t = open_with(vec![
+            conn("c1", "API", ConnectionKind::Api),
+            conn("c2", "LocalOne", ConnectionKind::Local),
+        ]);
+        let text = screen_text_size(&mut t, 44, 18);
+        assert!(text.contains("Connections"), "{text}");
+        assert!(text.contains("API"), "{text}");
+        assert!(text.contains("LocalOne"), "{text}");
+        assert!(text.contains("+ new"), "{text}");
+        assert!(text.contains("Lorebooks"), "rest of form below:\n{text}");
+        assert!(text.contains("Enabled"), "{text}");
+        assert!(!t.conn_segments.is_empty(), "segments recorded for clicks");
+        // Connections header above Lorebooks header in the stacked bar.
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap();
+        assert!(at("Connections") < at("Lorebooks"), "{text}");
+        // Clicking the second segment selects that connection.
+        let seg = t
+            .conn_segments
+            .iter()
+            .find(|(_, idx)| *idx == Some(1))
+            .map(|(r, _)| *r)
+            .expect("second segment drawn");
+        t.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: seg.x + 1,
+            row: seg.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(t.cur, 1, "segment click switches the connection");
+    }
+
+    #[test]
+    fn wide_terminal_left_column_click_selects_connection() {
+        let mut t = open_with(vec![
+            conn("c1", "Alpha", ConnectionKind::Api),
+            conn("c2", "Beta", ConnectionKind::Local),
+        ]);
+        let _ = screen_text_size(&mut t, 120, 40);
+        assert!(t.conn_rect.width > 0, "wide connections column drawn");
+        assert!(t.conn_segments.is_empty(), "no stacked segments when wide");
+        // Beta is the second connection row under the header (+ new last).
+        let beta_row = t.conn_rect.y + 2;
+        t.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: t.conn_rect.x + 2,
+            row: beta_row,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(t.cur, 1, "left column click selects Beta");
+    }
+
+    #[test]
+    fn wide_layout_selector_row_still_adjusts() {
+        let mut t = open_with(vec![
+            conn("c1", "Mock API", ConnectionKind::Api),
+            conn("c2", "Local", ConnectionKind::Local),
+        ]);
+        let _ = screen_text_size(&mut t, 100, 30);
+        // Tab into the form, then walk to the Lorebooks selector.
+        t.on_key(key(KeyCode::Tab));
+        while t.field() != Some(Field::LoreConn) {
+            t.on_key(key(KeyCode::Down));
+        }
+        assert_eq!(t.emb.lorebooks.connection, "c1");
+        t.on_key(key(KeyCode::Right));
+        assert_eq!(
+            t.emb.lorebooks.connection, "c2",
+            "Right cycles the lorebooks selector to the next connection"
+        );
+    }
+
+    #[test]
+    fn tab_switches_between_connections_and_form() {
+        let mut t = open_with(vec![
+            conn("c1", "Mock API", ConnectionKind::Api),
+            conn("c2", "Local", ConnectionKind::Local),
+        ]);
+        let _ = screen_text_size(&mut t, 120, 40);
+        // The connections list has focus by default (selection starts
+        // there); movement is confined to it.
+        assert!(t.focus_list, "connections focus by default");
+        assert_eq!(t.cur, 0);
+        assert!(
+            matches!(t.rows.get(t.sel), Some(Row::Connection(0))),
+            "selection starts on the current connection"
+        );
+        t.on_key(key(KeyCode::Up));
+        assert_eq!(t.cur, 0, "Up clamps at the first connection");
+        t.on_key(key(KeyCode::Down));
+        assert_eq!(t.cur, 1, "Down in list focus moves to the next connection");
+        t.on_key(key(KeyCode::Down));
+        assert!(
+            matches!(t.rows.get(t.sel), Some(Row::NewConnection)),
+            "Down from the last connection lands on + new at the end"
+        );
+        assert_eq!(t.field(), None, "Down never spills into Lorebooks");
+        t.on_key(key(KeyCode::Down));
+        assert!(
+            matches!(t.rows.get(t.sel), Some(Row::NewConnection)),
+            "Down clamps at + new, still not Lorebooks"
+        );
+        t.on_key(key(KeyCode::Right));
+        assert!(
+            matches!(t.rows.get(t.sel), Some(Row::NewConnection)),
+            "Right also clamps in the wide list"
+        );
+        t.on_key(key(KeyCode::Up));
+        assert_eq!(t.cur, 1);
+        t.on_key(key(KeyCode::Up));
+        assert_eq!(t.cur, 0);
+        // Enter in list focus opens the connection editor.
+        t.on_key(key(KeyCode::Enter));
+        assert_eq!(t.modal, Modal::EditConnection { sel: 0 });
+        t.on_key(key(KeyCode::Esc));
+        assert!(t.focus_list, "closing the editor returns to list focus");
+        // Tab is the only way into the form; it lands on the first field.
+        t.on_key(key(KeyCode::Tab));
+        assert!(!t.focus_list);
+        assert_eq!(
+            t.field(),
+            Some(Field::Enabled),
+            "Tab lands on the first form field"
+        );
+        t.on_key(key(KeyCode::Up));
+        assert_eq!(
+            t.field(),
+            Some(Field::Enabled),
+            "Up clamps at the first field"
+        );
+        t.on_key(key(KeyCode::Down));
+        assert_eq!(t.field(), Some(Field::LoreConn));
+        // Tab back to the list: selection returns to the current connection.
+        t.on_key(key(KeyCode::Tab));
+        assert!(t.focus_list);
+        assert!(
+            matches!(t.rows.get(t.sel), Some(Row::Connection(0))),
+            "Tab back lands on the current connection, sel={}",
+            t.sel
+        );
+    }
+
+    #[test]
+    fn stacked_bar_navigates_as_a_grid_with_tab_focus() {
+        // Six 7-char names at 44 cols lay out 3 per row, 2 rows, then +new:
+        //   aaaaaaa bbbbbbb ccccccc
+        //   ddddddd eeeeeee fffffff +new
+        let names = [
+            "aaaaaaa", "bbbbbbb", "ccccccc", "ddddddd", "eeeeeee", "fffffff",
+        ];
+        let conns: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| conn(&format!("c{}", i + 1), n, ConnectionKind::Api))
+            .collect();
+        let mut t = open_with(conns);
+        let _ = screen_text_size(&mut t, 44, 18);
+        assert!(t.stacked_list(), "narrow terminal draws the segment bar");
+        assert!(t.focus_list, "the bar has focus by default");
+        let press = |t: &mut Tui, code| {
+            t.on_key(key(code));
+            t.cur
+        };
+        assert_eq!(press(&mut t, KeyCode::Down), 3, "Down: a → d (same column)");
+        assert_eq!(press(&mut t, KeyCode::Right), 4, "Right: d → e");
+        assert_eq!(press(&mut t, KeyCode::Up), 1, "Up: e → b");
+        assert_eq!(press(&mut t, KeyCode::Char('h')), 0, "h: b → a");
+        assert_eq!(press(&mut t, KeyCode::Char('l')), 1, "l: a → b");
+        // From b: Down → e (same column), Up → b, Right wraps through
+        // the flattened order c → d → e → f → + new.
+        assert_eq!(press(&mut t, KeyCode::Down), 4, "Down: b → e");
+        assert_eq!(press(&mut t, KeyCode::Up), 1, "Up: e → b");
+        assert_eq!(press(&mut t, KeyCode::Right), 2, "Right: b → c");
+        assert_eq!(
+            press(&mut t, KeyCode::Right),
+            3,
+            "Right wraps to the next row"
+        );
+        assert_eq!(press(&mut t, KeyCode::Right), 4);
+        assert_eq!(press(&mut t, KeyCode::Right), 5, "Right: e → f");
+        t.on_key(key(KeyCode::Right));
+        assert!(
+            matches!(t.rows.get(t.sel), Some(Row::NewConnection)),
+            "Right from the last connection lands on + new, sel={}",
+            t.sel
+        );
+        t.on_key(key(KeyCode::Enter));
+        assert_eq!(
+            t.modal,
+            Modal::PickKind(0),
+            "Enter on + new opens the picker"
+        );
+    }
+
+    #[test]
+    fn connection_fields_open_in_insert_at_the_end_with_vim_on() {
+        let mut c = conn("c1", "API", ConnectionKind::Api);
+        c.url = "http://127.0.0.1:9090/v1".to_string();
+        let mut t = open_with(vec![c]);
+        assert!(t.cfg.vim_enabled(), "default test config has vim modes on");
+        // Open the URL field in the Edit-connection modal.
+        t.on_key(key(KeyCode::Char('e')));
+        t.on_key(key(KeyCode::Down));
+        t.on_key(key(KeyCode::Enter));
+        let (m, f) = t.edit.as_ref().expect("url editor");
+        assert_eq!(*f, Field::Url);
+        assert_eq!(m.input.mode, Mode::Insert, "opens in INSERT with vim on");
+        assert_eq!(
+            m.input.cursor,
+            m.input.len_chars(),
+            "cursor at the very end"
+        );
+        assert_eq!(m.input.cursor, "http://127.0.0.1:9090/v1".chars().count());
+        // Typing appends immediately; Enter accepts from INSERT.
+        t.on_key(key(KeyCode::Char('x')));
+        t.on_key(key(KeyCode::Enter));
+        assert!(t.edit.is_none());
+        assert_eq!(t.emb.connections[0].url, "http://127.0.0.1:9090/v1x");
     }
 
     #[test]
@@ -2029,6 +2767,7 @@ mod tests {
     #[test]
     fn connection_selectors_offer_off_when_connections_exist() {
         let mut t = open();
+        t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::LoreConn) {
             t.on_key(key(KeyCode::Down));
         }
@@ -2073,7 +2812,8 @@ mod tests {
             conn("c1", "API", ConnectionKind::Api),
             conn("c2", "Local", ConnectionKind::Local),
         ]);
-        // Lorebooks connection row is selected by moving down from Name.
+        // Tab into the form, then down to the Lorebooks selector.
+        t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::LoreConn) {
             t.on_key(key(KeyCode::Down));
         }
@@ -2102,6 +2842,7 @@ mod tests {
             conn("c1", "API", ConnectionKind::Api),
             conn("c2", "Local", ConnectionKind::Local),
         ]);
+        t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::MemConn) {
             t.on_key(key(KeyCode::Down));
         }
@@ -2187,10 +2928,8 @@ mod tests {
         let text = screen_text(&mut t);
         assert!(!text.contains("Settings ·"), "{text}");
         assert!(!text.contains("Model file"), "{text}");
-        // Enter does not open inline fields; e opens the editor modal.
+        // Enter (like e) opens the editor modal; no inline fields.
         t.on_key(key(KeyCode::Enter));
-        assert_eq!(t.modal, Modal::None);
-        t.on_key(key(KeyCode::Char('e')));
         assert_eq!(t.modal, Modal::EditConnection { sel: 0 });
         let text = screen_text(&mut t);
         assert!(text.contains("Edit connection · Local"), "{text}");
@@ -2202,8 +2941,9 @@ mod tests {
         t.on_key(key(KeyCode::Esc));
         assert_eq!(t.modal, Modal::None);
         assert!(matches!(t.rows.get(t.sel), Some(Row::Connection(1))));
-        // Home picks + new connection; the e hint is hidden there and e does nothing.
-        t.on_key(key(KeyCode::Home));
+        // End picks + new at the end of the list; the e hint is hidden
+        // there and e does nothing.
+        t.on_key(key(KeyCode::End));
         assert!(matches!(t.rows.get(t.sel), Some(Row::NewConnection)));
         let text = screen_text(&mut t);
         assert!(!text.contains("e edit"), "{text}");
@@ -2231,7 +2971,9 @@ mod tests {
             "{text}"
         );
         t.on_key(key(KeyCode::Esc));
-        // Jump to Input type: locked shows "not used by Local" and ignores Right.
+        // Tab into the form and jump to Input type: locked shows
+        // "not used by Local" and ignores Right.
+        t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::InputType) {
             t.on_key(key(KeyCode::Down));
         }
@@ -2366,7 +3108,8 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join("embeddings.yaml")).unwrap();
         assert!(saved.contains("connections:"), "{saved}");
         assert!(saved.contains("name: API"), "{saved}");
-        // Move to Enabled and toggle on.
+        // Tab into the form (lands on Enabled) and toggle on.
+        t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::Enabled) {
             t.on_key(key(KeyCode::Down));
         }
@@ -2428,6 +3171,7 @@ mod tests {
         assert!(!t.quit);
 
         // Memory group row tests the memory-selected connection (c2 Local).
+        t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::MemConn) {
             t.on_key(key(KeyCode::Down));
         }

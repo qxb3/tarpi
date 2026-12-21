@@ -228,16 +228,31 @@ impl Sess {
     }
 
     /// Screen rows that contain reverse-video cells (selected list rows,
-    /// highlighted controls): `(row index, row text)`.
+    /// highlighted controls): `(row index, reversed-run text)`. Only the
+    /// reversed cells' text is returned, not the whole screen line: with
+    /// side-by-side layouts the other column's text on the same line must
+    /// not leak into selection matching.
     pub fn reversed_rows(&self) -> Vec<(usize, String)> {
         let snap = self.screen.lock().unwrap().snapshot();
         snap.cells
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.iter().any(|c| c.style.reverse))
-            .map(|(y, row)| {
-                let text: String = row.iter().map(|c| c.text.as_str()).collect();
-                (y, text.trim_end().to_string())
+            .filter_map(|(y, row)| {
+                let mut text = String::new();
+                let mut in_run = false;
+                for c in row {
+                    if c.style.reverse {
+                        if !in_run && !text.is_empty() && !text.ends_with(' ') {
+                            text.push(' ');
+                        }
+                        text.push_str(&c.text);
+                        in_run = true;
+                    } else {
+                        in_run = false;
+                    }
+                }
+                let text = text.trim_end().to_string();
+                (!text.trim().is_empty()).then_some((y, text))
             })
             .collect()
     }
