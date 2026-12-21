@@ -217,7 +217,7 @@ If you don't use vim, turn it off with `vim: {enabled: false}` in `/config`: the
 
 **Undo steps.** One INSERT session is one step; each NORMAL-mode change (`x`, `dd`, `p`, `:s`, ...) is one step. Picking a spelling suggestion, pasting, Ctrl+U clearing the box, and Backspace/Delete/Ctrl+W in NORMAL mode are steps of their own. The history is cleared when the box is emptied by sending or when a different message is opened for editing.
 
-**VISUAL mode.** Every motion extends the selection (shown in reverse video).
+**Mouse selection.** Dragging with the mouse button held down in any text editor (the chat box, `/char` fields, `/config`, lorebook and embedding text windows, and the `/api` value editor) selects the dragged text, shown in reverse video. A press that moves more than a couple of cells becomes a selection; a plain click keeps its old meaning (move the cursor / tap). With vim modes on, the drag enters VISUAL mode anchored at the press point, so `d`, `y`, `c`, `<leader>y` and the other VISUAL commands act on it. With `vim.enabled: false` the mode stays INSERT (there are no vim commands to apply); the text is still highlighted until the next click or edit. Releasing the button copies a non-empty selection to the system clipboard, like `<leader>y` (the status line says what was copied); the highlight stays until the next press anywhere, which clears it (and leaves VISUAL mode). Transcript text is not selectable this way — hold Shift for the terminal's own selection there.
 
 | Keys | What they do |
 | --- | --- |
@@ -1197,7 +1197,7 @@ Each keybind is named after what it does. Keys are resolved by context when acti
 - **Unfinished prose** is closed while streaming: an open `*narration`, `**bold` or `"speech` is shown with its closing marker added, and the model's own closer takes its place. Nothing is added for a trailing `*`, `2 * 3`, bullets, a `*` inside a word, or past a blank line. When a reply ends with markers still open, they are closed in the saved text too (Ctrl+K takes them off before continuing).
 - **Markdown** is minimal: `*narration*` bold grey, `**bold**` bold, `"quoted speech"` yellow, `` `code` `` a slightly lighter background, and images (`![alt](src)` / `<img>`) render as pictures where the terminal protocol allows or as half-block cells. Styles end at a blank line; a `*` with no partner (`2 * 3`, a `* ` bullet, an unclosed one) is a plain asterisk.
 - **Colours** come from your terminal's theme (see [Prose colours](#prose-colours)).
-- **Mouse capture** is on (for the Send button, click-to-edit and folding thinking blocks). Hold Shift to select text with the terminal's own selection.
+- **Mouse capture** is on (for the Send button, click-to-edit and folding thinking blocks). Dragging in a text editor selects its text (VISUAL mode when vim is on) and copies it on release; hold Shift to select transcript text with the terminal's own selection.
 
 ---
 

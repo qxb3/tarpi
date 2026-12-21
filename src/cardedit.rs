@@ -821,9 +821,6 @@ impl CardModal {
             self.follow = true;
             return;
         }
-        if !self.input.tap_move_cursor() {
-            return;
-        }
         let idx = match row {
             Some(r) => {
                 let col = x.saturating_sub(self.text_x) as usize;
@@ -832,14 +829,52 @@ impl CardModal {
             None => 0,
         };
         if field == self.focus {
+            // Recorded even with tap-to-move off: a drag still selects.
+            self.input.mouse_press(idx, x, y);
+            if !self.input.tap_move_cursor() {
+                return;
+            }
             self.input.cursor = idx.min(self.input.len_chars());
             self.input.cancel_pending();
             self.input.clamp_normal();
         } else {
+            if !self.input.tap_move_cursor() {
+                return;
+            }
             // The mode stays: a click in NORMAL mode does not start typing.
             self.focus_field(field, idx, false);
         }
+        // Remember the press point: a drag from here selects text.
+        self.input.mouse_press(idx, x, y);
         self.follow = true;
+    }
+
+    /// A drag with the button down from a click in a text field: extend
+    /// the mouse selection within the focused field (rows past its edges
+    /// clamp to its first/last row).
+    pub fn drag(&mut self, x: u16, y: u16) {
+        if self.input.mode == Mode::Command || self.pick_of(self.focus).is_some() {
+            return;
+        }
+        if !self.fields[self.focus].editable {
+            return;
+        }
+        let Some(hit) = self
+            .hits
+            .iter()
+            .filter(|h| h.field == self.focus)
+            .min_by_key(|h| h.y.abs_diff(y))
+        else {
+            return;
+        };
+        let Some(r) = hit.row else {
+            return;
+        };
+        let col = x.saturating_sub(self.text_x) as usize;
+        let idx = ui::index_at(&self.fields[self.focus].text, self.text_w.max(1), r, col);
+        if self.input.mouse_drag(idx, x, y) {
+            self.follow = true;
+        }
     }
 }
 

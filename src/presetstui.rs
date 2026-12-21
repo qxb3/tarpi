@@ -668,7 +668,7 @@ impl PresetsScreen {
         }
         if let Some(tb) = self.t.text_edit.as_mut() {
             crate::fmttui::multi_edit_mouse(&mut tb.m, m);
-            return None;
+            return tb.m.clipboard.take();
         }
         if let Some(be) = self.t.block_edit.as_mut() {
             match m.kind {

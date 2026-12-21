@@ -2529,13 +2529,19 @@ impl LoreScreen {
         LoreScreen { t }
     }
 
-    pub fn on_event(&mut self, ev: Event) {
+    pub fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
             Event::Mouse(m) => self.t.on_mouse(m),
             Event::Paste(s) => self.t.on_paste(&s),
             _ => {}
         }
+        // A yank in the text window (`<leader>y`, or a mouse selection
+        // released there) goes to the system clipboard.
+        if let Modal::Edit(edit, _) = &mut self.t.modal {
+            return edit.clipboard.take();
+        }
+        None
     }
 
     /// The loop tick while this screen is open: draw refreshes the

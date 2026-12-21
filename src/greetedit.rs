@@ -107,39 +107,71 @@ impl GreetEdit {
                 if self.cancel_area.contains(pos) {
                     return Action::Cancel;
                 }
-                let inner = Rect::new(
-                    self.window.x.saturating_add(1),
-                    self.window.y.saturating_add(1),
-                    self.window.width.saturating_sub(2),
-                    self.window.height.saturating_sub(2),
-                );
-                let text_area = Rect::new(
-                    inner.x,
-                    inner.y,
-                    inner.width,
-                    inner.height.saturating_sub(1),
-                );
-                if text_area.contains(pos)
-                    && self.edit.input.mode != crate::input::Mode::Command
-                    && self.edit.input.tap_move_cursor()
-                {
-                    let row = self.scroll + (pos.y - text_area.y) as usize;
-                    let col = (pos.x - text_area.x) as usize;
-                    let idx = crate::ui::index_at(
-                        &self.edit.input.text,
-                        text_area.width.max(1) as usize,
-                        row,
-                        col,
-                    );
-                    self.edit.input.cursor = idx.min(self.edit.input.len_chars());
-                    self.edit.input.cancel_pending();
-                    self.edit.input.clamp_normal();
+                let text_area = self.text_area();
+                if text_area.contains(pos) && self.edit.input.mode != crate::input::Mode::Command {
+                    let idx = self.index_at(pos.x, pos.y, text_area);
+                    self.edit.input.mouse_press(idx, pos.x, pos.y);
+                    if self.edit.input.tap_move_cursor() {
+                        self.edit.input.cursor = idx;
+                        self.edit.input.cancel_pending();
+                        self.edit.input.clamp_normal();
+                    }
                     self.follow = true;
+                } else {
+                    // Pressing outside the text ends a released selection.
+                    self.edit.input.clear_mouse_selection();
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let text_area = self.text_area();
+                if text_area.width > 0 && text_area.height > 0 {
+                    let cx = m
+                        .column
+                        .clamp(text_area.x, text_area.x + text_area.width - 1);
+                    let cy = m.row.clamp(text_area.y, text_area.y + text_area.height - 1);
+                    let idx = self.index_at(cx, cy, text_area);
+                    if self.edit.input.mouse_drag(idx, m.column, m.row) {
+                        self.follow = true;
+                    }
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                // Releasing a drag selection copies it; the app drains
+                // `edit.clipboard`/`input` clipboard after `on_mouse`.
+                if self.edit.input.mouse_release().is_some() {
+                    self.edit.clipboard = self.edit.input.take_clipboard();
                 }
             }
             _ => {}
         }
         Action::None
+    }
+
+    fn text_area(&self) -> Rect {
+        let inner = Rect::new(
+            self.window.x.saturating_add(1),
+            self.window.y.saturating_add(1),
+            self.window.width.saturating_sub(2),
+            self.window.height.saturating_sub(2),
+        );
+        Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        )
+    }
+
+    fn index_at(&self, x: u16, y: u16, text_area: Rect) -> usize {
+        let row = self.scroll + (y - text_area.y) as usize;
+        let col = (x - text_area.x) as usize;
+        crate::ui::index_at(
+            &self.edit.input.text,
+            text_area.width.max(1) as usize,
+            row,
+            col,
+        )
+        .min(self.edit.input.len_chars())
     }
 }
 

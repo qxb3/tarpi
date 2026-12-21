@@ -80,6 +80,14 @@ pub struct Input {
     seq_at: Option<Instant>,
     /// VISUAL mode: where the selection started (the cursor is the other end).
     anchor: usize,
+    /// A mouse press in the box (char index + cell) while the button is
+    /// down; a candidate selection until the drag passes the threshold.
+    mouse_press: Option<(usize, u16, u16)>,
+    /// A live mouse selection's start (char index): the highlight range is
+    /// this to the cursor. With vim on, activation also enters VISUAL mode
+    /// (where `anchor` carries the same point); with vim off this is the
+    /// only record, and it clears on the next press or edit.
+    mouse_from: Option<usize>,
     /// VISUAL mode: whole lines (`V`) instead of characters (`v`).
     vis_line: bool,
     /// COMMAND mode: the text typed after the `:`.
@@ -813,6 +821,7 @@ impl Input {
     }
 
     pub fn insert_char(&mut self, c: char) {
+        self.mouse_from = None;
         self.guard_edit();
         let b = self.byte_idx(self.cursor);
         self.text.insert(b, c);
@@ -820,6 +829,7 @@ impl Input {
     }
 
     pub fn insert_str(&mut self, s: &str) {
+        self.mouse_from = None;
         // Terminals paste line breaks as CR or CRLF; the box keeps them as
         // `\n` (the only control character it holds).
         let s: String = s
@@ -835,6 +845,7 @@ impl Input {
     }
 
     pub fn backspace(&mut self) {
+        self.mouse_from = None;
         if self.cursor == 0 {
             return;
         }
@@ -868,6 +879,7 @@ impl Input {
     }
 
     pub fn delete(&mut self) {
+        self.mouse_from = None;
         if self.cursor >= self.len_chars() {
             return;
         }
@@ -908,6 +920,7 @@ impl Input {
     }
 
     pub fn delete_word_back(&mut self) {
+        self.mouse_from = None;
         let chars: Vec<char> = self.text.chars().collect();
         let mut i = self.cursor.min(chars.len());
         while i > 0 && chars[i - 1].is_whitespace() {
@@ -927,6 +940,8 @@ impl Input {
     }
 
     pub fn clear(&mut self) {
+        self.mouse_from = None;
+        self.mouse_press = None;
         self.text.clear();
         self.cursor = 0;
     }
@@ -939,6 +954,8 @@ impl Input {
 
     /// Forget undo history and half-typed commands (new text is being edited).
     pub fn reset_vim(&mut self) {
+        self.mouse_press = None;
+        self.mouse_from = None;
         self.pending = None;
         self.count.clear();
         self.cmd.clear();
@@ -1226,6 +1243,7 @@ impl Input {
     }
 
     pub fn enter_insert(&mut self) {
+        self.mouse_from = None;
         self.insert_base = if self.just_snap {
             None
         } else {
@@ -1243,6 +1261,7 @@ impl Input {
 
     /// Back to NORMAL mode; the cursor steps left like in vim.
     pub fn enter_normal(&mut self) {
+        self.mouse_from = None;
         if self.vim_off {
             return;
         }
@@ -1732,6 +1751,7 @@ impl Input {
 
     /// Leave VISUAL mode (back to NORMAL).
     pub fn exit_visual(&mut self) {
+        self.mouse_from = None;
         if self.mode == Mode::Visual {
             self.mode = Mode::Normal;
             self.pending = None;
@@ -1768,15 +1788,101 @@ impl Input {
     }
 
     /// Range to highlight while in VISUAL mode (half-open, in chars).
+    /// With vim off a live mouse selection highlights the same way, without
+    /// the mode ever changing.
     pub fn selection(&self) -> Option<(usize, usize)> {
-        if self.mode != Mode::Visual {
+        if self.mode == Mode::Visual {
+            let ch = self.chars();
+            let (s, e, lines) = self.visual_bounds(&ch);
+            // A linewise selection also covers the newline that ends it.
+            let e = if lines && e < ch.len() { e + 1 } else { e };
+            return Some((s, e));
+        }
+        let from = self.mouse_from?;
+        let len = self.len_chars();
+        if len == 0 {
             return None;
         }
+        let a = from.min(len);
+        let b = self.cursor.min(len);
+        let (s, e) = (a.min(b), (a.max(b) + 1).min(len));
+        (s < e).then_some((s, e))
+    }
+
+    /// Drop any live mouse selection (and, with vim on, a VISUAL selection
+    /// made by mouse): the highlight goes away and VISUAL mode ends.
+    /// Called when the button goes down somewhere new, inside the box or
+    /// out of it.
+    pub fn clear_mouse_selection(&mut self) {
+        self.mouse_from = None;
+        self.mouse_press = None;
+        if self.mode == Mode::Visual {
+            self.exit_visual();
+        }
+    }
+
+    /// A mouse button went down in the box at char `idx`, cell (`col`, `row`):
+    /// pressing anywhere ends the previous selection (released selections
+    /// stay up only until the next press), then remembers the press point.
+    /// A plain click (no drag past the threshold) then behaves exactly as
+    /// before.
+    pub fn mouse_press(&mut self, idx: usize, col: u16, row: u16) {
+        self.clear_mouse_selection();
+        self.mouse_press = Some((idx.min(self.len_chars()), col, row));
+    }
+
+    /// The mouse moved with its button down to char `idx`, cell (`col`,
+    /// `row`). Once the pointer is more than two cells from the press
+    /// point the press becomes a selection: with vim on that enters VISUAL
+    /// mode anchored at the press point (the cursor follows the drag);
+    /// with vim off the mode stays INSERT and only the highlight follows.
+    /// Returns whether the selection is live (the caller should redraw).
+    pub fn mouse_drag(&mut self, idx: usize, col: u16, row: u16) -> bool {
+        let Some((from, px, py)) = self.mouse_press else {
+            return false;
+        };
+        if self.mode == Mode::Command {
+            return false;
+        }
+        if self.mouse_from.is_none() {
+            let dist = col.abs_diff(px).max(row.abs_diff(py));
+            if dist <= 2 {
+                return false;
+            }
+            self.mouse_from = Some(from);
+            self.cancel_pending();
+            if !self.vim_off {
+                // Leaving INSERT by mouse: close the insert undo session
+                // exactly like `enter_normal` would.
+                self.flush_base();
+                self.seq_hits = 0;
+                self.seq_at = None;
+                self.mode = Mode::Visual;
+                self.vis_line = false;
+                self.anchor = from;
+            }
+        }
+        self.cursor = idx.min(self.len_chars());
+        self.clamp_normal();
+        true
+    }
+
+    /// The mouse button went up. A live mouse selection is copied to the
+    /// system clipboard (queued for `take_clipboard`, like `<leader>y`)
+    /// and returned; the highlight stays (in VISUAL mode the selection
+    /// remains live for further vim commands). A plain click copies
+    /// nothing.
+    pub fn mouse_release(&mut self) -> Option<String> {
+        self.mouse_press = None;
+        self.mouse_from?;
+        let (s, e) = self.selection()?;
         let ch = self.chars();
-        let (s, e, lines) = self.visual_bounds(&ch);
-        // A linewise selection also covers the newline that ends it.
-        let e = if lines && e < ch.len() { e + 1 } else { e };
-        Some((s, e))
+        let text: String = ch.get(s..e)?.iter().collect();
+        if text.is_empty() {
+            return None;
+        }
+        self.clip = Some(text.clone());
+        Some(text)
     }
 
     /// `gcc`: toggle comment marks (`//` for cards, `#` for YAML) on the
@@ -3192,6 +3298,84 @@ mod tests {
         i.normal_key('y', 40);
         i.normal_key('y', 40);
         assert_eq!(i.take_clipboard(), None);
+    }
+
+    #[test]
+    fn mouse_drag_enters_visual_and_copies_on_release() {
+        let mut i = vim("hello world");
+        i.cursor = 0;
+        i.mouse_press(0, 0, 0);
+        // Within the threshold: still a plain click, no selection.
+        assert!(!i.mouse_drag(2, 2, 0));
+        assert_eq!(i.mode, Mode::Normal);
+        assert_eq!(i.selection(), None);
+        // Past it: VISUAL anchored at the press point, cursor follows.
+        assert!(i.mouse_drag(4, 4, 0));
+        assert_eq!(i.mode, Mode::Visual);
+        assert_eq!(i.cursor, 4);
+        assert_eq!(i.selection(), Some((0, 5)));
+        // Dragging back past the anchor selects the other way.
+        assert!(i.mouse_drag(1, 1, 0));
+        assert_eq!(i.selection(), Some((0, 2)));
+        // Released: the selection is queued for the clipboard and stays.
+        assert_eq!(i.mouse_release().as_deref(), Some("he"));
+        assert_eq!(i.take_clipboard().as_deref(), Some("he"));
+        assert_eq!(i.mode, Mode::Visual);
+        // Pressing somewhere new clears it: VISUAL ends, nothing copies.
+        i.mouse_press(8, 8, 0);
+        assert_eq!(i.selection(), None);
+        assert_eq!(i.mode, Mode::Normal);
+        assert_eq!(i.mouse_release(), None);
+        // (Re-select for the operator check below.)
+        i.mouse_press(0, 0, 0);
+        assert!(i.mouse_drag(1, 5, 0));
+        assert_eq!(i.selection(), Some((0, 2)));
+        assert_eq!(i.mouse_release().as_deref(), Some("he"));
+        let _ = i.take_clipboard();
+        // A vim operator works on the mouse-made selection.
+        i.normal_key('d', 40);
+        assert_eq!(i.text, "llo world");
+        // A plain click (press, release, no drag) copies nothing.
+        i.mouse_press(0, 0, 0);
+        assert_eq!(i.mouse_release(), None);
+        assert_eq!(i.take_clipboard(), None);
+    }
+
+    #[test]
+    fn mouse_drag_without_vim_selects_but_stays_insert() {
+        let mut i = Input::default();
+        i.configure(false, vec![]);
+        i.insert_str("hello world");
+        i.cursor = 0;
+        i.mouse_press(6, 6, 0);
+        assert!(i.mouse_drag(11, 11, 0));
+        assert_eq!(i.mode, Mode::Insert, "vim off: the mode never changes");
+        assert_eq!(i.selection(), Some((6, 11)));
+        assert_eq!(i.mouse_release().as_deref(), Some("world"));
+        assert_eq!(i.take_clipboard().as_deref(), Some("world"));
+        // Pressing somewhere new clears the highlight (mode untouched).
+        i.mouse_press(0, 0, 0);
+        assert_eq!(i.selection(), None);
+        assert_eq!(i.mode, Mode::Insert);
+        // Typing clears the highlight too.
+        i.type_char('!');
+        assert_eq!(i.selection(), None);
+        assert_eq!(i.text, "hello world!");
+    }
+
+    #[test]
+    fn mouse_selection_from_insert_flushes_the_insert_undo_session() {
+        let mut i = Input::default();
+        i.enter_insert();
+        i.insert_str("abc");
+        i.mouse_press(0, 0, 0);
+        assert!(i.mouse_drag(2, 5, 0));
+        assert_eq!(i.mode, Mode::Visual);
+        i.exit_visual();
+        // The typing became one undo step when the drag left INSERT
+        // (like Esc / `enter_normal`): one `u` takes it away.
+        i.normal_key('u', 40);
+        assert_eq!(i.text, "");
     }
 
     // ------------------------------------------------------------ undo

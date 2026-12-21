@@ -6,6 +6,7 @@ use super::ui;
 use super::ActiveModal;
 use super::App;
 use super::Duration;
+use super::Effect;
 use super::Instant;
 use super::MouseButton;
 use super::MouseEvent;
@@ -169,6 +170,12 @@ impl App {
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                // Releasing a drag selection in the input box copies it.
+                if self.chat_session.input.mouse_release().is_some() {
+                    if let Some(text) = self.chat_session.input.take_clipboard() {
+                        self.runtime.effects.push(Effect::CopyClipboard(text));
+                    }
+                }
                 let Some((x0, y0)) = self.ui.pointer.take_press() else {
                     return;
                 };
@@ -184,6 +191,11 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.ui.pointer.clear_press();
                 let pos = Position::new(m.column, m.row);
+                // Pressing outside the input box ends its mouse selection
+                // (inside the box, `mouse_press` does the same).
+                if !self.ui.layout.input_text_area.contains(pos) {
+                    self.chat_session.input.clear_mouse_selection();
+                }
                 if self.ui.spell.has_menu() && self.ui.layout.spell_area.contains(pos) {
                     // A click on a suggestion puts it in.
                     if let Some(&(_, i)) =
@@ -240,13 +252,17 @@ impl App {
                         self.scroll_to_bottom();
                         let row = self.ui.layout.input_first_row + (m.row - inner.y) as usize;
                         let col = (m.column - inner.x) as usize;
+                        let idx = ui::index_at(
+                            &self.chat_session.input.text,
+                            self.ui.layout.input_w,
+                            row,
+                            col,
+                        );
+                        // Remember the press point: a drag from here
+                        // selects text (see the Drag arm below).
+                        self.chat_session.input.mouse_press(idx, m.column, m.row);
                         if self.chat_session.tap_move_cursor {
-                            self.chat_session.input.cursor = ui::index_at(
-                                &self.chat_session.input.text,
-                                self.ui.layout.input_w,
-                                row,
-                                col,
-                            );
+                            self.chat_session.input.cursor = idx;
                             self.chat_session.input.cancel_pending();
                             self.chat_session.input.clamp_normal();
                         }
@@ -264,6 +280,25 @@ impl App {
                                 .set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
                         }
                     }
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                // Dragging in the input box selects its text (VISUAL mode
+                // when vim is on). A press that began in the transcript
+                // recorded no press point, so tap/swipe there is untouched.
+                let inner = self.ui.layout.input_text_area;
+                if inner.width > 0 && inner.height > 0 {
+                    let cx = m.column.clamp(inner.x, inner.x + inner.width - 1);
+                    let cy = m.row.clamp(inner.y, inner.y + inner.height - 1);
+                    let row = self.ui.layout.input_first_row + (cy - inner.y) as usize;
+                    let col = (cx - inner.x) as usize;
+                    let idx = ui::index_at(
+                        &self.chat_session.input.text,
+                        self.ui.layout.input_w,
+                        row,
+                        col,
+                    );
+                    self.chat_session.input.mouse_drag(idx, m.column, m.row);
                 }
             }
             _ => {}
@@ -296,7 +331,11 @@ impl App {
             ActiveModal::GreetEdit => {
                 if let Some(g) = self.ui.windows.greet_edit_mut() {
                     let act = g.on_mouse(m);
+                    let clip = g.edit.clipboard.take();
                     self.greet_edit_action(act).await;
+                    if let Some(text) = clip {
+                        self.runtime.effects.push(Effect::CopyClipboard(text));
+                    }
                 }
             }
             ActiveModal::ImageModal => {

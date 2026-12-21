@@ -237,6 +237,14 @@ struct Tui {
     kind_rows: Rect,
     kind_start: usize,
     kind_visible: usize,
+    /// The edit modal's footer line as last drawn (rect + head width), for
+    /// mouse selection there.
+    edit_area: Rect,
+    edit_head: u16,
+    /// A mouse press in the edit modal (char index + cell).
+    edit_mouse: Option<(usize, u16, u16)>,
+    /// A live mouse selection's start char index in the edit modal.
+    edit_sel: Option<usize>,
 }
 
 impl Tui {
@@ -281,6 +289,10 @@ impl Tui {
             kind_rows: Rect::default(),
             kind_start: 0,
             kind_visible: PICK_KIND_VISIBLE,
+            edit_area: Rect::default(),
+            edit_head: 0,
+            edit_mouse: None,
+            edit_sel: None,
         };
         t.rebuild();
         t
@@ -939,6 +951,8 @@ impl Tui {
         };
         let buf: Vec<char> = text.chars().collect();
         let cur = buf.len();
+        self.edit_mouse = None;
+        self.edit_sel = None;
         self.modal = Modal::Edit { title, buf, cur };
     }
 
@@ -1225,18 +1239,26 @@ impl Tui {
                         }
                     }
                     KeyCode::Char('u') if ctrl => {
+                        self.edit_sel = None;
+                        self.edit_mouse = None;
                         buf.clear();
                         cur = 0;
                     }
                     KeyCode::Char(c) if !ctrl => {
+                        self.edit_sel = None;
+                        self.edit_mouse = None;
                         buf.insert(cur, c);
                         cur += 1;
                     }
                     KeyCode::Backspace if cur > 0 => {
+                        self.edit_sel = None;
+                        self.edit_mouse = None;
                         buf.remove(cur - 1);
                         cur -= 1;
                     }
                     KeyCode::Delete if cur < buf.len() => {
+                        self.edit_sel = None;
+                        self.edit_mouse = None;
                         buf.remove(cur);
                     }
                     KeyCode::Left => cur = cur.saturating_sub(1),
@@ -1466,6 +1488,8 @@ impl Tui {
     }
 
     fn on_paste(&mut self, s: &str) {
+        self.edit_sel = None;
+        self.edit_mouse = None;
         match &mut self.modal {
             Modal::Edit { buf, cur, .. } => {
                 for c in s.chars().filter(|c| !c.is_control()) {
@@ -1478,15 +1502,78 @@ impl Tui {
         }
     }
 
-    fn on_mouse(&mut self, m: MouseEvent) {
+    /// Mouse in the footer edit modal: a drag past a couple of cells
+    /// selects text (highlighted, copied to the clipboard on release);
+    /// a plain click just moves the cursor, as before.
+    fn on_mouse_edit(&mut self, m: MouseEvent) -> Option<String> {
+        let pos = Position::new(m.column, m.row);
+        let (len, cur) = match &self.modal {
+            Modal::Edit { buf, cur, .. } => (buf.len(), *cur),
+            _ => return None,
+        };
+        let idx_at = |col: u16| -> usize {
+            let start = self.edit_area.x + self.edit_head;
+            (col.saturating_sub(start) as usize).min(len)
+        };
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.edit_area.contains(pos) {
+                    let idx = idx_at(m.column);
+                    self.edit_mouse = Some((idx, m.column, m.row));
+                    self.edit_sel = None;
+                    if let Modal::Edit { cur: c, .. } = &mut self.modal {
+                        *c = idx;
+                    }
+                } else {
+                    // Pressing outside the editor line clears the selection.
+                    self.edit_mouse = None;
+                    self.edit_sel = None;
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some((from, px, py)) = self.edit_mouse {
+                    if self.edit_sel.is_none() && m.column.abs_diff(px).max(m.row.abs_diff(py)) <= 2
+                    {
+                        return None;
+                    }
+                    if self.edit_sel.is_none() {
+                        self.edit_sel = Some(from);
+                    }
+                    let idx = idx_at(m.column);
+                    if let Modal::Edit { cur: c, .. } = &mut self.modal {
+                        *c = idx;
+                    }
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.edit_mouse = None;
+                let from = self.edit_sel?;
+                let lo = from.min(cur).min(len);
+                let hi = (from.max(cur) + 1).min(len);
+                if lo >= hi {
+                    return None;
+                }
+                if let Modal::Edit { buf, .. } = &self.modal {
+                    return Some(buf[lo..hi].iter().collect());
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
         let pos = Position::new(m.column, m.row);
         self.hover = Some(pos);
         if matches!(m.kind, MouseEventKind::Moved) {
-            return;
+            return None;
+        }
+        if matches!(self.modal, Modal::Edit { .. }) {
+            return self.on_mouse_edit(m);
         }
         if matches!(self.modal, Modal::PickModel) {
             self.on_mouse_picker(m);
-            return;
+            return None;
         }
         if matches!(self.modal, Modal::PickKind { .. }) {
             match m.kind {
@@ -1497,7 +1584,7 @@ impl Tui {
                             scroll,
                             filter,
                         } => (*sel, *scroll, filter.clone()),
-                        _ => return,
+                        _ => return None,
                     };
                     let groups = grouped_kinds(&filter);
                     let rows = pick_rows(&groups);
@@ -1536,10 +1623,10 @@ impl Tui {
                 }
                 _ => {}
             }
-            return;
+            return None;
         }
         if !matches!(self.modal, Modal::None) {
-            return;
+            return None;
         }
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -1595,6 +1682,7 @@ impl Tui {
             MouseEventKind::Up(MouseButton::Left) => self.drag = false,
             _ => {}
         }
+        None
     }
 }
 
@@ -2133,15 +2221,33 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     let footer = chunks[4];
     match &t.modal {
         Modal::Edit { title, buf, cur } => {
-            let text: String = buf.iter().collect();
             let head = format!(" {}: ", title);
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(head.clone(), Style::default().fg(theme::muted())),
-                    Span::styled(text, Style::default().fg(theme::fg())),
-                ])),
-                footer,
-            );
+            t.edit_area = footer;
+            t.edit_head = head.chars().count() as u16;
+            let fg = Style::default().fg(theme::fg());
+            let mut spans = vec![Span::styled(
+                head.clone(),
+                Style::default().fg(theme::muted()),
+            )];
+            match t.edit_sel.filter(|_| !buf.is_empty()) {
+                Some(from) => {
+                    let lo = from.min(*cur).min(buf.len());
+                    let hi = (from.max(*cur) + 1).min(buf.len());
+                    let part = |a: usize, b: usize| -> String {
+                        buf.get(a..b)
+                            .map(|s| s.iter().collect())
+                            .unwrap_or_default()
+                    };
+                    spans.push(Span::styled(part(0, lo), fg));
+                    spans.push(Span::styled(
+                        part(lo, hi),
+                        Style::default().add_modifier(Modifier::REVERSED),
+                    ));
+                    spans.push(Span::styled(part(hi, buf.len()), fg));
+                }
+                None => spans.push(Span::styled(buf.iter().collect::<String>(), fg)),
+            }
+            f.render_widget(Paragraph::new(Line::from(spans)), footer);
             let x = footer.x + head.chars().count() as u16 + *cur as u16;
             f.set_cursor_position((x.min(footer.x + footer.width.saturating_sub(1)), footer.y));
         }
@@ -2306,12 +2412,18 @@ impl ApiScreen {
         out
     }
 
-    pub fn on_event(&mut self, ev: Event) {
+    pub fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
-            Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
+            Event::Key(k) if k.kind != KeyEventKind::Release => {
+                self.t.on_key(k);
+                None
+            }
             Event::Mouse(m) => self.t.on_mouse(m),
-            Event::Paste(s) => self.t.on_paste(&s),
-            _ => {}
+            Event::Paste(s) => {
+                self.t.on_paste(&s);
+                None
+            }
+            _ => None,
         }
     }
 

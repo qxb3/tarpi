@@ -844,7 +844,9 @@ async fn run_tui(
                                 e => app.on_event(e).await,
                             },
                             Screen::Api(s) => {
-                                s.on_event(ev);
+                                if let Some(text) = s.on_event(ev) {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Api);
                                 }
@@ -891,13 +893,17 @@ async fn run_tui(
                                 }
                             }
                             Screen::Lore(s) => {
-                                s.on_event(ev);
+                                if let Some(text) = s.on_event(ev) {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Lore);
                                 }
                             }
                             Screen::Embedding(s) => {
-                                s.on_event(ev);
+                                if let Some(text) = s.on_event(ev) {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Embedding);
                                 }

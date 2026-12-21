@@ -659,28 +659,50 @@ pub(crate) fn multi_edit_scroll(m: &mut MultiEdit, delta: isize) {
     m.follow = false;
 }
 
-/// Move the cursor to a click/tap inside a text window's visible rows.
+/// The char index at a cell inside a text window's visible rows (the
+/// pointer is clamped into the rect, so a drag past an edge still selects
+/// to that edge). `None` outside the window or in COMMAND mode.
+fn multi_edit_index(m: &MultiEdit, x: u16, y: u16) -> Option<usize> {
+    if m.input.mode == Mode::Command || m.text_rect.width == 0 || m.text_rect.height == 0 {
+        return None;
+    }
+    let r = m.text_rect;
+    let cx = x.clamp(r.x, r.x + r.width - 1);
+    let cy = y.clamp(r.y, r.y + r.height - 1);
+    let row = m.scroll + (cy - r.y) as usize;
+    let col = (cx - r.x) as usize;
+    Some(ui::index_at(&m.input.text, m.w.max(1), row, col).min(m.input.len_chars()))
+}
+
+/// Move the cursor to a click/tap inside a text window's visible rows, and
+/// remember the press point for a possible drag selection.
 fn multi_edit_click(m: &mut MultiEdit, x: u16, y: u16) -> bool {
-    if m.input.mode == Mode::Command || !m.input.tap_move_cursor() {
+    if m.input.mode == Mode::Command {
         return false;
     }
     let pos = Position::new(x, y);
     if !m.text_rect.contains(pos) {
         return false;
     }
-    let row = m.scroll + (y - m.text_rect.y) as usize;
-    let col = (x - m.text_rect.x) as usize;
-    let idx = ui::index_at(&m.input.text, m.w.max(1), row, col);
-    m.input.cursor = idx.min(m.input.len_chars());
+    let Some(idx) = multi_edit_index(m, x, y) else {
+        return false;
+    };
+    m.input.mouse_press(idx, x, y);
+    if !m.input.tap_move_cursor() {
+        return false;
+    }
+    m.input.cursor = idx;
     m.input.cancel_pending();
     m.input.clamp_normal();
     m.follow = true;
     true
 }
 
-/// Mouse scrolling and click/tap-to-move-cursor for a text window. Returns
-/// true when it consumed the event. Every screen hosting a `MultiEdit` routes
-/// mouse events here.
+/// Mouse scrolling, click/tap-to-move-cursor and drag text selection for a
+/// text window. Returns true when it consumed the event. Every screen
+/// hosting a `MultiEdit` routes mouse events here. A drag past the
+/// threshold selects (VISUAL mode when vim is on) and releasing copies the
+/// selection into `clipboard`, harvested by the screen wrapper like a yank.
 pub(crate) fn multi_edit_mouse(m: &mut MultiEdit, ev: MouseEvent) -> bool {
     match ev.kind {
         MouseEventKind::ScrollUp => {
@@ -691,7 +713,32 @@ pub(crate) fn multi_edit_mouse(m: &mut MultiEdit, ev: MouseEvent) -> bool {
             multi_edit_scroll(m, 3);
             true
         }
-        MouseEventKind::Down(MouseButton::Left) => multi_edit_click(m, ev.column, ev.row),
+        MouseEventKind::Down(MouseButton::Left) => {
+            if m.text_rect.contains(Position::new(ev.column, ev.row)) {
+                multi_edit_click(m, ev.column, ev.row)
+            } else {
+                // Pressing outside the text ends a released selection too.
+                m.input.clear_mouse_selection();
+                false
+            }
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            let Some(idx) = multi_edit_index(m, ev.column, ev.row) else {
+                return false;
+            };
+            if m.input.mouse_drag(idx, ev.column, ev.row) {
+                m.follow = true;
+                true
+            } else {
+                false
+            }
+        }
+        MouseEventKind::Up(MouseButton::Left) if m.input.mouse_release().is_some() => {
+            m.clipboard = m.input.take_clipboard();
+            m.note = Some(("yanking to the clipboard…".to_string(), false));
+            m.follow = true;
+            true
+        }
         _ => false,
     }
 }
@@ -1582,6 +1629,66 @@ mod tests {
         let at = (m.text_rect.x + 2, m.text_rect.y);
         assert!(!multi_edit_mouse(&mut m, click(at.0, at.1)));
         assert_eq!(m.input.cursor, before);
+    }
+
+    #[test]
+    fn dragging_in_a_modal_text_window_selects_and_copies() {
+        // Vim on (the window opens in NORMAL mode).
+        let mut cfg = Input::default();
+        cfg.configure(true, vec!['q', 'q']);
+        let mut m = MultiEdit::open(&cfg, "hello world".to_string(), false);
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        let ev = |kind, x: u16, y: u16| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let (x0, y) = (m.text_rect.x, m.text_rect.y);
+        assert!(multi_edit_mouse(
+            &mut m,
+            ev(MouseEventKind::Down(MouseButton::Left), x0, y)
+        ));
+        assert_eq!(m.input.mode, Mode::Normal, "a press alone changes no mode");
+        assert!(multi_edit_mouse(
+            &mut m,
+            ev(MouseEventKind::Drag(MouseButton::Left), x0 + 4, y)
+        ));
+        assert_eq!(m.input.mode, Mode::Visual, "the drag enters VISUAL mode");
+        assert_eq!(m.input.selection(), Some((0, 5)));
+        assert!(multi_edit_mouse(
+            &mut m,
+            ev(MouseEventKind::Up(MouseButton::Left), x0 + 4, y)
+        ));
+        assert_eq!(m.clipboard.as_deref(), Some("hello"));
+        // Pressing somewhere new clears the released selection.
+        assert!(multi_edit_mouse(
+            &mut m,
+            ev(MouseEventKind::Down(MouseButton::Left), x0 + 8, y)
+        ));
+        assert_eq!(m.input.selection(), None);
+        assert_eq!(m.input.mode, Mode::Normal);
+        assert!(!multi_edit_mouse(
+            &mut m,
+            ev(MouseEventKind::Up(MouseButton::Left), x0 + 8, y)
+        ));
+        assert_eq!(m.clipboard.as_deref(), Some("hello"), "no new copy");
+        // A plain click afterwards copies nothing new.
+        m.clipboard = None;
+        assert!(multi_edit_mouse(
+            &mut m,
+            ev(MouseEventKind::Down(MouseButton::Left), x0 + 1, y)
+        ));
+        assert!(!multi_edit_mouse(
+            &mut m,
+            ev(MouseEventKind::Up(MouseButton::Left), x0 + 1, y)
+        ));
+        assert_eq!(m.clipboard, None);
     }
 
     #[test]

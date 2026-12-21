@@ -268,7 +268,7 @@ device's own `api.yaml`.
 | replies cut short or forgetful | raise *Context size* in `/api` (`c` copies the server's) |
 | `command not found: tarpi` | `~/.local/bin` is not on PATH |
 | `encryption settings do not match` | set `sync: encrypted` the same on both machines and restart `serve` |
-| can't select text with the mouse | hold Shift |
+| can't select text with the mouse | drag in a text box to select (copies on release; VISUAL mode when vim is on); hold Shift for transcript text |
 | Shift+Enter does nothing | terminal lacks the kitty keyboard protocol |
 
 ## limits

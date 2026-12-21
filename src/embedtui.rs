@@ -1859,7 +1859,7 @@ impl EmbeddingScreen {
         });
     }
 
-    pub fn on_event(&mut self, ev: Event) {
+    pub fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 self.t.on_key(k);
@@ -1871,6 +1871,12 @@ impl EmbeddingScreen {
             Event::Paste(s) => self.t.on_paste(&s),
             _ => {}
         }
+        // A yank in the text window (`<leader>y`, or a mouse selection
+        // released there) goes to the system clipboard.
+        if let Some((edit, _)) = &mut self.t.edit {
+            return edit.clipboard.take();
+        }
+        None
     }
 
     pub fn on_test(&mut self, req: u64, res: Result<embeddings::EmbeddingTestResult, String>) {

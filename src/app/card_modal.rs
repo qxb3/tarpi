@@ -474,7 +474,29 @@ impl App {
                 } else if save {
                     self.save_card_modal(false).await;
                 } else if let Some(c) = self.ui.windows.card_modal_mut() {
+                    // A press anywhere in the window ends the previous
+                    // selection; `click` then records a fresh press point
+                    // when it lands in a text field.
+                    c.input.clear_mouse_selection();
                     c.click(m.column, m.row);
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(c) = self.ui.windows.card_modal_mut() {
+                    c.drag(m.column, m.row);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                // Releasing a drag selection in a field copies it.
+                let clip = match self.ui.windows.card_modal_mut() {
+                    Some(c) => {
+                        c.input.mouse_release();
+                        c.input.take_clipboard()
+                    }
+                    None => None,
+                };
+                if let Some(text) = clip {
+                    self.runtime.effects.push(Effect::CopyClipboard(text));
                 }
             }
             _ => {}

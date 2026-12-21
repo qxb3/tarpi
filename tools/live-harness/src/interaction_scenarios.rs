@@ -3593,6 +3593,72 @@ fn hovered_cells(s: &Sess) -> Vec<String> {
         .collect()
 }
 
+/// Dragging in the chat input box selects text: with vim modes on the
+/// drag enters VISUAL mode (the mode tag under the box), releasing copies
+/// the selection, and a vim operator (`d`) then acts on exactly the
+/// dragged word. A plain click afterwards moves only the cursor.
+pub fn sc_mouse_text_selection() {
+    let mock = MockServer::start("chat", 10);
+    let (s, _cfg) = launch_chat_simple("mousesel", Some(&mock), "chat");
+    send(&s, "hello brave world", 0.3);
+    check(
+        s.wait_for("hello brave world", "draft typed"),
+        "the draft is in the input box",
+    );
+    let (y, h_col) = {
+        let mut found = (0u16, 0u16);
+        for (i, line) in s.text().lines().enumerate() {
+            if line.contains("hello brave world") {
+                found = (
+                    (i + 1) as u16,
+                    (char_col(line, "hello").unwrap_or(0) + 1) as u16,
+                );
+                break;
+            }
+        }
+        found
+    };
+    check(y > 0 && h_col > 0, "the draft row and column were found");
+    // Drag over "brave" (starts 6 cells after "hello ").
+    s.drag(h_col + 6, y, h_col + 10);
+    check(
+        s.wait_for("VISUAL", "visual mode"),
+        "dragging in the input box enters VISUAL mode",
+    );
+    s.capture("mouse-drag-visual");
+    // Pressing somewhere new clears the released selection...
+    s.click(h_col, y);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("VISUAL") && s.text().contains("hello brave world")
+        }),
+        "pressing elsewhere clears the mouse selection",
+    );
+    // ...and dragging again selects afresh.
+    s.drag(h_col + 6, y, h_col + 10);
+    check(
+        s.wait_for("VISUAL", "visual mode again"),
+        "dragging again re-enters VISUAL mode",
+    );
+    send(&s, "d", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            let t = s.text();
+            t.contains("hello  world") && !t.contains("brave")
+        }),
+        "d deletes exactly the dragged selection",
+    );
+    // A plain click is still just a click: no VISUAL mode, text untouched.
+    s.click(h_col + 12, y);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("VISUAL") && s.text().contains("hello  world")
+        }),
+        "a plain click after selecting does not re-enter VISUAL mode",
+    );
+    s.stop();
+}
+
 pub fn sc_embedding_controls() {
     crate::embedding_scenarios::sc_embedding_connections_ui();
 }
@@ -3617,6 +3683,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("interact_models_command", sc_models_command),
         ("interact_models_reasoning_modal", sc_models_reasoning_modal),
         ("interact_models_after_api_save", sc_models_after_api_save),
+        ("interact_mouse_text_selection", sc_mouse_text_selection),
         ("interact_keybinds_all", sc_keybinds_all),
         ("interact_default_keybinds", sc_default_keybinds),
         (

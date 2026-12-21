@@ -300,15 +300,15 @@ impl Form {
         }
     }
 
-    fn on_mouse(&mut self, m: MouseEvent) {
+    fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
         let pos = Position::new(m.column, m.row);
         self.hover = Some(pos);
         if matches!(m.kind, MouseEventKind::Moved) {
-            return;
+            return None;
         }
         if let Some(tb) = self.text.as_mut() {
             multi_edit_mouse(&mut tb.m, m);
-            return;
+            return tb.m.clipboard.take();
         }
         match m.kind {
             MouseEventKind::ScrollUp => self.move_sel(-3),
@@ -321,6 +321,7 @@ impl Form {
             }
             _ => {}
         }
+        None
     }
 
     fn draw(&mut self, f: &mut Frame, area: Rect, section: &str, name: &str, right: &str) {
@@ -620,11 +621,9 @@ impl CharScreen {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Mouse(m) => {
                 if let Some(nf) = self.note_form.as_mut() {
-                    nf.on_mouse(m);
-                    return None;
+                    return nf.on_mouse(m);
                 }
-                self.form.on_mouse(m);
-                None
+                self.form.on_mouse(m)
             }
             Event::Paste(s) => {
                 if let Some(nf) = self.note_form.as_mut() {
@@ -1205,10 +1204,7 @@ impl PickScreen {
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
-            Event::Mouse(m) => {
-                self.on_mouse(m).await;
-                None
-            }
+            Event::Mouse(m) => self.on_mouse(m).await,
             Event::Paste(s) => {
                 if let Some(PickMode::Form { form, .. }) = self.mode.as_mut() {
                     form.paste(&s);
@@ -1219,13 +1215,13 @@ impl PickScreen {
         }
     }
 
-    async fn on_mouse(&mut self, m: MouseEvent) {
+    async fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
         self.hover = Some(Position::new(m.column, m.row));
         if matches!(m.kind, MouseEventKind::Moved) {
             if let Some(PickMode::Form { form, .. }) = self.mode.as_mut() {
                 form.hover = self.hover;
             }
-            return;
+            return None;
         }
         if matches!(self.mode, Some(PickMode::Position { .. })) {
             let act = match self.mode.as_mut() {
@@ -1237,11 +1233,10 @@ impl PickScreen {
                 PosAction::Cancel => self.close_position(),
                 PosAction::Save => self.save_position().await,
             }
-            return;
+            return None;
         }
         if let Some(PickMode::Form { form, .. }) = self.mode.as_mut() {
-            form.on_mouse(m);
-            return;
+            return form.on_mouse(m);
         }
         match m.kind {
             MouseEventKind::ScrollUp => self.move_by(-3),
@@ -1259,6 +1254,7 @@ impl PickScreen {
             }
             _ => {}
         }
+        None
     }
 
     async fn on_key(&mut self, k: KeyEvent) -> Option<String> {
@@ -1845,10 +1841,7 @@ impl NoteScreen {
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
-            Event::Mouse(m) => {
-                self.form.on_mouse(m);
-                None
-            }
+            Event::Mouse(m) => self.form.on_mouse(m),
             Event::Paste(s) => {
                 self.form.paste(&s);
                 None
@@ -2035,10 +2028,7 @@ impl MemoryScreen {
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
-            Event::Mouse(m) => {
-                self.form.on_mouse(m);
-                None
-            }
+            Event::Mouse(m) => self.form.on_mouse(m),
             Event::Paste(s) => {
                 self.form.paste(&s);
                 None
@@ -2402,10 +2392,7 @@ impl ConfigScreen {
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
-            Event::Mouse(m) => {
-                self.on_mouse(m);
-                None
-            }
+            Event::Mouse(m) => self.on_mouse(m),
             Event::Paste(s) => {
                 if self.input.mode == Mode::Command {
                     return None;
@@ -2420,31 +2407,55 @@ impl ConfigScreen {
         }
     }
 
-    fn on_mouse(&mut self, m: MouseEvent) {
+    fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
         match m.kind {
             MouseEventKind::ScrollUp => {
                 self.follow = false;
                 self.scroll = self.scroll.saturating_sub(3);
+                None
             }
             MouseEventKind::ScrollDown => {
                 self.follow = false;
                 self.scroll = self.scroll.saturating_add(3);
+                None
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let pos = Position::new(m.column, m.row);
                 if self.body_rect.contains(pos) {
+                    let row = self.scroll + (m.row - self.body_rect.y) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
+                    self.input.mouse_press(idx, m.column, m.row);
                     if self.input.tap_move_cursor() {
-                        let row = self.scroll + (m.row - self.body_rect.y) as usize;
-                        let col = (m.column.saturating_sub(self.text_x)) as usize;
-                        self.input.cursor =
-                            crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
+                        self.input.cursor = idx;
                         self.input.cancel_pending();
                         self.input.clamp_normal();
                     }
                     self.follow = true;
+                } else {
+                    // Pressing outside the text ends a released selection.
+                    self.input.clear_mouse_selection();
                 }
+                None
             }
-            _ => {}
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let r = self.body_rect;
+                if r.width > 0 && r.height > 0 {
+                    let cy = m.row.clamp(r.y, r.y + r.height - 1);
+                    let row = self.scroll + (cy - r.y) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
+                    if self.input.mouse_drag(idx, m.column, m.row) {
+                        self.follow = true;
+                    }
+                }
+                None
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.input.mouse_release();
+                self.input.take_clipboard()
+            }
+            _ => None,
         }
     }
 
