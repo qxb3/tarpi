@@ -933,7 +933,7 @@ static OPENROUTER: openrouter::OpenRouter = openrouter::OpenRouter;
 static OLLAMA: ollama::Ollama = ollama::Ollama;
 
 /// Every selectable connection kind: the two generic transports (text
-/// completion and chat completion) followed by the 52-profile catalog.
+/// completion and chat completion) followed by the 54-profile catalog.
 pub fn providers() -> Vec<&'static dyn Provider> {
     let mut out: Vec<&'static dyn Provider> = vec![
         &OPENAI as &'static dyn Provider,
@@ -2574,9 +2574,9 @@ connections:
   params:
     model: dealignai/qwen4-35b-a3b-abliterated
     reasoning_effort: off
-- name: sandbase
+- name: custom
   kind: chat
-  url: https://api.sandbase.ai/v1
+  url: https://custom.example.test/v1
   api_key: k-sand
 - name: openrouter
   kind: openrouter
@@ -2612,7 +2612,7 @@ connections:
             [
                 ("beaverai", "beavernet"),
                 ("nanogpt", "nanogpt"),
-                ("sandbase", "chat"),
+                ("custom", "chat"),
                 ("openrouter", "openrouter_chat"),
                 ("generic_text", "openai"),
                 ("local", "llamacpp_server"),

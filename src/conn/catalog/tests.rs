@@ -27,11 +27,11 @@ fn messages() -> Vec<ChatMsg> {
 // ------------------------------------------------------------ catalog table
 
 #[test]
-fn catalog_has_52_unique_profiles_with_at_least_40_documented_hosted() {
-    assert_eq!(PROFILES.len(), 52, "42 hosted + 10 local");
+fn catalog_has_54_unique_profiles_with_at_least_40_documented_hosted() {
+    assert_eq!(PROFILES.len(), 54, "44 hosted + 10 local");
     let hosted: Vec<&Profile> = PROFILES.iter().filter(|p| p.category != Local).collect();
     let local: Vec<&Profile> = PROFILES.iter().filter(|p| p.category == Local).collect();
-    assert_eq!(hosted.len(), 42);
+    assert_eq!(hosted.len(), 44);
     assert_eq!(local.len(), 10);
     let documented = hosted
         .iter()
@@ -365,6 +365,14 @@ fn provider_urls_respect_custom_base_paths() {
         "https://YOUR-WORKSPACE.cloud.databricks.com/serving-endpoints/chat/completions"
     );
     assert_eq!(url("localai"), "http://127.0.0.1:8080/v1/chat/completions");
+    assert_eq!(
+        url("sandbase"),
+        "https://api.sandbase.ai/v1/chat/completions"
+    );
+    assert_eq!(
+        url("refuseless"),
+        "https://api.refuseless.com/v1/chat/completions"
+    );
     // Vertex's OpenAI-compatible endpoint is project/location-scoped and
     // takes `/chat/completions` directly under `.../endpoints/openapi`.
     assert_eq!(
@@ -426,6 +434,33 @@ fn databricks_models_come_from_the_serving_endpoints_list() {
 }
 
 #[test]
+fn refuseless_models_carry_per_model_reasoning_efforts() {
+    let p = conn("refuseless").provider().unwrap();
+    // `/v1/models` lists each model's accepted levels (only some offer
+    // `off`); the generic OpenAI parser must surface them for the
+    // reasoning selector and the `/models` modal.
+    let body = json!({"data": [
+        {"id": "glm-5.3-abliterated", "object": "model",
+         "reasoning_efforts": ["low", "high", "max"], "reasoning_default": "high"},
+        {"id": "deepseek-v4.1-flash-abliterated", "object": "model",
+         "reasoning_efforts": ["off", "low", "high", "max"]}
+    ]});
+    let list = p.parse_models(&body);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].efforts, ["low", "high", "max"]);
+    assert_eq!(list[0].reasoning, Some(true));
+    assert_eq!(list[1].efforts, ["off", "low", "high", "max"]);
+    // Flat dialect: levels pass through; off is sent as none (accepted).
+    let mut c = conn("refuseless");
+    c.set("reasoning_effort", json!("off"));
+    let b = p.build_chat_body(&c.resolved(), &messages(), &[]);
+    assert_eq!(b["reasoning_effort"], "none");
+    c.set("reasoning_effort", json!("high"));
+    let b = p.build_chat_body(&c.resolved(), &messages(), &[]);
+    assert_eq!(b["reasoning_effort"], "high");
+}
+
+#[test]
 fn model_source_paths_for_paginated_and_scoped_profiles() {
     let path = |id: &str| conn(id).provider().unwrap().model_source().unwrap().path;
     assert_eq!(path("vertex"), "/models");
@@ -450,6 +485,14 @@ fn legacy_chat_urls_map_to_unique_catalog_profiles() {
     );
     assert_eq!(
         super::migrate_chat_kind_for_url("https://api.sandbase.ai/v1"),
+        Some("sandbase")
+    );
+    assert_eq!(
+        super::migrate_chat_kind_for_url("https://api.refuseless.com/v1"),
+        Some("refuseless")
+    );
+    assert_eq!(
+        super::migrate_chat_kind_for_url("https://custom.example.test/v1"),
         None
     );
     // Ambiguous localhost profiles are left alone rather than guessed.

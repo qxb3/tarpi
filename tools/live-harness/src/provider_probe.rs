@@ -139,7 +139,7 @@ use ProbeReasoning::{
 };
 use ProbeStreamUsage::{AlwaysOn, Include, Never, OptionalRetry};
 
-/// The 52 catalog profiles (42 hosted + 10 local) mirrored for probing.
+/// The 54 catalog profiles (44 hosted + 10 local) mirrored for probing.
 pub static PROBE_PROFILES: &[ProbeProfile] = &[
     pp(
         "openai_cloud",
@@ -642,6 +642,30 @@ pub static PROBE_PROFILES: &[ProbeProfile] = &[
         "/v1/chat/completions",
         Flat,
         AlwaysOn,
+        NoCount,
+        false,
+    ),
+    pp(
+        "sandbase",
+        "SandBase",
+        OpenAiChat,
+        Bearer,
+        "https://api.sandbase.ai/v1",
+        "/v1/chat/completions",
+        Flat,
+        OptionalRetry,
+        NoCount,
+        false,
+    ),
+    pp(
+        "refuseless",
+        "Refuseless",
+        OpenAiChat,
+        Bearer,
+        "https://api.refuseless.com/v1",
+        "/v1/chat/completions",
+        Flat,
+        Include,
         NoCount,
         false,
     ),
@@ -2029,13 +2053,13 @@ mod tests {
     }
 
     #[test]
-    fn profile_table_has_52_unique_profiles_42_hosted_10_local() {
-        assert_eq!(PROBE_PROFILES.len(), 52);
+    fn profile_table_has_54_unique_profiles_44_hosted_10_local() {
+        assert_eq!(PROBE_PROFILES.len(), 54);
         let mut ids: Vec<&str> = PROBE_PROFILES.iter().map(|p| p.id).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 52);
-        assert_eq!(PROBE_PROFILES.iter().filter(|p| !p.local).count(), 42);
+        assert_eq!(ids.len(), 54);
+        assert_eq!(PROBE_PROFILES.iter().filter(|p| !p.local).count(), 44);
         assert_eq!(PROBE_PROFILES.iter().filter(|p| p.local).count(), 10);
         // The profile table stays in sync with the catalog's default URLs and
         // paths for a few anchor profiles plus every protocol shape.
@@ -2075,7 +2099,7 @@ mod tests {
         let all = requested_profiles(&env(&[("TARPI_LIVE_PROBES", "all")]))
             .unwrap()
             .unwrap();
-        assert_eq!(all.len(), 52);
+        assert_eq!(all.len(), 54);
         let local = requested_profiles(&env(&[("TARPI_LIVE_PROBES", "local")]))
             .unwrap()
             .unwrap();

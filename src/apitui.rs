@@ -3106,7 +3106,7 @@ mod tests {
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
         let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
 
-        // 50+ entries are available: 2 generic + the 52-profile catalog.
+        // 50+ entries are available: 2 generic + the 54-profile catalog.
         assert!(filtered_kinds("").len() >= 54);
         assert!(filtered_kinds("beaver")
             .iter()
@@ -3427,7 +3427,7 @@ mod tests {
         let mut t2 = Tui::new(store2, tx, mtx, Arc::new(Services::new().unwrap()), 0);
         t2.row = t2.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
         t2.begin_edit();
-        t2.commit_edit("https://api.sandbase.ai/v1").unwrap();
+        t2.commit_edit("https://custom.example.test/v1").unwrap();
         assert_eq!(t2.conn().unwrap().kind, "chat");
         assert!(!address_locked(&t2.conn().unwrap().kind));
 

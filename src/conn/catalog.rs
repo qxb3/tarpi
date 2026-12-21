@@ -204,7 +204,7 @@ use StreamUsage::{AlwaysOn, Include, Never, OptionalRetry};
 
 const CHAT: &str = "/v1/chat/completions";
 
-/// The 52 documented profiles: 42 hosted + 10 local/self-hosted.
+/// The 54 documented profiles: 44 hosted + 10 local/self-hosted.
 pub static PROFILES: &[Profile] = &[
     // ---- First-party cloud APIs (18)
     prof(
@@ -839,6 +839,41 @@ pub static PROFILES: &[Profile] = &[
         false,
         C,
         "https://net.beaverai.org/docs/consumers/completions",
+    ),
+    prof(
+        "sandbase",
+        "SandBase",
+        Gateway,
+        OpenAiChat,
+        Bearer,
+        "https://api.sandbase.ai/v1",
+        CHAT,
+        // SandBase preserves provider-compatible reasoning fields per
+        // route; the flat `reasoning_effort` is its documented field.
+        Flat,
+        OptionalRetry,
+        NoCount,
+        false,
+        B,
+        "https://sandbase.ai/docs/guides/chat-completions",
+    ),
+    prof(
+        "refuseless",
+        "Refuseless",
+        Gateway,
+        OpenAiChat,
+        Bearer,
+        "https://api.refuseless.com/v1",
+        CHAT,
+        // Documented levels are off/low/high/max per model (off or none
+        // disables); the flat dialect maps off -> none, which Refuseless
+        // accepts. `/v1/models` lists each model's `reasoning_efforts`.
+        Flat,
+        Include,
+        NoCount,
+        false,
+        A,
+        "https://docs.refuseless.com/guides/reasoning",
     ),
     // ---- Local / self-hosted (10)
     prof(

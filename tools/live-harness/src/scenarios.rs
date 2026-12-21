@@ -1456,7 +1456,7 @@ pub fn sc_api_provider_picker() {
         wait_for_state(&s, Duration::from_secs(5), || {
             let t = s.text();
             t.contains("New connection: kind")
-                && t.contains("54 of 54 providers")
+                && t.contains("56 of 56 providers")
                 && t.contains("Filter:")
                 && t.contains("Generic endpoints")
                 && t.contains("Frontier cloud APIs")
@@ -1514,7 +1514,7 @@ pub fn sc_api_provider_picker() {
             let t = s.text();
             t.contains("BeaverNet")
                 && t.contains("Filter: beaver")
-                && t.contains("1 of 54 providers")
+                && t.contains("1 of 56 providers")
                 && t.contains("Gateways and routers")
                 && !t.contains("[Gateway")
         }),
@@ -1547,6 +1547,27 @@ pub fn sc_api_provider_picker() {
             .unwrap_or(false)
     });
     check(saved, "api.yaml saves the catalog profile and keeps legacy");
+    // The two newest gateway profiles are in the picker too.
+    s.send_settle("n", Duration::from_millis(80));
+    s.send_settle("refuse", Duration::from_millis(80));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("Refuseless") && t.contains("1 of 56 providers")
+        }),
+        "filtering finds the Refuseless catalog profile",
+    );
+    s.key("Ctrl+U");
+    s.send_settle("sand", Duration::from_millis(80));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("SandBase") && t.contains("1 of 56 providers")
+        }),
+        "filtering finds the SandBase catalog profile",
+    );
+    s.capture("provider-catalog-picker-sandbase");
+    s.key("Esc");
     s.key("q");
     check(
         s.wait_for("SEND", "back to chat from picker"),
@@ -1582,7 +1603,7 @@ connections:
   api_key: k-or
 - name: custom_chat
   kind: chat
-  url: https://api.sandbase.ai/v1
+  url: https://custom.example.test/v1
   api_key: k-custom
 - name: generic_text
   kind: openai
