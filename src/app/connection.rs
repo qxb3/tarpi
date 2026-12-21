@@ -228,7 +228,12 @@ impl App {
             return;
         };
         let saved = self
-            .save_active_model(&exit.connection, &id, exit.entry.as_ref())
+            .save_active_model(
+                &exit.connection,
+                &id,
+                exit.entry.as_ref(),
+                exit.reasoning_effort.as_deref(),
+            )
             .await;
         match saved {
             Ok(msg) => {
@@ -244,6 +249,7 @@ impl App {
         connection: &str,
         id: &str,
         entry: Option<&crate::conn::ModelEntry>,
+        reasoning_effort: Option<&str>,
     ) -> anyhow::Result<String> {
         let mut store = conn::Store::load_async(&self.runtime.services).await?;
         let idx = store
@@ -253,7 +259,12 @@ impl App {
             .ok_or_else(|| {
                 anyhow::anyhow!("connection '{}' is no longer in api.yaml", connection)
             })?;
-        let msg = crate::modelpick::apply_model_choice(&mut store.connections[idx], id, entry);
+        let msg = crate::modelpick::apply_model_choice_with_effort(
+            &mut store.connections[idx],
+            id,
+            entry,
+            reasoning_effort,
+        );
         store.save_async(&self.runtime.services).await?;
         Ok(msg)
     }

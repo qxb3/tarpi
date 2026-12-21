@@ -9,7 +9,7 @@ use crate::conn::{self, Connection, ModelEntry, ModelListKey, Store};
 use crate::services::Services;
 use crate::theme;
 use crate::tui::nav_selection;
-use crate::ui::{fit_cols, Button, Component};
+use crate::ui::{centered, fit_cols, modal_backdrop, screen_panel, Button, Component};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -511,6 +511,11 @@ pub struct ModelsExit {
     pub connection: String,
     pub model: Option<String>,
     pub entry: Option<ModelEntry>,
+    /// Reasoning level chosen in the follow-up modal after a pick in
+    /// `/models`: `Some("")` is the modal's default row (unset, the model's
+    /// own default), `Some(level)` a declared level, and `None` when no
+    /// modal was shown (the usual automatic clearing/off rules apply).
+    pub reasoning_effort: Option<String>,
     pub note: Option<(String, bool)>,
 }
 
@@ -520,7 +525,46 @@ impl ModelsExit {
             connection,
             model: None,
             entry: None,
+            reasoning_effort: None,
             note: None,
+        }
+    }
+}
+
+/// The reasoning-level question `/models` asks after a model that declares
+/// reasoning levels is picked (the `/api` Model row never asks: it keeps
+/// stepping the effort there). Row 0 is the default (unset); rows
+/// `1..=levels.len()` are the declared levels.
+struct ReasoningAsk {
+    model: String,
+    entry: ModelEntry,
+    levels: Vec<String>,
+    sel: usize,
+    scroll: usize,
+    /// Where the visible rows were drawn last (for mouse picks).
+    rows: Rect,
+    rows_start: usize,
+}
+
+impl ReasoningAsk {
+    fn option_count(&self) -> usize {
+        self.levels.len() + 1
+    }
+
+    /// The stored effort a row means: `""` for the default row.
+    fn level_at(&self, idx: usize) -> String {
+        if idx == 0 {
+            String::new()
+        } else {
+            self.levels.get(idx - 1).cloned().unwrap_or_default()
+        }
+    }
+
+    fn label_at(&self, idx: usize) -> String {
+        if idx == 0 {
+            "default (model's own)".to_string()
+        } else {
+            self.level_at(idx)
         }
     }
 }
@@ -534,6 +578,8 @@ pub struct ModelsScreen {
     done: bool,
     exit: Option<ModelsExit>,
     hover: Option<Position>,
+    /// The reasoning-level modal, open between a pick and the exit.
+    reasoning_ask: Option<ReasoningAsk>,
 }
 
 impl ModelsScreen {
@@ -563,6 +609,7 @@ impl ModelsScreen {
             done: false,
             exit: None,
             hover: None,
+            reasoning_ask: None,
         })
     }
 
@@ -584,18 +631,28 @@ impl ModelsScreen {
     pub fn on_event(&mut self, ev: Event) {
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
-                let out = self.picker.key(&k, &self.conn);
-                self.apply_outcome(out);
+                if self.reasoning_ask.is_some() {
+                    self.ask_key(&k);
+                } else {
+                    let out = self.picker.key(&k, &self.conn);
+                    self.apply_outcome(out);
+                }
             }
             Event::Mouse(m) => {
                 self.hover = Some(Position::new(m.column, m.row));
                 if matches!(m.kind, MouseEventKind::Moved) {
                     return;
                 }
-                let out = self.picker.mouse(&m);
-                self.apply_outcome(out);
+                if self.reasoning_ask.is_some() {
+                    self.ask_mouse(&m);
+                } else {
+                    let out = self.picker.mouse(&m);
+                    self.apply_outcome(out);
+                }
             }
-            Event::Paste(s) => self.picker.paste(&s),
+            Event::Paste(s) if self.reasoning_ask.is_none() => {
+                self.picker.paste(&s);
+            }
             _ => {}
         }
     }
@@ -617,13 +674,164 @@ impl ModelsScreen {
             .cached_for(&self.conn)
             .and_then(|list| list.iter().find(|m| m.id == id))
             .cloned();
+        // A picked model that declares reasoning levels (and whose kind
+        // has a reasoning-effort setting) gets the level modal first;
+        // anything else — no entry (typed name), no declared levels, or no
+        // such setting — finishes the pick at once, as before.
+        let levels = self.reasoning_levels(&id, entry.as_ref());
+        if !levels.is_empty() {
+            if let Some(entry) = entry {
+                let stored = self.stored_effort();
+                let sel = levels
+                    .iter()
+                    .position(|l| l == &stored)
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
+                self.reasoning_ask = Some(ReasoningAsk {
+                    model: id,
+                    entry,
+                    levels,
+                    sel,
+                    scroll: 0,
+                    rows: Rect::default(),
+                    rows_start: 0,
+                });
+                return;
+            }
+        }
+        self.finish_pick(id, entry, None);
+    }
+
+    fn finish_pick(
+        &mut self,
+        id: String,
+        entry: Option<ModelEntry>,
+        reasoning_effort: Option<String>,
+    ) {
         self.done = true;
         self.exit = Some(ModelsExit {
             connection: self.active_name.clone(),
             model: Some(id),
             entry,
+            reasoning_effort,
             note: None,
         });
+    }
+
+    /// The declared reasoning levels worth asking about for `id`: exactly
+    /// what the model-list entry declares, and only when this connection's
+    /// kind actually has a reasoning-effort setting to store the answer in.
+    /// A model known to reason but declaring no levels gets no modal (no
+    /// levels are guessed; a custom one stays typeable in `/api`).
+    fn reasoning_levels(&self, id: &str, entry: Option<&ModelEntry>) -> Vec<String> {
+        let Some(entry) = entry else {
+            return Vec::new();
+        };
+        if entry.reasoning == Some(false) {
+            return Vec::new();
+        }
+        let Some(provider) = self.conn.provider() else {
+            return Vec::new();
+        };
+        if !provider
+            .params()
+            .iter()
+            .any(|d| d.key == "reasoning_effort")
+        {
+            return Vec::new();
+        }
+        conn::efforts_for_model(id, Some(entry))
+    }
+
+    /// The reasoning effort currently stored on this connection (empty =
+    /// unset, a stored `auto` reads as unset too).
+    fn stored_effort(&self) -> String {
+        let Some(provider) = self.conn.provider() else {
+            return String::new();
+        };
+        let Some(d) = provider
+            .params()
+            .into_iter()
+            .find(|d| d.key == "reasoning_effort")
+        else {
+            return String::new();
+        };
+        let raw = self
+            .conn
+            .get(&d)
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        if raw == "auto" {
+            String::new()
+        } else {
+            raw
+        }
+    }
+
+    /// Answer the reasoning modal: close it and finish the pick with the
+    /// chosen level (`""` = the default row / Esc).
+    fn finish_ask(&mut self, effort: String) {
+        if let Some(ask) = self.reasoning_ask.take() {
+            self.finish_pick(ask.model, Some(ask.entry), Some(effort));
+        }
+    }
+
+    fn ask_key(&mut self, k: &KeyEvent) {
+        match k.code {
+            // Esc accepts the default, like pressing Enter on row 0.
+            KeyCode::Esc => self.finish_ask(String::new()),
+            KeyCode::Enter => {
+                let level = self
+                    .reasoning_ask
+                    .as_ref()
+                    .map(|ask| ask.level_at(ask.sel))
+                    .unwrap_or_default();
+                self.finish_ask(level);
+            }
+            KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End => {
+                if let Some(ask) = &mut self.reasoning_ask {
+                    let mut sel = ask.sel.min(ask.option_count().saturating_sub(1));
+                    nav_selection(k, &mut sel, ask.option_count(), 10, false);
+                    ask.sel = sel;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ask_mouse(&mut self, m: &MouseEvent) {
+        // Resolve the action under the shared borrow first; finishing the
+        // pick takes the ask (and finishes the screen).
+        let chosen: Option<String> = match self.reasoning_ask.as_mut() {
+            None => None,
+            Some(ask) => match m.kind {
+                MouseEventKind::ScrollUp => {
+                    ask.sel = ask.sel.saturating_sub(3);
+                    None
+                }
+                MouseEventKind::ScrollDown => {
+                    ask.sel = (ask.sel + 3).min(ask.option_count().saturating_sub(1));
+                    None
+                }
+                MouseEventKind::Down(MouseButton::Left)
+                    if ask.rows.contains(Position::new(m.column, m.row)) =>
+                {
+                    let idx = ask.rows_start + (m.row - ask.rows.y) as usize;
+                    (idx < ask.option_count()).then(|| ask.level_at(idx))
+                }
+                _ => None,
+            },
+        };
+        if let Some(level) = chosen {
+            self.finish_ask(level);
+        }
     }
 
     pub fn on_models(
@@ -637,7 +845,90 @@ impl ModelsScreen {
 
     pub fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
-        self.picker.draw(f, area, &self.conn, self.hover);
+        if self.reasoning_ask.is_some() {
+            self.draw_reasoning_ask(f, area);
+        } else {
+            self.picker.draw(f, area, &self.conn, self.hover);
+        }
+    }
+
+    /// The reasoning-level modal over a cleared screen: the picked model on
+    /// its own line, the default row plus the declared levels, and the key
+    /// hints. (The picker is not drawn underneath, so its filter cursor
+    /// cannot blink through the modal.)
+    fn draw_reasoning_ask(&mut self, f: &mut Frame, area: Rect) {
+        const VISIBLE_MAX: usize = 10;
+        let hover = self.hover;
+        let Some(ask) = &mut self.reasoning_ask else {
+            return;
+        };
+        let total = ask.option_count();
+        let visible = total.clamp(1, VISIBLE_MAX);
+        let sel = ask.sel.min(total.saturating_sub(1));
+        ask.sel = sel;
+        if sel < ask.scroll {
+            ask.scroll = sel;
+        } else if sel >= ask.scroll + visible {
+            ask.scroll = sel + 1 - visible;
+        }
+        ask.scroll = ask.scroll.min(total.saturating_sub(visible));
+
+        // Inner rows: model line + level rows + hint line, plus the border.
+        let rect_h = ((visible + 2) as u16 + 2).min(area.height).max(3);
+        let rect = centered(area, area.width.min(62), rect_h);
+        modal_backdrop(f, area);
+        let inner = screen_panel(f, rect, "Reasoning effort", true);
+        if inner.height < 3 || inner.width < 4 {
+            ask.rows = Rect::default();
+            ask.rows_start = ask.scroll;
+            return;
+        }
+        let inner_w = inner.width as usize;
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                fit_cols(&format!("  {}", ask.model), inner_w),
+                Style::default().fg(theme::muted()),
+            )),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+        let rows_y = inner.y + 1;
+        let rows_h = visible.min((inner.height.saturating_sub(2)) as usize) as u16;
+        ask.rows = Rect::new(inner.x, rows_y, inner.width, rows_h);
+        ask.rows_start = ask.scroll;
+        let hover_row = hover
+            .filter(|p| ask.rows.contains(*p))
+            .map(|p| (p.y.saturating_sub(ask.rows.y)) as usize);
+        for (off, idx) in (ask.scroll..ask.scroll + visible).enumerate() {
+            let y = rows_y + off as u16;
+            if y >= rows_y + rows_h {
+                break;
+            }
+            let text = format!("  {}", ask.label_at(idx));
+            let style = if idx == sel {
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let mut button = Button::row(Line::from(Span::styled(fit_cols(&text, inner_w), style)))
+                .selected(idx == sel)
+                .hovered(hover_row == Some(off));
+            button.render(f, Rect::new(inner.x, y, inner.width, 1));
+        }
+        let hint_y = inner.y + inner.height - 1;
+        if hint_y >= rows_y + rows_h {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_cols(
+                        " \u{2191}\u{2193} select \u{b7} Enter pick \u{b7} Esc default",
+                        inner_w,
+                    ),
+                    Style::default().fg(theme::muted()),
+                )),
+                Rect::new(inner.x, hint_y, inner.width, 1),
+            );
+        }
     }
 
     pub fn is_done(&self) -> bool {
@@ -654,10 +945,24 @@ impl ModelsScreen {
 /// Update `c` in memory for a picked model, returning the status message.
 /// Clears a reasoning-effort level the new model does not take and stores
 /// `off` when an unset effort would leave a model that declares `off` thinking.
+#[allow(dead_code)] // the automatic path; exercised by tests, superseded in-app by _with_effort
 pub(crate) fn apply_model_choice(
     c: &mut Connection,
     id: &str,
     entry: Option<&ModelEntry>,
+) -> String {
+    apply_model_choice_with_effort(c, id, entry, None)
+}
+
+/// `apply_model_choice` with an explicit reasoning choice from the
+/// `/models` modal: `Some("")` is its default row (unset, subject to the
+/// same declared-`off` rule), `Some(level)` a declared level to store,
+/// `None` keeps the automatic clearing/off behaviour above.
+pub(crate) fn apply_model_choice_with_effort(
+    c: &mut Connection,
+    id: &str,
+    entry: Option<&ModelEntry>,
+    effort_choice: Option<&str>,
 ) -> String {
     let Some(provider) = c.provider() else {
         return format!("model set to {id}");
@@ -675,39 +980,63 @@ pub(crate) fn apply_model_choice(
         }
     }
     c.preset_stamp.clear();
-    let mut cleared = String::new();
+    let mut note = String::new();
     let offered = conn::efforts_for_model(id, entry);
     if let Some(ed) = defs.iter().find(|d| d.key == "reasoning_effort") {
-        let raw = conn::value_of(&c.params, ed)
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_lowercase();
-        let effort = if raw == "auto" { String::new() } else { raw };
-        let knows_model = entry.is_some_and(|e| !e.efforts.is_empty() || e.reasoning.is_some());
-        let no_reasoning = entry.and_then(|e| e.reasoning) == Some(false);
-        let has_level_list = entry.is_some_and(|e| !e.efforts.is_empty());
-        if !effort.is_empty()
-            && entry.is_some()
-            && knows_model
-            && (no_reasoning || (has_level_list && !offered.contains(&effort)))
-        {
-            let default = ed.default_value();
-            if default.as_str() == Some("") {
+        if let Some(choice) = effort_choice {
+            // The modal only offers `""` (default) and declared levels;
+            // anything else is treated as the default rather than stored.
+            let mut effective = choice.trim().to_lowercase();
+            if effective == "auto" || (!effective.is_empty() && !offered.contains(&effective)) {
+                effective = String::new();
+            }
+            // Unset on a model that declares `off` means off, not the
+            // model's own (thinking) default — the rule `/api` applies too.
+            if effective.is_empty() && offered.iter().any(|e| e == "off") {
+                effective = "off".to_string();
+            }
+            if effective == ed.default_value().as_str().unwrap_or("") {
                 c.params.remove(ed.key);
             } else {
-                c.set(ed.key, default);
+                c.set(ed.key, Value::String(effective.clone()));
             }
-            cleared = format!("; reasoning effort '{effort}' cleared ({id} does not take it)");
-        }
-        if effort.is_empty() && offered.iter().any(|e| e == "off") {
-            let default = ed.default_value();
-            if default.as_str() != Some("off") {
-                c.set(ed.key, Value::String("off".to_string()));
+            note = if effective.is_empty() {
+                "; reasoning effort default".to_string()
+            } else {
+                format!("; reasoning effort {effective}")
+            };
+        } else {
+            let raw = conn::value_of(&c.params, ed)
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let effort = if raw == "auto" { String::new() } else { raw };
+            let knows_model = entry.is_some_and(|e| !e.efforts.is_empty() || e.reasoning.is_some());
+            let no_reasoning = entry.and_then(|e| e.reasoning) == Some(false);
+            let has_level_list = entry.is_some_and(|e| !e.efforts.is_empty());
+            if !effort.is_empty()
+                && entry.is_some()
+                && knows_model
+                && (no_reasoning || (has_level_list && !offered.contains(&effort)))
+            {
+                let default = ed.default_value();
+                if default.as_str() == Some("") {
+                    c.params.remove(ed.key);
+                } else {
+                    c.set(ed.key, default);
+                }
+                note = format!("; reasoning effort '{effort}' cleared ({id} does not take it)");
+            }
+            if effort.is_empty() && offered.iter().any(|e| e == "off") {
+                let default = ed.default_value();
+                if default.as_str() != Some("off") {
+                    c.set(ed.key, Value::String("off".to_string()));
+                }
             }
         }
     }
-    format!("model set to {id}{cleared}")
+    format!("model set to {id}{note}")
 }
 
 #[cfg(test)]
@@ -941,8 +1270,219 @@ mod tests {
         let exit = screen.exit();
         assert_eq!(exit.connection, "mock");
         assert_eq!(exit.model.as_deref(), Some("picked-model"));
+        assert_eq!(exit.reasoning_effort, None, "no modal for a plain model");
         assert!(exit.note.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn think_entry() -> ModelEntry {
+        ModelEntry {
+            id: "thinker".into(),
+            name: "Thinker".into(),
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            reasoning: Some(true),
+            ..ModelEntry::default()
+        }
+    }
+
+    fn screen_with_models(
+        tag: &str,
+        conn: Connection,
+        list: Vec<ModelEntry>,
+    ) -> (ModelsScreen, std::path::PathBuf) {
+        let (services, dir, root) = temp_services(tag);
+        let store = Store {
+            active: conn.name.clone(),
+            connections: vec![conn],
+            schema: conn::API_SCHEMA,
+        };
+        store.save_in(&root).unwrap();
+        let mut screen = ModelsScreen::new(services, 0).unwrap();
+        screen.picker.models = Some((screen.conn.model_list_key(), list));
+        screen.picker.begin(&screen.conn, Vec::new());
+        (screen, dir)
+    }
+
+    fn pick_via_filter(screen: &mut ModelsScreen, needle: &str) {
+        for ch in needle.chars() {
+            screen.on_event(Event::Key(kev(KeyCode::Char(ch))));
+        }
+        screen.on_event(Event::Key(kev(KeyCode::Enter)));
+    }
+
+    #[test]
+    fn models_reasoning_modal_asks_and_returns_the_chosen_level() {
+        let (mut screen, dir) = screen_with_models(
+            "ask",
+            chat_conn("mock-model"),
+            vec![entry("mock-model", ""), think_entry()],
+        );
+        pick_via_filter(&mut screen, "think");
+        assert!(!screen.is_done(), "the modal holds the pick open");
+        let ask = screen.reasoning_ask.as_ref().expect("reasoning modal open");
+        assert_eq!(ask.model, "thinker");
+        assert_eq!(ask.sel, 0, "no stored effort: the default row is selected");
+        // Typing in the modal does not reach the model filter.
+        screen.on_event(Event::Key(kev(KeyCode::Char('x'))));
+        assert!(screen.reasoning_ask.is_some() && !screen.is_done());
+        // Default -> low -> medium.
+        screen.on_event(Event::Key(kev(KeyCode::Down)));
+        screen.on_event(Event::Key(kev(KeyCode::Down)));
+        screen.on_event(Event::Key(kev(KeyCode::Enter)));
+        assert!(screen.is_done());
+        let exit = screen.exit();
+        assert_eq!(exit.model.as_deref(), Some("thinker"));
+        assert_eq!(exit.reasoning_effort.as_deref(), Some("medium"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn models_reasoning_modal_esc_accepts_the_default() {
+        let (mut screen, dir) = screen_with_models(
+            "askesc",
+            chat_conn("mock-model"),
+            vec![entry("mock-model", ""), think_entry()],
+        );
+        pick_via_filter(&mut screen, "think");
+        assert!(screen.reasoning_ask.is_some());
+        screen.on_event(Event::Key(kev(KeyCode::Down)));
+        screen.on_event(Event::Key(kev(KeyCode::Esc)));
+        assert!(screen.is_done(), "Esc finishes the pick with the default");
+        let exit = screen.exit();
+        assert_eq!(exit.model.as_deref(), Some("thinker"));
+        assert_eq!(exit.reasoning_effort.as_deref(), Some(""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn models_reasoning_modal_opens_on_repicking_the_current_model() {
+        let mut c = chat_conn("thinker");
+        c.set("reasoning_effort", Value::String("high".into()));
+        let (mut screen, dir) =
+            screen_with_models("askrepick", c, vec![think_entry(), entry("other", "")]);
+        // The model in use starts highlighted; picking it again still asks,
+        // preselected to the stored level.
+        screen.on_event(Event::Key(kev(KeyCode::Enter)));
+        let ask = screen.reasoning_ask.as_ref().expect("modal on repick");
+        assert_eq!(ask.sel, 3, "default, low, medium, high: stored high wins");
+        screen.on_event(Event::Key(kev(KeyCode::Enter)));
+        assert!(screen.is_done());
+        assert_eq!(screen.exit().reasoning_effort.as_deref(), Some("high"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn models_reasoning_without_declared_levels_gets_no_modal() {
+        let no_levels = ModelEntry {
+            id: "no-list".into(),
+            reasoning: Some(true),
+            ..ModelEntry::default()
+        };
+        let (mut screen, dir) = screen_with_models(
+            "asknone",
+            chat_conn("mock-model"),
+            vec![entry("mock-model", ""), no_levels],
+        );
+        pick_via_filter(&mut screen, "no-list");
+        assert!(
+            screen.is_done(),
+            "no declared levels: no modal, pick finishes"
+        );
+        assert!(screen.reasoning_ask.is_none());
+        assert_eq!(screen.exit().reasoning_effort, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn models_reasoning_modal_draws_levels_and_click_picks() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::{backend::TestBackend, Terminal};
+        let (mut screen, dir) = screen_with_models(
+            "askdraw",
+            chat_conn("mock-model"),
+            vec![entry("mock-model", ""), think_entry()],
+        );
+        pick_via_filter(&mut screen, "think");
+        assert!(screen.reasoning_ask.is_some());
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let buf = term.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("Reasoning effort"), "{text}");
+        assert!(text.contains("thinker"), "{text}");
+        assert!(text.contains("default (model's own)"), "{text}");
+        for lvl in ["low", "medium", "high"] {
+            assert!(text.contains(lvl), "{text}");
+        }
+        assert!(text.contains("Esc default"), "{text}");
+        assert!(
+            !text.contains("Pick a model"),
+            "picker behind modal: {text}"
+        );
+        // Clicking the third row (medium) chooses it at once.
+        let rows = screen.reasoning_ask.as_ref().unwrap().rows;
+        screen.on_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rows.x + 2,
+            row: rows.y + 2,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert!(screen.is_done());
+        assert_eq!(screen.exit().reasoning_effort.as_deref(), Some("medium"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_model_choice_with_an_explicit_effort() {
+        let levels = ModelEntry {
+            id: "new-model".into(),
+            efforts: vec!["low".into(), "high".into()],
+            reasoning: Some(true),
+            ..ModelEntry::default()
+        };
+        let mut c = chat_conn("old-model");
+        c.set("reasoning_effort", Value::String("high".into()));
+        let msg = apply_model_choice_with_effort(&mut c, "new-model", Some(&levels), Some("low"));
+        assert_eq!(
+            c.params.get("reasoning_effort"),
+            Some(&Value::String("low".into()))
+        );
+        assert!(msg.contains("model set to new-model"), "{msg}");
+        assert!(msg.contains("reasoning effort low"), "{msg}");
+
+        // The default row unsets; a model declaring `off` stores `off`.
+        let off = ModelEntry {
+            efforts: vec!["off".into(), "low".into()],
+            ..levels.clone()
+        };
+        let mut c2 = chat_conn("old-model");
+        c2.set("reasoning_effort", Value::String("high".into()));
+        let msg = apply_model_choice_with_effort(&mut c2, "new-model", Some(&off), Some(""));
+        assert_eq!(
+            c2.params.get("reasoning_effort"),
+            Some(&Value::String("off".into()))
+        );
+        assert!(msg.contains("reasoning effort off"), "{msg}");
+
+        let mut c3 = chat_conn("old-model");
+        c3.set("reasoning_effort", Value::String("high".into()));
+        let msg = apply_model_choice_with_effort(&mut c3, "new-model", Some(&levels), Some(""));
+        assert!(
+            c3.params.get("reasoning_effort").is_none(),
+            "default unsets"
+        );
+        assert!(msg.contains("reasoning effort default"), "{msg}");
+
+        // A level the model does not declare is never stored from a choice.
+        let mut c4 = chat_conn("old-model");
+        apply_model_choice_with_effort(&mut c4, "new-model", Some(&levels), Some("turbo"));
+        assert!(c4.params.get("reasoning_effort").is_none());
     }
 
     #[test]

@@ -2016,6 +2016,120 @@ pub fn sc_models_command() {
     s.stop();
 }
 
+/// `/models` (unlike the Model row inside `/api`) asks for the reasoning
+/// level in a modal when the picked model declares levels: the default row
+/// plus each declared level, Esc accepting the default. The choice is
+/// saved with the model and sent on the next reply.
+pub fn sc_models_reasoning_modal() {
+    let mock = MockServer::start("chat", 10);
+    mock.set_model_list(vec![
+        json!({"id": "mock-model", "context_length": 4096}),
+        json!({"id": "thinker", "context_length": 4096,
+               "reasoning_efforts": ["low", "medium", "high"]}),
+        json!({"id": "plain", "context_length": 4096}),
+    ]);
+    let (s, cfg) = launch_chat(
+        "modelsreasoning",
+        Some(&mock),
+        "chat",
+        None,
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+
+    type_line(&s, "/models");
+    check(
+        s.wait_for("thinker", "models loaded"),
+        "/models loads a model that declares reasoning levels",
+    );
+    send(&s, "think", 0.2);
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("Reasoning effort")
+                && t.contains("thinker")
+                && t.contains("default")
+                && t.contains("low")
+                && t.contains("medium")
+                && t.contains("high")
+        }),
+        "picking a reasoning model in /models opens the level modal",
+    );
+    s.capture("models-reasoning-modal");
+    check(
+        !s.text().contains("Pick a model"),
+        "the modal replaces the picker (no picker behind it)",
+    );
+    // The connection is not saved yet: the modal holds the pick open.
+    check(
+        read_file(&cfg, "api.yaml").contains("model: mock-model"),
+        "nothing is saved while the reasoning modal is open",
+    );
+
+    // Default -> low -> medium, then Enter saves model and level together.
+    s.key("Down");
+    s.key("Down");
+    s.key("Enter");
+    check(
+        s.wait_for("model set to thinker", "reasoning pick saved"),
+        "Enter in the modal finishes the pick",
+    );
+    check(
+        s.wait_for("reasoning effort medium", "effort in status"),
+        "the status reports the chosen reasoning level",
+    );
+    check(
+        wait_file(&cfg, "api.yaml", "model: thinker"),
+        "the picked model is saved at once",
+    );
+    check(
+        wait_file(&cfg, "api.yaml", "reasoning_effort: medium"),
+        "the chosen reasoning level is saved with it",
+    );
+
+    // The next reply sends the level.
+    mock.set_scripted(vec!["reply with reasoning".into()]);
+    type_line(&s, "After reasoning modal");
+    check(
+        s.wait_for("reply with reasoning", "reply after modal"),
+        "the next reply arrives",
+    );
+    let body = mock.last_body();
+    check(
+        body.get("reasoning_effort").and_then(|v| v.as_str()) == Some("medium"),
+        "the next reply sends the reasoning level chosen in /models",
+    );
+
+    // Repicking the current model reopens the modal; Esc accepts default.
+    type_line(&s, "/models");
+    check(
+        s.wait_for("Pick a model", "models reopened"),
+        "/models reopens on the current model",
+    );
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Reasoning effort")
+        }),
+        "repicking the current reasoning model reopens the modal",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("reasoning effort default", "default in status"),
+        "Esc in the modal accepts the default level",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            !read_file(&cfg, "api.yaml").contains("reasoning_effort: medium")
+        }),
+        "the default choice unsets the stored level",
+    );
+    s.stop();
+}
+
 /// Saving in `/api` writes `api.yaml` directly; picking a model in `/models`
 /// right afterwards must still save and actually switch the next reply's model
 /// (the shared writer actor must not treat the `/api` save as a stale conflict).
@@ -3501,6 +3615,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
             sc_api_models_per_connection,
         ),
         ("interact_models_command", sc_models_command),
+        ("interact_models_reasoning_modal", sc_models_reasoning_modal),
         ("interact_models_after_api_save", sc_models_after_api_save),
         ("interact_keybinds_all", sc_keybinds_all),
         ("interact_default_keybinds", sc_default_keybinds),
