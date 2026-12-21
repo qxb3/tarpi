@@ -1078,7 +1078,9 @@ name = "live-harness"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "reqwest",
  "serde_json",
+ "tokio",
  "unicode-width 0.2.0",
 ]
 

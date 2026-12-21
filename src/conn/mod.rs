@@ -17,6 +17,7 @@
 //! Nothing else needs to change: the store, the TUI, token counting and the
 //! generation loop only talk to the trait.
 
+pub mod catalog;
 pub mod chatcompletion;
 pub mod llamacpp;
 pub mod ollama;
@@ -268,13 +269,115 @@ pub enum Piece {
 }
 
 /// Token counts a backend reported for one request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// `prompt_tokens` and `completion_tokens` are always present. The optional
+/// fields preserve what the provider actually sent instead of throwing it
+/// away: `total_tokens` is authoritative when present, while reasoning and
+/// cache counts are informational breakdowns. Most providers include
+/// reasoning tokens inside completion tokens; xAI's Chat Completions
+/// envelope is the notable exception (`reasoning_outside_completion`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     pub prompt_tokens: usize,
     pub completion_tokens: usize,
+    pub total_tokens: Option<usize>,
+    pub reasoning_tokens: Option<usize>,
+    pub cached_tokens: Option<usize>,
+    pub cache_write_tokens: Option<usize>,
+    pub reasoning_outside_completion: bool,
+}
+
+impl Usage {
+    pub fn new(prompt_tokens: usize, completion_tokens: usize) -> Usage {
+        Usage {
+            prompt_tokens,
+            completion_tokens,
+            ..Usage::default()
+        }
+    }
+
+    /// The request's accounted token total: the provider's own `total_tokens`
+    /// when it sent one, otherwise prompt + completion (plus reasoning only
+    /// when this profile reports reasoning outside completion).
+    pub fn accounted_total(&self) -> usize {
+        if let Some(total) = self.total_tokens {
+            return total;
+        }
+        let extra = if self.reasoning_outside_completion {
+            self.reasoning_tokens.unwrap_or(0)
+        } else {
+            0
+        };
+        self.prompt_tokens
+            .saturating_add(self.completion_tokens)
+            .saturating_add(extra)
+    }
+
+    /// Merge a later (possibly partial) usage report into this one. Scalar
+    /// counts from `other` win when non-zero; optional breakdowns win when
+    /// present. This lets Anthropic's `message_start` input counts and
+    /// `message_delta` output counts become one report.
+    pub fn merge(&mut self, other: Usage) {
+        if other.prompt_tokens > 0 {
+            self.prompt_tokens = other.prompt_tokens;
+        }
+        if other.completion_tokens > 0 {
+            self.completion_tokens = other.completion_tokens;
+        }
+        if other.total_tokens.is_some() {
+            self.total_tokens = other.total_tokens;
+        }
+        if other.reasoning_tokens.is_some() {
+            self.reasoning_tokens = other.reasoning_tokens;
+        }
+        if other.cached_tokens.is_some() {
+            self.cached_tokens = other.cached_tokens;
+        }
+        if other.cache_write_tokens.is_some() {
+            self.cache_write_tokens = other.cache_write_tokens;
+        }
+        self.reasoning_outside_completion |= other.reasoning_outside_completion;
+    }
 }
 
 /// A kind of backend tarpi can talk to. See the module docs for how to add one.
+/// A prompt as sent to a tokenizer: raw rendered text (used by text-only
+/// routes) plus the structured chat messages when the connection is a chat
+/// kind (used by provider-specific count endpoints).
+#[derive(Clone, Debug, Default)]
+pub struct PromptPayload {
+    pub text: String,
+    pub messages: Vec<ChatMsg>,
+}
+
+/// Merges successive (possibly partial) usage reports from one streamed
+/// reply: Anthropic's `message_start` input counts and `message_delta` output
+/// counts become one report before `GenEvent::Usage` is emitted.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UsageAccumulator {
+    merged: Option<Usage>,
+}
+
+impl UsageAccumulator {
+    pub fn merge(&mut self, delta: Usage) {
+        match &mut self.merged {
+            Some(acc) => acc.merge(delta),
+            None => self.merged = Some(delta),
+        }
+    }
+
+    pub fn finish(self) -> Option<Usage> {
+        self.merged
+    }
+}
+
+/// A preflight token-count request built by a provider profile.
+#[derive(Clone, Debug)]
+pub struct CountRequest {
+    pub path: String,
+    pub body: Value,
+}
+
 pub trait Provider: Send + Sync {
     /// Short id stored in `api.yaml` (`llamacpp`).
     fn kind(&self) -> &'static str;
@@ -301,6 +404,31 @@ pub trait Provider: Send + Sync {
 
     /// Path the prompt is POSTed to.
     fn generate_path(&self) -> &'static str;
+    /// Full generation URL for a connection. Most providers are
+    /// `base + generate_path()`; native adapters whose path depends on the
+    /// model or stream mode (Gemini) override this.
+    fn generate_url(&self, conn: &Connection, _body: &Value, _stream: bool) -> String {
+        format!("{}{}", conn.base(), self.generate_path())
+    }
+    /// Add this provider's authentication headers to a request.
+    fn auth(&self, rb: reqwest::RequestBuilder, conn: &Connection) -> reqwest::RequestBuilder {
+        authed(rb, conn)
+    }
+    /// Whether a streamed reply is expected to end with token usage even if
+    /// no usage-only chunk was explicitly requested (gateways that add it
+    /// themselves, native event streams, etc.).
+    fn stream_usage_expected(&self, _params: &Map<String, Value>, body: &Value) -> bool {
+        body.pointer("/stream_options/include_usage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+    /// Whether a pre-stream HTTP 400 caused by `stream_options` may safely be
+    /// retried once without that field. Only set by profiles whose docs or
+    /// known gateways make it optional; retries happen before any stream
+    /// bytes arrive, so no generation is duplicated.
+    fn retry_without_stream_usage(&self, _params: &Map<String, Value>) -> bool {
+        false
+    }
     /// Whether a generation is sent as chat `messages` (the chat completions
     /// API) instead of one text `prompt`.
     fn uses_chat_messages(&self) -> bool {
@@ -375,7 +503,49 @@ pub trait Provider: Send + Sync {
         Some(Usage {
             prompt_tokens: prompt,
             completion_tokens: completion,
+            total_tokens: u
+                .get("total_tokens")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize),
+            reasoning_tokens: u
+                .pointer("/completion_tokens_details/reasoning_tokens")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize),
+            cached_tokens: u
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize),
+            cache_write_tokens: u
+                .pointer("/prompt_tokens_details/cache_write_tokens")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize),
+            reasoning_outside_completion: false,
         })
+    }
+
+    /// Token usage from one streamed event, which may be partial (Anthropic's
+    /// input counts in `message_start` and output counts in `message_delta`).
+    /// The stream loop merges successive reports with `Usage::merge`.
+    fn usage_delta_in(&self, body: &Value) -> Option<Usage> {
+        self.usage_in(body)
+    }
+
+    /// Profile-specific preflight count request. `None` keeps the legacy
+    /// `tokenize_request(text)` route (or no counting when `tokenizes` is
+    /// false).
+    fn count_request(
+        &self,
+        _conn: &Connection,
+        _params: &Map<String, Value>,
+        _text: &str,
+        _messages: &[ChatMsg],
+    ) -> Option<CountRequest> {
+        None
+    }
+
+    /// Read a profile-specific count response. Defaults to `parse_token_count`.
+    fn parse_count_response(&self, body: &Value) -> Option<usize> {
+        self.parse_token_count(body)
     }
 
     /// Where the backend lists its models, for kinds that have such a list
@@ -388,6 +558,24 @@ pub trait Provider: Send + Sync {
     fn parse_models(&self, _body: &Value) -> Vec<ModelEntry> {
         Vec::new()
     }
+    /// Optional second catalog request (a path from the connection origin,
+    /// e.g. `/api/v1/models`) whose entries enrich or extend `parse_models`
+    /// by id. Errors are ignored.
+    fn model_extra_source(&self) -> Option<&'static str> {
+        None
+    }
+    /// Models from the `model_extra_source` body, merged into the list by id.
+    fn parse_extra_models(&self, _body: &Value) -> Vec<ModelEntry> {
+        Vec::new()
+    }
+    /// Optional per-model detail request (`POST path {body}`), used to
+    /// enrich list entries with metadata the list route does not carry (for
+    /// example Ollama `/api/show` thinking levels). Errors are ignored.
+    fn model_detail_request(&self, _model: &str) -> Option<(&'static str, Value)> {
+        None
+    }
+    /// Apply one `model_detail_request` response to its model-list entry.
+    fn apply_model_detail(&self, _entry: &mut ModelEntry, _body: &Value) {}
 }
 
 /// Identity of a model list: the server (kind and normalised address) and
@@ -430,46 +618,83 @@ pub struct ModelEntry {
     pub reasoning: Option<bool>,
 }
 
+/// One `{ "supported": true }` capability entry (Anthropic effort levels,
+/// or a plain boolean).
+fn capability_supported(v: &Value) -> bool {
+    v.as_bool() == Some(true) || v.pointer("/supported").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether a capability/tag token names reasoning support.
+fn reasoning_token(s: &str) -> bool {
+    let norm = s.trim().to_ascii_lowercase().replace('-', "_");
+    matches!(
+        norm.as_str(),
+        "reasoning"
+            | "reasoning_effort"
+            | "reasoning_efforts"
+            | "reasoning_effort_levels"
+            | "thinking"
+            | "supports_reasoning"
+            | "supports_thinking"
+    )
+}
+
+/// Capability list (`["reasoning"]`) or object flag map
+/// (`{"tool_use": true, "reasoning": true}`) naming reasoning support.
+fn has_reasoning_feature(v: &Value) -> bool {
+    match v {
+        Value::Array(list) => list.iter().filter_map(Value::as_str).any(reasoning_token),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, val)| reasoning_token(k) && val.as_bool() != Some(false)),
+        _ => false,
+    }
+}
+
 /// The reasoning-effort levels a model-list entry itself declares, under
 /// any of the spellings servers use (`reasoning_efforts`,
-/// `supported_reasoning_efforts`, `reasoning.efforts`, nested under
-/// `capabilities`/`model_info`, or as `{"effort": …}` objects),
-/// normalised (trimmed, lowercased, de-duplicated, order kept).
+/// `supported_reasoning_efforts`, `supported_reasoning_levels`,
+/// `effort.supported_levels`, `reasoning.efforts`, nested under
+/// `capabilities`/`model_info`, capability maps, or `{"effort": …}`
+/// objects), normalised (trimmed, lowercased, de-duplicated, order kept).
 /// `auto` declarations are dropped (omission is the unset state);
 /// `off` is kept: a model declaring it really disables reasoning
 /// when sent `off`, so the selector offers exactly that level.
-pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut take = |arr: &Value| {
-        if let Some(list) = arr.as_array() {
-            for v in list {
-                let raw = v.as_str().map(str::to_string).or_else(|| {
-                    let o = v.as_object()?;
-                    ["effort", "name", "level", "id", "value"]
-                        .iter()
-                        .find_map(|k| o.get(*k).and_then(|x| x.as_str()).map(str::to_string))
-                });
-                if let Some(s) = raw {
-                    let s = s.trim().to_lowercase();
-                    if !s.is_empty() && s != "auto" && !out.contains(&s) {
-                        out.push(s);
-                    }
+fn take_efforts(arr: &Value, out: &mut Vec<String>) {
+    if let Some(list) = arr.as_array() {
+        for v in list {
+            let raw = v.as_str().map(str::to_string).or_else(|| {
+                let o = v.as_object()?;
+                ["effort", "name", "level", "id", "value"]
+                    .iter()
+                    .find_map(|k| o.get(*k).and_then(|x| x.as_str()).map(str::to_string))
+            });
+            if let Some(s) = raw {
+                let s = s.trim().to_lowercase();
+                if !s.is_empty() && s != "auto" && !out.contains(&s) {
+                    out.push(s);
                 }
             }
         }
-    };
+    }
+}
+
+pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     for key in [
         "reasoning_efforts",
         "supported_reasoning_efforts",
+        "supported_reasoning_levels",
         "reasoning_effort_levels",
         "reasoning_levels",
         "effort_levels",
         "supported_efforts",
         "thinking_efforts",
         "thinking_levels",
+        "reasoningEffortOptions",
     ] {
         if let Some(v) = m.get(key) {
-            take(v);
+            take_efforts(v, &mut out);
         }
     }
     for ptr in [
@@ -477,93 +702,228 @@ pub(crate) fn efforts_of(m: &Value) -> Vec<String> {
         "/reasoning/supported_efforts",
         "/reasoning/effort_levels",
         "/reasoning/levels",
-        "/capabilities/reasoning_efforts",
-        "/capabilities/effort_levels",
+        "/reasoning/allowed_options",
+        "/reasoning/reasoningEffortOptions",
+        "/capabilities/reasoning/allowed_options",
+        "/capabilities/reasoning/supported_efforts",
         "/capabilities/reasoning/efforts",
+        "/capabilities/reasoning_efforts",
+        "/capabilities/reasoning_effort",
+        "/capabilities/effort_levels",
+        "/capabilities/effort/supported_levels",
         "/thinking/efforts",
+        "/thinking/values",
         "/model_info/reasoning_efforts",
+        "/model_spec/capabilities/reasoningEffortOptions",
+        "/effort/supported_levels",
+        "/details/supported_reasoning_levels",
     ] {
         if let Some(v) = m.pointer(ptr) {
-            take(v);
+            take_efforts(v, &mut out);
+        }
+    }
+    // Anthropic ModelCapabilities.effort: { supported: bool,
+    // low: {supported: bool}, medium: ..., ... }. Include only the levels
+    // the API marks supported, in the documented low→max order.
+    if let Some(eff) = m
+        .get("capabilities")
+        .and_then(|c| c.get("effort"))
+        .and_then(Value::as_object)
+    {
+        let mut levels: Vec<String> = Vec::new();
+        for lvl in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            if eff.get(lvl).is_some_and(capability_supported) {
+                levels.push(lvl.to_string());
+            }
+        }
+        for (k, v) in eff {
+            if k == "supported" {
+                continue;
+            }
+            let lvl = k.trim().to_lowercase();
+            if !lvl.is_empty() && !levels.contains(&lvl) && capability_supported(v) {
+                levels.push(lvl);
+            }
+        }
+        for lvl in levels {
+            if !out.contains(&lvl) {
+                out.push(lvl);
+            }
+        }
+    }
+    // Vercel AI Gateway: reasoning_options: [{type:"effort", values:[...]},
+    // {type:"budget_tokens", ...}, {type:"toggle", ...}]. Only effort values
+    // belong in the effort selector; toggles/budgets stay provider-specific.
+    if let Some(opts) = m.get("reasoning_options").and_then(|v| v.as_array()) {
+        for opt in opts {
+            if opt.get("type").and_then(|t| t.as_str()) == Some("effort") {
+                if let Some(values) = opt.get("values") {
+                    take_efforts(values, &mut out);
+                }
+            }
         }
     }
     out
 }
 
-/// Whether a model-list entry says the model takes reasoning: its
-/// `supported_parameters` naming `reasoning`/`reasoning_effort`, or a
-/// `capabilities.reasoning` flag. `None` when the entry says neither
-/// way (most OpenAI-style lists).
+/// Whether a model-list entry says the model takes reasoning: explicit
+/// capability flags (`capabilities.reasoning`, `supports_reasoning`,
+/// `supports_thinking`, `thinking`), declared effort metadata, or capability
+/// tags. `None` when the entry says neither way (most OpenAI-style lists).
 pub(crate) fn reasoning_of_entry(m: &Value) -> Option<bool> {
-    if let Some(list) = m.get("supported_parameters").and_then(|v| v.as_array()) {
-        return Some(
-            list.iter()
-                .any(|v| matches!(v.as_str(), Some("reasoning" | "reasoning_effort"))),
-        );
+    // Requesty / Moonshot / explicit boolean flags.
+    for key in [
+        "supports_reasoning",
+        "supportsReasoning",
+        "supports_reasoning_effort",
+        "supportsReasoningEffort",
+    ] {
+        if let Some(b) = m.get(key).and_then(|v| v.as_bool()) {
+            return Some(b);
+        }
     }
-    if let Some(b) = m
-        .pointer("/capabilities/reasoning")
-        .and_then(|v| v.as_bool())
-    {
+    // LM Studio nests the whole reasoning config under capabilities.reasoning;
+    // Mistral / Cerebras expose a boolean there.
+    if let Some(r) = m.pointer("/capabilities/reasoning") {
+        if let Some(b) = r.as_bool() {
+            return Some(b);
+        }
+        if let Some(opts) = r.get("allowed_options").and_then(|v| v.as_array()) {
+            return Some(opts.iter().any(|x| x.as_str() != Some("off")));
+        }
+    }
+    for ptr in [
+        "/capabilities/supportsReasoning",
+        "/model_spec/capabilities/supportsReasoning",
+        "/capabilities/supports_reasoning",
+        "/model_spec/capabilities/supports_reasoning",
+    ] {
+        if let Some(b) = m.pointer(ptr).and_then(|v| v.as_bool()) {
+            return Some(b);
+        }
+    }
+    // NVIDIA NIM / similar boolean controls.
+    if let Some(b) = m.get("supports_thinking").and_then(|v| v.as_bool()) {
         return Some(b);
+    }
+    // Gemini's Model.thinking boolean; Anthropic's capabilities.thinking.
+    if let Some(t) = m.get("thinking") {
+        if let Some(b) = t.as_bool() {
+            return Some(b);
+        }
+    }
+    if let Some(t) = m.pointer("/capabilities/thinking") {
+        if let Some(b) = t.as_bool() {
+            return Some(b);
+        }
+        if let Some(b) = t.pointer("/supported").and_then(Value::as_bool) {
+            return Some(b);
+        }
+    }
+    // xAI: capabilities.reasoning_effort lists accepted values.
+    if let Some(v) = m.pointer("/capabilities/reasoning_effort") {
+        if let Some(arr) = v.as_array() {
+            return Some(!arr.is_empty());
+        }
+    }
+    // Anthropic: capabilities.effort { supported, low:{supported}, ... }.
+    if let Some(eff) = m.pointer("/capabilities/effort") {
+        if let Some(obj) = eff.as_object() {
+            let any_level = obj
+                .iter()
+                .any(|(k, v)| k != "supported" && capability_supported(v));
+            if let Some(supported) = obj.get("supported").and_then(Value::as_bool) {
+                return Some(supported || any_level);
+            }
+            return Some(any_level);
+        }
+    }
+    // DeepSeek / Volcengine: effort.supported_levels.
+    if let Some(arr) = m
+        .pointer("/effort/supported_levels")
+        .and_then(Value::as_array)
+    {
+        return Some(!arr.is_empty());
+    }
+    // Volcengine: features.thinking = { type: "enabled" | "disabled" }.
+    if let Some(t) = m.pointer("/features/thinking") {
+        if let Some(b) = t.as_bool() {
+            return Some(b);
+        }
+        if let Some(kind) = t.get("type").and_then(Value::as_str) {
+            match kind.trim().to_ascii_lowercase().as_str() {
+                "enabled" => return Some(true),
+                "disabled" => return Some(false),
+                _ => {}
+            }
+        }
+    }
+    // OpenRouter-style supported_parameters list: an entry naming reasoning
+    // or declaring effort levels takes reasoning; otherwise it takes none.
+    if let Some(list) = m.get("supported_parameters").and_then(|v| v.as_array()) {
+        let declared = list
+            .iter()
+            .any(|v| matches!(v.as_str(), Some("reasoning" | "reasoning_effort")));
+        if declared || !efforts_of(m).is_empty() {
+            return Some(true);
+        }
+        return Some(false);
+    }
+    if let Some(r) = m.get("reasoning") {
+        if let Some(b) = r.as_bool() {
+            return Some(b);
+        }
+        if r.get("mandatory").and_then(Value::as_bool) == Some(true) {
+            return Some(true);
+        }
+        if r.get("supported_efforts")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        {
+            return Some(true);
+        }
+        if r.get("allowed_options")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|x| x.as_str() != Some("off")))
+        {
+            return Some(true);
+        }
+    }
+    if m.get("reasoning_options")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+    {
+        return Some(true);
+    }
+    // Capability tag lists (Chutes supported_features, Novita features,
+    // DeepInfra metadata.tags, Cohere features, Alibaba capabilities, ...).
+    for ptr in [
+        "/features",
+        "/supported_features",
+        "/tags",
+        "/metadata/tags",
+        "/capabilities",
+    ] {
+        if let Some(v) = m.pointer(ptr) {
+            if has_reasoning_feature(v) {
+                return Some(true);
+            }
+        }
+    }
+    // Any entry that declares effort levels is a reasoning model.
+    if !efforts_of(m).is_empty() {
+        return Some(true);
     }
     None
 }
 
-/// The reasoning-effort levels the selector offers for `model`:
-/// only levels the model is *known* to take — what its fetched list
-/// entry declares, else the documented levels of its family (GPT-5,
-/// Claude, the o-series). An unknown model gets no offered levels:
-/// the selector then holds just its off level plus whatever the user
-/// types manually (Enter on the row). Offering a guessed
-/// low/medium/high to a model that takes none got requests refused,
-/// so the selector offers these levels and no others; `off` is among
-/// them exactly when the model declares it.
-pub fn efforts_for_model(model: &str, entry: Option<&ModelEntry>) -> Vec<String> {
-    if let Some(e) = entry {
-        if !e.efforts.is_empty() {
-            return e.efforts.clone();
-        }
-        // The fetched list says this model takes no reasoning: no
-        // levels to offer (the selector keeps only its off row, plus
-        // manual typing).
-        if e.reasoning == Some(false) {
-            return Vec::new();
-        }
-    }
-    effort_heuristic(model)
-}
-
-/// Documented reasoning-effort levels by model family, for models
-/// whose list entry declares none. Empty for anything unknown.
-fn effort_heuristic(model: &str) -> Vec<String> {
-    let id = model.to_lowercase();
-    let levels = |ss: &[&str]| ss.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-    // GPT-5 family: `minimal` joined at 5, `none`/`xhigh` at 5.1+.
-    if let Some(rest) = id.split("gpt-5").nth(1) {
-        let minor: Option<u32> = rest
-            .strip_prefix('.')
-            .and_then(|r| r.chars().next())
-            .and_then(|c| c.to_digit(10));
-        return if minor.is_some_and(|n| n >= 1) {
-            levels(&["none", "minimal", "low", "medium", "high", "xhigh"])
-        } else {
-            levels(&["minimal", "low", "medium", "high"])
-        };
-    }
-    if id.contains("claude") {
-        return levels(&["low", "medium", "high", "max"]);
-    }
-    // OpenAI's o-series (o1 / o3 / o4 families, vendor prefix allowed).
-    let seg = id.rsplit('/').next().unwrap_or(&id);
-    for fam in ["o1", "o3", "o4"] {
-        if let Some(rest) = seg.strip_prefix(fam) {
-            if rest.is_empty() || !rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                return levels(&["low", "medium", "high"]);
-            }
-        }
-    }
-    Vec::new()
+/// The reasoning-effort levels the selector offers for `model`: exactly the
+/// levels the fetched API model-list metadata declares for that model entry
+/// (`ModelEntry.efforts`), never a hardcoded family guess. When the API does
+/// not expose a list the selector is empty and the user can type a level
+/// manually or leave it unset (the model's own default applies).
+pub fn efforts_for_model(_model: &str, entry: Option<&ModelEntry>) -> Vec<String> {
+    entry.map(|e| e.efforts.clone()).unwrap_or_default()
 }
 
 static LLAMACPP: llamacpp::LlamaCpp = llamacpp::LlamaCpp;
@@ -572,20 +932,30 @@ static CHAT: chatcompletion::Chat = chatcompletion::Chat;
 static OPENROUTER: openrouter::OpenRouter = openrouter::OpenRouter;
 static OLLAMA: ollama::Ollama = ollama::Ollama;
 
-/// Every kind of connection tarpi knows. Add new ones here. The first is the
-/// one the very first `/api` creates.
+/// Every selectable connection kind: the two generic transports (text
+/// completion and chat completion) followed by the 52-profile catalog.
 pub fn providers() -> Vec<&'static dyn Provider> {
-    vec![
-        &LLAMACPP as &'static dyn Provider,
+    let mut out: Vec<&'static dyn Provider> = vec![
         &OPENAI as &'static dyn Provider,
         &CHAT as &'static dyn Provider,
-        &OPENROUTER as &'static dyn Provider,
-        &OLLAMA as &'static dyn Provider,
-    ]
+    ];
+    out.extend_from_slice(catalog::providers());
+    out
 }
 
+/// Resolve a connection kind id. The legacy `llamacpp` / `openrouter` /
+/// `ollama` adapters remain resolvable only for old configs still awaiting
+/// migration and internal harness fixtures; they are no longer selectable.
 pub fn provider(kind: &str) -> Option<&'static dyn Provider> {
-    providers().into_iter().find(|p| p.kind() == kind)
+    providers()
+        .into_iter()
+        .find(|p| p.kind() == kind)
+        .or(match kind {
+            "llamacpp" => Some(&LLAMACPP as &'static dyn Provider),
+            "openrouter" => Some(&OPENROUTER as &'static dyn Provider),
+            "ollama" => Some(&OLLAMA as &'static dyn Provider),
+            _ => None,
+        })
 }
 
 // ------------------------------------------------------------ connections
@@ -673,25 +1043,93 @@ impl Connection {
     }
 }
 
+/// Current `api.yaml` schema. Version 3 marks legacy provider-specific
+/// connections as migrated (`llamacpp`, `ollama`, `openrouter`, known `chat`
+/// URLs) so only the generic text/chat completion kinds remain selectable.
+pub const API_SCHEMA: u32 = 3;
+
 /// `~/.config/tarpi/api.yaml`
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Store {
     /// Name of the connection chats use.
     #[serde(default)]
     pub active: String,
     #[serde(default)]
     pub connections: Vec<Connection>,
+    /// Migration marker, absent in old files (reads as 0).
+    #[serde(default)]
+    pub schema: u32,
+}
+
+impl Default for Store {
+    fn default() -> Store {
+        Store {
+            active: String::new(),
+            connections: Vec::new(),
+            schema: API_SCHEMA,
+        }
+    }
 }
 
 impl Store {
-    /// Read the file for an explicit storage root.
+    /// Read the file for an explicit storage root. Old schema files have
+    /// legacy provider-specific connections migrated once (and saved back);
+    /// new files (schema 2) never re-migrate deliberate legacy choices.
     pub fn load_in(root: &crate::config::StorageRoot) -> Result<Store> {
         let Some(path) = root.api_path() else {
             return Ok(Store::default());
         };
-        Ok(crate::store::SingleFileStore::<Store>::new(path)
+        let mut store = crate::store::SingleFileStore::<Store>::new(path)
             .load()?
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if store.schema < API_SCHEMA {
+            let changed = store.migrate_legacy();
+            store.schema = API_SCHEMA;
+            if changed {
+                let _ = store.save_in(root);
+            }
+        }
+        Ok(store)
+    }
+
+    /// Upgrade old saved connections to catalog/native replacements:
+    /// `llamacpp` → `llamacpp_server`, `ollama` → `ollama_chat`, legacy
+    /// `openrouter` → `openrouter_chat`, and legacy `chat` URLs matching a
+    /// unique OpenAI-Chat catalog profile (BeaverNet, NanoGPT, ...).
+    /// Generic text completion (`openai`), generic custom-URL `chat`
+    /// connections stay as they are.
+    pub fn migrate_legacy(&mut self) -> bool {
+        let mut changed = false;
+        for c in &mut self.connections {
+            let target = match c.kind.as_str() {
+                "llamacpp" => Some("llamacpp_server"),
+                "ollama" => Some("ollama_chat"),
+                "openrouter" => Some("openrouter_chat"),
+                "chat" => catalog::migrate_chat_kind_for_url(&c.url),
+                _ => None,
+            };
+            if let Some(kind) = target {
+                if kind != c.kind && provider(kind).is_some() {
+                    let old = c.kind.clone();
+                    c.kind = kind.to_string();
+                    // Map the few legacy parameter names that changed for
+                    // the catalog OpenAI-compatible profiles.
+                    if matches!(old.as_str(), "llamacpp" | "ollama") {
+                        for (from, to) in [
+                            ("n_predict", "max_tokens"),
+                            ("num_predict", "max_tokens"),
+                            ("repeat_penalty", "repetition_penalty"),
+                        ] {
+                            if let Some(v) = c.params.remove(from) {
+                                c.params.entry(to.to_string()).or_insert(v);
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Read the file; a missing or empty file is an empty store.
@@ -724,17 +1162,25 @@ impl Store {
         let Some(path) = services.root().api_path() else {
             return Ok(Store::default());
         };
-        match services.writer_for(&path).read().await {
+        let mut store: Store = match services.writer_for(&path).read().await {
             Ok(Some(bytes)) => {
                 if bytes.iter().all(|b| b.is_ascii_whitespace()) {
                     return Ok(Store::default());
                 }
                 serde_yaml::from_slice(&bytes)
-                    .with_context(|| format!("parsing {}", path.display()))
+                    .with_context(|| format!("parsing {}", path.display()))?
             }
-            Ok(None) => Ok(Store::default()),
-            Err(e) => Err(anyhow!(e)),
+            Ok(None) => return Ok(Store::default()),
+            Err(e) => return Err(anyhow!(e)),
+        };
+        if store.schema < API_SCHEMA {
+            let changed = store.migrate_legacy();
+            store.schema = API_SCHEMA;
+            if changed {
+                let _ = store.save_async(services).await;
+            }
         }
+        Ok(store)
     }
 
     /// Async facade over `save`, through the file's writer actor.
@@ -1172,15 +1618,37 @@ async fn run_inner(
         .conn
         .provider()
         .ok_or_else(|| anyhow!("unknown connection kind '{}'", req.conn.kind))?;
-    let url = format!("{}{}", req.conn.base(), p.generate_path());
+    let params = req.conn.resolved();
+    let url = p.generate_url(&req.conn, &req.body, req.stream);
     let mut sink = GenSink::new(tx.clone(), id, stats);
     // No overall timeout on generation (long replies); the client's
     // read timeout bounds stream idleness instead.
-    let mut resp = authed(http.post(&url), &req.conn)
+    let mut resp = p
+        .auth(http.post(&url), &req.conn)
         .json(&req.body)
         .send()
         .await
         .with_context(|| format!("could not reach {} at {}", p.label(), req.conn.base()))?;
+
+    // Some gateways reject `stream_options` even though OpenAI-compatible
+    // ones accept it. A 400 is returned before generation starts, so one
+    // retry without the field is safe when the profile marks it optional.
+    if resp.status() == reqwest::StatusCode::BAD_REQUEST
+        && req.stream
+        && req.body.get("stream_options").is_some()
+        && p.retry_without_stream_usage(&params)
+    {
+        let mut retry_body = req.body.clone();
+        if let Some(m) = retry_body.as_object_mut() {
+            m.remove("stream_options");
+        }
+        resp = p
+            .auth(http.post(&url), &req.conn)
+            .json(&retry_body)
+            .send()
+            .await
+            .with_context(|| format!("could not reach {} at {}", p.label(), req.conn.base()))?;
+    }
 
     let status = resp.status();
     if !status.is_success() {
@@ -1212,11 +1680,11 @@ async fn run_inner(
         if out.is_empty() {
             bail!("the model returned an empty response");
         }
-        if req.extract_think {
-            let reason = p.parse_reason_full(&v);
-            if !reason.is_empty() {
-                sink.push(GenEvent::Reason(reason)).await;
-            }
+        // Provider-reported reasoning is always surfaced, whether or not
+        // an RP preset enabled `<think>` splitting for the reply text.
+        let reason = p.parse_reason_full(&v);
+        if !reason.is_empty() {
+            sink.push(GenEvent::Reason(reason)).await;
         }
         let mut guard = LeakGuard::new(&req.stop, &req.guard);
         let mut text = String::new();
@@ -1262,11 +1730,7 @@ async fn run_inner(
 
     // The usage report comes in a chunk of its own after the one that ends
     // the text (and before `[DONE]`), when the request asked for it.
-    let wants_usage = req
-        .body
-        .pointer("/stream_options/include_usage")
-        .and_then(|b| b.as_bool())
-        .unwrap_or(false);
+    let wants_usage = p.stream_usage_expected(&params, &req.body);
     let mut buf: Vec<u8> = Vec::new();
     let mut guard = LeakGuard::new(&req.stop, &req.guard);
     let mut splitter = ThinkSplitter::new();
@@ -1276,6 +1740,7 @@ async fn run_inner(
     let mut held_tokens = 0usize;
     let mut done = false;
     let mut got_usage = false;
+    let mut usage_acc = UsageAccumulator::default();
     // `[DONE]` is the last thing a server says: nothing more to wait for.
     let mut end = false;
     let read: Result<()> = async {
@@ -1303,9 +1768,9 @@ async fn run_inner(
             while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
                 let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
                 let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-                if let Some(u) = usage_of_line(p, &line) {
+                if let Some(u) = usage_delta_of_line(p, &line) {
                     got_usage = true;
-                    sink.send_now(GenEvent::Usage(u)).await;
+                    usage_acc.merge(u);
                 }
                 if line.strip_prefix("data:").map(str::trim) == Some("[DONE]") {
                     end = true;
@@ -1375,8 +1840,9 @@ async fn run_inner(
         }
         if !buf.is_empty() {
             let line = String::from_utf8_lossy(&buf).trim().to_string();
-            if let Some(u) = usage_of_line(p, &line) {
-                sink.send_now(GenEvent::Usage(u)).await;
+            if let Some(u) = usage_delta_of_line(p, &line) {
+                got_usage = true;
+                usage_acc.merge(u);
             }
             if !done {
                 for piece in p.parse_stream_line_pieces(&line) {
@@ -1419,6 +1885,11 @@ async fn run_inner(
                         _ => {}
                     }
                 }
+            }
+        }
+        if got_usage {
+            if let Some(u) = usage_acc.finish() {
+                sink.send_now(GenEvent::Usage(u)).await;
             }
         }
         Ok::<(), anyhow::Error>(())
@@ -1568,13 +2039,15 @@ const USAGE_WAIT: Duration = Duration::from_secs(3);
 /// The usage report in one line of a streamed reply: `data: {...}` (server-sent
 /// events), or a bare `{...}` for a server that streams one JSON object per
 /// line (Ollama).
-fn usage_of_line(p: &dyn Provider, line: &str) -> Option<Usage> {
+/// One streamed usage event (possibly partial). The stream loop merges these
+/// with `Usage::merge` and emits one `GenEvent::Usage` when the stream ends.
+fn usage_delta_of_line(p: &dyn Provider, line: &str) -> Option<Usage> {
     let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
     if !payload.starts_with('{') {
         return None;
     }
     let v: Value = serde_json::from_str(payload).ok()?;
-    p.usage_in(&v)
+    p.usage_delta_in(&v)
 }
 
 /// Ask the backend whether it is up and what it has loaded.
@@ -1588,7 +2061,8 @@ pub async fn probe(http: &reqwest::Client, c: &Connection) -> Result<Info> {
     let mut last: Option<anyhow::Error> = None;
     for path in p.info_paths() {
         let url = format!("{}{}", c.base(), path);
-        let resp = match authed(http.get(&url), c)
+        let resp = match p
+            .auth(http.get(&url), c)
             .timeout(Duration::from_secs(10))
             .send()
             .await
@@ -1632,7 +2106,7 @@ pub async fn list_models(http: &reqwest::Client, c: &Connection) -> Result<Vec<M
     }
     let url = format!("{}{}", c.base(), src.path);
     let rb = http.get(&url).timeout(Duration::from_secs(20));
-    let rb = if src.needs_key { authed(rb, c) } else { rb };
+    let rb = if src.needs_key { p.auth(rb, c) } else { rb };
     let resp = rb
         .send()
         .await
@@ -1654,11 +2128,95 @@ pub async fn list_models(http: &reqwest::Client, c: &Connection) -> Result<Vec<M
     }
     let v: Value = serde_json::from_str(&text)
         .with_context(|| format!("unexpected response: {}", short(&text, 120)))?;
-    let list = p.parse_models(&v);
+    let mut list = p.parse_models(&v);
     if list.is_empty() {
         bail!("the model list is empty");
     }
+    // Some catalogs split model ids from their per-model metadata (Z.ai:
+    // `/api/paas/v4/models` lists ids, `/api/v1/models` carries reasoning
+    // levels and context). Fetch the extra catalog and merge it by id; a
+    // failure leaves the primary list usable.
+    if let Some(path) = p.model_extra_source() {
+        let base = c.base();
+        let origin = match base.split_once("://") {
+            Some((scheme, rest)) => {
+                let host = rest.split('/').next().unwrap_or(rest);
+                format!("{scheme}://{host}")
+            }
+            None => base,
+        };
+        let rb = http
+            .get(format!("{origin}{path}"))
+            .timeout(Duration::from_secs(20));
+        let rb = p.auth(rb, c);
+        if let Ok(resp) = rb.send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    merge_models(&mut list, p.parse_extra_models(&body));
+                }
+            }
+        }
+    }
+    // Some servers publish reasoning levels per model on a separate detail
+    // endpoint (Ollama `/api/show`). Enrich only entries that need it; a
+    // failed detail request leaves the list usable.
+    if list
+        .iter()
+        .any(|e| e.efforts.is_empty() && e.reasoning.is_none())
+    {
+        for entry in &mut list {
+            if !entry.efforts.is_empty() || entry.reasoning.is_some() {
+                continue;
+            }
+            let Some((path, body)) = p.model_detail_request(&entry.id) else {
+                break;
+            };
+            let url = format!("{}{}", c.base(), path);
+            let rb = http.post(&url).timeout(Duration::from_secs(5)).json(&body);
+            let rb = p.auth(rb, c);
+            let Ok(resp) = rb.send().await else { continue };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(detail) = resp.json::<Value>().await else {
+                continue;
+            };
+            p.apply_model_detail(entry, &detail);
+        }
+    }
     Ok(list)
+}
+
+/// Merge entries from an extra catalog into the primary list by id, keeping
+/// the primary entry's values and filling only what it lacked.
+fn merge_models(list: &mut Vec<ModelEntry>, extra: Vec<ModelEntry>) {
+    for e in extra {
+        if e.id.is_empty() {
+            continue;
+        }
+        if let Some(existing) = list.iter_mut().find(|x| x.id == e.id) {
+            if existing.name.is_empty() {
+                existing.name = e.name;
+            }
+            if existing.context.is_none() {
+                existing.context = e.context;
+            }
+            if existing.max_output.is_none() {
+                existing.max_output = e.max_output;
+            }
+            if existing.price.is_empty() {
+                existing.price = e.price;
+            }
+            if existing.efforts.is_empty() {
+                existing.efforts = e.efforts;
+            }
+            if existing.reasoning.is_none() {
+                existing.reasoning = e.reasoning;
+            }
+        } else {
+            list.push(e);
+        }
+    }
 }
 
 /// `tarpi connect` (without `--local-api`): the host of the machine that runs
@@ -1718,25 +2276,27 @@ pub fn set_remote_tokenizer(rpc: crate::connect::Rpc) {
     let _ = REMOTE_TOKENIZER.set(rpc);
 }
 
-/// Exact token count of `text` from the backend's own tokenizer (the serving
-/// machine's, under `tarpi connect`).
+/// Exact token count of raw `text` from the backend's own tokenizer (the
+/// serving machine's, under `tarpi connect`). Kept for callers that only
+/// have the rendered prompt (serve/connect RPC); local UI counting uses
+/// [`count_tokens_for`] so providers with structured-message counting get
+/// the real chat payload.
 pub async fn count_tokens(http: &reqwest::Client, c: &Connection, text: &str) -> Result<usize> {
-    if let Some(rpc) = REMOTE_TOKENIZER.get() {
-        if let Some(n) = rpc.tokenize(text, &c.name).await? {
-            return Ok(n);
-        }
-    }
-    let p = c
-        .provider()
-        .ok_or_else(|| anyhow!("unknown connection kind '{}'", c.kind))?;
-    if !p.tokenizes(&c.resolved()) {
-        bail!("{} has no token counting switched on (see /api)", p.label());
-    }
-    let (path, body) = p.tokenize_request(text);
+    count_tokens_for(http, c, text, &[]).await
+}
+
+async fn send_count_request(
+    http: &reqwest::Client,
+    c: &Connection,
+    p: &dyn Provider,
+    path: &str,
+    body: &Value,
+) -> Result<usize> {
     let url = format!("{}{}", c.base(), path);
-    let resp = authed(http.post(&url), c)
+    let resp = p
+        .auth(http.post(&url), c)
         .timeout(Duration::from_secs(60))
-        .json(&body)
+        .json(body)
         .send()
         .await
         .with_context(|| format!("POST {}", url))?;
@@ -1747,8 +2307,37 @@ pub async fn count_tokens(http: &reqwest::Client, c: &Connection, text: &str) ->
     }
     let v: Value =
         serde_json::from_str(&text).with_context(|| format!("invalid JSON from {}", url))?;
-    p.parse_token_count(&v)
+    p.parse_count_response(&v)
         .ok_or_else(|| anyhow!("{} gave no token count", url))
+}
+
+/// Exact token count for a prompt. Prefers a profile's structured count
+/// request (messages rendered with the provider's chat template), then falls
+/// back to the legacy text `/tokenize` route, then to the serving machine's
+/// tokenizer under `tarpi connect`.
+pub async fn count_tokens_for(
+    http: &reqwest::Client,
+    c: &Connection,
+    text: &str,
+    messages: &[ChatMsg],
+) -> Result<usize> {
+    let p = c
+        .provider()
+        .ok_or_else(|| anyhow!("unknown connection kind '{}'", c.kind))?;
+    let params = c.resolved();
+    if let Some(req) = p.count_request(c, &params, text, messages) {
+        return send_count_request(http, c, p, &req.path, &req.body).await;
+    }
+    if let Some(rpc) = REMOTE_TOKENIZER.get() {
+        if let Some(n) = rpc.tokenize(text, &c.name).await? {
+            return Ok(n);
+        }
+    }
+    if !p.tokenizes(&params) {
+        bail!("{} has no token counting switched on (see /api)", p.label());
+    }
+    let (path, body) = p.tokenize_request(text);
+    send_count_request(http, c, p, path, &body).await
 }
 
 #[cfg(test)]
@@ -1808,26 +2397,32 @@ mod usage_line_tests {
     #[test]
     fn usage_is_read_from_sse_lines_and_from_bare_json_lines() {
         let sse = "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}";
-        let u = usage_of_line(&openai::OpenAi, sse).unwrap();
+        let u = usage_delta_of_line(&openai::OpenAi, sse).unwrap();
         assert_eq!((u.prompt_tokens, u.completion_tokens), (10, 2));
         // a server that streams one JSON object per line (Ollama)
         let bare = "{\"response\":\"\",\"done\":true,\"prompt_eval_count\":812,\"eval_count\":40}";
-        let u = usage_of_line(&ollama::Ollama, bare).unwrap();
+        let u = usage_delta_of_line(&ollama::Ollama, bare).unwrap();
         assert_eq!((u.prompt_tokens, u.completion_tokens), (812, 40));
         // lines with no report
-        assert!(usage_of_line(&ollama::Ollama, "{\"response\":\"Hi\",\"done\":false}").is_none());
-        assert!(usage_of_line(&openai::OpenAi, "data: [DONE]").is_none());
-        assert!(usage_of_line(&openai::OpenAi, ": keep-alive").is_none());
-        assert!(usage_of_line(&openai::OpenAi, "").is_none());
+        assert!(
+            usage_delta_of_line(&ollama::Ollama, "{\"response\":\"Hi\",\"done\":false}").is_none()
+        );
+        assert!(usage_delta_of_line(&openai::OpenAi, "data: [DONE]").is_none());
+        assert!(usage_delta_of_line(&openai::OpenAi, ": keep-alive").is_none());
+        assert!(usage_delta_of_line(&openai::OpenAi, "").is_none());
     }
 
     #[test]
     fn every_kind_is_found_by_its_id() {
-        for k in ["llamacpp", "openai", "chat", "openrouter", "ollama"] {
+        for k in ["openai", "chat"] {
             assert_eq!(provider(k).map(|p| p.kind()), Some(k));
         }
-        // the first one is what the very first `/api` creates
-        assert_eq!(providers()[0].kind(), "llamacpp");
+        // Hidden legacy adapters still resolve for old configs/tests.
+        for k in ["llamacpp", "openrouter", "ollama"] {
+            assert_eq!(provider(k).map(|p| p.kind()), Some(k));
+        }
+        assert_eq!(providers()[0].kind(), "openai");
+        assert_eq!(providers()[1].kind(), "chat");
     }
 
     #[test]
@@ -1913,7 +2508,131 @@ mod single_file_contract_tests {
         let sample = Store {
             active: "local".into(),
             connections: vec![c],
+            schema: API_SCHEMA,
         };
         crate::store::contract::single_file_contract(&dir.join("api.yaml"), sample);
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_chat_and_openrouter_urls_migrate_once_to_catalog_profiles() {
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-create-migrate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let legacy = "active: nanogpt
+connections:
+- name: beaverai
+  kind: chat
+  url: https://net.beaverai.org/v1
+  api_key: k-beaver
+  params:
+    model: iamroot/vllm8002-vision/Qwen4-35B-A3B-Heavy-Deckard
+    reasoning_effort: low
+- name: nanogpt
+  kind: chat
+  url: https://api.nano-gpt.com/api/v1
+  api_key: k-nano
+  params:
+    model: dealignai/qwen4-35b-a3b-abliterated
+    reasoning_effort: off
+- name: sandbase
+  kind: chat
+  url: https://api.sandbase.ai/v1
+  api_key: k-sand
+- name: openrouter
+  kind: openrouter
+  url: https://openrouter.ai/api
+  api_key: k-or
+- name: generic_text
+  kind: openai
+  url: https://api.openai.com/v1
+  api_key: k-text
+- name: local
+  kind: llamacpp
+  url: http://127.0.0.1:8888
+  params:
+    n_predict: 16384
+    repeat_penalty: 1.05
+- name: old-ollama
+  kind: ollama
+  url: http://127.0.0.1:11434
+  params:
+    num_predict: 512
+";
+        std::fs::write(dir.join("api.yaml"), legacy).unwrap();
+        let store = Store::load_in(&root).unwrap();
+        assert_eq!(store.schema, API_SCHEMA);
+        assert_eq!(store.active, "nanogpt");
+        let kinds: Vec<(&str, &str)> = store
+            .connections
+            .iter()
+            .map(|c| (c.name.as_str(), c.kind.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("beaverai", "beavernet"),
+                ("nanogpt", "nanogpt"),
+                ("sandbase", "chat"),
+                ("openrouter", "openrouter_chat"),
+                ("generic_text", "openai"),
+                ("local", "llamacpp_server"),
+                ("old-ollama", "ollama_chat"),
+            ]
+        );
+        assert_eq!(
+            store.connections[0].params.get("model"),
+            Some(&Value::String(
+                "iamroot/vllm8002-vision/Qwen4-35B-A3B-Heavy-Deckard".into()
+            ))
+        );
+        assert_eq!(
+            store.connections[0].params.get("reasoning_effort"),
+            Some(&Value::String("low".into()))
+        );
+        assert_eq!(store.connections[0].api_key, "k-beaver");
+        let llama = store
+            .connections
+            .iter()
+            .find(|c| c.name == "local")
+            .unwrap();
+        assert_eq!(llama.params.get("max_tokens"), Some(&json!(16384)));
+        assert!(llama.params.get("n_predict").is_none());
+        assert_eq!(llama.params.get("repetition_penalty"), Some(&json!(1.05)));
+        let ollama = store
+            .connections
+            .iter()
+            .find(|c| c.name == "old-ollama")
+            .unwrap();
+        assert_eq!(ollama.params.get("max_tokens"), Some(&json!(512)));
+        let saved = std::fs::read_to_string(dir.join("api.yaml")).unwrap();
+        assert!(saved.contains("schema: 3"), "{saved}");
+        assert!(saved.contains("kind: beavernet"), "{saved}");
+        assert!(saved.contains("kind: openrouter_chat"), "{saved}");
+        assert!(saved.contains("kind: llamacpp_server"), "{saved}");
+        assert!(saved.contains("kind: ollama_chat"), "{saved}");
+        assert!(saved.contains("kind: chat"), "{saved}");
+
+        // A schema-2 file keeps deliberate legacy choices (generic chat/text
+        // completion still works for a catalog-known URL too).
+        let mut intentional = Store::default();
+        let mut c = Connection::new("chat", "deliberate").unwrap();
+        c.url = "https://net.beaverai.org/v1".into();
+        intentional.active = c.name.clone();
+        intentional.connections.push(c);
+        let mut or = Connection::new("openrouter", "old-style").unwrap();
+        or.url = "https://openrouter.ai/api".into();
+        intentional.connections.push(or);
+        intentional.save_in(&root).unwrap();
+        let loaded = Store::load_in(&root).unwrap();
+        assert_eq!(loaded.schema, API_SCHEMA);
+        assert_eq!(loaded.connections[0].kind, "chat");
+        assert_eq!(loaded.connections[1].kind, "openrouter");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

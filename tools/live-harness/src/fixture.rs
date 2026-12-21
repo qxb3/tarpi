@@ -112,7 +112,7 @@ pub fn write_fixture(xdg: &Path, messages: usize) {
     // An API connection keeps the "no connection" hint off the status row.
     write(
         &cfg.join("api.yaml"),
-        "active: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:8080/v1\n    api_key: sk-harness\n    params:\n      model: gpt-4o-mini\n",
+        "schema: 3\nactive: openai\nconnections:\n  - name: openai\n    kind: openai\n    url: http://127.0.0.1:8080/v1\n    api_key: sk-harness\n    params:\n      model: gpt-4o-mini\n",
     );
     write(
         &cfg.join("persona/user.yaml"),
@@ -225,7 +225,44 @@ pub fn write_api(
     write(
         &cfg.join("api.yaml"),
         &format!(
-            "active: {name}\nconnections:\n  - name: {name}\n    kind: {k}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{key}'\n{params}"
+            "schema: 3\nactive: {name}\nconnections:\n  - name: {name}\n    kind: {k}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{key}'\n{params}"
+        ),
+    );
+}
+
+/// Write an `api.yaml` for a catalog profile (kind id = profile id). Used by
+/// the catalog live-harness scenarios; legacy `write_api` stays unchanged.
+pub fn write_catalog_api(
+    cfg: &Path,
+    kind: &str,
+    port: u16,
+    api_key: &str,
+    extra_params: &str,
+    model: Option<&str>,
+    url_path: &str,
+) {
+    let model_line = match model {
+        Some(m) => format!("model: {m}\n"),
+        None => String::new(),
+    };
+    let extra: String = if extra_params.trim().is_empty() {
+        String::new()
+    } else {
+        extra_params
+            .trim()
+            .lines()
+            .map(|l| format!("      {l}\n"))
+            .collect()
+    };
+    let params = if model_line.is_empty() && extra.is_empty() {
+        "    params: {}\n".to_string()
+    } else {
+        format!("    params:\n      {model_line}{extra}")
+    };
+    write(
+        &cfg.join("api.yaml"),
+        &format!(
+            "schema: 3\nactive: {kind}\nconnections:\n  - name: {kind}\n    kind: {kind}\n    url: http://127.0.0.1:{port}{url_path}\n    api_key: '{api_key}'\n{params}"
         ),
     );
 }

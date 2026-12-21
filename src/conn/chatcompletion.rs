@@ -30,7 +30,7 @@ impl Provider for Chat {
     }
 
     fn label(&self) -> &'static str {
-        "Chat completions"
+        "Generic chat completion"
     }
 
     fn default_url(&self) -> &'static str {
@@ -387,38 +387,28 @@ mod tests {
     }
 
     #[test]
-    fn effort_levels_follow_the_model() {
+    fn effort_levels_come_only_from_api_model_metadata() {
         use super::super::{efforts_for_model, ModelEntry};
-        // Declared levels win over heuristics.
+        // Declared API levels win; there are no hardcoded family guesses.
         let declared = ModelEntry {
             id: "x".into(),
             efforts: vec!["low".into(), "high".into()],
             ..Default::default()
         };
         assert_eq!(efforts_for_model("gpt-5", Some(&declared)), ["low", "high"]);
-        // Known families by id.
-        assert_eq!(
-            efforts_for_model("openai/gpt-5", None),
-            ["minimal", "low", "medium", "high"]
-        );
-        assert_eq!(
-            efforts_for_model("openai/gpt-5.1-chat", None),
-            ["none", "minimal", "low", "medium", "high", "xhigh"]
-        );
-        assert_eq!(
-            efforts_for_model("anthropic/claude-sonnet-4", None),
-            ["low", "medium", "high", "max"]
-        );
-        // Unknown models offer no guessed levels (manual typing in
-        // /api covers them); the o-series keeps its documented three.
-        assert!(
-            efforts_for_model("some/local-model", None).is_empty(),
-            "an unknown model gets no offered levels"
-        );
-        assert_eq!(
-            efforts_for_model("openai/o3-mini", None),
-            ["low", "medium", "high"]
-        );
+        for model in [
+            "openai/gpt-5",
+            "openai/gpt-5.1-chat",
+            "anthropic/claude-sonnet-4",
+            "qwen4-35b-a3b-abliterated",
+            "openai/o3-mini",
+            "some/local-model",
+        ] {
+            assert!(
+                efforts_for_model(model, None).is_empty(),
+                "{model} must not get guessed levels without API metadata"
+            );
+        }
         // The list parsers pick up declared levels where servers spell them.
         let body = json!({"data": [
             {"id": "a", "reasoning_efforts": ["Low", "HIGH", "low"]},
@@ -432,8 +422,8 @@ mod tests {
         assert_eq!(l[2].efforts, ["max"]);
         assert_eq!(l[3].efforts, ["low", "high", "max"]);
         // Fetched `supported_parameters` gates the selector: naming
-        // `reasoning` enables it (levels by id heuristic when none are
-        // declared), omitting it means the model takes no effort at all.
+        // `reasoning` enables it; with no declared levels it still offers
+        // no guessed ladder (manual typing only).
         let body = json!({"data": [
             {"id": "r1", "supported_parameters": ["temperature", "reasoning"]},
             {"id": "plain", "supported_parameters": ["temperature", "top_p"]}
@@ -443,7 +433,7 @@ mod tests {
         assert_eq!(l[1].reasoning, Some(false));
         assert!(
             efforts_for_model("r1", Some(&l[0])).is_empty(),
-            "reasoning declared but no levels and no known family: manual typing only"
+            "reasoning declared but no levels: manual typing only"
         );
         assert!(
             efforts_for_model("plain", Some(&l[1])).is_empty(),

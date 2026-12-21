@@ -2145,14 +2145,13 @@ pub fn sc_api_models_per_connection() {
         "new connection kind picker opens",
     );
     s.key("Down");
-    s.key("Down");
     check(
         wait_until(Duration::from_secs(3), || {
             selected_line(&s)
-                .map(|l| l.contains("Chat completions"))
+                .map(|l| l.contains("Generic chat completion"))
                 .unwrap_or(false)
         }),
-        "Chat completions kind selected",
+        "Generic chat completion kind selected",
     );
     s.key("Enter");
     check(

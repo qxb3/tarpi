@@ -35,3 +35,40 @@ Run just the fine-grained interaction matrix:
 Those scenarios check both the rendered control (value/knob/toggle/selection)
 and the file or prompt written behind it. The Voyage preset used by the
 `preset:*` scenarios is bundled at `tools/live-harness/fixtures/Voyage-Universal-v6.0.2.json`, so the full suite needs no file in `~/Downloads`.
+
+## provider probe harness
+
+`provider_probe` is an env-gated real-network probe for the provider catalog
+(`src/provider_probe.rs`), plus `provider_probe_selftest` for offline checks
+against the catalog mocks.
+
+Without `TARPI_LIVE_PROBES` the probe scenario is a no-op skip. With it, each
+selected profile that has a key (hosted) and a model configured sends a tiny
+streaming prompt, records accepted/rejected reasoning fields, the observed
+trace field, usage object keys, stream-usage placement and the profile's
+preflight count response, then writes Markdown + JSON reports under
+`target/live-harness/` (or `TARPI_LIVE_REPORT`). API keys, prompts, raw
+provider responses and token ids are never written; only statuses, HTTP codes,
+field names/key paths and numeric counts. Profiles with default placeholder
+URLs (Azure, Databricks, Cloudflare) need a URL override.
+
+```sh
+# Offline self-test (always safe, runs in the full suite):
+cargo run -p live-harness --release -- --no-build provider_probe_selftest
+
+# Env-gated real probes:
+export TARPI_LIVE_PROBES=xai,anthropic        # or all / hosted / local
+export TARPI_LIVE_KEY_XAI=... TARPI_LIVE_MODEL_XAI=grok-...
+export TARPI_LIVE_KEY_ANTHROPIC=... TARPI_LIVE_MODEL_ANTHROPIC=claude-...
+# Optional per-profile overrides:
+# export TARPI_LIVE_URL_XAI=https://api.x.ai
+# export TARPI_LIVE_EFFORT_XAI=low
+# Shared: TARPI_LIVE_TIMEOUT_MS=60000 TARPI_LIVE_REPORT=...
+cargo run -p live-harness --release -- --no-build provider_probe
+```
+
+Env variable suffixes are the profile id uppercased with non-alphanumerics
+replaced by `_`: `TARPI_LIVE_KEY_<ID>`, `TARPI_LIVE_MODEL_<ID>`,
+`TARPI_LIVE_URL_<ID>`, `TARPI_LIVE_EFFORT_<ID>`. The report format, observation
+columns and checked-in mock-backed verification table live in
+[`docs/LIVE_PROBES.md`](../../docs/LIVE_PROBES.md).

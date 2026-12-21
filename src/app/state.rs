@@ -223,6 +223,8 @@ impl ConfigState {
 pub struct StatsState {
     tokens: tokens::Counter,
     prompt_text: String,
+    /// Structured chat messages for the same prompt (empty for text kinds).
+    prompt_messages: Vec<crate::prompt::ChatMsg>,
     prompt_fp: Option<u64>,
     /// Last fully built `/prompt` preview for its input key (semantic matches
     /// included), so reopening it is instant.
@@ -236,6 +238,7 @@ impl StatsState {
         StatsState {
             tokens: tokens::Counter::new(services),
             prompt_text: String::new(),
+            prompt_messages: Vec::new(),
             prompt_fp: None,
             prompt_preview: None,
             stats: ChatStats::default(),
@@ -256,9 +259,10 @@ impl StatsState {
         (self.prompt_fp == Some(fp)).then_some(self.prompt_text.as_str())
     }
 
-    pub fn store_prompt(&mut self, fp: u64, text: String) {
+    pub fn store_prompt(&mut self, fp: u64, text: String, messages: Vec<crate::prompt::ChatMsg>) {
         self.prompt_fp = Some(fp);
         self.prompt_text = text;
+        self.prompt_messages = messages;
     }
 
     /// The cached `/prompt` preview for `key`, when its inputs have not moved.
@@ -301,7 +305,8 @@ impl StatsState {
     }
 
     pub fn request(&self, backend: Option<&tokens::Backend>, cpt: f32) -> tokens::Totals {
-        self.tokens.request(backend, &self.prompt_text, cpt)
+        self.tokens
+            .request(backend, &self.prompt_text, &self.prompt_messages, cpt)
     }
 
     pub fn take_error(&self) -> Option<String> {
@@ -1181,7 +1186,7 @@ mod tests {
         let mut s = StatsState::new(services());
         assert!(s.recount_due(Duration::from_millis(400)));
         assert_eq!(s.prompt_for(7), None);
-        s.store_prompt(7, "the prompt".into());
+        s.store_prompt(7, "the prompt".into(), Vec::new());
         assert_eq!(s.prompt_for(7), Some("the prompt"));
         assert_eq!(s.prompt_for(8), None);
         s.invalidate_prompt();

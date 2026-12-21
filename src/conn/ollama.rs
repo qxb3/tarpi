@@ -160,6 +160,9 @@ impl Provider for Ollama {
             p("keep_alive", "Keep model loaded", G_ADV,
               "How long Ollama keeps the model in memory after a reply: 5m, 1h, -1 (for ever), 0 (unload at once). Empty = Ollama's own setting (5m).",
               ParamKind::Text { default: "" }),
+            p("reasoning_effort", "Thinking", G_ADV,
+              "Maps to Ollama's top-level `think`: `off` disables, `on` enables, or a model-defined level string (see `/api/show`). Empty sends nothing; Extra request fields can still override.",
+              ParamKind::Text { default: "" }),
             p("extra_options", "Extra options", G_ADV,
               "A JSON object merged into the request's `options`, e.g. {\"num_gpu\": 20, \"mirostat\": 2}. For settings this list does not have.",
               ParamKind::Text { default: "" }),
@@ -348,6 +351,17 @@ impl Provider for Ollama {
         }
         m.insert("options".to_string(), Value::Object(o));
 
+        // Canonical `reasoning_effort` maps to Ollama's top-level `think`.
+        let think = text_of(&val("reasoning_effort")).trim().to_lowercase();
+        if !think.is_empty() && think != "auto" {
+            let wire = match think.as_str() {
+                "off" | "none" | "disabled" | "false" => json!(false),
+                "on" | "enabled" | "true" => json!(true),
+                other => json!(other),
+            };
+            m.insert("think".to_string(), wire);
+        }
+
         if let Ok(Value::Object(extra)) =
             serde_json::from_str::<Value>(text_of(&val("extra_body")).trim())
         {
@@ -361,33 +375,57 @@ impl Provider for Ollama {
     }
 
     fn parse_stream_line(&self, line: &str) -> Piece {
+        self.parse_stream_line_pieces(line)
+            .into_iter()
+            .next()
+            .unwrap_or(Piece::Skip)
+    }
+
+    fn parse_stream_line_pieces(&self, line: &str) -> Vec<Piece> {
         // One JSON object per line; anything else is not of interest.
         let line = line.trim();
         if !line.starts_with('{') {
-            return Piece::Skip;
+            return vec![Piece::Skip];
         }
         let v: Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(_) => return Piece::Skip,
+            Err(_) => return vec![Piece::Skip],
         };
         if let Some(e) = self.error_in(&v) {
-            return Piece::Error(e);
+            return vec![Piece::Error(e)];
+        }
+        let mut out = Vec::new();
+        // Ollama returns thinking in a top-level `thinking` field, separately
+        // from `response`, both streaming and whole.
+        let thought = v.get("thinking").and_then(|t| t.as_str()).unwrap_or("");
+        if !thought.is_empty() {
+            out.push(Piece::Reason(thought.to_string()));
         }
         let text = v.get("response").and_then(|t| t.as_str()).unwrap_or("");
         if !text.is_empty() {
-            return Piece::Text(text.to_string());
+            out.push(Piece::Text(text.to_string()));
         }
-        // The last object: no more text, `done`, and the token counts.
-        if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
-            return Piece::Done;
+        if out.is_empty() {
+            // The last object: no more text, `done`, and the token counts.
+            if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
+                return vec![Piece::Done];
+            }
+            return vec![Piece::Skip];
         }
-        Piece::Skip
+        out
     }
 
     fn parse_full(&self, body: &Value) -> Option<String> {
         body.get("response")
             .and_then(|c| c.as_str())
             .map(|s| s.to_string())
+    }
+
+    fn parse_reason_full(&self, body: &Value) -> String {
+        body.get("thinking")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_string()
     }
 
     fn error_in(&self, body: &Value) -> Option<String> {
@@ -419,6 +457,11 @@ impl Provider for Ollama {
         Some(Usage {
             prompt_tokens: prompt,
             completion_tokens: completion,
+            cached_tokens: body
+                .get("prompt_eval_cached_count")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as usize),
+            ..Usage::default()
         })
     }
 
@@ -471,6 +514,46 @@ impl Provider for Ollama {
 
     fn parse_token_count(&self, _body: &Value) -> Option<usize> {
         None
+    }
+
+    fn model_detail_request(&self, model: &str) -> Option<(&'static str, Value)> {
+        Some(("/api/show", json!({ "model": model })))
+    }
+
+    fn apply_model_detail(&self, entry: &mut ModelEntry, body: &Value) {
+        // Ollama documents `/api/show` thinking levels as
+        // `thinking: {values: [...], default: ...}`; some versions only
+        // advertise `capabilities: ["thinking"]`. `efforts_of` already
+        // reads `thinking.values` under any of the usual spellings.
+        let mut efforts = super::efforts_of(body);
+        if efforts.is_empty() {
+            if let Some(def) = body
+                .pointer("/thinking/default")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .map(str::to_lowercase)
+                .filter(|s| !s.is_empty() && s != "auto")
+            {
+                efforts.push(def);
+            }
+        }
+        if !efforts.is_empty() {
+            entry.efforts = efforts;
+            entry.reasoning = Some(true);
+            return;
+        }
+        let thinking_cap = body
+            .get("capabilities")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().any(|c| c.as_str() == Some("thinking")))
+            .unwrap_or(false);
+        let thinking_obj = body
+            .get("thinking")
+            .map(|v| v.is_object() || v.as_bool() == Some(true))
+            .unwrap_or(false);
+        if thinking_cap || thinking_obj {
+            entry.reasoning = Some(true);
+        }
     }
 
     fn model_source(&self) -> Option<ModelSource> {
@@ -903,5 +986,161 @@ mod tests {
                 assert!(default >= min && default <= max, "{}", d.key);
             }
         }
+    }
+    #[test]
+    fn thinking_and_cache_counts_are_parsed() {
+        let l = Ollama;
+        let pieces = l
+            .parse_stream_line_pieces("{\"thinking\":\"step 1\",\"response\":\"\",\"done\":false}");
+        assert!(matches!(&pieces[0], Piece::Reason(t) if t == "step 1"));
+        let pieces = l.parse_stream_line_pieces("{\"response\":\"answer\",\"done\":false}");
+        assert!(matches!(&pieces[0], Piece::Text(t) if t == "answer"));
+        // Both fields in one chunk keep their order.
+        let pieces =
+            l.parse_stream_line_pieces("{\"thinking\":\"why\",\"response\":\"ok\",\"done\":false}");
+        assert!(matches!(&pieces[0], Piece::Reason(t) if t == "why"));
+        assert!(matches!(&pieces[1], Piece::Text(t) if t == "ok"));
+        // Whole reply: top-level thinking plus response.
+        let full = json!({"response": "visible", "thinking": "hidden", "done": true});
+        assert_eq!(Ollama.parse_full(&full).as_deref(), Some("visible"));
+        assert_eq!(Ollama.parse_reason_full(&full), "hidden");
+        assert_eq!(Ollama.parse_reason_full(&json!({"response": "x"})), "");
+        // Cached prompt tokens are preserved when Ollama reports them.
+        let u = Ollama
+            .usage_in(&json!({"done": true, "prompt_eval_count": 100, "prompt_eval_cached_count": 40, "eval_count": 5}))
+            .unwrap();
+        assert_eq!(u.cached_tokens, Some(40));
+        assert_eq!(u.accounted_total(), 105);
+    }
+
+    #[test]
+    fn canonical_reasoning_effort_maps_to_ollama_think() {
+        let mut p = Map::new();
+        p.insert("reasoning_effort".into(), json!("off"));
+        assert_eq!(Ollama.build_body(&p, "x", &[])["think"], false);
+        p.insert("reasoning_effort".into(), json!("on"));
+        assert_eq!(Ollama.build_body(&p, "x", &[])["think"], true);
+        p.insert("reasoning_effort".into(), json!("high"));
+        assert_eq!(Ollama.build_body(&p, "x", &[])["think"], "high");
+        p.insert("reasoning_effort".into(), json!("auto"));
+        assert!(Ollama.build_body(&p, "x", &[]).get("think").is_none());
+        // extra_body still wins over the canonical setting.
+        p.insert("extra_body".into(), json!("{\"think\": false}"));
+        assert_eq!(Ollama.build_body(&p, "x", &[])["think"], false);
+    }
+    #[test]
+    fn show_details_supply_thinking_levels_and_capability() {
+        let mut entry = ModelEntry {
+            id: "qwen3:32b".into(),
+            ..ModelEntry::default()
+        };
+        assert_eq!(
+            Ollama.model_detail_request("qwen3:32b"),
+            Some(("/api/show", json!({"model": "qwen3:32b"})))
+        );
+        Ollama.apply_model_detail(
+            &mut entry,
+            &json!({
+                "capabilities": ["completion", "thinking"],
+                "thinking": {"values": ["Low", "medium", "high"], "default": "medium"}
+            }),
+        );
+        assert_eq!(entry.efforts, ["low", "medium", "high"]);
+        assert_eq!(entry.reasoning, Some(true));
+
+        // Default-only metadata still yields one selectable level.
+        let mut entry = ModelEntry {
+            id: "m".into(),
+            ..ModelEntry::default()
+        };
+        Ollama.apply_model_detail(&mut entry, &json!({"thinking": {"default": "High"}}));
+        assert_eq!(entry.efforts, ["high"]);
+        assert_eq!(entry.reasoning, Some(true));
+
+        // Only the capability flag: reasoning is known, levels stay unset.
+        let mut entry = ModelEntry {
+            id: "m".into(),
+            ..ModelEntry::default()
+        };
+        Ollama.apply_model_detail(
+            &mut entry,
+            &json!({"capabilities": ["completion", "thinking"]}),
+        );
+        assert!(entry.efforts.is_empty());
+        assert_eq!(entry.reasoning, Some(true));
+
+        // A non-thinking model is left untouched (no false claim).
+        let mut entry = ModelEntry {
+            id: "plain".into(),
+            ..ModelEntry::default()
+        };
+        Ollama.apply_model_detail(&mut entry, &json!({"capabilities": ["completion"]}));
+        assert!(entry.efforts.is_empty());
+        assert_eq!(entry.reasoning, None);
+    }
+
+    #[tokio::test]
+    async fn list_models_fetches_show_details_for_ollama() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for i in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf);
+                    if let Some(pos) = text.find("\r\n\r\n") {
+                        let len: usize = text[..pos]
+                            .lines()
+                            .find_map(|l| {
+                                let lower = l.to_lowercase();
+                                lower
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= pos + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                let first = text.lines().next().unwrap_or("").to_string();
+                paths.push(text.clone());
+                let body = if i == 0 {
+                    r#"{"models":[{"name":"qwen3:32b","size":1}]}"#.to_string()
+                } else {
+                    r#"{"capabilities":["completion","thinking"],"thinking":{"values":["low","high"],"default":"high"}}"#.to_string()
+                };
+                let _ = first;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+            paths
+        });
+        let mut c = crate::conn::Connection::new("ollama", "local").unwrap();
+        c.url = format!("http://127.0.0.1:{port}");
+        let http = super::super::build_client().unwrap();
+        let list = super::super::list_models(&http, &c).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "qwen3:32b");
+        assert_eq!(list[0].efforts, ["low", "high"]);
+        assert_eq!(list[0].reasoning, Some(true));
+        let reqs = server.await.unwrap();
+        assert!(reqs[0].starts_with("GET /api/tags"), "{}", reqs[0]);
+        assert!(reqs[1].starts_with("POST /api/show"), "{}", reqs[1]);
+        assert!(reqs[1].contains("\"model\":\"qwen3:32b\""), "{}", reqs[1]);
     }
 }

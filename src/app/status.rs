@@ -133,7 +133,10 @@ impl App {
     /// The complete prompt for the current chat as text: system prompt,
     /// character card, persona, examples, formatting and all messages. Not
     /// trimmed to the context window, so the count is the full total.
-    pub(super) fn full_prompt_text(&self) -> String {
+    /// The complete prompt as text plus its structured chat messages (empty
+    /// for text-completion kinds). Keeping both lets the token actor ask
+    /// profiles with message-count endpoints for an exact template-aware count.
+    pub(super) fn full_prompt_payload(&self) -> (String, Vec<crate::prompt::ChatMsg>) {
         // A chars-per-token this large keeps the history trimming from cutting anything.
         const NO_TRIM: f32 = textgen::NO_TRIM;
         let history = self.chat_session.chat.messages();
@@ -144,7 +147,7 @@ impl App {
         // the bare history.
         match config.api.main_api.as_str() {
             "textgenerationwebui" => {
-                textgen::build_prompt(&textgen::TgArgs {
+                let built = textgen::build_prompt(&textgen::TgArgs {
                     config,
                     ch: &self.chat_session.character,
                     user_name: self.runtime.config.user_name(),
@@ -177,10 +180,13 @@ impl App {
                     global_variables: self.runtime.config.global_variables().to_vec(),
                     dry_run: true,
                     empty_send: false,
-                })
-                .prompt
+                });
+                (built.prompt, built.messages)
             }
-            _ => history.iter().map(chat::mes).collect::<Vec<_>>().join("\n"),
+            _ => (
+                history.iter().map(chat::mes).collect::<Vec<_>>().join("\n"),
+                Vec::new(),
+            ),
         }
     }
 
@@ -204,8 +210,8 @@ impl App {
         }
         let fp = self.prompt_fingerprint();
         if self.runtime.metrics.prompt_for(fp).is_none() {
-            let text = self.full_prompt_text();
-            self.runtime.metrics.store_prompt(fp, text);
+            let (text, messages) = self.full_prompt_payload();
+            self.runtime.metrics.store_prompt(fp, text, messages);
         } else if self.runtime.metrics.exact_recent() {
             self.runtime.metrics.touch();
             return;

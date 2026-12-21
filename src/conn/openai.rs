@@ -31,9 +31,21 @@ impl OpenAi {
     /// declares it. Enter types a custom level when the fetched list
     /// declares none.
     pub(crate) fn reasoning_effort_param() -> ParamDef {
-        p("reasoning_effort", "Reasoning effort", G_ADV,
-          "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model itself declares; `off` appears only when the model offers it, and sends `off`. Unset sends nothing, so the model's own default applies. Enter types a custom level.",
-          ParamKind::Text { default: "" })
+        Self::reasoning_effort_param_with_help(
+            "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model itself declares; `off` appears only when the model offers it, and sends `off`. Unset sends nothing, so the model's own default applies. Enter types a custom level.",
+        )
+    }
+
+    /// Same setting with provider-profile help text (the reasoning wire shape
+    /// differs between provider families).
+    pub(crate) fn reasoning_effort_param_with_help(help: &'static str) -> ParamDef {
+        p(
+            "reasoning_effort",
+            "Reasoning effort",
+            G_ADV,
+            help,
+            ParamKind::Text { default: "" },
+        )
     }
 
     /// The request body both OpenAI-shaped kinds send: `field` (`prompt` for
@@ -180,7 +192,7 @@ impl Provider for OpenAi {
     }
 
     fn label(&self) -> &'static str {
-        "OpenAI-compatible"
+        "Generic text completion"
     }
 
     fn default_url(&self) -> &'static str {

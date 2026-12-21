@@ -103,13 +103,53 @@ pub(crate) fn reasoning_of(container: &Value) -> String {
     if let Some(parts) = container.get("content").and_then(|c| c.as_array()) {
         for part in parts {
             let ty = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if ty == "thinking" || ty == "reasoning" {
-                for key in ["thinking", "text", "content", "reasoning"] {
-                    if let Some(s) = part.get(key).and_then(|v| v.as_str()) {
-                        out.push_str(s);
-                        break;
+            let thought = part.get("thought").and_then(|v| v.as_bool()) == Some(true);
+            if ty == "thinking" || ty == "reasoning" || thought {
+                let before = out.len();
+                match part.get("thinking") {
+                    Some(Value::String(s)) => out.push_str(s),
+                    Some(Value::Array(inner)) => {
+                        // Mistral: {"type":"thinking","thinking":[{"type":"text","text":"..."}]}
+                        for chunk in inner {
+                            if let Some(s) = chunk
+                                .get("text")
+                                .or_else(|| chunk.get("thinking"))
+                                .and_then(|v| v.as_str())
+                            {
+                                out.push_str(s);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if out.len() == before {
+                    for key in ["text", "content", "reasoning"] {
+                        if let Some(s) = part.get(key).and_then(|v| v.as_str()) {
+                            out.push_str(s);
+                            break;
+                        }
                     }
                 }
+            }
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    // OpenRouter / interleaved-thinking gateways: structured reasoning blocks
+    // are a fallback only when no plain display string was present, so a
+    // response carrying both does not render twice.
+    if let Some(details) = container
+        .get("reasoning_details")
+        .and_then(|v| v.as_array())
+    {
+        for d in details {
+            if let Some(s) = d
+                .get("text")
+                .or_else(|| d.get("summary"))
+                .and_then(|v| v.as_str())
+            {
+                out.push_str(s);
             }
         }
     }
@@ -216,6 +256,12 @@ pub(crate) fn context_of(m: &Value) -> Option<i64> {
         "/meta/n_ctx_train",
         "/meta/n_ctx",
         "/details/context_length",
+        "/context_size",
+        "/metadata/context_length",
+        "/info/contextLength",
+        "/model_spec/availableContextTokens",
+        "/limits/max_context_length",
+        "/dmr/context_window",
     ] {
         if let Some(n) = m.pointer(ptr).and_then(positive_count) {
             return Some(n);
@@ -238,6 +284,10 @@ pub(crate) fn max_output_of(m: &Value) -> Option<i64> {
         "/limits/max_output_tokens",
         "/limits/max_completion_tokens",
         "/capabilities/max_output_tokens",
+        "/max_output_length",
+        "/metadata/max_tokens",
+        "/info/outputMax",
+        "/model_spec/maxCompletionTokens",
         "/max_tokens",
         "/limits/max_tokens",
         "/capabilities/max_tokens",
@@ -258,7 +308,13 @@ pub(crate) fn model_entries(
     context: impl Fn(&Value) -> Option<i64>,
     price: impl Fn(&Value) -> String,
 ) -> Vec<ModelEntry> {
-    let Some(list) = body.get("data").and_then(|d| d.as_array()) else {
+    // Most OpenAI-compatible lists wrap entries in `data`; a few (Together's
+    // `/v1/models`) return the array directly.
+    let Some(list) = body
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| body.as_array())
+    else {
         return Vec::new();
     };
     list.iter()

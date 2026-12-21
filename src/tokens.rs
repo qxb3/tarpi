@@ -73,10 +73,15 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn text_key(backend: u64, text: &str) -> u64 {
+fn text_key(backend: u64, payload: &crate::conn::PromptPayload) -> u64 {
     let mut h = DefaultHasher::new();
     backend.hash(&mut h);
-    text.hash(&mut h);
+    payload.text.hash(&mut h);
+    // Chat kinds with the same rendered text but different role boundaries
+    // must not share a cached exact count.
+    serde_json::to_string(&payload.messages)
+        .unwrap_or_default()
+        .hash(&mut h);
     h.finish()
 }
 
@@ -84,7 +89,7 @@ fn text_key(backend: u64, text: &str) -> u64 {
 #[derive(Clone)]
 struct TokenJob {
     hash: u64,
-    text: String,
+    payload: crate::conn::PromptPayload,
     backend: Backend,
 }
 
@@ -131,7 +136,13 @@ impl Counter {
     /// current count: exact from the cache, else the estimate. Never
     /// waits for the network or spawns work per call — the actor is
     /// spawned once, lazily, from the first async context.
-    pub fn request(&self, backend: Option<&Backend>, text: &str, cpt: f32) -> Totals {
+    pub fn request(
+        &self,
+        backend: Option<&Backend>,
+        text: &str,
+        messages: &[crate::prompt::ChatMsg],
+        cpt: f32,
+    ) -> Totals {
         // A panicked actor surfaces once (edge or poll) and may restart
         // on the next push.
         {
@@ -179,7 +190,11 @@ impl Counter {
             };
         };
         let key = b.key();
-        let h = text_key(key, text);
+        let payload = crate::conn::PromptPayload {
+            text: text.to_string(),
+            messages: messages.to_vec(),
+        };
+        let h = text_key(key, &payload);
         let send = {
             let mut st = lock(&self.state);
             if let Some(&n) = st.counts.get(&h) {
@@ -205,7 +220,7 @@ impl Counter {
         if send {
             let _ = self.input_tx.send_replace(Some(TokenJob {
                 hash: h,
-                text: text.to_string(),
+                payload,
                 backend: b.clone(),
             }));
             self.ensure_actor();
@@ -268,7 +283,15 @@ impl Counter {
                     .acquire(crate::services::Lane::Prompt, &services.stats)
                     .await;
                 let res = match &job.backend.conn {
-                    Some(c) => crate::conn::count_tokens(&services.http, c, &job.text).await,
+                    Some(c) => {
+                        crate::conn::count_tokens_for(
+                            &services.http,
+                            c,
+                            &job.payload.text,
+                            &job.payload.messages,
+                        )
+                        .await
+                    }
                     None => Err(anyhow::anyhow!("no API connection")),
                 };
                 last_done = Some(job.hash);
@@ -322,7 +345,7 @@ mod tests {
             conn: None, // nothing can count: the actor fails once, then backs off
         };
         for _ in 0..3 {
-            let t = counter.request(Some(&backend), "hello prompt", 3.2);
+            let t = counter.request(Some(&backend), "hello prompt", &[], 3.2);
             assert!(!t.exact);
         }
         let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -338,5 +361,33 @@ mod tests {
         assert!(again.is_err(), "no duplicate error edge");
         // With an inbox attached, the poll path stays quiet.
         assert!(counter.take_error().is_none());
+    }
+    #[test]
+    fn cache_key_includes_structured_messages() {
+        use crate::conn::PromptPayload;
+        use crate::prompt::ChatMsg;
+        let msg = |role: &str, content: &str| ChatMsg {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: None,
+        };
+        let plain = PromptPayload {
+            text: "Hello".into(),
+            messages: Vec::new(),
+        };
+        let user = PromptPayload {
+            text: "Hello".into(),
+            messages: vec![msg("user", "Hello")],
+        };
+        let system = PromptPayload {
+            text: "Hello".into(),
+            messages: vec![msg("system", "Hello")],
+        };
+        let a = text_key(1, &plain);
+        let b = text_key(1, &user);
+        let c = text_key(1, &system);
+        assert_ne!(a, b, "structured messages change the cache identity");
+        assert_ne!(b, c, "role boundaries change the cache identity");
+        assert_eq!(b, text_key(1, &user), "same payload is stable");
     }
 }

@@ -703,9 +703,7 @@ impl App {
                 // reply is: that is the chat's size, as the backend counts it.
                 // (A summary pass is about other text.)
                 if self.runtime.jobs.pending().is_some_and(|p| !p.summary) {
-                    self.runtime
-                        .jobs
-                        .set_reported_pending(u.prompt_tokens + u.completion_tokens);
+                    self.runtime.jobs.set_reported_pending(u.accounted_total());
                 }
             }
             GenEvent::Done => self.end_generation(Outcome::Done).await,

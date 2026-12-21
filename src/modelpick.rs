@@ -686,10 +686,11 @@ pub(crate) fn apply_model_choice(
         let effort = if raw == "auto" { String::new() } else { raw };
         let knows_model = entry.is_some_and(|e| !e.efforts.is_empty() || e.reasoning.is_some());
         let no_reasoning = entry.and_then(|e| e.reasoning) == Some(false);
+        let has_level_list = entry.is_some_and(|e| !e.efforts.is_empty());
         if !effort.is_empty()
             && entry.is_some()
             && knows_model
-            && (no_reasoning || !offered.contains(&effort))
+            && (no_reasoning || (has_level_list && !offered.contains(&effort)))
         {
             let default = ed.default_value();
             if default.as_str() == Some("") {
@@ -871,6 +872,20 @@ mod tests {
             Some(&Value::String("high".into()))
         );
         assert_eq!(msg, "model set to mystery");
+        // API says reasoning is supported but publishes no allowed-level
+        // list: keep the user's typed level instead of clearing it.
+        let mut c4 = chat_conn("old-model");
+        c4.set("reasoning_effort", Value::String("custom".into()));
+        let knows_no_levels = ModelEntry {
+            id: "no-list".into(),
+            reasoning: Some(true),
+            ..ModelEntry::default()
+        };
+        apply_model_choice(&mut c4, "no-list", Some(&knows_no_levels));
+        assert_eq!(
+            c4.params.get("reasoning_effort"),
+            Some(&Value::String("custom".into()))
+        );
     }
 
     fn temp_services(tag: &str) -> (Arc<Services>, std::path::PathBuf, StorageRoot) {

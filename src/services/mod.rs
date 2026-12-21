@@ -578,6 +578,7 @@ mod tests {
         let mut initial = Store {
             active: "mock".into(),
             connections: vec![Connection::new("chat", "mock").unwrap()],
+            schema: crate::conn::API_SCHEMA,
         };
         initial.connections[0].set("model", serde_json::json!("old"));
         initial.save_in(&root).unwrap();

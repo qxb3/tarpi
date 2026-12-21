@@ -575,6 +575,33 @@ pub fn sc_backend_ollama() {
         jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Ollama local reply.",
         "reply persisted",
     );
+    // Opening /api fetches the model list and enriches Ollama entries with
+    // /api/show thinking levels.
+    type_line(&s, "/api");
+    check(
+        s.wait_for_any(&["Ollama", "mock-ollama"], "/api opens for ollama")
+            .is_some(),
+        "/api opens on the Ollama connection",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            mock.paths().iter().any(|p| p == "/api/show")
+        }),
+        "Ollama model list enrichment posts /api/show",
+    );
+    let show_bodies = gen_bodies(&mock, "/api/show");
+    check(
+        show_bodies
+            .last()
+            .and_then(|b| b.get("model").and_then(|v| v.as_str()))
+            == Some("mock-ollama:latest"),
+        "Ollama /api/show asks for the configured model's thinking levels",
+    );
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back after ollama api"),
+        "leaving /api returns to the Ollama chat",
+    );
     s.stop();
 }
 
@@ -630,6 +657,981 @@ pub fn sc_backend_unreachable() {
         s.wait_exit(Duration::from_secs(5)) == Some(0),
         "/quit still exits cleanly",
     );
+    s.stop();
+}
+
+fn launch_catalog(
+    tag: &str,
+    mock: &Arc<MockServer>,
+    kind: &str,
+    api_key: &str,
+    extra_params: &str,
+    model: Option<&str>,
+) -> (Sess, PathBuf) {
+    let (xdg, cfg) = make_xdg(tag, 6, None::<fn(&Path)>);
+    fixture::write_catalog_api(&cfg, kind, mock.port(), api_key, extra_params, model, "");
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
+    s.wait_splash();
+    (s, cfg)
+}
+
+fn catalog_reasoning_persisted(cfg: &Path, needle: &str) -> bool {
+    last_assistant(cfg, "Tarpi", "Tarpi01")
+        .pointer("/extra/reasoning")
+        .and_then(|v| v.as_str())
+        .map(|r| r.contains(needle))
+        .unwrap_or(false)
+}
+
+fn status_shows_exact(s: &Sess, value: &str) -> bool {
+    let text = s.text();
+    text.contains(&format!("{value} tokens")) && !text.contains(&format!("~{value}"))
+}
+
+/// xAI catalog profile: flat reasoning_effort policy, `reasoning` alias trace,
+/// `stream_options.include_usage`, and authoritative total_tokens arithmetic
+/// (total 1476 includes separately reported reasoning; prompt+completion is
+/// only 1339, so a wrong recomputation would surface in the status row).
+pub fn sc_backend_catalog_xai() {
+    let mock = MockServer::start("catalog-openai", 5);
+    mock.set_scripted(vec!["xAI catalog reply.".into()]);
+    mock.set_reasons(vec!["xAI hidden thought".into()]);
+    mock.set_reasoning_field("reasoning");
+    mock.set_usage(json!({
+        "prompt_tokens": 1269,
+        "completion_tokens": 70,
+        "total_tokens": 1476,
+        "completion_tokens_details": {"reasoning_tokens": 137},
+        "prompt_tokens_details": {"cached_tokens": 1152}
+    }));
+    let (s, cfg) = launch_catalog(
+        "catxai",
+        &mock,
+        "xai",
+        "xai-key",
+        "reasoning_effort: high\n",
+        Some("grok-test"),
+    );
+    type_line(&s, "hello xai");
+    check(
+        s.wait_for("xAI catalog reply", "catalog xai reply"),
+        "xAI catalog reply streams to the screen",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "xAI catalog reply."
+        }),
+        "xAI catalog reply persisted",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            catalog_reasoning_persisted(&cfg, "xAI hidden thought")
+        }),
+        "provider reasoning from `reasoning` alias persisted",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    check(
+        bodies.len() == 1,
+        &format!("one xAI chat request sent ({})", bodies.len()),
+    );
+    if let Some(body) = bodies.last() {
+        check(
+            jstr(body, "reasoning_effort") == "high",
+            "xAI request sends flat reasoning_effort=high",
+        );
+        check(
+            body.pointer("/stream_options/include_usage") == Some(&json!(true)),
+            "xAI streamed request asks for usage",
+        );
+        check(
+            body.get("messages").and_then(|m| m.as_array()).is_some(),
+            "xAI request uses chat messages",
+        );
+    }
+    check(
+        mock.requests().iter().any(|r| {
+            r.path == "/v1/chat/completions"
+                && r.headers
+                    .get("authorization")
+                    .map(|v| v == "Bearer xai-key")
+                    .unwrap_or(false)
+        }),
+        "xAI bearer auth header sent",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            status_shows_exact(&s, "1,476")
+        }),
+        "status row shows authoritative xAI total 1,476 tokens (not 1,339)",
+    );
+    s.stop();
+}
+
+/// Anthropic native Messages: adaptive thinking + output_config, `x-api-key`
+/// and version headers, split streamed usage merged into one report, and
+/// opt-in structured `/v1/messages/count_tokens` preflight count.
+pub fn sc_backend_catalog_anthropic() {
+    let mock = MockServer::start("catalog-anthropic", 5);
+    mock.set_scripted(vec!["Anthropic catalog reply.".into()]);
+    mock.set_reasons(vec!["Anthropic hidden thought".into()]);
+    let (s, cfg) = launch_catalog(
+        "catanthropic",
+        &mock,
+        "anthropic",
+        "sk-ant-harness",
+        "use_tokenizer: true\nreasoning_effort: high\n",
+        Some("claude-test"),
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            mock.paths()
+                .iter()
+                .any(|p| p == "/v1/messages/count_tokens")
+        }),
+        "Anthropic preflight count hits /v1/messages/count_tokens",
+    );
+    let counts = gen_bodies(&mock, "/v1/messages/count_tokens");
+    check(
+        counts.len() == 1
+            && jstr(&counts[0], "model") == "claude-test"
+            && counts[0]
+                .get("messages")
+                .and_then(|m| m.as_array())
+                .is_some(),
+        "Anthropic count body carries model + structured messages",
+    );
+    if let Some(body) = counts.last() {
+        check(
+            body.get("system")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty()),
+            "Anthropic count body carries top-level system",
+        );
+    }
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "321")),
+        "Anthropic count response (321) is shown exact",
+    );
+    type_line(&s, "hello claude");
+    check(
+        s.wait_for("Anthropic catalog reply", "catalog anthropic reply"),
+        "Anthropic native streamed reply lands",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Anthropic catalog reply."
+        }),
+        "Anthropic reply persisted",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            catalog_reasoning_persisted(&cfg, "Anthropic hidden thought")
+        }),
+        "Anthropic thinking delta persisted as reasoning",
+    );
+    let bodies = gen_bodies(&mock, "/v1/messages");
+    check(
+        bodies.len() == 1,
+        &format!("one Anthropic native request sent ({})", bodies.len()),
+    );
+    if let Some(body) = bodies.last() {
+        check(
+            body.get("thinking") == Some(&json!({"type": "adaptive"}))
+                && body.pointer("/output_config/effort") == Some(&json!("high")),
+            "Anthropic request uses adaptive thinking + output_config.effort",
+        );
+        check(
+            body.get("system").is_some()
+                && body.pointer("/messages/0/role").and_then(|v| v.as_str()) != Some("system"),
+            "Anthropic request lifts system out of messages",
+        );
+    }
+    check(
+        mock.requests().iter().any(|r| {
+            r.path == "/v1/messages"
+                && r.headers
+                    .get("x-api-key")
+                    .map(|v| v == "sk-ant-harness")
+                    .unwrap_or(false)
+                && r.headers.contains_key("anthropic-version")
+        }),
+        "Anthropic auth uses x-api-key + anthropic-version",
+    );
+    // input 100 + cache read 50 + cache write 10 + output 20 = 180.
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "180")),
+        "status row shows merged Anthropic stream usage total 180",
+    );
+    s.stop();
+}
+
+/// Gemini native generateContent stream: x-goog-api-key, thinkingConfig,
+/// thought-flagged parts, usageMetadata total (including thoughts) and
+/// opt-in `:countTokens` preflight count.
+pub fn sc_backend_catalog_gemini() {
+    let mock = MockServer::start("catalog-gemini", 5);
+    mock.set_scripted(vec!["Gemini catalog reply.".into()]);
+    mock.set_reasons(vec!["Gemini hidden thought".into()]);
+    let (s, cfg) = launch_catalog(
+        "catgemini",
+        &mock,
+        "gemini",
+        "g-key",
+        "use_tokenizer: true\nreasoning_effort: high\n",
+        Some("gemini-test"),
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            mock.paths()
+                .iter()
+                .any(|p| p == "/v1beta/models/gemini-test:countTokens")
+        }),
+        "Gemini preflight count hits :countTokens",
+    );
+    let counts = gen_bodies(&mock, "/v1beta/models/gemini-test:countTokens");
+    check(
+        counts.len() == 1
+            && counts[0]
+                .get("contents")
+                .and_then(|c| c.as_array())
+                .is_some()
+            && counts[0]
+                .pointer("/systemInstruction/parts/0/text")
+                .is_some(),
+        "Gemini count body has native contents + systemInstruction",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "222")),
+        "Gemini count response (222) is shown exact",
+    );
+    type_line(&s, "hello gemini");
+    check(
+        s.wait_for("Gemini catalog reply", "catalog gemini reply"),
+        "Gemini native streamed reply lands",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Gemini catalog reply."
+        }),
+        "Gemini reply persisted",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            catalog_reasoning_persisted(&cfg, "Gemini hidden thought")
+        }),
+        "Gemini thought-flagged part persisted as reasoning",
+    );
+    let bodies = gen_bodies(&mock, "/v1beta/models/gemini-test:streamGenerateContent");
+    check(
+        bodies.len() == 1,
+        &format!("one Gemini native stream request sent ({})", bodies.len()),
+    );
+    if let Some(body) = bodies.last() {
+        check(
+            body.pointer("/generationConfig/thinkingConfig/thinkingLevel") == Some(&json!("high"))
+                && body.pointer("/generationConfig/thinkingConfig/includeThoughts")
+                    == Some(&json!(true)),
+            "Gemini request maps effort to thinkingConfig.thinkingLevel + includeThoughts",
+        );
+    }
+    check(
+        mock.requests().iter().any(|r| {
+            r.path == "/v1beta/models/gemini-test:streamGenerateContent"
+                && r.headers
+                    .get("x-goog-api-key")
+                    .map(|v| v == "g-key")
+                    .unwrap_or(false)
+        }),
+        "Gemini auth uses x-goog-api-key",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "9")),
+        "status row shows Gemini usageMetadata total 9 (incl. thoughts)",
+    );
+    s.stop();
+}
+
+/// Cohere v2 native chat stream: thinking toggle, content-delta
+/// thinking/text, message-end usage and `/v1/tokenize` preflight count.
+pub fn sc_backend_catalog_cohere() {
+    let mock = MockServer::start("catalog-cohere", 5);
+    mock.set_scripted(vec!["Cohere catalog reply.".into()]);
+    mock.set_reasons(vec!["Cohere hidden thought".into()]);
+    let (s, cfg) = launch_catalog(
+        "catcohere",
+        &mock,
+        "cohere",
+        "co-key",
+        "use_tokenizer: true\nreasoning_effort: high\n",
+        Some("command-test"),
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            mock.paths().iter().any(|p| p == "/v1/tokenize")
+        }),
+        "Cohere preflight count hits /v1/tokenize",
+    );
+    let counts = gen_bodies(&mock, "/v1/tokenize");
+    check(
+        counts
+            .last()
+            .map(|b| jstr(b, "model") == "command-test" && !jstr(b, "text").is_empty())
+            .unwrap_or(false),
+        "Cohere tokenize body sends model + prompt text",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "5")),
+        "Cohere tokenize response (5) is shown exact",
+    );
+    type_line(&s, "hello cohere");
+    check(
+        s.wait_for("Cohere catalog reply", "catalog cohere reply"),
+        "Cohere native streamed reply lands",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Cohere catalog reply."
+        }),
+        "Cohere reply persisted",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            catalog_reasoning_persisted(&cfg, "Cohere hidden thought")
+        }),
+        "Cohere content-delta thinking persisted as reasoning",
+    );
+    let bodies = gen_bodies(&mock, "/v2/chat");
+    check(
+        bodies.len() == 1,
+        &format!("one Cohere native request sent ({})", bodies.len()),
+    );
+    if let Some(body) = bodies.last() {
+        check(
+            body.pointer("/thinking/type").and_then(|v| v.as_str()) == Some("enabled"),
+            "Cohere request enables thinking",
+        );
+    }
+    check(
+        mock.requests().iter().any(|r| {
+            r.path == "/v2/chat"
+                && r.headers
+                    .get("authorization")
+                    .map(|v| v == "Bearer co-key")
+                    .unwrap_or(false)
+        }),
+        "Cohere bearer auth header sent",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "10")),
+        "status row shows Cohere message-end usage total 10",
+    );
+    s.stop();
+}
+
+/// OptionalRetry stream-usage policy: Hugging Face rejects a request carrying
+/// stream_options with a pre-stream 400; tarpi retries once without the field
+/// and the reply/usage arrive normally.
+pub fn sc_backend_catalog_retry() {
+    let mock = MockServer::start("catalog-openai", 5);
+    mock.set_scripted(vec!["HF retry reply.".into()]);
+    mock.set_reasons(vec!["HF hidden thought".into()]);
+    mock.fail_first_stream_options();
+    let (s, cfg) = launch_catalog(
+        "catretry",
+        &mock,
+        "huggingface",
+        "hf_test",
+        "reasoning_effort: medium\n",
+        Some("mock-model"),
+    );
+    type_line(&s, "hello huggingface");
+    check(
+        s.wait_for("HF retry reply", "catalog retry reply"),
+        "reply lands after one stream_options retry",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "HF retry reply."
+        }),
+        "retried reply persisted",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            catalog_reasoning_persisted(&cfg, "HF hidden thought")
+        }),
+        "retried stream still delivers reasoning",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    check(
+        bodies.len() == 2,
+        &format!("first request + one retry sent ({})", bodies.len()),
+    );
+    if bodies.len() == 2 {
+        check(
+            bodies[0].get("stream_options").is_some(),
+            "first attempt includes stream_options",
+        );
+        check(
+            bodies[1].get("stream_options").is_none(),
+            "retry omits stream_options",
+        );
+        check(
+            jstr(&bodies[1], "reasoning_effort") == "medium" && bodies[1].get("messages").is_some(),
+            "retry preserves reasoning + messages",
+        );
+    }
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "15")),
+        "retried stream usage total 15 is shown exact",
+    );
+    s.stop();
+}
+
+/// Local catalog profile (llama.cpp server): preflight counting is on by
+/// default, uses `/tokenize` without the hosted opt-in, and response usage
+/// stays exact.
+pub fn sc_backend_catalog_local() {
+    let mock = MockServer::start("catalog-openai", 5);
+    mock.set_scripted(vec!["Local catalog reply.".into()]);
+    let (s, cfg) = launch_catalog(
+        "catlocal",
+        &mock,
+        "llamacpp_server",
+        "",
+        "",
+        Some("mock-model"),
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            mock.paths().iter().any(|p| p == "/tokenize")
+        }),
+        "local catalog profile auto-enables /tokenize counting",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "42")),
+        "local /tokenize count (42) is shown exact before any reply",
+    );
+    type_line(&s, "hello local catalog");
+    check(
+        s.wait_for("Local catalog reply", "local catalog reply"),
+        "local catalog reply lands",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Local catalog reply."
+        }),
+        "local catalog reply persisted",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    check(
+        bodies.len() == 1
+            && bodies[0].pointer("/stream_options/include_usage") == Some(&json!(true)),
+        "local catalog chat request asks for stream usage",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || status_shows_exact(&s, "15")),
+        "local catalog usage total 15 is shown exact",
+    );
+    s.stop();
+}
+
+/// `/api` provider catalog picker: 50+ entries, filter, Esc cancel, Enter
+/// adds a profile with its default URL and saves it to api.yaml.
+/// Env-gated real-network provider probe. Without `TARPI_LIVE_PROBES` this
+/// scenario is a no-op skip; with it, profiles that have credentials + model
+/// env vars are probed and a Markdown + JSON observation report is written.
+pub fn sc_provider_probe() {
+    use crate::provider_probe as pp;
+    use std::collections::HashMap;
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let profiles = match pp::requested_profiles(&env) {
+        Ok(None) => {
+            check(
+                true,
+                "live provider probes skipped (set TARPI_LIVE_PROBES=xai,anthropic or all; see tools/live-harness/README.md)",
+            );
+            return;
+        }
+        Err(e) => {
+            check(false, &format!("TARPI_LIVE_PROBES invalid: {e}"));
+            return;
+        }
+        Ok(Some(v)) => v,
+    };
+    let mut targets = Vec::new();
+    let mut observations = Vec::new();
+    for profile in profiles {
+        match pp::resolve_target(profile, &env) {
+            pp::TargetResolution::Run(t) => targets.push(t),
+            pp::TargetResolution::Skip(reason) => {
+                let model_key = format!("TARPI_LIVE_MODEL_{}", pp::env_suffix(profile.id));
+                let model = env.get(&model_key).cloned().unwrap_or_default();
+                observations.push(pp::ProbeObservation::skipped(profile, &model, &reason));
+            }
+        }
+    }
+    if !targets.is_empty() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("build probe runtime");
+        observations.extend(rt.block_on(pp::probe_targets(&targets)));
+    }
+    let date = pp::today_utc();
+    let md = pp::markdown_report(&date, &observations);
+    let js = pp::json_report(&date, &observations);
+    let base = std::env::var_os("TARPI_LIVE_REPORT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fixture::root().join("target/live-harness/provider-probe-report.md"));
+    let (md_path, json_path) = match pp::write_reports(&base, &md, &js) {
+        Ok(paths) => {
+            check(
+                true,
+                &format!("live probe report written: {}", paths.0.display()),
+            );
+            check(
+                true,
+                &format!("live probe JSON written: {}", paths.1.display()),
+            );
+            paths
+        }
+        Err(e) => {
+            check(false, &format!("could not write live probe report: {e}"));
+            return;
+        }
+    };
+    let secrets: Vec<String> = env
+        .iter()
+        .filter(|(k, _)| k.starts_with("TARPI_LIVE_KEY_"))
+        .map(|(_, v)| v.clone())
+        .filter(|v| v.trim().len() >= 4)
+        .collect();
+    let md_on_disk = std::fs::read_to_string(&md_path).unwrap_or_default();
+    let js_on_disk = std::fs::read_to_string(&json_path).unwrap_or_default();
+    check(
+        secrets
+            .iter()
+            .all(|k| !md_on_disk.contains(k) && !js_on_disk.contains(k)),
+        "live probe reports contain no API key values",
+    );
+    let skipped = observations
+        .iter()
+        .filter(|o| o.status == "skipped")
+        .count();
+    if targets.is_empty() {
+        check(
+            true,
+            &format!("no live probe targets runnable ({skipped} skipped for missing keys/models)"),
+        );
+    } else {
+        for target in &targets {
+            if let Some(o) = observations
+                .iter()
+                .find(|o| o.profile == target.profile.id && o.status != "skipped")
+            {
+                let extra = o.error.clone().unwrap_or_default();
+                check_extra(
+                    o.status == "ok",
+                    &format!(
+                        "live probe {}: status={} http={:?} reasoning={} count={}",
+                        o.profile, o.status, o.http_status, o.reasoning_attempt, o.count.status
+                    ),
+                    &extra,
+                );
+            }
+        }
+        if skipped > 0 {
+            check(
+                true,
+                &format!("{skipped} requested profiles skipped for missing env"),
+            );
+        }
+    }
+}
+
+/// Mock-backed self-test for the provider probe harness: exercises the same
+/// HTTP probe/report code against the catalog mock servers without network
+/// credentials, including reasoning rejection + baseline retry and redaction.
+pub fn sc_provider_probe_selftest() {
+    use crate::provider_probe as pp;
+    let xai = MockServer::start("catalog-openai", 0);
+    xai.set_scripted(vec!["probe ok".into()]);
+    xai.set_reasons(vec!["probe thought".into()]);
+    xai.set_reasoning_field("reasoning");
+    let rejected = MockServer::start("catalog-openai", 0);
+    rejected.set_scripted(vec!["baseline ok".into()]);
+    rejected.reject_reasoning(true);
+    let anthropic = MockServer::start("catalog-anthropic", 0);
+    anthropic.set_scripted(vec!["probe ok".into()]);
+    anthropic.set_reasons(vec!["probe thought".into()]);
+    let gemini = MockServer::start("catalog-gemini", 0);
+    gemini.set_scripted(vec!["probe ok".into()]);
+    gemini.set_reasons(vec!["probe thought".into()]);
+    let cohere = MockServer::start("catalog-cohere", 0);
+    cohere.set_scripted(vec!["probe ok".into()]);
+    cohere.set_reasons(vec!["probe thought".into()]);
+
+    let targets = vec![
+        pp::ProbeTarget::new(
+            "xai",
+            format!("http://127.0.0.1:{}", xai.port()),
+            "sk-selftest-xai-secret".into(),
+            "mock-grok".into(),
+            "high",
+            5000,
+        )
+        .unwrap(),
+        pp::ProbeTarget::new(
+            "openai_cloud",
+            format!("http://127.0.0.1:{}", rejected.port()),
+            "sk-selftest-reject-secret".into(),
+            "mock-gpt".into(),
+            "high",
+            5000,
+        )
+        .unwrap(),
+        pp::ProbeTarget::new(
+            "anthropic",
+            format!("http://127.0.0.1:{}", anthropic.port()),
+            "sk-selftest-ant-secret".into(),
+            "mock-claude".into(),
+            "high",
+            5000,
+        )
+        .unwrap(),
+        pp::ProbeTarget::new(
+            "gemini",
+            format!("http://127.0.0.1:{}", gemini.port()),
+            "sk-selftest-gem-secret".into(),
+            "gemini-test".into(),
+            "high",
+            5000,
+        )
+        .unwrap(),
+        pp::ProbeTarget::new(
+            "cohere",
+            format!("http://127.0.0.1:{}", cohere.port()),
+            "sk-selftest-co-secret".into(),
+            "mock-command".into(),
+            "high",
+            5000,
+        )
+        .unwrap(),
+    ];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let obs = rt.block_on(pp::probe_targets(&targets));
+    let find = |id: &str| obs.iter().find(|o| o.profile == id).unwrap();
+
+    let ox = find("xai");
+    check(
+        ox.status == "ok"
+            && ox.reasoning_attempt == "accepted"
+            && ox
+                .reasoning_fields
+                .iter()
+                .any(|f| f.contains("reasoning_effort"))
+            && ox.trace_fields.iter().any(|f| f == "reasoning")
+            && ox.usage_keys.iter().any(|k| k == "total_tokens")
+            && ox
+                .stream_usage_placement
+                .iter()
+                .any(|p| p == "usage-only-chunk(empty choices)")
+            && ox.count.status == "not_supported",
+        "probe records xAI reasoning fields, `reasoning` trace, usage keys, placement and no count route",
+    );
+
+    let or = find("openai_cloud");
+    check(
+        or.status == "ok"
+            && or.reasoning_attempt == "rejected"
+            && or.reasoning_http_status == Some(400)
+            && or
+                .reasoning_fields
+                .iter()
+                .any(|f| f.contains("reasoning_effort"))
+            && or.usage_keys.iter().any(|k| k == "total_tokens")
+            && or.trace_fields.is_empty(),
+        "probe records rejected reasoning field and retries baseline without it",
+    );
+
+    let oa = find("anthropic");
+    check(
+        oa.status == "ok"
+            && oa.reasoning_attempt == "accepted"
+            && oa.trace_fields.iter().any(|f| f == "delta.thinking")
+            && oa.usage_keys.iter().any(|k| k == "input_tokens")
+            && oa.usage_keys.iter().any(|k| k == "output_tokens")
+            && oa.usage_keys.iter().any(|k| k == "cache_read_input_tokens")
+            && oa
+                .stream_usage_placement
+                .iter()
+                .any(|p| p == "message_start.message.usage")
+            && oa
+                .stream_usage_placement
+                .iter()
+                .any(|p| p == "message_delta.usage")
+            && oa.count.status == "ok"
+            && oa.count.count == Some(321),
+        "probe records Anthropic split streamed usage, thinking delta and count_tokens (321)",
+    );
+
+    let og = find("gemini");
+    check(
+        og.status == "ok"
+            && og.reasoning_attempt == "accepted"
+            && og.trace_fields.iter().any(|f| f == "parts[].thought")
+            && og.usage_keys.iter().any(|k| k == "thoughtsTokenCount")
+            && og
+                .stream_usage_placement
+                .iter()
+                .any(|p| p == "chunk.usageMetadata")
+            && og.count.status == "ok"
+            && og.count.count == Some(222),
+        "probe records Gemini thought parts, usageMetadata keys and countTokens (222)",
+    );
+
+    let oc = find("cohere");
+    check(
+        oc.status == "ok"
+            && oc.reasoning_attempt == "accepted"
+            && oc
+                .trace_fields
+                .iter()
+                .any(|f| f == "delta.message.content.thinking")
+            && oc.usage_keys.iter().any(|k| k == "tokens.input_tokens")
+            && oc
+                .stream_usage_placement
+                .iter()
+                .any(|p| p == "message-end.delta.usage")
+            && oc.count.status == "ok"
+            && oc.count.count == Some(5),
+        "probe records Cohere thinking delta, message-end usage and tokenize count (5)",
+    );
+
+    let date = pp::today_utc();
+    let md = pp::markdown_report(&date, &obs);
+    let js = pp::json_report(&date, &obs);
+    let base = fixture::root().join("target/live-harness/provider-probe-selftest.md");
+    let (md_path, json_path) = pp::write_reports(&base, &md, &js).expect("write selftest report");
+    check(
+        md_path.exists()
+            && json_path.exists()
+            && md.contains("| Profile | Model | Status |")
+            && md.contains("`xai`")
+            && md.contains("`anthropic`")
+            && js["profiles"].as_array().map(|a| a.len()) == Some(5),
+        "probe report writes Markdown + JSON with required columns and all profiles",
+    );
+    let md_on_disk = std::fs::read_to_string(&md_path).unwrap_or_default();
+    let js_on_disk = std::fs::read_to_string(&json_path).unwrap_or_default();
+    let secrets = [
+        "sk-selftest-xai-secret",
+        "sk-selftest-reject-secret",
+        "sk-selftest-ant-secret",
+        "sk-selftest-gem-secret",
+        "sk-selftest-co-secret",
+    ];
+    check(
+        secrets
+            .iter()
+            .all(|s| !md_on_disk.contains(s) && !js_on_disk.contains(s)),
+        "probe reports contain no API key values or raw responses",
+    );
+}
+
+pub fn sc_api_provider_picker() {
+    let mock = MockServer::start("llamacpp", 5);
+    let (s, cfg) = launch_chat_simple("catpick", Some(&mock), "llamacpp");
+    type_line(&s, "/api");
+    check(
+        s.wait_for_any(&["llama.cpp", "local"], "/api opens")
+            .is_some(),
+        "/api manager opens on the legacy connection",
+    );
+    s.send_settle("n", Duration::from_millis(80));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("New connection: kind")
+                && t.contains("54 of 54 providers")
+                && t.contains("Filter:")
+                && t.contains("Generic endpoints")
+                && t.contains("Frontier cloud APIs")
+                && t.contains("Generic text completion")
+                && t.contains("Generic chat completion")
+                && !t.contains("[Generic]")
+                && !t.contains("[Frontier")
+        }),
+        "catalog picker opens grouped (no inline tags), with generic rows and a visible filter line",
+    );
+    check(
+        !s.text().contains("[Generic]") && !s.text().contains("[Frontier"),
+        "provider rows carry no [category] tag text",
+    );
+    s.capture("provider-catalog-picker");
+    // Scrolling to the end and back to the top keeps group headings and the
+    // selected row visible.
+    s.key("End");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("Local / self-hosted") && t.contains("Docker Model Runner")
+        }),
+        "End scrolls to the last group with its heading visible",
+    );
+    s.key("Home");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("Generic endpoints")
+                && t.contains("Generic text completion")
+                && t.contains("Generic chat completion")
+        }),
+        "Home returns to the top with the Generic endpoints heading visible",
+    );
+    // Esc cancels without adding a connection.
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            !s.text().contains("New connection: kind")
+        }),
+        "Esc cancels the catalog picker",
+    );
+    // Reopen, filter to BeaverNet, pick it.
+    s.send_settle("n", Duration::from_millis(80));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("New connection: kind")
+        }),
+        "catalog picker reopens",
+    );
+    s.send_settle("beaver", Duration::from_millis(80));
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("BeaverNet")
+                && t.contains("Filter: beaver")
+                && t.contains("1 of 54 providers")
+                && t.contains("Gateways and routers")
+                && !t.contains("[Gateway")
+        }),
+        "typing filters the catalog to BeaverNet with a clear filter display and kept group header",
+    );
+    s.capture("provider-catalog-picker-filtered");
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("https://net.beaverai.org/v1") && !t.contains("(locked)")
+        }),
+        "Enter adds BeaverNet with its catalog default URL (grayed, no locked label)",
+    );
+    // The catalog address row is locked: Enter opens no Address editor.
+    s.key("Down");
+    s.send_settle("\r", Duration::from_millis(120));
+    check(
+        !s.text().contains("Address:"),
+        "catalog profile Address row does not open the editor",
+    );
+    s.send_settle("s", Duration::from_millis(150));
+    let saved = wait_until(Duration::from_secs(5), || {
+        std::fs::read_to_string(cfg.join("api.yaml"))
+            .map(|t| {
+                t.contains("kind: beavernet")
+                    && t.contains("url: https://net.beaverai.org/v1")
+                    && t.contains("kind: llamacpp")
+            })
+            .unwrap_or(false)
+    });
+    check(saved, "api.yaml saves the catalog profile and keeps legacy");
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back to chat from picker"),
+        "q leaves /api after picking a provider",
+    );
+    s.stop();
+}
+
+/// Old schema-less `api.yaml`: provider-specific legacy `chat`/`openrouter`
+/// connections auto-migrate once to catalog profiles and save themselves,
+/// while generic text/chat and unknown custom-URL kinds stay.
+pub fn sc_api_legacy_migration() {
+    let (xdg, cfg) = make_xdg("apimigrate", 6, None::<fn(&Path)>);
+    let old = "active: nanogpt
+connections:
+- name: beaverai
+  kind: chat
+  url: https://net.beaverai.org/v1
+  api_key: k-beaver
+  params:
+    model: iamroot/vllm8002-vision/Qwen4-35B-A3B-Heavy-Deckard
+    reasoning_effort: low
+- name: nanogpt
+  kind: chat
+  url: https://api.nano-gpt.com/api/v1
+  api_key: k-nano
+  params:
+    model: dealignai/qwen4-35b-a3b-abliterated
+    reasoning_effort: off
+- name: openrouter
+  kind: openrouter
+  url: https://openrouter.ai/api
+  api_key: k-or
+- name: custom_chat
+  kind: chat
+  url: https://api.sandbase.ai/v1
+  api_key: k-custom
+- name: generic_text
+  kind: openai
+  url: https://api.openai.com/v1
+  api_key: k-text
+- name: local
+  kind: llamacpp
+  url: http://127.0.0.1:8888
+  api_key: ''
+  params:
+    n_predict: 16384
+- name: old_ollama
+  kind: ollama
+  url: http://127.0.0.1:11434
+  api_key: ''
+  params:
+    num_predict: 512
+";
+    std::fs::write(cfg.join("api.yaml"), old).unwrap();
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (100, 30));
+    s.wait_splash();
+    let migrated = wait_until(Duration::from_secs(5), || {
+        std::fs::read_to_string(cfg.join("api.yaml"))
+            .map(|t| {
+                t.contains("schema: 3")
+                    && t.contains("kind: beavernet")
+                    && t.contains("kind: nanogpt")
+                    && t.contains("kind: openrouter_chat")
+                    && t.contains("kind: llamacpp_server")
+                    && t.contains("kind: ollama_chat")
+                    && t.contains("kind: chat")
+                    && t.contains("kind: openai")
+                    && t.contains("name: custom_chat")
+                    && t.contains("max_tokens: 16384")
+                    && t.contains("max_tokens: 512")
+            })
+            .unwrap_or(false)
+    });
+    let saved = std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default();
+    check_extra(
+        migrated,
+        "old api.yaml migrates legacy beaver/nano/openrouter/llama.cpp/ollama connections once and saves",
+        &saved.replace("k-beaver", "<key>"),
+    );
+    check(
+        saved.contains("reasoning_effort: low") && saved.contains("reasoning_effort: off"),
+        "migration preserves params (model and reasoning effort)",
+    );
+    check(s.alive(), "tarpi stays alive after auto-migration");
     s.stop();
 }
 
@@ -3965,6 +4967,12 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "backend_ollama",
             "backend_error",
             "backend_unreachable",
+            "backend_catalog_xai",
+            "backend_catalog_anthropic",
+            "backend_catalog_gemini",
+            "backend_catalog_cohere",
+            "backend_catalog_retry",
+            "backend_catalog_local",
         ],
     ),
     (
@@ -4006,6 +5014,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         ],
     ),
     ("audit", &["audit"]),
+    ("live", &["provider_probe", "provider_probe_selftest"]),
     (
         "errors",
         &["backend_error", "backend_unreachable", "no_connection"],
@@ -4053,12 +5062,15 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "persona",
             "system_prompt",
             "small_storage_pickers",
+            "api_provider_picker",
         ],
     ),
     (
         "managers",
         &[
             "api_manager",
+            "api_provider_picker",
+            "api_legacy_migration",
             "formatting_manager",
             "config_editor",
             "char_card",
@@ -4178,6 +5190,16 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("backend_ollama", sc_backend_ollama),
         ("backend_error", sc_backend_error_recovery),
         ("backend_unreachable", sc_backend_unreachable),
+        ("backend_catalog_xai", sc_backend_catalog_xai),
+        ("backend_catalog_anthropic", sc_backend_catalog_anthropic),
+        ("backend_catalog_gemini", sc_backend_catalog_gemini),
+        ("backend_catalog_cohere", sc_backend_catalog_cohere),
+        ("backend_catalog_retry", sc_backend_catalog_retry),
+        ("backend_catalog_local", sc_backend_catalog_local),
+        ("api_provider_picker", sc_api_provider_picker),
+        ("api_legacy_migration", sc_api_legacy_migration),
+        ("provider_probe", sc_provider_probe),
+        ("provider_probe_selftest", sc_provider_probe_selftest),
         ("send_persist", sc_send_persist),
         ("swipe_flip", sc_swipe_flip),
         ("regen_continue", sc_regen_continue),

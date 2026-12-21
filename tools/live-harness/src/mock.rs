@@ -33,6 +33,10 @@ struct State {
     hold: AtomicBool,
     release: AtomicBool,
     model_list: Mutex<Option<Vec<Value>>>,
+    usage: Mutex<Option<Value>>,
+    reasoning_field: Mutex<Option<String>>,
+    fail_stream_options_once: AtomicBool,
+    reject_reasoning: AtomicBool,
 }
 
 pub struct MockServer {
@@ -76,6 +80,10 @@ impl MockServer {
                 hold: AtomicBool::new(false),
                 release: AtomicBool::new(false),
                 model_list: Mutex::new(None),
+                usage: Mutex::new(None),
+                reasoning_field: Mutex::new(None),
+                fail_stream_options_once: AtomicBool::new(false),
+                reject_reasoning: AtomicBool::new(false),
             }),
         });
         let accept_srv = srv.clone();
@@ -115,6 +123,28 @@ impl MockServer {
     }
     pub fn set_error(&self, on: bool) {
         self.state.error.store(on, Ordering::SeqCst);
+    }
+    /// Override the `usage` object returned by the catalog mock kinds.
+    pub fn set_usage(&self, usage: Value) {
+        *self.state.usage.lock().unwrap() = Some(usage);
+    }
+    /// Stream reasoning under a provider-specific delta/message key
+    /// (default `reasoning_content`; xAI/NanoGPT/Vercel use `reasoning`).
+    pub fn set_reasoning_field(&self, field: &str) {
+        *self.state.reasoning_field.lock().unwrap() = Some(field.to_string());
+    }
+    /// Fail the first streamed catalog chat request that includes
+    /// `stream_options` with a pre-stream HTTP 400, so one retry without it
+    /// can succeed (OptionalRetry profiles such as Hugging Face).
+    pub fn fail_first_stream_options(&self) {
+        self.state
+            .fail_stream_options_once
+            .store(true, Ordering::SeqCst);
+    }
+    /// Answer a pre-stream HTTP 400 when a catalog chat request includes a
+    /// reasoning/thinking control field (for probing the rejected-field path).
+    pub fn reject_reasoning(&self, on: bool) {
+        self.state.reject_reasoning.store(on, Ordering::SeqCst);
     }
     /// Make `/v1/embeddings` return an API error without affecting chat.
     pub fn set_embedding_error(&self, on: bool) {
@@ -168,6 +198,19 @@ impl MockServer {
     }
     fn delay(&self) -> u64 {
         *self.state.delay_ms.lock().unwrap()
+    }
+    fn usage_value(&self) -> Value {
+        self.state.usage.lock().unwrap().clone().unwrap_or_else(
+            || json!({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}),
+        )
+    }
+    fn reasoning_key(&self) -> String {
+        self.state
+            .reasoning_field
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "reasoning_content".to_string())
     }
 
     fn norm(path: &str) -> String {
@@ -312,6 +355,31 @@ impl MockServer {
                     ]}),
                 );
             }
+            "catalog-anthropic" => match path {
+                "/v1/models" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"data": [{"id": "mock-claude", "display_name": "Mock Claude"}]}),
+                ),
+                _ => self.send_json(stream, 404, &json!({"error": "nope"})),
+            },
+            "catalog-gemini" => match path {
+                "/v1beta/models" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"models": [{"name": "models/gemini-test", "displayName": "Mock Gemini",
+                                        "inputTokenLimit": 1048576, "outputTokenLimit": 65536}]}),
+                ),
+                _ => self.send_json(stream, 404, &json!({"error": "nope"})),
+            },
+            "catalog-cohere" => match path {
+                "/v1/models" => self.send_json(
+                    stream,
+                    200,
+                    &json!({"models": [{"name": "mock-command", "context_length": 128000}]}),
+                ),
+                _ => self.send_json(stream, 404, &json!({"error": "nope"})),
+            },
             _ => match path {
                 "/props" => self.send_json(
                     stream,
@@ -445,12 +513,33 @@ impl MockServer {
                 lines.push("[DONE]".to_string());
                 self.send_sse(stream, &lines);
             }
+            "catalog-openai" => self.catalog_openai(stream, path, body),
+            "catalog-anthropic" => self.catalog_anthropic(stream, path, body),
+            "catalog-gemini" => self.catalog_gemini(stream, path, body),
+            "catalog-cohere" => self.catalog_cohere(stream, path, body),
             _ => {
                 if path == "/tokenize" {
                     self.send_json(
                         stream,
                         200,
                         &json!({"tokens": (0..42).collect::<Vec<_>>() }),
+                    );
+                    return;
+                }
+                if path == "/api/show" {
+                    let model = body
+                        .get("model")
+                        .or_else(|| body.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    self.send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "model_info": {"general.name": model},
+                            "capabilities": ["completion", "thinking"],
+                            "thinking": {"values": ["low", "medium", "high"], "default": "medium"}
+                        }),
                     );
                     return;
                 }
@@ -513,6 +602,261 @@ impl MockServer {
                 }
             }
         }
+    }
+
+    /// OpenAI Chat Completions catalog mock: records the policy-shaped
+    /// request body, streams reasoning + text and finishes with one usage
+    /// chunk. Used by xAI/Hugging Face/DeepSeek/local-profile scenarios.
+    fn catalog_openai(&self, stream: &mut TcpStream, path: &str, body: &Value) {
+        if path == "/tokenize" {
+            self.send_json(
+                stream,
+                200,
+                &json!({"tokens": (0..42).collect::<Vec<_>>() }),
+            );
+            return;
+        }
+        if path == "/v1/responses/input_tokens" || path.ends_with("/responses/input_tokens") {
+            self.send_json(stream, 200, &json!({"input_tokens": 123}));
+            return;
+        }
+        if !path.ends_with("/chat/completions") {
+            self.send_json(stream, 404, &json!({"error": "nope"}));
+            return;
+        }
+        if self.state.error.load(Ordering::SeqCst) {
+            self.send_json(stream, 500, &json!({"error": "mock boom 500"}));
+            return;
+        }
+        if self.state.fail_stream_options_once.load(Ordering::SeqCst)
+            && body.get("stream_options").is_some()
+        {
+            self.state
+                .fail_stream_options_once
+                .store(false, Ordering::SeqCst);
+            self.send_json(
+                stream,
+                400,
+                &json!({"error": {"message": "stream_options unsupported"}}),
+            );
+            return;
+        }
+        if self.state.reject_reasoning.load(Ordering::SeqCst)
+            && body.as_object().is_some_and(|m| {
+                [
+                    "reasoning_effort",
+                    "reasoning",
+                    "thinking",
+                    "enable_thinking",
+                    "chat_template_kwargs",
+                ]
+                .iter()
+                .any(|k| m.contains_key(*k))
+            })
+        {
+            self.send_json(
+                stream,
+                400,
+                &json!({"error": {"message": "reasoning control unsupported for probe"}}),
+            );
+            return;
+        }
+        let reply = self.reply();
+        let reason = self.reason();
+        let stream_flag = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
+        let usage = self.usage_value();
+        let key = self.reasoning_key();
+        if !stream_flag {
+            let mut msg = json!({"role": "assistant", "content": reply});
+            if !reason.is_empty() {
+                msg[key] = json!(reason);
+            }
+            self.send_json(
+                stream,
+                200,
+                &json!({"choices": [{"message": msg, "finish_reason": "stop"}], "usage": usage}),
+            );
+            return;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        if !reason.is_empty() {
+            for pc in pieces(&reason, 4) {
+                let mut delta = serde_json::Map::new();
+                delta.insert(key.clone(), json!(pc));
+                lines.push(
+                    json!({"choices": [{"delta": Value::Object(delta), "finish_reason": null}]})
+                        .to_string(),
+                );
+            }
+        }
+        for pc in pieces(&reply, 5) {
+            lines.push(
+                json!({"choices": [{"delta": {"content": pc}, "finish_reason": null}]}).to_string(),
+            );
+        }
+        lines.push(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#.to_string());
+        lines.push(json!({"choices": [], "usage": usage}).to_string());
+        lines.push("[DONE]".to_string());
+        self.send_sse(stream, &lines);
+    }
+
+    fn catalog_anthropic(&self, stream: &mut TcpStream, path: &str, body: &Value) {
+        if path == "/v1/messages/count_tokens" {
+            self.send_json(stream, 200, &json!({"input_tokens": 321}));
+            return;
+        }
+        if path != "/v1/messages" {
+            self.send_json(stream, 404, &json!({"error": "nope"}));
+            return;
+        }
+        let reply = self.reply();
+        let reason = self.reason();
+        let stream_flag = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
+        if !stream_flag {
+            self.send_json(
+                stream,
+                200,
+                &json!({
+                    "content": [{"type": "thinking", "thinking": reason}, {"type": "text", "text": reply}],
+                    "usage": {"input_tokens": 150, "output_tokens": 20},
+                }),
+            );
+            return;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        lines.push(json!({
+            "type": "message_start",
+            "message": {"usage": {"input_tokens": 100, "output_tokens": 1,
+                                   "cache_read_input_tokens": 50, "cache_creation_input_tokens": 10}}
+        }).to_string());
+        if !reason.is_empty() {
+            for pc in pieces(&reason, 4) {
+                lines.push(
+                    json!({
+                        "type": "content_block_delta",
+                        "delta": {"type": "thinking_delta", "thinking": pc}
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        for pc in pieces(&reply, 5) {
+            lines.push(
+                json!({
+                    "type": "content_block_delta",
+                    "delta": {"type": "text_delta", "text": pc}
+                })
+                .to_string(),
+            );
+        }
+        lines.push(
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 20, "output_tokens_details": {"thinking_tokens": 5}}
+            })
+            .to_string(),
+        );
+        lines.push(r#"{"type":"message_stop"}"#.to_string());
+        self.send_sse(stream, &lines);
+    }
+
+    fn catalog_gemini(&self, stream: &mut TcpStream, path: &str, body: &Value) {
+        if path.contains(":countTokens") {
+            self.send_json(stream, 200, &json!({"totalTokens": 222}));
+            return;
+        }
+        let stream_flag = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
+        let reply = self.reply();
+        let reason = self.reason();
+        let mut parts: Vec<Value> = Vec::new();
+        if !reason.is_empty() {
+            parts.push(json!({"text": reason, "thought": true}));
+        }
+        parts.push(json!({"text": reply}));
+        let usage = json!({
+            "promptTokenCount": 3, "candidatesTokenCount": 2,
+            "thoughtsTokenCount": 4, "totalTokenCount": 9
+        });
+        if !stream_flag {
+            self.send_json(
+                stream,
+                200,
+                &json!({"candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}],
+                        "usageMetadata": usage}),
+            );
+            return;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        if !reason.is_empty() {
+            lines.push(
+                json!({
+                    "candidates": [{"content": {"parts": [{"text": reason, "thought": true}]},
+                                    "finishReason": null}]
+                })
+                .to_string(),
+            );
+        }
+        lines.push(
+            json!({
+                "candidates": [{"content": {"parts": [{"text": reply}]}, "finishReason": "STOP"}],
+                "usageMetadata": usage
+            })
+            .to_string(),
+        );
+        self.send_sse(stream, &lines);
+    }
+
+    fn catalog_cohere(&self, stream: &mut TcpStream, path: &str, body: &Value) {
+        if path == "/v1/tokenize" {
+            self.send_json(stream, 200, &json!({"tokens": [1, 2, 3, 4, 5]}));
+            return;
+        }
+        if path != "/v2/chat" {
+            self.send_json(stream, 404, &json!({"error": "nope"}));
+            return;
+        }
+        let reply = self.reply();
+        let reason = self.reason();
+        let stream_flag = body.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
+        if !stream_flag {
+            self.send_json(
+                stream,
+                200,
+                &json!({
+                    "message": {"content": [{"type": "thinking", "thinking": reason}, {"type": "text", "text": reply}]},
+                    "usage": {"tokens": {"input_tokens": 7, "output_tokens": 3}, "cached_tokens": 2},
+                }),
+            );
+            return;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        if !reason.is_empty() {
+            for pc in pieces(&reason, 4) {
+                lines.push(
+                    json!({
+                        "type": "content-delta",
+                        "delta": {"message": {"content": {"thinking": pc}}}
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        for pc in pieces(&reply, 5) {
+            lines.push(
+                json!({
+                    "type": "content-delta",
+                    "delta": {"message": {"content": {"text": pc}}}
+                })
+                .to_string(),
+            );
+        }
+        lines.push(json!({
+            "type": "message-end",
+            "delta": {"finish_reason": "COMPLETE",
+                      "usage": {"tokens": {"input_tokens": 7, "output_tokens": 3}, "cached_tokens": 2}}
+        }).to_string());
+        self.send_sse(stream, &lines);
     }
 
     /// Deterministic OpenAI-shaped embedding response for harness scenarios.

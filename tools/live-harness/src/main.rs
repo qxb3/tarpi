@@ -5,6 +5,7 @@ mod git_scenarios;
 mod interaction_scenarios;
 mod mock;
 mod preset_scenarios;
+mod provider_probe;
 mod scenarios;
 mod screen;
 mod screenshot;

@@ -74,11 +74,11 @@ fn launch<F: FnOnce(&Path)>(
 fn write_api_yaml(cfg: &Path, kind: &str, port: u16) {
     let body = if kind == "llamacpp" {
         format!(
-            "active: local\nconnections:\n  - name: local\n    kind: llamacpp\n    url: http://127.0.0.1:{port}\n    api_key: ''\n    params: {{}}\n"
+            "schema: 3\nactive: local\nconnections:\n  - name: local\n    kind: llamacpp\n    url: http://127.0.0.1:{port}\n    api_key: ''\n    params: {{}}\n"
         )
     } else {
         format!(
-            "active: chatmock\nconnections:\n  - name: chatmock\n    kind: chat\n    url: http://127.0.0.1:{port}\n    api_key: sk-mock\n    params:\n      model: mock-model\n"
+            "schema: 3\nactive: chatmock\nconnections:\n  - name: chatmock\n    kind: chat\n    url: http://127.0.0.1:{port}\n    api_key: sk-mock\n    params:\n      model: mock-model\n"
         )
     };
     std::fs::write(cfg.join("api.yaml"), body).unwrap();

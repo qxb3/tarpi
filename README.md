@@ -150,11 +150,11 @@ Set one up in `/api`: `n` creates a connection, `t` tests it, `s` saves.
 
 | kind | endpoint | use for |
 | --- | --- | --- |
-| llama.cpp | `/completion` | llama-server. Exact token counts. |
-| OpenAI-compatible | `/v1/completions` | vLLM, LM Studio, KoboldCpp, TabbyAPI, text-generation-webui |
-| Chat completions | `/v1/chat/completions` | servers or models that only offer the chat API; the server applies the model's chat template |
-| OpenRouter | `/v1/completions` | hosted models through openrouter.ai |
-| Ollama | `/api/generate` | Ollama; the prompt is sent raw, so your instruct template is used as is |
+| Generic text completion (`openai`) | `/v1/completions` | custom/local text-completion endpoints; the server applies its model template |
+| Generic chat completion (`chat`) | `/v1/chat/completions` | custom/local or hosted chat endpoints; the server applies the model's chat template |
+| Provider catalog | native or OpenAI Chat | 52 built-in profiles: OpenAI Cloud, Anthropic, Gemini, xAI, Mistral, Cohere, DeepSeek, Alibaba, Moonshot/Kimi, Z.AI, MiniMax, Baidu, Tencent, Volcengine, Azure, Bedrock, Vertex, Databricks, Together, Fireworks, Groq, Cerebras, SambaNova, DeepInfra, Nebius, Novita, SiliconFlow, NVIDIA NIM, Hyperbolic, Featherless, Perplexity Orchestrator, OpenRouter Chat, NanoGPT, Requesty, Hugging Face, Vercel AI Gateway, Venice, Chutes, AI/ML API, CometAPI, Cloudflare Workers AI, BeaverNet and 10 local servers (Ollama chat-compat, llama.cpp server, vLLM, SGLang, LM Studio, KoboldCpp, TabbyAPI, LocalAI, MLX-LM, Docker Model Runner) |
+
+The catalog picker in `/api` (`n`) is full-screen like the model picker and has a plain grouped list like `/formatting`: a **Generic endpoints** group (generic text completion and generic chat completion) followed by spacer-separated **Frontier cloud APIs**, **Cloud inference**, **Gateways and routers** and **Local / self-hosted** groups with headers instead of inline `[category]` tags. The filter line is always visible at the top (`Filter: beaver▏ 1 of 54 providers`); type to filter by provider name, kind id or group, Ctrl+U clears it, Enter picks and Esc cancels. Provider profiles map the canonical *Reasoning effort* value to the provider's own request fields, read provider-reported reasoning traces, and report exact token usage when the backend sends it (authoritative `total_tokens`, split streamed usage merged into one report, reasoning/cache breakdown). Local count routes default on; hosted preflight counting is opt-in per connection. Catalog-profile connections show their fixed provider address grayed out and locked (pressing Enter does nothing, no `(locked)` label); only the two generic completion kinds have an editable address. If a **Generic chat completion** connection's Address is set to a URL matching a supported catalog profile, it automatically associates with that profile (changing its kind and keeping model/params). Existing schema-less/older `api.yaml` files are migrated once on load (old `chat` URLs matching a catalog profile → that profile, `openrouter` → `openrouter_chat`, `llamacpp` → `llamacpp_server`, `ollama` → `ollama_chat`) and save back; only generic text/chat completion and catalog kinds are selectable going forward.
 
 ## data
 
@@ -283,7 +283,9 @@ device's own `api.yaml`.
   fallback.
 - RP presets use the global prompt order only.
 - Token counts used for trimming are estimates until the backend reports
-  exact numbers.
+  exact numbers or a count route answers. Usage without a `total_tokens`
+  field is prompt + completion (plus reasoning only where the provider
+  reports it outside completion, such as xAI's Chat Completions).
 
 ## license
 

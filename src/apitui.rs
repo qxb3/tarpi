@@ -60,13 +60,134 @@ enum Modal {
         cur: usize,
     },
     Confirm(Confirm),
-    /// Choosing the kind of a new connection.
-    PickKind(usize),
+    /// Choosing the provider/kind of a new connection (searchable catalog).
+    PickKind {
+        sel: usize,
+        scroll: usize,
+        filter: String,
+    },
     /// Choosing a preset (Normal, Creative, ...) for the selected connection.
     PickPreset(usize),
     /// Choosing the model from the backend's own list (`Provider::model_source`).
     /// The filter/list state lives in the reusable full-screen `ModelPicker`.
     PickModel,
+}
+
+/// Catalog-profile connections have a fixed provider address; the generic
+/// completion endpoints (`openai` text, `chat` chat) keep an editable one.
+fn address_locked(kind: &str) -> bool {
+    conn::catalog::profile(kind).is_some()
+}
+
+/// Rows of the grouped provider picker visible at once (headers and blank
+/// spacers included).
+const PICK_KIND_VISIBLE: usize = 14;
+
+#[derive(Clone, Copy)]
+enum PickRow {
+    Header(&'static str),
+    Provider(usize, &'static dyn conn::Provider),
+    Blank,
+}
+
+/// Providers matching every whitespace-separated word of the catalog filter
+/// (label, kind id, or category title; any case), grouped in catalog order:
+/// legacy/generic kinds first, then each catalog category. Empty groups are
+/// omitted.
+fn grouped_kinds(filter: &str) -> Vec<(&'static str, Vec<&'static dyn conn::Provider>)> {
+    let words: Vec<String> = filter
+        .split_whitespace()
+        .map(|w| w.to_lowercase())
+        .collect();
+    let mut groups: Vec<(u8, &'static str, Vec<&'static dyn conn::Provider>)> = vec![
+        (0, "Generic endpoints", Vec::new()),
+        (1, "Frontier cloud APIs", Vec::new()),
+        (2, "Cloud inference", Vec::new()),
+        (3, "Gateways and routers", Vec::new()),
+        (4, "Local / self-hosted", Vec::new()),
+    ];
+    for p in conn::providers() {
+        let (rank, title) = match conn::catalog::profile(p.kind()).map(|pr| pr.category) {
+            None => (0, "Generic endpoints"),
+            Some(cat) => {
+                let rank = match cat {
+                    conn::catalog::Category::Frontier => 1,
+                    conn::catalog::Category::Cloud => 2,
+                    conn::catalog::Category::Gateway => 3,
+                    conn::catalog::Category::Local => 4,
+                };
+                (rank, cat.title())
+            }
+        };
+        let hay = format!("{} {} {}", p.label(), p.kind(), title).to_lowercase();
+        if words.iter().all(|w| hay.contains(w.as_str())) {
+            groups[rank as usize].2.push(p);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, _, list)| !list.is_empty())
+        .map(|(_, title, list)| (title, list))
+        .collect()
+}
+
+/// Providers matching the filter in display order (flattened groups).
+fn filtered_kinds(filter: &str) -> Vec<&'static dyn conn::Provider> {
+    grouped_kinds(filter)
+        .into_iter()
+        .flat_map(|(_, list)| list)
+        .collect()
+}
+
+/// Display rows for the grouped picker: a header per non-empty group and one
+/// blank spacer line between groups. Provider rows carry their flattened
+/// index so selection, Enter and click stay index-based.
+fn pick_rows(groups: &[(&'static str, Vec<&'static dyn conn::Provider>)]) -> Vec<PickRow> {
+    let mut rows = Vec::new();
+    let mut idx = 0usize;
+    for (gi, (title, providers)) in groups.iter().enumerate() {
+        if gi > 0 {
+            rows.push(PickRow::Blank);
+        }
+        rows.push(PickRow::Header(title));
+        for p in providers {
+            rows.push(PickRow::Provider(idx, *p));
+            idx += 1;
+        }
+    }
+    rows
+}
+
+fn pick_selected_line(rows: &[PickRow], sel: usize) -> Option<usize> {
+    rows.iter()
+        .position(|r| matches!(r, PickRow::Provider(i, _) if *i == sel))
+}
+
+fn pick_provider_count(rows: &[PickRow]) -> usize {
+    rows.iter()
+        .filter(|r| matches!(r, PickRow::Provider(..)))
+        .count()
+}
+
+/// Scroll offset (top display line) that keeps the selected provider in
+/// view, including its group header when it is the first provider of a group.
+/// Clamped so the list never scrolls past its last full viewport.
+fn pick_kind_scroll(rows: &[PickRow], sel: usize, mut scroll: usize, visible: usize) -> usize {
+    let visible = visible.max(1);
+    let rows_len = rows.len();
+    if let Some(line) = pick_selected_line(rows, sel) {
+        let anchor = if line > 0 && matches!(rows[line - 1], PickRow::Header(_)) {
+            line - 1
+        } else {
+            line
+        };
+        if anchor < scroll {
+            scroll = anchor;
+        } else if line >= scroll + visible {
+            scroll = line + 1 - visible;
+        }
+    }
+    scroll.min(rows_len.saturating_sub(visible))
 }
 
 struct Tui {
@@ -109,6 +230,11 @@ struct Tui {
     services: Arc<Services>,
     /// The pointer position from the last mouse event, for hover highlights.
     hover: Option<Position>,
+    /// Where the catalog picker's visible rows were drawn (for click picks)
+    /// and the index of the first visible row.
+    kind_rows: Rect,
+    kind_start: usize,
+    kind_visible: usize,
 }
 
 impl Tui {
@@ -150,6 +276,9 @@ impl Tui {
             pending_effort_steps: 0,
             services,
             hover: None,
+            kind_rows: Rect::default(),
+            kind_start: 0,
+            kind_visible: PICK_KIND_VISIBLE,
         };
         t.rebuild();
         t
@@ -729,10 +858,12 @@ impl Tui {
             .as_ref()
             .is_some_and(|e| !e.efforts.is_empty() || e.reasoning.is_some());
         let no_reasoning = entry.as_ref().and_then(|e| e.reasoning) == Some(false);
+        let has_level_list = entry.as_ref().is_some_and(|e| !e.efforts.is_empty());
         if !effort.is_empty()
             && entry.is_some()
             && knows_model
-            && (no_reasoning || !self.offered_efforts(id, entry.as_ref()).contains(&effort))
+            && (no_reasoning
+                || (has_level_list && !self.offered_efforts(id, entry.as_ref()).contains(&effort)))
         {
             if let Some(j) = self.defs.iter().position(|d| d.key == "reasoning_effort") {
                 self.set_param(j, Value::String(String::new()));
@@ -765,6 +896,10 @@ impl Tui {
         let Some(row) = self.rows.get(self.row).copied() else {
             return;
         };
+        // Catalog profiles use their fixed provider address; nothing to edit.
+        if matches!(row, Row::Url) && self.conn().is_some_and(|c| address_locked(&c.kind)) {
+            return;
+        }
         let (title, text) = match row {
             Row::Header(_) | Row::Blank => return,
             Row::Name => (
@@ -837,13 +972,32 @@ impl Tui {
                 self.dirty = true;
             }
             Row::Url => {
+                if self.conn().is_some_and(|c| address_locked(&c.kind)) {
+                    return Ok(());
+                }
                 let old = self.conn().map(|c| c.url.clone()).unwrap_or_default();
                 let new = text.trim().to_string();
                 if let Some(c) = self.conn_mut() {
                     c.url = new.clone();
                 }
                 self.dirty = true;
-                if old != new {
+                // A generic chat-completion connection pointed at a URL that
+                // matches a supported catalog profile becomes that profile.
+                let mut associated = false;
+                if self.conn().is_some_and(|c| c.kind == "chat") {
+                    if let Some(kind) = conn::catalog::migrate_chat_kind_for_url(&new) {
+                        if conn::provider(kind).is_some() {
+                            if let Some(c) = self.conn_mut() {
+                                c.kind = kind.to_string();
+                            }
+                            associated = true;
+                        }
+                    }
+                }
+                if associated {
+                    self.rebuild();
+                }
+                if old != new || associated {
                     self.invalidate_probe();
                     self.invalidate_models();
                     self.update_model_limits();
@@ -950,7 +1104,13 @@ impl Tui {
         match kinds.len() {
             0 => {}
             1 => self.add_connection(kinds[0].kind()),
-            _ => self.modal = Modal::PickKind(0),
+            _ => {
+                self.modal = Modal::PickKind {
+                    sel: 0,
+                    scroll: 0,
+                    filter: String::new(),
+                }
+            }
         }
     }
 
@@ -966,10 +1126,17 @@ impl Tui {
         self.dirty = true;
         let last = self.store.connections.len() - 1;
         self.select_conn(last);
-        self.say(
-            "new connection: set its address, then press s to save",
-            false,
-        );
+        if address_locked(kind) {
+            self.say(
+                "new connection: set its API key and model, then press s to save",
+                false,
+            );
+        } else {
+            self.say(
+                "new connection: set its address, then press s to save",
+                false,
+            );
+        }
     }
 
     fn delete_connection(&mut self) {
@@ -1110,21 +1277,64 @@ impl Tui {
                     }
                 }
             }
-            Modal::PickKind(mut i) => {
-                let kinds = conn::providers();
+            Modal::PickKind {
+                mut sel,
+                mut scroll,
+                mut filter,
+            } => {
                 let mut keep = true;
                 if k.code == KeyCode::Esc {
                     keep = false;
+                } else if ctrl && k.code == KeyCode::Char('u') {
+                    filter.clear();
+                    sel = 0;
+                    scroll = 0;
                 } else if k.code == KeyCode::Enter {
+                    let kinds = filtered_kinds(&filter);
                     keep = false;
-                    if let Some(p) = kinds.get(i) {
+                    if let Some(p) = kinds.get(sel) {
                         self.add_connection(p.kind());
                     }
+                } else if k.code == KeyCode::Backspace {
+                    filter.pop();
+                    sel = 0;
+                    scroll = 0;
+                } else if let KeyCode::Char(c) = k.code {
+                    if !ctrl {
+                        filter.push(c);
+                        sel = 0;
+                        scroll = 0;
+                    }
                 } else {
-                    nav_selection(&k, &mut i, kinds.len(), 10, true);
+                    let n = filtered_kinds(&filter).len();
+                    if n > 0 {
+                        match k.code {
+                            KeyCode::Up => sel = sel.saturating_sub(1),
+                            KeyCode::Down => sel = (sel + 1).min(n - 1),
+                            KeyCode::PageUp => sel = sel.saturating_sub(self.kind_visible),
+                            KeyCode::PageDown => sel = (sel + self.kind_visible).min(n - 1),
+                            KeyCode::Home => sel = 0,
+                            KeyCode::End => sel = n - 1,
+                            _ => {}
+                        }
+                    }
                 }
                 if keep {
-                    self.modal = Modal::PickKind(i);
+                    let groups = grouped_kinds(&filter);
+                    let rows = pick_rows(&groups);
+                    let n = pick_provider_count(&rows);
+                    if n == 0 {
+                        sel = 0;
+                        scroll = 0;
+                    } else {
+                        sel = sel.min(n - 1);
+                        scroll = pick_kind_scroll(&rows, sel, scroll, self.kind_visible);
+                    }
+                    self.modal = Modal::PickKind {
+                        sel,
+                        scroll,
+                        filter,
+                    };
                 }
             }
             Modal::PickPreset(mut i) => {
@@ -1276,6 +1486,56 @@ impl Tui {
             self.on_mouse_picker(m);
             return;
         }
+        if matches!(self.modal, Modal::PickKind { .. }) {
+            match m.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    let (cur_sel, cur_scroll, filter) = match &self.modal {
+                        Modal::PickKind {
+                            sel,
+                            scroll,
+                            filter,
+                        } => (*sel, *scroll, filter.clone()),
+                        _ => return,
+                    };
+                    let groups = grouped_kinds(&filter);
+                    let rows = pick_rows(&groups);
+                    let n = pick_provider_count(&rows);
+                    if n > 0 {
+                        let delta: isize = if m.kind == MouseEventKind::ScrollUp {
+                            -1
+                        } else {
+                            1
+                        };
+                        let sel = (cur_sel as isize + delta).clamp(0, n as isize - 1) as usize;
+                        let scroll = pick_kind_scroll(&rows, sel, cur_scroll, self.kind_visible);
+                        self.modal = Modal::PickKind {
+                            sel,
+                            scroll,
+                            filter,
+                        };
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let pos = Position::new(m.column, m.row);
+                    if self.kind_rows.contains(pos) {
+                        let row = (m.row - self.kind_rows.y) as usize;
+                        let filter = match &self.modal {
+                            Modal::PickKind { filter, .. } => filter.clone(),
+                            _ => String::new(),
+                        };
+                        let groups = grouped_kinds(&filter);
+                        let rows = pick_rows(&groups);
+                        if let Some(PickRow::Provider(_, p)) = rows.get(self.kind_start + row) {
+                            let kind = p.kind();
+                            self.modal = Modal::None;
+                            self.add_connection(kind);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if !matches!(self.modal, Modal::None) {
             return;
         }
@@ -1375,7 +1635,7 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
         ));
     }
     let selected = idx == t.row && !t.focus_list;
-    let label_style = if selected {
+    let mut label_style = if selected {
         Style::default()
             .fg(theme::accent())
             .add_modifier(Modifier::BOLD)
@@ -1461,11 +1721,17 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
         Row::Header(_) | Row::Blank => return Line::from(""),
     };
 
-    let value_style = if changed {
+    let mut value_style = if changed {
         Style::default().fg(theme::warning())
     } else {
         Style::default()
     };
+    let locked_address =
+        matches!(row, Row::Url) && t.conn().is_some_and(|c| address_locked(&c.kind));
+    if locked_address {
+        label_style = Style::default().fg(theme::muted());
+        value_style = Style::default().fg(theme::muted());
+    }
     let mut spans = vec![
         Span::styled(
             format!("  {:<w$}", fit_cols(&label, cols.label), w = cols.label),
@@ -1514,6 +1780,146 @@ fn row_line(t: &Tui, idx: usize, _width: usize, cols: &Cols) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Full-screen provider picker, laid out like the model picker: header,
+/// always-visible filter, result count, grouped list, spacer and footer hint.
+fn draw_kind_picker(f: &mut Frame, area: Rect, t: &mut Tui) {
+    let (sel, scroll, filter) = match &t.modal {
+        Modal::PickKind {
+            sel,
+            scroll,
+            filter,
+        } => (*sel, *scroll, filter.clone()),
+        _ => return,
+    };
+    let groups = grouped_kinds(&filter);
+    let rows = pick_rows(&groups);
+    let total = pick_provider_count(&rows);
+    let all = conn::providers().len();
+    let chunks = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // filter
+        Constraint::Length(1), // count / status
+        Constraint::Length(1), // breathing room
+        Constraint::Min(1),    // grouped list
+        Constraint::Length(1), // breathing room
+        Constraint::Length(1), // footer hint
+    ])
+    .split(area);
+
+    // Header: plain title line (no box, like the model picker).
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " New connection: kind",
+                Style::default()
+                    .fg(theme::fg())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  / provider catalog", Style::default().fg(theme::muted())),
+        ])),
+        chunks[0],
+    );
+
+    // Filter line is always visible and clear.
+    let filter_text = filter.clone();
+    let filter_style = Style::default().fg(theme::fg());
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " Filter: ",
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(filter_text, filter_style),
+            Span::styled("\u{258f}", Style::default().fg(theme::accent())),
+        ])),
+        chunks[1],
+    );
+
+    // Result count line.
+    let count_color = if total == 0 {
+        theme::warning()
+    } else {
+        theme::muted()
+    };
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            format!(" {total} of {all} providers"),
+            Style::default().fg(count_color),
+        )),
+        chunks[2],
+    );
+
+    let list_rect = Rect::new(
+        area.x + 1,
+        chunks[4].y,
+        area.width.saturating_sub(2),
+        chunks[4].height,
+    );
+    let list_height = list_rect.height as usize;
+    let start = if total > 0 {
+        let adjusted = pick_kind_scroll(&rows, sel.min(total - 1), scroll, list_height);
+        if let Modal::PickKind { scroll: ms, .. } = &mut t.modal {
+            *ms = adjusted;
+        }
+        adjusted
+    } else {
+        0
+    };
+    t.kind_visible = list_height.max(1);
+    t.kind_start = start;
+    t.kind_rows = list_rect;
+    let inner_w = list_rect.width as usize;
+    for (offset, line_idx) in (start..start + list_height).enumerate() {
+        let Some(row) = rows.get(line_idx) else {
+            break;
+        };
+        let y = list_rect.y + offset as u16;
+        let row_rect = Rect::new(list_rect.x, y, list_rect.width, 1);
+        match row {
+            PickRow::Header(title) => {
+                f.render_widget(
+                    Paragraph::new(Span::styled(
+                        fit_cols(&format!(" {title}"), inner_w),
+                        Style::default()
+                            .fg(theme::muted())
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    row_rect,
+                );
+            }
+            PickRow::Blank => {}
+            PickRow::Provider(idx, p) => {
+                let text = format!("  {}", p.label());
+                let style = if *idx == sel {
+                    Style::default()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                let mut button =
+                    Button::row(Line::from(Span::styled(fit_cols(&text, inner_w), style)))
+                        .selected(*idx == sel);
+                button.render(f, row_rect);
+            }
+        }
+    }
+
+    // Footer hint line.
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            fit_cols(
+                " ↑↓ PgUp/PgDn · wheel · type to filter · Enter pick · Ctrl+U clear · Esc cancel",
+                area.width.saturating_sub(2) as usize,
+            ),
+            Style::default().fg(theme::muted()),
+        )),
+        chunks[6],
+    );
+}
+
 fn draw(f: &mut Frame, t: &mut Tui) {
     let area = f.area();
     if area.width < 30 || area.height < 8 {
@@ -1524,6 +1930,10 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         if let Some(c) = t.conn().cloned() {
             t.picker.draw(f, area, &c, t.hover);
         }
+        return;
+    }
+    if matches!(t.modal, Modal::PickKind { .. }) {
+        draw_kind_picker(f, area, t);
         return;
     }
     let chunks = Layout::vertical([
@@ -1811,31 +2221,6 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             );
         }
     }
-
-    // ---- kind picker
-    if let Modal::PickKind(sel) = &t.modal {
-        let kinds = conn::providers();
-        let rect = centered(area, 34, kinds.len() as u16 + 4);
-        crate::ui::modal_backdrop(f, area);
-        let inner = crate::ui::screen_panel(f, rect, "New connection: kind", true);
-        for (i, p) in kinds.iter().enumerate() {
-            let y = inner.y + i as u16;
-            if y >= inner.y + inner.height {
-                break;
-            }
-            let style = if i == *sel {
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            let mut button =
-                Button::row(Line::from(Span::styled(format!("  {}", p.label()), style)))
-                    .selected(i == *sel);
-            button.render(f, Rect::new(inner.x, y, inner.width, 1));
-        }
-    }
 }
 
 // ------------------------------------------------------------------- entry
@@ -1858,7 +2243,9 @@ impl ApiScreen {
         // First time: start with one connection of the first kind (llama.cpp) to fill in.
         let mut fresh = false;
         if store.connections.is_empty() {
-            if let Some(p) = conn::providers().first() {
+            if let Some(p) =
+                conn::provider("llamacpp_server").or_else(|| conn::providers().first().copied())
+            {
                 let name = "local".to_string();
                 if let Some(c) = Connection::new(p.kind(), &name) {
                     store.connections.push(c);
@@ -2002,6 +2389,7 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
+            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -2146,6 +2534,7 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
+            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -2213,6 +2602,7 @@ mod tests {
         let store = conn::Store {
             active: "a".to_string(),
             connections: vec![a, b],
+            schema: conn::API_SCHEMA,
         };
         let key_a = store.connections[0].model_list_key();
         let key_b = store.connections[1].model_list_key();
@@ -2247,6 +2637,7 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
+            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -2323,6 +2714,7 @@ mod tests {
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
+            schema: conn::API_SCHEMA,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
@@ -2336,5 +2728,317 @@ mod tests {
             serde_json::json!(1.5)
         );
         assert!(t.dirty);
+    }
+    #[test]
+    fn provider_catalog_picker_filters_scrolls_and_adds_a_profile() {
+        let c = conn::Connection::new("chat", "x").unwrap();
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+
+        // 50+ entries are available: 2 generic + the 52-profile catalog.
+        assert!(filtered_kinds("").len() >= 54);
+        assert!(filtered_kinds("beaver")
+            .iter()
+            .any(|p| p.kind() == "beavernet"));
+        assert!(
+            filtered_kinds("frontier cloud").len() >= 10,
+            "multi-word filter matches category + label"
+        );
+        assert_eq!(
+            filtered_kinds("llamacpp")
+                .iter()
+                .map(|p| p.kind())
+                .collect::<Vec<_>>(),
+            ["llamacpp_server"]
+        );
+
+        // `n` opens the picker. Down past the visible window scrolls it.
+        t.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(matches!(
+            t.modal,
+            Modal::PickKind {
+                sel: 0,
+                scroll: 0,
+                ..
+            }
+        ));
+        for _ in 0..(PICK_KIND_VISIBLE + 2) {
+            t.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        match &t.modal {
+            Modal::PickKind {
+                sel,
+                scroll,
+                filter,
+            } => {
+                assert_eq!(*sel, PICK_KIND_VISIBLE + 2);
+                let rows = pick_rows(&grouped_kinds(""));
+                let line = pick_selected_line(&rows, *sel).unwrap();
+                assert_eq!(*scroll, line + 1 - PICK_KIND_VISIBLE);
+                assert!(filter.is_empty());
+            }
+            _ => panic!("picker still open"),
+        }
+        // Esc cancels without adding anything.
+        t.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(t.modal, Modal::None));
+        assert_eq!(t.store.connections.len(), 1);
+
+        // Typing filters, Enter adds the highlighted provider with its
+        // catalog defaults (base URL and parameters).
+        t.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        for ch in "beaver".chars() {
+            t.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert!(matches!(&t.modal, Modal::PickKind { sel: 0, .. }
+            if matches!(filtered_kinds("beaver").first(), Some(p) if p.kind() == "beavernet")));
+        t.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(t.modal, Modal::None));
+        assert_eq!(t.store.connections.len(), 2);
+        let added = t.store.connections.last().unwrap();
+        assert_eq!(added.kind, "beavernet");
+        assert_eq!(added.url, "https://net.beaverai.org/v1");
+        let p = added.provider().unwrap();
+        let toggle = p
+            .params()
+            .into_iter()
+            .find(|d| d.key == "use_tokenizer")
+            .unwrap();
+        assert!(!p.tokenizes(&added.resolved()));
+        assert!(matches!(toggle.kind, ParamKind::Toggle { default: false }));
+        assert!(p.params().iter().any(|d| d.key == "reasoning_effort"));
+    }
+
+    #[test]
+    fn local_catalog_profiles_show_opt_out_counting_and_reasoning_rows() {
+        let mut c = conn::Connection::new("llamacpp_server", "local").unwrap();
+        c.url = "http://127.0.0.1:8080".into();
+        let store = conn::Store {
+            active: "local".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        let p = t.conn().unwrap().provider().unwrap();
+        let toggle = p
+            .params()
+            .into_iter()
+            .find(|d| d.key == "use_tokenizer")
+            .unwrap();
+        assert!(matches!(toggle.kind, ParamKind::Toggle { default: true }));
+        assert!(t.conn().unwrap().get(&toggle).as_bool().unwrap());
+        assert!(p.tokenizes(&t.conn().unwrap().resolved()));
+        // Hosted catalog profiles show the same row but off by default.
+        let mut c = conn::Connection::new("openai_cloud", "cloud").unwrap();
+        c.url = "https://api.openai.com".into();
+        let store = conn::Store {
+            active: "cloud".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        let p = t.conn().unwrap().provider().unwrap();
+        let toggle = p
+            .params()
+            .into_iter()
+            .find(|d| d.key == "use_tokenizer")
+            .unwrap();
+        assert!(matches!(toggle.kind, ParamKind::Toggle { default: false }));
+        assert!(!t.conn().unwrap().get(&toggle).as_bool().unwrap());
+    }
+    #[test]
+    fn provider_catalog_picker_click_picks_a_visible_row() {
+        let c = conn::Connection::new("chat", "x").unwrap();
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        t.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        for ch in "requesty".chars() {
+            t.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        // The draw pass records where the visible rows landed; simulate a
+        // click on the first visible row.
+        t.kind_rows = Rect::new(2, 4, 40, 6);
+        t.kind_start = 0;
+        // Row 0 is the group header; row 1 is the first provider.
+        t.on_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(matches!(t.modal, Modal::None), "click closes the picker");
+        let added = t.store.connections.last().unwrap();
+        assert_eq!(added.kind, "requesty");
+        assert_eq!(added.url, "https://router.requesty.ai/v1");
+    }
+    #[test]
+    fn provider_catalog_groups_legacy_and_categories_with_spacers() {
+        let groups = grouped_kinds("");
+        let titles: Vec<&str> = groups.iter().map(|(t, _)| *t).collect();
+        assert_eq!(titles[0], "Generic endpoints");
+        assert!(titles.contains(&"Frontier cloud APIs"));
+        assert!(titles.contains(&"Cloud inference"));
+        assert!(titles.contains(&"Gateways and routers"));
+        assert!(titles.contains(&"Local / self-hosted"));
+        let generic: Vec<&str> = groups[0].1.iter().map(|p| p.kind()).collect();
+        assert_eq!(generic, ["openai", "chat"]);
+        assert!(groups[0]
+            .1
+            .iter()
+            .any(|p| p.label() == "Generic text completion"));
+        assert!(groups[0]
+            .1
+            .iter()
+            .any(|p| p.label() == "Generic chat completion"));
+        let all_kinds: Vec<&str> = filtered_kinds("").iter().map(|p| p.kind()).collect();
+        for gone in ["llamacpp", "openrouter", "ollama"] {
+            assert!(!all_kinds.contains(&gone), "{gone} must not be in picker");
+        }
+        assert!(all_kinds.contains(&"llamacpp_server"));
+        assert!(all_kinds.contains(&"ollama_chat"));
+        assert!(all_kinds.contains(&"openrouter_chat"));
+        let rows = pick_rows(&groups);
+        let headers = rows
+            .iter()
+            .filter(|r| matches!(r, PickRow::Header(_)))
+            .count();
+        let blanks = rows.iter().filter(|r| matches!(r, PickRow::Blank)).count();
+        assert_eq!(headers, groups.len());
+        assert_eq!(blanks, groups.len() - 1, "blank spacer between groups");
+        // Filtering keeps only matching groups and still finds both generic
+        // legacy chat/text options by label words.
+        let chat = filtered_kinds("chat completion");
+        assert!(chat.iter().any(|p| p.kind() == "chat"));
+        let text = filtered_kinds("text completion");
+        assert!(text.iter().any(|p| p.kind() == "openai"));
+        let frontier = grouped_kinds("frontier");
+        assert_eq!(frontier.len(), 1);
+        assert_eq!(frontier[0].0, "Frontier cloud APIs");
+    }
+    #[test]
+    fn catalog_picker_scroll_keeps_group_heading_and_wheel_steps() {
+        let groups = grouped_kinds("");
+        let rows = pick_rows(&groups);
+        let n = pick_provider_count(&rows);
+        // Selection at the top after scrolling back keeps the Generic
+        // endpoints heading visible (scroll 0, provider row 1).
+        assert_eq!(pick_kind_scroll(&rows, 0, 5, PICK_KIND_VISIBLE), 0);
+        // Last provider scrolls to the bottom and stays fully visible.
+        let last = n - 1;
+        let s = pick_kind_scroll(&rows, last, 0, PICK_KIND_VISIBLE);
+        let line = pick_selected_line(&rows, last).unwrap();
+        assert!(line >= s && line < s + PICK_KIND_VISIBLE);
+
+        let c = conn::Connection::new("chat", "x").unwrap();
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        t.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        t.on_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(matches!(t.modal, Modal::PickKind { sel: 1, .. }));
+        t.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        t.on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        assert!(matches!(
+            t.modal,
+            Modal::PickKind {
+                sel: 0,
+                scroll: 0,
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn catalog_address_is_locked_and_generic_chat_url_associates() {
+        assert!(address_locked("beavernet"));
+        assert!(address_locked("nanogpt"));
+        assert!(!address_locked("chat"));
+        assert!(!address_locked("openai"));
+
+        // A generic chat connection pointed at a supported catalog URL
+        // automatically becomes that profile; its address is then locked.
+        let mut c = conn::Connection::new("chat", "x").unwrap();
+        c.url = "http://127.0.0.1:9".to_string();
+        c.set("model", serde_json::json!("m"));
+        c.set("reasoning_effort", serde_json::json!("low"));
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        let url_row = t.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
+        t.row = url_row;
+        t.begin_edit();
+        assert!(
+            matches!(t.modal, Modal::Edit { .. }),
+            "generic chat address edits"
+        );
+        t.commit_edit("https://net.beaverai.org/v1").unwrap();
+        assert_eq!(t.conn().unwrap().kind, "beavernet");
+        assert_eq!(t.conn().unwrap().url, "https://net.beaverai.org/v1");
+        assert_eq!(
+            t.conn().unwrap().params.get("model"),
+            Some(&serde_json::json!("m"))
+        );
+        assert!(t
+            .conn()
+            .unwrap()
+            .provider()
+            .unwrap()
+            .params()
+            .iter()
+            .any(|d| d.key == "reasoning_effort"));
+        // Now the address row is grayed/locked: Enter opens no editor.
+        t.modal = Modal::None;
+        t.row = t.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
+        t.begin_edit();
+        assert!(matches!(t.modal, Modal::None), "catalog address is locked");
+        t.commit_edit("https://api.sandbase.ai/v1").unwrap();
+        assert_eq!(t.conn().unwrap().url, "https://net.beaverai.org/v1");
+
+        // A custom-address generic chat connection stays generic and editable.
+        let mut c2 = conn::Connection::new("chat", "custom").unwrap();
+        c2.url = "http://127.0.0.1:9".to_string();
+        let store2 = conn::Store {
+            active: "custom".to_string(),
+            connections: vec![c2],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t2 = Tui::new(store2, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        t2.row = t2.rows.iter().position(|r| matches!(r, Row::Url)).unwrap();
+        t2.begin_edit();
+        t2.commit_edit("https://api.sandbase.ai/v1").unwrap();
+        assert_eq!(t2.conn().unwrap().kind, "chat");
+        assert!(!address_locked(&t2.conn().unwrap().kind));
     }
 }
