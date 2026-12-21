@@ -74,11 +74,16 @@ enum Modal {
 }
 
 /// Hosted catalog-profile connections have a fixed provider address; the
-/// generic completion endpoints (`openai` text, `chat` chat) and the
-/// local/self-hosted profiles keep an editable one (a local server can
-/// live at any host/port, so its catalog URL is only a default).
+/// generic completion endpoints (`openai` text, `chat` chat), the
+/// local/self-hosted profiles (a local server can live at any host/port,
+/// so its catalog URL is only a default), and profiles whose default URL
+/// still holds a placeholder (Azure resource, Cloudflare account,
+/// Databricks workspace, Vertex project/location) keep an editable one.
 fn address_locked(kind: &str) -> bool {
-    conn::catalog::profile(kind).is_some_and(|p| p.category != conn::catalog::Category::Local)
+    conn::catalog::profile(kind).is_some_and(|p| {
+        p.category != conn::catalog::Category::Local
+            && !conn::catalog::base_url_has_placeholder(p.base_url)
+    })
 }
 
 /// Rows of the grouped provider picker visible at once (headers and blank
@@ -3339,6 +3344,15 @@ mod tests {
         assert!(address_locked("nanogpt"));
         assert!(!address_locked("chat"));
         assert!(!address_locked("openai"));
+        // Profiles whose default URL is a placeholder (Azure resource,
+        // Vertex project/location, Databricks workspace, Cloudflare
+        // account) must stay editable or they can never be used.
+        for placeholder in ["azure", "vertex", "databricks", "cloudflare"] {
+            assert!(
+                !address_locked(placeholder),
+                "{placeholder} placeholder address stays editable"
+            );
+        }
         // Local/self-hosted profiles keep an editable address: their
         // catalog URL is only a default for whatever host/port is used.
         for local in [

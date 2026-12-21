@@ -453,8 +453,10 @@ pub static PROFILES: &[Profile] = &[
         Frontier,
         OpenAiChat,
         Bearer,
-        "https://aiplatform.googleapis.com/v1",
-        CHAT,
+        // The OpenAI-compatible endpoint is project/location-scoped; the
+        // placeholders keep the address editable (see `address_locked`).
+        "https://aiplatform.googleapis.com/v1/projects/YOUR_PROJECT/locations/YOUR_LOCATION/endpoints/openapi",
+        "/chat/completions",
         Flat,
         Include,
         NoCount,
@@ -995,6 +997,14 @@ pub fn profile(id: &str) -> Option<&'static Profile> {
     PROFILES.iter().find(|p| p.id == id)
 }
 
+/// Whether a profile's default URL still contains a placeholder the user
+/// must fill in (Azure resource, Cloudflare account, Databricks workspace,
+/// Vertex project/location). Such addresses stay editable even though
+/// hosted catalog addresses are otherwise fixed.
+pub fn base_url_has_placeholder(base_url: &str) -> bool {
+    base_url.contains("YOUR_") || base_url.contains("YOUR-")
+}
+
 /// The unique OpenAI-Chat catalog profile whose default base URL matches
 /// `url` (used to migrate old generic `chat` connections once). Ambiguous
 /// local URLs return `None` instead of guessing.
@@ -1011,7 +1021,7 @@ pub fn migrate_chat_kind_for_url(url: &str) -> Option<&'static str> {
     let mut hit: Option<&'static str> = None;
     for p in PROFILES
         .iter()
-        .filter(|p| p.protocol == Protocol::OpenAiChat && !p.base_url.contains("YOUR_"))
+        .filter(|p| p.protocol == Protocol::OpenAiChat && !base_url_has_placeholder(p.base_url))
     {
         if norm(p.base_url) == target {
             if hit.is_some() {
@@ -1935,23 +1945,14 @@ fn count_body(
         ),
         AnthropicMessages => {
             let (system, msgs) = split_system(messages);
-            if msgs.is_empty() {
+            let body = if msgs.is_empty() {
                 json!({"model": model, "messages": messages_or_text(messages, text)})
             } else if system.is_empty() {
                 json!({"model": model, "messages": msgs})
             } else {
                 json!({"model": model, "system": system, "messages": msgs})
             };
-            ("/v1/messages/count_tokens".to_string(), {
-                let (system, msgs) = split_system(messages);
-                if msgs.is_empty() {
-                    json!({"model": model, "messages": messages_or_text(messages, text)})
-                } else if system.is_empty() {
-                    json!({"model": model, "messages": msgs})
-                } else {
-                    json!({"model": model, "system": system, "messages": msgs})
-                }
-            })
+            ("/v1/messages/count_tokens".to_string(), body)
         }
         CountKind::Gemini => {
             let mut contents: Vec<Value> = Vec::new();
@@ -2277,11 +2278,17 @@ impl Provider for CatalogProvider {
     }
 
     fn info_paths(&self) -> &'static [&'static str] {
-        match self.p().protocol {
-            OpenAiChat => &["/v1/models", "/health"],
-            Anthropic => &["/v1/models"],
-            Gemini => &["/v1beta/models"],
-            Cohere => &["/v1/models"],
+        // Profiles whose models route isn't `/v1/models` under their base
+        // (same exceptions as `model_source`).
+        match self.p().id {
+            "databricks" => &[""],
+            "deepseek" | "volcengine" | "zai" | "vertex" => &["/models", "/health"],
+            _ => match self.p().protocol {
+                OpenAiChat => &["/v1/models", "/health"],
+                Anthropic => &["/v1/models"],
+                Gemini => &["/v1beta/models"],
+                Cohere => &["/v1/models"],
+            },
         }
     }
 
@@ -2458,7 +2465,10 @@ impl Provider for CatalogProvider {
                 }
                 // These profiles mount the OpenAI-compatible models route
                 // below a versioned base path rather than at /v1/models.
-                "deepseek" | "volcengine" | "zai" => "/models",
+                "deepseek" | "volcengine" | "zai" | "vertex" => "/models",
+                // The base already ends at the serving-endpoints route,
+                // which lists endpoints (see the parse_models branch).
+                "databricks" => "",
                 "cometapi" => "/api/models",
                 "cloudflare" => "/models/search?format=openrouter",
                 "featherless" => "/v1/models?all=true",
@@ -2466,8 +2476,10 @@ impl Provider for CatalogProvider {
                 "cohere" => "/v1/models?page_size=1000",
                 _ => match self.p().protocol {
                     OpenAiChat => "/v1/models",
-                    Anthropic => "/v1/models",
-                    Gemini => "/v1beta/models",
+                    // Anthropic/Gemini paginate by default (20/50 a page):
+                    // ask for the full first page so the picker sees all.
+                    Anthropic => "/v1/models?limit=1000",
+                    Gemini => "/v1beta/models?pageSize=1000",
                     Cohere => "/v1/models",
                 },
             },
@@ -2564,6 +2576,31 @@ impl Provider for CatalogProvider {
                             id: id.to_string(),
                             name: String::new(),
                             context: super::openai_compat::context_of(m).filter(|n| *n > 0),
+                            max_output: None,
+                            price: String::new(),
+                            efforts: super::efforts_of(m),
+                            reasoning: super::reasoning_of_entry(m),
+                        })
+                    })
+                    .collect()
+            }
+            OpenAiChat if self.p().id == "databricks" => {
+                // `GET /serving-endpoints` answers
+                // `{"endpoints": [{"name": ..., "state": {...}}, ...]}`;
+                // the endpoint name is the model id for chat completions.
+                let Some(list) = body.get("endpoints").and_then(|v| v.as_array()) else {
+                    return Vec::new();
+                };
+                list.iter()
+                    .filter_map(|m| {
+                        let id = m.get("name").and_then(|n| n.as_str())?.trim();
+                        if id.is_empty() {
+                            return None;
+                        }
+                        Some(ModelEntry {
+                            id: id.to_string(),
+                            name: String::new(),
+                            context: None,
                             max_output: None,
                             price: String::new(),
                             efforts: super::efforts_of(m),

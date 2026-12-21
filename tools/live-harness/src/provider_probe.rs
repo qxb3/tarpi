@@ -338,8 +338,8 @@ pub static PROBE_PROFILES: &[ProbeProfile] = &[
         "Google Vertex AI",
         OpenAiChat,
         Bearer,
-        "https://aiplatform.googleapis.com/v1",
-        "/v1/chat/completions",
+        "https://aiplatform.googleapis.com/v1/projects/YOUR_PROJECT/locations/YOUR_LOCATION/endpoints/openapi",
+        "/chat/completions",
         Flat,
         Include,
         NoCount,
@@ -896,7 +896,7 @@ pub fn resolve_target(
     let base_url = env_value(env, &url_key)
         .map(str::to_string)
         .unwrap_or_else(|| profile.base_url.to_string());
-    if base_url.contains("YOUR_") {
+    if base_url.contains("YOUR_") || base_url.contains("YOUR-") {
         return TargetResolution::Skip(format!(
             "set {url_key} (the default catalog URL contains a placeholder)"
         ));

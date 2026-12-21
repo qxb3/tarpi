@@ -365,6 +365,73 @@ fn provider_urls_respect_custom_base_paths() {
         "https://YOUR-WORKSPACE.cloud.databricks.com/serving-endpoints/chat/completions"
     );
     assert_eq!(url("localai"), "http://127.0.0.1:8080/v1/chat/completions");
+    // Vertex's OpenAI-compatible endpoint is project/location-scoped and
+    // takes `/chat/completions` directly under `.../endpoints/openapi`.
+    assert_eq!(
+        url("vertex"),
+        "https://aiplatform.googleapis.com/v1/projects/YOUR_PROJECT/locations/YOUR_LOCATION/endpoints/openapi/chat/completions"
+    );
+}
+
+#[test]
+fn only_placeholder_profiles_carry_unusable_default_urls() {
+    // Azure (resource), Cloudflare (account), Databricks (workspace) and
+    // Vertex (project/location) need a user-edited address; their
+    // placeholders must be detected everywhere placeholder logic lives
+    // (address locking, URL migration, live probes).
+    let placeholders: Vec<&str> = PROFILES
+        .iter()
+        .filter(|p| base_url_has_placeholder(p.base_url))
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(
+        placeholders,
+        ["azure", "vertex", "databricks", "cloudflare"],
+        "placeholder profiles changed; update the lock/migrate/probe handling"
+    );
+    // The placeholder URLs themselves never become migration targets.
+    assert_eq!(
+        migrate_chat_kind_for_url("https://YOUR-RESOURCE.openai.azure.com/openai/v1"),
+        None
+    );
+    assert_eq!(
+        migrate_chat_kind_for_url(
+            "https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT/ai/v1"
+        ),
+        None
+    );
+}
+
+#[test]
+fn databricks_models_come_from_the_serving_endpoints_list() {
+    let p = conn("databricks").provider().unwrap();
+    // The base already ends at the list route.
+    assert_eq!(
+        p.model_source().unwrap().path,
+        "",
+        "databricks lists at its base URL"
+    );
+    let body = json!({"endpoints": [
+        {"name": "databricks-meta-llama-3-1-70b-instruct", "state": {"ready": true}},
+        {"name": "my-endpoint"},
+        {"state": {"ready": true}},
+        {"name": "  "}
+    ]});
+    let list = p.parse_models(&body);
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["databricks-meta-llama-3-1-70b-instruct", "my-endpoint"]
+    );
+}
+
+#[test]
+fn model_source_paths_for_paginated_and_scoped_profiles() {
+    let path = |id: &str| conn(id).provider().unwrap().model_source().unwrap().path;
+    assert_eq!(path("vertex"), "/models");
+    assert_eq!(path("anthropic"), "/v1/models?limit=1000");
+    assert_eq!(path("gemini"), "/v1beta/models?pageSize=1000");
+    assert_eq!(path("deepseek"), "/models");
 }
 
 #[test]
