@@ -36,11 +36,11 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One-line-ish sync counts for CLI/log output.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -123,8 +123,40 @@ struct RemoteTreeCache {
     #[serde(default)]
     commit_time_ms: u64,
     scope: Vec<String>,
-    /// Path → (size, blob OID) for the fetched remote tree.
-    entries: HashMap<String, (u64, String)>,
+    /// Path → blob OID for the fetched remote tree. Only the OID is kept:
+    /// the size duplicated the `base`/`blobs` maps, and the authoritative
+    /// size check happens on the fetched blob header (`cat-file`).
+    #[serde(deserialize_with = "de_oid_entries")]
+    entries: HashMap<String, String>,
+}
+
+/// Remote-tree entries as stored on disk: new files write `path → oid`
+/// strings; older files wrote `path → [size, oid]` tuples. Accept both so
+/// an upgraded state file keeps its base map (a parse failure would reset
+/// it and look like mass conflicts on the next round).
+fn de_oid_entries<'de, D>(d: D) -> std::result::Result<HashMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Old((u64, String)),
+        New(String),
+    }
+    let raw = HashMap::<String, Stored>::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .map(|(p, v)| {
+            (
+                p,
+                match v {
+                    Stored::Old((_, oid)) => oid,
+                    Stored::New(oid) => oid,
+                },
+            )
+        })
+        .collect())
 }
 
 impl RemoteTreeCache {
@@ -140,7 +172,7 @@ impl RemoteTreeCache {
             scope: scope.to_vec(),
             entries: entries
                 .iter()
-                .map(|(path, e)| (path.clone(), (e.size, e.hash.clone())))
+                .map(|(path, e)| (path.clone(), e.hash.clone()))
                 .collect(),
         }
     }
@@ -148,12 +180,14 @@ impl RemoteTreeCache {
     fn to_entries(&self) -> HashMap<String, Entry> {
         self.entries
             .iter()
-            .map(|(path, (size, oid))| {
+            .map(|(path, oid)| {
                 (
                     path.clone(),
                     Entry {
                         path: path.clone(),
-                        size: *size,
+                        // Sizes are not cached anymore (see the field doc);
+                        // the fetched blob's header size is authoritative.
+                        size: 0,
                         mtime: 0,
                         hash: oid.clone(),
                     },
@@ -166,8 +200,8 @@ impl RemoteTreeCache {
         for op in ops {
             match op {
                 TreeOp::Put { rel, oid } => {
-                    if let Some(e) = local.get(rel) {
-                        self.entries.insert(rel.clone(), (e.size, oid.clone()));
+                    if local.contains_key(rel) {
+                        self.entries.insert(rel.clone(), oid.clone());
                     }
                 }
                 TreeOp::Delete { rel } => {
@@ -250,10 +284,18 @@ struct Hooks {
 }
 
 fn load_state(cache_dir: &Path) -> SyncState {
-    std::fs::read_to_string(cache_dir.join(".sync-state.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<SyncState>(&t).ok())
-        .unwrap_or_default()
+    load_state_with_bytes(cache_dir).0
+}
+
+/// Load the state file and keep its exact bytes, so `save_state` can tell
+/// "unchanged" without re-reading the file on every save.
+fn load_state_with_bytes(cache_dir: &Path) -> (SyncState, Option<Vec<u8>>) {
+    let bytes = std::fs::read(cache_dir.join(".sync-state.json")).ok();
+    let state = bytes
+        .as_deref()
+        .and_then(|b| serde_json::from_slice::<SyncState>(b).ok())
+        .unwrap_or_default();
+    (state, bytes)
 }
 
 fn valid_branch(s: &str) -> bool {
@@ -432,8 +474,86 @@ pub struct GitClient {
     clean_api_keys: bool,
     env: Vec<(String, String)>,
     state: SyncState,
+    /// The state file's bytes as last loaded/written, so `save_state` can
+    /// skip the write (and the re-read) when nothing changed.
+    saved_state: Option<Vec<u8>>,
     scanner: Arc<Mutex<Scanner>>,
     hooks: Hooks,
+    /// Ordinary (non-strict) sessions may skip a network round when the
+    /// digest is unchanged and the remote was checked moments ago.
+    allow_recent_skip: bool,
+    /// When the remote head was last confirmed over the network.
+    last_check: Option<Instant>,
+    /// Digest of the local files as of the last successful round.
+    last_round_digest: Option<u64>,
+}
+
+/// Per-command git timeout: network operations get a shorter bound than
+/// local plumbing, so a dead or hung remote fails in seconds instead of
+/// hanging startup/exit on an OS-level TCP timeout.
+fn git_timeout(args: &[&str]) -> Duration {
+    match args.first().copied() {
+        Some("fetch" | "push" | "ls-remote") => Duration::from_secs(30),
+        _ => Duration::from_secs(60),
+    }
+}
+
+/// Spawn reader threads draining stdout/stderr (so a large batch — many
+/// `cat-file` blobs out, many `hash-object` paths in — cannot deadlock on
+/// full pipes), feed any stdin from a thread, and wait with a deadline:
+/// on expiry the child is killed and a timeout error returns.
+fn wait_child_timeout(
+    mut child: Child,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    what: &str,
+) -> Result<Output> {
+    fn drain<R: Read + Send + 'static>(mut r: R) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        });
+        rx
+    }
+    let stdout_rx = child.stdout.take().map(drain);
+    let stderr_rx = child.stderr.take().map(drain);
+    if let (Some(mut stdin), Some(data)) = (child.stdin.take(), input) {
+        let data = data.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&data);
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    bail!("git {what} timed out after {}s", timeout.as_secs());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => return Err(e).with_context(|| format!("waiting for git {what}")),
+        }
+    };
+    // The child is gone; its pipes drain at once unless a grandchild
+    // (e.g. ssh) inherited a descriptor — bound that wait too.
+    let grace = Duration::from_secs(5);
+    let stdout = stdout_rx
+        .and_then(|rx| rx.recv_timeout(grace).ok())
+        .unwrap_or_default();
+    let stderr = stderr_rx
+        .and_then(|rx| rx.recv_timeout(grace).ok())
+        .unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 impl GitClient {
@@ -499,7 +619,7 @@ impl GitClient {
                 );
             }
         }
-        let mut state = load_state(&cache_dir);
+        let (mut state, state_bytes) = load_state_with_bytes(&cache_dir);
         if state.version < state_version() {
             // Blob cache entries from an older state format may lack the
             // cleaning flag; rehash local files once (the base map stays).
@@ -550,8 +670,12 @@ impl GitClient {
             clean_api_keys: gc.clean_api_keys,
             env,
             state,
+            saved_state: state_bytes,
             scanner,
             hooks: Hooks::default(),
+            allow_recent_skip: false,
+            last_check: None,
+            last_round_digest: None,
         })
     }
 
@@ -603,36 +727,18 @@ impl GitClient {
             Stdio::null()
         });
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().with_context(|| {
+        let child = cmd.spawn().with_context(|| {
             format!(
                 "could not run git {} (is Git installed?)",
                 args.first().unwrap_or(&"")
             )
         })?;
-        let wait = |child: std::process::Child| {
-            child
-                .wait_with_output()
-                .with_context(|| format!("waiting for git {}", args.first().unwrap_or(&"")))
-        };
-        if let Some(data) = input {
-            let Some(mut stdin) = child.stdin.take() else {
-                bail!("git {} stdin was not piped", args.first().unwrap_or(&""));
-            };
-            // Feed stdin while draining stdout/stderr: a large batch (for
-            // example many files fetched with `cat-file --batch`) can fill the
-            // child's stdout pipe before all of stdin is written. Waiting until
-            // after write_all would deadlock both processes.
-            std::thread::scope(|scope| {
-                let writer = scope.spawn(move || {
-                    let _ = stdin.write_all(data);
-                });
-                let out = wait(child);
-                let _ = writer.join();
-                out
-            })
-        } else {
-            wait(child)
-        }
+        wait_child_timeout(
+            child,
+            input,
+            git_timeout(args),
+            args.first().copied().unwrap_or(""),
+        )
     }
 
     fn exec_ok(
@@ -654,15 +760,19 @@ impl GitClient {
         Ok(out.stdout)
     }
 
-    fn save_state(&self) -> Result<()> {
+    fn save_state(&mut self) -> Result<()> {
         // Compact JSON keeps a large state file small and faster to parse on
-        // every startup; it is machine state, not meant for reading.
+        // every startup; it is machine state, not meant for reading. The
+        // in-memory copy of the last written bytes skips the re-read that
+        // used to compare against the file on every save.
         let bytes = serde_json::to_vec(&self.state)?;
-        let path = self.cache_dir.join(".sync-state.json");
-        if std::fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
+        if self.saved_state.as_deref() == Some(bytes.as_slice()) {
             return Ok(());
         }
-        write_atomic(&path, &bytes, None)
+        let path = self.cache_dir.join(".sync-state.json");
+        write_atomic(&path, &bytes, None)?;
+        self.saved_state = Some(bytes);
+        Ok(())
     }
 
     /// The OID stored in the cache's loose ref, without spawning `git rev-parse`
@@ -738,7 +848,7 @@ impl GitClient {
     /// (`None` when the remote repository has no such branch yet). When the
     /// remote's current commit is already the one cached for this scope, a
     /// lightweight `ls-remote` confirms it instead of running a full fetch.
-    fn fetch_head(&self, scope_names: &[String]) -> Result<Option<String>> {
+    fn fetch_head(&mut self, scope_names: &[String]) -> Result<Option<String>> {
         let cached_oid = self
             .state
             .remote_tree
@@ -749,8 +859,10 @@ impl GitClient {
         let branch_ref = format!("refs/heads/{}", self.branch);
         if let Some(cached) = cached_oid {
             let Some(remote_oid) = self.ls_remote_head(&branch_ref)? else {
+                self.last_check = Some(Instant::now());
                 return Ok(None);
             };
+            self.last_check = Some(Instant::now());
             if remote_oid == cached {
                 return Ok(Some(cached));
             }
@@ -759,6 +871,7 @@ impl GitClient {
         let args = ["fetch", "--quiet", "--no-tags", &self.remote, &refspec];
         let out = self.exec(&args, &self.root, None, &[])?;
         if out.status.success() {
+            self.last_check = Some(Instant::now());
             if let Some(oid) = self.read_ref_oid() {
                 return Ok(Some(oid));
             }
@@ -782,6 +895,7 @@ impl GitClient {
             &[],
         )?;
         if ls.status.success() && ls.stdout.iter().all(|b| b.is_ascii_whitespace()) {
+            self.last_check = Some(Instant::now());
             return Ok(None);
         }
         bail!(
@@ -1243,7 +1357,41 @@ impl GitClient {
         );
     }
 
+    /// How long a network-remote check stays skippable in an ordinary
+    /// session when nothing changed locally (see `allow_recent_skip`).
+    const RECENT_CHECK_WINDOW: Duration = Duration::from_secs(120);
+
+    /// Digest of the local synced files right now (one scanner pass).
+    fn digest_now(&self) -> u64 {
+        let sc = self.scanner.clone();
+        let mut scanner = sc.lock().unwrap_or_else(|e| e.into_inner());
+        crate::mirror::digest(&scanner.scan())
+    }
+
+    /// Whether this device has ever completed a sync round (persisted
+    /// state exists): a fresh device must sync before its (empty) local
+    /// data is trusted, a previously-synced one can defer to background.
+    fn needs_initial_sync(&self) -> bool {
+        self.state.remote_commit.is_none()
+            && self.state.base.is_empty()
+            && self.state.remote_tree.is_none()
+    }
+
     pub fn cycle_mode(&mut self, mode: SyncMode) -> Result<Stats> {
+        // Ordinary sessions only: nothing changed locally and the remote
+        // was confirmed moments ago — a fresh network round trip would
+        // learn nothing new.
+        if self.allow_recent_skip
+            && mode == SyncMode::Once
+            && self
+                .last_check
+                .is_some_and(|t| t.elapsed() < Self::RECENT_CHECK_WINDOW)
+            && self
+                .last_round_digest
+                .is_some_and(|d| d == self.digest_now())
+        {
+            return Ok(Stats::default());
+        }
         let _lock = SyncLock::acquire(&self.lock_path)?;
         let mut total = Stats::default();
         for _ in 0..3 {
@@ -1251,6 +1399,7 @@ impl GitClient {
                 Ok((stats, race)) => {
                     total.merge(stats);
                     if !race {
+                        self.last_round_digest = Some(self.digest_now());
                         self.log_status(&Ok(total.clone()));
                         return Ok(total);
                     }
@@ -1270,6 +1419,17 @@ impl GitClient {
 
     pub fn cycle(&mut self) -> Result<Stats> {
         self.cycle_mode(SyncMode::Once)
+    }
+
+    /// One round, unless the last successful round already synced exactly
+    /// what's on disk now (the quit path: no local change, no network).
+    pub fn cycle_if_changed(&mut self) -> Result<Stats> {
+        if let Some(d) = self.last_round_digest {
+            if self.digest_now() == d {
+                return Ok(Stats::default());
+            }
+        }
+        self.cycle()
     }
 
     fn round(&mut self, mode: SyncMode) -> Result<(Stats, bool)> {
@@ -1743,22 +1903,32 @@ pub struct Session {
 
 impl Session {
     /// Stop the background loop and attempt one final round (after the chat
-    /// screen closes, so an error may be printed).
+    /// screen closes, so an error may be printed). A round in flight is
+    /// waited out (blocking git work can't be cancelled), but if it synced
+    /// exactly what's on disk now, no second round runs. The whole finish
+    /// is time-bounded so a hung remote can't stall the exit for minutes;
+    /// unsynced changes stay local for the next launch.
     pub async fn finish(self) {
         self.task.abort();
         let c = self.client.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-            g.cycle()
-        })
+        let res = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::task::spawn_blocking(move || {
+                let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+                g.cycle_if_changed()
+            }),
+        )
         .await;
         match res {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => eprintln!(
+            Ok(Ok(Ok(_))) => {}
+            Ok(Ok(Err(e))) => eprintln!(
                 "tarpi: the last git sync failed: {:#}\n(your changes are kept here and are sent next time)",
                 e
             ),
-            Err(e) => eprintln!("tarpi: the last git sync task failed: {}", e),
+            Ok(Err(e)) => eprintln!("tarpi: the last git sync task failed: {}", e),
+            Err(_) => eprintln!(
+                "tarpi: the last git sync timed out\n(your changes are kept here and are sent next time)"
+            ),
         }
     }
 }
@@ -1791,12 +1961,20 @@ pub async fn start_session(
     let open_cache = cache_dir.clone();
     let open_lock = lock_path.clone();
     let open_gc = gc.clone();
-    let client = tokio::task::spawn_blocking(move || {
+    let mut opened = tokio::task::spawn_blocking(move || {
         GitClient::open(open_root, open_cache, open_lock, &open_gc)
     })
     .await
     .map_err(|e| anyhow!("opening git sync: {}", e))??;
-    let client = Arc::new(Mutex::new(client));
+    // Ordinary sessions may skip a just-checked remote; strict sessions
+    // (`tarpi connect --use git`) always do the network round.
+    opened.allow_recent_skip = !strict_initial;
+    // A device that has never synced must pull before its local data is
+    // trusted (blocking, as before). A previously-synced device opens on
+    // its local copy and defers the first round to the background loop,
+    // so startup no longer waits on the network.
+    let needs_initial = strict_initial || opened.needs_initial_sync();
+    let client = Arc::new(Mutex::new(opened));
 
     if !announce {
         // Ordinary `tarpi` sessions sync silently; still surface risky options.
@@ -1816,33 +1994,36 @@ pub async fn start_session(
         print_warnings(clean_api, public);
     }
 
-    let first = {
-        let c = client.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-            g.cycle()
-        })
-        .await
-        .map_err(|e| anyhow!("git sync task failed: {}", e))?
-    };
-    match &first {
-        Ok(stats) => {
-            if announce {
-                match stats.describe() {
-                    Some(t) => println!("{}", t),
-                    None => println!("already in step"),
+    let deferred_initial = !needs_initial;
+    if needs_initial {
+        let first = {
+            let c = client.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+                g.cycle()
+            })
+            .await
+            .map_err(|e| anyhow!("git sync task failed: {}", e))?
+        };
+        match &first {
+            Ok(stats) => {
+                if announce {
+                    match stats.describe() {
+                        Some(t) => println!("{}", t),
+                        None => println!("already in step"),
+                    }
                 }
             }
-        }
-        Err(e) => {
-            if strict_initial {
-                return Err(anyhow!("{:#}", e));
-            }
-            if announce {
-                eprintln!(
-                    "tarpi: git sync failed: {:#} (local changes kept; will retry)",
-                    e
-                );
+            Err(e) => {
+                if strict_initial {
+                    return Err(anyhow!("{:#}", e));
+                }
+                if announce {
+                    eprintln!(
+                        "tarpi: git sync failed: {:#} (local changes kept; will retry)",
+                        e
+                    );
+                }
             }
         }
     }
@@ -1854,6 +2035,16 @@ pub async fn start_session(
     let task = services
         .spawn_service_handle(async move {
             let _actor_keepalive = actor;
+            if deferred_initial {
+                // Previously-synced device: the first round runs here, in
+                // the background, instead of blocking startup.
+                let c = bg.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = g.cycle();
+                })
+                .await;
+            }
             let mut last = digest_rx.borrow().digest;
             let mut interval = if interval_secs > 0 {
                 let mut iv = tokio::time::interval(Duration::from_secs(interval_secs.max(1)));
@@ -3129,6 +3320,173 @@ mod tests {
         assert!(
             text.contains("warning") || text.contains("history"),
             "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remote_tree_cache_reads_old_and_new_entry_forms() {
+        // Old on-disk form: path -> [size, oid]. New form: path -> oid.
+        // Both must load (a reset base map would look like mass conflicts).
+        let old = r#"{"version":2,"remote_commit":"abc","base":{"api.yaml":"o1"},
+            "remote_tree":{"commit":"abc","commit_time_ms":5,"scope":["api"],
+            "entries":{"api.yaml":[99,"o1"],"chat.jsonl":[3,"o2"]}}}"#;
+        let st: SyncState = serde_json::from_str(old).unwrap();
+        let tree = st.remote_tree.as_ref().unwrap();
+        assert_eq!(tree.entries.get("api.yaml").map(String::as_str), Some("o1"));
+        assert_eq!(
+            tree.entries.get("chat.jsonl").map(String::as_str),
+            Some("o2")
+        );
+
+        let new = r#"{"version":2,"remote_commit":"abc","base":{"api.yaml":"o1"},
+            "remote_tree":{"commit":"abc","commit_time_ms":5,"scope":["api"],
+            "entries":{"api.yaml":"o1"}}}"#;
+        let st: SyncState = serde_json::from_str(new).unwrap();
+        assert_eq!(
+            st.remote_tree
+                .unwrap()
+                .entries
+                .get("api.yaml")
+                .map(String::as_str),
+            Some("o1")
+        );
+
+        // Serializing writes the slim string form (no size tuples).
+        let mut st = SyncState::default();
+        st.remote_tree = Some(RemoteTreeCache {
+            commit: "c".into(),
+            commit_time_ms: 1,
+            scope: vec!["api".into()],
+            entries: HashMap::from([("api.yaml".to_string(), "oid".to_string())]),
+        });
+        let text = serde_json::to_string(&st).unwrap();
+        assert!(text.contains(r#""api.yaml":"oid""#), "{text}");
+        assert!(!text.contains("[99,"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_timeout_kills_a_hung_child_and_feeds_stdin() {
+        use std::process::Stdio as Stdio2;
+        let spawn = |prog: &str, args: &[&str]| {
+            Command::new(prog)
+                .args(args)
+                .stdin(Stdio2::piped())
+                .stdout(Stdio2::piped())
+                .stderr(Stdio2::piped())
+                .spawn()
+                .unwrap()
+        };
+        // Hung child: killed at the deadline, error says timed out.
+        let start = Instant::now();
+        let err = wait_child_timeout(
+            spawn("sleep", &["10"]),
+            None,
+            Duration::from_millis(150),
+            "sleep",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
+        // Fast child: output captured normally.
+        let out = wait_child_timeout(spawn("echo", &["hi"]), None, Duration::from_secs(5), "echo")
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+        // Stdin is fed while stdout drains.
+        let out = wait_child_timeout(
+            spawn("cat", &[]),
+            Some(b"abc"),
+            Duration::from_secs(5),
+            "cat",
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "abc");
+    }
+
+    #[test]
+    fn needs_initial_sync_only_before_the_first_round() {
+        let (base, remote) = make_remote("initial");
+        let root = base.join("tarpi");
+        let mut g = gc("unused");
+        g.items = Some(vec!["api".into()]);
+        write_root_file(&root, "api.yaml", "active: x\n", 1_700_000_000_000);
+        let mut c = open_client(&base, &root, &remote, &g);
+        assert!(c.needs_initial_sync(), "fresh device must pull first");
+        c.cycle().unwrap();
+        assert!(!c.needs_initial_sync(), "synced device can defer");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cycle_if_changed_skips_when_digest_is_synced() {
+        let (base, remote) = make_remote("ifchanged");
+        let root = base.join("tarpi");
+        let mut g = gc("unused");
+        g.items = Some(vec!["api".into()]);
+        write_root_file(&root, "api.yaml", "active: one\n", 1_700_000_000_000);
+        let mut c = open_client(&base, &root, &remote, &g);
+        c.cycle().unwrap();
+        let tip1 = git_plain(&["rev-parse", "refs/heads/main"], &remote);
+        // Nothing changed since the successful round: no network round.
+        let s = c.cycle_if_changed().unwrap();
+        assert_eq!(s, Stats::default(), "{s:?}");
+        assert_eq!(git_plain(&["rev-parse", "refs/heads/main"], &remote), tip1);
+        // A local change is picked up again.
+        write_root_file(&root, "api.yaml", "active: two\n", 1_700_000_001_000);
+        let s = c.cycle_if_changed().unwrap();
+        assert_eq!(s.pushed, 1, "{s:?}");
+        assert_ne!(git_plain(&["rev-parse", "refs/heads/main"], &remote), tip1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recent_check_skip_only_within_the_window() {
+        let (base, remote) = make_remote("recent");
+        let root_a = base.join("a/tarpi");
+        let root_b = base.join("b/tarpi");
+        let mut g = gc("unused");
+        g.items = Some(vec!["api".into()]);
+        write_root_file(&root_a, "api.yaml", "active: a1\n", 1_700_000_000_000);
+        let mut a = open_client(&base.join("ca"), &root_a, &remote, &g);
+        a.cycle().unwrap();
+
+        // B syncs once (pulls), enabling the recent-check skip.
+        std::fs::create_dir_all(&root_b).unwrap();
+        let mut b = open_client(&base.join("cb"), &root_b, &remote, &g);
+        b.allow_recent_skip = true;
+        b.cycle().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root_b.join("api.yaml")).unwrap(),
+            "active: a1\n"
+        );
+        assert!(b.last_check.is_some(), "the round confirmed the remote");
+
+        // A pushes a change; within the recent window B skips the network
+        // round entirely and does not pull it yet.
+        write_root_file(&root_a, "api.yaml", "active: a2\n", 1_700_000_002_000);
+        a.cycle().unwrap();
+        let s = b.cycle().unwrap();
+        assert_eq!(s, Stats::default(), "recent check skips: {s:?}");
+        assert_eq!(
+            std::fs::read_to_string(root_b.join("api.yaml")).unwrap(),
+            "active: a1\n",
+            "still the old content inside the window"
+        );
+
+        // Backdate the check past the window: the next round pulls.
+        b.last_check = Some(Instant::now() - Duration::from_secs(600));
+        let s = b.cycle().unwrap();
+        assert_eq!(s.pulled, 1, "{s:?}");
+        assert_eq!(
+            std::fs::read_to_string(root_b.join("api.yaml")).unwrap(),
+            "active: a2\n"
         );
         let _ = std::fs::remove_dir_all(&base);
     }

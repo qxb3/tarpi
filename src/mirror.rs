@@ -804,13 +804,22 @@ impl ScannerActor {
         let dig_count_tx = dig_tx.clone();
         let runner = services.clone();
         runner.spawn_service(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Back off while scans keep finding the same digest: statting
+            // every shared file 5×/s for a whole session is pure churn
+            // when idle. A changed digest (or an explicit request) resets
+            // the delay to the fast 200 ms cadence.
+            let mut quiet: u32 = 0;
+            let mut last_digest: Option<u64> = None;
+            let mut first = true;
             loop {
-                tokio::select! {
-                    _ = req_rx.changed() => {}
-                    _ = tick.tick() => {}
+                if !first {
+                    let delay = std::time::Duration::from_millis(200u64 << quiet.min(3));
+                    tokio::select! {
+                        _ = req_rx.changed() => { quiet = 0; }
+                        _ = tokio::time::sleep(delay) => {}
+                    }
                 }
+                first = false;
                 let rev = *req_rx.borrow();
                 let _permit = services
                     .lanes
@@ -826,6 +835,12 @@ impl ScannerActor {
                     if *req_rx.borrow() == rev {
                         let _ = dig_count_tx.send_replace(ScanDigest { digest: d });
                     }
+                    if last_digest == Some(d) {
+                        quiet = (quiet + 1).min(3);
+                    } else {
+                        quiet = 0;
+                    }
+                    last_digest = Some(d);
                 }
             }
         });
@@ -1410,6 +1425,45 @@ mod tests {
         .await
         .expect("actor republishes after request_scan");
         assert!(changed.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn scanner_actor_backs_off_when_idle() {
+        let root = temp_root("actorbackoff");
+        let chats = root.join("chats").join("Tarpi");
+        std::fs::create_dir_all(&chats).unwrap();
+        std::fs::write(chats.join("Tarpi01.jsonl"), b"hello").unwrap();
+        let scanner = std::sync::Arc::new(std::sync::Mutex::new(Scanner::new(
+            root.clone(),
+            Scope::ALL,
+        )));
+        let services = std::sync::Arc::new(crate::services::Services::new().unwrap());
+        let actor = ScannerActor::spawn(scanner, services);
+        let mut rx = actor.digest_rx();
+        // Idle actor: publishes happen at 0/200/600/1400ms… (backoff), so in
+        // 2.2s there are only a handful — the old fixed 200ms cadence would
+        // publish ~11 times. The bound is one-sided (load can only delay
+        // publishes further), so this cannot flake on a slow machine.
+        let start = std::time::Instant::now();
+        let mut publishes = 0usize;
+        while start.elapsed() < std::time::Duration::from_millis(2200) {
+            let remain = std::time::Duration::from_millis(2200) - start.elapsed();
+            if tokio::time::timeout(remain, rx.changed()).await.is_ok() {
+                publishes += 1;
+            }
+        }
+        assert!(
+            publishes >= 2 && publishes <= 7,
+            "idle publishes backed off, got {publishes}"
+        );
+        // An explicit request still wakes it immediately.
+        actor.request_scan();
+        let woke = tokio::time::timeout(std::time::Duration::from_millis(300), rx.changed()).await;
+        assert!(
+            woke.is_ok(),
+            "request_scan publishes promptly after backoff"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -696,6 +696,85 @@ pub fn sc_git_sync_alongside_server() {
     let _ = server.wait();
 }
 
+/// A previously-synced device defers its first round to the background
+/// (startup opens on the local copy, the pull still lands), a fresh device
+/// still pulls before opening, and `tarpi -l` exits without syncing at all.
+pub fn sc_git_deferred_startup() {
+    let remote = make_remote("gitdefer");
+    let (xa, ca) = fixture::make_xdg("gitdefer-a", 4, None::<fn(&Path)>);
+    write_config(
+        &ca,
+        &git_config("git", &remote, "chat, system", "    clean_api_keys: true\n"),
+    );
+    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(rc == 0, &format!("A pushes seed data ({err:?})"));
+
+    // `tarpi -l` on a fresh device: lists without starting git sync at all
+    // (no cache repo is created).
+    let (xc, cc) = fixture::make_xdg("gitdefer-c", 4, None::<fn(&Path)>);
+    write_config(
+        &cc,
+        &git_config("git", &remote, "chat, system", "    clean_api_keys: true\n"),
+    );
+    let (rc, out, err) = run_cli(&["-l"], &xc);
+    check(
+        rc == 0 && out.contains("Tarpi"),
+        &format!("-l lists characters ({})", output_text(rc, &out, &err)),
+    );
+    check(
+        !cc.join("remote/git").exists(),
+        "-l does not start git sync (no cache created)",
+    );
+
+    // B's first launch is a fresh device: it must pull before opening.
+    let mock = MockServer::start("llamacpp", 10);
+    let (xb, cb) = fixture::make_xdg("gitdefer-b", 4, None::<fn(&Path)>);
+    fixture::write_api(&cb, "llamacpp", mock.port(), "", None, "");
+    remove_chat_data(&cb);
+    write_config(
+        &cb,
+        &git_config("git", &remote, "chat, system", "    clean_api_keys: true\n"),
+    );
+    let s = Sess::start(&xb, &["Tarpi", "Tarpi01"], (100, 30));
+    check(
+        s.wait_for("She ladles broth", "first launch pull"),
+        "fresh device pulls before opening its chat",
+    );
+    type_line(&s, "/quit");
+    check(
+        s.wait_exit(Duration::from_secs(8)) == Some(0),
+        "first launch quits cleanly",
+    );
+    s.stop();
+
+    // A pushes a new character; B's next launch opens on its local copy
+    // and the background first round pulls the new file in.
+    std::fs::write(
+        ca.join("characters/Background.json"),
+        "{\"name\":\"Background\"}",
+    )
+    .unwrap();
+    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(rc == 0, &format!("A pushes the new character ({err:?})"));
+    let s = Sess::start(&xb, &["Tarpi", "Tarpi01"], (100, 30));
+    check(
+        s.wait_for("She ladles broth", "deferred startup opens"),
+        "previously-synced device opens on its local copy",
+    );
+    check(
+        wait_until(Duration::from_secs(15), || {
+            cb.join("characters/Background.json").exists()
+        }),
+        "background first round pulled the new character",
+    );
+    type_line(&s, "/quit");
+    check(
+        s.wait_exit(Duration::from_secs(8)) == Some(0),
+        "deferred-session quit exits cleanly and promptly",
+    );
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("git_sync_cli_storage", sc_git_sync_cli_storage),
@@ -705,6 +784,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ),
         ("git_connect_use_selector", sc_git_connect_use_selector),
         ("git_sync_live_chat", sc_git_sync_live_chat),
+        ("git_deferred_startup", sc_git_deferred_startup),
         ("git_sync_alongside_server", sc_git_sync_alongside_server),
     ]
 }

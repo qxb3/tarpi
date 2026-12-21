@@ -1493,15 +1493,6 @@ async fn main() -> Result<()> {
         return result;
     }
     let cfg = config::load_in(&services.root())?;
-    // Optional Git storage provider: sync at startup and keep it in step in
-    // the background (including alongside a `connect --use server` copy when
-    // both providers are configured; the shared round lock orders them).
-    if git_session.is_none() {
-        match gitsync::start_session(services.clone(), &cfg, false, false).await {
-            Ok(s) => git_session = s,
-            Err(e) => eprintln!("tarpi: git sync: {:#}", e),
-        }
-    }
     // Characters load on the charstore worker, before the
     // lorebook repair that needs the list.
     let characters = charstore::list_async(&services).await?;
@@ -1533,6 +1524,19 @@ async fn main() -> Result<()> {
             None => print_characters(&characters),
         }
         return Ok(());
+    }
+
+    // Optional Git storage provider: sync at startup and keep it in step in
+    // the background (including alongside a `connect --use server` copy when
+    // both providers are configured; the shared round lock orders them).
+    // Started only after `-l` above, which exits without syncing. A device
+    // that has synced before defers its first round to the background
+    // session; a fresh one pulls here, before any default card is made.
+    if git_session.is_none() {
+        match gitsync::start_session(services.clone(), &cfg, false, false).await {
+            Ok(s) => git_session = s,
+            Err(e) => eprintln!("tarpi: git sync: {:#}", e),
+        }
     }
 
     // ---- no characters at all: make a basic one, so there is always something to pick
