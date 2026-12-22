@@ -86,10 +86,12 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/sysprompt.rs", "std::sync::Mutex", "load_all (size, mtime) cache (lock dropped before reload)"),
     ("src/embeddings.rs", "std::sync::Mutex", "embedding vector cache (short sections, never across await)"),
     ("src/localembed.rs", "std::sync::Mutex", "local model/validation metadata caches (short sections, lock dropped before model open/IO)"),
-    # std::sync::mpsc: the two bounded worker pools' queues.
+    # std::sync::mpsc: the two bounded worker pools' queues, plus the
+    # bounded pipe drains of the blocking git exec.
     ("src/services.rs", "std::sync::mpsc", "StoreWorker job queues"),
     ("src/services/worker.rs", "std::sync::mpsc", "StoreWorker job queues"),
     ("src/regexscript.rs", "std::sync::mpsc", "fancy pool job/reply channels"),
+    ("src/gitsync.rs", "std::sync::mpsc", "stdout/stderr drain channels from reader threads, joined with recv_timeout inside blocking git exec (spawn_blocking)"),
     # External commands: only as External-lane blocking jobs.
     ("src/clipboard.rs", "process::Command", "clipboard tools, External lane with timeout"),
     ("src/gitsync.rs", "process::Command", "system git plumbing runs only inside blocking Git sync bodies / CLI before the loop"),

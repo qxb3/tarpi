@@ -626,11 +626,13 @@ pub fn sc_ui_managers() {
     check(s.wait_for(" API ", "api screen"), "/api opens");
     s.key("Enter");
     check(
-        s.wait_for_any(&["Name:", "Server address"], "api edit")
-            .is_some(),
-        "api edit opens",
+        s.wait_for("Enter accept", "name editor modal"),
+        "Enter on Name opens the shared text editor modal",
     );
     s.capture("form-api-edit");
+    // Vim is on: Esc leaves INSERT for NORMAL, a second Esc cancels the
+    // unchanged value and returns to the API screen.
+    s.key("Esc");
     s.key("Esc");
     check(
         wait_for_state(&s, Duration::from_secs(5), || s.text().contains(" API ")),
