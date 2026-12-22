@@ -1437,22 +1437,6 @@ mod tests {
     }
 
     #[test]
-    fn list_and_load_read_the_same_book_from_the_same_bytes() {
-        let d = std::env::temp_dir().join(format!("tarpi-same-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        let mut bytes = br#"{"name":"Stray","entries":[{"keys":["a"],"content":"x"#.to_vec();
-        bytes.push(0xFF);
-        bytes.extend_from_slice(br#""}]}"#);
-        std::fs::write(d.join("stray.json"), &bytes).unwrap();
-        let (books, errors) = list_in(&d);
-        assert!(errors.is_empty());
-        let (loaded, _) = load_in(&d, "stray").unwrap();
-        assert_eq!(books.len(), 1);
-        assert_eq!(books[0], loaded);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
     fn list_and_load_agree_for_several_books_and_byte_patterns() {
         let d = std::env::temp_dir().join(format!("tarpi-agree-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();

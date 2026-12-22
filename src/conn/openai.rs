@@ -520,12 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn no_stops_means_no_stop_field() {
-        let b = OpenAi.build_body(&defaults(), "x", &[]);
-        assert!(b.get("stop").is_none());
-    }
-
-    #[test]
     fn switched_on_fields_are_sent() {
         let mut p = Map::new();
         p.insert("model".into(), json!("  my-model "));
@@ -557,6 +551,11 @@ mod tests {
         p.insert("stop_strings".into(), json!("[\"OOC:\", \"\\nYou:\"]"));
         let b = OpenAi.build_body(&p, "x", &["\nYou:".to_string()]);
         assert_eq!(b["stop"], json!(["\nYou:", "OOC:"]));
+
+        // merged: no_stops_means_no_stop_field
+
+        let b = OpenAi.build_body(&defaults(), "x", &[]);
+        assert!(b.get("stop").is_none());
     }
 
     #[test]
@@ -574,10 +573,9 @@ mod tests {
         p.insert("extra_body".into(), json!("[1, 2]"));
         let b = OpenAi.build_body(&p, "real", &[]);
         assert!(b.get("xtc_probability").is_none());
-    }
 
-    #[test]
-    fn extra_fields_cannot_flip_the_stream_or_duplicate_the_length_cap() {
+        // merged: extra_fields_cannot_flip_the_stream_or_duplicate_the_length_cap
+
         let mut p = Map::new();
         // conn::run reads the reply as streamed (the setting says so): an
         // extra "stream": false would leave a body the reader cannot parse.
@@ -820,10 +818,9 @@ mod tests {
                 assert_ne!(a.key, b.key);
             }
         }
-    }
 
-    #[test]
-    fn defaults_are_valid_for_their_controls() {
+        // merged: defaults_are_valid_for_their_controls
+
         for d in OpenAi.params() {
             if let ParamKind::Slider {
                 min, max, default, ..
@@ -832,10 +829,9 @@ mod tests {
                 assert!(default >= min && default <= max, "{}", d.key);
             }
         }
-    }
 
-    #[test]
-    fn max_tokens_accepts_the_rp_preset_range() {
+        // merged: max_tokens_accepts_the_rp_preset_range
+
         // Voyage ships openai_max_tokens 16384: the slider must hold it
         // without snapping, and still clamp absurd values to its ceiling.
         let d = OpenAi

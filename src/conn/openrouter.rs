@@ -281,10 +281,9 @@ mod tests {
         assert_eq!(l[1].context, Some(8192));
         assert_eq!(l[1].max_output, Some(4096));
         assert_eq!(l[2].price, "");
-    }
 
-    #[test]
-    fn prices_are_short() {
+        // merged: prices_are_short
+
         assert_eq!(money(15.0), "15");
         assert_eq!(money(0.075), "0.075");
         assert_eq!(money(3.0), "3");

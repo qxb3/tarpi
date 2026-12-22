@@ -238,19 +238,26 @@ mod tests {
         let v = embed("The red dragon sleeps under the mountain.");
         assert_eq!(v.len(), DIM);
         assert!((cosine(&v, &v) - 1.0).abs() < 1e-5);
-    }
 
-    #[test]
-    fn text_without_words_is_the_zero_vector() {
+        // merged: text_without_words_is_the_zero_vector
+
         assert!(embed("the a of ...").iter().all(|x| *x == 0.0));
         assert!(embed("").iter().all(|x| *x == 0.0));
-    }
 
-    #[test]
-    fn same_words_in_any_case_and_order_match() {
+        // merged: same_words_in_any_case_and_order_match
+
         let a = embed("Dragon MOUNTAIN, sleeping");
         let b = embed("sleeping mountain dragon");
         assert!((cosine(&a, &b) - 1.0).abs() < 1e-5);
+
+        // merged: curly_apostrophes_and_possessives_are_the_same_word
+
+        let a = embed("the dragon\u{2019}s cave");
+        let b = embed("dragon cave");
+        assert!((cosine(&a, &b) - 1.0).abs() < 1e-5);
+        let c = embed("Elena's piano");
+        let d = embed("Elena\u{2019}s piano");
+        assert!((cosine(&c, &d) - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -275,10 +282,9 @@ mod tests {
         ]);
         let got = recall(&m, "Where does Elena live?", 1, 2, MIN_SCORE);
         assert_eq!(got, vec![1]);
-    }
 
-    #[test]
-    fn recent_messages_are_not_searched() {
+        // merged: recent_messages_are_not_searched
+
         let m = msgs(&[
             "Elena lives in Lisbon.",
             "filler",
@@ -286,16 +292,14 @@ mod tests {
         ]);
         assert_eq!(recall(&m, "Elena Lisbon", 5, 1, MIN_SCORE), vec![0]);
         assert!(recall(&m, "Elena Lisbon", 5, 3, MIN_SCORE).is_empty());
-    }
 
-    #[test]
-    fn nothing_close_nothing_recalled() {
+        // merged: nothing_close_nothing_recalled
+
         let m = msgs(&["We ate pasta with tomatoes.", "x", "y"]);
         assert!(recall(&m, "dragon mountain treasure", 3, 1, MIN_SCORE).is_empty());
-    }
 
-    #[test]
-    fn results_come_out_in_story_order_and_top_k_caps_them() {
+        // merged: results_come_out_in_story_order_and_top_k_caps_them
+
         let m = msgs(&[
             "The dragon guards gold.",
             "The dragon sleeps in the mountain.",
@@ -305,10 +309,9 @@ mod tests {
         let got = recall(&m, "dragon", 2, 1, MIN_SCORE);
         assert_eq!(got.len(), 2);
         assert!(got[0] < got[1]);
-    }
 
-    #[test]
-    fn a_higher_cutoff_leaves_weak_matches_out() {
+        // merged: a_higher_cutoff_leaves_weak_matches_out
+
         let m = msgs(&[
             "Elena lives in Lisbon and teaches piano to children.",
             "x",
@@ -332,10 +335,9 @@ mod tests {
         let long = "x".repeat(MAX_CHARS + 50);
         let r = render("{{result}}", &[long]).unwrap();
         assert_eq!(r.len(), MAX_CHARS);
-    }
 
-    #[test]
-    fn a_template_without_result_still_gets_the_memories() {
+        // merged: a_template_without_result_still_gets_the_memories
+
         let one = vec!["Bob: hi".to_string()];
         assert_eq!(render("Remember:", &one).unwrap(), "Remember:\nBob: hi");
         assert_eq!(
@@ -359,15 +361,5 @@ mod tests {
             pick_hits(vec![(2, 0.4), (1, 0.9), (0, 0.8)], 1, 0.5),
             vec![1]
         );
-    }
-
-    #[test]
-    fn curly_apostrophes_and_possessives_are_the_same_word() {
-        let a = embed("the dragon\u{2019}s cave");
-        let b = embed("dragon cave");
-        assert!((cosine(&a, &b) - 1.0).abs() < 1e-5);
-        let c = embed("Elena's piano");
-        let d = embed("Elena\u{2019}s piano");
-        assert!((cosine(&c, &d) - 1.0).abs() < 1e-5);
     }
 }

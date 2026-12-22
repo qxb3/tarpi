@@ -327,10 +327,44 @@ mod tests {
     }
 
     #[test]
-    fn char_offers_only_the_short_names() {
+    fn matches_looks_up_names_prefixes_and_aliases() {
         assert_eq!(names("char"), vec!["char", "chars", "char-img"]);
         assert_eq!(names("chars"), vec!["chars"]);
         assert!(names("characters").is_empty());
+
+        // merged: import_is_offered
+
+        assert_eq!(names("imp"), vec!["import", "impersonate"]);
+        assert_eq!(names("i"), vec!["import", "impersonate"]);
+
+        // merged: summ_finds_summarize
+
+        assert_eq!(names("summ"), vec!["summarize"]);
+        assert_eq!(names("SUM"), vec!["summarize"]);
+
+        // merged: models_is_offered
+
+        assert_eq!(names("mod"), vec!["models"]);
+        assert_eq!(
+            matches("models")[0].desc,
+            "switch the active connection's model"
+        );
+
+        // merged: embedding_command_has_embed_alias
+
+        assert_eq!(names("emb"), vec!["embedding"]);
+        assert_eq!(names("embed"), vec!["embedding"]);
+        assert_eq!(names("embedding"), vec!["embedding"]);
+        assert_eq!(matches("embed")[0].alias, "embed");
+
+        // merged: short_forms_find_their_command
+
+        assert_eq!(names("nc"), vec!["newchat"]);
+        assert_eq!(names("db"), vec!["deletebranch"]);
+        // `c` is the start of several names; `continue` is also found by its alias.
+        let c = names("c");
+        assert_eq!(c[..4], ["chats", "char", "chars", "char-img"]);
+        assert!(c.contains(&"continue"));
     }
 
     #[test]
@@ -351,35 +385,6 @@ mod tests {
         assert_eq!(fill("undo"), "/undo ");
         assert_eq!(fill("chats"), "/chats");
         assert_eq!(fill("config"), "/config");
-    }
-
-    #[test]
-    fn import_is_offered() {
-        assert_eq!(names("imp"), vec!["import", "impersonate"]);
-        assert_eq!(names("i"), vec!["import", "impersonate"]);
-    }
-
-    #[test]
-    fn summ_finds_summarize() {
-        assert_eq!(names("summ"), vec!["summarize"]);
-        assert_eq!(names("SUM"), vec!["summarize"]);
-    }
-
-    #[test]
-    fn models_is_offered() {
-        assert_eq!(names("mod"), vec!["models"]);
-        assert_eq!(
-            matches("models")[0].desc,
-            "switch the active connection's model"
-        );
-    }
-
-    #[test]
-    fn embedding_command_has_embed_alias() {
-        assert_eq!(names("emb"), vec!["embedding"]);
-        assert_eq!(names("embed"), vec!["embedding"]);
-        assert_eq!(names("embedding"), vec!["embedding"]);
-        assert_eq!(matches("embed")[0].alias, "embed");
     }
 
     #[test]
@@ -438,16 +443,6 @@ mod tests {
             ]
         );
         assert!(in_section(SECTION_CHAT).starts_with(&["search", "new", "newchat"]));
-    }
-
-    #[test]
-    fn short_forms_find_their_command() {
-        assert_eq!(names("nc"), vec!["newchat"]);
-        assert_eq!(names("db"), vec!["deletebranch"]);
-        // `c` is the start of several names; `continue` is also found by its alias.
-        let c = names("c");
-        assert_eq!(c[..4], ["chats", "char", "chars", "char-img"]);
-        assert!(c.contains(&"continue"));
     }
 
     #[test]

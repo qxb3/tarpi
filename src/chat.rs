@@ -1816,10 +1816,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(other.lines_text(), joined);
-    }
 
-    #[test]
-    fn chat_state_methods_keep_header_and_messages_together() {
+        // merged: chat_state_methods_keep_header_and_messages_together
+
         let mut c = ChatState::new_empty("A.png", "Al", "A01");
         c.push_message(user_message("U", "hi"));
         c.push_message(assistant_message("Al", "hello", "m", "t", "t"));

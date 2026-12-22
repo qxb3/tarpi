@@ -540,10 +540,9 @@ mod tests {
         assert!(k.is_int());
         let c = defs.iter().find(|d| d.key == "max_context").unwrap();
         assert_eq!(c.snap(1000.0), json!(1024));
-    }
 
-    #[test]
-    fn keys_are_unique() {
+        // merged: keys_are_unique
+
         let defs = LlamaCpp.params();
         for (i, a) in defs.iter().enumerate() {
             for b in &defs[i + 1..] {

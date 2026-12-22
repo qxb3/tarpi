@@ -175,10 +175,9 @@ mod tests {
         assert_eq!(b.model(), "");
         assert!(b.model_label().starts_with("llamacpp@"));
         assert!(!b.is_down(), "fresh health is not down after reset");
-    }
 
-    #[test]
-    fn title_label_shows_the_model_name_for_any_api_type() {
+        // merged: title_label_shows_the_model_name_for_any_api_type
+
         let services = Services::new().unwrap();
         let mut b = Backend::new(&services);
         let mut c = conn::Connection::new("chat", "online").unwrap();

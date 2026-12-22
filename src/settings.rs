@@ -635,10 +635,9 @@ mod tests {
         assert_eq!(pi.depth, 2);
         assert_eq!(pi.position, 0);
         assert_eq!(pi.role, 0);
-    }
 
-    #[test]
-    fn round_trips_through_settings() {
+        // merged: round_trips_through_settings
+
         let pi = PersonaInjection {
             description: "a pirate".into(),
             position: 4,
@@ -652,10 +651,9 @@ mod tests {
         assert_eq!(s["power_user"]["persona_description"], json!("a pirate"));
         assert_eq!(s["power_user"]["persona_description_depth"], json!(3));
         assert_eq!(PersonaInjection::from_settings(&s), pi);
-    }
 
-    #[test]
-    fn clamps_role_and_depth() {
+        // merged: clamps_role_and_depth
+
         let s = json!({"power_user": {
             "persona_description_role": 9,
             "persona_description_depth": -4
@@ -663,10 +661,9 @@ mod tests {
         let pi = PersonaInjection::from_settings(&s);
         assert_eq!(pi.role_u8(), 2);
         assert_eq!(pi.depth_usize(), 0);
-    }
 
-    #[test]
-    fn write_creates_power_user_even_from_null() {
+        // merged: write_creates_power_user_even_from_null
+
         let mut s = Value::Null;
         PersonaInjection::default().write_into(&mut s);
         assert!(s["power_user"].is_object());
@@ -683,10 +680,9 @@ mod tests {
         assert_eq!(pu.markup_render, crate::markup::MarkupMode::Render);
         // No `always_force_name2` anywhere means "add the name".
         assert!(pu.always_force_name2);
-    }
 
-    #[test]
-    fn power_user_reads_each_key() {
+        // merged: power_user_reads_each_key
+
         let s = json!({"power_user": {
             "streaming_speed": 40,
             "pin_examples": true,
@@ -744,23 +740,28 @@ mod tests {
         assert!(power_user(&in_context).trim_sentences);
         let in_power_user = json!({"power_user": {"trim_sentences": true}});
         assert!(power_user(&in_power_user).trim_sentences);
-    }
 
-    #[test]
-    fn context_always_force_name2_wins() {
+        // merged: context_always_force_name2_wins
+
         let s = json!({"power_user": {
             "context": {"always_force_name2": true},
             "always_force_name2": false
         }});
         assert!(power_user(&s).always_force_name2);
-    }
 
-    #[test]
-    fn streaming_speed_is_clamped() {
+        // merged: streaming_speed_is_clamped
+
         let s = json!({"power_user": {"streaming_speed": 99999}});
         assert_eq!(power_user(&s).streaming_speed, 9999);
         let neg = json!({"power_user": {"streaming_speed": -5}});
         assert_eq!(power_user(&neg).streaming_speed, 0);
+
+        // merged: broken_custom_stop_strings_fall_back_to_empty
+
+        let s = json!({"power_user": {"custom_stopping_strings": "not json"}});
+        assert!(power_user(&s).custom_stopping_strings.is_empty());
+        let s = json!({"power_user": {"custom_stopping_strings": "[\"a\", 3, \"b\"]"}});
+        assert_eq!(power_user(&s).custom_stopping_strings, vec!["a", "b"]);
     }
 
     #[test]
@@ -847,14 +848,6 @@ mod tests {
     }
 
     #[test]
-    fn broken_custom_stop_strings_fall_back_to_empty() {
-        let s = json!({"power_user": {"custom_stopping_strings": "not json"}});
-        assert!(power_user(&s).custom_stopping_strings.is_empty());
-        let s = json!({"power_user": {"custom_stopping_strings": "[\"a\", 3, \"b\"]"}});
-        assert_eq!(power_user(&s).custom_stopping_strings, vec!["a", "b"]);
-    }
-
-    #[test]
     fn settings_wrapper_keeps_unknown_fields_and_uses_typed_views() {
         let mut s = Settings::new(json!({
             "username": "Me",
@@ -871,6 +864,25 @@ mod tests {
         assert_eq!(s.power_user().markup_render, crate::markup::MarkupMode::Raw);
         let v = s.into_value();
         assert_eq!(v["unknown_tool_field"]["keep"], json!(true));
+
+        // merged: settings_round_trip_preserves_unknown_fields_inside_known_sections
+
+        let s = Settings::new(json!({
+            "main_api": "openai",
+            "power_user": {
+                "markup_render": "strip",
+                "unknown_power_user": {"nested": [1, 2]}
+            },
+            "unknown_section": 42
+        }));
+        // A typed read does not disturb unknown fields or sections.
+        assert_eq!(s.api().main_api, "openai");
+        let v = s.into_value();
+        assert_eq!(
+            v["power_user"]["unknown_power_user"],
+            json!({"nested": [1, 2]})
+        );
+        assert_eq!(v["unknown_section"], json!(42));
     }
 
     #[test]
@@ -907,25 +919,5 @@ mod tests {
         assert_eq!(domain.context, legacy.context);
         assert_eq!(domain.instruct, legacy.instruct);
         assert_eq!(domain.sysprompt, legacy.sysprompt);
-    }
-
-    #[test]
-    fn settings_round_trip_preserves_unknown_fields_inside_known_sections() {
-        let s = Settings::new(json!({
-            "main_api": "openai",
-            "power_user": {
-                "markup_render": "strip",
-                "unknown_power_user": {"nested": [1, 2]}
-            },
-            "unknown_section": 42
-        }));
-        // A typed read does not disturb unknown fields or sections.
-        assert_eq!(s.api().main_api, "openai");
-        let v = s.into_value();
-        assert_eq!(
-            v["power_user"]["unknown_power_user"],
-            json!({"nested": [1, 2]})
-        );
-        assert_eq!(v["unknown_section"], json!(42));
     }
 }

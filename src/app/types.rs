@@ -492,10 +492,9 @@ mod tests {
         assert_eq!(p.shown_text(), "");
         p.reveal(10, t0 + Duration::from_millis(300));
         assert_eq!(p.shown_text(), "hello world");
-    }
 
-    #[test]
-    fn reveal_does_not_bank_time_spent_with_nothing_to_show() {
+        // merged: reveal_does_not_bank_time_spent_with_nothing_to_show
+
         let t0 = Instant::now();
         let mut p = pending(t0);
         // A long wait for the first token earns nothing.
@@ -507,10 +506,9 @@ mod tests {
             t0 + Duration::from_secs(60) + Duration::from_millis(100),
         );
         assert_eq!(p.shown_text(), "hello ");
-    }
 
-    #[test]
-    fn reveal_shows_uncounted_chunks_and_stops_on_boundaries() {
+        // merged: reveal_shows_uncounted_chunks_and_stops_on_boundaries
+
         let t0 = Instant::now();
         // A multibyte token is shown whole: `shown` only ever lands on the
         // boundaries the chunks themselves ended at.

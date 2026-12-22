@@ -1054,7 +1054,27 @@ mod tests {
     }
 
     #[test]
-    fn config_state_keeps_identity_and_snapshots_together() {
+    fn revisions_bump_independently_and_carry_dirty_chat() {
+        let mut r = RevisionState::default();
+        let s0 = r.current(1, 7);
+        assert_eq!(
+            (s0.chat_rev, s0.settings_rev, s0.preset_rev, s0.conn_rev),
+            (0, 0, 0, 7)
+        );
+        let s1 = r.next(1, 7);
+        assert_eq!(s1.job_id, 1);
+        assert_eq!(r.bump_chat(), 1);
+        assert_eq!(r.dirty_chat(), 1);
+        r.bump_settings();
+        r.bump_preset();
+        let s2 = r.current(1, 7);
+        assert_eq!((s2.chat_rev, s2.settings_rev, s2.preset_rev), (1, 1, 1));
+        assert_eq!(r.preset_rev(), 1);
+        r.clear_dirty_chat();
+        assert_eq!(r.dirty_chat(), 0);
+
+        // merged: config_state_keeps_identity_and_snapshots_together
+
         let legacy = Settings::new(serde_json::json!({"main_api": "openai"}));
         let mut c = ConfigState::new(
             legacy.prompt(),
@@ -1081,27 +1101,19 @@ mod tests {
         assert_eq!(c.persona_text(), "new");
         c.files_mut().set_preset_fingerprint(Some((1, 2)));
         assert_eq!(c.files().preset_fingerprint(), Some((1, 2)));
-    }
 
-    #[test]
-    fn revisions_bump_independently_and_carry_dirty_chat() {
-        let mut r = RevisionState::default();
-        let s0 = r.current(1, 7);
-        assert_eq!(
-            (s0.chat_rev, s0.settings_rev, s0.preset_rev, s0.conn_rev),
-            (0, 0, 0, 7)
-        );
-        let s1 = r.next(1, 7);
-        assert_eq!(s1.job_id, 1);
-        assert_eq!(r.bump_chat(), 1);
-        assert_eq!(r.dirty_chat(), 1);
-        r.bump_settings();
-        r.bump_preset();
-        let s2 = r.current(1, 7);
-        assert_eq!((s2.chat_rev, s2.settings_rev, s2.preset_rev), (1, 1, 1));
-        assert_eq!(r.preset_rev(), 1);
-        r.clear_dirty_chat();
-        assert_eq!(r.dirty_chat(), 0);
+        // merged: history_state_keeps_entries_and_draft_together
+        let mut h = HistoryState::new(History::at(None));
+        assert_eq!(h.len(), 0);
+        h.add("one");
+        assert_eq!(h.get(0).map(String::as_str), Some("one"));
+        h.set_pos(Some(0));
+        h.set_draft("draft".into());
+        assert_eq!(h.draft(), "draft");
+        assert_eq!(h.take_draft(), "draft");
+        assert_eq!(h.draft(), "");
+        h.clear_pos();
+        assert_eq!(h.pos(), None);
     }
 
     #[test]
@@ -1276,20 +1288,5 @@ mod tests {
             p.wheel_gesture(30, 5, true, 7, true),
             (WheelAction::Ignore, None)
         ));
-    }
-
-    #[test]
-    fn history_state_keeps_entries_and_draft_together() {
-        let mut h = HistoryState::new(History::at(None));
-        assert_eq!(h.len(), 0);
-        h.add("one");
-        assert_eq!(h.get(0).map(String::as_str), Some("one"));
-        h.set_pos(Some(0));
-        h.set_draft("draft".into());
-        assert_eq!(h.draft(), "draft");
-        assert_eq!(h.take_draft(), "draft");
-        assert_eq!(h.draft(), "");
-        h.clear_pos();
-        assert_eq!(h.pos(), None);
     }
 }

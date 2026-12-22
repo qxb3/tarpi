@@ -2701,10 +2701,9 @@ mod tests {
         let mut i = at("say \"hello\"", 7);
         keys(&mut i, "da\"");
         assert_eq!(i.text, "say");
-    }
 
-    #[test]
-    fn quote_object_finds_next_pair_and_handles_empty() {
+        // merged: quote_object_finds_next_pair_and_handles_empty
+
         let mut i = at("go \"a\" and \"b\"", 0);
         keys(&mut i, "di\"");
         assert_eq!(i.text, "go \"\" and \"b\"");
@@ -2712,10 +2711,9 @@ mod tests {
         keys(&mut i, "ci\"");
         assert_eq!(i.cursor, 3);
         assert_eq!(i.mode, Mode::Insert);
-    }
 
-    #[test]
-    fn narration_object() {
+        // merged: narration_object
+
         let mut i = at("\"hi *you* there\"", 6);
         keys(&mut i, "ci*");
         assert_eq!(i.text, "\"hi ** there\"");
@@ -2726,10 +2724,9 @@ mod tests {
         let mut i = at("2 * 3 *x*", 8);
         keys(&mut i, "di*");
         assert_eq!(i.text, "2 * 3 **");
-    }
 
-    #[test]
-    fn word_objects() {
+        // merged: word_objects
+
         let mut i = at("one two three", 5);
         keys(&mut i, "diw");
         assert_eq!(i.text, "one  three");
@@ -2742,10 +2739,9 @@ mod tests {
         let mut i = at("foo.bar baz", 1);
         keys(&mut i, "ciW");
         assert_eq!(i.text, " baz");
-    }
 
-    #[test]
-    fn bracket_objects_nest() {
+        // merged: bracket_objects_nest
+
         let mut i = at("f(a, (b), c) z", 4);
         keys(&mut i, "di(");
         assert_eq!(i.text, "f() z");
@@ -2795,24 +2791,21 @@ mod tests {
         let (t, r) = run("foo foo\nbar foo", "%s/foo/X/");
         assert_eq!(t, "X foo\nbar X");
         assert_eq!(r.unwrap(), "2 substitutions on 2 lines");
-    }
 
-    #[test]
-    fn global_flag_and_ampersand() {
+        // merged: global_flag_and_ampersand
+
         let (t, r) = run("a.b.c", "%s/./[&]/g");
         assert_eq!(t, "a[.]b[.]c");
         assert_eq!(r.unwrap(), "2 substitutions on 1 line");
-    }
 
-    #[test]
-    fn current_line_only_and_ranges() {
+        // merged: current_line_only_and_ranges
+
         // The cursor sits on the last line after typing the text.
         let (t, _) = run("a\na\na", "s/a/b/");
         assert_eq!(t, "a\na\nb");
-    }
 
-    #[test]
-    fn ranges() {
+        // merged: ranges
+
         let (t, _) = run("a\na\na\na", "2,3s/a/b/");
         assert_eq!(t, "a\nb\nb\na");
         let (t, _) = run("a\na\na\na", ".,$s/a/b/");
@@ -2820,18 +2813,16 @@ mod tests {
         let (t, r) = run("a\na", "9s/a/b/");
         assert_eq!(t, "a\na");
         assert_eq!(r.unwrap_err(), "E16: Invalid range");
-    }
 
-    #[test]
-    fn ignore_case_and_alt_delimiter() {
+        // merged: ignore_case_and_alt_delimiter
+
         let (t, _) = run("Foo fOO", "%s#foo#x#gi");
         assert_eq!(t, "x x");
         let (t, _) = run("Foo", "%s/foo/x/");
         assert_eq!(t, "Foo");
-    }
 
-    #[test]
-    fn escapes() {
+        // merged: escapes
+
         let (t, _) = run("a/b", "%s/\\//-/");
         assert_eq!(t, "a-b");
         let (t, _) = run("a b", "%s/ /\\n/");
@@ -2840,24 +2831,27 @@ mod tests {
         assert_eq!(t, "a b");
         let (t, _) = run("a", "%s/a/\\&/");
         assert_eq!(t, "&");
-    }
 
-    #[test]
-    fn missing_replacement_deletes() {
+        // merged: missing_replacement_deletes
+
         let (t, _) = run("hello world", "%s/o");
         assert_eq!(t, "hell world");
         let (t, _) = run("hello world", "%s/o//g");
         assert_eq!(t, "hell wrld");
-    }
 
-    #[test]
-    fn errors() {
+        // merged: errors
+
         let (t, r) = run("abc", "%s/x/y/");
         assert_eq!(t, "abc");
         assert_eq!(r.unwrap_err(), "E486: Pattern not found: x");
         assert!(run("abc", "foo").1.unwrap_err().starts_with("E492"));
         assert!(run("abc", "%s/a/b/q").1.unwrap_err().starts_with("E488"));
         assert!(run("abc", "%s//b/").1.is_err());
+
+        // merged: unicode_and_cursor
+
+        let (t, _) = run("héllo wörld", "%s/ö/o/");
+        assert_eq!(t, "héllo world");
     }
 
     #[test]
@@ -3045,10 +3039,9 @@ mod tests {
         // Every line commented: the count takes them all away.
         keys(&mut i, "2gcc");
         assert_eq!(i.text, "hello\n  indented\nworld");
-    }
 
-    #[test]
-    fn gcc_leaves_blank_lines_alone_and_needs_comments_on() {
+        // merged: gcc_leaves_blank_lines_alone_and_needs_comments_on
+
         let mut i = vim("a\n\nb");
         i.set_comments(true);
         i.cursor = 0;
@@ -3058,10 +3051,9 @@ mod tests {
         let mut i = vim("a");
         keys(&mut i, "gcc");
         assert_eq!(i.text, "a");
-    }
 
-    #[test]
-    fn visual_gc_wraps_the_selection_in_a_block_comment() {
+        // merged: visual_gc_wraps_the_selection_in_a_block_comment
+
         let mut i = vim("one two three");
         i.set_comments(true);
         i.cursor = 0;
@@ -3079,10 +3071,9 @@ mod tests {
         i.cursor = 0;
         keys(&mut i, "v$gc");
         assert_eq!(i.text, "one");
-    }
 
-    #[test]
-    fn v_line_gc_toggles_line_comments() {
+        // merged: v_line_gc_toggles_line_comments
+
         let mut i = vim("one\ntwo\nthree");
         i.set_comments(true);
         i.cursor = 0;
@@ -3098,10 +3089,9 @@ mod tests {
         i.cursor = 0;
         keys(&mut i, "Vjgc");
         assert_eq!(i.text, "// a\n  // b");
-    }
 
-    #[test]
-    fn hash_comments_work_with_gcc_visual_and_v_line() {
+        // merged: hash_comments_work_with_gcc_visual_and_v_line
+
         let mut i = vim("# one\ntwo\nthree");
         i.set_hash_comments(true);
         i.cursor = 0;
@@ -3179,20 +3169,18 @@ mod tests {
         assert_eq!((i.text.as_str(), i.cursor), ("**b**", 5));
         let i = typed("**", true);
         assert_eq!((i.text.as_str(), i.cursor), ("****", 2));
-    }
 
-    #[test]
-    fn autopair_stays_single_next_to_words() {
+        // merged: autopair_stays_single_next_to_words
+
         assert_eq!(typed("2*3", true).text, "2*3");
         assert_eq!(typed("5\"", true).text, "5\"");
         // second quote in a paragraph that already has one open is the closer
         let mut i = typed("say \"a", true);
         i.cursor = i.len_chars();
         assert_eq!(i.text, "say \"a\"");
-    }
 
-    #[test]
-    fn autopair_brackets_and_backspace() {
+        // merged: autopair_brackets_and_backspace
+
         let i = typed("(a)", true);
         assert_eq!((i.text.as_str(), i.cursor), ("(a)", 3));
         let mut i = typed("[", true);
@@ -3205,10 +3193,9 @@ mod tests {
         let mut i = typed("**", true);
         i.backspace();
         assert_eq!(i.text, "**");
-    }
 
-    #[test]
-    fn autopair_single_quotes() {
+        // merged: autopair_single_quotes
+
         let i = typed("'", true);
         assert_eq!((i.text.as_str(), i.cursor), ("''", 1));
         // typing the closer steps over it
@@ -3225,10 +3212,9 @@ mod tests {
         assert_eq!(typed("'I don't know'", true).text, "'I don't know'");
         // mixed with double quotes
         assert_eq!(typed("\"it's 'fine'\"", true).text, "\"it's 'fine'\"");
-    }
 
-    #[test]
-    fn autopair_backtick() {
+        // merged: autopair_backtick
+
         let i = typed("`", true);
         assert_eq!((i.text.as_str(), i.cursor), ("``", 1));
         // typing the closer steps over it
@@ -3243,21 +3229,14 @@ mod tests {
         // stays single next to a word, and a third backtick makes a run
         assert_eq!(typed("a`", true).text, "a`");
         assert_eq!(typed("```", true).text, "```");
-    }
 
-    #[test]
-    fn autopair_off_changes_nothing() {
+        // merged: autopair_off_changes_nothing
+
         assert_eq!(typed("\"*('", false).text, "\"*('");
         assert_eq!(typed("`", false).text, "`");
         let mut i = typed("\"", false);
         i.backspace();
         assert_eq!(i.text, "");
-    }
-
-    #[test]
-    fn unicode_and_cursor() {
-        let (t, _) = run("héllo wörld", "%s/ö/o/");
-        assert_eq!(t, "héllo world");
     }
 
     #[test]

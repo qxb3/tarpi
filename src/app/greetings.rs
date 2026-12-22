@@ -514,10 +514,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!all.contains("another"));
-    }
 
-    #[test]
-    fn a_comment_only_greeting_is_no_greeting() {
+        // merged: a_comment_only_greeting_is_no_greeting
+
         assert!(make_greeting(&card("// note only", &[]), "U", "").is_none());
     }
 

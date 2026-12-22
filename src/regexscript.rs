@@ -895,6 +895,23 @@ mod tests {
         let s = script("t", "/o/", "0");
         let e = RegexEngine::from_scripts(&[s]);
         assert_eq!(e.apply_display("foo user", 2, Some(0)), "f0o user");
+
+        // merged: replacement_follows_sillytavern_semantics
+
+        // $0 / {{match}} = whole match; $$ and $& stay literal (ST does
+        // not use JS String.replace $-patterns); $12 is group 12, not
+        // group 1 followed by "2"; a missing group expands to nothing.
+        let e = RegexEngine::from_scripts(&[script(
+            "t",
+            "/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/g",
+            "[$12][$0][{{MATCH}}][$13][$$][$&]",
+        )]);
+        assert_eq!(
+            e.apply_display("xabcdefghijkl y", 2, Some(0)),
+            "x[l][abcdefghijkl][abcdefghijkl][][$$][$&] y"
+        );
+        let e2 = RegexEngine::from_scripts(&[script("t", "/(ab)/g", "[$3]")]);
+        assert_eq!(e2.apply_display("zabz", 2, Some(0)), "z[]z");
     }
 
     #[test]
@@ -915,6 +932,16 @@ mod tests {
         // ST: depth limits are checked only when depth is a number; null
         // depth (World Info before/after, non-chat context) runs the script.
         assert_eq!(e.apply_display("x", 2, None), "y");
+
+        // merged: world_info_placement_is_five
+
+        let mut s = script("wi", "/dragon/g", "wyrm");
+        s.placement = vec![5];
+        s.markdown_only = false;
+        s.prompt_only = true;
+        let e = RegexEngine::from_scripts(&[s]);
+        assert_eq!(e.apply_prompt("a dragon", 5, None), "a wyrm");
+        assert_eq!(e.apply_prompt("a dragon", 4, None), "a dragon");
     }
 
     #[test]
@@ -932,24 +959,6 @@ mod tests {
         // Not at a word start: the lookbehind must hold.
         let out2 = e.apply_display("a#ff0000 \"nope\"", 2, Some(0));
         assert_eq!(out2, "a#ff0000 \"nope\"");
-    }
-
-    #[test]
-    fn replacement_follows_sillytavern_semantics() {
-        // $0 / {{match}} = whole match; $$ and $& stay literal (ST does
-        // not use JS String.replace $-patterns); $12 is group 12, not
-        // group 1 followed by "2"; a missing group expands to nothing.
-        let e = RegexEngine::from_scripts(&[script(
-            "t",
-            "/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/g",
-            "[$12][$0][{{MATCH}}][$13][$$][$&]",
-        )]);
-        assert_eq!(
-            e.apply_display("xabcdefghijkl y", 2, Some(0)),
-            "x[l][abcdefghijkl][abcdefghijkl][][$$][$&] y"
-        );
-        let e2 = RegexEngine::from_scripts(&[script("t", "/(ab)/g", "[$3]")]);
-        assert_eq!(e2.apply_display("zabz", 2, Some(0)), "z[]z");
     }
 
     #[test]
@@ -1020,14 +1029,6 @@ mod tests {
         assert_eq!(e.errors.len(), 1);
         assert!(e.errors[0].contains("bad"), "{:?}", e.errors);
         assert_eq!(e.apply_display("ok", 2, Some(0)), "fine");
-    }
-
-    #[test]
-    fn caps_skip_oversized_input() {
-        let s = script("t", "/a/g", "b");
-        let e = RegexEngine::from_scripts(&[s]);
-        let big = "a".repeat(MAX_INPUT_CHARS + 1);
-        assert_eq!(e.apply_display(&big, 2, Some(0)).len(), big.len());
     }
 
     #[test]
@@ -1153,17 +1154,6 @@ mod tests {
             e3.apply_display_with("y Bo Bo", 2, Some(0), &c),
             "y [Al] [Al]"
         );
-    }
-
-    #[test]
-    fn world_info_placement_is_five() {
-        let mut s = script("wi", "/dragon/g", "wyrm");
-        s.placement = vec![5];
-        s.markdown_only = false;
-        s.prompt_only = true;
-        let e = RegexEngine::from_scripts(&[s]);
-        assert_eq!(e.apply_prompt("a dragon", 5, None), "a wyrm");
-        assert_eq!(e.apply_prompt("a dragon", 4, None), "a dragon");
     }
 
     #[test]

@@ -1482,16 +1482,14 @@ mod tests {
         let cfg = parse_text("msg_seperator:\n  char: \"-\"\n").unwrap();
         assert!(cfg.msg_separator().enabled);
         assert_eq!(cfg.msg_separator().glyph(), Some('-'));
-    }
 
-    #[test]
-    fn the_correct_spelling_is_read_too() {
+        // merged: the_correct_spelling_is_read_too
+
         let cfg = parse_text("msg_separator:\n  char: \"=\"\n").unwrap();
         assert_eq!(cfg.msg_separator().glyph(), Some('='));
-    }
 
-    #[test]
-    fn the_separator_char_must_be_one_visible_character() {
+        // merged: the_separator_char_must_be_one_visible_character
+
         for bad in ["", "ab", "\\u0007", "\\u200b"] {
             let text = format!("msg_seperator:\n  char: \"{}\"\n", bad);
             let err = parse_text(&text).unwrap_err().to_string();

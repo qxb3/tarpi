@@ -470,6 +470,14 @@ mod tests {
         assert!(p.red_real);
         assert_eq!(p.red_color(), Color::Rgb(224, 108, 117));
         assert_eq!(guess(false).red_color(), Color::Red);
+
+        // merged: reply_gives_theme_colours
+
+        let p = from_reply("\x1b]10;rgb:dcdc/dcdc/dcdc\x07\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b]4;3;rgb:e5e5/c0c0/7b7b\x07");
+        assert_eq!(p.fg, (220, 220, 220));
+        assert_eq!(p.bg, (30, 30, 46));
+        assert_eq!(p.yellow, (229, 192, 123));
+        assert!(p.yellow_real);
     }
 
     #[test]
@@ -484,15 +492,6 @@ mod tests {
         assert_eq!(mix((0, 0, 0), (200, 100, 50), 0.0), (0, 0, 0));
         assert_eq!(mix((0, 0, 0), (200, 100, 50), 1.0), (200, 100, 50));
         assert_eq!(mix((0, 0, 0), (200, 100, 50), 0.5), (100, 50, 25));
-    }
-
-    #[test]
-    fn reply_gives_theme_colours() {
-        let p = from_reply("\x1b]10;rgb:dcdc/dcdc/dcdc\x07\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b]4;3;rgb:e5e5/c0c0/7b7b\x07");
-        assert_eq!(p.fg, (220, 220, 220));
-        assert_eq!(p.bg, (30, 30, 46));
-        assert_eq!(p.yellow, (229, 192, 123));
-        assert!(p.yellow_real);
     }
 
     #[test]
@@ -533,14 +532,6 @@ mod tests {
         assert_eq!(p.prose_color(true, false, false), Some(Color::DarkGray));
         assert_eq!(p.code_bg(), Color::Reset);
         assert_eq!(p.prose_color(false, true, false), Some(Color::Yellow));
-    }
-
-    #[test]
-    fn unreported_yellow_stays_indexed() {
-        assert_eq!(
-            guess(false).prose_color(false, true, false),
-            Some(Color::Yellow)
-        );
     }
 
     #[test]

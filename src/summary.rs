@@ -294,20 +294,18 @@ mod tests {
         let p = plan(&blocks, 16384, 3.2).unwrap();
         assert_eq!(p.parts.len(), 1);
         assert!(p.target <= p.before / 4 + 1 || p.target == MIN_TARGET);
-    }
 
-    #[test]
-    fn big_chat_is_read_in_parts() {
+        // merged: big_chat_is_read_in_parts
+
         let blocks: Vec<String> = (0..400)
             .map(|_| format!("Name: {}", "word ".repeat(60)))
             .collect();
         let p = plan(&blocks, 8192, 3.2).unwrap();
         assert!(p.parts.len() > 1);
         assert!(p.target <= 8192 / 4);
-    }
 
-    #[test]
-    fn tiny_context_is_refused() {
+        // merged: tiny_context_is_refused
+
         let blocks: Vec<String> = (0..400)
             .map(|_| format!("Name: {}", "word ".repeat(60)))
             .collect();

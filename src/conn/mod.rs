@@ -2400,10 +2400,9 @@ mod remote_host_tests {
             with_remote_host("http://localhost", "pc.local"),
             "http://pc.local"
         );
-    }
 
-    #[test]
-    fn other_hosts_are_left_alone() {
+        // merged: other_hosts_are_left_alone
+
         assert_eq!(
             with_remote_host("http://10.0.0.5:8080", "192.168.1.20"),
             "http://10.0.0.5:8080"
@@ -2412,10 +2411,9 @@ mod remote_host_tests {
             with_remote_host("https://api.example.com", "192.168.1.20"),
             "https://api.example.com"
         );
-    }
 
-    #[test]
-    fn host_of_the_serve_address() {
+        // merged: host_of_the_serve_address
+
         assert_eq!(
             split_host("http://192.168.1.20:7878").unwrap().0,
             "192.168.1.20"

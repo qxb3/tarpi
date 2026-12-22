@@ -284,17 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_screen_is_not_generating() {
-        let jobs = Jobs::default();
-        assert!(!jobs.is_generating());
-        assert!(jobs.pending().is_none());
-        assert!(jobs.gen_handle.is_none());
-        assert!(jobs.pending_prompt().is_none());
-        assert!(jobs.summary_job().is_none());
-        assert!(!jobs.is_importing());
-    }
-
-    #[test]
     fn a_prompt_being_prepared_counts_as_generating() {
         let mut jobs = Jobs::default();
         jobs.set_pending_prompt(PendingGen {
@@ -334,17 +323,25 @@ mod tests {
         assert_eq!(done.text, "hello");
         assert!(!jobs.is_generating());
         assert!(jobs.gen_handle.is_none(), "the handle goes with the reply");
-    }
 
-    #[test]
-    fn finishing_with_nothing_running_is_harmless() {
+        // merged: a_new_screen_is_not_generating
+
+        let jobs = Jobs::default();
+        assert!(!jobs.is_generating());
+        assert!(jobs.pending().is_none());
+        assert!(jobs.gen_handle.is_none());
+        assert!(jobs.pending_prompt().is_none());
+        assert!(jobs.summary_job().is_none());
+        assert!(!jobs.is_importing());
+
+        // merged: finishing_with_nothing_running_is_harmless
+
         let mut jobs = Jobs::default();
         assert!(jobs.finish().is_none());
         assert!(!jobs.is_generating());
-    }
 
-    #[test]
-    fn a_late_finish_does_not_clear_a_newer_reply() {
+        // merged: a_late_finish_does_not_clear_a_newer_reply
+
         let mut jobs = Jobs::default();
         jobs.begin(Pending::streamed("first"), dummy_handle());
         let _ = jobs.finish();

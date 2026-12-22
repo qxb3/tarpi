@@ -724,20 +724,18 @@ mod tests {
         assert!(bad("braai bakkie ubuntu howzit vetkoek boerewors").is_empty());
         // The American spellings pass too: the list is a union of variants.
         assert!(bad("color favorite center organize realize traveled").is_empty());
-    }
 
-    #[test]
-    fn modern_and_regional_words_pass() {
+        // merged: modern_and_regional_words_pass
+
         assert!(bad("livestreaming doomscrolling rizz yeet sus bussin deadass delulu situationship breadcrumbing gaslighting mansplaining chatbot llm wfh vlog influencers subreddit tiktoker nonbinary misgendered deadnaming quietquitting sidehustle airfryer mealprepped screensharing speedrunner superspreader antivaxxer passkey manhwa webtoon cottagecore").is_empty());
         // Indian, New Zealand, Irish and Singapore English.
         assert!(bad("prepone batchmate jugaad marae jandal chillybin craic eejit gobshite kopitiam shiok kiasu").is_empty());
         assert!(bad("wh\u{101}nau whanau hap\u{16b} hapu").is_empty());
         // Current chat shorthand of two or three letters.
         assert!(bad("ai llm nft wfh btw xe ze").is_empty());
-    }
 
-    #[test]
-    fn derived_forms_pass() {
+        // merged: derived_forms_pass
+
         // Adverbs of participial adjectives: Hunspell has `obsessed` but
         // never generated `obsessedly` (dict/derived.txt now does).
         assert!(bad("obsessedly boredly frightenedly surprisedly annoyedly stunnedly shockedly sillily sighingly quaverily unfazedly").is_empty());

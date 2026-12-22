@@ -290,10 +290,9 @@ mod tests {
         assert_eq!(e.position, IN_PROMPT);
         e.handle_key(key(KeyCode::Left));
         assert_eq!(e.position, NOT_SENT);
-    }
 
-    #[test]
-    fn a_position_that_cannot_be_chosen_leaves_on_either_side() {
+        // merged: a_position_that_cannot_be_chosen_leaves_on_either_side
+
         let mut e = edit(1);
         e.handle_key(key(KeyCode::Right));
         assert_eq!(e.position, IN_PROMPT);

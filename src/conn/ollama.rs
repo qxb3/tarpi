@@ -658,12 +658,6 @@ mod tests {
     }
 
     #[test]
-    fn no_stops_means_no_stop_field() {
-        let b = Ollama.build_body(&defaults(), "x", &[]);
-        assert!(b["options"].get("stop").is_none());
-    }
-
-    #[test]
     fn switched_on_fields_are_sent() {
         let mut p = Map::new();
         p.insert("model".into(), json!("  llama3.1:8b "));
@@ -691,6 +685,11 @@ mod tests {
         p.insert("stop_strings".into(), json!("[\"OOC:\", \"\\nYou:\"]"));
         let b = Ollama.build_body(&p, "x", &["\nYou:".to_string()]);
         assert_eq!(b["options"]["stop"], json!(["\nYou:", "OOC:"]));
+
+        // merged: no_stops_means_no_stop_field
+
+        let b = Ollama.build_body(&defaults(), "x", &[]);
+        assert!(b["options"].get("stop").is_none());
     }
 
     #[test]
@@ -729,10 +728,9 @@ mod tests {
         assert_eq!(Ollama.build_body(&p, "x", &[])["keep_alive"], 0.0);
         p.insert("keep_alive".into(), json!("  "));
         assert!(Ollama.build_body(&p, "x", &[]).get("keep_alive").is_none());
-    }
 
-    #[test]
-    fn durations_are_checked() {
+        // merged: durations_are_checked
+
         for ok in ["5m", "1h30m", "300ms", "1.5h", "-1m", "10s"] {
             assert!(is_duration(ok), "{}", ok);
         }
@@ -798,10 +796,9 @@ mod tests {
         assert!(Ollama
             .usage_in(&json!({"usage": {"prompt_tokens": 5}}))
             .is_none());
-    }
 
-    #[test]
-    fn there_is_no_tokenizer_to_ask() {
+        // merged: there_is_no_tokenizer_to_ask
+
         assert!(!Ollama.tokenizes(&defaults()));
         assert_eq!(Ollama.parse_token_count(&json!({"tokens": [1, 2]})), None);
     }
@@ -974,10 +971,9 @@ mod tests {
                 assert_ne!(a.key, b.key);
             }
         }
-    }
 
-    #[test]
-    fn defaults_are_valid_for_their_controls() {
+        // merged: defaults_are_valid_for_their_controls
+
         for d in Ollama.params() {
             if let ParamKind::Slider {
                 min, max, default, ..
@@ -987,6 +983,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn thinking_and_cache_counts_are_parsed() {
         let l = Ollama;

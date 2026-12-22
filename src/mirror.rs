@@ -1163,68 +1163,93 @@ mod tests {
     }
 
     #[test]
-    fn identical_files_are_settled() {
-        let l = map(&[("chats/a/x.jsonl", "h1", 5)]);
-        let r = map(&[("chats/a/x.jsonl", "h1", 9)]);
-        let a = plan(&HashMap::new(), &l, &r);
-        assert_eq!(a, vec![Action::Settled("chats/a/x.jsonl".into())]);
-    }
-
-    #[test]
-    fn new_files_go_to_the_other_side() {
-        let l = map(&[("chats/a/l.jsonl", "h1", 5)]);
-        let r = map(&[("chats/a/r.jsonl", "h2", 5)]);
-        let a = plan(&HashMap::new(), &l, &r);
-        assert_eq!(
-            a,
-            vec![
-                Action::Push("chats/a/l.jsonl".into()),
-                Action::Pull("chats/a/r.jsonl".into())
-            ]
-        );
-    }
-
-    #[test]
-    fn a_change_on_one_side_is_followed() {
-        let b = base(&[("f", "h1")]);
-        let a = plan(&b, &map(&[("f", "h1", 1)]), &map(&[("f", "h2", 2)]));
-        assert_eq!(a, vec![Action::Pull("f".into())]);
-        let a = plan(&b, &map(&[("f", "h2", 2)]), &map(&[("f", "h1", 1)]));
-        assert_eq!(a, vec![Action::Push("f".into())]);
-    }
-
-    #[test]
-    fn deletes_follow_when_the_other_side_did_not_change() {
-        let b = base(&[("f", "h1")]);
-        let a = plan(&b, &map(&[("f", "h1", 1)]), &HashMap::new());
-        assert_eq!(a, vec![Action::DeleteLocal("f".into())]);
-        let a = plan(&b, &HashMap::new(), &map(&[("f", "h1", 1)]));
-        assert_eq!(a, vec![Action::DeleteRemote("f".into())]);
-    }
-
-    #[test]
-    fn a_change_beats_a_delete() {
-        let b = base(&[("f", "h1")]);
-        let a = plan(&b, &HashMap::new(), &map(&[("f", "h2", 1)]));
-        assert_eq!(a, vec![Action::Pull("f".into())]);
-        let a = plan(&b, &map(&[("f", "h2", 1)]), &HashMap::new());
-        assert_eq!(a, vec![Action::Push("f".into())]);
-    }
-
-    #[test]
-    fn a_double_change_keeps_the_newer_and_flags_a_conflict() {
-        let b = base(&[("f", "h1")]);
-        let a = plan(&b, &map(&[("f", "h2", 10)]), &map(&[("f", "h3", 20)]));
-        assert_eq!(a, vec![Action::ConflictPull("f".into())]);
-        let a = plan(&b, &map(&[("f", "h2", 30)]), &map(&[("f", "h3", 20)]));
-        assert_eq!(a, vec![Action::ConflictPush("f".into())]);
-    }
-
-    #[test]
-    fn a_file_gone_from_both_is_forgotten() {
-        let b = base(&[("f", "h1")]);
-        let a = plan(&b, &HashMap::new(), &HashMap::new());
-        assert_eq!(a, vec![Action::Settled("f".into())]);
+    fn plan_decision_table() {
+        // (base, local, remote, expected) — one row per sync decision:
+        // settled, new on a side, one-sided change, delete, change-beats-
+        // delete, double change (newer wins, flagged), gone from both.
+        let rows: Vec<(
+            HashMap<String, String>,
+            HashMap<String, Entry>,
+            HashMap<String, Entry>,
+            Vec<Action>,
+        )> = vec![
+            (
+                HashMap::new(),
+                map(&[("chats/a/x.jsonl", "h1", 5)]),
+                map(&[("chats/a/x.jsonl", "h1", 9)]),
+                vec![Action::Settled("chats/a/x.jsonl".into())],
+            ),
+            (
+                HashMap::new(),
+                map(&[("chats/a/l.jsonl", "h1", 5)]),
+                map(&[("chats/a/r.jsonl", "h2", 5)]),
+                vec![
+                    Action::Push("chats/a/l.jsonl".into()),
+                    Action::Pull("chats/a/r.jsonl".into()),
+                ],
+            ),
+            (
+                base(&[("f", "h1")]),
+                map(&[("f", "h1", 1)]),
+                map(&[("f", "h2", 2)]),
+                vec![Action::Pull("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                map(&[("f", "h2", 2)]),
+                map(&[("f", "h1", 1)]),
+                vec![Action::Push("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                map(&[("f", "h1", 1)]),
+                HashMap::new(),
+                vec![Action::DeleteLocal("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                HashMap::new(),
+                map(&[("f", "h1", 1)]),
+                vec![Action::DeleteRemote("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                HashMap::new(),
+                map(&[("f", "h2", 1)]),
+                vec![Action::Pull("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                map(&[("f", "h2", 1)]),
+                HashMap::new(),
+                vec![Action::Push("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                map(&[("f", "h2", 10)]),
+                map(&[("f", "h3", 20)]),
+                vec![Action::ConflictPull("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                map(&[("f", "h2", 30)]),
+                map(&[("f", "h3", 20)]),
+                vec![Action::ConflictPush("f".into())],
+            ),
+            (
+                base(&[("f", "h1")]),
+                HashMap::new(),
+                HashMap::new(),
+                vec![Action::Settled("f".into())],
+            ),
+        ];
+        for (i, (b, l, r, want)) in rows.iter().enumerate() {
+            assert_eq!(plan(b, l, r), *want, "plan row {i}");
+        }
+        // Action::path names the file each action touches.
+        assert_eq!(Action::Pull("a".into()).path(), "a");
+        assert_eq!(Action::DeleteRemote("b/c".into()).path(), "b/c");
+        assert_eq!(Action::ConflictPush("d".into()).path(), "d");
     }
 
     #[test]
@@ -1232,13 +1257,6 @@ mod tests {
         assert_eq!(hash_bytes(b"abc"), hash_bytes(b"abc"));
         assert_ne!(hash_bytes(b"abc"), hash_bytes(b"abd"));
         assert_eq!(hash_bytes(b"").len(), 16);
-    }
-
-    #[test]
-    fn an_action_knows_its_file() {
-        assert_eq!(Action::Pull("a".into()).path(), "a");
-        assert_eq!(Action::DeleteRemote("b/c".into()).path(), "b/c");
-        assert_eq!(Action::ConflictPush("d".into()).path(), "d");
     }
 
     #[test]

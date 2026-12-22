@@ -1645,10 +1645,9 @@ mod tests {
             strip_comments("see https://example.com/x"),
             "see https://example.com/x"
         );
-    }
 
-    #[test]
-    fn block_comments_are_cut_and_count_as_space() {
+        // merged: block_comments_are_cut_and_count_as_space
+
         assert_eq!(strip_comments("Alice /* note */ waves"), "Alice   waves");
         assert_eq!(strip_comments("foo/*x*/bar"), "foo bar");
         assert_eq!(strip_comments("/* all of it */"), "");
@@ -2037,6 +2036,11 @@ mod tests {
             strip_unknown_macros("plain {not a macro}"),
             "plain {not a macro}"
         );
+
+        // merged: strip_unknown_macros_supports_escaped_literals
+
+        assert_eq!(strip_unknown_macros("a {{bogus}} b"), "a  b");
+        assert_eq!(strip_unknown_macros("a \\{{bogus}} b"), "a {{bogus}} b");
     }
 
     #[test]
@@ -2130,11 +2134,5 @@ mod tests {
             "{:?}",
             s.warnings
         );
-    }
-
-    #[test]
-    fn strip_unknown_macros_supports_escaped_literals() {
-        assert_eq!(strip_unknown_macros("a {{bogus}} b"), "a  b");
-        assert_eq!(strip_unknown_macros("a \\{{bogus}} b"), "a {{bogus}} b");
     }
 }

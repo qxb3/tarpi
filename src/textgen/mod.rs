@@ -1801,10 +1801,9 @@ mod tests {
         let r = roles(&pc);
         assert_eq!(r.last().unwrap().0, "user");
         assert!(r.last().unwrap().1.contains("point of view of Bob"));
-    }
 
-    #[test]
-    fn preset_impersonate_with_empty_prompt_uses_the_default() {
+        // merged: preset_impersonate_with_empty_prompt_uses_the_default
+
         // mini_voyage carries no impersonation_prompt: the default applies.
         let preset = preset_of(mini_voyage());
         let p = build_prompt(&TgArgs {

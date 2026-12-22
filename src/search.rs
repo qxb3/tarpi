@@ -311,10 +311,9 @@ mod tests {
         let sc: Vec<char> = snip.chars().collect();
         let marked: String = sc[marks[0].0..marks[0].1].iter().collect();
         assert_eq!(marked, "klmn");
-    }
 
-    #[test]
-    fn short_text_is_not_cropped() {
+        // merged: short_text_is_not_cropped
+
         let hit = Hit {
             message: 2,
             speaker: "Tarpi".into(),

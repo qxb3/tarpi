@@ -375,10 +375,9 @@ mod tests {
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .await;
         assert!(!a.chat_session.input.text.contains('\n'));
-    }
 
-    #[tokio::test]
-    async fn ctrl_j_no_longer_adds_a_new_line() {
+        // merged: ctrl_j_no_longer_adds_a_new_line
+
         let mut a = app();
         a.chat_session.input.insert_str("ab");
         a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))
@@ -570,10 +569,9 @@ mod tests {
             Some("because reasons"),
             "no preset keeps provider reasoning"
         );
-    }
 
-    #[tokio::test]
-    async fn reasoning_is_stored_under_the_none_preset() {
+        // merged: reasoning_is_stored_under_the_none_preset
+
         // The built-in `none` preset must not veto provider-reported
         // reasoning: display is controlled by `/formatting` for all presets.
         let mut a = app();
@@ -593,10 +591,9 @@ mod tests {
             Some("because reasons"),
             "none preset keeps provider reasoning"
         );
-    }
 
-    #[tokio::test]
-    async fn reasoning_is_stored_under_a_file_preset() {
+        // merged: reasoning_is_stored_under_a_file_preset
+
         let mut a = app();
         let mut preset = crate::preset::Preset::default();
         preset.name = "T".into();

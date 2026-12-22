@@ -1555,19 +1555,17 @@ mod tests {
         for fd in FIELDS {
             assert_eq!(c.get_key(fd.key), fd.default_value(), "{}", fd.key);
         }
-    }
 
-    #[test]
-    fn keys_are_unique() {
+        // merged: keys_are_unique
+
         for (i, a) in FIELDS.iter().enumerate() {
             for b in &FIELDS[i + 1..] {
                 assert_ne!(a.key, b.key);
             }
         }
-    }
 
-    #[test]
-    fn fields_are_grouped_by_section() {
+        // merged: fields_are_grouped_by_section
+
         let mut seen: Vec<Sec> = Vec::new();
         for f in FIELDS {
             if seen.last() != Some(&f.sec) {
@@ -1603,6 +1601,42 @@ mod tests {
         assert_eq!(s["power_user"]["instruct"]["names_behavior"], "force");
         assert_eq!(s["power_user"]["trim_sentences"], true);
         assert_eq!(s["power_user"]["other"], 5);
+
+        // merged: the_new_settings_reach_the_prompt_builder
+
+        let mut f = Formatting::default();
+        f.set(field("story_string_position"), json!("chat"));
+        f.set(field("story_string_depth"), json!("3"));
+        f.set(field("story_string_role"), json!("user"));
+        f.set(field("always_force_name2"), json!(false));
+        f.set(field("examples"), json!("never include"));
+        f.set(field("custom_stopping_strings"), json!("###\n[END]"));
+        let mut s = json!({});
+        f.apply(&mut s);
+        let pu = &s["power_user"];
+        assert_eq!(pu["context"]["story_string_position"], 1);
+        assert_eq!(pu["context"]["story_string_depth"], 3);
+        assert_eq!(pu["context"]["story_string_role"], 1);
+        assert_eq!(pu["always_force_name2"], false);
+        assert_eq!(pu["pin_examples"], false);
+        assert_eq!(pu["strip_examples"], true);
+        assert_eq!(pu["custom_stopping_strings"], "[\"###\",\"[END]\"]");
+        f.set(field("examples"), json!("always include"));
+        f.set(field("story_string_depth"), json!("abc"));
+        f.apply(&mut s);
+        assert_eq!(s["power_user"]["pin_examples"], true);
+        assert_eq!(s["power_user"]["context"]["story_string_depth"], 1);
+
+        // merged: defaults_keep_the_old_behaviour
+
+        let mut s = json!({});
+        Formatting::default().apply(&mut s);
+        let pu = &s["power_user"];
+        assert_eq!(pu["context"]["story_string_position"], 0);
+        assert_eq!(pu["always_force_name2"], true);
+        assert_eq!(pu["pin_examples"], false);
+        assert_eq!(pu["strip_examples"], false);
+        assert_eq!(pu["custom_stopping_strings"], "");
     }
 
     #[test]
@@ -1647,10 +1681,9 @@ mod tests {
         }
         assert!(presets(Sec::Context).len() > 1 && presets(Sec::Instruct).len() > 1);
         assert!(presets(Sec::Reply).is_empty());
-    }
 
-    #[test]
-    fn preset_names_are_unique_within_a_template() {
+        // merged: preset_names_are_unique_within_a_template
+
         for sec in [Sec::Context, Sec::Instruct] {
             let list = presets(sec);
             for (i, a) in list.iter().enumerate() {
@@ -1675,44 +1708,6 @@ mod tests {
         for fd in FIELDS {
             assert_eq!(back.get(fd), f.get(fd), "{}", fd.key);
         }
-    }
-
-    #[test]
-    fn the_new_settings_reach_the_prompt_builder() {
-        let mut f = Formatting::default();
-        f.set(field("story_string_position"), json!("chat"));
-        f.set(field("story_string_depth"), json!("3"));
-        f.set(field("story_string_role"), json!("user"));
-        f.set(field("always_force_name2"), json!(false));
-        f.set(field("examples"), json!("never include"));
-        f.set(field("custom_stopping_strings"), json!("###\n[END]"));
-        let mut s = json!({});
-        f.apply(&mut s);
-        let pu = &s["power_user"];
-        assert_eq!(pu["context"]["story_string_position"], 1);
-        assert_eq!(pu["context"]["story_string_depth"], 3);
-        assert_eq!(pu["context"]["story_string_role"], 1);
-        assert_eq!(pu["always_force_name2"], false);
-        assert_eq!(pu["pin_examples"], false);
-        assert_eq!(pu["strip_examples"], true);
-        assert_eq!(pu["custom_stopping_strings"], "[\"###\",\"[END]\"]");
-        f.set(field("examples"), json!("always include"));
-        f.set(field("story_string_depth"), json!("abc"));
-        f.apply(&mut s);
-        assert_eq!(s["power_user"]["pin_examples"], true);
-        assert_eq!(s["power_user"]["context"]["story_string_depth"], 1);
-    }
-
-    #[test]
-    fn defaults_keep_the_old_behaviour() {
-        let mut s = json!({});
-        Formatting::default().apply(&mut s);
-        let pu = &s["power_user"];
-        assert_eq!(pu["context"]["story_string_position"], 0);
-        assert_eq!(pu["always_force_name2"], true);
-        assert_eq!(pu["pin_examples"], false);
-        assert_eq!(pu["strip_examples"], false);
-        assert_eq!(pu["custom_stopping_strings"], "");
     }
 
     #[test]

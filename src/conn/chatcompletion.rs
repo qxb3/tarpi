@@ -279,6 +279,18 @@ mod tests {
         assert_eq!(b["top_a"], 0.1);
         assert_eq!(b["temperature"], 2.0);
         assert_eq!(b["messages"].as_array().unwrap().len(), 2);
+
+        // merged: extra_fields_cannot_flip_the_stream_for_a_chat_request
+
+        let mut p = Map::new();
+        p.insert(
+            "extra_body".into(),
+            json!("{\"stream\": false, \"max_completion_tokens\": 9}"),
+        );
+        let b = Chat.build_chat_body(&p, &messages(), &[]);
+        assert_eq!(b["stream"], true);
+        assert_eq!(b["max_completion_tokens"], 9);
+        assert!(b.get("max_tokens").is_none());
     }
 
     #[test]
@@ -305,26 +317,6 @@ mod tests {
             Piece::Error(e) if e == "boom"
         ));
         assert!(matches!(c.parse_stream_line(": keep-alive"), Piece::Skip));
-    }
-
-    #[test]
-    fn a_whole_reply_is_read_from_the_message() {
-        let v = json!({"choices": [{"message": {"role": "assistant", "content": "Hello there"}}]});
-        assert_eq!(Chat.parse_full(&v).as_deref(), Some("Hello there"));
-        assert_eq!(Chat.parse_full(&json!({"choices": [{"text": "no"}]})), None);
-    }
-
-    #[test]
-    fn it_is_a_chat_kind_on_the_chat_route() {
-        assert!(Chat.uses_chat_messages());
-        assert_eq!(Chat.generate_path(), "/v1/chat/completions");
-        assert_eq!(Chat.textgen_type(), crate::textgen::CHAT_TYPE);
-        // The settings are the OpenAI-compatible ones, plus the
-        // reasoning-effort selector (Chat/OpenRouter only).
-        assert_eq!(Chat.params().len(), OpenAi.params().len() + 1);
-        assert!(Chat.params().iter().any(|d| d.key == "reasoning_effort"));
-        assert!(!OpenAi.params().iter().any(|d| d.key == "reasoning_effort"));
-        assert_eq!(Chat.presets().len(), OpenAi.presets().len());
     }
 
     #[test]
@@ -357,6 +349,18 @@ mod tests {
         assert_eq!(l[1].max_output, Some(8192));
         assert_eq!(l[2].name, "Named Model");
         assert!(Chat.parse_models(&json!({"nope": []})).is_empty());
+
+        // merged: it_is_a_chat_kind_on_the_chat_route
+
+        assert!(Chat.uses_chat_messages());
+        assert_eq!(Chat.generate_path(), "/v1/chat/completions");
+        assert_eq!(Chat.textgen_type(), crate::textgen::CHAT_TYPE);
+        // The settings are the OpenAI-compatible ones, plus the
+        // reasoning-effort selector (Chat/OpenRouter only).
+        assert_eq!(Chat.params().len(), OpenAi.params().len() + 1);
+        assert!(Chat.params().iter().any(|d| d.key == "reasoning_effort"));
+        assert!(!OpenAi.params().iter().any(|d| d.key == "reasoning_effort"));
+        assert_eq!(Chat.presets().len(), OpenAi.presets().len());
     }
 
     #[test]
@@ -457,6 +461,12 @@ mod tests {
             ),
             Piece::Text(t) if t == "Hi"
         ));
+
+        // merged: a_whole_reply_is_read_from_the_message
+
+        let v = json!({"choices": [{"message": {"role": "assistant", "content": "Hello there"}}]});
+        assert_eq!(Chat.parse_full(&v).as_deref(), Some("Hello there"));
+        assert_eq!(Chat.parse_full(&json!({"choices": [{"text": "no"}]})), None);
     }
 
     #[test]
@@ -491,19 +501,6 @@ mod tests {
         assert_eq!(b["messages"].as_array().unwrap().len(), 1);
         assert_eq!(b["messages"][0]["role"], "user");
         assert!(!b["messages"][0]["content"].as_str().unwrap().is_empty());
-    }
-
-    #[test]
-    fn extra_fields_cannot_flip_the_stream_for_a_chat_request() {
-        let mut p = Map::new();
-        p.insert(
-            "extra_body".into(),
-            json!("{\"stream\": false, \"max_completion_tokens\": 9}"),
-        );
-        let b = Chat.build_chat_body(&p, &messages(), &[]);
-        assert_eq!(b["stream"], true);
-        assert_eq!(b["max_completion_tokens"], 9);
-        assert!(b.get("max_tokens").is_none());
     }
 
     /// The whole streaming path (`conn::run`) against a local server that

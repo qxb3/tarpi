@@ -110,10 +110,9 @@ mod tests {
         let mut arr = json!([1, 2, 3]);
         set_str(&mut arr, "k", "v");
         assert_eq!(arr["k"], json!("v"));
-    }
 
-    #[test]
-    fn ensure_object_reuses_an_existing_object() {
+        // merged: ensure_object_reuses_an_existing_object
+
         let mut v = json!({"keep": 1});
         ensure_object(&mut v).insert("add".into(), json!(2));
         assert_eq!(v["keep"], json!(1));

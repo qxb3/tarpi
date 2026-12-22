@@ -408,69 +408,9 @@ fn only_placeholder_profiles_carry_unusable_default_urls() {
         ),
         None
     );
-}
 
-#[test]
-fn databricks_models_come_from_the_serving_endpoints_list() {
-    let p = conn("databricks").provider().unwrap();
-    // The base already ends at the list route.
-    assert_eq!(
-        p.model_source().unwrap().path,
-        "",
-        "databricks lists at its base URL"
-    );
-    let body = json!({"endpoints": [
-        {"name": "databricks-meta-llama-3-1-70b-instruct", "state": {"ready": true}},
-        {"name": "my-endpoint"},
-        {"state": {"ready": true}},
-        {"name": "  "}
-    ]});
-    let list = p.parse_models(&body);
-    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        ["databricks-meta-llama-3-1-70b-instruct", "my-endpoint"]
-    );
-}
+    // merged: legacy_chat_urls_map_to_unique_catalog_profiles
 
-#[test]
-fn refuseless_models_carry_per_model_reasoning_efforts() {
-    let p = conn("refuseless").provider().unwrap();
-    // `/v1/models` lists each model's accepted levels (only some offer
-    // `off`); the generic OpenAI parser must surface them for the
-    // reasoning selector and the `/models` modal.
-    let body = json!({"data": [
-        {"id": "glm-5.3-abliterated", "object": "model",
-         "reasoning_efforts": ["low", "high", "max"], "reasoning_default": "high"},
-        {"id": "deepseek-v4.1-flash-abliterated", "object": "model",
-         "reasoning_efforts": ["off", "low", "high", "max"]}
-    ]});
-    let list = p.parse_models(&body);
-    assert_eq!(list.len(), 2);
-    assert_eq!(list[0].efforts, ["low", "high", "max"]);
-    assert_eq!(list[0].reasoning, Some(true));
-    assert_eq!(list[1].efforts, ["off", "low", "high", "max"]);
-    // Flat dialect: levels pass through; off is sent as none (accepted).
-    let mut c = conn("refuseless");
-    c.set("reasoning_effort", json!("off"));
-    let b = p.build_chat_body(&c.resolved(), &messages(), &[]);
-    assert_eq!(b["reasoning_effort"], "none");
-    c.set("reasoning_effort", json!("high"));
-    let b = p.build_chat_body(&c.resolved(), &messages(), &[]);
-    assert_eq!(b["reasoning_effort"], "high");
-}
-
-#[test]
-fn model_source_paths_for_paginated_and_scoped_profiles() {
-    let path = |id: &str| conn(id).provider().unwrap().model_source().unwrap().path;
-    assert_eq!(path("vertex"), "/models");
-    assert_eq!(path("anthropic"), "/v1/models?limit=1000");
-    assert_eq!(path("gemini"), "/v1beta/models?pageSize=1000");
-    assert_eq!(path("deepseek"), "/models");
-}
-
-#[test]
-fn legacy_chat_urls_map_to_unique_catalog_profiles() {
     assert_eq!(
         super::migrate_chat_kind_for_url("https://net.beaverai.org/v1"),
         Some("beavernet")
@@ -501,6 +441,64 @@ fn legacy_chat_urls_map_to_unique_catalog_profiles() {
         None
     );
     assert_eq!(super::migrate_chat_kind_for_url(""), None);
+}
+
+#[test]
+fn databricks_models_come_from_the_serving_endpoints_list() {
+    let p = conn("databricks").provider().unwrap();
+    // The base already ends at the list route.
+    assert_eq!(
+        p.model_source().unwrap().path,
+        "",
+        "databricks lists at its base URL"
+    );
+    let body = json!({"endpoints": [
+        {"name": "databricks-meta-llama-3-1-70b-instruct", "state": {"ready": true}},
+        {"name": "my-endpoint"},
+        {"state": {"ready": true}},
+        {"name": "  "}
+    ]});
+    let list = p.parse_models(&body);
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["databricks-meta-llama-3-1-70b-instruct", "my-endpoint"]
+    );
+
+    // merged: model_source_paths_for_paginated_and_scoped_profiles
+
+    let path = |id: &str| conn(id).provider().unwrap().model_source().unwrap().path;
+    assert_eq!(path("vertex"), "/models");
+    assert_eq!(path("anthropic"), "/v1/models?limit=1000");
+    assert_eq!(path("gemini"), "/v1beta/models?pageSize=1000");
+    assert_eq!(path("deepseek"), "/models");
+}
+
+#[test]
+fn refuseless_models_carry_per_model_reasoning_efforts() {
+    let p = conn("refuseless").provider().unwrap();
+    // `/v1/models` lists each model's accepted levels (only some offer
+    // `off`); the generic OpenAI parser must surface them for the
+    // reasoning selector and the `/models` modal.
+    let body = json!({"data": [
+        {"id": "glm-5.3-abliterated", "object": "model",
+         "reasoning_efforts": ["low", "high", "max"], "reasoning_default": "high"},
+        {"id": "deepseek-v4.1-flash-abliterated", "object": "model",
+         "reasoning_efforts": ["off", "low", "high", "max"]}
+    ]});
+    let list = p.parse_models(&body);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].efforts, ["low", "high", "max"]);
+    assert_eq!(list[0].reasoning, Some(true));
+    assert_eq!(list[1].efforts, ["off", "low", "high", "max"]);
+    // Flat dialect: levels pass through; off is sent as none (accepted).
+    let mut c = conn("refuseless");
+    c.set("reasoning_effort", json!("off"));
+    let b = p.build_chat_body(&c.resolved(), &messages(), &[]);
+    assert_eq!(b["reasoning_effort"], "none");
+    c.set("reasoning_effort", json!("high"));
+    let b = p.build_chat_body(&c.resolved(), &messages(), &[]);
+    assert_eq!(b["reasoning_effort"], "high");
 }
 
 // --------------------------------------------------------- response parsers
@@ -699,10 +697,9 @@ fn usage_arithmetic_handles_xai_total_and_subset_reasoning() {
     let mut openai_no_total = openai;
     openai_no_total.total_tokens = None;
     assert_eq!(openai_no_total.accounted_total(), 115);
-}
 
-#[test]
-fn usage_merge_keeps_later_scalars_and_optional_breakdowns() {
+    // merged: usage_merge_keeps_later_scalars_and_optional_breakdowns
+
     let mut a = Usage {
         prompt_tokens: 10,
         completion_tokens: 0,

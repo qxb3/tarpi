@@ -324,6 +324,12 @@ mod tests {
         let list = entries(&s.arg(""));
         assert_eq!(names(&list), vec!["cards", "my card.json", "Tarpi.png"]);
         assert!(list[0].is_dir && !list[1].is_dir);
+
+        // merged: hidden_entries_need_a_dot
+
+        let s = Scratch::new();
+        assert!(!names(&entries(&s.arg(""))).contains(&".hidden.png"));
+        assert_eq!(names(&entries(&s.arg("."))), vec![".hidden.png"]);
     }
 
     #[test]
@@ -332,13 +338,6 @@ mod tests {
         assert_eq!(names(&entries(&s.arg("ta"))), vec!["Tarpi.png"]);
         assert_eq!(names(&entries(&s.arg("TA"))), vec!["Tarpi.png"]);
         assert!(entries(&s.arg("zzz")).is_empty());
-    }
-
-    #[test]
-    fn hidden_entries_need_a_dot() {
-        let s = Scratch::new();
-        assert!(!names(&entries(&s.arg(""))).contains(&".hidden.png"));
-        assert_eq!(names(&entries(&s.arg("."))), vec![".hidden.png"]);
     }
 
     #[test]

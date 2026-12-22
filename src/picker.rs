@@ -227,10 +227,9 @@ mod tests {
             Action::Delete(k) => assert_eq!(k, "b.png"),
             _ => panic!("y should delete"),
         }
-    }
 
-    #[test]
-    fn enter_still_confirms_a_plain_delete() {
+        // merged: enter_still_confirms_a_plain_delete
+
         let mut p = Picker::new("chats", vec![item("a", false)]);
         p.handle_key(key(KeyCode::Char('d')));
         assert!(matches!(

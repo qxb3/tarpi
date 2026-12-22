@@ -308,10 +308,9 @@ mod tests {
         // The backend still comes from the settings it was handed.
         assert_eq!(a.runtime.backend.source(), "openai");
         assert_eq!(a.runtime.backend.label(), "openai (unsupported)");
-    }
 
-    #[test]
-    fn two_screens_built_from_the_same_settings_do_not_share_state() {
+        // merged: two_screens_built_from_the_same_settings_do_not_share_state
+
         let mut a = App::for_test(serde_json::json!({}), Character::default(), chat());
         a.chat_session.scroll = 7;
         a.runtime.jobs.begin_import();
