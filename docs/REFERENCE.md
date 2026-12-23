@@ -186,7 +186,7 @@ The count is exact when the backend's count route or a reply's `usage` has answe
 | Left / Right | Previous / next swipe (→ past the last generates a new one). Only while the box is empty and nothing is being edited. In a new chat, while the greeting is the only message, they switch between the card's alternate greetings (wrapping). |
 | Ctrl+Left / Right | Previous / next summary branch (wraps), with an empty box and not editing. |
 | PgUp / PgDn, wheel | Scroll the chat. The wheel over the text box scrolls only the box. Click the ↓ indicator in the status row (or type) to jump to the newest message. |
-| Tab | Spelling suggestions for the marked word at the cursor, when `spellcheck: true` (see [Configuration](#configuration)). |
+| Tab | Spelling suggestions for the marked word at the cursor, when `editor.spellcheck: true` (see [Configuration](#configuration)). |
 | F1 | Help window. Scroll it with ↑/↓, PgUp/PgDn, Home/End or the wheel; any other key closes it. |
 | Ctrl+C / Ctrl+D | Quit; Ctrl+C clears a non-empty box (or command line) first, and only hides an open menu instead. |
 | Ctrl+A / Ctrl+W / Ctrl+U | Line start / delete word / clear the line. |
@@ -214,11 +214,11 @@ If you don't use vim, turn it off with `editor: {vim: {enabled: false}}` in `/co
 | `p` `P` | Paste after / before. |
 | `u` | Undo; a count goes back that many steps (`3u`). |
 
-`y` fills vim's own register (for `p` / `P`). `<leader>y` also sends the text to the system clipboard through `wl-copy`, `xclip`, `xsel`, `pbcopy`, `termux-clipboard-set` or `clip.exe`, falling back to OSC 52 (works over SSH; in tmux: `set -g set-clipboard on`). The status line says what was copied and how. A linewise yank (`yy`, `V`) ends in a newline. `<leader>` is set by `vim.leader` (default `space`).
+`y` fills vim's own register (for `p` / `P`). `<leader>y` also sends the text to the system clipboard through `wl-copy`, `xclip`, `xsel`, `pbcopy`, `termux-clipboard-set` or `clip.exe`, falling back to OSC 52 (works over SSH; in tmux: `set -g set-clipboard on`). The status line says what was copied and how. A linewise yank (`yy`, `V`) ends in a newline. `<leader>` is set by `editor.vim.leader` (default `space`).
 
 **Undo steps.** One INSERT session is one step; each NORMAL-mode change (`x`, `dd`, `p`, `:s`, ...) is one step. Picking a spelling suggestion, pasting, Ctrl+U clearing the box, and Backspace/Delete/Ctrl+W in NORMAL mode are steps of their own. The history is cleared when the box is emptied by sending or when a different message is opened for editing.
 
-**Mouse selection.** Dragging with the mouse button held down in any text editor (the chat box, `/char` fields, `/config`, lorebook and embedding text windows, and the `/api` value editor) selects the dragged text, shown in reverse video. A press that moves more than a couple of cells becomes a selection; a plain click keeps its old meaning (move the cursor / tap). With vim modes on, the drag enters VISUAL mode anchored at the press point, so `d`, `y`, `c`, `<leader>y` and the other VISUAL commands act on it. With `vim.enabled: false` the mode stays INSERT (there are no vim commands to apply); the text is still highlighted until the next click or edit. Releasing the button copies a non-empty selection to the system clipboard, like `<leader>y` (the status line says what was copied); the highlight stays until the next press anywhere, which clears it (and leaves VISUAL mode). Transcript text is not selectable this way — hold Shift for the terminal's own selection there.
+**Mouse selection.** Dragging with the mouse button held down in any text editor (the chat box, `/char` fields, `/config`, lorebook and embedding text windows, and the `/api` value editor) selects the dragged text, shown in reverse video. A press that moves more than a couple of cells becomes a selection; a plain click keeps its old meaning (move the cursor / tap). With vim modes on, the drag enters VISUAL mode anchored at the press point, so `d`, `y`, `c`, `<leader>y` and the other VISUAL commands act on it. With `editor.vim.enabled: false` the mode stays INSERT (there are no vim commands to apply); the text is still highlighted until the next click or edit. Releasing the button copies a non-empty selection to the system clipboard, like `<leader>y` (the status line says what was copied); the highlight stays until the next press anywhere, which clears it (and leaves VISUAL mode). Transcript text is not selectable this way — hold Shift for the terminal's own selection there.
 
 | Keys | What they do |
 | --- | --- |
@@ -390,7 +390,7 @@ Catalog profile `ollama_chat` talks to Ollama's OpenAI-compatible `/v1/chat/comp
 | Key | What it does |
 | --- | --- |
 | ↑ / ↓ (`k` / `j`), PgUp / PgDn, Home / End | Select a setting (click works; a second click acts on it). |
-| Enter | Edit a text (in NORMAL mode when `vim.enabled`; accepts a one-line text), or flip / step the setting. |
+| Enter | Edit a text (in NORMAL mode when `editor.vim.enabled`; accepts a one-line text), or flip / step the setting. |
 | ← / → (`h` / `l`), Space | Flip a switch, step through choices (like *HTML/Markdown rendering*), or step the streaming speed (`‹ … ›`; Shift+←/→ by 10). |
 | Tab / Shift+Tab | Next / previous section. |
 | `r` / `R` | Reset the setting / every setting to its default. |
@@ -403,7 +403,7 @@ Catalog profile `ollama_chat` talks to Ollama's OpenAI-compatible `/v1/chat/comp
 
 - One-line text gets a small window that grows if the text wraps. Type `\n` for a line break and `\\` for a backslash. Enter accepts. Quotes and brackets are not auto-closed.
 - The **story string** has real lines; Enter is a new line, Ctrl+S accepts.
-- With `vim.enabled` the window opens in NORMAL mode: INSERT / NORMAL / VISUAL modes, `:` commands such as `:%s/find/new/g`, and the Ctrl+A / E / W keys. The mode shows as a coloured tag on the bottom edge. Without vim it opens ready to type.
+- With `editor.vim.enabled` the window opens in NORMAL mode: INSERT / NORMAL / VISUAL modes, `:` commands such as `:%s/find/new/g`, and the Ctrl+A / E / W keys. The mode shows as a coloured tag on the bottom edge. Without vim it opens ready to type.
 - Ctrl+S or `:w` / `:wq` accepts. `:q` closes an unchanged window and refuses otherwise; `:q!` discards changes and closes. Esc leaves INSERT mode, then cancels (with changes, the first Esc warns and a second drops them).
 - Below the list, a text setting is shown wrapped, with line breaks as `\\n`.
 
@@ -551,7 +551,7 @@ The **Character's note** (SillyTavern's depth prompt, `extensions.depth_prompt`)
 
 | Key / click | What it does |
 | --- | --- |
-| Tab | With `spellcheck: true`: spelling suggestions for the word at the cursor (does not jump fields). |
+| Tab | With `editor.spellcheck: true`: spelling suggestions for the word at the cursor (does not jump fields). |
 | Up / Down | Move a row. Past the first / last row of a field, go to the previous / next field. |
 | Enter | New line inside the field. |
 | Click / tap on a field | Put the cursor there. |
@@ -566,7 +566,7 @@ The **Character's note** (SillyTavern's depth prompt, `extensions.depth_prompt`)
 
 Ctrl+S / `:w` / Save in `/persona`, `/system`, `/note` and `/config` likewise only save; `:wq` saves and closes. A new persona or system prompt is created by the first save.
 
-Each field uses the same editor as the chat box (vim modes included unless `vim.enabled: false`): `qq` or Esc to NORMAL, `i a I A o O` to INSERT, all motions, operators, VISUAL mode and `:%s/find/new/`. Find/replace only touches the field you are in. In NORMAL mode, `j` / `k` on the last / first row of a field move to the next / previous field. Esc in INSERT goes to NORMAL; Esc in NORMAL closes the window (with unsaved changes it asks once more).
+Each field uses the same editor as the chat box (vim modes included unless `editor.vim.enabled: false`): `qq` or Esc to NORMAL, `i a I A o O` to INSERT, all motions, operators, VISUAL mode and `:%s/find/new/`. Find/replace only touches the field you are in. In NORMAL mode, `j` / `k` on the last / first row of a field move to the next / previous field. Esc in INSERT goes to NORMAL; Esc in NORMAL closes the window (with unsaved changes it asks once more).
 
 **Saving.** Only changed fields are written. Alternate greetings are saved as one list (an emptied greeting is dropped). A failed save keeps the window open with the error in the status line. Existing chats keep their messages; new chats use the saved card.
 
@@ -665,7 +665,7 @@ Three screens: the book list, a book (settings and entries), and an entry.
 - **Changed elsewhere:** `/lore` works on the file as it is on disk. A book another device deleted can't be opened or switched; a save is refused instead of bringing it back.
 - **Values:** rows shown as `‹ value ›` (Scan depth, Token budget, Position, Depth, Role, Order) change with ←/→ (Scan depth and Depth by 1, Token budget by 100, Order by 10). Enter on a number lets you type one.
 - **Saving:** `s` saves, `u` undoes the last change, `q` goes back (asks about unsaved changes).
-- **Spelling:** with `spellcheck: true`, a book's Description and an entry's Text are checked (Tab opens suggestions, as in the chat box). Titles and keys are not. Words of the book's name, entry titles and keys, character names and persona names count as spelled right.
+- **Spelling:** with `editor.spellcheck: true`, a book's Description and an entry's Text are checked (Tab opens suggestions, as in the chat box). Titles and keys are not. Words of the book's name, entry titles and keys, character names and persona names count as spelled right.
 
 **Intentionally minimal.** Number fields only take digits (Order also a leading `-`). As with a card's book: plain-text keys, one scan depth and token budget per book, no per-entry scan depth, no regex, recursion, probability, sticky / cooldown / delay or inclusion groups. On SillyTavern World Info import, entries using any of these (and per-entry whole-word matching, character filters, triggers, "ignore budget", recursion flags) are counted in the notes shown after import. The settings stay in the book file and go back out with `X`.
 
@@ -1061,14 +1061,8 @@ Settings live in `~/.config/tarpi/config.yaml`. Type `/config` in a chat to edit
 # Rough chars-per-token used to trim old history to the context window
 # chars_per_token: 3.2
 
-# Auto-close quotes, *asterisks* and brackets while typing in the input box
-# autopair: true
-
 # The menu of /commands above the input box
 # command_menu: true
-
-# Spell checking in the input box (off by default)
-# spellcheck: false
 
 # Sharing between devices
 sync:
@@ -1083,6 +1077,10 @@ mouse:
   tap_to_move_cursor: true
 
 editor:
+  # Auto-close quotes, *asterisks* and brackets while typing
+  # autopair: true
+  # Spell checking in the input box (off by default)
+  # spellcheck: false
   # true: gutter numbers count from the cursor line (cursor line absolute).
   # false: absolute numbers. Multi-line text windows only, never the chat.
   relative_line_numbers: false
@@ -1158,11 +1156,11 @@ keybinds:
 - **`chars_per_token`**: characters per token when tarpi has no exact count; used to decide how much old history fits.
 - **`sync:`**: `serve_url` (address for `connect`), `serve_trust_all` (read by `serve` only; default `false`), `encrypted` (default `true`; set the same on both devices), `items:` (read by `serve` only; see [What is shared](#what-is-shared)). See [Sharing between devices](#sharing-between-devices).
 - **`command_menu: true`** (default): the `/command` menu above the box. `false` turns it off — Tab / Up / Down / Esc keep their old meaning and Enter runs what you typed. Command history (Up on a bare `/`, empty box or one-line draft) still works.
-- **`autopair: true`** (default): closes `"`, `'`, `*`, `` ` `` and `(` `[` `{` as you type, in INSERT mode and in `/char`. Typing the closer steps over the existing one; Backspace in an empty pair removes both. It stays out of the way next to words (`2*3`, `5"`, apostrophes like `don't`), when the paragraph already has an unclosed one, and when the next character is a letter. Pasted text is never changed. `autopair: false` turns it off.
-- **`spellcheck: true`** (default `false`): offline spell checking in the chat box and in `/char`, persona and `/lore` windows. Misspelled words get a red underline. Words of one or two letters are checked too (`a`, `I`, `of`, `up` are accepted). The word being typed isn't marked until the cursor leaves it. The word list is English and built in: American, British, Canadian, Australian and South African spellings all pass, plus common roleplay/chat words (`yandere`, `waifu`, `tiefling`, `smirked`, `ooc`, `npc`, ...). **Extra words** go in `~/.config/tarpi/dictionary.txt` (one per line, `#` comments). Character and persona names are always accepted. With it on, **Tab** on a marked word opens up to six suggestions (Tab / Down next, Shift+Tab / Up previous, Enter accepts, Esc hides, click accepts). Details: `src/spell.rs`.
-- **`vim.enabled: false`**: removes modes and the mode tag; the box is plain text editing (Left/Right move the cursor when there's a draft, Home/End and Alt+Left/Right jump, Up/Down move through multi-line drafts or walk history on a one-line draft).
-- **`vim.normal_mode_keys`**: any sequence of 2+ characters, e.g. `jk`, typed quickly (about 0.6 s) in INSERT; the keys are removed.
-- **`vim.leader`**: `<leader>` key (default `space`; a non-alphanumeric character such as `,` or `\`, or the word `space`).
+- **`editor.autopair: true`** (default): closes `"`, `'`, `*`, `` ` `` and `(` `[` `{` as you type, in INSERT mode and in `/char`. Typing the closer steps over the existing one; Backspace in an empty pair removes both. It stays out of the way next to words (`2*3`, `5"`, apostrophes like `don't`), when the paragraph already has an unclosed one, and when the next character is a letter. Pasted text is never changed. `editor.autopair: false` turns it off.
+- **`editor.spellcheck: true`** (default `false`): offline spell checking in the chat box and in `/char`, persona and `/lore` windows. Misspelled words get a red underline. Words of one or two letters are checked too (`a`, `I`, `of`, `up` are accepted). The word being typed isn't marked until the cursor leaves it. The word list is English and built in: American, British, Canadian, Australian and South African spellings all pass, plus common roleplay/chat words (`yandere`, `waifu`, `tiefling`, `smirked`, `ooc`, `npc`, ...). **Extra words** go in `~/.config/tarpi/dictionary.txt` (one per line, `#` comments). Character and persona names are always accepted. With it on, **Tab** on a marked word opens up to six suggestions (Tab / Down next, Shift+Tab / Up previous, Enter accepts, Esc hides, click accepts). Details: `src/spell.rs`.
+- **`editor.vim.enabled: false`**: removes modes and the mode tag; the box is plain text editing (Left/Right move the cursor when there's a draft, Home/End and Alt+Left/Right jump, Up/Down move through multi-line drafts or walk history on a one-line draft).
+- **`editor.vim.normal_mode_keys`**: any sequence of 2+ characters, e.g. `jk`, typed quickly (about 0.6 s) in INSERT; the keys are removed.
+- **`editor.vim.leader`**: `<leader>` key (default `space`; a non-alphanumeric character such as `,` or `\`, or the word `space`).
 - **`keybinds:`**: remap any chat shortcut. Each action takes one key (`send: ctrl+enter`) or a list (`edit_last: [ctrl+p, alt+p]`); `none` disables it and any action left out keeps its built-in default. Chords are case-insensitive: `ctrl`, `alt`, `shift` plus `enter`, `esc`, `tab`, `backtab`, arrows, `home`, `end`, `pgup`, `pgdn`, `backspace`, `delete`, `insert`, `f1`–`f24`, `space`, `plus`, or a single character. Invalid actions/keys and conflicting keys are refused when `/config` saves, with a suggested action for typos. As soon as two actions that can fire in the same context share a key, the `/config` header shows the conflict as `keybind conflict: \`Ctrl+C\` -> \`stop\` / \`quit_or_clear\``; saving reports `not saved: keybind conflict: ...` without verbose details in the footer. `?` / F1 shows the configured keys. The full default list (also in the block above) is written to `config.yaml` by the first run. See [Keybinds](#keybinds) for every action.
 
 #### Keybinds

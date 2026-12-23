@@ -2750,6 +2750,85 @@ pub struct ConfigScreen {
     body_rect: Rect,
 }
 
+/// The indentation one level in a YAML text, as the text itself uses it:
+/// a tab when any line is tab-indented, else the smallest space indent
+/// found (the template's 2), else two spaces. (`/config` is otherwise
+/// spaces throughout: the template indents by 2 and pasted tabs are
+/// turned into spaces by the input box.)
+fn config_indent_unit(text: &str) -> String {
+    let mut min_spaces: Option<usize> = None;
+    for line in text.split('\n') {
+        let ws: String = line
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if ws.starts_with('\t') {
+            return "\t".to_string();
+        }
+        if !ws.is_empty() {
+            min_spaces = Some(min_spaces.map_or(ws.len(), |m| m.min(ws.len())));
+        }
+    }
+    " ".repeat(min_spaces.unwrap_or(2))
+}
+
+/// `indent` with one level (`unit`) removed.
+fn strip_one_indent(indent: &str, unit: &str) -> String {
+    if let Some(rest) = indent.strip_suffix(unit) {
+        rest.to_string()
+    } else {
+        indent
+            .chars()
+            .take(indent.chars().count().saturating_sub(1))
+            .collect()
+    }
+}
+
+/// The indent a new line gets when Enter is pressed at `cursor` in
+/// `/config`: after a `key:` the next level (one indent unit deeper than
+/// the line's own indent), after a `- item` the next item at the same
+/// indent, on a blank indented line or an empty `-` one level up, and
+/// otherwise the current line's indent copied.
+fn config_enter_indent(text: &str, cursor: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let cur = cursor.min(chars.len());
+    let ls = chars[..cur]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map(|p| p + 1)
+        .unwrap_or(0);
+    let le = chars[cur..]
+        .iter()
+        .position(|c| *c == '\n')
+        .map(|p| cur + p)
+        .unwrap_or(chars.len());
+    let indent: String = chars[ls..le]
+        .iter()
+        .take_while(|c| **c == ' ' || **c == '\t')
+        .collect();
+    let before: String = chars[ls..cur].iter().collect();
+    let after: String = chars[cur..le].iter().collect();
+    let unit = config_indent_unit(text);
+    let trimmed = before.trim_end();
+    if trimmed.is_empty() && after.trim().is_empty() {
+        return strip_one_indent(&indent, &unit);
+    }
+    if trimmed.ends_with(':') {
+        return format!("{indent}{unit}");
+    }
+    if after.trim().is_empty() {
+        let content: String = chars[ls..le].iter().collect();
+        let content = content.trim();
+        if content == "-" {
+            return strip_one_indent(&indent, &unit);
+        }
+        if content.starts_with("- ") {
+            return format!("{indent}- ");
+        }
+    }
+    indent
+}
+
 impl ConfigScreen {
     pub fn new(services: Arc<Services>, text: &str, cfg: &Input) -> ConfigScreen {
         let mut input = Input::default();
@@ -3165,7 +3244,45 @@ impl ConfigScreen {
             && matches!(k.code, KeyCode::Char(_))
         {
             if let KeyCode::Char(ch) = k.code {
+                // `o`/`O` open a line and drop into INSERT inside `Input`,
+                // bypassing the Enter auto-indent: capture the new line's
+                // indent first (`o`: by the Enter rule for the line below,
+                // `O`: the current line's indent), then insert it once the
+                // line is open.
+                let open_indent = if mode == Mode::Normal && matches!(ch, 'o' | 'O') {
+                    let chars: Vec<char> = self.input.text.chars().collect();
+                    let cur = self.input.cursor.min(chars.len());
+                    if ch == 'o' {
+                        let le = chars[cur..]
+                            .iter()
+                            .position(|c| *c == '\n')
+                            .map(|p| cur + p)
+                            .unwrap_or(chars.len());
+                        Some(config_enter_indent(&self.input.text, le))
+                    } else {
+                        let ls = chars[..cur]
+                            .iter()
+                            .rposition(|c| *c == '\n')
+                            .map(|p| p + 1)
+                            .unwrap_or(0);
+                        Some(
+                            chars[ls..]
+                                .iter()
+                                .take_while(|c| **c == ' ' || **c == '\t')
+                                .collect::<String>(),
+                        )
+                    }
+                } else {
+                    None
+                };
                 self.input.normal_key(ch, width);
+                if let Some(indent) = open_indent {
+                    if self.input.mode == Mode::Insert {
+                        for c in indent.chars() {
+                            self.input.insert_char(c);
+                        }
+                    }
+                }
                 clip = self.input.take_clipboard();
             }
         } else if matches!(mode, Mode::Normal | Mode::Visual)
@@ -3194,7 +3311,16 @@ impl ConfigScreen {
                     }
                 },
                 KeyCode::Enter => match mode {
-                    Mode::Insert => self.input.insert_char('\n'),
+                    // Auto-indent like a YAML editor: after `key:` the new
+                    // line indents one level (in the file's own tab/space
+                    // unit), after `- item` the next item follows.
+                    Mode::Insert => {
+                        let indent = config_enter_indent(&self.input.text, self.input.cursor);
+                        self.input.insert_char('\n');
+                        for c in indent.chars() {
+                            self.input.insert_char(c);
+                        }
+                    }
                     Mode::Normal => {
                         self.input.cursor = crate::ui::vertical_target(
                             &self.input.text,
@@ -3242,8 +3368,10 @@ impl ConfigScreen {
                     }
                 }
                 KeyCode::Tab if tab_spaces && !ctrl && !alt => {
-                    self.input.insert_char(' ');
-                    self.input.insert_char(' ');
+                    // One indent level, in the file's own tab/space unit.
+                    for c in config_indent_unit(&self.input.text).chars() {
+                        self.input.insert_char(c);
+                    }
                 }
                 KeyCode::Char('a') if ctrl => self.input.home(),
                 KeyCode::Char('e') if ctrl => self.input.end(),
@@ -3501,5 +3629,95 @@ mod tests {
             "prompt sliced at hscroll {}: {rows:?}",
             screen.hscroll
         );
+    }
+
+    #[tokio::test]
+    async fn config_enter_auto_indents_like_yaml() {
+        let services = Arc::new(Services::new().expect("services"));
+        let mut cfg = Input::default();
+        cfg.configure(false, vec![]);
+        let enter = async |screen: &mut ConfigScreen| {
+            screen
+                .on_event(Event::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                )))
+                .await;
+            screen.input.text.clone()
+        };
+        let new_screen = |text: &str| {
+            let mut s = ConfigScreen::new(services.clone(), text, &cfg);
+            s.input.cursor = s.input.text.chars().count();
+            s
+        };
+
+        // After `key:` at the top level: one 2-space level in (the
+        // template's unit, and the default when nothing is indented yet).
+        let mut s = new_screen("editor:");
+        assert_eq!(enter(&mut s).await, "editor:\n  ");
+        // Nested: current indent (2) + one unit (2).
+        let mut s = new_screen("editor:\n  vim:");
+        assert_eq!(enter(&mut s).await, "editor:\n  vim:\n    ");
+        // A plain value line keeps its indent.
+        let mut s = new_screen("a:\n  b: 1");
+        assert_eq!(enter(&mut s).await, "a:\n  b: 1\n  ");
+        // A list item continues at the same indent with the next `-`.
+        let mut s = new_screen("items:\n  - one");
+        assert_eq!(enter(&mut s).await, "items:\n  - one\n  - ");
+        // Enter on an empty list item dedents out of the list.
+        let mut s = new_screen("items:\n  - one\n  - ");
+        assert_eq!(enter(&mut s).await, "items:\n  - one\n  - \n");
+        // Enter on a blank indented line dedents one level.
+        let mut s = new_screen("a:\n  ");
+        assert_eq!(enter(&mut s).await, "a:\n  \n");
+        // A tab-indented file indents with a tab.
+        let mut s = new_screen("\tkey:");
+        assert_eq!(enter(&mut s).await, "\tkey:\n\t\t");
+        // A 4-space file indents by 4.
+        let mut s = new_screen("a:\n    b:");
+        assert_eq!(enter(&mut s).await, "a:\n    b:\n        ");
+
+        // merged: normal_mode_o_and_O_open_indented_lines_too
+
+        let vcfg = Input::default();
+        let new_vim_screen = |text: &str, cursor: usize| {
+            let mut s = ConfigScreen::new(services.clone(), text, &vcfg);
+            s.input.cursor = cursor;
+            s
+        };
+        let key = |c: char| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        // `o` after `key:` opens the indented line below, in INSERT.
+        let mut s = new_vim_screen("editor:", 7);
+        s.on_event(key('o')).await;
+        assert_eq!(s.input.text, "editor:\n  ");
+        assert_eq!(s.input.mode, Mode::Insert);
+        // Nested `o`: current indent + one unit.
+        let mut s = new_vim_screen("editor:\n  vim:", 14);
+        s.on_event(key('o')).await;
+        assert_eq!(s.input.text, "editor:\n  vim:\n    ");
+        // `O` above a line copies that line's indent.
+        let mut s = new_vim_screen("editor:\n  vim:", 10);
+        s.on_event(key('O')).await;
+        assert_eq!(s.input.text, "editor:\n  \n  vim:");
+        assert_eq!(s.input.mode, Mode::Insert);
+        // Visual `o` still swaps the selection ends (no line opened).
+        let mut s = new_vim_screen("ab\ncd", 0);
+        s.on_event(key('v')).await;
+        s.on_event(key('l')).await;
+        s.on_event(key('o')).await;
+        assert_eq!(s.input.text, "ab\ncd");
+        assert_eq!(s.input.mode, Mode::Visual);
+        // A pending operator (`d` then `o`) opens nothing.
+        let mut s = new_vim_screen("ab\ncd", 0);
+        s.on_event(key('d')).await;
+        s.on_event(key('o')).await;
+        assert_eq!(s.input.text, "ab\ncd");
+        assert_eq!(s.input.mode, Mode::Normal);
+
+        // Tab inserts one detected indent unit too.
+        let mut s = new_screen("a:\n    b: 1");
+        s.on_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)))
+            .await;
+        assert_eq!(s.input.text, "a:\n    b: 1    ");
     }
 }

@@ -50,7 +50,7 @@ pub struct Input {
     /// A snapshot was taken by the NORMAL-mode key being handled (`i`, `o`,
     /// `cw` ...), so the INSERT session it starts needs no base of its own.
     just_snap: bool,
-    /// Leader key (config `vim.leader`, default space); `None` turns the
+    /// Leader key (config `editor.vim.leader`, default space); `None` turns the
     /// `<leader>` mappings off.
     leader: Option<char>,
     /// The leader key was just typed; the next key completes the mapping.
@@ -61,7 +61,7 @@ pub struct Input {
     yanked: bool,
     /// Text waiting to be sent to the system clipboard (see `take_clipboard`).
     clip: Option<String>,
-    /// `true`: no vim modes, the box is plain text editing (config `vim.enabled`).
+    /// `true`: no vim modes, the box is plain text editing (config `editor.vim.enabled`).
     vim_off: bool,
     /// Config `editor.wrap` is false: text windows draw one row per line
     /// with horizontal scrolling instead of wrapping (`true` here = the
@@ -85,7 +85,7 @@ pub struct Input {
     comments: bool,
     /// The comment mark is YAML `#` instead of the card's `//` / `/* */`.
     hash_comments: bool,
-    /// Auto-close quotes, `*`, `` ` `` and brackets while typing (config `autopair`).
+    /// Auto-close quotes, `*`, `` ` `` and brackets while typing (config `editor.autopair`).
     autopair: bool,
     /// Config `mouse.tap_to_move_cursor`: whether a click/tap in a text window
     /// moves the cursor (`None` keeps the default, on).
@@ -1100,12 +1100,12 @@ impl Input {
         self.tap_move_cursor.unwrap_or(true)
     }
 
-    /// Turn auto-pairing of quotes, `*` and brackets on or off (config `autopair`).
+    /// Turn auto-pairing of quotes, `*` and brackets on or off (config `editor.autopair`).
     pub fn set_autopair(&mut self, on: bool) {
         self.autopair = on;
     }
 
-    /// Set the `<leader>` key (config `vim.leader`).
+    /// Set the `<leader>` key (config `editor.vim.leader`).
     pub fn set_leader(&mut self, leader: char) {
         self.leader = Some(leader);
     }
@@ -1131,7 +1131,7 @@ impl Input {
         self.clip.take()
     }
 
-    /// Vim modes are on (config `vim.enabled`).
+    /// Vim modes are on (config `editor.vim.enabled`).
     pub fn vim_enabled(&self) -> bool {
         !self.vim_off
     }

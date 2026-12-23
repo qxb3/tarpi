@@ -129,13 +129,11 @@ impl App {
         self.chat_session
             .input
             .set_side_scroll_off(cfg.editor().side_scroll_off);
-        self.chat_session
-            .input
-            .set_autopair(cfg.autopair.unwrap_or(true));
+        self.chat_session.input.set_autopair(cfg.editor().autopair);
         self.ui.command_menu = cfg.command_menu.unwrap_or(true);
         self.chat_session.comp = Comp::default();
         // The word list is only loaded when spell checking is switched on.
-        self.ui.spell.set_enabled(cfg.spellcheck.unwrap_or(false));
+        self.ui.spell.set_enabled(cfg.editor().spellcheck);
         if let Some(l) = cfg.vim().leader_char() {
             self.chat_session.input.set_leader(l);
         }

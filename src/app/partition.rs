@@ -63,7 +63,7 @@ pub struct ChatSession {
     /// Completion menu state and the input history walk.
     pub comp: Comp,
     pub hist: HistoryState,
-    /// Config `vim.enabled`: vim modes in the input box.
+    /// Config `editor.vim.enabled`: vim modes in the input box.
     pub vim: bool,
     /// Config `keybinds:`: resolved chat shortcuts.
     pub keybinds: crate::keybinds::Keybinds,

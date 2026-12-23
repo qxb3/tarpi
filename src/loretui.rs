@@ -11,7 +11,7 @@
 //! book does in a prompt is in `lorebook` and `textgen`. The text windows are
 //! the ones of `/formatting` (`fmttui::MultiEdit`), vim modes included.
 //!
-//! With `spellcheck: true` the book's description and an entry's text are
+//! With `editor.spellcheck: true` the book's description and an entry's text are
 //! spell checked like the chat box: misspelled words are underlined and Tab
 //! on one opens the suggestions (see `LoreSpell`). Titles and keys are not
 //! checked, and their words (and the character's and personas' names) count
@@ -127,7 +127,7 @@ fn spell_target(t: Target) -> bool {
     matches!(t, Target::Book(BF::Description) | Target::Item(EF::Content))
 }
 
-/// Spell checking of the text windows (config `spellcheck`): the checker, the
+/// Spell checking of the text windows (config `editor.spellcheck`): the checker, the
 /// suggestion menu and the timer that keeps the word being typed from being
 /// underlined before it is finished. The same logic as the chat box's, on the
 /// `Input` of the open window (see `App::spell_key`).

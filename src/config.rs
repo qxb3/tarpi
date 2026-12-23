@@ -15,16 +15,9 @@ pub struct FileConfig {
     /// Rough characters-per-token ratio used when trimming old history to fit
     /// the context window. Lower = more conservative. Default 3.2.
     pub chars_per_token: Option<f32>,
-    /// Auto-close `"`, `'`, `*` and brackets while typing in the input box.
-    /// Default true.
-    pub autopair: Option<bool>,
     /// The menu of `/commands` that opens above the input box while a command
     /// is typed (Tab / arrows / Enter pick from it). Default true.
     pub command_menu: Option<bool>,
-    /// Offline spell checking in the chat input box and the text windows
-    /// (`/char`, `/persona`, `/lore`): misspelled words get a red underline.
-    /// Default false (off).
-    pub spellcheck: Option<bool>,
     /// `sync:` section: sharing between devices (`tarpi serve` / `tarpi connect`).
     sync: Option<SyncSection>,
     mouse: Option<MouseConfig>,
@@ -283,6 +276,13 @@ impl Default for MouseConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct EditorConfig {
+    /// Auto-close `"`, `'`, `*` and brackets while typing in the input box.
+    /// Default true.
+    pub autopair: bool,
+    /// Offline spell checking in the chat input box and the text windows
+    /// (`/char`, `/persona`, `/lore`): misspelled words get a red underline.
+    /// Default false (off).
+    pub spellcheck: bool,
     /// `true`: line numbers count from the cursor line (each other line
     /// shows its distance from it; the cursor line keeps its absolute
     /// number). `false`: absolute numbers. Multi-line text windows only —
@@ -311,6 +311,8 @@ pub struct EditorConfig {
 impl Default for EditorConfig {
     fn default() -> Self {
         EditorConfig {
+            autopair: true,
+            spellcheck: false,
             relative_line_numbers: false,
             wrap: true,
             scroll_off: 0,
@@ -648,27 +650,11 @@ const TEMPLATE: &str = "\
 # Lower is more conservative.
 # chars_per_token: 3.2
 
-# Auto-close quotes, *asterisks*, `backticks` and brackets while typing: \" gives \"|\",
-# ' gives '|', ` gives `|`, * gives *|*, ** gives **|**, ( gives (|). Typing the closer steps
-# over it, and Backspace between a pair removes both. Stays off next to words
-# (2*3, 5\", don't).
-# autopair: true
-
 # The menu of /commands that opens above the input box when you type a
 # slash: the top entry is highlighted, Tab / Down and Shift+Tab / Up move
 # through it, Enter chooses the highlighted one (and adds a space). false: no
 # menu, and Enter runs exactly what you typed.
 # command_menu: true
-
-# Spell checking in the input box and the /char, /persona and /lore windows:
-# misspelled words get a red underline (the
-# red of your terminal's theme). Works offline with a built-in English word
-# list covering the American, British, Canadian, Australian and South
-# African spellings, modern and roleplay vocabulary; your own words can go
-# in ~/.config/tarpi/dictionary.txt (one per line), and the character's and
-# your persona's names are always accepted.
-# Off by default.
-# spellcheck: false
 
 # Sharing between devices (`tarpi serve` / `tarpi connect`) and Git storage.
 # Each provider is its own category under `sync:`.
@@ -744,6 +730,20 @@ mouse:
   tap_to_move_cursor: true
 
 editor:
+  # Auto-close quotes, *asterisks*, `backticks` and brackets while typing: \" gives \"|\",
+  # ' gives '|', ` gives `|`, * gives *|*, ** gives **|**, ( gives (|). Typing the closer steps
+  # over it, and Backspace between a pair removes both. Stays off next to words
+  # (2*3, 5\", don't).
+  autopair: true
+  # Spell checking in the input box and the /char, /persona and /lore windows:
+  # misspelled words get a red underline (the red of your terminal's theme).
+  # Works offline with a built-in English word list covering the American,
+  # British, Canadian, Australian and South African spellings, modern and
+  # roleplay vocabulary; your own words can go in
+  # ~/.config/tarpi/dictionary.txt (one per line), and the character's and
+  # your persona's names are always accepted.
+  # Off by default.
+  spellcheck: false
   # true: line numbers in multi-line text windows count from the cursor line
   # (other lines show their distance, the cursor line its absolute number).
   # false: absolute line numbers. Never applies to the chat box.
@@ -1555,6 +1555,22 @@ mod tests {
         assert!(e.relative_line_numbers);
         assert_eq!(e.scroll_off, 3);
         assert_eq!(e.side_scroll_off, 5);
+
+        // `editor.autopair` defaults on, `editor.spellcheck` off.
+        let e = parse_text("").unwrap().editor();
+        assert!(e.autopair);
+        assert!(!e.spellcheck);
+        let e = parse_text("editor:\n  autopair: false\n  spellcheck: true\n")
+            .unwrap()
+            .editor();
+        assert!(!e.autopair);
+        assert!(e.spellcheck);
+        // No backwards compatibility: top-level keys do not apply.
+        let e = parse_text("autopair: false\nspellcheck: true\n")
+            .unwrap()
+            .editor();
+        assert!(e.autopair, "top-level autopair: must not be read");
+        assert!(!e.spellcheck, "top-level spellcheck: must not be read");
 
         // The template carries the same nesting (with the defaults).
         let v = parse_text(TEMPLATE).unwrap().vim();

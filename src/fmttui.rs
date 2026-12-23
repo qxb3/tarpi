@@ -54,7 +54,7 @@ enum Modal {
 }
 
 /// A text setting in a window of its own: the chat box's editor, so every vim
-/// motion works (when `vim.enabled`). The story string has real line breaks;
+/// motion works (when `editor.vim.enabled`). The story string has real line breaks;
 /// the other texts are one line (`single`) and the window is only as big as
 /// the text needs.
 /// What a number-only text window accepts: plain digits, digits with an
@@ -239,7 +239,7 @@ impl MultiEdit {
 }
 
 struct Tui {
-    /// The chat box: only its vim settings are used (`vim.enabled`, leader,
+    /// The chat box: only its vim settings are used (`editor.vim.enabled`, leader,
     /// the keys that leave INSERT mode).
     cfg: Input,
     fmt: Formatting,
@@ -1499,7 +1499,7 @@ fn draw_multi_inner(
         .border_type(theme.border)
         .border_style(Style::default().fg(theme.accent))
         .title(format!(" {} ", title));
-    // The mode tag only exists with the vim modes on (config `vim.enabled`).
+    // The mode tag only exists with the vim modes on (config `editor.vim.enabled`).
     if vim {
         block = block.title_bottom(Line::from(mode_tag(&m.input)));
     }
