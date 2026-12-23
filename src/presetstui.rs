@@ -1783,7 +1783,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         }
         if let Some(tb) = t.text_edit.as_mut() {
             let title = tb.target.title();
-            draw_multi(f, area, title, &mut tb.m);
+            // Multi-line fields (prompt formats, block content) edit
+            // full-screen; one-line fields keep the modal window.
+            if tb.m.single {
+                draw_multi(f, area, title, &mut tb.m);
+            } else {
+                crate::fmttui::draw_multi_full(f, area, title, &mut tb.m);
+            }
         }
         return;
     }

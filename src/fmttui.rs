@@ -1170,16 +1170,75 @@ pub(crate) fn draw_multi_marked(
     m: &mut MultiEdit,
     marks: &[(usize, usize)],
 ) -> (Option<(u16, u16)>, Rect) {
+    draw_multi_inner(f, area, title, m, marks, false)
+}
+
+/// `draw_multi` full-screen, like `/config`: no bordered modal window, just
+/// a header row (the title), the text filling the screen, and a footer row
+/// (the mode, a message, or the keys). Used for multi-line edits; one-line
+/// settings keep the small modal window above.
+pub(crate) fn draw_multi_full(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    m: &mut MultiEdit,
+) -> (Option<(u16, u16)>, Rect) {
+    draw_multi_inner(f, area, title, m, &[], true)
+}
+
+/// `draw_multi_full` with spell-check `marks` underlined.
+pub(crate) fn draw_multi_full_marked(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    m: &mut MultiEdit,
+    marks: &[(usize, usize)],
+) -> (Option<(u16, u16)>, Rect) {
+    draw_multi_inner(f, area, title, m, marks, true)
+}
+
+fn draw_multi_inner(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    m: &mut MultiEdit,
+    marks: &[(usize, usize)],
+    fullscreen: bool,
+) -> (Option<(u16, u16)>, Rect) {
     let theme = theme::current();
-    crate::ui::modal_backdrop(f, f.area());
-    let w = if m.single {
+    if fullscreen && (area.width < 12 || area.height < 5) {
+        f.render_widget(
+            Paragraph::new("too small").style(Style::default().fg(theme.muted)),
+            area,
+        );
+        return (None, area);
+    }
+    if !fullscreen {
+        crate::ui::modal_backdrop(f, f.area());
+    }
+    let w = if fullscreen {
+        area.width
+    } else if m.single {
         area.width.saturating_sub(4).clamp(20, 64)
     } else {
         area.width.saturating_sub(4).clamp(20, 110)
     };
-    // A border costs two columns.
+    // A border costs two columns (modal), an inset column each side
+    // (full-screen).
     let pad = 2;
     let iw_full = (w as usize).saturating_sub(pad).max(1);
+    // Full-screen layout, like `/config`: header, breathing room, body,
+    // breathing room, footer.
+    let chunks = fullscreen.then(|| {
+        Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(area)
+    });
     // While a `:s/pat/new` command is being typed, the view shows the
     // prospective text and highlights the matches, like the card modal does.
     let live = m.input.command_live();
@@ -1227,21 +1286,34 @@ pub(crate) fn draw_multi_marked(
     let cursor_line = ui::logical_line_of(&view_chars, cur);
     // Text rows: what the text needs, at least one (a few more for the story
     // string, which is for long texts), at most what the screen has room for
-    // next to the borders (2) and the row below the text (1).
+    // next to the borders (2) and the row below the text (1). Full-screen:
+    // whatever the body chunk gives.
     let min_rows = if m.single { 1 } else { 12 };
     let max_rows = (area.height as usize).saturating_sub(5).max(1);
-    let rows = lines.len().max(min_rows).min(max_rows);
-    let rect = centered(area, w, rows as u16 + 3);
+    let rows = if fullscreen {
+        chunks.as_ref().expect("full-screen chunks")[2]
+            .height
+            .max(1) as usize
+    } else {
+        lines.len().max(min_rows).min(max_rows)
+    };
+    let rect = if fullscreen {
+        area
+    } else {
+        centered(area, w, rows as u16 + 3)
+    };
     f.render_widget(Clear, rect);
     m.w = layout_w;
     m.h = rows;
     m.total = lines.len();
-    m.text_rect = Rect::new(
-        rect.x + 1 + gutter as u16,
-        rect.y + 1,
-        iw as u16,
-        rows as u16,
-    );
+    // The text-only rectangle (inside the gutter): clicks land here.
+    let inner = if fullscreen {
+        let c = chunks.as_ref().expect("full-screen chunks")[2];
+        Rect::new(c.x + 1, c.y, c.width.saturating_sub(2), rows as u16)
+    } else {
+        Rect::new(rect.x + 1, rect.y + 1, iw_full as u16, rows as u16)
+    };
+    m.text_rect = Rect::new(inner.x + gutter as u16, inner.y, iw as u16, rows as u16);
     if m.follow {
         // `editor.scroll_off`: keep that many rows above and below the
         // cursor where the text allows (never more than half the window).
@@ -1366,8 +1438,59 @@ pub(crate) fn draw_multi_marked(
         Some((_, false)) if !command => Style::default().fg(theme.success),
         _ => Style::default().fg(theme.muted),
     };
+    let scroll_info = ui::scroll_indicator(m.scroll, rows, lines.len());
+    if fullscreen {
+        let chunks = chunks.as_ref().expect("full-screen chunks");
+        // Header: the title on the left, the scroll position on the right.
+        let right = scroll_info
+            .map(|info| Span::styled(format!("{info} "), Style::default().fg(theme.muted)));
+        ui::render_status_line(
+            f,
+            chunks[0],
+            vec![Span::styled(
+                format!(" {title}"),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            )],
+            right,
+        );
+        f.render_widget(Paragraph::new(shown), inner);
+        // Footer: the `:` command, a message, or the mode tag and keys.
+        let footer = chunks[4];
+        if command {
+            let cs: Vec<char> = m.input.command_text().chars().collect();
+            let keep = (area.width as usize).saturating_sub(2);
+            let shown_cmd: String = cs[cs.len().saturating_sub(keep)..].iter().collect();
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(":", Style::default().fg(theme.info)),
+                    Span::raw(shown_cmd.clone()),
+                ])),
+                footer,
+            );
+            f.set_cursor_position((
+                (area.x + 1).saturating_add(shown_cmd.chars().count() as u16),
+                footer.y,
+            ));
+            return (None, rect);
+        }
+        let mut spans: Vec<Span> = Vec::new();
+        if vim {
+            spans.push(mode_tag(&m.input));
+        }
+        spans.push(Span::styled(clip(&bottom, iw_full), bstyle));
+        f.render_widget(Paragraph::new(Line::from(spans)), footer);
+        if cr >= m.scroll && cr < m.scroll + rows {
+            let at = (
+                inner.x + gutter as u16 + cc.min(iw) as u16,
+                inner.y + (cr - m.scroll) as u16,
+            );
+            f.set_cursor_position(at);
+            return (Some(at), rect);
+        }
+        return (None, rect);
+    }
     shown.push(Line::from(Span::styled(clip(&bottom, iw_full), bstyle)));
-    let title = match ui::scroll_indicator(m.scroll, rows, lines.len()) {
+    let title = match scroll_info {
         Some(info) => format!("{title} \u{b7} {info}"),
         None => title.to_string(),
     };
@@ -1566,7 +1689,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
     if matches!(t.modal, Modal::Multi(_)) {
         let title = t.field().map(|fd| fd.label).unwrap_or("");
         if let Modal::Multi(m) = &mut t.modal {
-            draw_multi(f, area, title, m);
+            // Multi-line texts edit full-screen (like `/config`); one-line
+            // settings keep the small modal window.
+            if m.single {
+                draw_multi(f, area, title, m);
+            } else {
+                draw_multi_full(f, area, title, m);
+            }
         }
     }
 
@@ -2015,6 +2144,57 @@ mod tests {
         m.input.cursor = starts[19];
         draw(&mut term, &mut m);
         assert_eq!(m.scroll, 1, "and only then scrolls by one");
+    }
+
+    #[test]
+    fn a_multi_line_window_draws_full_screen_and_a_single_line_stays_modal() {
+        let mut m = MultiEdit::open(&Input::default(), "one\ntwo".to_string(), false);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut cursor = None;
+        term.draw(|f| {
+            cursor = draw_multi_full(f, f.area(), "note", &mut m).0;
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        // Header row carries the title, the text starts two rows down
+        // with its gutter number, and there is no modal border anywhere.
+        assert!(row_text(0).contains("note"), "header: {}", row_text(0));
+        assert!(row_text(2).contains("1 one"), "first line: {}", row_text(2));
+        assert!(
+            (0..buf.area.height).all(|y| !row_text(y).contains('\u{2502}')),
+            "no border in the full-screen editor"
+        );
+        // The footer (last row) carries the mode tag and keys.
+        let last = row_text(23);
+        assert!(last.contains("Ctrl+S"), "footer hints: {last:?}");
+        assert!(
+            last.contains("INSERT") || last.contains("NORMAL"),
+            "mode tag: {last:?}"
+        );
+        assert_eq!(cursor, Some((m.text_rect.x, m.text_rect.y)));
+        assert_eq!(m.text_rect.y, 2);
+
+        // merged: a_single_line_window_keeps_its_modal_border
+
+        let mut m = MultiEdit::open(&Input::default(), "hello".to_string(), true);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "one", &mut m);
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let any_border = (0..buf.area.height).any(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .contains('\u{2502}')
+        });
+        assert!(any_border, "the one-line window stays a bordered modal");
     }
 
     #[test]

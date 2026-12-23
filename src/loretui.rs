@@ -2405,7 +2405,13 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     sp.area = Rect::default();
                     sp.rows.clear();
                     let marks = sp.marks(&m.input);
-                    let (cursor, _) = draw_multi_marked(f, area, title, m, &marks);
+                    // Multi-line fields (description, content) edit
+                    // full-screen; one-line fields keep the modal window.
+                    let (cursor, _) = if m.single {
+                        draw_multi_marked(f, area, title, m, &marks)
+                    } else {
+                        crate::fmttui::draw_multi_full_marked(f, area, title, m, &marks)
+                    };
                     // The suggestions sit at the text cursor.
                     if let (Some(menu), Some((cx, cy))) = (sp.menu.as_ref(), cursor) {
                         if let Some((rect, hits)) =
@@ -2417,7 +2423,11 @@ fn draw(f: &mut Frame, t: &mut Tui) {
                     }
                 }
                 _ => {
-                    draw_multi(f, area, title, m);
+                    if m.single {
+                        draw_multi(f, area, title, m);
+                    } else {
+                        crate::fmttui::draw_multi_full(f, area, title, m);
+                    }
                 }
             }
         }

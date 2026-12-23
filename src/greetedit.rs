@@ -1,7 +1,7 @@
-//! The window `/new-greeting` opens: write a new alternate greeting there
-//! and save it to the card, or cancel. State lives in `App::greet_edit`,
-//! drawing in `ui::draw_greet_edit` (the `MultiEdit` text window with a
-//! *Cancel* button at its left and *Save card* at its right under it).
+//! The full-screen editor `/new-greeting` opens: write a new alternate
+//! greeting there and save it to the card, or cancel. State lives in
+//! `App::greet_edit`, drawing in `ui::draw_greet_edit` (full-screen like
+//! `/config`, with *Cancel* and *Save card* buttons at the footer's right).
 //!
 //! Enter saves (or cancels, when *Cancel* is the lit button; Tab moves the
 //! light), Shift+Enter is a new line, Esc cancels. Ctrl+S also saves, like
@@ -173,20 +173,21 @@ impl GreetEdit {
     }
 
     fn text_area(&self) -> Rect {
+        // The full-screen layout (`draw_greet_edit`): header and a blank
+        // row above the text, a blank row and the footer below it; the
+        // line-number gutter (see `line_gutter`) to the text's left.
         let inner = Rect::new(
             self.window.x.saturating_add(1),
-            self.window.y.saturating_add(1),
+            self.window.y.saturating_add(2),
             self.window.width.saturating_sub(2),
-            self.window.height.saturating_sub(2),
+            self.window.height.saturating_sub(4),
         );
-        // The text-only area: the line-number gutter (see `line_gutter`)
-        // sits to its left, inside the window but outside the text.
         let g = line_gutter(&self.edit.input.text, inner.width as usize) as u16;
         Rect::new(
             inner.x + g,
             inner.y,
             inner.width.saturating_sub(g),
-            inner.height.saturating_sub(1),
+            inner.height,
         )
     }
 

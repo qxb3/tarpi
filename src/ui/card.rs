@@ -3,7 +3,7 @@
 //! memory, `/config`) as one scrollable form, with the focused field editable
 //! and Cancel / Save at the bottom.
 
-use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -14,8 +14,8 @@ use super::editor::{
     line_number_display, logical_line_of, max_line_cols, nowrap_rows,
 };
 use super::frame::CardRender;
-use super::text::{centered, cols_of, fit_cols, text_styles};
-use super::widgets::{is_hovered, Button, Component, Panel};
+use super::text::{cols_of, fit_cols, text_styles};
+use super::widgets::{is_hovered, render_status_line, Button, Component};
 use crate::cardedit::{CardModal, Hit};
 use crate::input::Mode;
 use crate::theme;
@@ -71,26 +71,50 @@ pub fn draw_card_modal(
     hover: Option<Position>,
 ) -> CardRender {
     let theme = theme::current();
-    // `area` is the space between the title bar and the input box, margin
-    // included: the window fills its height, and its width on small screens.
-    let w = if area.width < 60 {
-        area.width
-    } else {
-        (area.width - 4).min(100)
-    };
-    let h = area.height;
-    let rect = centered(area, w, h);
+    // Full-screen, like `/config`: no bordered modal window over the chat —
+    // a header row (the title), the form filling the screen, a note row,
+    // and a footer row (mode/keys left, Cancel/Save right). The `area`
+    // argument (the old modal area) is ignored.
+    let _ = area;
+    let rect = f.area();
     f.render_widget(Clear, rect);
-
-    let title: Line<'static> = {
-        let t = if m.dirty() {
-            format!(" {} (modified) ", m.title)
-        } else {
-            format!(" {} ", m.title)
+    if rect.width < 16 || rect.height < 5 {
+        return CardRender {
+            text_w: m.text_w,
+            view_w: m.view_w,
+            hscroll: m.hscroll,
+            text_x: m.text_x,
+            view_h: m.view_h,
+            scroll: m.scroll,
+            cursor_xy: m.cursor_xy,
+            cancel_btn: m.cancel_btn,
+            save_btn: m.save_btn,
+            hits: m.hits.clone(),
         };
-        Line::from(t)
+    }
+    let chunks = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // breathing room under the header
+        Constraint::Min(3),    // fields
+        Constraint::Length(1), // note row (`:` command / scroll position)
+        Constraint::Length(1), // footer: mode/keys left, buttons right
+    ])
+    .split(rect);
+    let title_text = if m.dirty() {
+        format!("{} (modified)", m.title)
+    } else {
+        m.title.clone()
     };
-    // Bottom edge: the vim mode (when vim modes are on) and the main keys.
+    render_status_line(
+        f,
+        chunks[0],
+        vec![Span::styled(
+            format!(" {title_text}"),
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        )],
+        None,
+    );
+    // Footer: the vim mode (when vim modes are on) and the main keys.
     let mut bottom: Vec<Span<'static>> = Vec::new();
     let on_pick = m.pick_of(m.focus).is_some();
     if m.input.vim_enabled() && !on_pick {
@@ -106,13 +130,13 @@ pub fn draw_card_modal(
                 }
             }
         };
-        // The tag sits on the window's bottom border in its role
-        // colour (bold), matching the chat composer's quiet mode tag.
+        // The tag sits in the footer in its role colour (bold),
+        // matching the chat composer's quiet mode tag.
         let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
         bottom.push(Span::styled(tag, style));
     }
     // `/config`: show a quiet unsaved marker and live YAML validity on the
-    // bottom border, next to the mode and keys.
+    // footer, next to the mode and keys.
     let numbered_win = m.fields.len() == 1 && m.fields[0].key == "config";
     if numbered_win {
         let text = if m.input.mode == Mode::Command {
@@ -142,39 +166,36 @@ pub fn draw_card_modal(
         " Ctrl+S save \u{b7} :wq save & close \u{b7} Esc cancel "
     };
     bottom.push(Span::styled(hint, theme.hint_style()));
-    let panel = Panel::plain()
-        .title_line(title)
-        .bottom_line(Line::from(bottom));
-    let inner = panel.frame(f, rect, theme);
-    if inner.height < 3 || inner.width < 16 {
-        return CardRender {
-            text_w: m.text_w,
-            view_w: m.view_w,
-            hscroll: m.hscroll,
-            text_x: m.text_x,
-            view_h: m.view_h,
-            scroll: m.scroll,
-            cursor_xy: m.cursor_xy,
-            cancel_btn: m.cancel_btn,
-            save_btn: m.save_btn,
-            hits: m.hits.clone(),
-        };
+    let footer = chunks[4];
+    f.render_widget(Paragraph::new(Line::from(bottom)), footer);
+    // Cancel / Save at the footer's right end (drawn over the hint's tail
+    // on narrow screens; the keyboard saves either way).
+    let btn_w = 12u16.min(footer.width / 2);
+    let (cancel_btn, save_btn) = if footer.width > btn_w * 2 + 1 {
+        let save = Rect::new(footer.x + footer.width - btn_w, footer.y, btn_w, 1);
+        let cancel = Rect::new(save.x - 1 - btn_w, footer.y, btn_w, 1);
+        (cancel, save)
+    } else {
+        (Rect::default(), Rect::default())
+    };
+    if save_btn.width > 0 {
+        let mut cancel_button = Button::secondary("Cancel")
+            .align(Alignment::Center)
+            .hovered(is_hovered(cancel_btn, hover));
+        cancel_button.render(f, cancel_btn);
+        let mut save_button = Button::primary("Save", theme.success)
+            .align(Alignment::Center)
+            .hovered(is_hovered(save_btn, hover));
+        save_button.render(f, save_btn);
     }
 
-    // Body on top, one blank row, then the button row.
-    let body = Rect::new(inner.x, inner.y, inner.width, inner.height - 2);
-    let btn_y = inner.y + inner.height - 1;
-    let btn_w = 12u16.min(inner.width / 2);
-    let cancel_btn = Rect::new(inner.x + 1, btn_y, btn_w, 1);
-    let save_btn = Rect::new(inner.x + inner.width - 1 - btn_w, btn_y, btn_w, 1);
-    let mut cancel_button = Button::secondary("Cancel")
-        .align(Alignment::Center)
-        .hovered(is_hovered(cancel_btn, hover));
-    cancel_button.render(f, cancel_btn);
-    let mut save_button = Button::primary("Save", theme.success)
-        .align(Alignment::Center)
-        .hovered(is_hovered(save_btn, hover));
-    save_button.render(f, save_btn);
+    // The form body, inset one column on each side.
+    let body = Rect::new(
+        rect.x + 1,
+        chunks[2].y,
+        rect.width.saturating_sub(2),
+        chunks[2].height,
+    );
 
     // One column of padding on the left, one spare column on the right so
     // that a cursor at the end of a full row still has a place.
@@ -524,12 +545,12 @@ pub fn draw_card_modal(
         button.render(f, row_rect);
     }
 
-    // The row above the buttons: the `:` command line, or a message.
-    let note_rect = Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1);
+    // The note row above the footer: the `:` command line, or a message.
+    let note_rect = chunks[3];
     let mut cmd_cursor: Option<(u16, u16)> = None;
     if m.input.mode == Mode::Command {
         let cs: Vec<char> = m.input.command_text().chars().collect();
-        let keep = (inner.width as usize).saturating_sub(2);
+        let keep = (note_rect.width as usize).saturating_sub(2);
         let shown: String = cs[cs.len().saturating_sub(keep)..].iter().collect();
         let used = shown.chars().count();
         f.render_widget(
@@ -549,7 +570,7 @@ pub fn draw_card_modal(
             };
             let info = format!("{}: {}", m.fields[m.focus].label, n);
             let iw = info.chars().count();
-            if used + 2 + iw + 2 <= inner.width as usize {
+            if used + 2 + iw + 2 <= note_rect.width as usize {
                 let color = if l.count == 0 {
                     theme.error
                 } else {
@@ -568,7 +589,7 @@ pub fn draw_card_modal(
         let color = if m.note_err { theme.error } else { theme.muted };
         f.render_widget(
             Paragraph::new(Span::styled(
-                fit_cols(&format!(" {}", m.note), inner.width as usize),
+                fit_cols(&format!(" {}", m.note), note_rect.width as usize),
                 Style::default().fg(color),
             )),
             note_rect,
@@ -655,6 +676,16 @@ mod tests {
             !prefix.chars().any(|c| c.is_ascii_digit()),
             "single-line name is not numbered: {name:?}"
         );
+        // Full-screen like `/config`: header title on row 0, no modal
+        // border, and Cancel/Save on the footer (last) row.
+        assert!(row_text(0).contains("persona"), "header: {}", row_text(0));
+        assert!(
+            (0..buf.area.height).all(|y| !row_text(y).contains('\u{2502}')),
+            "no border in the full-screen form"
+        );
+        assert_eq!(r.cancel_btn.y, buf.area.height - 1);
+        assert_eq!(r.save_btn.y, buf.area.height - 1);
+        assert!(row_text(39).contains("Cancel") && row_text(39).contains("Save"));
     }
 
     #[test]

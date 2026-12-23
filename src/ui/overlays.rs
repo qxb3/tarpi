@@ -3,7 +3,7 @@
 //! `/chats`, `/persona`), the position window, the import and greeting
 //! questions, and the card picture.
 
-use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -1496,12 +1496,46 @@ pub fn draw_greet_edit(
     hover: Option<Position>,
 ) -> GreetEditRender {
     let theme = theme::current();
-    let w = area.width.min(90);
-    let chrome = theme.window_chrome(true, true);
-    let h = (10 + chrome + 1).min(area.height).max(3);
-    let rect = centered(area, w, h);
+    // Full-screen, like `/config`: a header row, the greeting filling the
+    // screen, and a footer row carrying the mode/keys (left) and the
+    // Cancel / Save card buttons (right). The `area` argument (the modal
+    // area) is ignored: the whole frame is the editor now.
+    let _ = area;
+    let rect = f.area();
     let mut cancel_area = Rect::default();
     let mut save_area = Rect::default();
+    if rect.width < 12 || rect.height < 5 {
+        f.render_widget(
+            Paragraph::new("too small").style(Style::default().fg(theme.muted)),
+            rect,
+        );
+        return GreetEditRender {
+            window: rect,
+            save_area: e.save_area,
+            cancel_area: e.cancel_area,
+            scroll: e.scroll,
+            hscroll: e.hscroll,
+            text_w: e.text_w,
+        };
+    }
+    f.render_widget(Clear, rect);
+    let chunks = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // breathing room under the header
+        Constraint::Min(3),    // greeting text
+        Constraint::Length(1), // breathing room above the footer
+        Constraint::Length(1), // footer: mode/keys left, buttons right
+    ])
+    .split(rect);
+    render_status_line(
+        f,
+        chunks[0],
+        vec![Span::styled(
+            " New greeting",
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        )],
+        None,
+    );
 
     let command = e.edit.input.mode == crate::input::Mode::Command;
     let bottom_spans: Vec<Span<'static>> = if command {
@@ -1526,26 +1560,17 @@ pub fn draw_greet_edit(
         spans
     };
     let bottom_cols: usize = bottom_spans.iter().map(|s| cols_of(&s.content)).sum();
-    let panel = Panel::new("new greeting").bottom_line(Line::from(bottom_spans));
-    let inner = panel.frame(f, rect, theme);
-    if inner.height < 2 || inner.width < 4 {
-        return GreetEditRender {
-            window: rect,
-            save_area: e.save_area,
-            cancel_area: e.cancel_area,
-            scroll: e.scroll,
-            hscroll: e.hscroll,
-            text_w: e.text_w,
-        };
-    }
-    let btn_y = inner.y + inner.height - 1;
+    let footer = chunks[4];
+    f.render_widget(Paragraph::new(Line::from(bottom_spans)), footer);
+    // The buttons sit at the right end of the footer row, over the hint's
+    // tail on narrow screens (the keyboard acts on them either way).
     let cancel_label = "  Cancel  ";
     let save_label = "  Save card  ";
     let cw = cols_of(cancel_label) as u16;
     let sw = cols_of(save_label) as u16;
-    if inner.width > cw + sw {
-        let cancel_rect = Rect::new(inner.x, btn_y, cw, 1);
-        let save_rect = Rect::new(inner.x + inner.width - sw, btn_y, sw, 1);
+    if (footer.width as usize) > cw as usize + sw as usize + 1 {
+        let save_rect = Rect::new(footer.x + footer.width - sw, footer.y, sw, 1);
+        let cancel_rect = Rect::new(save_rect.x - 1 - cw, footer.y, cw, 1);
         let mut cancel_button = Button::secondary(cancel_label)
             .selected(!e.save_lit)
             .hovered(is_hovered(cancel_rect, hover));
@@ -1558,7 +1583,12 @@ pub fn draw_greet_edit(
         save_area = save_rect;
     }
 
-    let text_area = Rect::new(inner.x, inner.y, inner.width, inner.height - 1);
+    let text_area = Rect::new(
+        chunks[2].x + 1,
+        chunks[2].y,
+        chunks[2].width.saturating_sub(2),
+        chunks[2].height,
+    );
     let iw = text_area.width as usize;
     // Line numbers in a gutter at the left; the text (and the cursor) sit
     // to its right. `GreetEdit::text_area` computes the same gutter for

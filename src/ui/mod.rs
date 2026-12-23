@@ -527,7 +527,8 @@ mod tests {
     fn new_greeting_buttons_sit_inside_the_window() {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();
-        let ge = crate::greetedit::GreetEdit::new(&app.chat_session.input);
+        let mut ge = crate::greetedit::GreetEdit::new(&app.chat_session.input);
+        ge.edit.input.text = "hi\nyo".to_string();
         app.ui.windows.set_greet_edit(Some(ge));
         let backend = TestBackend::new(80, 24);
         let mut term = Terminal::new(backend).unwrap();
@@ -549,19 +550,37 @@ mod tests {
             .expect("save button row");
         assert_eq!(cancel_row, save_row, "both buttons share a row");
         let g = app.ui.windows.greet_edit().unwrap();
-        assert!(g.window.y <= cancel_row && cancel_row < g.window.y + g.window.height);
+        // Full-screen like `/config`: the window is the whole frame, the
+        // header row carries the title and both buttons sit at the right
+        // end of the footer (last) row.
+        assert_eq!(g.window, ratatui::layout::Rect::new(0, 0, 80, 24));
+        assert_eq!(cancel_row, 23, "buttons on the footer row");
         assert_eq!(g.cancel_area.y, cancel_row);
-        assert_eq!(
-            g.cancel_area.x,
-            g.window.x + 1,
-            "cancel at the panel's left edge"
-        );
         assert_eq!(g.save_area.y, save_row);
         assert_eq!(
             g.save_area.x + g.save_area.width,
-            g.window.x + g.window.width - 1,
-            "save card at the panel's right edge"
+            g.window.x + g.window.width,
+            "save card at the screen's right edge"
         );
+        assert_eq!(
+            g.cancel_area.x + g.cancel_area.width + 1,
+            g.save_area.x,
+            "cancel immediately left of save card"
+        );
+        // No modal border anywhere; the header carries the title and the
+        // first text row sits under it with its gutter number.
+        assert!(
+            row_text(0).contains("New greeting"),
+            "header: {}",
+            row_text(0)
+        );
+        assert!(
+            (0..24).all(|y| !row_text(y).contains('\u{2502}')),
+            "no border"
+        );
+        let hi_row = row_text(2);
+        assert!(hi_row.contains("hi"), "first greeting line: {hi_row:?}");
+        assert!(hi_row.contains("1 hi"), "gutter number: {hi_row:?}");
     }
 
     #[test]

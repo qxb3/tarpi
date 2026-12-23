@@ -2297,10 +2297,15 @@ fn draw(f: &mut Frame, t: &mut Tui) {
         draw_kind_picker(f, area, t);
         return;
     }
-    // Text fields open in the shared modal text editor, like everywhere
-    // else in tarpi (the settings list stays behind the backdrop).
+    // Text fields open in the shared text editor: the multi-line JSON /
+    // grammar values full-screen (like `/config`), everything else in the
+    // small modal window (the settings list stays behind it).
     if let Modal::Edit { title, edit } = &mut t.modal {
-        draw_multi(f, area, title, edit);
+        if edit.single {
+            draw_multi(f, area, title, edit);
+        } else {
+            crate::fmttui::draw_multi_full(f, area, title, edit);
+        }
         return;
     }
     let chunks = Layout::vertical([

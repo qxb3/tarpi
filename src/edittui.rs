@@ -7,7 +7,9 @@ use crate::cardedit::{CardModal, Pick};
 use crate::character::Character;
 use crate::config::{self, FileConfig, VectorMemoryConfig};
 use crate::embeddings::EmbeddingConfig;
-use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
+use crate::fmttui::{
+    draw_multi, draw_multi_full, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit,
+};
 use crate::input::{Input, Mode};
 use crate::note::{self, Note};
 use crate::persona;
@@ -509,7 +511,13 @@ impl Form {
                 .get(tb.field)
                 .map(|f| f.label.clone())
                 .unwrap_or_default();
-            draw_multi(f, area, &title, &mut tb.m);
+            // Multi-line fields edit full-screen; one-line fields keep the
+            // small modal text window.
+            if tb.m.single {
+                draw_multi(f, area, &title, &mut tb.m);
+            } else {
+                draw_multi_full(f, area, &title, &mut tb.m);
+            }
         }
     }
 }
