@@ -2320,9 +2320,9 @@ impl SummarizePromptScreen {
         for r in self.scroll..end {
             let start = starts[r];
             let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
+            let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
             let num = if gutter > 0 {
                 if first {
-                    let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
                     let lineno = crate::ui::line_number_display(
                         logical,
                         cursor_line,
@@ -2334,6 +2334,17 @@ impl SummarizePromptScreen {
                 }
             } else {
                 String::new()
+            };
+            let num_style = if first {
+                crate::ui::gutter_number_style(
+                    logical,
+                    cursor_line,
+                    self.input.relative_line_numbers(),
+                    theme.fg,
+                    theme.muted,
+                )
+            } else {
+                dim
             };
             let mut row_line = input_row_styled(
                 &rows[r],
@@ -2347,7 +2358,7 @@ impl SummarizePromptScreen {
                 &[],
             );
             if gutter > 0 {
-                row_line.spans.insert(0, Span::styled(num, dim));
+                row_line.spans.insert(0, Span::styled(num, num_style));
             }
             lines.push(row_line);
         }
@@ -2910,9 +2921,9 @@ impl ConfigScreen {
         for r in self.scroll..end {
             let start = starts[r];
             let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
+            let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
             let num = if gutter > 0 {
                 if first {
-                    let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
                     let lineno = crate::ui::line_number_display(
                         logical,
                         cursor_line,
@@ -2925,6 +2936,17 @@ impl ConfigScreen {
             } else {
                 String::new()
             };
+            let num_style = if first {
+                crate::ui::gutter_number_style(
+                    logical,
+                    cursor_line,
+                    self.input.relative_line_numbers(),
+                    theme.fg,
+                    theme.muted,
+                )
+            } else {
+                dim
+            };
             let mut row_line = input_row_styled(
                 &rows[r],
                 start,
@@ -2936,7 +2958,7 @@ impl ConfigScreen {
                 &[],
                 &comments,
             );
-            row_line.spans.insert(0, Span::styled(num, dim));
+            row_line.spans.insert(0, Span::styled(num, num_style));
             lines.push(row_line);
         }
         f.render_widget(Paragraph::new(lines), inner);
@@ -3435,6 +3457,15 @@ mod tests {
                 prefix.split_whitespace().last() == Some(no),
                 "{word:?} numbered {no}: {row:?}"
             );
+        }
+        // Relative mode: the cursor line's number in normal fg, the
+        // distance numbers muted.
+        let theme = theme::current();
+        for (word, fg) in [("b: 2", theme.fg), ("a: 1", theme.muted)] {
+            let y = rows.iter().position(|r| r.contains(word)).unwrap() as u16;
+            let row = &rows[y as usize];
+            let at = row[..row.find(word).unwrap()].chars().count() as u16;
+            assert_eq!(buf[(at - 2, y)].fg, fg, "{word:?} number colour");
         }
 
         // merged: summarize_prompt_slices_to_the_cursor_without_wrap

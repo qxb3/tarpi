@@ -10,8 +10,8 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
 use super::editor::{
-    comment_row, input_row_styled, layout_input, layout_input_nowrap, line_number_display,
-    logical_line_of, max_line_cols, nowrap_rows,
+    comment_row, gutter_number_style, input_row_styled, layout_input, layout_input_nowrap,
+    line_number_display, logical_line_of, max_line_cols, nowrap_rows,
 };
 use super::frame::CardRender;
 use super::text::{centered, cols_of, fit_cols, text_styles};
@@ -439,7 +439,16 @@ pub fn draw_card_modal(
                                 field_cursor_line,
                                 focused && m.input.relative_line_numbers(),
                             );
-                            Span::styled(format!("{:>1$} ", no, gutter - 1), dim)
+                            Span::styled(
+                                format!("{:>1$} ", no, gutter - 1),
+                                gutter_number_style(
+                                    logical,
+                                    field_cursor_line,
+                                    focused && m.input.relative_line_numbers(),
+                                    theme.fg,
+                                    theme.muted,
+                                ),
+                            )
                         } else {
                             Span::raw(" ".repeat(gutter))
                         })
@@ -662,7 +671,7 @@ mod tests {
             let rows: Vec<String> = (0..buf.area.height)
                 .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
                 .collect();
-            (rendered.unwrap(), rows)
+            (rendered.unwrap(), rows, buf)
         };
         let gutter_no = |rows: &[String], word: &str| -> String {
             let row = rows
@@ -689,10 +698,22 @@ mod tests {
         m.input.text = "alpha\nbeta\ngamma".to_string();
         m.input.cursor = 7;
         m.input.set_relative_line_numbers(true);
-        let (_r, rows) = draw_rows(&m, 100);
+        let (_r, rows, buf) = draw_rows(&m, 100);
         assert_eq!(gutter_no(&rows, "alpha"), "1");
         assert_eq!(gutter_no(&rows, "beta"), "2");
         assert_eq!(gutter_no(&rows, "gamma"), "1");
+        // The cursor line's number is in the normal foreground, the
+        // distance numbers muted.
+        let theme = theme::current();
+        let digit_fg = |word: &str| {
+            let y = rows.iter().position(|r| r.contains(word)).unwrap() as u16;
+            let row = &rows[y as usize];
+            let at = row[..row.find(word).unwrap()].chars().count() as u16;
+            buf[(at - 2, y)].fg
+        };
+        assert_eq!(digit_fg("beta"), theme.fg, "current line number stands out");
+        assert_eq!(digit_fg("alpha"), theme.muted);
+        assert_eq!(digit_fg("gamma"), theme.muted);
 
         // merged: no_wrap_slices_the_focused_field_and_reports_the_offset
 
@@ -707,7 +728,7 @@ mod tests {
         m.input.text = format!("{long}\nbeta");
         m.input.cursor = 60;
         m.input.set_wrap(false);
-        let (r, rows) = draw_rows(&m, 50);
+        let (r, rows, _buf) = draw_rows(&m, 50);
         assert!(r.hscroll > 0, "cursor at col 60 scrolls: {r:?}");
         assert_eq!(r.hscroll, 60 + 1 - r.view_w);
         assert_eq!(r.text_w, 60, "layout width is the logical line");

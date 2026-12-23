@@ -1618,7 +1618,13 @@ pub fn draw_greet_edit(
                 );
                 Span::styled(
                     format!("{:>1$} ", no, gutter - 1),
-                    Style::default().fg(theme.muted),
+                    crate::ui::gutter_number_style(
+                        logical,
+                        cursor_line,
+                        e.edit.input.relative_line_numbers(),
+                        theme.fg,
+                        theme.muted,
+                    ),
                 )
             } else {
                 Span::raw(" ".repeat(gutter))

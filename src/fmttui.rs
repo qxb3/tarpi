@@ -1292,7 +1292,13 @@ pub(crate) fn draw_multi_marked(
                     ui::line_number_display(logical, cursor_line, m.input.relative_line_numbers());
                 Span::styled(
                     format!("{:>1$} ", no, gutter - 1),
-                    Style::default().fg(theme.muted),
+                    ui::gutter_number_style(
+                        logical,
+                        cursor_line,
+                        m.input.relative_line_numbers(),
+                        theme.fg,
+                        theme.muted,
+                    ),
                 )
             } else {
                 Span::raw(" ".repeat(gutter))
@@ -1818,6 +1824,14 @@ mod tests {
             assert!(prefix.contains(no), "{word:?} is numbered {no}: {row:?}");
         }
 
+        // Absolute numbers are all muted, the cursor line's included.
+        let y = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("one"))
+            .expect("text row");
+        let row = row_text(y);
+        let at = row[..row.find("one").unwrap()].chars().count() as u16;
+        assert_eq!(buf[(at - 2, y)].fg, theme::current().muted);
+
         // merged: a_one_line_window_has_no_gutter
 
         let mut m = MultiEdit::open(&Input::default(), "hello".to_string(), true);
@@ -1885,6 +1899,19 @@ mod tests {
         assert_eq!(gutter_no(&rows, "one"), "1");
         assert_eq!(gutter_no(&rows, "two"), "2");
         assert_eq!(gutter_no(&rows, "three"), "1");
+        // With relative numbers the cursor line's number is in the normal
+        // foreground; the distance numbers are muted.
+        let buf = term.backend().buffer().clone();
+        let theme = theme::current();
+        let digit_fg = |word: &str| {
+            let y = rows.iter().position(|r| r.contains(word)).unwrap() as u16;
+            let row = &rows[y as usize];
+            let at = row[..row.find(word).unwrap()].chars().count() as u16;
+            buf[(at - 2, y)].fg
+        };
+        assert_eq!(digit_fg("two"), theme.fg, "current line number stands out");
+        assert_eq!(digit_fg("one"), theme.muted);
+        assert_eq!(digit_fg("three"), theme.muted);
 
         // merged: no_wrap_slices_long_lines_and_moves_by_line
 

@@ -163,6 +163,23 @@ pub fn line_number_display(logical: usize, cursor_line: usize, relative: bool) -
     }
 }
 
+/// The style of a gutter number: with relative numbers, the cursor line's
+/// number stands out in the normal foreground and every distance number
+/// is muted; with absolute numbers all of them are muted.
+pub fn gutter_number_style(
+    logical: usize,
+    cursor_line: usize,
+    relative: bool,
+    fg: ratatui::style::Color,
+    muted: ratatui::style::Color,
+) -> Style {
+    if relative && logical == cursor_line {
+        Style::default().fg(fg)
+    } else {
+        Style::default().fg(muted)
+    }
+}
+
 /// Display-row spans of the wrapped text without building the row strings:
 /// each row's start char index and char length (the newline ending a row is
 /// not counted), plus the cursor's (row, col) and the total char count.
@@ -450,6 +467,27 @@ pub fn comment_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gutter_number_style_highlights_only_the_relative_current_line() {
+        use ratatui::style::Color;
+        let fg = Color::White;
+        let muted = Color::DarkGray;
+        // Relative: the cursor line in normal fg, the distances muted.
+        assert_eq!(
+            gutter_number_style(2, 2, true, fg, muted),
+            Style::default().fg(fg)
+        );
+        assert_eq!(
+            gutter_number_style(1, 2, true, fg, muted),
+            Style::default().fg(muted)
+        );
+        // Absolute: every number muted, the cursor line included.
+        assert_eq!(
+            gutter_number_style(2, 2, false, fg, muted),
+            Style::default().fg(muted)
+        );
+    }
 
     #[test]
     fn nowrap_layout_keeps_side_scroll_off_context() {

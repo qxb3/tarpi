@@ -34,8 +34,8 @@ mod widgets;
 pub use self::card::draw_card_modal;
 pub use self::chat::draw_chat;
 pub use self::editor::{
-    index_at, input_row_styled, layout_input, layout_input_nowrap, line_number_display,
-    logical_line_of, max_line_cols, text_preview_rows, vertical_target,
+    gutter_number_style, index_at, input_row_styled, layout_input, layout_input_nowrap,
+    line_number_display, logical_line_of, max_line_cols, text_preview_rows, vertical_target,
 };
 pub use self::frame::*;
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
