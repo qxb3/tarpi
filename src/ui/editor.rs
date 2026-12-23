@@ -59,6 +59,107 @@ pub fn layout_input(
     (lines, cur_pos, starts)
 }
 
+/// The widest logical line in `text`, in display columns: the layout width
+/// no-wrap editors lay out with (one display row per logical line).
+pub fn max_line_cols(text: &str) -> usize {
+    text.split('\n')
+        .map(|l| l.chars().map(char_width).sum())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Lay `text` out with **no wrapping** (`editor.wrap: false`): one display
+/// row per logical line, each row sliced to `width` columns starting at
+/// `hscroll`, which is adjusted just enough to keep the cursor visible and
+/// returned as the fourth value. Returns the sliced rows, the cursor as
+/// (row, display column), and the char index at which each row's slice
+/// starts — the same shape as [`layout_input`].
+pub fn layout_input_nowrap(
+    text: &str,
+    cursor: usize,
+    width: usize,
+    hscroll: usize,
+) -> (Vec<String>, (usize, usize), Vec<usize>, usize) {
+    let width = width.max(1);
+    // The cursor's logical line and column, unclamped (layout_input clamps
+    // its column to the width it was given).
+    let (crow, ccol) = {
+        let mut row = 0usize;
+        let mut col = 0usize;
+        for c in text.chars().take(cursor.min(text.chars().count())) {
+            if c == '\n' {
+                row += 1;
+                col = 0;
+            } else {
+                col += char_width(c);
+            }
+        }
+        (row, col)
+    };
+    let mut hs = hscroll;
+    if ccol < hs {
+        hs = ccol;
+    } else if ccol >= hs + width {
+        hs = ccol + 1 - width;
+    }
+    let (lines, sliced_starts) = nowrap_rows(text, width, hs);
+    (lines, (crow, ccol - hs), sliced_starts, hs)
+}
+
+/// The no-wrap display rows of `text` sliced at a fixed `hscroll`: one row
+/// per logical line, each holding the characters in columns
+/// `hscroll..hscroll+width`, plus the char index at which each row's slice
+/// starts. For fields that are drawn but not being edited (the card form's
+/// other fields), where the scroll offset comes from the focused field.
+pub fn nowrap_rows(text: &str, width: usize, hscroll: usize) -> (Vec<String>, Vec<usize>) {
+    let width = width.max(1);
+    let big = max_line_cols(text).max(1);
+    let (full, _, starts) = layout_input(text, 0, big);
+    let mut lines: Vec<String> = Vec::with_capacity(full.len());
+    let mut sliced_starts: Vec<usize> = Vec::with_capacity(full.len());
+    for (l, line) in full.iter().enumerate() {
+        let mut out = String::new();
+        let mut col = 0usize;
+        let mut first: Option<usize> = None;
+        let mut skipped = 0usize;
+        for (j, c) in line.chars().enumerate() {
+            let w = char_width(c);
+            if col >= hscroll && col < hscroll + width {
+                if first.is_none() {
+                    first = Some(j);
+                }
+                out.push(c);
+            } else if col < hscroll {
+                skipped = j + 1;
+            }
+            col += w;
+        }
+        sliced_starts.push(starts[l] + first.unwrap_or(skipped));
+        lines.push(out);
+    }
+    (lines, sliced_starts)
+}
+
+/// The 0-based logical line `cursor` (a char index) is on.
+pub fn logical_line_of(chars: &[char], cursor: usize) -> usize {
+    chars[..cursor.min(chars.len())]
+        .iter()
+        .filter(|c| **c == '\n')
+        .count()
+}
+
+/// The number a gutter shows for logical line `logical` (0-based) when the
+/// cursor is on `cursor_line`: absolute (`logical + 1`), or, with relative
+/// numbers, the distance from the cursor line (the cursor line itself
+/// keeps its absolute number).
+pub fn line_number_display(logical: usize, cursor_line: usize, relative: bool) -> usize {
+    if relative && logical != cursor_line {
+        logical.abs_diff(cursor_line)
+    } else {
+        logical + 1
+    }
+}
+
 /// Display-row spans of the wrapped text without building the row strings:
 /// each row's start char index and char length (the newline ending a row is
 /// not counted), plus the cursor's (row, col) and the total char count.

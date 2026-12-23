@@ -280,11 +280,31 @@ impl Default for MouseConfig {
 }
 
 /// `editor:` section: how the input box and the text windows behave.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct EditorConfig {
+    /// `true`: line numbers count from the cursor line (each other line
+    /// shows its distance from it; the cursor line keeps its absolute
+    /// number). `false`: absolute numbers. Multi-line text windows only —
+    /// never the chat box. Default false.
+    pub relative_line_numbers: bool,
+    /// `true`: long lines wrap at the window edge (Up/Down move by display
+    /// row). `false`: a line is one row, clipped with horizontal scrolling
+    /// that follows the cursor (Up/Down move by line). Text windows only —
+    /// the chat box always wraps. Default true.
+    pub wrap: bool,
     /// `editor.vim:` — the vim-style modes (see `VimConfig`).
     pub vim: Option<VimConfig>,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        EditorConfig {
+            relative_line_numbers: false,
+            wrap: true,
+            vim: None,
+        }
+    }
 }
 
 /// `editor.vim:` section.
@@ -711,6 +731,15 @@ mouse:
   tap_to_move_cursor: true
 
 editor:
+  # true: line numbers in multi-line text windows count from the cursor line
+  # (other lines show their distance, the cursor line its absolute number).
+  # false: absolute line numbers. Never applies to the chat box.
+  relative_line_numbers: false
+  # true: long lines wrap at the window edge; Up/Down move by display row.
+  # false: each line is one row, clipped with horizontal scrolling that
+  # follows the cursor; Up/Down move by line. Text windows only — the chat
+  # box always wraps.
+  wrap: true
   vim:
     # true: vim-style INSERT / NORMAL / VISUAL modes in the input box.
     # false: normal text editing (arrow keys, Home/End, ...), no modes.
@@ -1489,6 +1518,16 @@ mod tests {
         assert!(!v.enabled);
         assert_eq!(v.normal_mode_keys, "jk");
         assert_eq!(v.leader, ",");
+
+        // `editor.wrap` defaults on, `editor.relative_line_numbers` off.
+        let e = parse_text("").unwrap().editor();
+        assert!(e.wrap);
+        assert!(!e.relative_line_numbers);
+        let e = parse_text("editor:\n  wrap: false\n  relative_line_numbers: true\n")
+            .unwrap()
+            .editor();
+        assert!(!e.wrap);
+        assert!(e.relative_line_numbers);
 
         // The template carries the same nesting (with the defaults).
         let v = parse_text(TEMPLATE).unwrap().vim();

@@ -1534,6 +1534,8 @@ pub fn draw_greet_edit(
             save_area: e.save_area,
             cancel_area: e.cancel_area,
             scroll: e.scroll,
+            hscroll: e.hscroll,
+            text_w: e.text_w,
         };
     }
     let btn_y = inner.y + inner.height - 1;
@@ -1563,8 +1565,20 @@ pub fn draw_greet_edit(
     // mouse clicks.
     let gutter = crate::greetedit::line_gutter(&e.edit.input.text, iw);
     let text_w = iw.saturating_sub(gutter).max(1);
-    let (lines, (cr, cc), starts) =
-        crate::ui::layout_input(&e.edit.input.text, e.edit.input.cursor, text_w);
+    // `editor.wrap: false`: one row per line, sliced at `hscroll` (which
+    // follows the cursor); the layout width is then the full line width.
+    let nowrap = !e.edit.input.wrap_enabled();
+    let layout_w = if nowrap {
+        crate::ui::max_line_cols(&e.edit.input.text).max(text_w)
+    } else {
+        text_w
+    };
+    let (lines, (cr, cc), starts, hscroll) = if nowrap {
+        crate::ui::layout_input_nowrap(&e.edit.input.text, e.edit.input.cursor, text_w, e.hscroll)
+    } else {
+        let (l, p, s) = crate::ui::layout_input(&e.edit.input.text, e.edit.input.cursor, text_w);
+        (l, p, s, 0)
+    };
     let rows = text_area.height as usize;
     let mut scroll = e.scroll;
     if e.follow {
@@ -1579,6 +1593,7 @@ pub fn draw_greet_edit(
     let hi = theme.highlight();
     let styles = crate::ui::text_styles(&e.edit.input.text.chars().collect::<Vec<_>>());
     let view_chars: Vec<char> = e.edit.input.text.chars().collect();
+    let cursor_line = crate::ui::logical_line_of(&view_chars, e.edit.input.cursor);
     let mut shown: Vec<Line<'static>> = Vec::new();
     for r in scroll..(scroll + rows).min(lines.len()) {
         // The gutter: the line's number on its first row, blank on a row a
@@ -1587,7 +1602,12 @@ pub fn draw_greet_edit(
             let st = starts[r];
             let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
             if first {
-                let no = view_chars[..st].iter().filter(|c| **c == '\n').count() + 1;
+                let logical = view_chars[..st].iter().filter(|c| **c == '\n').count();
+                let no = crate::ui::line_number_display(
+                    logical,
+                    cursor_line,
+                    e.edit.input.relative_line_numbers(),
+                );
                 Span::styled(
                     format!("{:>1$} ", no, gutter - 1),
                     Style::default().fg(theme.muted),
@@ -1655,6 +1675,8 @@ pub fn draw_greet_edit(
         save_area,
         cancel_area,
         scroll,
+        hscroll,
+        text_w: layout_w,
     }
 }
 

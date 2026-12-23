@@ -128,11 +128,16 @@ pub(crate) struct MultiEdit {
     /// First visible row (`draw_multi` keeps the cursor in view while
     /// `follow`; the wheel turns `follow` off so the view can scroll away).
     scroll: usize,
+    /// First visible column when wrapping is off (`editor.wrap: false`):
+    /// adjusted in `draw_multi` to keep the cursor in view, 0 when wrapping.
+    hscroll: usize,
     /// Keep the cursor in view on the next draw (true after keys, false
     /// while the mouse wheel scrolls).
     follow: bool,
     /// Text width, visible rows and total wrapped rows, set when drawing.
-    w: usize,
+    /// The width is the layout width: the visible width when wrapping, the
+    /// full logical width when wrapping is off.
+    pub(crate) w: usize,
     h: usize,
     total: usize,
     /// Screen rectangle of the visible text rows (inside the border), for
@@ -197,6 +202,7 @@ impl MultiEdit {
             numeric: None,
             orig: text,
             scroll: 0,
+            hscroll: 0,
             follow: true,
             w: 60,
             h: 10,
@@ -772,7 +778,9 @@ fn multi_edit_index(m: &MultiEdit, x: u16, y: u16) -> Option<usize> {
     let cx = x.clamp(r.x, r.x + r.width - 1);
     let cy = y.clamp(r.y, r.y + r.height - 1);
     let row = m.scroll + (cy - r.y) as usize;
-    let col = (cx - r.x) as usize;
+    // With wrapping off the visible columns start at `hscroll` (`m.w` is
+    // the full logical width then, and `row` is a logical line).
+    let col = (cx - r.x) as usize + m.hscroll;
     Some(ui::index_at(&m.input.text, m.w.max(1), row, col).min(m.input.len_chars()))
 }
 
@@ -1198,7 +1206,24 @@ pub(crate) fn draw_multi_marked(
         }
     };
     let iw = iw_full.saturating_sub(gutter).max(1);
-    let (lines, (cr, cc), starts) = ui::layout_input(&view, cur, iw);
+    // `editor.wrap: false`: one row per line, sliced horizontally to the
+    // window (scrolling follows the cursor); motions and clicks then use
+    // the full logical line width (`layout_w`), not the visible width.
+    let nowrap = !m.input.wrap_enabled();
+    let layout_w = if nowrap {
+        ui::max_line_cols(&view).max(iw)
+    } else {
+        iw
+    };
+    let (lines, (cr, cc), starts) = if nowrap {
+        let (l, p, s, hs) = ui::layout_input_nowrap(&view, cur, iw, m.hscroll);
+        m.hscroll = hs;
+        (l, p, s)
+    } else {
+        m.hscroll = 0;
+        ui::layout_input(&view, cur, iw)
+    };
+    let cursor_line = ui::logical_line_of(&view_chars, cur);
     // Text rows: what the text needs, at least one (a few more for the story
     // string, which is for long texts), at most what the screen has room for
     // next to the borders (2) and the row below the text (1).
@@ -1207,7 +1232,7 @@ pub(crate) fn draw_multi_marked(
     let rows = lines.len().max(min_rows).min(max_rows);
     let rect = centered(area, w, rows as u16 + 3);
     f.render_widget(Clear, rect);
-    m.w = iw;
+    m.w = layout_w;
     m.h = rows;
     m.total = lines.len();
     m.text_rect = Rect::new(
@@ -1258,7 +1283,9 @@ pub(crate) fn draw_multi_marked(
             let st = starts[r];
             let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
             if first {
-                let no = view_chars[..st].iter().filter(|c| **c == '\n').count() + 1;
+                let logical = view_chars[..st].iter().filter(|c| **c == '\n').count();
+                let no =
+                    ui::line_number_display(logical, cursor_line, m.input.relative_line_numbers());
                 Span::styled(
                     format!("{:>1$} ", no, gutter - 1),
                     Style::default().fg(theme.muted),
@@ -1815,6 +1842,83 @@ mod tests {
             !prefix.trim().chars().any(|c| c.is_ascii_digit()),
             "no number in a one-line window: {row:?}"
         );
+    }
+
+    #[test]
+    fn relative_numbers_count_from_the_cursor_and_no_wrap_slices_by_line() {
+        let buffer_rows = |buf: &ratatui::buffer::Buffer| -> Vec<String> {
+            (0..buf.area.height)
+                .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+                .collect()
+        };
+        let gutter_no = |rows: &[String], word: &str| -> String {
+            let row = rows
+                .iter()
+                .find(|r| r.contains(word))
+                .unwrap_or_else(|| panic!("no row containing {word:?}"));
+            let at = row[..row.find(word).unwrap()].chars().count();
+            row.chars()
+                .take(at)
+                .collect::<String>()
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .to_string()
+        };
+
+        // Relative numbers: cursor on "two" (line 2): it keeps 2, the
+        // lines around it show their distance (1 and 1).
+        let mut cfg = Input::default();
+        cfg.set_relative_line_numbers(true);
+        let mut m = MultiEdit::open(&cfg, "one\ntwo\nthree".to_string(), false);
+        m.input.cursor = 5;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        let rows = buffer_rows(term.backend().buffer());
+        assert_eq!(gutter_no(&rows, "one"), "1");
+        assert_eq!(gutter_no(&rows, "two"), "2");
+        assert_eq!(gutter_no(&rows, "three"), "1");
+
+        // merged: no_wrap_slices_long_lines_and_moves_by_line
+
+        let text = format!("{}{}", "0123456789".repeat(6), "\nsecond");
+        let mut cfg = Input::default();
+        cfg.configure(false, vec![]);
+        cfg.set_wrap(false);
+        let mut m = MultiEdit::open(&cfg, text.clone(), false);
+        m.input.cursor = 60;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 24)).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        let rows = buffer_rows(term.backend().buffer());
+        // Visible width is 31 (40 - borders - gutter): the cursor at
+        // column 60 pulls the slice to start at column 30.
+        assert_eq!(m.hscroll, 30);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("012345678901234567890123456789")),
+            "first line sliced at the scroll offset: {rows:?}"
+        );
+        // A click at the left edge lands at logical column 30, not 0.
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: m.text_rect.x,
+            row: m.text_rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(multi_edit_mouse(&mut m, click));
+        assert_eq!(m.input.cursor, 30);
+        // Up from the second line lands on the first line (same column),
+        // however long it is: motions use the logical line width.
+        m.input.cursor = 63;
+        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        assert!(matches!(multi_edit_key(&mut m, up), EditEnd::Keep));
+        assert_eq!(m.input.cursor, 2, "up from 'second' col 2 to line 1 col 2");
     }
 
     #[test]

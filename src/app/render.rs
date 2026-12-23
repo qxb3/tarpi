@@ -524,6 +524,8 @@ impl App {
             ModalRender::Card(r) => {
                 if let Some(m) = self.ui.windows.card_modal_mut() {
                     m.text_w = r.text_w;
+                    m.view_w = r.view_w;
+                    m.hscroll = r.hscroll;
                     m.text_x = r.text_x;
                     m.view_h = r.view_h;
                     m.scroll = r.scroll;
@@ -591,6 +593,8 @@ impl App {
                     g.save_area = r.save_area;
                     g.cancel_area = r.cancel_area;
                     g.scroll = r.scroll;
+                    g.hscroll = r.hscroll;
+                    g.text_w = r.text_w;
                 }
             }
             ModalRender::Image(r) => {

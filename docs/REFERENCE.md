@@ -1083,6 +1083,13 @@ mouse:
   tap_to_move_cursor: true
 
 editor:
+  # true: gutter numbers count from the cursor line (cursor line absolute).
+  # false: absolute numbers. Multi-line text windows only, never the chat.
+  relative_line_numbers: false
+  # true: long lines wrap (Up/Down by display row). false: one row per
+  # line, clipped with horizontal scrolling. Text windows only; the chat
+  # box always wraps.
+  wrap: true
   vim:
     # true: vim-style INSERT / NORMAL / VISUAL modes in the input box
     # false: normal text editing, no modes

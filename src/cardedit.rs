@@ -120,8 +120,13 @@ pub struct CardModal {
     pub scroll: usize,
     /// Keep the cursor in view when drawing (off while the wheel scrolls).
     pub follow: bool,
-    /// Text width and visible rows, set by `ui::draw_card_modal`.
+    /// Text width and visible rows, set by `ui::draw_card_modal`. The
+    /// width is the layout width (the visible width when wrapping, the
+    /// full logical width when wrapping is off); `view_w` is the visible
+    /// width then, and `hscroll` the first visible column.
     pub text_w: usize,
+    pub view_w: usize,
+    pub hscroll: usize,
     pub view_h: usize,
     pub text_x: u16,
     /// Where the text cursor was drawn (screen column, row), for the spelling menu.
@@ -580,6 +585,8 @@ impl CardModal {
             scroll: 0,
             follow: true,
             text_w: 60,
+            view_w: 0,
+            hscroll: 0,
             view_h: 10,
             text_x: 0,
             cursor_xy: None,
@@ -867,14 +874,23 @@ impl CardModal {
             if field != self.focus {
                 self.focus_field(field, 0, false);
             }
-            let half = self.text_x + (self.text_w / 2) as u16;
+            // Half of the *visible* text width (with wrapping off
+            // `text_w` is the full logical width, wider than the window).
+            let vw = if self.view_w > 0 {
+                self.view_w
+            } else {
+                self.text_w
+            };
+            let half = self.text_x + (vw / 2) as u16;
             self.step_pick(if x < half { -1 } else { 1 });
             self.follow = true;
             return;
         }
         let idx = match row {
             Some(r) => {
-                let col = x.saturating_sub(self.text_x) as usize;
+                // With wrapping off the visible columns start at `hscroll`
+                // and `text_w` is the full logical width.
+                let col = x.saturating_sub(self.text_x) as usize + self.hscroll;
                 ui::index_at(&self.fields[field].text, self.text_w.max(1), r, col)
             }
             None => 0,
@@ -921,7 +937,7 @@ impl CardModal {
         let Some(r) = hit.row else {
             return;
         };
-        let col = x.saturating_sub(self.text_x) as usize;
+        let col = x.saturating_sub(self.text_x) as usize + self.hscroll;
         let idx = ui::index_at(&self.fields[self.focus].text, self.text_w.max(1), r, col);
         if self.input.mouse_drag(idx, x, y) {
             self.follow = true;

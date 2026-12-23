@@ -47,6 +47,8 @@ pub enum ModalRender {
 #[derive(Debug, Clone, Default)]
 pub struct CardRender {
     pub text_w: usize,
+    pub view_w: usize,
+    pub hscroll: usize,
     pub text_x: u16,
     pub view_h: usize,
     pub scroll: usize,
@@ -108,6 +110,8 @@ pub struct GreetEditRender {
     pub save_area: Rect,
     pub cancel_area: Rect,
     pub scroll: usize,
+    pub hscroll: usize,
+    pub text_w: usize,
 }
 
 #[derive(Debug, Clone, Default)]

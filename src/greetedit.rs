@@ -42,6 +42,11 @@ pub struct GreetEdit {
     /// First visible text row (`draw_greet_edit` keeps the cursor in view
     /// while `follow`; the wheel turns it off to scroll away).
     pub scroll: usize,
+    /// First visible column when wrapping is off, and the layout width at
+    /// the last draw (the full logical width then, the visible width when
+    /// wrapping): `draw_greet_edit` keeps both in view of the cursor.
+    pub hscroll: usize,
+    pub text_w: usize,
     pub follow: bool,
     /// The text window and its two buttons at the last draw, for the mouse.
     pub window: Rect,
@@ -59,6 +64,8 @@ impl GreetEdit {
             edit,
             save_lit: true,
             scroll: 0,
+            hscroll: 0,
+            text_w: 0,
             follow: true,
             window: Rect::default(),
             save_area: Rect::default(),
@@ -76,6 +83,11 @@ impl GreetEdit {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         self.follow = true;
+        // The motions in `multi_edit_key` layout with the width from the
+        // last draw (the full logical width when wrapping is off).
+        if self.text_w > 0 {
+            self.edit.w = self.text_w;
+        }
         match k.code {
             KeyCode::Esc => Action::Cancel,
             KeyCode::Char('c') if ctrl => Action::Cancel,
@@ -180,14 +192,16 @@ impl GreetEdit {
 
     fn index_at(&self, x: u16, y: u16, text_area: Rect) -> usize {
         let row = self.scroll + (y - text_area.y) as usize;
-        let col = (x - text_area.x) as usize;
-        crate::ui::index_at(
-            &self.edit.input.text,
-            text_area.width.max(1) as usize,
-            row,
-            col,
-        )
-        .min(self.edit.input.len_chars())
+        // With wrapping off the visible columns start at `hscroll` and
+        // `text_w` is the full logical width (`row` is a logical line).
+        let col = (x - text_area.x) as usize + self.hscroll;
+        let width = if self.text_w > 0 {
+            self.text_w
+        } else {
+            text_area.width.max(1) as usize
+        };
+        crate::ui::index_at(&self.edit.input.text, width.max(1), row, col)
+            .min(self.edit.input.len_chars())
     }
 }
 

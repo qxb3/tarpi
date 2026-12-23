@@ -2131,6 +2131,8 @@ pub struct SummarizePromptScreen {
     note: Option<(String, bool)>,
     discard_armed: bool,
     scroll: usize,
+    /// First visible column when wrapping is off (`editor.wrap: false`).
+    hscroll: usize,
     follow: bool,
     text_w: usize,
     view_h: usize,
@@ -2162,6 +2164,7 @@ impl SummarizePromptScreen {
             note: None,
             discard_armed: false,
             scroll: 0,
+            hscroll: 0,
             follow: true,
             text_w: 60,
             view_h: 10,
@@ -2256,9 +2259,18 @@ impl SummarizePromptScreen {
                 0
             }
         };
-        let text_w = (inner.width as usize).saturating_sub(gutter).max(1);
+        let visible_w = (inner.width as usize).saturating_sub(gutter).max(1);
+        // `editor.wrap: false`: one row per line, sliced at `hscroll`; the
+        // stored layout width is then the full logical width (motions and
+        // clicks use it, plus `hscroll` for the column).
+        let nowrap = !self.input.wrap_enabled();
+        let layout_w = if nowrap {
+            crate::ui::max_line_cols(&view).max(visible_w)
+        } else {
+            visible_w
+        };
         let view_h = inner.height as usize;
-        self.text_w = text_w;
+        self.text_w = layout_w;
         self.view_h = view_h;
         self.text_x = inner.x + gutter as u16;
         let view_chars: Vec<char> = view.chars().collect();
@@ -2267,7 +2279,15 @@ impl SummarizePromptScreen {
         } else {
             self.input.cursor.min(view_chars.len())
         };
-        let (rows, (crow, ccol), starts) = crate::ui::layout_input(&view, cur, text_w.max(1));
+        let (rows, (crow, ccol), starts) = if nowrap {
+            let (l, p, s, hs) = crate::ui::layout_input_nowrap(&view, cur, visible_w, self.hscroll);
+            self.hscroll = hs;
+            (l, p, s)
+        } else {
+            self.hscroll = 0;
+            crate::ui::layout_input(&view, cur, visible_w)
+        };
+        let cursor_line = crate::ui::logical_line_of(&view_chars, cur);
         let total = rows.len();
         let max_scroll = total.saturating_sub(view_h);
         if self.follow && view_h > 0 {
@@ -2294,7 +2314,12 @@ impl SummarizePromptScreen {
             let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
             let num = if gutter > 0 {
                 if first {
-                    let lineno = view_chars[..start].iter().filter(|c| **c == '\n').count() + 1;
+                    let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
+                    let lineno = crate::ui::line_number_display(
+                        logical,
+                        cursor_line,
+                        self.input.relative_line_numbers(),
+                    );
                     format!("{:>1$} ", lineno, gutter - 1)
                 } else {
                     " ".repeat(gutter)
@@ -2323,7 +2348,7 @@ impl SummarizePromptScreen {
             None
         } else {
             Some((
-                self.text_x + ccol.min(text_w.saturating_sub(1)) as u16,
+                self.text_x + ccol.min(visible_w.saturating_sub(1)) as u16,
                 inner.y + (crow.saturating_sub(self.scroll)) as u16,
             ))
         };
@@ -2413,7 +2438,7 @@ impl SummarizePromptScreen {
                 let pos = Position::new(m.column, m.row);
                 if self.body_rect.contains(pos) {
                     let row = self.scroll + (m.row - self.body_rect.y) as usize;
-                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize + self.hscroll;
                     let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
                     self.input.mouse_press(idx, m.column, m.row);
                     if self.input.tap_move_cursor() {
@@ -2433,7 +2458,7 @@ impl SummarizePromptScreen {
                 if r.width > 0 && r.height > 0 {
                     let cy = m.row.clamp(r.y, r.y + r.height - 1);
                     let row = self.scroll + (cy - r.y) as usize;
-                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize + self.hscroll;
                     let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
                     if self.input.mouse_drag(idx, m.column, m.row) {
                         self.follow = true;
@@ -2684,6 +2709,8 @@ pub struct ConfigScreen {
     note: Option<(String, bool)>,
     discard_armed: bool,
     scroll: usize,
+    /// First visible column when wrapping is off (`editor.wrap: false`).
+    hscroll: usize,
     follow: bool,
     text_w: usize,
     view_h: usize,
@@ -2716,6 +2743,7 @@ impl ConfigScreen {
             note: None,
             discard_armed: false,
             scroll: 0,
+            hscroll: 0,
             follow: true,
             text_w: 60,
             view_h: 10,
@@ -2812,9 +2840,18 @@ impl ConfigScreen {
                 0
             }
         };
-        let text_w = (inner.width as usize).saturating_sub(gutter).max(1);
+        let visible_w = (inner.width as usize).saturating_sub(gutter).max(1);
+        // `editor.wrap: false`: one row per line, sliced at `hscroll`; the
+        // stored layout width is then the full logical width (motions and
+        // clicks use it, plus `hscroll` for the column).
+        let nowrap = !self.input.wrap_enabled();
+        let layout_w = if nowrap {
+            crate::ui::max_line_cols(&view).max(visible_w)
+        } else {
+            visible_w
+        };
         let view_h = inner.height as usize;
-        self.text_w = text_w;
+        self.text_w = layout_w;
         self.view_h = view_h;
         self.text_x = inner.x + gutter as u16;
         let view_chars: Vec<char> = view.chars().collect();
@@ -2823,7 +2860,15 @@ impl ConfigScreen {
         } else {
             self.input.cursor.min(view_chars.len())
         };
-        let (rows, (crow, ccol), starts) = crate::ui::layout_input(&view, cur, text_w);
+        let (rows, (crow, ccol), starts) = if nowrap {
+            let (l, p, s, hs) = crate::ui::layout_input_nowrap(&view, cur, visible_w, self.hscroll);
+            self.hscroll = hs;
+            (l, p, s)
+        } else {
+            self.hscroll = 0;
+            crate::ui::layout_input(&view, cur, visible_w)
+        };
+        let cursor_line = crate::ui::logical_line_of(&view_chars, cur);
         let total = rows.len();
         let max_scroll = total.saturating_sub(view_h);
         if self.follow && view_h > 0 {
@@ -2851,7 +2896,12 @@ impl ConfigScreen {
             let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
             let num = if gutter > 0 {
                 if first {
-                    let lineno = view_chars[..start].iter().filter(|c| **c == '\n').count() + 1;
+                    let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
+                    let lineno = crate::ui::line_number_display(
+                        logical,
+                        cursor_line,
+                        self.input.relative_line_numbers(),
+                    );
                     format!("{:>1$} ", lineno, gutter - 1)
                 } else {
                     " ".repeat(gutter)
@@ -2878,7 +2928,7 @@ impl ConfigScreen {
             None
         } else {
             Some((
-                self.text_x + ccol.min(text_w.saturating_sub(1)) as u16,
+                self.text_x + ccol.min(visible_w.saturating_sub(1)) as u16,
                 inner.y + (crow.saturating_sub(self.scroll)) as u16,
             ))
         };
@@ -2968,7 +3018,7 @@ impl ConfigScreen {
                 let pos = Position::new(m.column, m.row);
                 if self.body_rect.contains(pos) {
                     let row = self.scroll + (m.row - self.body_rect.y) as usize;
-                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize + self.hscroll;
                     let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
                     self.input.mouse_press(idx, m.column, m.row);
                     if self.input.tap_move_cursor() {
@@ -2988,7 +3038,7 @@ impl ConfigScreen {
                 if r.width > 0 && r.height > 0 {
                     let cy = m.row.clamp(r.y, r.y + r.height - 1);
                     let row = self.scroll + (cy - r.y) as usize;
-                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize + self.hscroll;
                     let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
                     if self.input.mouse_drag(idx, m.column, m.row) {
                         self.follow = true;
@@ -3197,6 +3247,9 @@ impl ConfigScreen {
             return;
         }
         self.input.configure(cfg.vim().enabled, cfg.vim().keys());
+        self.input.set_wrap(cfg.editor().wrap);
+        self.input
+            .set_relative_line_numbers(cfg.editor().relative_line_numbers);
         if let Some(l) = cfg.vim().leader_char() {
             self.input.set_leader(l);
         }
@@ -3338,5 +3391,58 @@ mod tests {
         assert_eq!(screen.input.text, crate::summary::DEFAULT_PROMPT);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standalone_editors_slice_when_wrap_is_off_and_count_relatively() {
+        let services = Arc::new(Services::new().expect("services"));
+        let mut cfg = Input::default();
+        cfg.set_wrap(false);
+        cfg.set_relative_line_numbers(true);
+
+        // /config with the cursor on its second line: 1, 2, 1.
+        let mut screen = ConfigScreen::new(services.clone(), "a: 1\nb: 2\nc: 3", &cfg);
+        screen.input.cursor = 6;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        for (word, no) in [("a: 1", "1"), ("b: 2", "2"), ("c: 3", "1")] {
+            let row = rows.iter().find(|r| r.contains(word)).expect("row");
+            let at = row[..row.find(word).unwrap()].chars().count();
+            let prefix: String = row.chars().take(at).collect();
+            assert!(
+                prefix.split_whitespace().last() == Some(no),
+                "{word:?} numbered {no}: {row:?}"
+            );
+        }
+
+        // merged: summarize_prompt_slices_to_the_cursor_without_wrap
+
+        services.set_root(crate::config::StorageRoot::for_root(
+            std::env::temp_dir().join(format!("tarpi-summ-editor-test-{}", uuid::Uuid::new_v4())),
+        ));
+        let mut screen = SummarizePromptScreen::new(services, &cfg);
+        let long = "0123456789".repeat(10);
+        screen.input.text = format!("{long}\nsecond");
+        screen.input.cursor = 100;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 24)).unwrap();
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert!(
+            screen.hscroll > 0,
+            "cursor at col 100 scrolls: {}",
+            screen.hscroll
+        );
+        let buf = term.backend().buffer().clone();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        assert!(
+            rows.iter().any(|r| r.contains(&long[screen.hscroll..])),
+            "prompt sliced at hscroll {}: {rows:?}",
+            screen.hscroll
+        );
     }
 }

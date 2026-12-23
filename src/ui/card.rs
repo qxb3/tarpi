@@ -9,7 +9,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-use super::editor::{comment_row, input_row_styled, layout_input};
+use super::editor::{
+    comment_row, input_row_styled, layout_input, layout_input_nowrap, line_number_display,
+    logical_line_of, max_line_cols, nowrap_rows,
+};
 use super::frame::CardRender;
 use super::text::{centered, cols_of, fit_cols, text_styles};
 use super::widgets::{is_hovered, Button, Component, Panel};
@@ -146,6 +149,8 @@ pub fn draw_card_modal(
     if inner.height < 3 || inner.width < 16 {
         return CardRender {
             text_w: m.text_w,
+            view_w: m.view_w,
+            hscroll: m.hscroll,
             text_x: m.text_x,
             view_h: m.view_h,
             scroll: m.scroll,
@@ -210,7 +215,39 @@ pub fn draw_card_modal(
     } else {
         0
     };
-    let text_w = (base_w - gutter).max(1);
+    let visible_w = (base_w - gutter).max(1);
+    // `editor.wrap: false`: one row per line, every field sliced at the
+    // focused field's horizontal scroll offset (`hs`, which follows its
+    // cursor); the layout width returned is then the widest logical line
+    // in the form (motions and clicks use it, plus `hs` for the column).
+    let nowrap = !m.input.wrap_enabled();
+    let (layout_w, hs) = if nowrap {
+        let foc_text: &str = live
+            .as_ref()
+            .and_then(|l| l.text.as_deref())
+            .unwrap_or(m.input.text.as_str());
+        let foc_cur = if live.is_some() {
+            0
+        } else {
+            m.input.cursor.min(foc_text.chars().count())
+        };
+        let (_, _, _, hs) = layout_input_nowrap(foc_text, foc_cur, visible_w, m.hscroll);
+        let lw = (0..m.fields.len())
+            .map(|i| {
+                let t = if i == m.focus {
+                    foc_text
+                } else {
+                    m.fields[i].text.as_str()
+                };
+                max_line_cols(t)
+            })
+            .max()
+            .unwrap_or(visible_w)
+            .max(visible_w);
+        (lw, hs)
+    } else {
+        (visible_w, 0)
+    };
     let text_x = body.x + 1 + gutter as u16;
     let view_h = body.height as usize;
 
@@ -320,7 +357,22 @@ pub fn draw_card_modal(
         } else {
             0
         };
-        let (rows, (crow, ccol), starts) = layout_input(view, cur, text_w);
+        let field_cursor_line = if focused {
+            logical_line_of(&view_chars, cur)
+        } else {
+            0
+        };
+        let (rows, (crow, ccol), starts) = if nowrap {
+            if focused {
+                let (l, p, s, _) = layout_input_nowrap(view, cur, visible_w, hs);
+                (l, p, s)
+            } else {
+                let (l, s) = nowrap_rows(view, visible_w, hs);
+                (l, (0, 0), s)
+            }
+        } else {
+            layout_input(view, cur, visible_w)
+        };
         // Misspelled words of editable fields (not the Name, which is free
         // text), except while a `:s` preview is shown. The word being typed
         // in the focused field (INSERT mode) is left alone.
@@ -338,7 +390,6 @@ pub fn draw_card_modal(
         let sel = if focused { m.input.selection() } else { None };
         // Line numbers count from 1 within each field (see `gutter` above).
         let multi = is_multi(i);
-        let mut lineno = 0usize;
         if fld.text.is_empty() && !focused {
             let mut spans: Vec<Span<'static>> = Vec::new();
             if gutter > 0 {
@@ -373,8 +424,15 @@ pub fn draw_card_modal(
                         let st = starts[r];
                         let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
                         Some(if first {
-                            lineno += 1;
-                            Span::styled(format!("{:>1$} ", lineno, gutter - 1), dim)
+                            let logical = view_chars[..st].iter().filter(|c| **c == '\n').count();
+                            // Relative numbers only in the field being
+                            // edited; the others keep absolute numbers.
+                            let no = line_number_display(
+                                logical,
+                                field_cursor_line,
+                                focused && m.input.relative_line_numbers(),
+                            );
+                            Span::styled(format!("{:>1$} ", no, gutter - 1), dim)
                         } else {
                             Span::raw(" ".repeat(gutter))
                         })
@@ -519,7 +577,9 @@ pub fn draw_card_modal(
         cursor_xy = Some(pos);
     }
     CardRender {
-        text_w,
+        text_w: layout_w,
+        view_w: visible_w,
+        hscroll: hs,
         text_x,
         view_h,
         scroll,
@@ -576,6 +636,76 @@ mod tests {
         assert!(
             !prefix.chars().any(|c| c.is_ascii_digit()),
             "single-line name is not numbered: {name:?}"
+        );
+    }
+
+    #[test]
+    fn card_relative_numbers_and_no_wrap_follow_the_focused_field() {
+        let draw_rows = |m: &CardModal, w: u16| {
+            let backend = ratatui::backend::TestBackend::new(w, 40);
+            let mut term = ratatui::Terminal::new(backend).unwrap();
+            let mut rendered = None;
+            term.draw(|f| {
+                rendered = Some(draw_card_modal(f, f.area(), m, None, true, None));
+            })
+            .unwrap();
+            let buf = term.backend().buffer().clone();
+            let rows: Vec<String> = (0..buf.area.height)
+                .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            (rendered.unwrap(), rows)
+        };
+        let gutter_no = |rows: &[String], word: &str| -> String {
+            let row = rows
+                .iter()
+                .find(|r| r.contains(word))
+                .unwrap_or_else(|| panic!("no row containing {word:?}"));
+            let at = row[..row.find(word).unwrap()].chars().count();
+            // The only digits before the word are its gutter number.
+            row.chars()
+                .take(at)
+                .filter(|c| c.is_ascii_digit())
+                .collect()
+        };
+
+        // Relative numbers in the focused (Description) field: cursor on
+        // "beta" (line 2) keeps 2, its neighbours show their distance.
+        let mut m = CardModal::persona(
+            "Al",
+            "Dr",
+            "alpha\nbeta\ngamma",
+            &crate::input::Input::default(),
+        );
+        m.focus = 2;
+        m.input.text = "alpha\nbeta\ngamma".to_string();
+        m.input.cursor = 7;
+        m.input.set_relative_line_numbers(true);
+        let (_r, rows) = draw_rows(&m, 100);
+        assert_eq!(gutter_no(&rows, "alpha"), "1");
+        assert_eq!(gutter_no(&rows, "beta"), "2");
+        assert_eq!(gutter_no(&rows, "gamma"), "1");
+
+        // merged: no_wrap_slices_the_focused_field_and_reports_the_offset
+
+        let long = "0123456789".repeat(6);
+        let mut m = CardModal::persona(
+            "Al",
+            "Dr",
+            &format!("{long}\nbeta"),
+            &crate::input::Input::default(),
+        );
+        m.focus = 2;
+        m.input.text = format!("{long}\nbeta");
+        m.input.cursor = 60;
+        m.input.set_wrap(false);
+        let (r, rows) = draw_rows(&m, 50);
+        assert!(r.hscroll > 0, "cursor at col 60 scrolls: {r:?}");
+        assert_eq!(r.hscroll, 60 + 1 - r.view_w);
+        assert_eq!(r.text_w, 60, "layout width is the logical line");
+        let sliced = &long[r.hscroll..];
+        assert!(
+            rows.iter().any(|row| row.contains(sliced)),
+            "focused field sliced at hscroll: {rows:?}"
         );
     }
 }

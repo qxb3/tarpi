@@ -63,6 +63,14 @@ pub struct Input {
     clip: Option<String>,
     /// `true`: no vim modes, the box is plain text editing (config `vim.enabled`).
     vim_off: bool,
+    /// Config `editor.wrap` is false: text windows draw one row per line
+    /// with horizontal scrolling instead of wrapping (`true` here = the
+    /// default, wrapping). The chat box never reads this: it always wraps.
+    wrap_off: bool,
+    /// Config `editor.relative_line_numbers`: line gutters count from the
+    /// cursor line. Carried so the text windows can read it; the chat box
+    /// draws no gutter and never reads it.
+    relative_line_numbers: bool,
     /// `gc` may toggle comments on whole lines (the card window's text
     /// fields take `//`, `/config` takes YAML `#`; off elsewhere).
     comments: bool,
@@ -1021,6 +1029,30 @@ impl Input {
         self.autopair = other.autopair;
         self.tap_move_cursor = other.tap_move_cursor;
         self.normal_keys = other.normal_keys.clone();
+        self.wrap_off = other.wrap_off;
+        self.relative_line_numbers = other.relative_line_numbers;
+    }
+
+    /// Set whether text windows wrap long lines (config `editor.wrap`,
+    /// default true). The chat box ignores this and always wraps.
+    pub fn set_wrap(&mut self, on: bool) {
+        self.wrap_off = !on;
+    }
+
+    /// Whether text windows wrap long lines (config `editor.wrap`).
+    pub fn wrap_enabled(&self) -> bool {
+        !self.wrap_off
+    }
+
+    /// Set whether line gutters are relative to the cursor line (config
+    /// `editor.relative_line_numbers`).
+    pub fn set_relative_line_numbers(&mut self, on: bool) {
+        self.relative_line_numbers = on;
+    }
+
+    /// Whether line gutters are relative to the cursor line.
+    pub fn relative_line_numbers(&self) -> bool {
+        self.relative_line_numbers
     }
 
     /// Config `mouse.tap_to_move_cursor`.
