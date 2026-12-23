@@ -64,7 +64,6 @@ struct GitSyncMap {
     items: Option<Vec<String>>,
     auth: Option<String>,
     token_env: Option<String>,
-    public: Option<bool>,
     clean_api_keys: Option<bool>,
     interval_secs: Option<u64>,
 }
@@ -161,8 +160,6 @@ pub struct GitSyncConfig {
     pub auth: String,
     /// Environment variable holding the HTTPS token for `auth: token`.
     pub token_env: Option<String>,
-    /// Explicit acknowledgement that the repository may be public.
-    pub public: bool,
     /// Strip API keys (`api_key` fields) from synced `api.yaml` and
     /// `embeddings.yaml` before they enter the repository. Default true;
     /// `false` stores raw keys (explicitly risky).
@@ -180,7 +177,6 @@ impl Default for GitSyncConfig {
             items: None,
             auth: "auto".to_string(),
             token_env: None,
-            public: false,
             clean_api_keys: true,
             interval_secs: 60,
         }
@@ -609,7 +605,6 @@ impl FileConfig {
                 items: g.items,
                 auth: g.auth.unwrap_or_else(|| "auto".to_string()),
                 token_env: g.token_env,
-                public: g.public.unwrap_or(false),
                 clean_api_keys: g.clean_api_keys.unwrap_or(true),
                 interval_secs: g.interval_secs.unwrap_or(60),
             },
@@ -713,8 +708,6 @@ sync:
   #   # embeddings.yaml before they enter this repository; API keys stay local.
   #   # Set false to store raw API keys in the repository (risky).
   #   clean_api_keys: true
-  #   # Public repositories are allowed only with public: true (warned).
-  #   public: false
   #   # auth: auto | ssh | token | helper (token read from environment)
   #   auth: auto
   #   # token_env: TARPI_GIT_TOKEN
@@ -1742,7 +1735,7 @@ mod tests {
     #[test]
     fn nested_sync_providers_use_selector_and_git_defaults() {
         let cfg = parse_text(
-            "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: git@github.com:me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    items: [chat, api, formatting, system, config, preset]\n    auth: token\n    token_env: MY_TOKEN\n    public: true\n    interval_secs: 0\n",
+            "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: git@github.com:me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    items: [chat, api, formatting, system, config, preset]\n    auth: token\n    token_env: MY_TOKEN\n    interval_secs: 0\n",
         )
         .unwrap();
         let s = cfg.sync();
@@ -1759,7 +1752,6 @@ mod tests {
         assert_eq!(s.git.path.as_deref(), Some("tarpi/data"));
         assert_eq!(s.git.auth, "token");
         assert_eq!(s.git.token_env.as_deref(), Some("MY_TOKEN"));
-        assert!(s.git.public);
         assert!(s.git.clean_api_keys, "clean_api_keys defaults true for git");
         assert!(s.clean_api_keys, "clean_api_keys defaults true for server");
         assert_eq!(s.git.interval_secs, 0);

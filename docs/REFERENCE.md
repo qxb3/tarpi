@@ -807,7 +807,6 @@ sync:
   #   path: tarpi                 # optional subfolder in the repository
   #   items: [chat, api, formatting, system, config, preset]
   #   clean_api_keys: true        # false stores raw API keys in the repository (risky)
-  #   public: false
   #   auth: auto                  # auto | ssh | token | helper
   #   interval_secs: 60
 ```
@@ -895,14 +894,12 @@ sync:
     path: tarpi          # optional; omit to use the repository root
     items: [chat, api, formatting, system, config, preset]
     clean_api_keys: true # blank api_key fields in synced api/embeddings files (default)
-    public: false        # set true only if you understand the repository may be public
     auth: auto           # auto uses system Git/SSH agent/credential helper
     # token_env: TARPI_GIT_TOKEN   # auth: token reads the token from this env var
     interval_secs: 60    # background auto-sync cadence; 0 disables the timer
 ```
 
 - **API keys are cleaned by default.** `clean_api_keys: true` (the default) syncs `api.yaml` and `embeddings.yaml` with every `api_key` field blanked, so connection addresses/models/settings travel while each device keeps its own keys locally (pulling merges local keys back into the cleaned copy). Set `clean_api_keys: false` to sync raw API keys; `--status` reports `api keys: NOT cleaned` and sync warns. This option is separate from the same option under `sync.server.clean_api_keys: true` (where `serve` cleans API/embedding keys on the wire and each device keeps its own).
-- **Private or public.** Private repositories are recommended. Set `public: true` to acknowledge that a repository may be public; chats, cards and settings are then plaintext and permanent in Git history (tags/forks/reflogs can retain them). `clean_api_keys` is a separate option; leaving it `true` keeps API keys out of the repository even on a public one.
 - **Authentication.** `auto` (default) lets system Git use the SSH agent or credential helper with terminal prompts disabled; `ssh` forces non-interactive SSH (`BatchMode`); `token` reads the token from the environment variable named by `token_env` (default `TARPI_GIT_TOKEN`) through a private askpass helper and never writes it to config or the repository; `helper` delegates to Git's credential helper. Embedded `user:password@` credentials in http(s) URLs are rejected. See [Getting a Git token](#getting-a-git-token) below.
 - **Commands.**
 
@@ -947,7 +944,7 @@ export TARPI_GIT_TOKEN=your_token_here   # GitHub, GitLab, Codeberg, etc.
 tarpi git-sync --once                    # verify authentication once
 ```
 
-If tarpi is started from a terminal, export it in your shell profile; if it is started by a service/launcher, add the environment variable there. The token is passed only to the Git child process through a private askpass helper; it is never written into config, the repository, or command-line arguments. The askpass helper sends `TARPI_GIT_USERNAME` if set (default `x-access-token`); on GitLab, `export TARPI_GIT_USERNAME=oauth2` is the usual HTTPS username. `public: true` does not grant Git access—it only acknowledges that the repository may be public.
+If tarpi is started from a terminal, export it in your shell profile; if it is started by a service/launcher, add the environment variable there. The token is passed only to the Git child process through a private askpass helper; it is never written into config, the repository, or command-line arguments. The askpass helper sends `TARPI_GIT_USERNAME` if set (default `x-access-token`); on GitLab, `export TARPI_GIT_USERNAME=oauth2` is the usual HTTPS username.
 
 **SSH instead of a token:** create an SSH key (`ssh-keygen -t ed25519`) and add its `.pub` file to the host's SSH keys page (GitHub **Settings → SSH and GPG keys**, GitLab **Preferences → SSH Keys**, or the host's equivalent), then use an SSH remote such as `git@github.com:you/tarpi-data.git` with `auth: auto` or `auth: ssh`. `auth: ssh` never prompts for a password or passphrase interactively, so use an unencrypted key or an ssh-agent.
 

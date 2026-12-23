@@ -389,21 +389,15 @@ fn cache_dir_for(local: &Path, root: &Path) -> PathBuf {
     }
 }
 
-pub fn print_warnings(clean_api_keys: bool, public: bool) {
+pub fn print_warnings(clean_api_keys: bool) {
     if !clean_api_keys {
         println!("warning: sync.git.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are synced into the repository");
     }
-    if public {
-        println!("warning: sync.git.public is true; chats and settings are plaintext and permanent in Git history");
-    }
 }
 
-fn eprint_warnings(clean_api_keys: bool, public: bool) {
+fn eprint_warnings(clean_api_keys: bool) {
     if !clean_api_keys {
         eprintln!("warning: sync.git.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are synced into the repository");
-    }
-    if public {
-        eprintln!("warning: sync.git.public is true; chats and settings are plaintext and permanent in Git history");
     }
 }
 
@@ -1874,13 +1868,6 @@ pub fn status_text(gc: &GitSyncConfig, cache_dir: &Path) -> String {
             "  api keys: NOT cleaned (clean_api_keys: false; raw API keys will be stored in the repository)\n",
         );
     }
-    if gc.public {
-        out.push_str(
-            "  public: true (repo may be public; chats/settings are plaintext and permanent in Git history)\n",
-        );
-    } else {
-        out.push_str("  public: false (private repository recommended)\n");
-    }
     let state = load_state(cache_dir);
     out.push_str(&format!(
         "  last commit: {}\n",
@@ -1951,7 +1938,6 @@ pub async fn start_session(
     let cache_dir = cache_dir_for(&local, &root);
     let lock_path = local.join(".sync.lock");
     let clean_api = gc.clean_api_keys;
-    let public = gc.public;
     let remote_label = redact_remote(gc.remote.as_deref().unwrap_or(""));
     let branch = gc.branch.clone();
     let scope = gc.effective_scope();
@@ -1978,7 +1964,7 @@ pub async fn start_session(
 
     if !announce {
         // Ordinary `tarpi` sessions sync silently; still surface risky options.
-        eprint_warnings(clean_api, public);
+        eprint_warnings(clean_api);
     }
     if announce {
         if scope.names().is_empty() {
@@ -1991,7 +1977,7 @@ pub async fn start_session(
                 scope.names().join(", ")
             );
         }
-        print_warnings(clean_api, public);
+        print_warnings(clean_api);
     }
 
     let deferred_initial = !needs_initial;
@@ -2174,7 +2160,6 @@ pub async fn run_cli() -> Result<()> {
         bail!("no git sync configured: set sync.git.remote in config.yaml");
     }
     let clean_api = gc.clean_api_keys;
-    let public = gc.public;
     let mode = if cli.pull {
         Some(SyncMode::Pull)
     } else if cli.push {
@@ -2201,11 +2186,11 @@ pub async fn run_cli() -> Result<()> {
                 Some(t) => println!("git sync: {}", t),
                 None => println!("git sync: already in step"),
             }
-            print_warnings(clean_api, public);
+            print_warnings(clean_api);
         }
         CliDone::Migrated(stats) => {
             print_migrated(&stats);
-            print_warnings(clean_api, public);
+            print_warnings(clean_api);
         }
     }
     Ok(())
@@ -2347,10 +2332,9 @@ mod tests {
     }
 
     #[test]
-    fn clean_api_keys_defaults_true_and_public_is_opt_in() {
+    fn clean_api_keys_defaults_true() {
         let g = gc("file:///tmp/x");
         assert!(g.clean_api_keys, "API keys are cleaned by default");
-        assert!(!g.public);
         let mut s = Scope::default();
         s.chat = true;
         s.api = true;
@@ -3299,7 +3283,7 @@ mod tests {
     }
 
     #[test]
-    fn status_reports_api_cleaning_and_public_warning() {
+    fn status_reports_api_cleaning() {
         let base = temp_dir("status");
         let mut g = gc("file:///tmp/repo.git");
         g.items = Some(vec!["chat".into(), "api".into()]);
@@ -3312,13 +3296,6 @@ mod tests {
         let text = status_text(&g, &base);
         assert!(
             text.contains("api keys: NOT cleaned (clean_api_keys: false"),
-            "{text}"
-        );
-        g.public = true;
-        let text = status_text(&g, &base);
-        assert!(text.contains("public: true"), "{text}");
-        assert!(
-            text.contains("warning") || text.contains("history"),
             "{text}"
         );
         let _ = std::fs::remove_dir_all(&base);
