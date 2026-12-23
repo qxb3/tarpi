@@ -28,7 +28,8 @@ pub struct FileConfig {
     /// `sync:` section: sharing between devices (`tarpi serve` / `tarpi connect`).
     sync: Option<SyncSection>,
     mouse: Option<MouseConfig>,
-    vim: Option<VimConfig>,
+    /// `editor:` section: how the text boxes behave (see `EditorConfig`).
+    editor: Option<EditorConfig>,
     /// `msg_seperator:` section (`msg_separator:` is read too).
     #[serde(rename = "msg_seperator", alias = "msg_separator")]
     msg_separator: Option<MsgSeparatorConfig>,
@@ -278,7 +279,15 @@ impl Default for MouseConfig {
     }
 }
 
-/// `vim:` section.
+/// `editor:` section: how the input box and the text windows behave.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct EditorConfig {
+    /// `editor.vim:` — the vim-style modes (see `VimConfig`).
+    pub vim: Option<VimConfig>,
+}
+
+/// `editor.vim:` section.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct VimConfig {
@@ -576,8 +585,14 @@ impl FileConfig {
         self.mouse.clone().unwrap_or_default()
     }
 
+    /// The `editor:` section, with defaults for whatever is missing.
+    pub fn editor(&self) -> EditorConfig {
+        self.editor.clone().unwrap_or_default()
+    }
+
+    /// The `editor.vim:` section, with defaults for whatever is missing.
     pub fn vim(&self) -> VimConfig {
-        self.vim.clone().unwrap_or_default()
+        self.editor().vim.clone().unwrap_or_default()
     }
 
     pub fn msg_separator(&self) -> MsgSeparatorConfig {
@@ -695,18 +710,19 @@ mouse:
   # Clicking / tapping in the input box moves the text cursor to that spot.
   tap_to_move_cursor: true
 
-vim:
-  # true: vim-style INSERT / NORMAL / VISUAL modes in the input box.
-  # false: normal text editing (arrow keys, Home/End, ...), no modes.
-  enabled: true
-  # Typed quickly in INSERT mode, these keys switch to NORMAL mode.
-  # Two or more characters, for example qq or jk. Ignored when vim is disabled.
-  normal_mode_keys: qq
-  # The <leader> key for NORMAL / VISUAL mode mappings: one character
-  # (for example a comma) or the word space. <leader>y copies to the
-  # system clipboard (<leader>yy a line, <leader>y{motion}, or on a VISUAL
-  # selection); plain y only fills vim's own register.
-  leader: space
+editor:
+  vim:
+    # true: vim-style INSERT / NORMAL / VISUAL modes in the input box.
+    # false: normal text editing (arrow keys, Home/End, ...), no modes.
+    enabled: true
+    # Typed quickly in INSERT mode, these keys switch to NORMAL mode.
+    # Two or more characters, for example qq or jk. Ignored when vim is disabled.
+    normal_mode_keys: qq
+    # The <leader> key for NORMAL / VISUAL mode mappings: one character
+    # (for example a comma) or the word space. <leader>y copies to the
+    # system clipboard (<leader>yy a line, <leader>y{motion}, or on a VISUAL
+    # selection); plain y only fills vim's own register.
+    leader: space
 
 msg_seperator:
   # true: a faint line runs under every message, made of the character below.
@@ -1188,7 +1204,7 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
     let keys = cfg.vim().keys();
     if cfg.vim().enabled && (keys.len() < 2 || keys.iter().any(|c| c.is_whitespace())) {
         bail!(
-            "{}: vim.normal_mode_keys must be two or more characters without spaces \
+            "{}: editor.vim.normal_mode_keys must be two or more characters without spaces \
              (for example qq or jk), got '{}'",
             yaml.display(),
             cfg.vim().normal_mode_keys
@@ -1287,7 +1303,7 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
     }
     if cfg.vim().enabled && cfg.vim().leader_char().is_none() {
         bail!(
-            "{}: vim.leader must be a single character that is not a letter or digit \
+            "{}: editor.vim.leader must be a single character that is not a letter or digit \
              (for example , or \\), or the word space, got '{}'",
             yaml.display(),
             cfg.vim().leader
@@ -1460,6 +1476,32 @@ mod tests {
         assert_eq!(sep.glyph(), Some('\u{254C}'));
         // Same as leaving the section out.
         assert_eq!(MsgSeparatorConfig::default().ch, sep.ch);
+    }
+
+    #[test]
+    fn vim_lives_under_editor_and_the_old_top_level_key_is_ignored() {
+        // `editor.vim:` with every key set.
+        let cfg = parse_text(
+            "editor:\n  vim:\n    enabled: false\n    normal_mode_keys: jk\n    leader: ','\n",
+        )
+        .unwrap();
+        let v = cfg.vim();
+        assert!(!v.enabled);
+        assert_eq!(v.normal_mode_keys, "jk");
+        assert_eq!(v.leader, ",");
+
+        // The template carries the same nesting (with the defaults).
+        let v = parse_text(TEMPLATE).unwrap().vim();
+        assert!(v.enabled);
+        assert_eq!(v.normal_mode_keys, "qq");
+        assert_eq!(v.leader, "space");
+
+        // No backwards compatibility: a top-level `vim:` is an unknown key
+        // and simply does not apply — the defaults stand.
+        let cfg = parse_text("vim:\n  enabled: false\n  normal_mode_keys: jk\n").unwrap();
+        let v = cfg.vim();
+        assert!(v.enabled, "top-level vim: must not be read, got {v:?}");
+        assert_eq!(v.normal_mode_keys, "qq");
     }
 
     #[test]

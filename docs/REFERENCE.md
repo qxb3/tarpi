@@ -196,7 +196,7 @@ The count is exact when the backend's count route or a reply's `usage` has answe
 
 The message box can work like vim. It starts in INSERT mode (normal typing), also when opening a message to edit. Type `qq` quickly (configurable) to reach NORMAL mode. The mode shows under the box. Enter sends in INSERT and NORMAL mode; Shift+Enter adds a new line in every mode.
 
-If you don't use vim, turn it off with `vim: {enabled: false}` in `/config`: the box becomes plain text editing.
+If you don't use vim, turn it off with `editor: {vim: {enabled: false}}` in `/config`: the box becomes plain text editing.
 
 | Keys | What they do |
 | --- | --- |
@@ -1082,14 +1082,15 @@ mouse:
   # Clicking / tapping in the input box moves the text cursor there
   tap_to_move_cursor: true
 
-vim:
-  # true: vim-style INSERT / NORMAL / VISUAL modes in the input box
-  # false: normal text editing, no modes
-  enabled: true
-  # Typed quickly in INSERT mode, these keys switch to NORMAL mode (2+ characters)
-  normal_mode_keys: qq
-  # <leader> key for NORMAL / VISUAL mappings: one character, or the word space
-  leader: space
+editor:
+  vim:
+    # true: vim-style INSERT / NORMAL / VISUAL modes in the input box
+    # false: normal text editing, no modes
+    enabled: true
+    # Typed quickly in INSERT mode, these keys switch to NORMAL mode (2+ characters)
+    normal_mode_keys: qq
+    # <leader> key for NORMAL / VISUAL mappings: one character, or the word space
+    leader: space
 
 msg_seperator:
   # true: a faint line under every message. false: only an empty row

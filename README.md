@@ -130,7 +130,7 @@ These are the default keys; every chat shortcut can be remapped under
 keys currently in use.
 
 Vim modes are on: type `qq` in INSERT to reach NORMAL. Turn them off with
-`vim: {enabled: false}` in `/config`.
+`editor: {vim: {enabled: false}}` in `/config`.
 
 ## command line
 

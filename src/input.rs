@@ -979,7 +979,7 @@ impl Input {
         self.seq_at = None;
     }
 
-    /// Apply the `vim:` config: with `enabled` false the box never leaves
+    /// Apply the `editor.vim:` config: with `enabled` false the box never leaves
     /// INSERT mode; otherwise `keys` (two or more chars) typed quickly in
     /// INSERT mode switch to NORMAL mode.
     pub fn configure(&mut self, enabled: bool, keys: Vec<char>) {
