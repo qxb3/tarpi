@@ -100,6 +100,16 @@ impl MultiEdit {
     /// A text window on `text`, with the vim settings of `cfg` (the chat box).
     /// `single`: one line (Enter accepts); otherwise real line breaks.
     pub(crate) fn open(cfg: &Input, text: String, single: bool) -> MultiEdit {
+        // A one-line window never holds a real line break, not even one the
+        // stored value arrived with (callers that encode a break as `\n`
+        // pass it already escaped, so only a stray break is affected).
+        let text = if single {
+            text.chars()
+                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                .collect()
+        } else {
+            text
+        };
         let mut input = Input::default();
         input.copy_config(cfg);
         if single {
@@ -758,6 +768,10 @@ pub(crate) fn multi_edit_key(m: &mut MultiEdit, k: KeyEvent) -> EditEnd {
     let was_armed = std::mem::replace(&mut m.armed, false);
     let (mut accept, mut cancel) = (false, false);
 
+    // A one-line window takes no line break from a stray '\n' key either.
+    if m.single && matches!(k.code, KeyCode::Char('\n' | '\r')) {
+        return EditEnd::Keep;
+    }
     if ctrl && k.code == KeyCode::Char('s') {
         accept = true;
     } else if mode == Mode::Command {
@@ -806,12 +820,18 @@ pub(crate) fn multi_edit_key(m: &mut MultiEdit, k: KeyEvent) -> EditEnd {
         && !alt
         && matches!(k.code, KeyCode::Char(_))
     {
-        // NORMAL / VISUAL mode: letters are vim commands.
+        // NORMAL / VISUAL mode: letters are vim commands. In a one-line
+        // window `o`/`O` (open a line below/above) is refused — it would
+        // put a real line break in a text that must stay on one line.
+        // (In VISUAL mode `o` only swaps the selection ends: allowed.)
         if let KeyCode::Char(ch) = k.code {
-            m.input.normal_key(ch, w);
-            if let Some(text) = m.input.take_clipboard() {
-                m.note = Some(("yanking to the clipboard…".to_string(), false));
-                m.clipboard = Some(text);
+            let opens_line = m.single && mode == Mode::Normal && matches!(ch, 'o' | 'O');
+            if !opens_line {
+                m.input.normal_key(ch, w);
+                if let Some(text) = m.input.take_clipboard() {
+                    m.note = Some(("yanking to the clipboard…".to_string(), false));
+                    m.clipboard = Some(text);
+                }
             }
         }
     } else {
@@ -1717,6 +1737,31 @@ mod tests {
         assert!(matches!(multi_edit_key(&mut m, key(':')), EditEnd::Keep));
         assert!(matches!(multi_edit_key(&mut m, key('q')), EditEnd::Keep));
         assert!(matches!(multi_edit_key(&mut m, enter), EditEnd::Cancel));
+    }
+
+    #[test]
+    fn a_single_line_window_refuses_line_breaks() {
+        let mut cfg = Input::default();
+        cfg.configure(true, vec![]);
+        let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        // A stray real line break in the opening text does not survive.
+        let mut m = MultiEdit::open(&cfg, "a\nb\rc".to_string(), true);
+        assert_eq!(m.input.text, "a b c");
+
+        // NORMAL-mode `o`/`O` (open a line) cannot add one either, and
+        // stays in NORMAL instead of dropping into INSERT on a new line.
+        assert_eq!(m.input.mode, Mode::Normal);
+        assert!(matches!(multi_edit_key(&mut m, key('o')), EditEnd::Keep));
+        assert_eq!(m.input.text, "a b c");
+        assert_eq!(m.input.mode, Mode::Normal);
+        assert!(matches!(multi_edit_key(&mut m, key('O')), EditEnd::Keep));
+        assert_eq!(m.input.text, "a b c");
+
+        // merged: a_multi_line_window_still_opens_lines
+
+        let mut m = MultiEdit::open(&cfg, "abc".to_string(), false);
+        assert!(matches!(multi_edit_key(&mut m, key('o')), EditEnd::Keep));
+        assert!(m.input.text.contains('\n'), "{:?}", m.input.text);
     }
 
     #[test]

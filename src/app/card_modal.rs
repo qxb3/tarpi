@@ -337,10 +337,17 @@ impl App {
                 && !alt
                 && matches!(k.code, KeyCode::Char(_))
             {
-                // NORMAL / VISUAL mode: letters are vim commands.
+                // NORMAL / VISUAL mode: letters are vim commands. In a
+                // one-line field `o`/`O` (open a line below/above) is
+                // refused: it would put a line break in a name or title.
                 if let KeyCode::Char(ch) = k.code {
-                    c.normal_key(ch);
-                    clip = c.input.take_clipboard();
+                    let opens_line = c.input.mode == Mode::Normal
+                        && c.focused_single_line()
+                        && matches!(ch, 'o' | 'O');
+                    if !opens_line {
+                        c.normal_key(ch);
+                        clip = c.input.take_clipboard();
+                    }
                 }
             } else {
                 let mode = c.input.mode;
@@ -362,6 +369,9 @@ impl App {
                         }
                     },
                     KeyCode::Enter => match mode {
+                        // A one-line field (a name, a title) takes no line
+                        // break: Enter moves on, as in NORMAL mode.
+                        Mode::Insert if c.focused_single_line() => c.down(),
                         Mode::Insert => c.input.insert_char('\n'),
                         Mode::Normal => c.down(),
                         _ => {}
@@ -501,5 +511,71 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cardedit::CardModal;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use serde_json::json;
+
+    fn app_with_persona() -> App {
+        let state = ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01");
+        let character = Character {
+            name: "Tarpi".to_string(),
+            avatar: "Tarpi.png".to_string(),
+            ..Character::default()
+        };
+        let mut app = App::for_test(json!({}), character, state);
+        app.ui.windows.set_card_modal(Some(CardModal::persona(
+            "Al",
+            "Dr",
+            "text",
+            &crate::input::Input::default(),
+        )));
+        app
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[tokio::test]
+    async fn single_line_card_fields_refuse_line_breaks() {
+        let mut app = app_with_persona();
+        // The persona form opens in INSERT on Name (a one-line field):
+        // Enter there moves on to Title instead of breaking the name.
+        assert_eq!(app.ui.windows.card_modal().unwrap().focus, 0);
+        app.on_card_key(key(KeyCode::Enter)).await;
+        let m = app.ui.windows.card_modal().unwrap();
+        assert_eq!(m.fields[0].text, "Al");
+        assert_eq!(m.focus, 1, "Enter in Title (also one-line) moves on too");
+        app.on_card_key(key(KeyCode::Enter)).await;
+        let m = app.ui.windows.card_modal().unwrap();
+        assert_eq!(m.focus, 2, "and from Title on to Description");
+
+        // Description is multi-line: Enter there still breaks the line.
+        app.on_card_key(key(KeyCode::Enter)).await;
+        let m = app.ui.windows.card_modal().unwrap();
+        assert!(m.fields[2].text.contains('\n'), "{:?}", m.fields[2].text);
+
+        // Back on Name (Up out of Description, through Title), then NORMAL
+        // mode: `o` cannot open a line in a one-line field either.
+        for _ in 0..4 {
+            app.on_card_key(key(KeyCode::Up)).await;
+        }
+        assert_eq!(app.ui.windows.card_modal().unwrap().focus, 0);
+        app.on_card_key(key(KeyCode::Esc)).await;
+        assert_eq!(
+            app.ui.windows.card_modal().unwrap().input.mode,
+            Mode::Normal
+        );
+        app.on_card_key(key(KeyCode::Char('o'))).await;
+        let m = app.ui.windows.card_modal().unwrap();
+        assert_eq!(m.fields[0].text, "Al");
+        assert_eq!(m.input.mode, Mode::Normal);
     }
 }

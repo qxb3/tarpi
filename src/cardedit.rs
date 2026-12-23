@@ -72,6 +72,32 @@ pub const NAMES_BEHAVIOR: &[(&str, &str)] = &[
 pub const VECTOR_MAX_RESULTS: usize = 20;
 pub const VECTOR_MAX_RECENT: usize = 999;
 
+/// Card-field keys whose text is one line only: a name or title (typed
+/// values never contain a line break), or a row of choices/numbers that
+/// happens to be stored as text. Every other editable field (descriptions,
+/// prompts, greetings, templates, the Author's Note text…) may span lines.
+/// This is the one list both editors check: the full-screen form opens
+/// these as one-line text windows (`edittui::Form`), and the in-chat card
+/// window refuses a line break in them (Enter moves on, `o`/`O` and paste
+/// cannot add one).
+pub fn is_single_line_field(key: &str) -> bool {
+    matches!(
+        key,
+        "name"
+            | "title"
+            | "position"
+            | "depth"
+            | "role"
+            | "interval"
+            | "enabled"
+            | "results"
+            | "recent"
+            | "min_score"
+            | "cn_depth"
+            | "cn_role"
+    )
+}
+
 pub struct CardModal {
     /// Window title (`character card`, `persona`).
     pub title: String,
@@ -378,6 +404,20 @@ impl CardModal {
         self.picks.iter().find(|(f, _)| *f == i).map(|(_, p)| *p)
     }
 
+    /// Is field `i` a one-line text (see [`is_single_line_field`]): editable,
+    /// typed (not a pick row) and single-line by key.
+    pub fn field_single_line(&self, i: usize) -> bool {
+        self.fields
+            .get(i)
+            .is_some_and(|f| f.editable && is_single_line_field(f.key))
+            && self.pick_of(i).is_none()
+    }
+
+    /// Is the focused field a one-line text?
+    pub fn focused_single_line(&self) -> bool {
+        self.field_single_line(self.focus)
+    }
+
     /// May `gc` toggle `//` comments in the field at `i`? Only where the card
     /// takes notes: not the Name (a `//` is part of it), nor the rows of
     /// arrow-key choices (their text is parsed, not written).
@@ -674,12 +714,23 @@ impl CardModal {
         None
     }
 
-    /// Pasted text goes in at the cursor.
+    /// Pasted text goes in at the cursor. Into a one-line field a pasted
+    /// line break becomes a space (other control characters are dropped),
+    /// so the field stays one line, as in the full-screen form's editor.
     pub fn paste(&mut self, s: &str) {
         if self.pick_of(self.focus).is_some() {
             return;
         }
-        self.input.paste_text(&norm(s));
+        if self.focused_single_line() {
+            let one: String = norm(s)
+                .chars()
+                .map(|c| if c == '\n' { ' ' } else { c })
+                .filter(|c| !c.is_control())
+                .collect();
+            self.input.paste_text(&one);
+        } else {
+            self.input.paste_text(&norm(s));
+        }
         self.sync();
     }
 
@@ -1013,6 +1064,28 @@ mod tests {
         m.input.enter_normal();
         m.input.normal_key('u', 40);
         assert_eq!(m.input.text, "Al");
+    }
+
+    #[test]
+    fn only_name_and_title_fields_are_single_line_and_paste_stays_one_line() {
+        let mut m = CardModal::persona("Al", "Dr", "text\nmore", &Input::default());
+        // Name (0) and Title (1) are one-line fields; Description (2) is not.
+        assert!(m.field_single_line(0));
+        assert!(m.field_single_line(1));
+        assert!(!m.field_single_line(2));
+        assert!(m.focused_single_line());
+
+        // Pasting into Name: line breaks become spaces, nothing multi-line.
+        m.input.cursor = m.input.len_chars();
+        m.paste("\nBob\r\nSmith");
+        assert_eq!(m.fields[0].text, "Al Bob Smith");
+        assert!(!m.fields[0].text.contains('\n'));
+
+        // merged: a_multi_line_field_keeps_pasted_line_breaks
+
+        m.focus_field(2, m.input.len_chars(), true);
+        m.paste("\nsecond line");
+        assert!(m.fields[2].text.contains("\nsecond line"));
     }
 
     fn note_form() -> CardModal {

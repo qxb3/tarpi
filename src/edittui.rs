@@ -35,21 +35,8 @@ const NEW_KEY: &str = "\u{0}new";
 const LABEL_W: usize = 24;
 
 fn field_single(key: &str) -> bool {
-    matches!(
-        key,
-        "name"
-            | "title"
-            | "position"
-            | "depth"
-            | "role"
-            | "interval"
-            | "enabled"
-            | "results"
-            | "recent"
-            | "min_score"
-            | "cn_depth"
-            | "cn_role"
-    )
+    // The one list, shared with the in-chat card window (see cardedit).
+    crate::cardedit::is_single_line_field(key)
 }
 
 struct TextBox {
