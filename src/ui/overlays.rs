@@ -81,6 +81,8 @@ impl CommandMenu<'_> {
         let grouped = list.len() >= 12;
         enum MenuRow {
             Header(&'static str),
+            /// A blank row between two groups (never before the first).
+            Spacer,
             Entry(usize),
         }
         let mut menu: Vec<MenuRow> = Vec::new();
@@ -89,6 +91,9 @@ impl CommandMenu<'_> {
             for (n, c) in list.iter().enumerate() {
                 let sec = c.section;
                 if sec != last {
+                    if !last.is_empty() {
+                        menu.push(MenuRow::Spacer);
+                    }
                     menu.push(MenuRow::Header(sec));
                     last = sec;
                 }
@@ -103,14 +108,19 @@ impl CommandMenu<'_> {
             .unwrap_or(0);
         let capacity = rows.min(12);
         let overflow = menu.len() > capacity;
-        let shown_lines = menu.len().min(capacity);
         let mut first = 0usize;
         if overflow {
             if sel_line >= capacity {
                 first = sel_line + 1 - capacity;
             }
             first = first.min(menu.len().saturating_sub(capacity));
+            // Never open the window on a spacer row: it would just waste
+            // the top line (show one line fewer instead).
+            if matches!(menu.get(first), Some(MenuRow::Spacer)) {
+                first += 1;
+            }
         }
+        let shown_lines = menu.len().saturating_sub(first).min(capacity);
         let h = shown_lines as u16 + theme.window_chrome(false, overflow);
         let rect = Rect::new(
             self.input_area.x,
@@ -132,6 +142,9 @@ impl CommandMenu<'_> {
             let y = inner.y + (line_i - first) as u16;
             let row_rect = Rect::new(inner.x, y, inner.width, 1);
             match row {
+                MenuRow::Spacer => {
+                    f.render_widget(Paragraph::new(Line::from("")), row_rect);
+                }
                 MenuRow::Header(title) => {
                     f.render_widget(
                         Paragraph::new(Line::from(Span::styled(

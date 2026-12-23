@@ -584,6 +584,30 @@ mod tests {
     }
 
     #[test]
+    fn command_menu_groups_are_separated_by_a_blank_row() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        app.chat_session.input.text = "/".to_string();
+        app.chat_session.input.cursor = 1;
+        let text = screen(&mut app, 80, 24);
+        let rows: Vec<&str> = text.lines().collect();
+        let find = |needle: &str| {
+            rows.iter()
+                .position(|r| r.contains(needle))
+                .unwrap_or_else(|| panic!("no row containing {needle:?} in:\n{text}"))
+        };
+        let help_y = find("/help");
+        let chars_y = find("CHARACTERS");
+        assert!(chars_y > help_y + 1, "groups in order: {text}");
+        assert!(
+            !rows[chars_y - 1].chars().any(|c| c.is_alphanumeric()),
+            "a blank row separates HELP from CHARACTERS: {:?}",
+            rows[chars_y - 1]
+        );
+        assert!(rows[help_y].contains("/help"), "{}", rows[help_y]);
+    }
+
+    #[test]
     fn spell_menu_sits_at_the_chat_cursor() {
         let _guard = THEME_LOCK.lock().unwrap();
         let menu = || crate::app::SpellMenu {
