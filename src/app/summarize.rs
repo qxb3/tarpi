@@ -88,7 +88,6 @@ impl App {
             &self.chat_session.character.name,
             &part,
             &so_far,
-            summary::words_for(pt),
             pass,
             passes,
         );

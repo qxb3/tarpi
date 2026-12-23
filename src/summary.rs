@@ -91,11 +91,6 @@ pub fn reply_cap(target: usize) -> usize {
     target + target / 3 + 64
 }
 
-/// Words that fit into `tokens` tokens.
-pub fn words_for(tokens: usize) -> usize {
-    tokens * 3 / 4
-}
-
 /// Size aimed for by request `pass` of `passes`: the summary grows as more
 /// of the chat has been read.
 pub fn pass_target(target: usize, pass: usize, passes: usize) -> usize {
@@ -210,7 +205,7 @@ pub fn split_text(text: &str, max: usize) -> Vec<String> {
 }
 
 /// The instructions of a `/summarize` request, as the `/summarize-prompt`
-/// window shows them: `{{user}}`, `{{char}}` and `{{words}}` are filled in
+/// window shows them: `{{user}}` and `{{char}}` are filled in
 /// per request. This is the built-in prompt (and what an empty saved one
 /// falls back to); the chat part itself is added below it by [`body`], so a
 /// custom prompt can never leave the text to summarize out.
@@ -228,20 +223,17 @@ Include every important and necessary detail:\n\
 Rules:\n\
 - Plain paragraphs in the past tense and third person. No headings, no lists, no markdown, no remarks to the reader, nothing about summarizing or about being an AI.\n\
 - Call the characters by name ({{user}} and {{char}}), never \"the user\" or \"I\".\n\
-- Only what is in the text: invent nothing, change nothing, and leave out nothing important.\n\
-- About {{words}} words long.";
+- Only what is in the text: invent nothing, change nothing, and leave out nothing important.";
 
 /// The text of one request: the prompt (`template`, or [`DEFAULT_PROMPT`]
 /// when it is blank) with its placeholders filled in, then the chat part (and
 /// the summary so far, when this is not the first request).
-#[allow(clippy::too_many_arguments)]
 pub fn body(
     template: &str,
     user: &str,
     ch: &str,
     part: &str,
     so_far: &str,
-    words: usize,
     pass: usize,
     passes: usize,
 ) -> String {
@@ -251,8 +243,7 @@ pub fn body(
         template.trim()
     }
     .replace("{{user}}", user)
-    .replace("{{char}}", ch)
-    .replace("{{words}}", &words.to_string());
+    .replace("{{char}}", ch);
     let mut s = String::new();
     s.push_str(&template);
     s.push_str("\n\n");
@@ -330,34 +321,32 @@ mod tests {
         assert!(DEFAULT_PROMPT.starts_with("You are the archivist"));
         assert!(DEFAULT_PROMPT.contains("between {{user}} (the user's character) and {{char}}."));
         assert!(DEFAULT_PROMPT.contains("Call the characters by name ({{user}} and {{char}})"));
-        assert!(DEFAULT_PROMPT.ends_with("About {{words}} words long."));
+        assert!(DEFAULT_PROMPT.ends_with("leave out nothing important."));
+        assert!(!DEFAULT_PROMPT.contains("{{words}}"));
 
         // Rendered, the default is exactly the old hard-coded text.
-        let b = body("", "Bob", "Tarpi", "Bob: hi", "", 120, 0, 1);
+        let b = body("", "Bob", "Tarpi", "Bob: hi", "", 0, 1);
         let head = b.split("\n\n=== CHAT ===").next().unwrap();
         assert!(head.starts_with(
             "You are the archivist of an ongoing story that is told as a chat between Bob (the user's character) and Tarpi. "
         ));
         assert!(head.contains("Call the characters by name (Bob and Tarpi), never \"the user\""));
-        assert!(head.ends_with("About 120 words long."));
+        assert!(head.ends_with("leave out nothing important."));
         assert!(!head.contains("{{"));
     }
 
     #[test]
     fn a_custom_prompt_replaces_the_instructions_but_keeps_the_chat() {
         let b = body(
-            "Summarize for {{user}} and {{char}} in about {{words}} words.\nUse {{char}}'s name.",
+            "Summarize for {{user}} and {{char}}.\nUse {{char}}'s name.",
             "Bob",
             "Tarpi",
             "THE CHAT",
             "THE SUMMARY SO FAR",
-            42,
             0,
             2,
         );
-        assert!(
-            b.starts_with("Summarize for Bob and Tarpi in about 42 words.\nUse Tarpi's name.\n\n")
-        );
+        assert!(b.starts_with("Summarize for Bob and Tarpi.\nUse Tarpi's name.\n\n"));
         assert!(b.contains("Below are the summary of the story up to this point"));
         assert!(b.contains("=== SUMMARY SO FAR ===\nTHE SUMMARY SO FAR"));
         assert!(b.contains("=== NEXT PART OF THE CHAT ===\nTHE CHAT"));
@@ -366,7 +355,7 @@ mod tests {
         assert!(b.contains("The story goes on after this part"));
 
         // ...and a blank (all-whitespace) template is the default again.
-        let b = body("  \n ", "Bob", "Tarpi", "THE CHAT", "", 42, 0, 1);
+        let b = body("  \n ", "Bob", "Tarpi", "THE CHAT", "", 0, 1);
         assert!(b.starts_with("You are the archivist"));
     }
 }

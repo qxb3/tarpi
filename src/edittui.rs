@@ -2357,9 +2357,9 @@ impl SummarizePromptScreen {
                 ));
             }
             let hint = if self.dirty() {
-                " {{user}}/{{char}}/{{words}} filled in \u{b7} Ctrl+S save \u{b7} :wq save & close \u{b7} :default built-in prompt \u{b7} Esc cancel "
+                " {{user}}/{{char}} filled in \u{b7} Ctrl+S save \u{b7} :wq save & close \u{b7} :default built-in prompt \u{b7} Esc cancel "
             } else {
-                " {{user}}/{{char}}/{{words}} filled in \u{b7} Ctrl+S save \u{b7} :wq save & close \u{b7} :default built-in prompt \u{b7} Esc close "
+                " {{user}}/{{char}} filled in \u{b7} Ctrl+S save \u{b7} :wq save & close \u{b7} :default built-in prompt \u{b7} Esc close "
             };
             spans.push(Span::styled(hint, theme.hint_style()));
             f.render_widget(Paragraph::new(Line::from(spans)), footer);
@@ -3285,7 +3285,7 @@ mod tests {
         );
 
         // Ctrl+S writes the edited text to summarize-prompt.yaml.
-        screen.input.text = "Custom {{words}} prompt".to_string();
+        screen.input.text = "Custom prompt".to_string();
         screen
             .on_event(Event::Key(KeyEvent::new(
                 KeyCode::Char('s'),
@@ -3293,10 +3293,10 @@ mod tests {
             )))
             .await;
         let yaml = std::fs::read_to_string(dir.join("summarize-prompt.yaml")).expect("saved yaml");
-        assert!(yaml.contains("Custom {{words}} prompt"), "{yaml}");
+        assert!(yaml.contains("Custom prompt"), "{yaml}");
         assert_eq!(
             config::load_summarize_prompt_in(&services.root()),
-            "Custom {{words}} prompt"
+            "Custom prompt"
         );
         assert!(!screen.dirty());
 

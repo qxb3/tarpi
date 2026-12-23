@@ -409,7 +409,7 @@ pub fn save_vector_memory(cfg: &VectorMemoryConfig) -> Result<()> {
 }
 
 /// The `/summarize-prompt` window: the instructions `/summarize` sends, with
-/// `{{user}}`, `{{char}}` and `{{words}}` filled in per request (see
+/// `{{user}}` and `{{char}}` filled in per request (see
 /// `summary::DEFAULT_PROMPT` and `summary::body`). Like the vector memory
 /// settings they are not part of `config.yaml`: only the window changes them,
 /// and they live in `summarize-prompt.yaml` in the shared data root, which
@@ -443,7 +443,7 @@ impl SummarizePromptConfig {
     /// The settings as YAML, the way the window writes them.
     fn to_yaml(&self) -> String {
         format!(
-            "# The prompt /summarize sends ({{{{user}}}}, {{{{char}}}} and {{{{words}}}} are filled in).\n\
+            "# The prompt /summarize sends ({{{{user}}}} and {{{{char}}}} are filled in).\n\
              # Managed by /summarize-prompt inside a chat.\n\
              prompt: {}\n",
             // A JSON string is a YAML string too, and keeps the line breaks.
@@ -1442,7 +1442,7 @@ mod tests {
         );
 
         let cfg = SummarizePromptConfig {
-            prompt: "For {{user}}:\nbe {{char}}-like, ~{{words}} words \"exactly\".".into(),
+            prompt: "For {{user}}:\nbe {{char}}-like, \"exactly\" as written.".into(),
         };
         assert_eq!(parse_summarize_prompt(&cfg.to_yaml()), cfg);
         assert_eq!(
