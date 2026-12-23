@@ -1279,11 +1279,11 @@ impl Input {
 
     /// Cursor one word left / right (Alt+Left / Alt+Right).
     pub fn word_left(&mut self, width: usize) {
-        self.motion('b', 1, width);
+        self.motion('b', 1, width, false);
     }
 
     pub fn word_right(&mut self, width: usize) {
-        self.motion('w', 1, width);
+        self.motion('w', 1, width, false);
     }
 
     pub fn enter_insert(&mut self) {
@@ -1529,8 +1529,11 @@ impl Input {
     }
 
     /// Cursor motions shared by NORMAL and VISUAL mode. Returns false when
-    /// `c` is not a motion.
-    fn motion(&mut self, c: char, n: usize, width: usize) -> bool {
+    /// `c` is not a motion. `counted`: a count prefix was typed (`11j`) —
+    /// a counted `j`/`k` travels that many *lines* (the distance the
+    /// relative line numbers show), while a bare `j`/`k` follows wrapped
+    /// display rows.
+    fn motion(&mut self, c: char, n: usize, width: usize, counted: bool) -> bool {
         let ch = self.chars();
         let len = ch.len();
         let cur = self.cursor.min(len);
@@ -1551,12 +1554,14 @@ impl Input {
             }
             'j' | 'k' => {
                 let dir = if c == 'j' { 1 } else { -1 };
-                let whole_lines = self.mode == Mode::Visual && self.vis_line;
+                // Whole lines when `V` selects whole lines (as in vim) or
+                // when a count was typed: `11j` travels 11 *lines* — the
+                // distances the line gutter shows — however many rows a
+                // long line wraps over. A bare `j`/`k` follows wrapped
+                // display rows, like the arrow keys.
+                let whole_lines = counted || (self.mode == Mode::Visual && self.vis_line);
                 for _ in 0..n {
                     self.cursor = if whole_lines {
-                        // `V` selects whole lines, and as in vim `j` / `k`
-                        // there go to the next / previous line of the text,
-                        // however many rows a long line is wrapped over.
                         line_vertical(&ch, self.cursor, dir)
                     } else {
                         crate::ui::vertical_target(&self.text, self.cursor, width, dir)
@@ -2209,9 +2214,10 @@ impl Input {
             self.leader_wait = true;
             return;
         }
+        let counted = !self.count.is_empty();
         let n = self.count.parse::<usize>().unwrap_or(1).clamp(1, 10_000);
         self.count.clear();
-        if self.motion(c, n, width) {
+        if self.motion(c, n, width, counted) {
             return;
         }
 
@@ -2486,7 +2492,8 @@ impl Input {
     }
 
     /// One key typed in NORMAL or VISUAL mode. `width` is the input box
-    /// width, used so `j`/`k` follow wrapped rows.
+    /// width, used so a bare `j`/`k` follows wrapped rows (a counted one
+    /// travels logical lines instead, like the relative line numbers).
     pub fn normal_key(&mut self, c: char, width: usize) {
         self.just_snap = false;
         if self.mode == Mode::Visual {
@@ -2598,11 +2605,12 @@ impl Input {
             self.count.push(c);
             return;
         }
+        let counted = !self.count.is_empty();
         let n = self.count.parse::<usize>().unwrap_or(1).clamp(1, 10_000);
         self.count.clear();
         let cur = self.cursor.min(len);
 
-        if self.motion(c, n, width) {
+        if self.motion(c, n, width, counted) {
             return;
         }
 
@@ -3013,6 +3021,40 @@ mod tests {
             "still inside the first line: {}",
             i.cursor
         );
+    }
+
+    #[test]
+    fn counted_j_and_k_move_by_logical_lines_not_wrapped_rows() {
+        // The first line wraps over several rows at width 10; the relative
+        // gutter numbers its lines 1/2/3, so `2j` must land on line 3,
+        // not two display rows down inside line 1.
+        let mut i = vim("aaaaaaaaaaaaaaaaaaaaaaaaa\nbb\ncc");
+        i.cursor = 0;
+        i.normal_key('2', 10);
+        i.normal_key('j', 10);
+        assert_eq!(i.cursor, 29, "`2j` reaches the third line");
+        i.normal_key('2', 10);
+        i.normal_key('k', 10);
+        assert_eq!(i.cursor, 0, "`2k` is back on the first line");
+        // A typed `1j` is counted too: one logical line, not one row.
+        i.normal_key('1', 10);
+        i.normal_key('j', 10);
+        assert_eq!(i.cursor, 26, "`1j` reaches the next line");
+        // A bare `j` (no count) still follows the wrapped rows.
+        i.cursor = 0;
+        i.normal_key('j', 10);
+        assert!(
+            i.cursor > 0 && i.cursor < 26,
+            "bare `j` stays inside the first line: {}",
+            i.cursor
+        );
+        // The same in VISUAL (character) mode: the selection ends on the
+        // counted-to line.
+        i.cursor = 0;
+        i.normal_key('v', 10);
+        i.normal_key('2', 10);
+        i.normal_key('j', 10);
+        assert_eq!(i.cursor, 29, "visual `2j` reaches the third line");
     }
 
     #[test]

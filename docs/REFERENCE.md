@@ -201,7 +201,7 @@ If you don't use vim, turn it off with `editor: {vim: {enabled: false}}` in `/co
 | Keys | What they do |
 | --- | --- |
 | `i a I A o O` | Back to INSERT (at / after cursor, line start / end, new line below / above). |
-| `h j k l w W b B e E 0 ^ $ gg G` | Motions; counts work (`3w`); capitals are WORD motions. |
+| `h j k l w W b B e E 0 ^ $ gg G` | Motions; counts work (`3w`); capitals are WORD motions. A count on `j`/`k` (`11j`) travels that many *lines* — the distance the relative line numbers show — while a bare `j`/`k` follows wrapped display rows. |
 | `x X r<c>` | Delete char / char before / replace char. |
 | `gcc` | Toggle comments on the current line (a count does that many lines): `//` in card text fields, `#` in `/config`. |
 | `dd cc yy D C S s` | Line and to-end-of-line operations. |
