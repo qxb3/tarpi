@@ -12,6 +12,19 @@ use crate::input::Input;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+/// Width of the line-number gutter for a multi-line text of `width`
+/// columns: room for the largest line number plus a space, or 0 when the
+/// window is too narrow for numbers (the same ruling `/config` uses).
+pub(crate) fn line_gutter(text: &str, width: usize) -> usize {
+    let n = text.split('\n').count().max(1);
+    let g = n.to_string().len().max(2) + 1;
+    if width >= g + 12 {
+        g
+    } else {
+        0
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     None,
@@ -154,10 +167,13 @@ impl GreetEdit {
             self.window.width.saturating_sub(2),
             self.window.height.saturating_sub(2),
         );
+        // The text-only area: the line-number gutter (see `line_gutter`)
+        // sits to its left, inside the window but outside the text.
+        let g = line_gutter(&self.edit.input.text, inner.width as usize) as u16;
         Rect::new(
-            inner.x,
+            inner.x + g,
             inner.y,
-            inner.width,
+            inner.width.saturating_sub(g),
             inner.height.saturating_sub(1),
         )
     }
@@ -224,6 +240,23 @@ mod tests {
             e.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
             Action::Save
         );
+    }
+
+    #[test]
+    fn the_text_area_reserves_the_line_number_gutter() {
+        let mut e = edit();
+        e.window = Rect::new(10, 5, 60, 12);
+        e.edit.input.text = "one\ntwo\nthree".to_string();
+        let area = e.text_area();
+        // Inner starts at window.x+1; the gutter (3: " 1 ") comes first.
+        assert_eq!(line_gutter(&e.edit.input.text, 58), 3);
+        assert_eq!(area.x, 10 + 1 + 3);
+        assert_eq!(area.width, 58 - 3);
+        // Clicking just right of the gutter lands on the first character.
+        assert_eq!(e.index_at(area.x, area.y, area), 0);
+        assert_eq!(e.index_at(area.x, area.y + 1, area), 4);
+        // Too narrow for numbers: no gutter at all.
+        assert_eq!(line_gutter("one\ntwo", 10), 0);
     }
 
     #[test]

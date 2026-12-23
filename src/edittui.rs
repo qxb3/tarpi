@@ -2119,8 +2119,8 @@ pub struct SummarizePromptExit {
 }
 
 /// The full-screen `/summarize-prompt` (`/summ-prompt`) editor: the prompt
-/// text `/summarize` sends, as a plain text editor (like `/config`, but
-/// without line numbers), saved to `summarize-prompt.yaml`. It opens on
+/// text `/summarize` sends, as a plain text editor (like `/config`, with
+/// line numbers), saved to `summarize-prompt.yaml`. It opens on
 /// whatever is saved, or the built-in default (the prompt that used to be
 /// hard-coded) when nothing is. `:default` in the editor (or saving an
 /// empty text) restores that built-in prompt.
@@ -2245,12 +2245,22 @@ impl SummarizePromptScreen {
             .as_ref()
             .and_then(|l| l.text.clone())
             .unwrap_or_else(|| self.input.text.clone());
-        // No line-number gutter (unlike `/config`): the text starts at `inner.x`.
-        let text_w = inner.width as usize;
+        // Line numbers in a gutter at the left (like `/config`): the text,
+        // the cursor and clicks are all shifted by its width.
+        let line_count = view.split('\n').count().max(1);
+        let gutter = {
+            let g = line_count.to_string().len().max(2) + 1;
+            if (inner.width as usize) >= g + 12 {
+                g
+            } else {
+                0
+            }
+        };
+        let text_w = (inner.width as usize).saturating_sub(gutter).max(1);
         let view_h = inner.height as usize;
         self.text_w = text_w;
         self.view_h = view_h;
-        self.text_x = inner.x;
+        self.text_x = inner.x + gutter as u16;
         let view_chars: Vec<char> = view.chars().collect();
         let cur = if live.is_some() {
             0
@@ -2277,10 +2287,22 @@ impl SummarizePromptScreen {
         let found = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
         let replacing = live.as_ref().is_some_and(|l| l.text.is_some());
         let styles = text_styles(&view_chars);
+        let dim = Style::default().fg(theme.muted);
         let mut lines: Vec<Line<'static>> = Vec::new();
         for r in self.scroll..end {
             let start = starts[r];
-            lines.push(input_row_styled(
+            let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
+            let num = if gutter > 0 {
+                if first {
+                    let lineno = view_chars[..start].iter().filter(|c| **c == '\n').count() + 1;
+                    format!("{:>1$} ", lineno, gutter - 1)
+                } else {
+                    " ".repeat(gutter)
+                }
+            } else {
+                String::new()
+            };
+            let mut row_line = input_row_styled(
                 &rows[r],
                 start,
                 &view_chars,
@@ -2290,7 +2312,11 @@ impl SummarizePromptScreen {
                 replacing,
                 &[],
                 &[],
-            ));
+            );
+            if gutter > 0 {
+                row_line.spans.insert(0, Span::styled(num, dim));
+            }
+            lines.push(row_line);
         }
         f.render_widget(Paragraph::new(lines), inner);
         self.cursor_xy = if self.input.mode == Mode::Command {
@@ -3247,7 +3273,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn summarize_prompt_is_a_plain_editor_without_line_numbers() {
+    async fn summarize_prompt_is_a_plain_editor_with_line_numbers() {
         let dir = std::env::temp_dir().join(format!(
             "tarpi-summarize-prompt-test-{}",
             uuid::Uuid::new_v4()
@@ -3258,17 +3284,18 @@ mod tests {
 
         // Opens straight on the built-in prompt text (nothing saved yet)…
         assert_eq!(screen.input.text, crate::summary::DEFAULT_PROMPT);
-        // …drawn as the text itself, starting at the left edge: no gutter.
+        // …drawn with a line-number gutter at the left: " 1 You are…".
         let backend = ratatui::backend::TestBackend::new(100, 24);
         let mut term = ratatui::Terminal::new(backend).expect("terminal");
         term.draw(|f| screen.draw(f)).expect("draw");
         let buf = term.backend().buffer().clone();
-        assert_eq!(buf[(0, 2)].symbol(), " ");
-        assert_eq!(buf[(1, 2)].symbol(), "Y");
+        assert_eq!(screen.text_x, 4, "text starts right of the gutter");
+        assert_eq!(buf[(2, 2)].symbol(), "1");
+        assert_eq!(buf[(4, 2)].symbol(), "Y");
         let first_row: String = (0..60).map(|x| buf[(x, 2)].symbol()).collect();
         assert!(
-            first_row.contains("You are the archivist"),
-            "{first_row:?} has no line number in front of the text"
+            first_row.contains("1 You are the archivist"),
+            "{first_row:?} should carry its line number"
         );
 
         // Ctrl+S writes the edited text to summarize-prompt.yaml.

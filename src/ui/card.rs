@@ -174,18 +174,32 @@ pub fn draw_card_modal(
     // One column of padding on the left, one spare column on the right so
     // that a cursor at the end of a full row still has a place.
     let live = m.input.command_live();
-    // The `/config` window (one YAML field) shows line numbers in a gutter at
-    // the left; the text, the cursor and clicks are all shifted by its width.
-    let numbered = m.fields.len() == 1 && m.fields[0].key == "config";
+    // Multi-line fields show line numbers in a gutter at the left (per
+    // field, from 1); the text, the cursor and clicks are all shifted by
+    // its width, and single-line fields keep a blank gutter so every text
+    // starts in the same column. The `/config` window is just the special
+    // case of one multi-line field; the chat box itself never numbers.
+    let is_multi = |i: usize| -> bool {
+        m.fields.get(i).is_some_and(|f| f.editable)
+            && m.pick_of(i).is_none()
+            && !crate::cardedit::is_single_line_field(m.fields[i].key)
+    };
     let base_w = (body.width as usize).saturating_sub(2).max(1);
-    let gutter = if numbered {
-        let n = live
-            .as_ref()
-            .and_then(|l| l.text.as_deref())
-            .unwrap_or(m.fields[0].text.as_str())
-            .split('\n')
-            .count()
-            .max(1);
+    let gutter = if (0..m.fields.len()).any(is_multi) {
+        let n = (0..m.fields.len())
+            .filter(|&i| is_multi(i))
+            .map(|i| {
+                let text = if i == m.focus {
+                    live.as_ref()
+                        .and_then(|l| l.text.as_deref())
+                        .unwrap_or(m.fields[i].text.as_str())
+                } else {
+                    m.fields[i].text.as_str()
+                };
+                text.split('\n').count().max(1)
+            })
+            .max()
+            .unwrap_or(1);
         let g = n.to_string().len().max(2) + 1;
         // Too narrow for the numbers: leave them out.
         if base_w >= g + 12 {
@@ -211,7 +225,6 @@ pub fn draw_card_modal(
     let mut cursor_col = 0usize;
     let mut cursor_row0 = false;
     let mut selected_row_line: Option<usize> = None;
-    let mut lineno = 0usize;
     let mut last_group = "";
 
     for (i, fld) in m.fields.iter().enumerate() {
@@ -323,8 +336,20 @@ pub fn draw_card_modal(
         // The focused field is drawn with the chat box's row renderer, so a
         // VISUAL selection shows highlighted.
         let sel = if focused { m.input.selection() } else { None };
+        // Line numbers count from 1 within each field (see `gutter` above).
+        let multi = is_multi(i);
+        let mut lineno = 0usize;
         if fld.text.is_empty() && !focused {
-            lines.push(Line::from(Span::styled("(empty)".to_string(), dim)));
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            if gutter > 0 {
+                spans.push(if multi {
+                    Span::styled(format!("{:>1$} ", 1, gutter - 1), dim)
+                } else {
+                    Span::raw(" ".repeat(gutter))
+                });
+            }
+            spans.push(Span::styled("(empty)".to_string(), dim));
+            lines.push(Line::from(spans));
             owners.push((i, Some(0)));
         } else {
             let style = if fld.editable {
@@ -338,17 +363,22 @@ pub fn draw_card_modal(
                     cursor_col = ccol;
                     cursor_row0 = r == 0;
                 }
-                // Line number on the first row of each line; the rows a long
-                // line wraps onto get a blank gutter.
+                // Line number on the first row of each line of a multi-line
+                // field; the rows a long line wraps onto — and every row of
+                // a single-line field — get a blank gutter.
                 let num: Option<Span<'static>> = if gutter > 0 {
-                    let st = starts[r];
-                    let first = st == 0 || (gutter > 0 && view_chars.get(st - 1) == Some(&'\n'));
-                    Some(if first {
-                        lineno += 1;
-                        Span::styled(format!("{:>1$} ", lineno, gutter - 1), dim)
+                    if !multi {
+                        Some(Span::raw(" ".repeat(gutter)))
                     } else {
-                        Span::raw(" ".repeat(gutter))
-                    })
+                        let st = starts[r];
+                        let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
+                        Some(if first {
+                            lineno += 1;
+                            Span::styled(format!("{:>1$} ", lineno, gutter - 1), dim)
+                        } else {
+                            Span::raw(" ".repeat(gutter))
+                        })
+                    }
                 } else {
                     None
                 };
@@ -497,5 +527,55 @@ pub fn draw_card_modal(
         cancel_btn,
         save_btn,
         hits,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_line_card_fields_are_numbered_single_line_ones_are_not() {
+        let m = CardModal::persona("Al", "Dr", "alpha\nbeta", &crate::input::Input::default());
+        let backend = ratatui::backend::TestBackend::new(100, 40);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let mut rendered = None;
+        term.draw(|f| {
+            rendered = Some(draw_card_modal(f, f.area(), &m, None, true, None));
+        })
+        .unwrap();
+        let r = rendered.unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let find_row = |needle: &str| -> String {
+            (0..buf.area.height)
+                .map(row_text)
+                .find(|r| r.contains(needle))
+                .unwrap_or_else(|| panic!("no row containing {needle:?}"))
+        };
+        // Text column starts right of the gutter (3 wide for one digit).
+        let alpha = find_row("alpha");
+        let at = alpha[..alpha.find("alpha").unwrap()].chars().count() as u16;
+        assert_eq!(at, r.text_x, "description text right of gutter: {alpha:?}");
+        let prefix: String = alpha.chars().take(at as usize).collect();
+        assert!(prefix.contains('1'), "alpha numbered: {alpha:?}");
+        let beta = find_row("beta");
+        let at = beta[..beta.find("beta").unwrap()].chars().count() as u16;
+        assert_eq!(at, r.text_x);
+        let prefix: String = beta.chars().take(at as usize).collect();
+        assert!(prefix.contains('2'), "beta numbered: {beta:?}");
+        // The Name is a single-line field: same column, no number.
+        let name = find_row("Al");
+        let at = name[..name.find("Al").unwrap()].chars().count() as u16;
+        assert_eq!(at, r.text_x, "name shares the text column: {name:?}");
+        let prefix: String = name.chars().take(at as usize).collect();
+        assert!(
+            !prefix.chars().any(|c| c.is_ascii_digit()),
+            "single-line name is not numbered: {name:?}"
+        );
     }
 }

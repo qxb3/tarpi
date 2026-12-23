@@ -1558,8 +1558,13 @@ pub fn draw_greet_edit(
 
     let text_area = Rect::new(inner.x, inner.y, inner.width, inner.height - 1);
     let iw = text_area.width as usize;
+    // Line numbers in a gutter at the left; the text (and the cursor) sit
+    // to its right. `GreetEdit::text_area` computes the same gutter for
+    // mouse clicks.
+    let gutter = crate::greetedit::line_gutter(&e.edit.input.text, iw);
+    let text_w = iw.saturating_sub(gutter).max(1);
     let (lines, (cr, cc), starts) =
-        crate::ui::layout_input(&e.edit.input.text, e.edit.input.cursor, iw.max(1));
+        crate::ui::layout_input(&e.edit.input.text, e.edit.input.cursor, text_w);
     let rows = text_area.height as usize;
     let mut scroll = e.scroll;
     if e.follow {
@@ -1573,14 +1578,33 @@ pub fn draw_greet_edit(
     let sel = e.edit.input.selection();
     let hi = theme.highlight();
     let styles = crate::ui::text_styles(&e.edit.input.text.chars().collect::<Vec<_>>());
+    let view_chars: Vec<char> = e.edit.input.text.chars().collect();
     let mut shown: Vec<Line<'static>> = Vec::new();
     for r in scroll..(scroll + rows).min(lines.len()) {
+        // The gutter: the line's number on its first row, blank on a row a
+        // long line wrapped onto.
+        let num: Option<Span<'static>> = (gutter > 0).then(|| {
+            let st = starts[r];
+            let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
+            if first {
+                let no = view_chars[..st].iter().filter(|c| **c == '\n').count() + 1;
+                Span::styled(
+                    format!("{:>1$} ", no, gutter - 1),
+                    Style::default().fg(theme.muted),
+                )
+            } else {
+                Span::raw(" ".repeat(gutter))
+            }
+        });
         let row_end = starts[r] + lines[r].chars().count();
         let has_style = styles
             .get(starts[r]..row_end.min(styles.len()))
             .is_some_and(|s| s.iter().any(|st| *st != Style::default()));
         if sel.is_some() || has_style {
             let mut spans: Vec<Span<'static>> = Vec::new();
+            if let Some(n) = num {
+                spans.push(n);
+            }
             let mut buf = String::new();
             let mut cur = Style::default();
             for (j, c) in lines[r].chars().enumerate() {
@@ -1600,6 +1624,8 @@ pub fn draw_greet_edit(
                 spans.push(Span::styled(buf, cur));
             }
             shown.push(Line::from(spans));
+        } else if let Some(n) = num {
+            shown.push(Line::from(vec![n, Span::raw(lines[r].clone())]));
         } else {
             shown.push(Line::from(lines[r].clone()));
         }
@@ -1619,7 +1645,7 @@ pub fn draw_greet_edit(
     } else {
         if cr >= scroll && cr < scroll + rows {
             f.set_cursor_position((
-                text_area.x + cc.min(iw) as u16,
+                text_area.x + gutter as u16 + cc.min(text_w) as u16,
                 text_area.y + (cr - scroll) as u16,
             ));
         }

@@ -1141,7 +1141,8 @@ pub(crate) fn mode_tag(input: &Input) -> Span<'static> {
 /// The window of a text setting: the text as lines, the cursor, a VISUAL
 /// selection, the mode on the bottom edge and, in a row below the text, the
 /// `:` command, a message or the keys. A one-line setting gets a small window;
-/// both grow with the text, up to the screen.
+/// both grow with the text, up to the screen. A multi-line window carries
+/// line numbers in a gutter (a wrapped row's gutter stays blank).
 pub(crate) fn draw_multi(
     f: &mut Frame,
     area: Rect,
@@ -1170,7 +1171,7 @@ pub(crate) fn draw_multi_marked(
     };
     // A border costs two columns.
     let pad = 2;
-    let iw = (w as usize).saturating_sub(pad).max(1);
+    let iw_full = (w as usize).saturating_sub(pad).max(1);
     // While a `:s/pat/new` command is being typed, the view shows the
     // prospective text and highlights the matches, like the card modal does.
     let live = m.input.command_live();
@@ -1182,6 +1183,21 @@ pub(crate) fn draw_multi_marked(
         .unwrap_or_else(|| m.input.text.clone());
     let view_chars: Vec<char> = view.chars().collect();
     let cur = m.input.cursor.min(view_chars.len());
+    // A multi-line window shows line numbers in a gutter at the left (the
+    // first row of each line carries its number, wrapped rows stay blank);
+    // a one-line window never does. Too narrow for the numbers: none.
+    let gutter = if m.single {
+        0
+    } else {
+        let n = view.split('\n').count().max(1);
+        let g = n.to_string().len().max(2) + 1;
+        if iw_full >= g + 12 {
+            g
+        } else {
+            0
+        }
+    };
+    let iw = iw_full.saturating_sub(gutter).max(1);
     let (lines, (cr, cc), starts) = ui::layout_input(&view, cur, iw);
     // Text rows: what the text needs, at least one (a few more for the story
     // string, which is for long texts), at most what the screen has room for
@@ -1194,7 +1210,12 @@ pub(crate) fn draw_multi_marked(
     m.w = iw;
     m.h = rows;
     m.total = lines.len();
-    m.text_rect = Rect::new(rect.x + 1, rect.y + 1, iw as u16, rows as u16);
+    m.text_rect = Rect::new(
+        rect.x + 1 + gutter as u16,
+        rect.y + 1,
+        iw as u16,
+        rows as u16,
+    );
     if m.follow {
         if cr < m.scroll {
             m.scroll = cr;
@@ -1231,8 +1252,26 @@ pub(crate) fn draw_multi_marked(
         || styles.iter().any(|s| *s != Style::default());
     let mut shown: Vec<Line> = Vec::new();
     for r in m.scroll..(m.scroll + rows).min(lines.len()) {
+        // The gutter: this row's line number on a line's first row, a blank
+        // gutter on a row a long line wrapped onto.
+        let num: Option<Span<'static>> = (gutter > 0).then(|| {
+            let st = starts[r];
+            let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
+            if first {
+                let no = view_chars[..st].iter().filter(|c| **c == '\n').count() + 1;
+                Span::styled(
+                    format!("{:>1$} ", no, gutter - 1),
+                    Style::default().fg(theme.muted),
+                )
+            } else {
+                Span::raw(" ".repeat(gutter))
+            }
+        });
         if any_style {
             let mut spans: Vec<Span> = Vec::new();
+            if let Some(n) = num {
+                spans.push(n);
+            }
             let mut buf = String::new();
             let mut cur = Style::default();
             for (j, c) in lines[r].chars().enumerate() {
@@ -1258,6 +1297,8 @@ pub(crate) fn draw_multi_marked(
                 spans.push(Span::styled(buf, cur));
             }
             shown.push(Line::from(spans));
+        } else if let Some(n) = num {
+            shown.push(Line::from(vec![n, Span::raw(lines[r].clone())]));
         } else {
             shown.push(Line::from(lines[r].clone()));
         }
@@ -1288,7 +1329,7 @@ pub(crate) fn draw_multi_marked(
         Some((_, false)) if !command => Style::default().fg(theme.success),
         _ => Style::default().fg(theme.muted),
     };
-    shown.push(Line::from(Span::styled(clip(&bottom, iw), bstyle)));
+    shown.push(Line::from(Span::styled(clip(&bottom, iw_full), bstyle)));
     let title = match ui::scroll_indicator(m.scroll, rows, lines.len()) {
         Some(info) => format!("{title} \u{b7} {info}"),
         None => title.to_string(),
@@ -1313,7 +1354,7 @@ pub(crate) fn draw_multi_marked(
         (None, rect)
     } else if cr >= m.scroll && cr < m.scroll + rows {
         let at = (
-            rect.x + ox + cc.min(iw) as u16,
+            rect.x + ox + gutter as u16 + cc.min(iw) as u16,
             rect.y + oy + (cr - m.scroll) as u16,
         );
         f.set_cursor_position(at);
@@ -1714,6 +1755,65 @@ mod tests {
         assert!(
             top.contains(&format!("{}", m.scroll + 1)),
             "new scroll indicator: {top:?}"
+        );
+    }
+
+    #[test]
+    fn a_multi_line_window_numbers_its_lines_and_a_single_line_one_does_not() {
+        let mut m = MultiEdit::open(&Input::default(), "one\ntwo\nthree".to_string(), false);
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        for (word, no) in [("one", "1"), ("two", "2"), ("three", "3")] {
+            let y = (0..buf.area.height)
+                .find(|&y| row_text(y).contains(word))
+                .expect("text row");
+            let row = row_text(y);
+            let at = row[..row.find(word).unwrap()].chars().count() as u16;
+            assert_eq!(
+                at, m.text_rect.x,
+                "{word:?} starts right of its gutter: {row:?}"
+            );
+            let prefix: String = row.chars().take(at as usize).collect();
+            assert!(prefix.contains(no), "{word:?} is numbered {no}: {row:?}");
+        }
+
+        // merged: a_one_line_window_has_no_gutter
+
+        let mut m = MultiEdit::open(&Input::default(), "hello".to_string(), true);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "one", &mut m);
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let y = (0..buf.area.height)
+            .find(|&y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("hello")
+            })
+            .expect("text row");
+        let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        let at = row[..row.find("hello").unwrap()].chars().count() as u16;
+        assert_eq!(
+            at, m.text_rect.x,
+            "single-line text hugs the border: {row:?}"
+        );
+        let prefix: String = row.chars().take(at as usize).collect();
+        assert!(
+            !prefix.trim().chars().any(|c| c.is_ascii_digit()),
+            "no number in a one-line window: {row:?}"
         );
     }
 
