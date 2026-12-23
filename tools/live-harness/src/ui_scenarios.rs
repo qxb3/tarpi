@@ -822,6 +822,100 @@ pub fn sc_ui_startup_guide() {
     s.stop();
 }
 
+pub fn sc_ui_startup_many_characters() {
+    // 25 characters (Char01..=Char25, plus the fixture Tarpi): the startup
+    // picker cannot show them all at once, so it must window/scroll, at
+    // both a normal and a small terminal size.
+    let (xdg, _) = make_xdg(
+        "uimany",
+        2,
+        Some(|cfg: &Path| {
+            for i in 1..=25 {
+                let name = format!("Char{i:02}");
+                let mut card = fixture::card_json();
+                card["name"] = json!(name.clone());
+                card["data"]["name"] = json!(name.clone());
+                card["first_mes"] = json!(format!("{name} greets you."));
+                card["data"]["first_mes"] = json!(format!("{name} greets you."));
+                write(
+                    &cfg.join(format!("characters/{name}.json")),
+                    &serde_json::to_string(&card).unwrap(),
+                );
+                let lines = [
+                    json!({"user_name": "User", "character_name": name, "create_date": "2026-11-01T21:12:00", "chat_metadata": {}}),
+                    json!({"name": name, "is_user": false, "is_system": false, "send_date": "2026-11-01T21:12:00", "mes": format!("{name} greets you."), "extra": {}}),
+                ];
+                write(
+                    &cfg.join(format!("chats/{name}/{name}01.jsonl")),
+                    &format!(
+                        "{}\n",
+                        lines
+                            .iter()
+                            .map(|l| l.to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                );
+            }
+        }),
+    );
+
+    // Normal size: the picker windows the list; End jumps to the last
+    // character and the window follows.
+    let s = Sess::start(&xdg, &[], (100, 30));
+    check(
+        s.wait_for("Char01", "startup picker lists the first character"),
+        "startup picker shows Char01",
+    );
+    check(
+        s.wait_for("Char02", "second character"),
+        "picker shows the following rows",
+    );
+    // 26 characters in a capped 12-row window: the hint row carries the
+    // window indicator (1/15) so it is obvious the list continues below.
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("1/15")),
+        "scroll indicator shows the first window (1/15)",
+    );
+    s.capture("startup-picker-many-characters");
+    s.key("End");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Char25")),
+        "End scrolls the picker to Char25",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("15/15")),
+        "scroll indicator shows the last window (15/15)",
+    );
+    s.capture("startup-picker-many-characters-end");
+    s.key("Esc");
+    check(
+        s.wait_exit(Duration::from_secs(5)) == Some(0),
+        "Esc quits cleanly",
+    );
+    s.stop();
+
+    // Small size: same list, far fewer rows per page.
+    let s = Sess::start(&xdg, &[], (48, 16));
+    check(
+        s.wait_for("Char01", "small startup picker lists Char01"),
+        "small picker shows Char01",
+    );
+    s.capture("startup-picker-many-characters-small");
+    s.key("End");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("Char25")),
+        "small picker scrolls to Char25",
+    );
+    s.capture("startup-picker-many-characters-small-end");
+    s.key("Esc");
+    check(
+        s.wait_exit(Duration::from_secs(5)) == Some(0),
+        "Esc quits cleanly (small)",
+    );
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("ui_forms", sc_ui_forms),
@@ -829,5 +923,6 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("ui_lore", sc_ui_lore),
         ("ui_managers", sc_ui_managers),
         ("ui_startup_guide", sc_ui_startup_guide),
+        ("ui_startup_many_characters", sc_ui_startup_many_characters),
     ]
 }

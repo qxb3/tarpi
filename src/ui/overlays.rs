@@ -1033,21 +1033,22 @@ fn draw_startup_picker(
     let gap = if content_h > BANNER_H + 2 { 2 } else { 1 };
     let show_banner = content_h > BANNER_H + gap;
     let banner_h = if show_banner { BANNER_H } else { 0 };
-    let max_list = content_h
+    // Cap the list at a dozen rows (like the command menu): on tall
+    // screens the mark + list block stays centred with breathing room
+    // above the mark and below the list, instead of the list stretching
+    // from under the mark all the way to the footer.
+    const MAX_LIST_ROWS: usize = 12;
+    let max_list = (content_h
         .saturating_sub(banner_h + if show_banner { gap } else { 0 })
-        .max(1) as usize;
+        .max(1) as usize)
+        .min(MAX_LIST_ROWS);
     let list_rows = vis.len().max(1).min(max_list);
     let list_h = list_rows as u16;
 
-    // Centre the mark vertically; if a long list needs the room, lift the
-    // mark only as far as it must so every visible row still fits.
-    let banner_y = if show_banner {
-        let centered = area.y + content_h.saturating_sub(banner_h) / 2;
-        let max_top = area.y + content_h.saturating_sub(banner_h + gap + list_h);
-        centered.min(max_top).max(area.y)
-    } else {
-        area.y + content_h.saturating_sub(list_h) / 2
-    };
+    // Centre the mark + list block as one unit: equal space above the
+    // mark and below the list (zero when the block fills the screen).
+    let block_h = banner_h + if show_banner { gap } else { 0 } + list_h;
+    let banner_y = area.y + content_h.saturating_sub(block_h) / 2;
     let list_y = banner_y + banner_h + if show_banner { gap } else { 0 };
 
     if show_banner {
@@ -1106,10 +1107,30 @@ fn draw_startup_picker(
         f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), rect);
     }
     let bottom = picker_bottom_line(p, true);
+    let hint_cols: usize = bottom.spans.iter().map(|s| cols_of(&s.content)).sum();
+    let hint_rect = Rect::new(area.x, hint_y, area.width, 1);
     f.render_widget(
         Paragraph::new(bottom).alignment(Alignment::Center),
-        Rect::new(area.x, hint_y, area.width, 1),
+        hint_rect,
     );
+    // When the list overflows the screen, say so on the hint row's right
+    // edge (`1/4` = first of four windows) — without it, a long list looks
+    // like it simply ends at the last visible row. Only when it fits
+    // beside the centred hint.
+    if let Some(info) = scroll_indicator(out.first, list_rows, vis.len()) {
+        let ind = format!("{info} ");
+        let ind_cols = cols_of(&ind);
+        if (area.width as usize) >= hint_cols + 2 * ind_cols + 2 {
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    ind,
+                    Style::default().fg(theme.muted),
+                )))
+                .alignment(Alignment::Right),
+                hint_rect,
+            );
+        }
+    }
     out
 }
 
