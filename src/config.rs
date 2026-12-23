@@ -408,6 +408,85 @@ pub fn save_vector_memory(cfg: &VectorMemoryConfig) -> Result<()> {
     save_vector_memory_in(&storage_root(), cfg)
 }
 
+/// The `/summarize-prompt` window: the instructions `/summarize` sends, with
+/// `{{user}}`, `{{char}}` and `{{words}}` filled in per request (see
+/// `summary::DEFAULT_PROMPT` and `summary::body`). Like the vector memory
+/// settings they are not part of `config.yaml`: only the window changes them,
+/// and they live in `summarize-prompt.yaml` in the shared data root, which
+/// `serve` and `connect` share. No file (or an empty prompt in it) means the
+/// built-in default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SummarizePromptConfig {
+    pub prompt: String,
+}
+
+impl Default for SummarizePromptConfig {
+    fn default() -> Self {
+        SummarizePromptConfig {
+            prompt: crate::summary::DEFAULT_PROMPT.to_string(),
+        }
+    }
+}
+
+impl SummarizePromptConfig {
+    /// The effective prompt: the saved text, or the built-in default when it
+    /// is blank.
+    pub fn effective(&self) -> String {
+        if self.prompt.trim().is_empty() {
+            crate::summary::DEFAULT_PROMPT.to_string()
+        } else {
+            self.prompt.clone()
+        }
+    }
+
+    /// The settings as YAML, the way the window writes them.
+    fn to_yaml(&self) -> String {
+        format!(
+            "# The prompt /summarize sends ({{{{user}}}}, {{{{char}}}} and {{{{words}}}} are filled in).\n\
+             # Managed by /summarize-prompt inside a chat.\n\
+             prompt: {}\n",
+            // A JSON string is a YAML string too, and keeps the line breaks.
+            serde_json::to_string(&self.effective()).unwrap_or_else(|_| "\"\"".to_string())
+        )
+    }
+}
+
+/// Read the summarize prompt settings from `text`; a missing key keeps the
+/// built-in default.
+fn parse_summarize_prompt(text: &str) -> SummarizePromptConfig {
+    if text
+        .lines()
+        .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+    {
+        return SummarizePromptConfig::default();
+    }
+    serde_yaml::from_str(text).unwrap_or_default()
+}
+
+/// The prompt `/summarize` sends: the text saved by `/summarize-prompt`, or
+/// the built-in default when there is no file or it cannot be read.
+pub fn load_summarize_prompt_in(root: &StorageRoot) -> String {
+    root.summarize_prompt_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| parse_summarize_prompt(&t).effective())
+        .unwrap_or_else(|| crate::summary::DEFAULT_PROMPT.to_string())
+}
+
+/// `/summarize-prompt`: write the prompt to `summarize-prompt.yaml`.
+pub fn save_summarize_prompt_in(root: &StorageRoot, prompt: &str) -> Result<()> {
+    let path = root.summarize_prompt_path().context("no config folder")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let cfg = SummarizePromptConfig {
+        prompt: prompt.to_string(),
+    };
+    // Written whole or not at all, like the vector memory settings.
+    crate::mirror::write_atomic(&path, cfg.to_yaml().as_bytes(), None)
+}
+
 /// `msg_seperator:` section: the rule drawn between two messages.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -841,6 +920,10 @@ impl StorageRoot {
 
     pub fn vector_memory_path(&self) -> Option<PathBuf> {
         self.data.as_ref().map(|d| d.join("vector-memory.yaml"))
+    }
+
+    pub fn summarize_prompt_path(&self) -> Option<PathBuf> {
+        self.data.as_ref().map(|d| d.join("summarize-prompt.yaml"))
     }
 
     /// `embeddings.yaml`: the HTTP embedding endpoint settings used by
@@ -1335,6 +1418,37 @@ mod tests {
         assert_eq!(parse_vector_memory(&cfg.to_yaml()), cfg);
         // A missing key keeps its default.
         assert_eq!(parse_vector_memory("enabled: true\n").results, 3);
+    }
+
+    #[test]
+    fn summarize_prompt_defaults_to_the_built_in_one_and_round_trips() {
+        // No file at all: the prompt that used to be hard-coded.
+        assert_eq!(
+            parse_summarize_prompt("").prompt,
+            crate::summary::DEFAULT_PROMPT
+        );
+        assert_eq!(
+            parse_summarize_prompt("# only a comment\n").effective(),
+            crate::summary::DEFAULT_PROMPT
+        );
+        // A blank saved prompt is the default too; a missing key keeps it.
+        assert_eq!(
+            parse_summarize_prompt("prompt: \"\"\n").effective(),
+            crate::summary::DEFAULT_PROMPT
+        );
+        assert_eq!(
+            parse_summarize_prompt("other: 1\n").prompt,
+            crate::summary::DEFAULT_PROMPT
+        );
+
+        let cfg = SummarizePromptConfig {
+            prompt: "For {{user}}:\nbe {{char}}-like, ~{{words}} words \"exactly\".".into(),
+        };
+        assert_eq!(parse_summarize_prompt(&cfg.to_yaml()), cfg);
+        assert_eq!(
+            parse_summarize_prompt(&cfg.to_yaml()).effective(),
+            cfg.prompt
+        );
     }
 
     #[test]

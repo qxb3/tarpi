@@ -222,6 +222,12 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     cmd(
         SECTION_CHAT,
+        "summarize-prompt",
+        "summ-prompt",
+        "edit the prompt /summarize sends",
+    ),
+    cmd(
+        SECTION_CHAT,
         "deletebranch",
         "db",
         "delete the branch that is showing",
@@ -339,8 +345,12 @@ mod tests {
 
         // merged: summ_finds_summarize
 
-        assert_eq!(names("summ"), vec!["summarize"]);
-        assert_eq!(names("SUM"), vec!["summarize"]);
+        assert_eq!(names("summ"), vec!["summarize", "summarize-prompt"]);
+        assert_eq!(names("SUM"), vec!["summarize", "summarize-prompt"]);
+        // The shorthand finds the prompt editor, and only it.
+        assert_eq!(names("summ-prompt"), vec!["summarize-prompt"]);
+        assert_eq!(names("summarize-prompt"), vec!["summarize-prompt"]);
+        assert_eq!(matches("summ-prompt")[0].alias, "summ-prompt");
 
         // merged: models_is_offered
 

@@ -256,6 +256,7 @@ impl App {
                 open_note: false,
                 open_memory: false,
                 open_config: false,
+                open_summarize_prompt: false,
             },
         };
         app.runtime.backend.set_labels(source, model, label);

@@ -151,4 +151,7 @@ pub struct Runtime {
     pub open_note: bool,
     pub open_memory: bool,
     pub open_config: bool,
+    /// Set by `/summarize-prompt` (`/summ-prompt`): edit the prompt
+    /// `/summarize` sends.
+    pub open_summarize_prompt: bool,
 }

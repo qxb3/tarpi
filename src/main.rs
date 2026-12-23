@@ -468,6 +468,7 @@ enum Screen {
     Pick(crate::edittui::PickScreen),
     Note(crate::edittui::NoteScreen),
     Memory(crate::edittui::MemoryScreen),
+    SummarizePrompt(crate::edittui::SummarizePromptScreen),
     Config(crate::edittui::ConfigScreen),
     Models(crate::modelpick::ModelsScreen),
 }
@@ -585,6 +586,7 @@ async fn run_tui(
         Pick(crate::edittui::PickExit, crate::edittui::PickScope),
         Note(crate::edittui::NoteExit),
         Memory(crate::edittui::MemoryExit),
+        SummarizePrompt(crate::edittui::SummarizePromptExit),
         Config(crate::edittui::ConfigExit),
         Models(crate::modelpick::ModelsExit),
     }
@@ -660,6 +662,9 @@ async fn run_tui(
                     term.draw(|f| s.draw(f))?;
                 }
                 Screen::Memory(s) => {
+                    term.draw(|f| s.draw(f))?;
+                }
+                Screen::SummarizePrompt(s) => {
                     term.draw(|f| s.draw(f))?;
                 }
                 Screen::Config(s) => {
@@ -949,6 +954,14 @@ async fn run_tui(
                                     closed = Some(Closed::Memory(s.exit()));
                                 }
                             }
+                            Screen::SummarizePrompt(s) => {
+                                if let Some(text) = s.on_event(ev).await {
+                                    app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.is_done() {
+                                    closed = Some(Closed::SummarizePrompt(s.exit()));
+                                }
+                            }
                             Screen::Config(s) => {
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
@@ -992,6 +1005,9 @@ async fn run_tui(
                                 Closed::Pick(exit, scope) => app.pick_closed(scope, exit, rows),
                                 Closed::Note(exit) => app.note_closed(exit, rows).await,
                                 Closed::Memory(exit) => app.memory_closed(exit, rows),
+                                Closed::SummarizePrompt(exit) => {
+                                    app.summarize_prompt_closed(exit, rows)
+                                }
                                 Closed::Config(exit) => app.config_closed(exit, rows),
                                 Closed::Models(exit) => app.models_closed(Ok(exit), rows).await,
                             }
@@ -1408,6 +1424,26 @@ async fn run_tui(
             cfg.copy_config(&app.chat_session.input);
             screen_token = Some(app.runtime.session.child());
             screen = Screen::Memory(crate::edittui::MemoryScreen::new(
+                app.runtime.services.clone(),
+                &cfg,
+            ));
+            dirty = true;
+            bypass = true;
+            if drain_effects(app, term, inbox_tx) {
+                inline_sent = None;
+                kitty_uploaded.clear();
+            }
+        }
+        if app.runtime.open_summarize_prompt {
+            app.runtime.open_summarize_prompt = false;
+            screen_mouse_was_on = app.mouse_reporting();
+            if !app.mouse_reporting() {
+                app.runtime.effects.push(Effect::SetMouse(true));
+            }
+            let mut cfg = crate::input::Input::default();
+            cfg.copy_config(&app.chat_session.input);
+            screen_token = Some(app.runtime.session.child());
+            screen = Screen::SummarizePrompt(crate::edittui::SummarizePromptScreen::new(
                 app.runtime.services.clone(),
                 &cfg,
             ));

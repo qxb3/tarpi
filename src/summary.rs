@@ -209,9 +209,34 @@ pub fn split_text(text: &str, max: usize) -> Vec<String> {
         .collect()
 }
 
-/// The text of one request: what to write, then the chat part (and the
-/// summary so far, when this is not the first request).
+/// The instructions of a `/summarize` request, as the `/summarize-prompt`
+/// window shows them: `{{user}}`, `{{char}}` and `{{words}}` are filled in
+/// per request. This is the built-in prompt (and what an empty saved one
+/// falls back to); the chat part itself is added below it by [`body`], so a
+/// custom prompt can never leave the text to summarize out.
+pub const DEFAULT_PROMPT: &str = "\
+You are the archivist of an ongoing story that is told as a chat between {{user}} (the user's character) and {{char}}. \
+Write an in-depth summary of the story that replaces the chat: from now on the summary is the ONLY memory that the readers, and the AI that continues the story, have of what happened.\n\
+\n\
+Include every important and necessary detail:\n\
+- The events in the order they happened, with their causes and consequences: who did what, where and when.\n\
+- Every fact the story may depend on later: names, places, objects, abilities, injuries, money, promises, secrets, lies, rules, plans and decisions, and what each character feels about and wants from the others, including how that changed.\n\
+- Important things that were said, in your own words (quote a line only when its exact wording matters).\n\
+- Open threads: unanswered questions, goals, conflicts, and everything that was set up but not paid off yet.\n\
+- In the last paragraph, the situation right now: where everyone is, what they are doing, the time, the mood, and what was said or done last, so that the story can go on from there without a break.\n\
+\n\
+Rules:\n\
+- Plain paragraphs in the past tense and third person. No headings, no lists, no markdown, no remarks to the reader, nothing about summarizing or about being an AI.\n\
+- Call the characters by name ({{user}} and {{char}}), never \"the user\" or \"I\".\n\
+- Only what is in the text: invent nothing, change nothing, and leave out nothing important.\n\
+- About {{words}} words long.";
+
+/// The text of one request: the prompt (`template`, or [`DEFAULT_PROMPT`]
+/// when it is blank) with its placeholders filled in, then the chat part (and
+/// the summary so far, when this is not the first request).
+#[allow(clippy::too_many_arguments)]
 pub fn body(
+    template: &str,
     user: &str,
     ch: &str,
     part: &str,
@@ -220,31 +245,17 @@ pub fn body(
     pass: usize,
     passes: usize,
 ) -> String {
+    let template = if template.trim().is_empty() {
+        DEFAULT_PROMPT
+    } else {
+        template.trim()
+    }
+    .replace("{{user}}", user)
+    .replace("{{char}}", ch)
+    .replace("{{words}}", &words.to_string());
     let mut s = String::new();
-    s.push_str(&format!(
-        "You are the archivist of an ongoing story that is told as a chat between {user} (the user's character) and {ch}. \
-Write an in-depth summary of the story that replaces the chat: from now on the summary is the ONLY memory that the readers, and the AI that continues the story, have of what happened.\n\n",
-        user = user,
-        ch = ch
-    ));
-    s.push_str(
-        "Include every important and necessary detail:\n\
-- The events in the order they happened, with their causes and consequences: who did what, where and when.\n\
-- Every fact the story may depend on later: names, places, objects, abilities, injuries, money, promises, secrets, lies, rules, plans and decisions, and what each character feels about and wants from the others, including how that changed.\n\
-- Important things that were said, in your own words (quote a line only when its exact wording matters).\n\
-- Open threads: unanswered questions, goals, conflicts, and everything that was set up but not paid off yet.\n\
-- In the last paragraph, the situation right now: where everyone is, what they are doing, the time, the mood, and what was said or done last, so that the story can go on from there without a break.\n\n",
-    );
-    s.push_str(&format!(
-        "Rules:\n\
-- Plain paragraphs in the past tense and third person. No headings, no lists, no markdown, no remarks to the reader, nothing about summarizing or about being an AI.\n\
-- Call the characters by name ({user} and {ch}), never \"the user\" or \"I\".\n\
-- Only what is in the text: invent nothing, change nothing, and leave out nothing important.\n\
-- About {words} words long.\n\n",
-        user = user,
-        ch = ch,
-        words = words
-    ));
+    s.push_str(&template);
+    s.push_str("\n\n");
     if so_far.trim().is_empty() {
         s.push_str(&format!("=== CHAT ===\n{}\n=== END ===\n\n", part));
     } else {
@@ -310,5 +321,52 @@ mod tests {
             .map(|_| format!("Name: {}", "word ".repeat(60)))
             .collect();
         assert!(plan(&blocks, 512, 3.2).is_err());
+    }
+
+    #[test]
+    fn the_default_prompt_is_the_built_in_instructions() {
+        // The prompt `/summarize-prompt` opens with: the instructions that
+        // used to be hard-coded in `body`, placeholders and all.
+        assert!(DEFAULT_PROMPT.starts_with("You are the archivist"));
+        assert!(DEFAULT_PROMPT.contains("between {{user}} (the user's character) and {{char}}."));
+        assert!(DEFAULT_PROMPT.contains("Call the characters by name ({{user}} and {{char}})"));
+        assert!(DEFAULT_PROMPT.ends_with("About {{words}} words long."));
+
+        // Rendered, the default is exactly the old hard-coded text.
+        let b = body("", "Bob", "Tarpi", "Bob: hi", "", 120, 0, 1);
+        let head = b.split("\n\n=== CHAT ===").next().unwrap();
+        assert!(head.starts_with(
+            "You are the archivist of an ongoing story that is told as a chat between Bob (the user's character) and Tarpi. "
+        ));
+        assert!(head.contains("Call the characters by name (Bob and Tarpi), never \"the user\""));
+        assert!(head.ends_with("About 120 words long."));
+        assert!(!head.contains("{{"));
+    }
+
+    #[test]
+    fn a_custom_prompt_replaces_the_instructions_but_keeps_the_chat() {
+        let b = body(
+            "Summarize for {{user}} and {{char}} in about {{words}} words.\nUse {{char}}'s name.",
+            "Bob",
+            "Tarpi",
+            "THE CHAT",
+            "THE SUMMARY SO FAR",
+            42,
+            0,
+            2,
+        );
+        assert!(
+            b.starts_with("Summarize for Bob and Tarpi in about 42 words.\nUse Tarpi's name.\n\n")
+        );
+        assert!(b.contains("Below are the summary of the story up to this point"));
+        assert!(b.contains("=== SUMMARY SO FAR ===\nTHE SUMMARY SO FAR"));
+        assert!(b.contains("=== NEXT PART OF THE CHAT ===\nTHE CHAT"));
+        assert!(b.ends_with("Write the summary now."));
+        // A later pass of several is not wrapped up early in the default...
+        assert!(b.contains("The story goes on after this part"));
+
+        // ...and a blank (all-whitespace) template is the default again.
+        let b = body("  \n ", "Bob", "Tarpi", "THE CHAT", "", 42, 0, 1);
+        assert!(b.starts_with("You are the archivist"));
     }
 }

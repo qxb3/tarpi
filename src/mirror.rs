@@ -6,7 +6,8 @@
 //! grouped into the `sync: items:` categories a serving machine chooses
 //! between (see [`Scope`]): `chat` (`characters/`, `chats/`, `persona/`,
 //! `lorebooks/`), `api` (`api.yaml`), `formatting` (`formatting.yaml`),
-//! `system` (`system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`),
+//! `system` (`system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`,
+//! `summarize-prompt.yaml`),
 //! `config` (`config.yaml`) and `preset` (`presets/*.json`; the `presets/active`
 //! pointer stays on each machine). Only the serving machine's list counts:
 //! device syncs what the server offers and cannot ask for more. Left out
@@ -38,6 +39,7 @@ const FILES: &[&str] = &[
     "system-prompt.jsonl",
     "vector-memory.yaml",
     "embeddings.yaml",
+    "summarize-prompt.yaml",
     "api.yaml",
     "formatting.yaml",
     "config.yaml",
@@ -59,7 +61,10 @@ fn category_of(path: &str) -> Option<Category> {
         "characters" | "chats" | "lorebooks" | "persona" => Some(Category::Chat),
         "api.yaml" => Some(Category::Api),
         "formatting.yaml" => Some(Category::Formatting),
-        "system-prompt.jsonl" | "vector-memory.yaml" | "embeddings.yaml" => Some(Category::System),
+        "system-prompt.jsonl"
+        | "vector-memory.yaml"
+        | "embeddings.yaml"
+        | "summarize-prompt.yaml" => Some(Category::System),
         "config.yaml" => Some(Category::Config),
         "presets" => Some(Category::Preset),
         _ => None,
@@ -250,6 +255,7 @@ pub fn describe(path: &str) -> String {
         ["lorebooks", .., file] => format!("lorebook {}", stem(file)),
         ["system-prompt.jsonl"] => "the system prompts".to_string(),
         ["vector-memory.yaml"] => "the vector memory settings".to_string(),
+        ["summarize-prompt.yaml"] => "the summarize prompt".to_string(),
         ["embeddings.yaml"] => "the embedding settings".to_string(),
         ["api.yaml"] => "the API connections".to_string(),
         ["formatting.yaml"] => "the formatting".to_string(),

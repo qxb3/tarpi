@@ -1,5 +1,5 @@
 //! Full-screen editors opened from the chat for `/char`, `/persona`, `/system`,
-//! `/note`, `/memory` and `/config`. They follow the same quiet screen shell as
+//! `/note`, `/memory`, `/summarize-prompt` and `/config`. They follow the same quiet screen shell as
 //! `/lore` and `/presets`: header row, field/list rows, optional preview and a
 //! single footer line. Text fields open the shared `MultiEdit` window.
 
@@ -2124,6 +2124,538 @@ impl MemoryScreen {
     }
 }
 
+// ------------------------------------------------------- /summarize-prompt
+
+pub struct SummarizePromptExit {
+    pub discarded: bool,
+    pub note: Option<(String, bool)>,
+}
+
+/// The full-screen `/summarize-prompt` (`/summ-prompt`) editor: the prompt
+/// text `/summarize` sends, as a plain text editor (like `/config`, but
+/// without line numbers), saved to `summarize-prompt.yaml`. It opens on
+/// whatever is saved, or the built-in default (the prompt that used to be
+/// hard-coded) when nothing is. `:default` in the editor (or saving an
+/// empty text) restores that built-in prompt.
+pub struct SummarizePromptScreen {
+    services: Arc<Services>,
+    input: Input,
+    orig: String,
+    note: Option<(String, bool)>,
+    discard_armed: bool,
+    scroll: usize,
+    follow: bool,
+    text_w: usize,
+    view_h: usize,
+    text_x: u16,
+    cursor_xy: Option<(u16, u16)>,
+    quit: bool,
+    discarded: bool,
+    status: Option<(String, bool)>,
+    body_rect: Rect,
+}
+
+impl SummarizePromptScreen {
+    pub fn new(services: Arc<Services>, cfg: &Input) -> SummarizePromptScreen {
+        let text = config::load_summarize_prompt_in(&services.root());
+        let mut input = Input::default();
+        input.copy_config(cfg);
+        input.set_autopair(false);
+        input.text = norm_text(&text);
+        input.cursor = 0;
+        input.enter_insert();
+        if input.vim_enabled() {
+            input.enter_normal();
+        }
+        let orig = input.text.clone();
+        SummarizePromptScreen {
+            services,
+            input,
+            orig,
+            note: None,
+            discard_armed: false,
+            scroll: 0,
+            follow: true,
+            text_w: 60,
+            view_h: 10,
+            text_x: 0,
+            cursor_xy: None,
+            quit: false,
+            discarded: false,
+            status: None,
+            body_rect: Rect::default(),
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.quit
+    }
+
+    pub fn exit(&self) -> SummarizePromptExit {
+        SummarizePromptExit {
+            discarded: self.discarded,
+            note: self.status.clone(),
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.input.text != self.orig
+    }
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        let area = f.area();
+        let theme = theme::current();
+        if area.width < 12 || area.height < 5 {
+            f.render_widget(
+                Paragraph::new("too small").style(Style::default().fg(theme.muted)),
+                area,
+            );
+            return;
+        }
+        let chunks = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(area);
+        let title = vec![
+            Span::styled(
+                " Summarize prompt",
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" / summarize-prompt.yaml", Style::default().fg(theme.muted)),
+        ];
+        let mut right = String::new();
+        if self.dirty() {
+            right.push_str("unsaved \u{b7} ");
+        }
+        right.push_str(
+            if self.input.text.trim() == crate::summary::DEFAULT_PROMPT {
+                "built-in default "
+            } else {
+                "custom "
+            },
+        );
+        render_status_line(
+            f,
+            chunks[0],
+            title,
+            Some(Span::styled(right, Style::default().fg(theme.muted))),
+        );
+
+        let body = chunks[2];
+        let inner = Rect::new(
+            body.x + 1,
+            body.y,
+            body.width.saturating_sub(2),
+            body.height,
+        );
+        self.body_rect = inner;
+        let live = self.input.command_live();
+        let view = live
+            .as_ref()
+            .and_then(|l| l.text.clone())
+            .unwrap_or_else(|| self.input.text.clone());
+        // No line-number gutter (unlike `/config`): the text starts at `inner.x`.
+        let text_w = inner.width as usize;
+        let view_h = inner.height as usize;
+        self.text_w = text_w;
+        self.view_h = view_h;
+        self.text_x = inner.x;
+        let view_chars: Vec<char> = view.chars().collect();
+        let cur = if live.is_some() {
+            0
+        } else {
+            self.input.cursor.min(view_chars.len())
+        };
+        let (rows, (crow, ccol), starts) = crate::ui::layout_input(&view, cur, text_w.max(1));
+        let total = rows.len();
+        let max_scroll = total.saturating_sub(view_h);
+        if self.follow && view_h > 0 {
+            if crow < self.scroll {
+                self.scroll = crow;
+            } else if crow >= self.scroll + view_h {
+                self.scroll = crow + 1 - view_h;
+            }
+        }
+        self.scroll = self.scroll.min(max_scroll);
+        let end = (self.scroll + view_h).min(total);
+        let sel = if live.is_some() {
+            None
+        } else {
+            self.input.selection()
+        };
+        let found = live.as_ref().map(|l| l.marks.clone()).unwrap_or_default();
+        let replacing = live.as_ref().is_some_and(|l| l.text.is_some());
+        let styles = text_styles(&view_chars);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        for r in self.scroll..end {
+            let start = starts[r];
+            lines.push(input_row_styled(
+                &rows[r],
+                start,
+                &view_chars,
+                &styles,
+                sel,
+                &found,
+                replacing,
+                &[],
+                &[],
+            ));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+        self.cursor_xy = if self.input.mode == Mode::Command {
+            None
+        } else {
+            Some((
+                self.text_x + ccol.min(text_w.saturating_sub(1)) as u16,
+                inner.y + (crow.saturating_sub(self.scroll)) as u16,
+            ))
+        };
+        if let Some((x, y)) = self.cursor_xy {
+            f.set_cursor_position((x, y));
+        } else if live.is_some() {
+            let used = self.input.command_text().chars().count();
+            f.set_cursor_position(((body.x + 1).saturating_add(used as u16), chunks[4].y));
+        }
+
+        let footer = chunks[4];
+        if self.input.mode == Mode::Command {
+            let cs: Vec<char> = self.input.command_text().chars().collect();
+            let keep = (area.width as usize).saturating_sub(2);
+            let shown: String = cs[cs.len().saturating_sub(keep)..].iter().collect();
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(":", Style::default().fg(theme.info)),
+                    Span::raw(shown),
+                ])),
+                footer,
+            );
+        } else if let Some((msg, err)) = &self.note {
+            let color = if *err { theme.error } else { theme.success };
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    format!(" {}", fit_cols(msg, area.width.saturating_sub(2) as usize)),
+                    Style::default().fg(color),
+                )),
+                footer,
+            );
+        } else {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            if self.input.vim_enabled() {
+                let (tag, color) = match self.input.mode {
+                    Mode::Insert => (" INSERT ", theme.success),
+                    Mode::Normal => (" NORMAL ", theme.special),
+                    Mode::Command => (" COMMAND ", theme.info),
+                    Mode::Visual => (" VISUAL ", theme.warning),
+                };
+                spans.push(Span::styled(
+                    tag,
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ));
+            }
+            let hint = if self.dirty() {
+                " {{user}}/{{char}}/{{words}} filled in \u{b7} Ctrl+S save \u{b7} :wq save & close \u{b7} :default built-in prompt \u{b7} Esc cancel "
+            } else {
+                " {{user}}/{{char}}/{{words}} filled in \u{b7} Ctrl+S save \u{b7} :wq save & close \u{b7} :default built-in prompt \u{b7} Esc close "
+            };
+            spans.push(Span::styled(hint, theme.hint_style()));
+            f.render_widget(Paragraph::new(Line::from(spans)), footer);
+        }
+    }
+
+    pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        match ev {
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
+            Event::Mouse(m) => self.on_mouse(m),
+            Event::Paste(s) => {
+                if self.input.mode == Mode::Command {
+                    return None;
+                }
+                let text = s.replace("\r\n", "\n").replace('\r', "\n");
+                self.input.paste_text(&text);
+                self.input.clamp_normal();
+                self.follow = true;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn on_mouse(&mut self, m: MouseEvent) -> Option<String> {
+        match m.kind {
+            MouseEventKind::ScrollUp => {
+                self.follow = false;
+                self.scroll = self.scroll.saturating_sub(3);
+                None
+            }
+            MouseEventKind::ScrollDown => {
+                self.follow = false;
+                self.scroll = self.scroll.saturating_add(3);
+                None
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let pos = Position::new(m.column, m.row);
+                if self.body_rect.contains(pos) {
+                    let row = self.scroll + (m.row - self.body_rect.y) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
+                    self.input.mouse_press(idx, m.column, m.row);
+                    if self.input.tap_move_cursor() {
+                        self.input.cursor = idx;
+                        self.input.cancel_pending();
+                        self.input.clamp_normal();
+                    }
+                    self.follow = true;
+                } else {
+                    // Pressing outside the text ends a released selection.
+                    self.input.clear_mouse_selection();
+                }
+                None
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let r = self.body_rect;
+                if r.width > 0 && r.height > 0 {
+                    let cy = m.row.clamp(r.y, r.y + r.height - 1);
+                    let row = self.scroll + (cy - r.y) as usize;
+                    let col = (m.column.saturating_sub(self.text_x)) as usize;
+                    let idx = crate::ui::index_at(&self.input.text, self.text_w.max(1), row, col);
+                    if self.input.mouse_drag(idx, m.column, m.row) {
+                        self.follow = true;
+                    }
+                }
+                None
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.input.mouse_release();
+                self.input.take_clipboard()
+            }
+            _ => None,
+        }
+    }
+
+    fn on_key(&mut self, k: KeyEvent) -> Option<String> {
+        if self.quit {
+            return None;
+        }
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        if ctrl && k.code == KeyCode::Char('c') {
+            self.quit = true;
+            return None;
+        }
+        if ctrl && k.code == KeyCode::Char('s') {
+            self.save(false);
+            return None;
+        }
+        self.note = None;
+        self.follow = true;
+        let was_armed = std::mem::replace(&mut self.discard_armed, false);
+        let width = self.text_w.max(1);
+        let page = self.view_h.saturating_sub(1).max(1);
+        let mut clip: Option<String> = None;
+        let mut write = false;
+        let mut quit_after = false;
+        let mut close = false;
+        let mode = self.input.mode;
+        let tab_spaces = self.input.mode == Mode::Insert;
+
+        if mode == Mode::Command {
+            match k.code {
+                KeyCode::Char('u') if ctrl => self.input.command_clear(),
+                KeyCode::Char('w') if ctrl => self.input.command_delete_word(),
+                KeyCode::Char(ch) if !ctrl && !alt => self.input.command_push(ch),
+                KeyCode::Backspace => self.input.command_backspace(),
+                KeyCode::Esc => self.input.cancel_command(),
+                KeyCode::Enter
+                    if matches!(self.input.command_text().trim(), "default" | "reset") =>
+                {
+                    self.reset_default();
+                }
+                KeyCode::Enter => match self.input.run_command() {
+                    Ok(msg) if !msg.is_empty() => self.note = Some((msg, false)),
+                    Ok(_) => {}
+                    Err(e) => self.note = Some((e, true)),
+                },
+                _ => {}
+            }
+            if self.input.take_write_req() {
+                write = true;
+            }
+            if self.input.take_quit_req() {
+                quit_after = true;
+            }
+            if let Some(force) = self.input.take_quit_only_req() {
+                if force || !self.dirty() {
+                    if force && self.dirty() {
+                        self.discarded = true;
+                    }
+                    quit_after = true;
+                } else {
+                    self.note = Some((
+                        "E37: No write since last change (add ! to override)".to_string(),
+                        true,
+                    ));
+                }
+            }
+        } else if matches!(mode, Mode::Normal | Mode::Visual)
+            && !ctrl
+            && !alt
+            && matches!(k.code, KeyCode::Char(_))
+        {
+            if let KeyCode::Char(ch) = k.code {
+                self.input.normal_key(ch, width);
+                clip = self.input.take_clipboard();
+            }
+        } else if matches!(mode, Mode::Normal | Mode::Visual)
+            && ctrl
+            && !alt
+            && matches!(k.code, KeyCode::Char('u') | KeyCode::Char('d'))
+        {
+            let dir = if k.code == KeyCode::Char('u') { -1 } else { 1 };
+            self.input.move_rows(dir, (self.view_h / 2).max(1), width);
+        } else {
+            match k.code {
+                KeyCode::Esc => match mode {
+                    Mode::Visual => self.input.exit_visual(),
+                    Mode::Insert if self.input.vim_enabled() => self.input.enter_normal(),
+                    _ => {
+                        self.input.cancel_pending();
+                        if self.dirty() && !was_armed {
+                            self.discard_armed = true;
+                            self.note = Some((
+                                "unsaved changes: Esc again discards, Ctrl+S saves".to_string(),
+                                true,
+                            ));
+                        } else {
+                            close = true;
+                        }
+                    }
+                },
+                KeyCode::Enter => match mode {
+                    Mode::Insert => self.input.insert_char('\n'),
+                    Mode::Normal => {
+                        self.input.cursor = crate::ui::vertical_target(
+                            &self.input.text,
+                            self.input.cursor,
+                            width,
+                            1,
+                        );
+                    }
+                    _ => {}
+                },
+                KeyCode::Backspace => self.input.backspace(),
+                KeyCode::Delete => self.input.delete(),
+                KeyCode::Left if alt && !ctrl => self.input.word_left(width),
+                KeyCode::Right if alt && !ctrl => self.input.word_right(width),
+                KeyCode::Left => self.input.left(),
+                KeyCode::Right => self.input.right(),
+                KeyCode::Up => {
+                    self.input.cursor =
+                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, -1);
+                }
+                KeyCode::Down => {
+                    self.input.cursor =
+                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, 1);
+                }
+                KeyCode::Home => self.input.home(),
+                KeyCode::End => self.input.end(),
+                KeyCode::PageUp => {
+                    for _ in 0..page {
+                        self.input.cursor = crate::ui::vertical_target(
+                            &self.input.text,
+                            self.input.cursor,
+                            width,
+                            -1,
+                        );
+                    }
+                }
+                KeyCode::PageDown => {
+                    for _ in 0..page {
+                        self.input.cursor = crate::ui::vertical_target(
+                            &self.input.text,
+                            self.input.cursor,
+                            width,
+                            1,
+                        );
+                    }
+                }
+                KeyCode::Tab if tab_spaces && !ctrl && !alt => {
+                    self.input.insert_char(' ');
+                    self.input.insert_char(' ');
+                }
+                KeyCode::Char('a') if ctrl => self.input.home(),
+                KeyCode::Char('e') if ctrl => self.input.end(),
+                KeyCode::Char('w') if ctrl => self.input.delete_word_back(),
+                KeyCode::Char(ch) if (!ctrl && !alt) || (ctrl && alt) => self.input.type_char(ch),
+                _ => {}
+            }
+        }
+        self.input.clamp_normal();
+        if close || quit_after {
+            if close {
+                self.discarded = self.dirty();
+                if self.discarded {
+                    self.status = Some(("summarize prompt: changes discarded".to_string(), false));
+                }
+            }
+            self.quit = true;
+        }
+        if write {
+            self.save(quit_after);
+        }
+        clip
+    }
+
+    /// `:default` (or `:reset`): replace the text with the built-in prompt.
+    fn reset_default(&mut self) {
+        self.input.cancel_command();
+        self.input.text = crate::summary::DEFAULT_PROMPT.to_string();
+        self.input.cursor = 0;
+        self.input.clamp_normal();
+        self.discard_armed = false;
+        self.note = Some((
+            "built-in default restored (Ctrl+S saves)".to_string(),
+            false,
+        ));
+    }
+
+    fn save(&mut self, close: bool) {
+        // Saving an empty text restores (and shows) the built-in prompt.
+        let trimmed = self.input.text.trim();
+        let text = if trimmed.is_empty() {
+            crate::summary::DEFAULT_PROMPT.to_string()
+        } else {
+            trimmed.to_string()
+        };
+        if let Err(e) = config::save_summarize_prompt_in(&self.services.root(), &text) {
+            let msg = format!("not saved: {:#}", e);
+            self.note = Some((msg.clone(), true));
+            self.status = Some((msg, true));
+            return;
+        }
+        if self.input.text.trim().is_empty() {
+            self.input.text = crate::summary::DEFAULT_PROMPT.to_string();
+            self.input.cursor = 0;
+            self.input.clamp_normal();
+        }
+        self.orig = self.input.text.clone();
+        self.discard_armed = false;
+        let msg = if text == crate::summary::DEFAULT_PROMPT {
+            "summarize prompt saved (the built-in default)".to_string()
+        } else {
+            "summarize prompt saved".to_string()
+        };
+        self.note = Some((msg.clone(), false));
+        self.status = Some((msg, false));
+        if close {
+            self.quit = true;
+        }
+    }
+}
+
 // ----------------------------------------------------------------- /config
 
 pub struct ConfigExit {
@@ -2725,5 +3257,72 @@ mod tests {
         assert_eq!(status, "embeddings on \u{b7} memory off ");
         assert!(info[0].contains("Memory is off"), "{info:?}");
         assert!(info[1].contains("turn Memory on"), "{info:?}");
+    }
+
+    #[tokio::test]
+    async fn summarize_prompt_is_a_plain_editor_without_line_numbers() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-summarize-prompt-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let services = Arc::new(Services::new().expect("services"));
+        services.set_root(crate::config::StorageRoot::for_root(dir.clone()));
+        let mut screen = SummarizePromptScreen::new(services.clone(), &Input::default());
+
+        // Opens straight on the built-in prompt text (nothing saved yet)…
+        assert_eq!(screen.input.text, crate::summary::DEFAULT_PROMPT);
+        // …drawn as the text itself, starting at the left edge: no gutter.
+        let backend = ratatui::backend::TestBackend::new(100, 24);
+        let mut term = ratatui::Terminal::new(backend).expect("terminal");
+        term.draw(|f| screen.draw(f)).expect("draw");
+        let buf = term.backend().buffer().clone();
+        assert_eq!(buf[(0, 2)].symbol(), " ");
+        assert_eq!(buf[(1, 2)].symbol(), "Y");
+        let first_row: String = (0..60).map(|x| buf[(x, 2)].symbol()).collect();
+        assert!(
+            first_row.contains("You are the archivist"),
+            "{first_row:?} has no line number in front of the text"
+        );
+
+        // Ctrl+S writes the edited text to summarize-prompt.yaml.
+        screen.input.text = "Custom {{words}} prompt".to_string();
+        screen
+            .on_event(Event::Key(KeyEvent::new(
+                KeyCode::Char('s'),
+                KeyModifiers::CONTROL,
+            )))
+            .await;
+        let yaml = std::fs::read_to_string(dir.join("summarize-prompt.yaml")).expect("saved yaml");
+        assert!(yaml.contains("Custom {{words}} prompt"), "{yaml}");
+        assert_eq!(
+            config::load_summarize_prompt_in(&services.root()),
+            "Custom {{words}} prompt"
+        );
+        assert!(!screen.dirty());
+
+        // `:default` puts the built-in prompt back.
+        screen.input.text = "mine".to_string();
+        for code in [KeyCode::Char(':'), KeyCode::Char('d')] {
+            screen
+                .on_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+                .await;
+        }
+        for c in "efault".chars() {
+            screen
+                .on_event(Event::Key(KeyEvent::new(
+                    KeyCode::Char(c),
+                    KeyModifiers::NONE,
+                )))
+                .await;
+        }
+        screen
+            .on_event(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            )))
+            .await;
+        assert_eq!(screen.input.text, crate::summary::DEFAULT_PROMPT);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

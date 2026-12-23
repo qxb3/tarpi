@@ -104,6 +104,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | `/continue` | keep writing the last reply |
 | `/undo [n]` | delete the last message, or the last n |
 | `/summarize` | summary of the chat as a new branch |
+| `/summarize-prompt` (`/summ-prompt`) | edit the prompt `/summarize` sends |
 | `/deletebranch` | delete the branch that is showing |
 | `/new`, `/newchat` | new chat / replace this chat |
 | `/one-shot` | lock this chat permanently |
@@ -166,6 +167,7 @@ api.yaml               backend connections
 formatting.yaml        context and instruct templates
 system-prompt.jsonl    system prompts
 vector-memory.yaml     vector memory settings (/memory)
+summarize-prompt.yaml  the prompt /summarize sends (/summarize-prompt)
 persona/               personas
 characters/            Name.png / Name.json
 lorebooks/             lorebooks

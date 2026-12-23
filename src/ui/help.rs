@@ -172,6 +172,10 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "write a summary branch of the conversation",
                 ),
                 entry(
+                    "/summarize-prompt (/summ-prompt)",
+                    "edit the prompt /summarize sends (:default restores the built-in one)",
+                ),
+                entry(
                     "/search [text]",
                     "find text in this chat; Enter jumps to a message",
                 ),

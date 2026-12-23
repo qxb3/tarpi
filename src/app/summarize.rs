@@ -79,7 +79,11 @@ impl App {
             return;
         };
         let pt = summary::pass_target(target, pass, passes);
+        // The prompt `/summarize-prompt` saved (the built-in default until
+        // then); re-read per pass, like the other settings files.
+        let template = crate::config::load_summarize_prompt_in(&self.runtime.services.root());
         let body = summary::body(
+            &template,
             self.runtime.config.user_name(),
             &self.chat_session.character.name,
             &part,

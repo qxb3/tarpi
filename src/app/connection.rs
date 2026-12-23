@@ -192,6 +192,22 @@ impl App {
         }
     }
 
+    /// The `/summarize-prompt` screen closed: the prompt is re-read from
+    /// `summarize-prompt.yaml` by every `/summarize` pass, so a saved one
+    /// applies to the next run (and only there).
+    pub fn summarize_prompt_closed(
+        &mut self,
+        exit: crate::edittui::SummarizePromptExit,
+        rows: u16,
+    ) {
+        self.on_resize(rows);
+        if let Some((msg, err)) = exit.note {
+            self.set_status(msg, err);
+        } else if exit.discarded {
+            self.set_status("summarize prompt: changes discarded", false);
+        }
+    }
+
     /// The `/config` screen closed: apply any saved configuration right away.
     pub fn config_closed(&mut self, exit: crate::edittui::ConfigExit, rows: u16) {
         self.on_resize(rows);

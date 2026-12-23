@@ -105,6 +105,7 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/continue` or `/c` | Keep writing the last reply. |
 | `/undo [n]` or `/u [n]` | Delete the last message, or the last `n`. Stops at the first message of a branched chat. |
 | `/summarize` or `/summ` | Write a summary of the chat as a new branch (see [Summarizing a long chat](#summarizing-a-long-chat)). |
+| `/summarize-prompt` or `/summ-prompt` | Edit, in a full-screen window, the instructions `/summarize` sends (`{{user}}`, `{{char}}` and `{{words}}` are filled in per request; the chat itself is added below). Opens on the built-in prompt until one is saved to `summarize-prompt.yaml`; `:default` in the editor (or saving an empty text) restores that default, Ctrl+S saves. |
 | `/deletebranch` or `/db` | Delete the branch that is showing. |
 | `/one-shot` | **Lock this chat for good.** No editing, `/undo`, regenerating, `/continue`, swipes (greeting switching too) or summary branches. Asks you to type `/one-shot` a second time; anything else cancels. A grey `ONE SHOT MODE` tag stays at the start of the status row. A reply being written can't be stopped (no Esc, no Stop button; `/quit`, `/chats` and `/chars` wait until it is done). You can still send new messages. Stored in the chat file (`tarpi_one_shot`). **No command undoes it.** |
 | `/help` or `/h` | Every key and command. F1 does the same. |
@@ -760,6 +761,8 @@ Saving refuses to overwrite a file another terminal changed in the meantime (`ch
 
 `/summarize` reads the whole chat and writes an in-depth summary: who is who and how they relate, events in order, every fact the story may depend on (names, places, objects, injuries, promises, secrets, decisions, feelings), what was said that matters, open plot threads, and the current situation in the last paragraph. The original chat is kept untouched.
 
+The instructions it sends are yours to edit: `/summarize-prompt` (`/summ-prompt`) opens a full-screen editor on them — the built-in prompt until you save your own to `summarize-prompt.yaml` (shared by `serve` / `connect` like the other `system` files; deleting the file restores the default). `{{user}}`, `{{char}}` and `{{words}}` are filled in per request (the word count follows the size aimed for), and the chat part — plus, on later passes of a long chat, the summary so far and the merge instruction — is still added below your text, so the text to summarize is always sent. Type `:default` in the editor (or save an empty text) to restore the built-in prompt, Ctrl+S to save.
+
 A summary branch is a separate view next to swipes and greetings. Every `/summarize` adds a new one:
 
 - **branch 1** is the actual conversation.
@@ -873,7 +876,7 @@ sync:
 | `chat` | `chats/`, `characters/`, `lorebooks/`, `persona/` | the chats and everything they're made of, together |
 | `api` | `api.yaml` | a client can keep its own with `--local-api`; API keys are cleaned by default (`clean_api_keys`) and local keys stay per device |
 | `formatting` | `formatting.yaml` | the client then reads and writes the shared copy |
-| `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml` | system prompts, vector memory and embedding connection settings (local `.m2v` files are per-device) |
+| `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`, `summarize-prompt.yaml` | system prompts, vector memory, embedding connection settings and the `/summarize` prompt (local `.m2v` files are per-device) |
 | `config` | `config.yaml` | the client reads the shared settings once connected (its own `sync:` provider block still comes from its own file); Git stores the shared config without the machine-local `sync:` block and keeps the local block when pulling |
 | `preset` | `presets/*.json` | RP preset files; the active preset is per machine and never shared |
 

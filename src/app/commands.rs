@@ -277,6 +277,15 @@ impl App {
                     self.chat_session.input.clear();
                     self.summarize().await;
                 }
+                "summarize-prompt" | "summ-prompt" => {
+                    // Editing the prompt mid-summary would change the later
+                    // passes of the run already under way.
+                    if self.still_generating() {
+                        return;
+                    }
+                    self.chat_session.input.clear();
+                    self.runtime.open_summarize_prompt = true;
+                }
                 _ => {
                     known = false;
                     self.set_status(format!("unknown command /{} (try /help)", head), true);
