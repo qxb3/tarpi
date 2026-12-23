@@ -1483,8 +1483,22 @@ async fn run_tui(
     Ok(())
 }
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The runtime is shut down explicitly with a timeout instead of being
+    // dropped: dropping it waits for every still-running blocking task
+    // (a detached git round, a hung clipboard helper, …), which made exit
+    // hang after the screen closed when sync work was in flight.
+    // `shutdown_timeout` bounds that wait; anything still running then is
+    // left to die with the process.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    result
+}
+
+async fn run() -> Result<()> {
     let mut cli = Cli::parse();
     // The commands have their own arguments and `--help`: each module reads
     // them again from the command line. Everything else is the chat CLI.
@@ -1562,13 +1576,13 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Optional Git storage provider: sync at startup and keep it in step in
-    // the background (including alongside a `connect --use server` copy when
-    // both providers are configured; the shared round lock orders them).
-    // Started only after `-l` above, which exits without syncing. A device
-    // that has synced before defers its first round to the background
-    // session; a fresh one pulls here, before any default card is made.
-    if git_session.is_none() {
+    // Optional Git storage provider, alongside a `connect --use server`
+    // copy when both providers are configured (the shared round lock
+    // orders them): the background session starts only for connect runs —
+    // `connect --use git` already brought its own session above, and a
+    // plain `tarpi` never starts one, so an ordinary session never syncs
+    // in the background and quitting it never waits on the network.
+    if git_session.is_none() && sync_session.is_some() {
         match gitsync::start_session(services.clone(), &cfg, false, false).await {
             Ok(s) => git_session = s,
             Err(e) => eprintln!("tarpi: git sync: {:#}", e),

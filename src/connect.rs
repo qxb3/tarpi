@@ -944,15 +944,22 @@ impl Session {
         }
         {
             let mut c = self.client.lock().await;
-            match c.cycle().await {
-                Ok(s) => {
+            // Bounded like the git session's finish: a hung server must not
+            // stall the exit (the cycle is a plain async future, so the
+            // timeout drops it).
+            match tokio::time::timeout(Duration::from_secs(15), c.cycle()).await {
+                Ok(Ok(s)) => {
                     if let Some(t) = s.describe() {
                         self.services.report(format!("synced on quit: {}", t));
                     }
                 }
-                Err(e) => eprintln!(
+                Ok(Err(e)) => eprintln!(
                     "tarpi: the last sync with {} failed: {:#}\n(your changes are kept here and are sent next time you connect)",
                     c.addr, e
+                ),
+                Err(_) => eprintln!(
+                    "tarpi: the last sync with {} timed out\n(your changes are kept here and are sent next time you connect)",
+                    c.addr
                 ),
             }
         }
@@ -965,7 +972,7 @@ impl Session {
         while !self.reporter.is_finished() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        self.rpc.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.rpc.close()).await;
     }
 }
 

@@ -228,7 +228,13 @@ impl Session {
         }
         let aborted = self.tasks.len();
         self.tasks.abort_all();
-        while self.tasks.join_next().await.is_some() {}
+        // Bounded even here: an aborted task stuck somewhere uncooperative
+        // must not stall shutdown (the runtime's own shutdown timeout is
+        // the backstop, but drain should not rely on it alone).
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while self.tasks.join_next().await.is_some() {}
+        })
+        .await;
         aborted
     }
 }

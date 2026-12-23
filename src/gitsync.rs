@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -480,6 +481,12 @@ pub struct GitClient {
     last_check: Option<Instant>,
     /// Digest of the local files as of the last successful round.
     last_round_digest: Option<u64>,
+    /// Set by `Session::finish` (shared with the session) to stop a round
+    /// in flight: `wait_child_timeout` kills the current git child when it
+    /// flips, and `cycle_mode` returns at once. This is what bounds exit:
+    /// a blocking git task detached by a timeout would otherwise keep the
+    /// process alive at runtime shutdown.
+    cancel: Arc<AtomicBool>,
 }
 
 /// Per-command git timeout: network operations get a shorter bound than
@@ -501,6 +508,7 @@ fn wait_child_timeout(
     input: Option<&[u8]>,
     timeout: Duration,
     what: &str,
+    cancel: &AtomicBool,
 ) -> Result<Output> {
     fn drain<R: Read + Send + 'static>(mut r: R) -> std::sync::mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -524,6 +532,11 @@ fn wait_child_timeout(
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    bail!("git {what} cancelled");
+                }
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -670,6 +683,7 @@ impl GitClient {
             allow_recent_skip: false,
             last_check: None,
             last_round_digest: None,
+            cancel: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -732,6 +746,7 @@ impl GitClient {
             input,
             git_timeout(args),
             args.first().copied().unwrap_or(""),
+            &self.cancel,
         )
     }
 
@@ -1372,6 +1387,11 @@ impl GitClient {
     }
 
     pub fn cycle_mode(&mut self, mode: SyncMode) -> Result<Stats> {
+        // Cancelled (session finishing past its deadline): report nothing
+        // done instead of starting another round.
+        if self.cancel.load(Ordering::Relaxed) {
+            return Ok(Stats::default());
+        }
         // Ordinary sessions only: nothing changed locally and the remote
         // was confirmed moments ago — a fresh network round trip would
         // learn nothing new.
@@ -1413,17 +1433,6 @@ impl GitClient {
 
     pub fn cycle(&mut self) -> Result<Stats> {
         self.cycle_mode(SyncMode::Once)
-    }
-
-    /// One round, unless the last successful round already synced exactly
-    /// what's on disk now (the quit path: no local change, no network).
-    pub fn cycle_if_changed(&mut self) -> Result<Stats> {
-        if let Some(d) = self.last_round_digest {
-            if self.digest_now() == d {
-                return Ok(Stats::default());
-            }
-        }
-        self.cycle()
     }
 
     fn round(&mut self, mode: SyncMode) -> Result<(Stats, bool)> {
@@ -1886,36 +1895,34 @@ pub fn status_text(gc: &GitSyncConfig, cache_dir: &Path) -> String {
 pub struct Session {
     client: Arc<Mutex<GitClient>>,
     task: tokio::task::AbortHandle,
+    /// Shared with the client: set on finish, so a round in flight stops
+    /// (its current git child is killed) instead of outliving the exit.
+    cancel: Arc<AtomicBool>,
 }
 
 impl Session {
-    /// Stop the background loop and attempt one final round (after the chat
-    /// screen closes, so an error may be printed). A round in flight is
-    /// waited out (blocking git work can't be cancelled), but if it synced
-    /// exactly what's on disk now, no second round runs. The whole finish
-    /// is time-bounded so a hung remote can't stall the exit for minutes;
-    /// unsynced changes stay local for the next launch.
+    /// Stop the background loop and return at once — deliberately **no
+    /// final round on quit**. The loop already syncs continuously while
+    /// the chat runs (debounced after saves, plus the periodic timer), so
+    /// a final round at exit would only re-sync what is already synced,
+    /// or force the deferred first round of a just-started session to
+    /// happen at quit for no reason. Anything unsynced (the last
+    /// seconds' changes, or a round cancelled here) stays local and goes
+    /// out at the next session's first round.
+    ///
+    /// A round in flight when this runs is cancelled (its current git
+    /// child is killed, a queued round returns at once on the lock), and
+    /// finish waits briefly — bounded — for the client lock to come free,
+    /// so no detached blocking work outlives the process exit.
     pub async fn finish(self) {
         self.task.abort();
-        let c = self.client.clone();
-        let res = tokio::time::timeout(
-            Duration::from_secs(15),
-            tokio::task::spawn_blocking(move || {
-                let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-                g.cycle_if_changed()
-            }),
-        )
-        .await;
-        match res {
-            Ok(Ok(Ok(_))) => {}
-            Ok(Ok(Err(e))) => eprintln!(
-                "tarpi: the last git sync failed: {:#}\n(your changes are kept here and are sent next time)",
-                e
-            ),
-            Ok(Err(e)) => eprintln!("tarpi: the last git sync task failed: {}", e),
-            Err(_) => eprintln!(
-                "tarpi: the last git sync timed out\n(your changes are kept here and are sent next time)"
-            ),
+        self.cancel.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if self.client.try_lock().is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 }
@@ -1955,6 +1962,8 @@ pub async fn start_session(
     // Ordinary sessions may skip a just-checked remote; strict sessions
     // (`tarpi connect --use git`) always do the network round.
     opened.allow_recent_skip = !strict_initial;
+    let cancel = Arc::new(AtomicBool::new(false));
+    opened.cancel = cancel.clone();
     // A device that has never synced must pull before its local data is
     // trusted (blocking, as before). A previously-synced device opens on
     // its local copy and defers the first round to the background loop,
@@ -2076,7 +2085,11 @@ pub async fn start_session(
         })
         .expect("git sync runs on the tokio runtime");
 
-    Ok(Some(Session { client, task }))
+    Ok(Some(Session {
+        client,
+        task,
+        cancel,
+    }))
 }
 
 /// Parse/execute `tarpi git-sync [...]`.
@@ -3357,11 +3370,13 @@ mod tests {
         };
         // Hung child: killed at the deadline, error says timed out.
         let start = Instant::now();
+        let no_cancel = AtomicBool::new(false);
         let err = wait_child_timeout(
             spawn("sleep", &["10"]),
             None,
             Duration::from_millis(150),
             "sleep",
+            &no_cancel,
         )
         .unwrap_err()
         .to_string();
@@ -3372,8 +3387,14 @@ mod tests {
             start.elapsed()
         );
         // Fast child: output captured normally.
-        let out = wait_child_timeout(spawn("echo", &["hi"]), None, Duration::from_secs(5), "echo")
-            .unwrap();
+        let out = wait_child_timeout(
+            spawn("echo", &["hi"]),
+            None,
+            Duration::from_secs(5),
+            "echo",
+            &no_cancel,
+        )
+        .unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
         // Stdin is fed while stdout drains.
@@ -3382,9 +3403,69 @@ mod tests {
             Some(b"abc"),
             Duration::from_secs(5),
             "cat",
+            &no_cancel,
         )
         .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "abc");
+        // Cancellation kills a hung child at once (the exit path sets this
+        // when the final-round deadline passes).
+        let cancel = Arc::new(AtomicBool::new(false));
+        let setter = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            setter.store(true, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        let err = wait_child_timeout(
+            spawn("sleep", &["10"]),
+            None,
+            Duration::from_secs(60),
+            "sleep",
+            &cancel,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn session_finish_stops_without_pushing_a_final_round() {
+        let (base, remote) = make_remote("finish");
+        let root = base.join("tarpi");
+        let mut g = gc("unused");
+        g.items = Some(vec!["api".into()]);
+        write_root_file(&root, "api.yaml", "active: one\n", 1_700_000_000_000);
+        let mut c = open_client(&base, &root, &remote, &g);
+        c.cycle().unwrap();
+        let tip = git_plain(&["rev-parse", "refs/heads/main"], &remote);
+        // A later local change is pending, but quitting must not push it:
+        // finish only cancels and returns (it goes out next session).
+        write_root_file(&root, "api.yaml", "active: two\n", 1_700_000_001_000);
+        let cancel = c.cancel.clone();
+        let session = Session {
+            client: Arc::new(Mutex::new(c)),
+            task: tokio::spawn(async {}).abort_handle(),
+            cancel: cancel.clone(),
+        };
+        let start = Instant::now();
+        session.finish().await;
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(cancel.load(Ordering::Relaxed), "finish cancels the client");
+        assert_eq!(
+            git_plain(&["rev-parse", "refs/heads/main"], &remote),
+            tip,
+            "nothing was pushed on quit"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -3402,24 +3483,15 @@ mod tests {
     }
 
     #[test]
-    fn cycle_if_changed_skips_when_digest_is_synced() {
-        let (base, remote) = make_remote("ifchanged");
+    fn a_cancelled_client_skips_its_round() {
+        let (base, remote) = make_remote("cancelled");
         let root = base.join("tarpi");
         let mut g = gc("unused");
         g.items = Some(vec!["api".into()]);
-        write_root_file(&root, "api.yaml", "active: one\n", 1_700_000_000_000);
+        write_root_file(&root, "api.yaml", "active: three\n", 1_700_000_002_000);
         let mut c = open_client(&base, &root, &remote, &g);
-        c.cycle().unwrap();
-        let tip1 = git_plain(&["rev-parse", "refs/heads/main"], &remote);
-        // Nothing changed since the successful round: no network round.
-        let s = c.cycle_if_changed().unwrap();
-        assert_eq!(s, Stats::default(), "{s:?}");
-        assert_eq!(git_plain(&["rev-parse", "refs/heads/main"], &remote), tip1);
-        // A local change is picked up again.
-        write_root_file(&root, "api.yaml", "active: two\n", 1_700_000_001_000);
-        let s = c.cycle_if_changed().unwrap();
-        assert_eq!(s.pushed, 1, "{s:?}");
-        assert_ne!(git_plain(&["rev-parse", "refs/heads/main"], &remote), tip1);
+        c.cancel.store(true, Ordering::Relaxed);
+        assert_eq!(c.cycle().unwrap(), Stats::default());
         let _ = std::fs::remove_dir_all(&base);
     }
 
