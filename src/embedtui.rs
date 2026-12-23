@@ -15,7 +15,9 @@
 use crate::embeddings::{
     self, ConnectionKind, EmbeddingConfig, EmbeddingConnection, EmbeddingProbe,
 };
-use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
+use crate::fmttui::{
+    draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit, NumericKind,
+};
 use crate::input::{Input, Mode};
 use crate::theme;
 use crate::tui::keep_row_visible;
@@ -1054,6 +1056,11 @@ impl Tui {
             | Field::MemConn => return,
         };
         let mut m = MultiEdit::open(&self.cfg, text, true);
+        // The numeric fields here (Percents, results, timeouts) are whole
+        // numbers, 0 or more: digits only.
+        if numeric_field(f) {
+            m.set_numeric(Some(NumericKind::UnsignedInt));
+        }
         // A connection field in the Edit-connection modal opens ready to
         // type even with the vim modes on (like /api's text fields):
         // INSERT mode with the cursor at the very end, instead of the

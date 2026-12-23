@@ -6,7 +6,9 @@
 //! connection needs no changes here.
 
 use crate::conn::{self, Connection, Info, ModelEntry, ModelListKey, ParamDef, ParamKind, Store};
-use crate::fmttui::{draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit};
+use crate::fmttui::{
+    draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit, NumericKind,
+};
 use crate::input::{Input, Mode};
 use crate::modelpick::{ModelOutcome, ModelPicker, ModelUpdate, ModelsMsg};
 use crate::services::Services;
@@ -1015,22 +1017,25 @@ impl Tui {
         if matches!(row, Row::Url) && self.conn().is_some_and(|c| address_locked(&c.kind)) {
             return;
         }
-        let (title, text, single) = match row {
+        let (title, text, single, numeric) = match row {
             Row::Header(_) | Row::Blank => return,
             Row::Name => (
                 "Name".to_string(),
                 self.conn().map(|c| c.name.clone()).unwrap_or_default(),
                 true,
+                None,
             ),
             Row::Url => (
                 "Address".to_string(),
                 self.conn().map(|c| c.url.clone()).unwrap_or_default(),
                 true,
+                None,
             ),
             Row::Key => (
                 "API key".to_string(),
                 self.conn().map(|c| c.api_key.clone()).unwrap_or_default(),
                 true,
+                None,
             ),
             Row::Param(i) => {
                 let Some(d) = self.defs.get(i).copied() else {
@@ -1053,10 +1058,27 @@ impl Tui {
                 // JSON/grammar values are edited multi-line (Ctrl+S
                 // accepts); everything else is a one-line field.
                 let single = !matches!(d.key, "extra_body" | "grammar");
-                (d.label.to_string(), d.format(&v), single)
+                // Number-only params take digits only: a plain `Number`
+                // is a signed whole number (a seed may be -1); a slider
+                // is a decimal when its step is ("0.05"), a whole number
+                // when it is not, and signed when its range goes below 0.
+                let numeric = match d.kind {
+                    ParamKind::Number { .. } => Some(NumericKind::SignedInt),
+                    ParamKind::Slider { min, .. } if d.is_int() => Some(if min < 0.0 {
+                        NumericKind::SignedInt
+                    } else {
+                        NumericKind::UnsignedInt
+                    }),
+                    ParamKind::Slider { min, .. } => {
+                        Some(NumericKind::Decimal { signed: min < 0.0 })
+                    }
+                    _ => None,
+                };
+                (d.label.to_string(), d.format(&v), single, numeric)
             }
         };
         let mut edit = MultiEdit::open(&self.edit_cfg, text, single);
+        edit.set_numeric(numeric);
         // Quick-edit feel: typing starts immediately at the end, like the
         // old footer editor (vim is one Esc/qq away inside the modal).
         edit.input.cursor = edit.input.len_chars();
@@ -1622,6 +1644,7 @@ impl Tui {
                         })
                         .collect();
                     edit.input.paste_text(&one);
+                    edit.sanitize_numeric();
                 } else {
                     edit.input.paste_text(&text);
                 }

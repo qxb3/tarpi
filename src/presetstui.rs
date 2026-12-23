@@ -8,7 +8,7 @@
 use crate::app::{PresetScreen, PresetScreenKind};
 use crate::cardedit::{NAMES_BEHAVIOR, ON_OFF};
 use crate::conn::Provider;
-use crate::fmttui::{draw_multi, multi_edit_key, EditEnd, MultiEdit};
+use crate::fmttui::{draw_multi, multi_edit_key, EditEnd, MultiEdit, NumericKind};
 use crate::input::{Input, Mode};
 use crate::preset;
 use crate::services::Services;
@@ -624,6 +624,7 @@ impl PresetsScreen {
                             .filter(|c| !c.is_control())
                             .collect();
                         tb.m.input.paste_text(&one);
+                        tb.m.sanitize_numeric();
                     } else {
                         tb.m.input.paste_text(&text);
                     }
@@ -1135,6 +1136,13 @@ impl PresetsScreen {
             }
         };
         let mut m = MultiEdit::open(&self.t.cfg, text.clone(), single);
+        // Block injection depth is a whole number, 0 or more; injection
+        // order may go negative. Both are digits only (plus order's `-`).
+        m.set_numeric(match target {
+            EditTarget::Block(BlockField::Depth) => Some(NumericKind::UnsignedInt),
+            EditTarget::Block(BlockField::Order) => Some(NumericKind::SignedInt),
+            _ => None,
+        });
         m.hint = Some(if single {
             "Enter accept  Esc cancel"
         } else {

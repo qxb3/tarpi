@@ -20,6 +20,7 @@
 use crate::app::SpellMenu;
 use crate::fmttui::{
     draw_multi, draw_multi_marked, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit,
+    NumericKind,
 };
 use crate::input::{Input, Mode};
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
@@ -978,6 +979,15 @@ impl Tui {
 
     fn start_edit(&mut self, target: Target, text: String, single: bool, hint: &'static str) {
         let mut m = MultiEdit::open(&self.cfg, text, single);
+        // Number windows (scan depth, token budget, entry depth/order)
+        // take digits only — a leading `-` only where the number may be
+        // negative (entry order). `numeric_target` is the same ruling the
+        // paste/accept cleaning below already used.
+        m.set_numeric(match numeric_target(target) {
+            Some(true) => Some(NumericKind::SignedInt),
+            Some(false) => Some(NumericKind::UnsignedInt),
+            None => None,
+        });
         m.hint = Some(hint);
         // A window that starts empty (a name, a path) is for typing.
         if matches!(target, Target::NewBook | Target::ExportPath(_)) {

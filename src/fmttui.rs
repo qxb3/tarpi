@@ -57,10 +57,72 @@ enum Modal {
 /// motion works (when `vim.enabled`). The story string has real line breaks;
 /// the other texts are one line (`single`) and the window is only as big as
 /// the text needs.
+/// What a number-only text window accepts: plain digits, digits with an
+/// optional leading `-`, or a decimal (`digits`, one `.` — a typed `,` is
+/// read as the decimal point — and an optional leading `-`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NumericKind {
+    UnsignedInt,
+    SignedInt,
+    Decimal { signed: bool },
+}
+
+impl NumericKind {
+    fn allows_sign(self) -> bool {
+        match self {
+            NumericKind::UnsignedInt => false,
+            NumericKind::SignedInt => true,
+            NumericKind::Decimal { signed } => signed,
+        }
+    }
+
+    fn is_decimal(self) -> bool {
+        matches!(self, NumericKind::Decimal { .. })
+    }
+}
+
+/// `text` with everything a number of `kind` cannot hold removed, and
+/// `cursor` (a char index) mapped onto the surviving characters before it:
+/// digits always survive, `-` only as the first surviving character of a
+/// signed kind, and `.`/`,` only once, as `.`, in a decimal kind.
+pub(crate) fn sanitize_numeric_text(
+    text: &str,
+    kind: NumericKind,
+    cursor: usize,
+) -> (String, usize) {
+    let mut out = String::new();
+    let mut kept_before = 0usize;
+    let mut seen_dot = false;
+    for (i, c) in text.chars().enumerate() {
+        let keep = match c {
+            '0'..='9' => true,
+            '-' => kind.allows_sign() && out.is_empty(),
+            '.' | ',' => kind.is_decimal() && !seen_dot,
+            _ => false,
+        };
+        if keep {
+            if c == '.' || c == ',' {
+                seen_dot = true;
+                out.push('.');
+            } else {
+                out.push(c);
+            }
+            if i < cursor {
+                kept_before += 1;
+            }
+        }
+    }
+    (out, kept_before)
+}
+
 pub(crate) struct MultiEdit {
     pub(crate) input: Input,
     /// A one-line setting: Enter accepts, a line break is typed as `\n`.
     pub(crate) single: bool,
+    /// A number-only window (`None` for ordinary text): every key and paste
+    /// is cleaned to this kind in `multi_edit_key`/`sanitize_numeric`, so a
+    /// letter can never stay in the text (see `set_numeric`).
+    pub(crate) numeric: Option<NumericKind>,
     /// The text when the window opened (Esc asks before dropping a change).
     orig: String,
     /// First visible row (`draw_multi` keeps the cursor in view while
@@ -132,6 +194,7 @@ impl MultiEdit {
         MultiEdit {
             input,
             single,
+            numeric: None,
             orig: text,
             scroll: 0,
             follow: true,
@@ -144,6 +207,28 @@ impl MultiEdit {
             hint: None,
             clipboard: None,
         }
+    }
+
+    /// Make this a number-only window of `kind` (or plain text with `None`),
+    /// cleaning the opening text at once. Callers set it right after `open`.
+    pub(crate) fn set_numeric(&mut self, kind: Option<NumericKind>) {
+        self.numeric = kind;
+        self.sanitize_numeric();
+    }
+
+    /// Strip whatever the text holds that a number of this window's kind
+    /// cannot (see `sanitize_numeric_text`); a no-op for plain text windows
+    /// and while a `:` command is being typed.
+    pub(crate) fn sanitize_numeric(&mut self) {
+        let Some(kind) = self.numeric else {
+            return;
+        };
+        if self.input.mode == Mode::Command {
+            return;
+        }
+        let (text, cursor) = sanitize_numeric_text(&self.input.text, kind, self.input.cursor);
+        self.input.text = text;
+        self.input.cursor = cursor;
     }
 }
 
@@ -340,7 +425,13 @@ impl Tui {
                 .replace("\r\n", "\n")
                 .replace('\r', "\n")
         };
-        self.modal = Modal::Multi(Box::new(MultiEdit::open(&self.cfg, text, single)));
+        let mut m = MultiEdit::open(&self.cfg, text, single);
+        if matches!(fd.key, "streaming_speed" | "story_string_depth") {
+            // The number-only texts in formatting: tokens per second, and
+            // messages from the end. Both are whole numbers, 0 or more.
+            m.set_numeric(Some(NumericKind::UnsignedInt));
+        }
+        self.modal = Modal::Multi(Box::new(m));
     }
 
     /// Store a typed text. `Err` (the editor stays open) when the setting
@@ -609,6 +700,7 @@ impl Tui {
                     })
                     .collect();
                 m.input.paste_text(&one);
+                m.sanitize_numeric();
             } else {
                 m.input.paste_text(&text);
             }
@@ -890,6 +982,9 @@ pub(crate) fn multi_edit_key(m: &mut MultiEdit, k: KeyEvent) -> EditEnd {
         }
     }
     m.input.clamp_normal();
+    // A number-only window: whatever this key did (typing, `r` replace,
+    // `p`, a `:s` substitution), only the number's own characters survive.
+    m.sanitize_numeric();
 
     if accept {
         return EditEnd::Accept(m.input.text.replace("\r\n", "\n").replace('\r', "\n"));
@@ -1765,6 +1860,74 @@ mod tests {
     }
 
     #[test]
+    fn a_numeric_window_only_keeps_digits_sign_and_one_point() {
+        let mut cfg = Input::default();
+        cfg.configure(true, vec![]);
+        let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let type_str = |m: &mut MultiEdit, s: &str| {
+            for c in s.chars() {
+                let _ = multi_edit_key(m, key(c));
+            }
+        };
+
+        // Unsigned whole numbers: letters, `.` and `-` never stay.
+        let mut m = MultiEdit::open(&cfg, "12".to_string(), true);
+        m.set_numeric(Some(NumericKind::UnsignedInt));
+        m.input.enter_insert();
+        m.input.cursor = m.input.len_chars();
+        type_str(&mut m, "a3.-4b");
+        assert_eq!(m.input.text, "1234", "{:?}", m.input.text);
+
+        // Signed whole numbers: one leading `-`, no point.
+        let mut m = MultiEdit::open(&cfg, String::new(), true);
+        m.set_numeric(Some(NumericKind::SignedInt));
+        m.input.enter_insert();
+        type_str(&mut m, "x-1.5-");
+        assert_eq!(m.input.text, "-15", "{:?}", m.input.text);
+
+        // Decimals: one point (`,` counts as it and is shown as `.`),
+        // a leading `-` only when the range is signed.
+        let mut m = MultiEdit::open(&cfg, String::new(), true);
+        m.set_numeric(Some(NumericKind::Decimal { signed: true }));
+        m.input.enter_insert();
+        type_str(&mut m, "-1,5.2a");
+        assert_eq!(m.input.text, "-1.52", "{:?}", m.input.text);
+        let mut m = MultiEdit::open(&cfg, String::new(), true);
+        m.set_numeric(Some(NumericKind::Decimal { signed: false }));
+        m.input.enter_insert();
+        type_str(&mut m, "-0.7");
+        assert_eq!(m.input.text, "0.7", "{:?}", m.input.text);
+
+        // merged: paste_and_accept_are_cleaned_too
+
+        let mut m = MultiEdit::open(&cfg, "9".to_string(), true);
+        m.set_numeric(Some(NumericKind::UnsignedInt));
+        m.input.cursor = m.input.len_chars();
+        m.input.paste_text("a1b2");
+        m.sanitize_numeric();
+        assert_eq!(m.input.text, "912");
+        m.input.text = "x7y".to_string();
+        match multi_edit_key(
+            &mut m,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        ) {
+            EditEnd::Accept(t) => assert_eq!(t, "7"),
+            _ => panic!("Ctrl+S accepts"),
+        }
+
+        // merged: sanitize_maps_the_cursor_over_dropped_characters
+
+        assert_eq!(
+            sanitize_numeric_text("a-1b2", NumericKind::SignedInt, 5),
+            ("-12".to_string(), 3)
+        );
+        assert_eq!(
+            sanitize_numeric_text("1.2.3", NumericKind::Decimal { signed: false }, 5),
+            ("1.23".to_string(), 4)
+        );
+    }
+
+    #[test]
     fn wide_characters_count_twice() {
         // each of these takes two columns: three fit in six, not four
         let t = chars("\u{ff5c}\u{ff5c}\u{ff5c}\u{ff5c}");
@@ -2011,10 +2174,15 @@ mod tests {
         let mut t = Tui::new(Formatting::default());
         select(&mut t, "story_string_depth");
         t.begin_edit();
+        // Letters cannot be typed into this number-only window at all…
         t.on_key(key(KeyCode::Char('A'), KeyModifiers::NONE));
         t.on_key(key(KeyCode::Char('z'), KeyModifiers::NONE));
+        // …but an out-of-range number is still refused on accept: the
+        // window stays open and says why.
+        for c in "9999".chars() {
+            t.on_key(key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
         t.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
-        // Not a number: the window stays open and says why.
         assert!(matches!(&t.modal, Modal::Multi(m) if matches!(m.note, Some((_, true)))));
         assert!(!t.dirty());
     }
