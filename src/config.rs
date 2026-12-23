@@ -293,6 +293,17 @@ pub struct EditorConfig {
     /// that follows the cursor (Up/Down move by line). Text windows only —
     /// the chat box always wraps. Default true.
     pub wrap: bool,
+    /// Lines kept visible above and below the cursor when a text window
+    /// scrolls to follow it (vim's `scrolloff`); fewer near the start/end
+    /// of the text, and never more than half the window. `0` (the default):
+    /// the cursor may sit on the edge row.
+    pub scroll_off: usize,
+    /// Columns kept visible left and right of the cursor when a text
+    /// window scrolls horizontally to follow it (only with `wrap: false`,
+    /// the only mode that scrolls sideways). Never more than half the
+    /// window width. `0` (the default): the cursor may sit on the edge
+    /// column.
+    pub side_scroll_off: usize,
     /// `editor.vim:` — the vim-style modes (see `VimConfig`).
     pub vim: Option<VimConfig>,
 }
@@ -302,6 +313,8 @@ impl Default for EditorConfig {
         EditorConfig {
             relative_line_numbers: false,
             wrap: true,
+            scroll_off: 0,
+            side_scroll_off: 0,
             vim: None,
         }
     }
@@ -740,6 +753,13 @@ editor:
   # follows the cursor; Up/Down move by line. Text windows only — the chat
   # box always wraps.
   wrap: true
+  # Lines kept visible above and below the cursor when scrolling follows
+  # it (vim's scrolloff), in the text windows and the chat box alike.
+  # 0 = the cursor may sit on the edge row.
+  scroll_off: 0
+  # Columns kept visible left/right of the cursor when a text window
+  # scrolls sideways to follow it (only with wrap: false).
+  side_scroll_off: 0
   vim:
     # true: vim-style INSERT / NORMAL / VISUAL modes in the input box.
     # false: normal text editing (arrow keys, Home/End, ...), no modes.
@@ -1519,15 +1539,22 @@ mod tests {
         assert_eq!(v.normal_mode_keys, "jk");
         assert_eq!(v.leader, ",");
 
-        // `editor.wrap` defaults on, `editor.relative_line_numbers` off.
+        // `editor.wrap` defaults on, `editor.relative_line_numbers` off,
+        // `editor.scroll_off` defaults to 0.
         let e = parse_text("").unwrap().editor();
         assert!(e.wrap);
         assert!(!e.relative_line_numbers);
-        let e = parse_text("editor:\n  wrap: false\n  relative_line_numbers: true\n")
-            .unwrap()
-            .editor();
+        assert_eq!(e.scroll_off, 0);
+        assert_eq!(e.side_scroll_off, 0);
+        let e = parse_text(
+            "editor:\n  wrap: false\n  relative_line_numbers: true\n  scroll_off: 3\n  side_scroll_off: 5\n",
+        )
+        .unwrap()
+        .editor();
         assert!(!e.wrap);
         assert!(e.relative_line_numbers);
+        assert_eq!(e.scroll_off, 3);
+        assert_eq!(e.side_scroll_off, 5);
 
         // The template carries the same nesting (with the defaults).
         let v = parse_text(TEMPLATE).unwrap().vim();

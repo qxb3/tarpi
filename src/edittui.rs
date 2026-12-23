@@ -2280,7 +2280,13 @@ impl SummarizePromptScreen {
             self.input.cursor.min(view_chars.len())
         };
         let (rows, (crow, ccol), starts) = if nowrap {
-            let (l, p, s, hs) = crate::ui::layout_input_nowrap(&view, cur, visible_w, self.hscroll);
+            let (l, p, s, hs) = crate::ui::layout_input_nowrap(
+                &view,
+                cur,
+                visible_w,
+                self.hscroll,
+                self.input.side_scroll_off(),
+            );
             self.hscroll = hs;
             (l, p, s)
         } else {
@@ -2291,10 +2297,12 @@ impl SummarizePromptScreen {
         let total = rows.len();
         let max_scroll = total.saturating_sub(view_h);
         if self.follow && view_h > 0 {
-            if crow < self.scroll {
-                self.scroll = crow;
-            } else if crow >= self.scroll + view_h {
-                self.scroll = crow + 1 - view_h;
+            // `editor.scroll_off` lines of context above/below the cursor.
+            let off = self.input.scroll_off().min(view_h.saturating_sub(1) / 2);
+            if crow < self.scroll + off {
+                self.scroll = crow.saturating_sub(off);
+            } else if crow >= self.scroll + view_h - off {
+                self.scroll = crow + 1 + off - view_h;
             }
         }
         self.scroll = self.scroll.min(max_scroll);
@@ -2861,7 +2869,13 @@ impl ConfigScreen {
             self.input.cursor.min(view_chars.len())
         };
         let (rows, (crow, ccol), starts) = if nowrap {
-            let (l, p, s, hs) = crate::ui::layout_input_nowrap(&view, cur, visible_w, self.hscroll);
+            let (l, p, s, hs) = crate::ui::layout_input_nowrap(
+                &view,
+                cur,
+                visible_w,
+                self.hscroll,
+                self.input.side_scroll_off(),
+            );
             self.hscroll = hs;
             (l, p, s)
         } else {
@@ -2872,10 +2886,12 @@ impl ConfigScreen {
         let total = rows.len();
         let max_scroll = total.saturating_sub(view_h);
         if self.follow && view_h > 0 {
-            if crow < self.scroll {
-                self.scroll = crow;
-            } else if crow >= self.scroll + view_h {
-                self.scroll = crow + 1 - view_h;
+            // `editor.scroll_off` lines of context above/below the cursor.
+            let off = self.input.scroll_off().min(view_h.saturating_sub(1) / 2);
+            if crow < self.scroll + off {
+                self.scroll = crow.saturating_sub(off);
+            } else if crow >= self.scroll + view_h - off {
+                self.scroll = crow + 1 + off - view_h;
             }
         }
         self.scroll = self.scroll.min(max_scroll);
@@ -3250,6 +3266,8 @@ impl ConfigScreen {
         self.input.set_wrap(cfg.editor().wrap);
         self.input
             .set_relative_line_numbers(cfg.editor().relative_line_numbers);
+        self.input.set_scroll_off(cfg.editor().scroll_off);
+        self.input.set_side_scroll_off(cfg.editor().side_scroll_off);
         if let Some(l) = cfg.vim().leader_char() {
             self.input.set_leader(l);
         }

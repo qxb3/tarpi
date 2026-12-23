@@ -70,15 +70,17 @@ pub fn max_line_cols(text: &str) -> usize {
 
 /// Lay `text` out with **no wrapping** (`editor.wrap: false`): one display
 /// row per logical line, each row sliced to `width` columns starting at
-/// `hscroll`, which is adjusted just enough to keep the cursor visible and
-/// returned as the fourth value. Returns the sliced rows, the cursor as
-/// (row, display column), and the char index at which each row's slice
-/// starts — the same shape as [`layout_input`].
+/// `hscroll`, adjusted just enough to keep the cursor visible with
+/// `side_off` columns of context left/right of it (capped at half the
+/// width) and returned as the fourth value. Returns the sliced rows, the
+/// cursor as (row, display column), and the char index at which each row's
+/// slice starts — the same shape as [`layout_input`].
 pub fn layout_input_nowrap(
     text: &str,
     cursor: usize,
     width: usize,
     hscroll: usize,
+    side_off: usize,
 ) -> (Vec<String>, (usize, usize), Vec<usize>, usize) {
     let width = width.max(1);
     // The cursor's logical line and column, unclamped (layout_input clamps
@@ -96,11 +98,12 @@ pub fn layout_input_nowrap(
         }
         (row, col)
     };
+    let off = side_off.min(width.saturating_sub(1) / 2);
     let mut hs = hscroll;
-    if ccol < hs {
-        hs = ccol;
-    } else if ccol >= hs + width {
-        hs = ccol + 1 - width;
+    if ccol < hs + off {
+        hs = ccol.saturating_sub(off);
+    } else if ccol >= hs + width - off {
+        hs = ccol + 1 + off - width;
     }
     let (lines, sliced_starts) = nowrap_rows(text, width, hs);
     (lines, (crow, ccol - hs), sliced_starts, hs)
@@ -447,6 +450,37 @@ pub fn comment_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nowrap_layout_keeps_side_scroll_off_context() {
+        let text = "0123456789".repeat(10);
+        // Cursor at the end, side_off 3, width 20: 3 columns stay right
+        // of the cursor, so the slice starts 3 columns earlier than with
+        // side_off 0 (81).
+        let (rows, (crow, ccol), starts, hs) = layout_input_nowrap(&text, 100, 20, 0, 3);
+        assert_eq!(hs, 84);
+        assert_eq!((crow, ccol), (0, 16));
+        assert_eq!(starts, vec![84]);
+        assert_eq!(rows, vec![text[84..].to_string()]);
+        let (_, _, _, hs0) = layout_input_nowrap(&text, 100, 20, 0, 0);
+        assert_eq!(hs0, 81);
+        // Cursor left of the slice: 3 columns stay left of it.
+        let (_, (_, ccol), _, hs) = layout_input_nowrap(&text, 5, 20, 50, 3);
+        assert_eq!(hs, 2);
+        assert_eq!(ccol, 3);
+        // Already inside the margins: no scrolling.
+        let (_, _, _, hs) = layout_input_nowrap(&text, 50, 20, 40, 3);
+        assert_eq!(hs, 40);
+        // Per line: each logical line slices at the same offset (the
+        // cursor is on line 0 here, so line 1 is sliced away entirely).
+        let text2 = format!("{}\nsecond", "0123456789".repeat(6));
+        let (rows, (crow, _), starts, hs) = layout_input_nowrap(&text2, 60, 20, 0, 2);
+        assert_eq!(hs, 60 + 1 + 2 - 20);
+        assert_eq!(crow, 0);
+        assert_eq!(rows[0], text2[43..60].to_string());
+        assert_eq!(rows[1], "");
+        assert_eq!(starts[1], 67);
+    }
 
     // The pre-optimization implementations, kept as the oracle: both new
     // span-based helpers must agree with them on every generated case.

@@ -71,6 +71,15 @@ pub struct Input {
     /// cursor line. Carried so the text windows can read it; the chat box
     /// draws no gutter and never reads it.
     relative_line_numbers: bool,
+    /// Config `editor.scroll_off`: lines kept visible above/below the
+    /// cursor when scrolling follows it — in the text windows and in the
+    /// chat box (its input-box follow and message reveals) alike.
+    scroll_off: usize,
+    /// Config `editor.side_scroll_off`: columns kept visible left/right
+    /// of the cursor when a text window scrolls sideways to follow it.
+    /// Only no-wrap windows scroll sideways (the chat box always wraps,
+    /// so it never reads this).
+    side_scroll_off: usize,
     /// `gc` may toggle comments on whole lines (the card window's text
     /// fields take `//`, `/config` takes YAML `#`; off elsewhere).
     comments: bool,
@@ -1031,6 +1040,8 @@ impl Input {
         self.normal_keys = other.normal_keys.clone();
         self.wrap_off = other.wrap_off;
         self.relative_line_numbers = other.relative_line_numbers;
+        self.scroll_off = other.scroll_off;
+        self.side_scroll_off = other.side_scroll_off;
     }
 
     /// Set whether text windows wrap long lines (config `editor.wrap`,
@@ -1053,6 +1064,30 @@ impl Input {
     /// Whether line gutters are relative to the cursor line.
     pub fn relative_line_numbers(&self) -> bool {
         self.relative_line_numbers
+    }
+
+    /// Set how many lines scrolling keeps visible above/below the cursor
+    /// (config `editor.scroll_off`, vim's `scrolloff`).
+    pub fn set_scroll_off(&mut self, n: usize) {
+        self.scroll_off = n;
+    }
+
+    /// Lines kept visible above/below the cursor when scrolling follows
+    /// it (config `editor.scroll_off`).
+    pub fn scroll_off(&self) -> usize {
+        self.scroll_off
+    }
+
+    /// Set how many columns scrolling keeps visible left/right of the
+    /// cursor (config `editor.side_scroll_off`).
+    pub fn set_side_scroll_off(&mut self, n: usize) {
+        self.side_scroll_off = n;
+    }
+
+    /// Columns kept visible left/right of the cursor when scrolling
+    /// follows it sideways (config `editor.side_scroll_off`).
+    pub fn side_scroll_off(&self) -> usize {
+        self.side_scroll_off
     }
 
     /// Config `mouse.tap_to_move_cursor`.

@@ -103,6 +103,56 @@ pub struct MessageView<'a> {
     pub reveal_consumed: &'a mut bool,
 }
 
+/// The input box's first visible row when following the cursor: against
+/// last frame's `prev`, only scrolling when the cursor reaches within
+/// `scroll_off` rows of an edge (`editor.scroll_off`, capped at half the
+/// box), and clamped to `max_first`.
+fn follow_first_row(
+    prev: usize,
+    cur_row: usize,
+    visible: usize,
+    max_first: usize,
+    scroll_off: usize,
+) -> usize {
+    let off = scroll_off.min(visible.saturating_sub(1) / 2);
+    let prev = prev.min(max_first);
+    let first = if cur_row < prev + off {
+        cur_row.saturating_sub(off)
+    } else if cur_row >= prev + visible - off {
+        cur_row + 1 + off - visible
+    } else {
+        prev
+    };
+    first.min(max_first)
+}
+
+/// The transcript scroll (lines up from the bottom) that reveals lines
+/// `s..e`, keeping `scroll_off` lines of context around them where the
+/// transcript allows; a message taller than the viewport gets its top
+/// aligned (with context above). Unchanged when it is already revealed
+/// with its context.
+fn revealed_scroll(
+    total: usize,
+    h: usize,
+    scroll: usize,
+    s: usize,
+    e: usize,
+    scroll_off: usize,
+) -> usize {
+    let max_scroll = total.saturating_sub(h);
+    let off = scroll_off.min(h.saturating_sub(1) / 2);
+    let end_now = total - scroll.min(max_scroll);
+    let start_now = end_now.saturating_sub(h);
+    if s < start_now + off || e.saturating_sub(s) > h {
+        let want_start = s.saturating_sub(off).min(total.saturating_sub(h));
+        total.saturating_sub(want_start + h).min(max_scroll)
+    } else if e + off > end_now {
+        total.saturating_sub(e + off).min(max_scroll)
+    } else {
+        scroll
+    }
+}
+
 impl MessageView<'_> {
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
         let pad: u16 = if area.height >= 5 { 1 } else { 0 };
@@ -143,13 +193,14 @@ impl MessageView<'_> {
         if let Some(idx) = self.app.ui.reveal {
             *self.reveal_consumed = true;
             if let Some(&(_, s, e)) = self.layout.line_map.iter().find(|(i, _, _)| *i == idx) {
-                let end_now = total - *self.scroll;
-                let start_now = end_now.saturating_sub(h);
-                if s < start_now || e - s > h {
-                    *self.scroll = total.saturating_sub(s + h).min(max_scroll);
-                } else if e > end_now {
-                    *self.scroll = total - e;
-                }
+                *self.scroll = revealed_scroll(
+                    total,
+                    h,
+                    *self.scroll,
+                    s,
+                    e,
+                    self.app.chat_session.input.scroll_off(),
+                );
             }
         }
         let end = total - *self.scroll;
@@ -376,9 +427,13 @@ impl InputBox<'_> {
         let max_first = self.lines.len().saturating_sub(self.visible);
         let first_row = match self.app.input_scroll() {
             Some(s) => s.min(max_first),
-            None if self.lines.len() > self.visible => (self.cur_row + 1)
-                .saturating_sub(self.visible)
-                .min(max_first),
+            None if self.lines.len() > self.visible => follow_first_row(
+                layout.input_first_row,
+                self.cur_row,
+                self.visible,
+                max_first,
+                self.app.chat_session.input.scroll_off(),
+            ),
             None => 0,
         };
         self.first_row = first_row;
@@ -729,5 +784,54 @@ pub fn modal_area(area: Rect) -> Rect {
         Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
     } else {
         area
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follow_first_row_keeps_scroll_off_context_around_the_cursor() {
+        // 40 rows, 10 visible, scroll_off 3 (max_first = 30).
+        // Cursor deep below: scrolls so 3 rows stay below it.
+        let first = follow_first_row(0, 29, 10, 30, 3);
+        assert_eq!(first, 23);
+        assert_eq!(29 - first, 6, "3 rows below the cursor");
+        // Already inside the margins: no scrolling.
+        assert_eq!(follow_first_row(23, 27, 10, 30, 3), 23);
+        // Cursor up into the top margin: 3 rows above it.
+        assert_eq!(follow_first_row(23, 21, 10, 30, 3), 18);
+        // Near the text start there is no context to keep: first row 0.
+        assert_eq!(follow_first_row(0, 2, 10, 30, 3), 0);
+        // Near the end the last page is full (0 rows below the last row).
+        assert_eq!(follow_first_row(0, 39, 10, 30, 3), 30);
+        // scroll_off 0: the cursor may sit on the edge row.
+        assert_eq!(follow_first_row(0, 29, 10, 30, 0), 20);
+        assert_eq!(follow_first_row(20, 20, 10, 30, 0), 20);
+    }
+
+    #[test]
+    fn revealed_scroll_keeps_scroll_off_context_around_the_message() {
+        // 100 lines, 20 visible, scroll_off 3.
+        // Message below the viewport: 3 lines of context below it.
+        let scroll = revealed_scroll(100, 20, 80, 30, 35, 3);
+        assert_eq!(scroll, 62);
+        let start = 100 - scroll - 20;
+        assert_eq!(35 + 3, 100 - scroll, "end context");
+        assert!(start <= 30);
+        // Message above: 3 lines above it.
+        let scroll = revealed_scroll(100, 20, 0, 5, 10, 3);
+        assert_eq!(100 - scroll - 20, 2, "start two lines above the message");
+        // Already revealed with context: unchanged.
+        assert_eq!(revealed_scroll(100, 20, 60, 25, 30, 3), 60);
+        // At the very end there is no context below to keep.
+        assert_eq!(revealed_scroll(100, 20, 80, 95, 100, 3), 0);
+        // Taller than the viewport: top aligned, with context above.
+        let scroll = revealed_scroll(100, 20, 80, 50, 90, 3);
+        assert_eq!(100 - scroll - 20, 47);
+        // scroll_off 0 is the old behavior.
+        assert_eq!(revealed_scroll(100, 20, 80, 95, 100, 0), 0);
+        assert_eq!(revealed_scroll(100, 20, 0, 5, 10, 0), 75);
     }
 }

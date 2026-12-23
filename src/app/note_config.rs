@@ -116,12 +116,19 @@ impl App {
             .input
             .configure(cfg.vim().enabled, cfg.vim().keys());
         // Carried on the input so the text windows (which copy this box's
-        // config) pick them up. The chat box itself ignores both: it
-        // always wraps and never draws a gutter.
+        // config) pick them up. Of these the chat box itself uses only
+        // `scroll_off` (its input follow and reveals): it always wraps —
+        // so it never scrolls sideways — and never draws a gutter.
         self.chat_session.input.set_wrap(cfg.editor().wrap);
         self.chat_session
             .input
             .set_relative_line_numbers(cfg.editor().relative_line_numbers);
+        self.chat_session
+            .input
+            .set_scroll_off(cfg.editor().scroll_off);
+        self.chat_session
+            .input
+            .set_side_scroll_off(cfg.editor().side_scroll_off);
         self.chat_session
             .input
             .set_autopair(cfg.autopair.unwrap_or(true));

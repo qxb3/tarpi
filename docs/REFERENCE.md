@@ -1090,6 +1090,12 @@ editor:
   # line, clipped with horizontal scrolling. Text windows only; the chat
   # box always wraps.
   wrap: true
+  # Lines kept above/below the cursor when scrolling follows it (vim's
+  # scrolloff), in text windows and the chat box. 0 = cursor may touch edge.
+  scroll_off: 0
+  # Columns kept left/right of the cursor when scrolling sideways (only
+  # with wrap: false). 0 = the cursor may sit on the edge column.
+  side_scroll_off: 0
   vim:
     # true: vim-style INSERT / NORMAL / VISUAL modes in the input box
     # false: normal text editing, no modes

@@ -1216,7 +1216,8 @@ pub(crate) fn draw_multi_marked(
         iw
     };
     let (lines, (cr, cc), starts) = if nowrap {
-        let (l, p, s, hs) = ui::layout_input_nowrap(&view, cur, iw, m.hscroll);
+        let (l, p, s, hs) =
+            ui::layout_input_nowrap(&view, cur, iw, m.hscroll, m.input.side_scroll_off());
         m.hscroll = hs;
         (l, p, s)
     } else {
@@ -1242,10 +1243,13 @@ pub(crate) fn draw_multi_marked(
         rows as u16,
     );
     if m.follow {
-        if cr < m.scroll {
-            m.scroll = cr;
-        } else if cr >= m.scroll + rows {
-            m.scroll = cr + 1 - rows;
+        // `editor.scroll_off`: keep that many rows above and below the
+        // cursor where the text allows (never more than half the window).
+        let off = m.input.scroll_off().min(rows.saturating_sub(1) / 2);
+        if cr < m.scroll + off {
+            m.scroll = cr.saturating_sub(off);
+        } else if cr >= m.scroll + rows - off {
+            m.scroll = cr + 1 + off - rows;
         }
     }
     m.scroll = m.scroll.min(lines.len().saturating_sub(rows));
@@ -1919,6 +1923,71 @@ mod tests {
         let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
         assert!(matches!(multi_edit_key(&mut m, up), EditEnd::Keep));
         assert_eq!(m.input.cursor, 2, "up from 'second' col 2 to line 1 col 2");
+
+        // merged: side_scroll_off_keeps_columns_right_of_the_cursor
+
+        let mut cfg = Input::default();
+        cfg.configure(false, vec![]);
+        cfg.set_wrap(false);
+        cfg.set_side_scroll_off(3);
+        let mut m = MultiEdit::open(&cfg, text.clone(), false);
+        m.input.cursor = 60;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 24)).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "note", &mut m);
+        })
+        .unwrap();
+        // 60 + 1 + 3 - 31: three columns stay visible right of the cursor.
+        assert_eq!(m.hscroll, 33);
+        let rows = buffer_rows(term.backend().buffer());
+        assert!(
+            rows.iter().any(|r| r.contains(&text[33..60])),
+            "first line sliced at the side-scroll offset: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn scroll_off_keeps_context_around_the_cursor_when_scrolling() {
+        // 30 short lines, scroll_off 3: the window (19 rows at 80x24)
+        // scrolls only when the cursor comes within 3 rows of an edge.
+        let text: Vec<String> = (0..30).map(|i| format!("l{i}")).collect();
+        let text = text.join("\n");
+        let mut starts = Vec::new();
+        let mut acc = 0usize;
+        for l in text.split('\n') {
+            starts.push(acc);
+            acc += l.chars().count() + 1;
+        }
+        let mut cfg = Input::default();
+        cfg.set_scroll_off(3);
+        let mut m = MultiEdit::open(&cfg, text.clone(), false);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let draw = |term: &mut ratatui::Terminal<_>, m: &mut MultiEdit| {
+            term.draw(|f| {
+                draw_multi(f, f.area(), "note", m);
+            })
+            .unwrap();
+        };
+        m.input.cursor = starts[18];
+        draw(&mut term, &mut m);
+        assert_eq!(m.h, 19, "window rows");
+        assert_eq!(m.scroll, 3, "18 + 1 + 3 - 19: 3 rows stay below the cursor");
+        m.input.cursor = starts[3];
+        draw(&mut term, &mut m);
+        assert_eq!(m.scroll, 0, "3 rows stay above it going up");
+        // merged: scroll_off_zero_keeps_the_edge_row_behavior
+
+        let cfg = Input::default();
+        let mut m = MultiEdit::open(&cfg, text, false);
+        m.input.cursor = starts[18];
+        draw(&mut term, &mut m);
+        assert_eq!(
+            m.scroll, 0,
+            "without scroll_off the cursor fits until the edge"
+        );
+        m.input.cursor = starts[19];
+        draw(&mut term, &mut m);
+        assert_eq!(m.scroll, 1, "and only then scrolls by one");
     }
 
     #[test]

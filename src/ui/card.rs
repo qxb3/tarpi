@@ -231,7 +231,13 @@ pub fn draw_card_modal(
         } else {
             m.input.cursor.min(foc_text.chars().count())
         };
-        let (_, _, _, hs) = layout_input_nowrap(foc_text, foc_cur, visible_w, m.hscroll);
+        let (_, _, _, hs) = layout_input_nowrap(
+            foc_text,
+            foc_cur,
+            visible_w,
+            m.hscroll,
+            m.input.side_scroll_off(),
+        );
         let lw = (0..m.fields.len())
             .map(|i| {
                 let t = if i == m.focus {
@@ -364,7 +370,8 @@ pub fn draw_card_modal(
         };
         let (rows, (crow, ccol), starts) = if nowrap {
             if focused {
-                let (l, p, s, _) = layout_input_nowrap(view, cur, visible_w, hs);
+                let (l, p, s, _) =
+                    layout_input_nowrap(view, cur, visible_w, hs, m.input.side_scroll_off());
                 (l, p, s)
             } else {
                 let (l, s) = nowrap_rows(view, visible_w, hs);
@@ -472,16 +479,18 @@ pub fn draw_card_modal(
     let max_scroll = total.saturating_sub(view_h);
     let mut scroll = m.scroll;
     if m.follow && view_h > 0 {
-        // Show the field's title with its first row.
+        // Show the field's title with its first row, keeping
+        // `editor.scroll_off` rows of context around the cursor.
+        let off = m.input.scroll_off().min(view_h.saturating_sub(1) / 2);
         let want = if cursor_row0 {
             cursor_line.saturating_sub(1)
         } else {
             cursor_line
         };
-        if want < scroll {
-            scroll = want;
-        } else if cursor_line >= scroll + view_h {
-            scroll = cursor_line + 1 - view_h;
+        if want < scroll + off {
+            scroll = want.saturating_sub(off);
+        } else if cursor_line >= scroll + view_h - off {
+            scroll = cursor_line + 1 + off - view_h;
         }
     }
     scroll = scroll.min(max_scroll);

@@ -1574,7 +1574,13 @@ pub fn draw_greet_edit(
         text_w
     };
     let (lines, (cr, cc), starts, hscroll) = if nowrap {
-        crate::ui::layout_input_nowrap(&e.edit.input.text, e.edit.input.cursor, text_w, e.hscroll)
+        crate::ui::layout_input_nowrap(
+            &e.edit.input.text,
+            e.edit.input.cursor,
+            text_w,
+            e.hscroll,
+            e.edit.input.side_scroll_off(),
+        )
     } else {
         let (l, p, s) = crate::ui::layout_input(&e.edit.input.text, e.edit.input.cursor, text_w);
         (l, p, s, 0)
@@ -1582,10 +1588,12 @@ pub fn draw_greet_edit(
     let rows = text_area.height as usize;
     let mut scroll = e.scroll;
     if e.follow {
-        if cr < scroll {
-            scroll = cr;
-        } else if cr >= scroll + rows {
-            scroll = cr + 1 - rows;
+        // `editor.scroll_off` lines of context above/below the cursor.
+        let off = e.edit.input.scroll_off().min(rows.saturating_sub(1) / 2);
+        if cr < scroll + off {
+            scroll = cr.saturating_sub(off);
+        } else if cr >= scroll + rows - off {
+            scroll = cr + 1 + off - rows;
         }
     }
     scroll = scroll.min(lines.len().saturating_sub(rows.max(1)));
