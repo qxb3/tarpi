@@ -2084,7 +2084,7 @@ pub fn sc_spellcheck() {
         Some(&|cfg: &Path| {
             std::fs::write(
                 cfg.join("config.yaml"),
-                "spellcheck: true\nchars_per_token: 3.2\n",
+                "editor:\n  spellcheck: true\nchars_per_token: 3.2\n",
             )
             .unwrap();
         }),

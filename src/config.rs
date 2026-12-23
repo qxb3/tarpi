@@ -1192,12 +1192,22 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
         {
             FileConfig::default()
         } else {
-            serde_yaml::from_str(&text).with_context(|| format!("parsing {}", yaml.display()))?
+            let cfg: FileConfig = serde_yaml::from_str(&text)
+                .with_context(|| format!("parsing {}", yaml.display()))?;
+            bail_unknown_options(&text, &yaml)?;
+            cfg
         }
     } else if let Some(toml_path) = legacy_path().filter(|p| p.exists()) {
         let text = std::fs::read_to_string(&toml_path)
             .with_context(|| format!("reading {}", toml_path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", toml_path.display()))?
+        let value: toml::Value =
+            toml::from_str(&text).with_context(|| format!("parsing {}", toml_path.display()))?;
+        if let Ok(yaml_text) = serde_yaml::to_string(&value) {
+            bail_unknown_options(&yaml_text, &toml_path)?;
+        }
+        value
+            .try_into()
+            .with_context(|| format!("parsing {}", toml_path.display()))?
     } else {
         // First run: leave a documented config behind. Failing to write it
         // (read-only home, ...) is not a problem.
@@ -1226,6 +1236,7 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
             {
                 let local: FileConfig = serde_yaml::from_str(&text)
                     .with_context(|| format!("parsing {}", local_yaml.display()))?;
+                bail_unknown_options(&text, &local_yaml)?;
                 if local.sync.is_some() {
                     cfg.sync = local.sync;
                 }
@@ -1243,6 +1254,14 @@ pub fn load() -> Result<FileConfig> {
 
 /// The checks `load` makes on a parsed config (`yaml` is only named in the errors).
 fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
+    if let Some(v) = cfg.chars_per_token {
+        if !v.is_finite() || v <= 0.0 {
+            bail!(
+                "{}: chars_per_token must be a positive number, got {v}",
+                yaml.display()
+            );
+        }
+    }
     let keys = cfg.vim().keys();
     if cfg.vim().enabled && (keys.len() < 2 || keys.iter().any(|c| c.is_whitespace())) {
         bail!(
@@ -1396,7 +1415,13 @@ pub enum TextStatus {
         summary: String,
         detail: String,
     },
-    Error,
+    /// Any other problem (unknown option, bad value, YAML syntax):
+    /// `summary` is the first line of the error, trimmed for the header;
+    /// `detail` is the full message.
+    Invalid {
+        summary: String,
+        detail: String,
+    },
 }
 
 /// Classify the current `config.yaml` text for the live `/config` indicator.
@@ -1413,14 +1438,134 @@ pub fn check_text(text: &str) -> TextStatus {
                 let summary = detail.split(". ").next().unwrap_or(&detail).to_string();
                 TextStatus::KeybindConflict { summary, detail }
             } else {
-                TextStatus::Error
+                let detail = full
+                    .strip_prefix("config.yaml: ")
+                    .unwrap_or(&full)
+                    .to_string();
+                let first = detail.lines().next().unwrap_or(&detail);
+                let summary = if first.chars().count() > 90 {
+                    let mut s: String = first.chars().take(89).collect();
+                    s.push('\u{2026}');
+                    s
+                } else {
+                    first.to_string()
+                };
+                TextStatus::Invalid { summary, detail }
             }
         }
     }
 }
 
+/// The options in `text` that tarpi does not know, as dotted paths with a
+/// "did you mean …?" hint where one is close (`editor.vim.enable`), in file
+/// order. Sections whose values are not mappings and the `keybinds:` subtree
+/// (its keys are action names, checked by the keybind validation) are not
+/// descended into. Refused both by `/config` saves and by startup loading
+/// (see `bail_unknown_options`).
+pub fn unknown_config_keys(text: &str) -> Vec<String> {
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    fn walk(value: &serde_yaml::Value, path: &str, out: &mut Vec<String>) {
+        let known: &[&str] = match path {
+            "" => &[
+                "chars_per_token",
+                "command_menu",
+                "sync",
+                "mouse",
+                "editor",
+                "msg_seperator",
+                "msg_separator",
+                "keybinds",
+            ],
+            "sync" => &[
+                "use",
+                "server",
+                "git",
+                "serve_url",
+                "serve_trust_all",
+                "encrypted",
+                "clean_api_keys",
+                "items",
+                "only",
+            ],
+            "sync.server" => &[
+                "serve_url",
+                "serve_trust_all",
+                "encrypted",
+                "clean_api_keys",
+                "items",
+                "only",
+            ],
+            "sync.git" => &[
+                "remote",
+                "branch",
+                "path",
+                "items",
+                "auth",
+                "token_env",
+                "clean_api_keys",
+                "interval_secs",
+            ],
+            "mouse" => &["open_keyboard_on_tap", "tap_to_move_cursor"],
+            "editor" => &[
+                "autopair",
+                "spellcheck",
+                "relative_line_numbers",
+                "wrap",
+                "scroll_off",
+                "side_scroll_off",
+                "vim",
+            ],
+            "editor.vim" => &["enabled", "normal_mode_keys", "leader"],
+            "msg_seperator" | "msg_separator" => &["enabled", "char"],
+            // `keybinds:` (action names are checked elsewhere) and leaves.
+            _ => return,
+        };
+        let Some(map) = value.as_mapping() else {
+            return;
+        };
+        for (k, v) in map {
+            let Some(key) = k.as_str() else {
+                continue;
+            };
+            let p = if path.is_empty() {
+                key.to_string()
+            } else {
+                format!("{path}.{key}")
+            };
+            if known.contains(&key) {
+                walk(v, &p, out);
+            } else {
+                let hint = crate::keybinds::closest_name(key, known)
+                    .map(|s| format!(" (did you mean `{s}`?)"))
+                    .unwrap_or_default();
+                out.push(format!("`{p}`{hint}"));
+            }
+        }
+    }
+    walk(&value, "", &mut out);
+    out
+}
+
+/// Refuse `text` (read from `path`) when it holds unknown options, naming
+/// them all. Used by `/config` saves and by startup loading alike.
+fn bail_unknown_options(text: &str, path: &std::path::Path) -> Result<()> {
+    let unknown = unknown_config_keys(text);
+    if !unknown.is_empty() {
+        bail!(
+            "{}: unknown option(s): {}",
+            path.display(),
+            unknown.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// `/config`: check `text` the way `load` checks the file, without writing
-/// anything. The error says what is wrong (YAML mistake, bad `vim` value).
+/// anything. The error says what is wrong (YAML mistake, unknown option,
+/// bad value).
 pub fn parse_text(text: &str) -> Result<FileConfig> {
     let name = std::path::Path::new("config.yaml");
     let cfg = if text.trim().is_empty()
@@ -1432,6 +1577,9 @@ pub fn parse_text(text: &str) -> Result<FileConfig> {
     } else {
         serde_yaml::from_str(text).with_context(|| format!("parsing {}", name.display()))?
     };
+    // Unknown options are refused here (the `/config` save path): a typo'd
+    // or moved key must not silently do nothing.
+    bail_unknown_options(text, name)?;
     validate(&cfg, name)?;
     Ok(cfg)
 }
@@ -1558,12 +1706,16 @@ mod tests {
             .editor();
         assert!(!e.autopair);
         assert!(e.spellcheck);
-        // No backwards compatibility: top-level keys do not apply.
-        let e = parse_text("autopair: false\nspellcheck: true\n")
-            .unwrap()
-            .editor();
-        assert!(e.autopair, "top-level autopair: must not be read");
-        assert!(!e.spellcheck, "top-level spellcheck: must not be read");
+        // No backwards compatibility: top-level keys are unknown options
+        // and `/config` refuses them (startup loading still ignores them).
+        let err = parse_text("autopair: false\nspellcheck: true\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown option"), "{err}");
+        assert!(
+            err.contains("`autopair`") && err.contains("`spellcheck`"),
+            "{err}"
+        );
 
         // The template carries the same nesting (with the defaults).
         let v = parse_text(TEMPLATE).unwrap().vim();
@@ -1571,12 +1723,108 @@ mod tests {
         assert_eq!(v.normal_mode_keys, "qq");
         assert_eq!(v.leader, "space");
 
-        // No backwards compatibility: a top-level `vim:` is an unknown key
-        // and simply does not apply — the defaults stand.
-        let cfg = parse_text("vim:\n  enabled: false\n  normal_mode_keys: jk\n").unwrap();
-        let v = cfg.vim();
-        assert!(v.enabled, "top-level vim: must not be read, got {v:?}");
-        assert_eq!(v.normal_mode_keys, "qq");
+        // No backwards compatibility: a top-level `vim:` is an unknown
+        // option and `/config` refuses it.
+        let err = parse_text("vim:\n  enabled: false\n  normal_mode_keys: jk\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown option"), "{err}");
+        assert!(err.contains("`vim`"), "{err}");
+    }
+
+    #[test]
+    fn unknown_options_are_named_with_suggestions_and_refused() {
+        // The template knows only known options.
+        assert!(unknown_config_keys(TEMPLATE).is_empty());
+        assert!(unknown_config_keys("").is_empty());
+        assert!(unknown_config_keys("# only a comment\n").is_empty());
+
+        // Unknown at every level, with dotted paths and did-you-mean hints.
+        let text = "bogus: 1\neditor:\n  vim:\n    enable: false\n  wrapp: true\nsync:\n  git:\n    public: true\n    remot: x\n";
+        let unknown = unknown_config_keys(text);
+        assert_eq!(unknown.len(), 5, "{unknown:?}");
+        assert!(
+            unknown.iter().any(|u| u.starts_with("`bogus`")),
+            "{unknown:?}"
+        );
+        assert!(
+            unknown
+                .iter()
+                .any(|u| u == "`editor.vim.enable` (did you mean `enabled`?)"),
+            "{unknown:?}"
+        );
+        assert_eq!(unknown[3], "`sync.git.public`", "{unknown:?}");
+        assert!(
+            unknown
+                .iter()
+                .any(|u| u == "`sync.git.remot` (did you mean `remote`?)"),
+            "{unknown:?}"
+        );
+        // parse_text (the /config save path) refuses them all.
+        let err = parse_text(text).unwrap_err().to_string();
+        assert!(err.contains("unknown option(s):"), "{err}");
+        assert!(err.contains("`editor.vim.enable`"), "{err}");
+
+        // The live header classifies it with a one-line summary.
+        let TextStatus::Invalid { summary, detail } = check_text(text) else {
+            panic!("unknown options should be Invalid");
+        };
+        assert!(summary.contains("unknown option"), "{summary}");
+        assert!(detail.contains("`bogus`"), "{detail}");
+
+        // Known keys in every section (legacy spellings included) pass.
+        let ok = "command_menu: false\nmouse:\n  tap_to_move_cursor: false\neditor:\n  autopair: false\n  scroll_off: 2\nmsg_separator:\n  char: \"-\"\nsync:\n  use: git\n  server:\n    serve_url: x:1\n  git:\n    remote: r.git\n    interval_secs: 30\nkeybinds:\n  send: enter\n";
+        assert!(
+            unknown_config_keys(ok).is_empty(),
+            "{:?}",
+            unknown_config_keys(ok)
+        );
+        assert!(parse_text(ok).is_ok(), "{:?}", parse_text(ok).unwrap_err());
+
+        // merged: chars_per_token_must_be_positive
+
+        for bad in ["0", "-1", ".inf", ".nan"] {
+            let err = parse_text(&format!("chars_per_token: {bad}\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("chars_per_token must be a positive number"),
+                "{bad}: {err}"
+            );
+        }
+        assert!(parse_text("chars_per_token: 4.5\n").is_ok());
+    }
+
+    #[test]
+    fn startup_loading_refuses_unknown_nested_options() {
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-load-unknown-test-{}", uuid::Uuid::new_v4()));
+        let root = StorageRoot::for_root(dir.clone());
+        std::fs::create_dir_all(root.config_path().unwrap().parent().unwrap()).unwrap();
+
+        // Nested typos in editor:/sync. are refused at load, named in full.
+        std::fs::write(
+            root.config_path().unwrap(),
+            "editor:\n  vim:\n    enable: false\nsync:\n  server:\n    serve_urll: x:1\n  git:\n    remot: r.git\n",
+        )
+        .unwrap();
+        let err = load_in(&root).unwrap_err().to_string();
+        assert!(err.contains("unknown option(s):"), "{err}");
+        assert!(err.contains("`editor.vim.enable`"), "{err}");
+        assert!(err.contains("`sync.server.serve_urll`"), "{err}");
+        assert!(err.contains("`sync.git.remot`"), "{err}");
+
+        // A fully-known nested config loads.
+        std::fs::write(
+            root.config_path().unwrap(),
+            "editor:\n  spellcheck: true\n  vim:\n    enabled: false\nsync:\n  server:\n    serve_url: x:1\n  git:\n    remote: r.git\n",
+        )
+        .unwrap();
+        let cfg = load_in(&root).unwrap();
+        assert!(cfg.editor().spellcheck);
+        assert!(!cfg.vim().enabled);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1627,14 +1875,17 @@ mod tests {
         assert!(detail.contains("stop"), "{detail}");
         assert!(detail.contains("quit when it is empty"), "{detail}");
         assert!(detail.contains("stop generating"), "{detail}");
-        assert_eq!(check_text("keybinds: [nope\n"), TextStatus::Error);
+        assert!(matches!(
+            check_text("keybinds: [nope\n"),
+            TextStatus::Invalid { .. }
+        ));
         assert_eq!(check_text(TEMPLATE), TextStatus::Valid);
         assert!(parse_text("keybinds:\n  quit_or_clear: none\n  stop: ctrl+c\n").is_ok());
     }
 
     #[test]
     fn sync_settings_have_defaults_and_the_template_matches_them() {
-        let d = parse_text("autopair: false\n").unwrap().sync();
+        let d = parse_text("command_menu: false\n").unwrap().sync();
         assert_eq!(
             d,
             SyncConfig {
@@ -1704,7 +1955,7 @@ mod tests {
 
     #[test]
     fn the_separator_defaults_when_missing_or_partly_given() {
-        let cfg = parse_text("autopair: false\n").unwrap();
+        let cfg = parse_text("command_menu: false\n").unwrap();
         assert!(cfg.msg_separator().enabled);
         assert_eq!(cfg.msg_separator().glyph(), Some('\u{254C}'));
         let cfg = parse_text("msg_seperator:\n  enabled: false\n").unwrap();

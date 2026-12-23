@@ -2907,7 +2907,7 @@ impl ConfigScreen {
         let (status, color) = match config::check_text(&self.input.text) {
             config::TextStatus::Valid => ("YAML valid".to_string(), theme.success),
             config::TextStatus::KeybindConflict { summary, .. } => (summary, theme.error),
-            config::TextStatus::Error => ("YAML error".to_string(), theme.error),
+            config::TextStatus::Invalid { summary, .. } => (summary, theme.error),
         };
         let mut right = String::new();
         if self.dirty() {
@@ -3713,6 +3713,19 @@ mod tests {
         s.on_event(key('o')).await;
         assert_eq!(s.input.text, "ab\ncd");
         assert_eq!(s.input.mode, Mode::Normal);
+
+        // The /config header shows a long error summary truncated to fit
+        // beside the title (instead of hiding it entirely).
+        let mut s = new_screen("editor:\n  elative_line_numbers: true\n");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let header: String = (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(
+            header.contains("unknown option"),
+            "error visible in the header: {header:?}"
+        );
+        assert!(header.contains('\u{2026}'), "truncated: {header:?}");
 
         // Tab inserts one detected indent unit too.
         let mut s = new_screen("a:\n    b: 1");

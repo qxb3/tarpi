@@ -147,7 +147,7 @@ pub fn draw_card_modal(
         let (status, color) = match crate::config::check_text(&text) {
             crate::config::TextStatus::Valid => ("YAML valid".to_string(), theme.success),
             crate::config::TextStatus::KeybindConflict { summary, .. } => (summary, theme.error),
-            crate::config::TextStatus::Error => ("YAML error".to_string(), theme.error),
+            crate::config::TextStatus::Invalid { summary, .. } => (summary, theme.error),
         };
         if m.dirty() {
             bottom.push(Span::styled(" unsaved \u{b7} ", theme.muted_style()));

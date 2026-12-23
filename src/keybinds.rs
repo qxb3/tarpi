@@ -530,7 +530,9 @@ fn action_def(action: Action) -> &'static ActionDef {
         .expect("every action has a definition")
 }
 
-fn closest_action(name: &str) -> Option<&'static str> {
+/// The candidate closest to `name` by edit distance (at most 3), for
+/// "did you mean …?" hints (keybind actions, config option names).
+pub(crate) fn closest_name<'a>(name: &str, candidates: &[&'a str]) -> Option<&'a str> {
     fn distance(a: &str, b: &str) -> usize {
         let a: Vec<char> = a.chars().collect();
         let b: Vec<char> = b.chars().collect();
@@ -548,12 +550,17 @@ fn closest_action(name: &str) -> Option<&'static str> {
         }
         prev[b.len()]
     }
-    ACTIONS
+    candidates
         .iter()
-        .map(|d| (distance(name, d.name), d.name))
+        .map(|c| (distance(name, c), *c))
         .filter(|(d, _)| *d <= 3)
         .min_by_key(|(d, _)| *d)
         .map(|(_, name)| name)
+}
+
+fn closest_action(name: &str) -> Option<&'static str> {
+    let names: Vec<&'static str> = ACTIONS.iter().map(|d| d.name).collect();
+    closest_name(name, &names)
 }
 
 /// Prefix used in validation errors so `/config` can show conflicts distinctly

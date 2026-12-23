@@ -321,7 +321,9 @@ pub fn render_status_line(
 }
 
 /// A quiet one-row bar: left-aligned spans and right-aligned spans, with the
-/// right side shown only when it fits without overlapping the left.
+/// right side shown right-aligned beside the left — truncated with an
+/// ellipsis when it does not fully fit (instead of vanishing), and hidden
+/// only when fewer than 4 columns are free for it.
 pub fn render_line(
     f: &mut Frame,
     area: Rect,
@@ -331,13 +333,50 @@ pub fn render_line(
     let left_w: usize = left.iter().map(|s| cols_of(&s.content)).sum();
     f.render_widget(Paragraph::new(Line::from(left)), area);
     let rw: usize = right.iter().map(|s| cols_of(&s.content)).sum();
-    if rw > 0 && left_w + 3 + rw <= area.width as usize {
-        f.render_widget(
-            Paragraph::new(Line::from(right)).alignment(Alignment::Right),
-            area,
-        );
+    if rw > 0 {
+        let avail = (area.width as usize).saturating_sub(left_w + 3);
+        if avail >= 4 {
+            let shown = truncate_spans(right, avail);
+            f.render_widget(
+                Paragraph::new(Line::from(shown)).alignment(Alignment::Right),
+                area,
+            );
+        }
     }
     left_w
+}
+
+/// `spans` cut to at most `max_cols` display columns (the last column an
+/// ellipsis when anything was dropped), keeping per-span styles.
+fn truncate_spans(spans: Vec<Span<'static>>, max_cols: usize) -> Vec<Span<'static>> {
+    let total: usize = spans.iter().map(|s| cols_of(&s.content)).sum();
+    if total <= max_cols {
+        return spans;
+    }
+    let budget = max_cols.saturating_sub(1);
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    let mut last_style = Style::default();
+    for span in spans {
+        if used >= budget {
+            break;
+        }
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let cw = cols_of(&c.to_string());
+            if used + cw > budget {
+                break;
+            }
+            text.push(c);
+            used += cw;
+        }
+        if !text.is_empty() {
+            last_style = span.style;
+            out.push(Span::styled(text, span.style));
+        }
+    }
+    out.push(Span::styled("\u{2026}", last_style));
+    out
 }
 
 #[cfg(test)]
@@ -374,6 +413,38 @@ mod tests {
         assert_eq!(b.padded("No", 6), "  No  ");
         let b = Button::secondary("Import").align(Alignment::Left);
         assert_eq!(b.padded("Import", 10), "Import    ");
+    }
+
+    #[test]
+    fn render_line_truncates_a_long_right_side_instead_of_hiding_it() {
+        let draw_row = |width: u16, right: &str| -> String {
+            let backend = ratatui::backend::TestBackend::new(width, 1);
+            let mut term = ratatui::Terminal::new(backend).unwrap();
+            term.draw(|f| {
+                render_line(
+                    f,
+                    f.area(),
+                    vec![Span::raw(" Config / config.yaml")],
+                    vec![Span::styled(
+                        right.to_string(),
+                        Style::default().fg(Color::Red),
+                    )],
+                );
+            })
+            .unwrap();
+            let buf = term.backend().buffer().clone();
+            (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect()
+        };
+        let long = "unknown option(s): `editor.elative_line_numbers` (did you mean `relative_line_numbers`?) ";
+        // At 80 cols the full right side cannot fit beside the title: it
+        // is shown truncated with an ellipsis instead of vanishing.
+        let row = draw_row(80, long);
+        assert!(row.contains("unknown option(s):"), "{row:?}");
+        assert!(row.contains('\u{2026}'), "truncated with ellipsis: {row:?}");
+        assert!(row.contains("Config"), "{row:?}");
+        // When it fits, it shows whole; when almost nothing is free, hidden.
+        assert!(draw_row(120, long).contains("relative_line_numbers`?)"));
+        assert!(!draw_row(24, long).contains("unknown"));
     }
 
     #[test]
