@@ -274,9 +274,11 @@ fn same_text(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-/// Same name and same prompt text (what `import-st` goes by).
+/// Same name, prompt text and post-history instructions (what `import-st` goes by).
 pub fn same_prompt(a: &SysPrompt, b: &SysPrompt) -> bool {
-    same_text(&a.name, &b.name) && a.content.trim() == b.content.trim()
+    same_text(&a.name, &b.name)
+        && a.content.trim() == b.content.trim()
+        && a.post_history.trim() == b.post_history.trim()
 }
 
 /// Add a system prompt made elsewhere. One that is the same in name, prompt
@@ -455,15 +457,17 @@ mod tests {
             json!({"name": "A", "content": "one", "post_history": "after"}),
         ];
         // Switched on and the same as a preset: not listed twice.
-        let same =
-            json!({"power_user": {"sysprompt": {"enabled": true, "name": "A", "content": "one"}}});
+        let same = json!({"power_user": {"sysprompt": {
+            "enabled": true, "name": "A", "content": "one", "post_history": "after"
+        }}});
         let l = st_list(&presets, &same);
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].name, "A");
         assert_eq!(l[0].post_history, "after");
         // Switched on with edits that are not a preset: listed as well.
-        let edited =
-            json!({"power_user": {"sysprompt": {"enabled": true, "name": "A", "content": "one!"}}});
+        let edited = json!({"power_user": {"sysprompt": {
+            "enabled": true, "name": "A", "content": "one", "post_history": "edited"
+        }}});
         assert_eq!(st_list(&presets, &edited).len(), 3);
         // Switched off: only the presets.
         let off =

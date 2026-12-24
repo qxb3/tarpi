@@ -52,14 +52,14 @@ fn last_paragraph(text: &str) -> &str {
 /// What is left open at the end of `text`: whether the text ends in a loose
 /// `*` (after a space) that has to be hidden before a closer can follow it,
 /// and the string that closes the open markers (empty: nothing to close).
-fn analyze(text: &str) -> (bool, String) {
+fn analyze(text: &str) -> (usize, String) {
     let trimmed = text.trim_end();
     let para = last_paragraph(trimmed);
     let ch: Vec<char> = para.chars().collect();
     let n = ch.len();
 
     let mut open: Vec<Open> = Vec::new();
-    let mut trailing_single_star = false;
+    let mut trailing_dangling_stars = 0usize;
     let mut trailing_star_after_space = false;
     let mut i = 0usize;
     while i < n {
@@ -112,9 +112,11 @@ fn analyze(text: &str) -> (bool, String) {
                 i += w;
                 continue;
             }
-            // An asterisk that opens and closes nothing.
-            if !double && i + 1 == n {
-                trailing_single_star = true;
+            // A terminal star run that did not close: a half-typed bold
+            // closer (`**bold*`) or a dangling closer after a space
+            // (`*hi *`, `**bold **`).
+            if i + w == n && (!double || prev_ws) {
+                trailing_dangling_stars = w;
                 trailing_star_after_space = prev_ws;
             }
             i += w;
@@ -165,7 +167,7 @@ fn analyze(text: &str) -> (bool, String) {
         .collect();
 
     // `**bold*`: the model's next `*` completes the closer, so add just one.
-    let half_closer = trailing_single_star && !trailing_star_after_space;
+    let half_closer = trailing_dangling_stars > 0 && !trailing_star_after_space;
     let mut out = String::new();
     for (k, kind) in pending.iter().enumerate() {
         match kind {
@@ -176,7 +178,14 @@ fn analyze(text: &str) -> (bool, String) {
             Kind::Code(n) => out.push_str(&"`".repeat(*n)),
         }
     }
-    (trailing_single_star && trailing_star_after_space, out)
+    (
+        if trailing_star_after_space {
+            trailing_dangling_stars
+        } else {
+            0
+        },
+        out,
+    )
 }
 
 /// The markers that are still open at the end of `text`, as the string that
@@ -195,8 +204,8 @@ fn close(text: &str) -> Option<(String, String)> {
         return None;
     }
     let mut base = text.trim_end();
-    if dangling {
-        base = base[..base.len() - 1].trim_end();
+    if dangling > 0 {
+        base = base[..base.len() - dangling].trim_end();
     }
     Some((format!("{}{}", base, c), c))
 }
@@ -365,5 +374,8 @@ mod tests {
     #[test]
     fn trailing_whitespace_before_closer() {
         assert_eq!(close_for_display("*hi \n"), "*hi*");
+        // A bold closer after a space is a dangling closer too: normalise it
+        // instead of appending a second pair of stars.
+        assert_eq!(close_for_display("**bold **"), "**bold**");
     }
 }

@@ -211,8 +211,11 @@ impl Counter {
                     exact: false,
                 };
             }
-            let send = st.last_sent != Some(h);
+            let retrying =
+                matches!(st.failed, Some((k, at)) if k == key && at.elapsed() >= RETRY_AFTER);
+            let send = retrying || st.last_sent != Some(h);
             if send {
+                st.failed = None;
                 st.last_sent = Some(h);
             }
             send
@@ -294,9 +297,9 @@ impl Counter {
                     }
                     None => Err(anyhow::anyhow!("no API connection")),
                 };
-                last_done = Some(job.hash);
                 match res {
                     Ok(n) => {
+                        last_done = Some(job.hash);
                         let mut st = lock(&state);
                         if st.counts.len() >= MAX_CACHED {
                             st.counts.clear();
@@ -362,6 +365,43 @@ mod tests {
         // With an inbox attached, the poll path stays quiet.
         assert!(counter.take_error().is_none());
     }
+    #[tokio::test]
+    async fn failed_count_is_retried_after_the_backoff() {
+        let counter = Counter::new(std::sync::Arc::new(
+            crate::services::Services::new().unwrap(),
+        ));
+        let backend = Backend {
+            api_type: "llamacpp".to_string(),
+            server: "http://127.0.0.1:1".to_string(),
+            model: String::new(),
+            conn: None,
+        };
+        let _ = counter.request(Some(&backend), "hello prompt", &[], 3.2);
+        // Wait for the first job to fail and record its backoff stamp.
+        let mut waited = 0;
+        loop {
+            if lock(&counter.state).failed.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            waited += 1;
+            assert!(waited < 200, "actor should fail quickly with no connection");
+        }
+        let key = backend.key();
+        {
+            let mut st = lock(&counter.state);
+            st.failed = Some((key, Instant::now() - RETRY_AFTER - Duration::from_secs(1)));
+        }
+        let mut rx = counter.input_tx.subscribe();
+        let _ = counter.request(Some(&backend), "hello prompt", &[], 3.2);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), rx.changed())
+                .await
+                .is_ok(),
+            "the same prompt is pushed again after the retry window"
+        );
+    }
+
     #[test]
     fn cache_key_includes_structured_messages() {
         use crate::conn::PromptPayload;

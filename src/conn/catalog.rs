@@ -1373,6 +1373,13 @@ fn anthropic_body(
         }
     }
     m.insert("max_tokens".to_string(), json!(max_tokens));
+    if m.get("thinking")
+        .and_then(|t| t.get("type"))
+        .and_then(|t| t.as_str())
+        .is_some_and(|t| t != "disabled")
+    {
+        m.remove("temperature");
+    }
     merge_extra_last(&mut m, params, "messages");
     let _ = profile;
     Value::Object(m)
@@ -1576,28 +1583,32 @@ fn parse_usage_obj(u: &Value, outside_default: bool) -> Option<Usage> {
             .saturating_add(cache_read.unwrap_or(0))
             .saturating_add(cache_write.unwrap_or(0));
     }
-    let reasoning = u
-        .pointer("/completion_tokens_details/reasoning_tokens")
-        .or_else(|| u.pointer("/output_tokens_details/reasoning_tokens"))
-        .or_else(|| u.pointer("/output_tokens_details/thinking_tokens"))
-        .or_else(|| u.get("reasoning_tokens"))
-        .or_else(|| u.get("thinking_tokens"))
-        .and_then(|v| v.as_u64())
-        .map(|x| x as usize);
-    let cached = u
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .or_else(|| u.pointer("/input_tokens_details/cached_tokens"))
-        .or_else(|| u.get("prompt_cache_hit_tokens"))
-        .or_else(|| u.get("cached_tokens"))
-        .and_then(|v| v.as_u64())
-        .map(|x| x as usize)
-        .or(cache_read);
-    let cache_write_tokens = u
-        .pointer("/prompt_tokens_details/cache_write_tokens")
-        .or_else(|| u.get("cache_creation_input_tokens"))
-        .and_then(|v| v.as_u64())
-        .map(|x| x as usize)
-        .or(cache_write);
+    let first_u64 = |values: &[Option<&Value>]| -> Option<usize> {
+        values
+            .iter()
+            .flatten()
+            .find_map(|v| v.as_u64())
+            .map(|x| x as usize)
+    };
+    let reasoning = first_u64(&[
+        u.pointer("/completion_tokens_details/reasoning_tokens"),
+        u.pointer("/output_tokens_details/reasoning_tokens"),
+        u.pointer("/output_tokens_details/thinking_tokens"),
+        u.get("reasoning_tokens"),
+        u.get("thinking_tokens"),
+    ]);
+    let cached = first_u64(&[
+        u.pointer("/prompt_tokens_details/cached_tokens"),
+        u.pointer("/input_tokens_details/cached_tokens"),
+        u.get("prompt_cache_hit_tokens"),
+        u.get("cached_tokens"),
+    ])
+    .or(cache_read);
+    let cache_write_tokens = first_u64(&[
+        u.pointer("/prompt_tokens_details/cache_write_tokens"),
+        u.get("cache_creation_input_tokens"),
+    ])
+    .or(cache_write);
     Some(Usage {
         prompt_tokens: prompt,
         completion_tokens: completion as usize,
@@ -1805,6 +1816,9 @@ fn gemini_step(line: &str) -> Vec<Piece> {
     let Ok(v) = serde_json::from_str::<Value>(payload) else {
         return vec![Piece::Skip];
     };
+    if let Some(e) = error_message(&v) {
+        return vec![Piece::Error(e)];
+    }
     let mut pieces = gemini_parts(&v);
     let finished = v
         .pointer("/candidates/0/finishReason")
@@ -1981,7 +1995,14 @@ fn count_body(
         AnthropicMessages => {
             let (system, msgs) = split_system(messages);
             let body = if msgs.is_empty() {
-                json!({"model": model, "messages": messages_or_text(messages, text)})
+                let mut body = json!({
+                    "model": model,
+                    "messages": [{"role": "user", "content": text}],
+                });
+                if !system.is_empty() {
+                    body["system"] = json!(system);
+                }
+                body
             } else if system.is_empty() {
                 json!({"model": model, "messages": msgs})
             } else {

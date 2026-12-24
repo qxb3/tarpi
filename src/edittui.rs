@@ -2327,7 +2327,7 @@ impl SummarizePromptScreen {
         let mut lines: Vec<Line<'static>> = Vec::new();
         for r in self.scroll..end {
             let start = starts[r];
-            let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
+            let first = nowrap || start == 0 || view_chars.get(start - 1) == Some(&'\n');
             let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
             let num = if gutter > 0 {
                 if first {
@@ -2379,11 +2379,15 @@ impl SummarizePromptScreen {
                 inner.y + (crow.saturating_sub(self.scroll)) as u16,
             ))
         };
-        if let Some((x, y)) = self.cursor_xy {
+        if self.input.mode == Mode::Command {
+            let keep = (area.width as usize).saturating_sub(2);
+            let shown = self.input.command_text().chars().count().min(keep);
+            f.set_cursor_position((
+                (area.x + 1 + shown as u16).min(area.x + area.width.saturating_sub(1)),
+                chunks[4].y,
+            ));
+        } else if let Some((x, y)) = self.cursor_xy {
             f.set_cursor_position((x, y));
-        } else if live.is_some() {
-            let used = self.input.command_text().chars().count();
-            f.set_cursor_position(((body.x + 1).saturating_add(used as u16), chunks[4].y));
         }
 
         let footer = chunks[4];
@@ -2659,7 +2663,9 @@ impl SummarizePromptScreen {
             }
         }
         self.input.clamp_normal();
-        if close || quit_after {
+        if write {
+            self.save(close || quit_after);
+        } else if close || quit_after {
             if close {
                 self.discarded = self.dirty();
                 if self.discarded {
@@ -2667,9 +2673,6 @@ impl SummarizePromptScreen {
                 }
             }
             self.quit = true;
-        }
-        if write {
-            self.save(quit_after);
         }
         clip
     }
@@ -2758,6 +2761,9 @@ pub struct ConfigScreen {
 fn config_indent_unit(text: &str) -> String {
     let mut min_spaces: Option<usize> = None;
     for line in text.split('\n') {
+        if line.trim().is_empty() {
+            continue;
+        }
         let ws: String = line
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
@@ -2814,7 +2820,14 @@ fn config_enter_indent(text: &str, cursor: usize) -> String {
         return strip_one_indent(&indent, &unit);
     }
     if trimmed.ends_with(':') {
-        return format!("{indent}{unit}");
+        let content: String = chars[ls..le].iter().collect();
+        let mut rest = content.trim_start();
+        let mut list_cols = 0usize;
+        while let Some(after) = rest.strip_prefix("- ") {
+            list_cols += 2;
+            rest = after.trim_start();
+        }
+        return format!("{indent}{}{unit}", " ".repeat(list_cols));
     }
     if after.trim().is_empty() {
         let content: String = chars[ls..le].iter().collect();
@@ -3007,7 +3020,7 @@ impl ConfigScreen {
         let mut lines: Vec<Line<'static>> = Vec::new();
         for r in self.scroll..end {
             let start = starts[r];
-            let first = start == 0 || view_chars.get(start - 1) == Some(&'\n');
+            let first = nowrap || start == 0 || view_chars.get(start - 1) == Some(&'\n');
             let logical = view_chars[..start].iter().filter(|c| **c == '\n').count();
             let num = if gutter > 0 {
                 if first {
@@ -3057,11 +3070,15 @@ impl ConfigScreen {
                 inner.y + (crow.saturating_sub(self.scroll)) as u16,
             ))
         };
-        if let Some((x, y)) = self.cursor_xy {
+        if self.input.mode == Mode::Command {
+            let keep = (area.width as usize).saturating_sub(2);
+            let shown = self.input.command_text().chars().count().min(keep);
+            f.set_cursor_position((
+                (area.x + 1 + shown as u16).min(area.x + area.width.saturating_sub(1)),
+                chunks[4].y,
+            ));
+        } else if let Some((x, y)) = self.cursor_xy {
             f.set_cursor_position((x, y));
-        } else if live.is_some() {
-            let used = self.input.command_text().chars().count();
-            f.set_cursor_position(((body.x + 1).saturating_add(used as u16), chunks[4].y));
         }
 
         let footer = chunks[4];
@@ -3381,19 +3398,16 @@ impl ConfigScreen {
             }
         }
         self.input.clamp_normal();
-        if close || quit_after {
+        if write {
+            self.save(close || quit_after).await;
+        } else if close || quit_after {
             if close {
                 self.discarded = self.dirty() && self.cfg.is_none();
                 if self.discarded {
                     self.status = Some(("config: changes discarded".to_string(), false));
                 }
-                self.quit = true;
-            } else {
-                self.quit = true;
             }
-        }
-        if write {
-            self.save(quit_after).await;
+            self.quit = true;
         }
         clip
     }
@@ -3676,6 +3690,12 @@ mod tests {
         // A 4-space file indents by 4.
         let mut s = new_screen("a:\n    b:");
         assert_eq!(enter(&mut s).await, "a:\n    b:\n        ");
+        // Mapping keys inside list items indent past the key column.
+        let mut s = new_screen("- key:");
+        assert_eq!(enter(&mut s).await, "- key:\n    ");
+        // Whitespace-only blank lines are not indentation evidence.
+        let mut s = new_screen("a:\n    b: 1\n \nc:");
+        assert_eq!(enter(&mut s).await, "a:\n    b: 1\n \nc:\n    ");
 
         // merged: normal_mode_o_and_O_open_indented_lines_too
 

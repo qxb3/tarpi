@@ -494,7 +494,10 @@ impl RegexEngine {
                     ctx.clone(),
                     state.clone(),
                 ) {
-                    Some(v) => v,
+                    Some((v, next_state)) => {
+                        *state = next_state;
+                        v
+                    }
                     None => {
                         s.fancy_timeouts.fetch_add(1, Relaxed);
                         text
@@ -675,7 +678,7 @@ struct FancyJob {
     trim_strings: Vec<String>,
     ctx: Ctx,
     state: MacroState,
-    reply: std::sync::mpsc::Sender<String>,
+    reply: std::sync::mpsc::Sender<(String, MacroState)>,
 }
 
 /// The fancy lane: a process-wide pool of 2 workers bound­ing
@@ -694,7 +697,7 @@ fn fancy_via_pool(
     trim_strings: Vec<String>,
     ctx: Ctx,
     state: MacroState,
-) -> Option<String> {
+) -> Option<(String, MacroState)> {
     let tx = FANCY_POOL.get_or_init(|| {
         // Bounded queue: a full pool refuses fast (counted as a miss by
         // the caller) instead of accumulating abandoned jobs.
@@ -715,7 +718,7 @@ fn fancy_via_pool(
                     // a timeout miss (the circuit breaker then applies).
                     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut job_state = job.state.clone();
-                        fancy_replace_all(
+                        let text = fancy_replace_all(
                             &job.re,
                             &job.text,
                             &job.template,
@@ -723,7 +726,8 @@ fn fancy_via_pool(
                             &job.trim_strings,
                             &job.ctx,
                             &mut job_state,
-                        )
+                        );
+                        (text, job_state)
                     }));
                     if let Ok(out) = out {
                         let _ = job.reply.send(out);
@@ -798,7 +802,13 @@ fn fancy_replace_all(
             break;
         }
         offset = if m.end() == m.start() {
-            m.end() + 1
+            // Empty match: advance one character, never into a UTF-8
+            // continuation byte, so the next match stays on a boundary.
+            let mut next = m.end() + 1;
+            while next <= text.len() && !text.is_char_boundary(next) {
+                next += 1;
+            }
+            next
         } else {
             m.end()
         };
@@ -962,6 +972,15 @@ mod tests {
     }
 
     #[test]
+    fn fancy_replacement_state_reaches_later_scripts() {
+        let set = script("set", "/(?<!z)a/g", "{{setvar::k::V}}");
+        let get = script("get", "/X/", "{{getvar::k}}");
+        let e = RegexEngine::from_scripts(&[set, get]);
+        assert!(e.errors.is_empty(), "{:?}", e.errors);
+        assert_eq!(e.apply_display("aX", 2, Some(0)), "V");
+    }
+
+    #[test]
     fn trim_strings_apply_per_group_not_to_the_whole_input() {
         // ST filterString: each trim string is removed from every
         // substituted group text; text outside matches is untouched.
@@ -1002,8 +1021,24 @@ mod tests {
                 Ctx::default(),
                 MacroState::new()
             )
+            .map(|(text, _)| text)
             .as_deref(),
             Some("b@a")
+        );
+        // Empty global matches advance by whole characters, not bytes.
+        let re = fancy_regex::Regex::new(r"(?<!x)").unwrap();
+        assert_eq!(
+            fancy_via_pool(
+                re,
+                "éé".to_string(),
+                "X".to_string(),
+                true,
+                Vec::new(),
+                Ctx::default(),
+                MacroState::new()
+            )
+            .map(|(text, _)| text),
+            Some("XéXéX".to_string())
         );
         // With the breaker tripped (3 deadline misses), the script is
         // skipped entirely: input passes through untouched, immediately.

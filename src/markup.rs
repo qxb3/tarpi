@@ -101,7 +101,7 @@ pub fn render_document(text: &str, mode: MarkupMode) -> RenderDoc {
     match mode {
         MarkupMode::Render => render_rich_doc(text),
         MarkupMode::Strip => RenderDoc {
-            lines: render_rich_doc(&crate::ui::strip_markup(text)).text_only(),
+            lines: render_raw(&crate::ui::strip_markup(text)),
             images: Vec::new(),
         },
         MarkupMode::Raw => RenderDoc {
@@ -495,8 +495,21 @@ fn html_tag_end(chars: &[char], start: usize) -> Option<usize> {
         return Some(chars.len());
     }
     let mut j = start + 1;
+    let mut quote: Option<char> = None;
     while j < chars.len() {
-        match chars[j] {
+        let c = chars[j];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            j += 1;
+            continue;
+        }
+        match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                j += 1;
+            }
             '>' => return Some(j + 1),
             '\n' => return None,
             _ => j += 1,
@@ -1328,11 +1341,6 @@ fn render_pre(
     if !cur.is_empty() || lines.is_empty() {
         lines.push(cur);
     }
-    // Markdown fences end with a newline before `</code>`; do not draw an
-    // extra blank line after the block.
-    while lines.last().is_some_and(|l| l.is_empty()) {
-        lines.pop();
-    }
     lines
 }
 
@@ -1562,6 +1570,10 @@ mod tests {
             rows("```rust\nlet x = 1;\n```", MarkupMode::Render),
             vec!["let x = 1;"]
         );
+        assert_eq!(
+            rows("```\na\n\n```\nafter", MarkupMode::Render),
+            vec!["a", "", "after"]
+        );
         assert!(style_at("**bold** and *italic*", "bold")
             .add_modifier
             .contains(Modifier::BOLD));
@@ -1599,6 +1611,11 @@ mod tests {
                 MarkupMode::Strip
             ),
             vec!["beforeafter"]
+        );
+        // Decoded entities are words, not markup to parse again.
+        assert_eq!(
+            rows("&lt;b&gt;hi&lt;/b&gt;", MarkupMode::Strip),
+            vec!["<b>hi</b>"]
         );
     }
 

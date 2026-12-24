@@ -510,6 +510,9 @@ impl Tui {
         let Some(d) = self.defs.get(i).copied() else {
             return;
         };
+        if self.conn().is_some_and(|c| c.get(&d) == v) {
+            return;
+        }
         let is_default = v == d.default_value();
         if let Some(c) = self.conn_mut() {
             if is_default {
@@ -741,6 +744,8 @@ impl Tui {
     fn reset_all(&mut self) {
         if let Some(c) = self.conn_mut() {
             c.params.clear();
+            c.preset_stamp.clear();
+            c.preset_id.clear();
             self.dirty = true;
         }
         self.invalidate_probe();
@@ -1748,8 +1753,11 @@ impl Tui {
                     // Wide layout: rows below the "Connections" header,
                     // windowed by `list_start` when the list is scrolled.
                     self.focus_list = true;
-                    let idx =
-                        self.list_start + (m.row - self.list_rect.y).saturating_sub(1) as usize;
+                    let row = (m.row - self.list_rect.y) as usize;
+                    if row == 0 {
+                        return None;
+                    }
+                    let idx = self.list_start + (row - 1);
                     if idx < self.store.connections.len() {
                         self.select_conn(idx);
                     } else if idx == self.store.connections.len() {

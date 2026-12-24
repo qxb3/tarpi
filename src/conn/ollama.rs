@@ -366,7 +366,7 @@ impl Provider for Ollama {
             serde_json::from_str::<Value>(text_of(&val("extra_body")).trim())
         {
             for (k, v) in extra {
-                if k != "prompt" && k != "options" {
+                if k != "prompt" && k != "options" && k != "stream" {
                     m.insert(k, v);
                 }
             }
@@ -405,11 +405,10 @@ impl Provider for Ollama {
         if !text.is_empty() {
             out.push(Piece::Text(text.to_string()));
         }
+        if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
+            out.push(Piece::Done);
+        }
         if out.is_empty() {
-            // The last object: no more text, `done`, and the token counts.
-            if v.get("done").and_then(|d| d.as_bool()).unwrap_or(false) {
-                return vec![Piece::Done];
-            }
             return vec![Piece::Skip];
         }
         out
@@ -488,10 +487,22 @@ impl Provider for Ollama {
         let wanted = configured_model(&self.params(), params);
         // The configured model lends its loaded context length only when it
         // is the loaded one; another loaded model is not reported as it.
+        let same_model = |a: &str, b: &str| -> bool {
+            if a == b {
+                return true;
+            }
+            fn bare(s: &str) -> &str {
+                s.strip_suffix(":latest").unwrap_or(s)
+            }
+            bare(a) == bare(b)
+        };
         let entry = if wanted.is_empty() {
             loaded.first().copied()
         } else {
-            loaded.iter().find(|m| name_of(m) == wanted).copied()
+            loaded
+                .iter()
+                .find(|m| same_model(name_of(m), &wanted))
+                .copied()
         };
         // The context length it was loaded with: what `c` copies, so that the
         // next reply does not make Ollama load it again.
@@ -891,6 +902,13 @@ mod tests {
         p.insert("model".into(), json!("llama3.1:8b"));
         let i = Ollama.parse_info(&ps, &p);
         assert_eq!((i.model.as_str(), i.n_ctx), ("llama3.1:8b", Some(8192)));
+        // Untagged names match Ollama's implicit :latest tag.
+        p.insert("model".into(), json!("llama3.1"));
+        let i = Ollama.parse_info(
+            &json!({"models": [{"name": "llama3.1:latest", "expires_at": "x", "context_length": 4096}]}),
+            &p,
+        );
+        assert_eq!(i.n_ctx, Some(4096));
     }
 
     #[test]
@@ -997,6 +1015,9 @@ mod tests {
             l.parse_stream_line_pieces("{\"thinking\":\"why\",\"response\":\"ok\",\"done\":false}");
         assert!(matches!(&pieces[0], Piece::Reason(t) if t == "why"));
         assert!(matches!(&pieces[1], Piece::Text(t) if t == "ok"));
+        let pieces = l.parse_stream_line_pieces("{\"response\":\"last\",\"done\":true}");
+        assert!(matches!(&pieces[0], Piece::Text(t) if t == "last"));
+        assert!(matches!(pieces.last(), Some(Piece::Done)));
         // Whole reply: top-level thinking plus response.
         let full = json!({"response": "visible", "thinking": "hidden", "done": true});
         assert_eq!(Ollama.parse_full(&full).as_deref(), Some("visible"));

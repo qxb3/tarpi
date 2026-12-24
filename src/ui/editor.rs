@@ -243,15 +243,11 @@ fn row_index_at(
     let mut n = 0usize;
     for c in text.chars().skip(start).take(len) {
         let cw = char_width(c);
-        // Clicking (index_at) stops before a char that would pass the
-        // column; keeping the cursor column (vertical_target) steps onto
-        // every char that starts before it. They differ only for chars
-        // wider than the remaining space.
-        if keep_column {
-            if w >= col {
-                break;
-            }
-        } else if w + cw > col {
+        // Stop before a char that would pass the target column; a wide
+        // character covering that column is still that column's character
+        // (vertical motion and clicks agree on wide chars).
+        let _ = keep_column;
+        if w + cw > col {
             break;
         }
         w += cw;
@@ -563,10 +559,11 @@ mod tests {
         let mut w = 0usize;
         let mut n = 0usize;
         for c in lines[target].chars() {
-            if w >= col {
+            let cw = char_width(c);
+            if w + cw > col {
                 break;
             }
-            w += char_width(c);
+            w += cw;
             n += 1;
         }
         let wrapped = target + 1 < starts.len() && starts[target + 1] == start + row_len;
@@ -600,6 +597,13 @@ mod tests {
         out.push("\n".to_string());
         out.push("abc".to_string());
         out
+    }
+
+    #[test]
+    fn vertical_motion_lands_on_the_wide_char_at_the_column() {
+        let text = "a世\n世b";
+        assert_eq!(vertical_target(text, 1, 40, 1), 3);
+        assert_eq!(index_at(text, 40, 1, 1), 3);
     }
 
     #[test]

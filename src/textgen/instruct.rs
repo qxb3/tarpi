@@ -218,6 +218,7 @@ pub(super) fn user_cue_tail(
             t = t.trim_end().to_string();
         }
         if ins.names_behavior == "always" {
+            t.push_str(ins.sep());
             t.push_str(&format!("{}:", user));
         } else if !ins.wrap {
             t.push_str(ins.sep());
@@ -440,12 +441,12 @@ pub(super) fn replace_first_ci(s: &str, pat: &str, rep: &str) -> String {
 }
 
 pub(super) fn parse_mes_examples(raw: &str, is_instruct: bool, example_sep: &str) -> Vec<String> {
-    let raw = raw.to_string();
-    if raw.is_empty() || raw == "<START>" {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("<START>") {
         return Vec::new();
     }
-    let text = if raw.starts_with("<START>") {
-        raw
+    let text = if raw.to_ascii_lowercase().starts_with("<start>") {
+        raw.to_string()
     } else {
         format!("<START>\n{}", raw.trim())
     };
@@ -461,7 +462,10 @@ pub(super) fn parse_mes_examples(raw: &str, is_instruct: bool, example_sep: &str
     starts.push(text.len());
     starts
         .windows(2)
-        .map(|w| format!("{}{}\n", heading, text[w[0] + 7..w[1]].trim()))
+        .filter_map(|w| {
+            let body = text[w[0] + 7..w[1]].trim();
+            (!body.is_empty()).then(|| format!("{}{}\n", heading, body))
+        })
         .collect()
 }
 

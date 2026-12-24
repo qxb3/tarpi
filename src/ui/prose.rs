@@ -205,6 +205,26 @@ pub fn strip_markup(text: &str) -> String {
     strip_markdown(&strip_html_tags(text))
 }
 
+/// Byte-independent scan for the `>` ending an HTML tag at `start`,
+/// ignoring `>` inside single/double quoted attribute values.
+fn tag_close(chars: &[char], start: usize) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (j, &c) in chars.iter().enumerate().skip(start) {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '>' => return Some(j),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Index just past the matching `</name>` for an element whose contents
 /// start at `from` (nested same-name elements counted), else `None`.
 fn skip_element(chars: &[char], from: usize, name: &str) -> Option<usize> {
@@ -224,8 +244,8 @@ fn skip_element(chars: &[char], from: usize, name: &str) -> Option<usize> {
                     .iter()
                     .collect::<String>()
                     .to_lowercase();
-                if let Some(rel) = chars[i..].iter().position(|&x| x == '>') {
-                    let after = i + rel + 1;
+                if let Some(close) = tag_close(chars, i) {
+                    let after = close + 1;
                     if tag_name == name {
                         let self_closing = after >= i + 2 && chars[after - 2] == '/';
                         if closing {
@@ -280,9 +300,9 @@ fn strip_html_tags(text: &str) -> String {
                     .iter()
                     .collect::<String>()
                     .to_lowercase();
-                match chars[i..].iter().position(|&x| x == '>') {
-                    Some(rel) => {
-                        let after = i + rel + 1;
+                match tag_close(&chars, i) {
+                    Some(close) => {
+                        let after = close + 1;
                         let tag_text: String =
                             chars[i..after].iter().collect::<String>().to_lowercase();
                         let self_closing = after >= i + 2 && chars[after - 2] == '/';
@@ -352,10 +372,13 @@ fn strip_markdown(text: &str) -> String {
                 break;
             }
         }
-        // Heading.
-        let hashes = l.chars().take_while(|&c| c == '#').count();
-        if (1..=6).contains(&hashes) && l.chars().nth(hashes) == Some(' ') {
-            l = &l[hashes + 1..];
+        // Heading (up to three leading spaces, like Markdown).
+        let lead_spaces = l.len() - l.trim_start_matches(' ').len();
+        let heading = l.trim_start_matches(' ');
+        let hashes = heading.chars().take_while(|&c| c == '#').count();
+        if lead_spaces <= 3 && (1..=6).contains(&hashes) && heading.chars().nth(hashes) == Some(' ')
+        {
+            l = &heading[hashes + 1..];
         }
         // Horizontal rule: a line of only -, * or _ (3+).
         let compact: String = l.chars().filter(|c| !c.is_whitespace()).collect();
@@ -386,23 +409,35 @@ fn strip_markdown(text: &str) -> String {
         let l = after_marker.unwrap_or(l);
         out.push((strip_inline(l), false));
     }
-    // Tidy the blank lines removed markup left behind.
-    let mut tidied: Vec<String> = Vec::new();
+    // Tidy the blank lines removed markup left behind. Blank lines inside
+    // a code fence are kept, trailing ones included.
+    let mut tidied: Vec<(String, bool)> = Vec::new();
     for (line, in_code) in out {
         if !in_code && line.trim().is_empty() {
             // Leading blanks, and a second blank in a run, leave nothing.
-            if tidied.is_empty() || tidied.last().is_some_and(|l| l.trim().is_empty()) {
+            if tidied.is_empty()
+                || tidied
+                    .last()
+                    .is_some_and(|(l, code)| !*code && l.trim().is_empty())
+            {
                 continue;
             }
-            tidied.push(String::new());
+            tidied.push((String::new(), false));
         } else {
-            tidied.push(line);
+            tidied.push((line, in_code));
         }
     }
-    while tidied.last().is_some_and(|l| l.trim().is_empty()) {
+    while tidied
+        .last()
+        .is_some_and(|(l, code)| !*code && l.trim().is_empty())
+    {
         tidied.pop();
     }
-    tidied.join("\n")
+    tidied
+        .into_iter()
+        .map(|(l, _)| l)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Remove inline Markdown from one line: emphasis/strikethrough/code
@@ -464,7 +499,7 @@ fn strip_inline(line: &str) -> String {
                     i = end + run;
                 }
                 None => {
-                    out.extend(&chars[i + run..]);
+                    out.extend(&chars[i..]);
                     i = chars.len();
                 }
             }
@@ -856,6 +891,15 @@ mod separator_tests {
             "blank row between messages: {rows:?}"
         );
         assert_eq!(header_len, 1, "header_len points at the thinking rows");
+    }
+
+    #[test]
+    fn strip_markup_keeps_literal_edge_cases() {
+        assert_eq!(strip_markup("run `ls"), "run `ls");
+        assert_eq!(strip_markup("`"), "`");
+        assert_eq!(strip_markup("  # Title"), "Title");
+        assert_eq!(strip_markup("```\ncode\n\n```"), "code\n");
+        assert_eq!(strip_markup("<span title=\"a > b\">hi</span>"), "hi");
     }
 
     #[test]

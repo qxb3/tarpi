@@ -200,14 +200,15 @@ pub(super) fn st_example_blocks(
         } else if in_bot {
             add(&bot_prefix, &mut cur, "example_assistant", &mut result);
         }
+        if result.is_empty() {
+            continue;
+        }
         let mut msgs: Vec<ChatMsg> = Vec::new();
         if !heading.is_empty() {
             msgs.push(chat_msg("system", heading));
         }
         msgs.extend(result);
-        if !msgs.is_empty() {
-            out.push(msgs);
-        }
+        out.push(msgs);
     }
     out
 }

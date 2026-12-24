@@ -222,13 +222,14 @@ pub(super) fn build_preset_prompt(
         } else {
             (sysp.content.clone(), &ch.system_prompt)
         };
+        let original = own.clone();
         let chosen = if prefer_card && !card.trim().is_empty() {
             card.clone()
         } else {
             own
         };
         let mut c2 = ctx_clone(ctx);
-        c2.original = chosen.clone();
+        c2.original = original;
         subst_clean(&chosen, &c2, state)
     }
 
@@ -1127,6 +1128,7 @@ pub(super) fn build_preset_prompt(
         Examples,
     }
     let mut flat: Vec<(PieceKind, HMsg)> = Vec::new();
+    let mut history_slot: Option<usize> = None;
     for seg in &segs {
         match seg {
             Seg::Fixed(h) => flat.push((PieceKind::Fixed, h.clone())),
@@ -1134,6 +1136,9 @@ pub(super) fn build_preset_prompt(
             Seg::History => {
                 if let Some(nc) = &new_chat_text {
                     flat.push((PieceKind::Fixed, sys_hmsg(nc.clone())));
+                }
+                if history_slot.is_none() {
+                    history_slot = Some(flat.len());
                 }
                 for h in &hist_msgs {
                     flat.push((PieceKind::Hist, h.clone()));
@@ -1147,7 +1152,7 @@ pub(super) fn build_preset_prompt(
     let last_user_idx = flat.iter().rposition(|(_, m)| m.is_user);
     let mut pieces: Vec<(PieceKind, String)> = Vec::new();
     let mut msg_pos = 0usize;
-    for (kind, m) in &flat {
+    for (flat_idx, (kind, m)) in flat.iter().enumerate() {
         if *kind == PieceKind::Examples {
             pieces.push((PieceKind::Examples, String::new()));
             continue;
@@ -1158,7 +1163,7 @@ pub(super) fn build_preset_prompt(
             if msg_pos == 0 {
                 force = Force::First;
             }
-            if Some(msg_pos) == last_user_idx {
+            if Some(flat_idx) == last_user_idx {
                 force = Force::Last;
             }
             format_instruct_chat(ins, user, chn, &name, &m.mes, m.is_user, m.narrator, force)
@@ -1182,8 +1187,14 @@ pub(super) fn build_preset_prompt(
         let at = pieces
             .iter()
             .position(|(k, _)| *k == PieceKind::Hist)
+            .or(history_slot)
             .unwrap_or(pieces.len());
         pieces.insert(at, (PieceKind::Fixed, chat_start));
+    }
+    if let Some((_, last)) = pieces.last_mut() {
+        if !is_instruct || ins.wrap {
+            chop_one_newline(last);
+        }
     }
     let mut tail = String::new();
     let last_piece_text = pieces.last().map(|(_, t)| t.clone()).unwrap_or_default();
@@ -1203,11 +1214,6 @@ pub(super) fn build_preset_prompt(
             tail.push('\n');
         }
         tail.push_str(&format!("{}:", chn));
-    }
-    if let Some((_, last)) = pieces.last_mut() {
-        if !is_instruct || ins.wrap {
-            chop_one_newline(last);
-        }
     }
     let ex_total: usize = text_examples.iter().map(|e| e.chars().count()).sum();
     let clen = |s: &str| s.chars().count();

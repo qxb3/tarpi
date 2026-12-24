@@ -48,14 +48,15 @@ pub fn typed_command(text: &str) -> Option<(&'static str, &str)> {
     }
     // `/importer` must not match `/import`.
     let (cmd, name) = ("/import", "import");
-    if text.len() >= cmd.len()
-        && text[..cmd.len()].eq_ignore_ascii_case(cmd)
-        && text[cmd.len()..]
-            .chars()
-            .next()
-            .is_some_and(char::is_whitespace)
-    {
-        let arg = text[cmd.len()..].trim_start();
+    let Some(head) = text.get(..cmd.len()) else {
+        return None;
+    };
+    if !head.eq_ignore_ascii_case(cmd) {
+        return None;
+    }
+    let rest = &text[cmd.len()..];
+    if rest.chars().next().is_some_and(char::is_whitespace) {
+        let arg = rest.trim_start();
         let lower = arg.to_ascii_lowercase();
         if lower.starts_with('{')
             || lower.starts_with("http://")
@@ -273,6 +274,14 @@ mod tests {
 
     fn names(v: &[Entry]) -> Vec<&str> {
         v.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn non_ascii_input_is_not_a_path_argument() {
+        // A long non-ASCII draft must not slice inside a UTF-8 character.
+        assert_eq!(typed_arg("éééé"), None);
+        assert_eq!(typed_arg("日本語テスト"), None);
+        assert_eq!(typed_arg("/import é"), Some("é"));
     }
 
     #[test]

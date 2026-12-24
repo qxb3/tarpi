@@ -220,10 +220,13 @@ pub(super) fn lore_raw_entries(
         (max_ctx.saturating_sub(amount) / 4).max(1)
     };
     for book in books {
+        let shares_room = book.token_budget == 0;
         for e in book.activate_within_semantic(&scanned, lore_cpt, room, semantic) {
-            room = room
-                .saturating_sub(crate::prompt::est_tokens(&e.content, lore_cpt))
-                .max(1);
+            if shares_room {
+                room = room
+                    .saturating_sub(crate::prompt::est_tokens(&e.content, lore_cpt))
+                    .max(1);
+            }
             if e.content.trim().is_empty() {
                 continue;
             }
@@ -278,6 +281,7 @@ fn build_prompt_inner(
 ) -> TgPrompt {
     let cfg = a.config;
     let pu_view = &cfg.power;
+    let strip_examples = pu_view.strip_examples;
     let pi = &pu_view.persona;
     let ctx_t = &cfg.context;
     let ins = Instruct::from_template(&cfg.instruct);
@@ -521,8 +525,22 @@ fn build_prompt_inner(
     vars.insert("loreAfter", wi_after);
     vars.insert("anchorBefore", anchor_before.clone());
     vars.insert("anchorAfter", anchor_after.clone());
-    vars.insert("mesExamples", examples.join(""));
-    vars.insert("mesExamplesRaw", examples_raw.join(""));
+    vars.insert(
+        "mesExamples",
+        if strip_examples {
+            String::new()
+        } else {
+            examples.join("")
+        },
+    );
+    vars.insert(
+        "mesExamplesRaw",
+        if strip_examples {
+            String::new()
+        } else {
+            examples_raw.join("")
+        },
+    );
 
     let story_in_chat = ctx_t.story_in_chat();
     let template = ctx_t.story_string.clone();
@@ -635,7 +653,6 @@ fn build_prompt_inner(
     };
     let max_prompt = max_ctx.saturating_sub(amount);
     let pin_examples = pu_view.pin_examples;
-    let strip_examples = pu_view.strip_examples;
     let cont_text: String = a.continue_text.map(|t| subst(t, &ctx)).unwrap_or_default();
 
     // ---- history
@@ -693,8 +710,8 @@ fn build_prompt_inner(
         // is a system message in a chat request (not one of your messages).
         msgs.push(HMsg {
             name: None,
-            is_user: true,
-            narrator: false,
+            is_user: false,
+            narrator: true,
             role: "system",
             mes: post_history,
             injected: false,
@@ -829,9 +846,14 @@ fn build_prompt_inner(
     let clen = |s: &str| s.chars().count();
     let fixed_chars =
         clen(&combined_story) + clen(&chat_start) + clen(&tail) + clen(&cont_text) + 1;
-    let ex_chars: Vec<usize> = examples.iter().map(|e| clen(e)).collect();
+    let examples_in_story = template_uses_examples(&template);
+    let ex_chars: Vec<usize> = if examples_in_story {
+        Vec::new()
+    } else {
+        examples.iter().map(|e| clen(e)).collect()
+    };
     let msg_chars: Vec<usize> = formatted.iter().map(|m| clen(m)).collect();
-    let mut ex_n = examples.len();
+    let mut ex_n = if examples_in_story { 0 } else { examples.len() };
     let mut start = 0usize;
     let mut ex_sum: usize = ex_chars.iter().sum();
     let mut msg_sum: usize = msg_chars.iter().sum();
@@ -858,8 +880,10 @@ fn build_prompt_inner(
 
     let mut prompt = String::new();
     prompt.push_str(&combined_story);
-    for e in examples.iter().take(ex_n) {
-        prompt.push_str(e);
+    if !examples_in_story {
+        for e in examples.iter().take(ex_n) {
+            prompt.push_str(e);
+        }
     }
     prompt.push_str(&chat_start);
     // Where the last `POST_MESSAGES` messages of the prompt begin.

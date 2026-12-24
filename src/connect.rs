@@ -999,8 +999,8 @@ fn offered_scope(head: &Value) -> Option<Scope> {
         .get("sync")?
         .as_array()?
         .iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect();
+        .map(|v| v.as_str().map(str::to_string))
+        .collect::<Option<_>>()?;
     Scope::parse(&items).ok()
 }
 
@@ -1429,6 +1429,7 @@ mod tests {
         assert_eq!(offered_scope(&json!({ "proto": PROTO })), None);
         assert_eq!(offered_scope(&json!({ "sync": "chat" })), None);
         assert_eq!(offered_scope(&json!({ "sync": ["bogus"] })), None);
+        assert_eq!(offered_scope(&json!({ "sync": ["chat", 42] })), None);
         // --local-api is the one narrowing this side may do.
         let s = effective_scope(None, true);
         assert!(!s.api && s.chat && s.system);

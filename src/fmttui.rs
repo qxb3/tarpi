@@ -1357,7 +1357,7 @@ fn draw_multi_inner(
         // gutter on a row a long line wrapped onto.
         let num: Option<Span<'static>> = (gutter > 0).then(|| {
             let st = starts[r];
-            let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
+            let first = nowrap || st == 0 || view_chars.get(st - 1) == Some(&'\n');
             if first {
                 let logical = view_chars[..st].iter().filter(|c| **c == '\n').count();
                 let no =

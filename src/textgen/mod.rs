@@ -1318,9 +1318,8 @@ mod tests {
         assert!(at("Bob: Go on") < at("POST_RULE"), "{t}");
         assert!(at("POST_RULE") < at("RECALL_RULE"), "{t}");
         assert!(
-            t.trim_end().ends_with("RECALL_RULE\nTarpi:")
-                || t.trim_end().ends_with("RECALL_RULETarpi:"),
-            "{t}"
+            t.trim_end().ends_with("RECALL_RULE\nTarpi:"),
+            "the reply cue must not be glued to the last line: {t}"
         );
         assert!(p.warn.is_none(), "{:?}", p.warn);
     }
@@ -3142,5 +3141,134 @@ mod tests {
             msgs.iter().map(|m| &m.mes).collect::<Vec<_>>()
         );
         assert!(msgs.iter().any(|m| m.mes == "DEEP"));
+    }
+    #[test]
+    fn textgen_prompt_fixes_regressions() {
+        let classic = |cfg: &Value, ch: &Character, h: &[chat::Message]| {
+            build_prompt(&TgArgs {
+                config: &PromptConfig::from_settings(cfg),
+                ch,
+                user_name: "Bob",
+                persona: "",
+                persona_position: 0,
+                note: &Note::default(),
+                history: h,
+                chars_per_token: 3.2,
+                continue_text: None,
+                nudge: None,
+                standalone: Vec::new(),
+                card_copied: false,
+                preset: None,
+                impersonate: false,
+                regex_engine: None,
+                local_variables: Vec::new(),
+                global_variables: Vec::new(),
+                dry_run: false,
+                empty_send: false,
+            })
+        };
+
+        // Examples in the story string are not appended a second time, and
+        // strip_examples removes them from there too.
+        let mut ch = card();
+        ch.mes_example = "<START>\nBob: EXQ\nTarpi: EXA".into();
+        let mut s = settings("{{description}}|{{mesExamples}}");
+        let p = classic(&s, &ch, &history());
+        assert_eq!(p.prompt.matches("EXQ").count(), 1, "{}", p.prompt);
+        s["power_user"]["strip_examples"] = json!(true);
+        let p = classic(&s, &ch, &history());
+        assert!(!p.prompt.contains("EXQ"), "{}", p.prompt);
+
+        // Post-history instructions are a system/narrator turn under instruct
+        // mode; the last real user message keeps the last-input sequence.
+        let mut si = settings("{{description}}");
+        si["power_user"]["instruct"] = json!({
+            "enabled": true,
+            "input_sequence": "<|user|>\n",
+            "output_sequence": "<|assistant|>\n",
+            "system_sequence": "<|system|>\n",
+            "last_input_sequence": "<|lastuser|>\n",
+            "wrap": true,
+        });
+        si["power_user"]["sysprompt"] =
+            json!({"enabled": true, "content": "SYSMAIN", "post_history": "POSTJB"});
+        let p = classic(&si, &card(), &history());
+        let post = p.prompt.find("POSTJB").expect("post history present");
+        let go_on = p.prompt.find("Go on").expect("last user present");
+        assert!(p.prompt[..go_on].contains("<|lastuser|>"), "{}", p.prompt);
+        let lastuser = p.prompt.rfind("<|lastuser|>").unwrap();
+        assert!(!(lastuser < post && post < go_on), "{}", p.prompt);
+
+        // Preset chat_start with empty history sits in the history slot, and
+        // card {{original}} resolves to the sys/prompt, not the card itself.
+        let v = json!({
+            "prompts": [
+                {"identifier":"main","name":"Main","role":"system","content":"MAIN","system_prompt":true,"marker":true},
+                {"identifier":"chatHistory","name":"Chat History","marker":true},
+                {"identifier":"after","name":"After","role":"system","content":"AFTER","marker":false}
+            ],
+            "prompt_order": [{"character_id":100001,"order":[
+                {"identifier":"main","enabled":true},
+                {"identifier":"chatHistory","enabled":true},
+                {"identifier":"after","enabled":true}
+            ]}]
+        });
+        let preset = preset_of(v);
+        let mut sc = settings("{{description}}");
+        sc["power_user"]["context"]["chat_start"] = json!("CHATSTART");
+        let p = preset_build(&sc, &card(), &[], &preset, None);
+        let at = |needle: &str| {
+            p.prompt
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}: {}", p.prompt))
+        };
+        assert!(
+            at("MAIN") < at("CHATSTART") && at("CHATSTART") < at("AFTER"),
+            "{}",
+            p.prompt
+        );
+
+        let mut sn = settings("{{description}}");
+        sn["power_user"]["sysprompt"] =
+            json!({"enabled": true, "content": "SYS_MAIN", "post_history": "SYS_POST"});
+        let mut ch = card();
+        ch.system_prompt = "CARD({{original}})".into();
+        ch.post_history_instructions = "JB({{original}})".into();
+        let none = crate::preset::none_preset();
+        let p = preset_build(&sn, &ch, &history(), &none, None);
+        assert!(p.prompt.contains("CARD(SYS_MAIN)"), "{}", p.prompt);
+        assert!(p.prompt.contains("JB(SYS_POST)"), "{}", p.prompt);
+        assert!(!p.prompt.contains("CARD(CARD"), "{}", p.prompt);
+
+        // parse_mes_examples: trim, case-insensitive <start>, no empty blocks.
+        assert!(parse_mes_examples("   ", false, "").is_empty());
+        assert!(parse_mes_examples("<start>", false, "").is_empty());
+        assert_eq!(
+            parse_mes_examples("\n<START>\nBob: Q\nTarpi: A", false, "").len(),
+            1
+        );
+        assert_eq!(
+            st_example_blocks(
+                "<START>\nBob: Q\nTarpi: A\n<START>",
+                "Bob",
+                "Tarpi",
+                "[Example]"
+            )
+            .len(),
+            1
+        );
+
+        // always-named user cue tail has the separator before the name.
+        let ins = Instruct::from_value(&json!({
+            "enabled": true,
+            "input_sequence": "<|user|>",
+            "output_sequence": "<|assistant|>",
+            "names_behavior": "always",
+        }));
+        let tail = user_cue_tail(&ins, "Bob", "Tarpi", true, false, true);
+        assert!(
+            tail.ends_with("\nBob:") || tail.ends_with(" Bob:"),
+            "{tail:?}"
+        );
     }
 }

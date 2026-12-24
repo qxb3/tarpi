@@ -1572,3 +1572,44 @@ async fn missing_stream_usage_emits_no_usage_event() {
         "no usage report arrived, so none is emitted"
     );
 }
+
+#[test]
+fn stream_errors_usage_nulls_and_system_only_count_requests() {
+    // Gemini SSE error payload is an error piece, not skipped.
+    let p = CatalogProvider {
+        profile: profile("gemini").unwrap(),
+    };
+    assert!(matches!(
+        gemini_step(r#"data: {"error":{"code":429,"message":"quota exceeded"}}"#).as_slice(),
+        [Piece::Error(e)] if e.contains("quota exceeded")
+    ));
+    // Null detail fields do not shadow a later non-null fallback.
+    let u = parse_usage_obj(
+        &json!({
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "completion_tokens_details": {"reasoning_tokens": null},
+            "output_tokens_details": {"reasoning_tokens": 7},
+            "prompt_tokens_details": {"cached_tokens": null},
+            "input_tokens_details": {"cached_tokens": 4}
+        }),
+        false,
+    )
+    .unwrap();
+    assert_eq!(u.reasoning_tokens, Some(7));
+    assert_eq!(u.cached_tokens, Some(4));
+    // Anthropic count with only a system message sends the fallback text as
+    // a user turn, never a system role inside `messages`.
+    let msgs = vec![ChatMsg {
+        role: "system".into(),
+        content: "Stay in character.".into(),
+        name: None,
+    }];
+    let mut params = Map::new();
+    params.insert("model".into(), json!("claude-test"));
+    let req = count_body(&profile("anthropic").unwrap(), &params, "Hi", &msgs).unwrap();
+    assert_eq!(req.body["system"], "Stay in character.");
+    assert_eq!(req.body["messages"][0]["role"], "user");
+    assert_eq!(req.body["messages"][0]["content"], "Hi");
+    let _ = p;
+}

@@ -1070,7 +1070,7 @@ pub(crate) fn apply_model_choice_with_effort(
                 .unwrap_or("")
                 .trim()
                 .to_lowercase();
-            let effort = if raw == "auto" { String::new() } else { raw };
+            let mut effort = if raw == "auto" { String::new() } else { raw };
             let knows_model = entry.is_some_and(|e| !e.efforts.is_empty() || e.reasoning.is_some());
             let no_reasoning = entry.and_then(|e| e.reasoning) == Some(false);
             let has_level_list = entry.is_some_and(|e| !e.efforts.is_empty());
@@ -1086,12 +1086,14 @@ pub(crate) fn apply_model_choice_with_effort(
                     c.set(ed.key, default);
                 }
                 note = format!("; reasoning effort '{effort}' cleared ({id} does not take it)");
+                effort.clear();
             }
             if effort.is_empty() && offered.iter().any(|e| e == "off") {
                 let default = ed.default_value();
                 if default.as_str() != Some("off") {
                     c.set(ed.key, Value::String("off".to_string()));
                 }
+                note = "; reasoning effort off".to_string();
             }
         }
     }

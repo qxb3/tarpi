@@ -158,7 +158,7 @@ impl Provider for Chat {
                 if let Some(delta) = v.pointer("/choices/0/delta") {
                     let (p, finished) = chat_delta(delta, &v);
                     pieces.extend(p);
-                    if finished && pieces.is_empty() {
+                    if finished {
                         pieces.push(Piece::Done);
                     }
                 } else if v
@@ -622,6 +622,12 @@ mod tests {
         assert!(pieces
             .iter()
             .any(|p| matches!(p, Piece::Text(t) if t == "hi")));
+        // A final delta carrying text and finish_reason still emits Done.
+        let pieces = Chat.parse_stream_line_pieces(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"last\"},\"finish_reason\":\"stop\"}]}",
+        );
+        assert!(matches!(&pieces[0], Piece::Text(t) if t == "last"));
+        assert!(matches!(pieces.last(), Some(Piece::Done)));
         // A whole reply's reasoning.
         let v = json!({"choices":[{"message":{"content":"hi","reasoning_content":"because"}}]});
         assert_eq!(Chat.parse_reason_full(&v), "because");

@@ -646,7 +646,7 @@ fn has_reasoning_feature(v: &Value) -> bool {
         Value::Array(list) => list.iter().filter_map(Value::as_str).any(reasoning_token),
         Value::Object(map) => map
             .iter()
-            .any(|(k, val)| reasoning_token(k) && val.as_bool() != Some(false)),
+            .any(|(k, val)| reasoning_token(k) && val.as_bool() == Some(true)),
         _ => false,
     }
 }
@@ -2243,7 +2243,9 @@ fn merge_models(list: &mut Vec<ModelEntry>, extra: Vec<ModelEntry>) {
             if existing.efforts.is_empty() {
                 existing.efforts = e.efforts;
             }
-            if existing.reasoning.is_none() {
+            if !existing.efforts.is_empty() {
+                existing.reasoning = Some(true);
+            } else if e.reasoning == Some(true) || existing.reasoning.is_none() {
                 existing.reasoning = e.reasoning;
             }
         } else {
@@ -2419,6 +2421,20 @@ mod remote_host_tests {
             "192.168.1.20"
         );
         assert_eq!(split_host("http://[fe80::1]:7878").unwrap().0, "[fe80::1]");
+    }
+}
+
+#[cfg(test)]
+mod reasoning_capability_tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_feature_requires_a_truthy_boolean() {
+        assert!(has_reasoning_feature(&json!({"reasoning": true})));
+        assert!(!has_reasoning_feature(&json!({"reasoning": null})));
+        assert!(!has_reasoning_feature(&json!({"reasoning": false})));
+        assert!(!has_reasoning_feature(&json!({"reasoning": "yes"})));
+        assert!(has_reasoning_feature(&json!(["reasoning"])));
     }
 }
 

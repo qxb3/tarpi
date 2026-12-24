@@ -351,6 +351,51 @@ impl Provider for LlamaCpp {
         Piece::Skip
     }
 
+    fn parse_stream_line_pieces(&self, line: &str) -> Vec<Piece> {
+        let payload = match line.strip_prefix("data:") {
+            Some(p) => p.trim(),
+            None => {
+                if line.starts_with('{') {
+                    if let Ok(v) = serde_json::from_str::<Value>(line) {
+                        if let Some(e) = self.error_in(&v) {
+                            return vec![Piece::Error(e)];
+                        }
+                    }
+                }
+                return vec![Piece::Skip];
+            }
+        };
+        if payload.is_empty() {
+            return vec![Piece::Skip];
+        }
+        if payload == "[DONE]" {
+            return vec![Piece::Done];
+        }
+        let v: Value = match serde_json::from_str(payload) {
+            Ok(v) => v,
+            Err(_) => return vec![Piece::Skip],
+        };
+        if let Some(e) = self.error_in(&v) {
+            return vec![Piece::Error(e)];
+        }
+        let mut out = Vec::new();
+        let text = v
+            .get("content")
+            .and_then(|c| c.as_str())
+            .or_else(|| v.pointer("/choices/0/text").and_then(|c| c.as_str()))
+            .unwrap_or("");
+        if !text.is_empty() {
+            out.push(Piece::Text(text.to_string()));
+        }
+        if v.get("stop").and_then(|s| s.as_bool()).unwrap_or(false) {
+            out.push(Piece::Done);
+        }
+        if out.is_empty() {
+            out.push(Piece::Skip);
+        }
+        out
+    }
+
     fn parse_full(&self, body: &Value) -> Option<String> {
         body.get("content")
             .and_then(|c| c.as_str())
@@ -505,6 +550,9 @@ mod tests {
             l.parse_stream_line("data: {\"content\":\"\",\"stop\":true}"),
             Piece::Done
         ));
+        let ps = l.parse_stream_line_pieces("data: {\"content\":\"last\",\"stop\":true}");
+        assert!(matches!(&ps[0], Piece::Text(t) if t == "last"));
+        assert!(matches!(ps.last(), Some(Piece::Done)));
         assert!(
             matches!(l.parse_stream_line("data: {\"error\":{\"message\":\"boom\"}}"),
             Piece::Error(e) if e == "boom")

@@ -143,11 +143,20 @@ fn revealed_scroll(
     let off = scroll_off.min(h.saturating_sub(1) / 2);
     let end_now = total - scroll.min(max_scroll);
     let start_now = end_now.saturating_sub(h);
-    if s < start_now + off || e.saturating_sub(s) > h {
-        let want_start = s.saturating_sub(off).min(total.saturating_sub(h));
+    let height = e.saturating_sub(s);
+    if s < start_now + off || height > h {
+        let above = if height > h {
+            off
+        } else {
+            off.min(h.saturating_sub(height))
+        };
+        let want_start = s.saturating_sub(above).min(total.saturating_sub(h));
         total.saturating_sub(want_start + h).min(max_scroll)
     } else if e + off > end_now {
-        total.saturating_sub(e + off).min(max_scroll)
+        // Keep the whole message visible first; use whatever context is left.
+        let below = off.min(h.saturating_sub(height));
+        let end = (e + below).min(total);
+        total.saturating_sub(end).min(max_scroll)
     } else {
         scroll
     }
@@ -833,5 +842,10 @@ mod tests {
         // scroll_off 0 is the old behavior.
         assert_eq!(revealed_scroll(100, 20, 80, 95, 100, 0), 0);
         assert_eq!(revealed_scroll(100, 20, 0, 5, 10, 0), 75);
+        // A message exactly as tall as the viewport is kept whole even
+        // when scroll_off is on (no top line cut off).
+        let scroll = revealed_scroll(100, 20, 80, 50, 70, 3);
+        assert!(100 - scroll - 20 <= 50, "viewport starts before s");
+        assert!(100 - scroll >= 70, "viewport reaches the message end");
     }
 }

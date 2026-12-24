@@ -84,6 +84,10 @@ pub fn wrap_rows(line: &str, width: usize) -> Vec<String> {
                 }
             }
         }
+        // A space that arrived at a full line must not start the next one.
+        if cur.is_empty() && !out.is_empty() && c.is_whitespace() {
+            continue;
+        }
         cur.push(c);
         w += cw;
     }
@@ -146,16 +150,25 @@ pub fn text_styles(text: &[char]) -> Vec<Style> {
     let macro_style = theme.macro_style();
     let mut in_quote = false;
     let mut quote_outer = false;
-    let mut code = false;
+    let mut code: Option<usize> = None;
     let mut emph: Vec<(char, usize)> = Vec::new();
     let mut i = 0usize;
     while i < text.len() {
         let c = text[i];
-        if code {
-            out[i] = styled(&theme, &emph, in_quote, quote_outer, true);
+        if let Some(run) = code {
+            let st = styled(&theme, &emph, in_quote, quote_outer, true);
             if c == '`' {
-                code = false;
+                let r = marker_run(text, i, '`');
+                for k in 0..r.min(text.len() - i) {
+                    out[i + k] = st;
+                }
+                if r == run {
+                    code = None;
+                }
+                i += r;
+                continue;
             }
+            out[i] = st;
             i += 1;
             continue;
         }
@@ -165,13 +178,21 @@ pub fn text_styles(text: &[char]) -> Vec<Style> {
             continue;
         }
         if c == '`' {
-            if backtick_close(text, i + 1, &is_macro).is_some() {
-                code = true;
-                out[i] = styled(&theme, &emph, in_quote, quote_outer, true);
-            } else {
-                out[i] = styled(&theme, &emph, in_quote, quote_outer, false);
+            let run = marker_run(text, i, '`');
+            let st = styled(
+                &theme,
+                &emph,
+                in_quote,
+                quote_outer,
+                backtick_close(text, i + run, run, &is_macro).is_some(),
+            );
+            for k in 0..run.min(text.len() - i) {
+                out[i + k] = st;
             }
-            i += 1;
+            if backtick_close(text, i + run, run, &is_macro).is_some() {
+                code = Some(run);
+            }
+            i += run;
             continue;
         }
         if c == '\n' {
@@ -428,9 +449,10 @@ fn emphasis_close(text: &[char], from: usize, marker: char, run: usize, is_macro
             continue;
         }
         if text[j] == '`' {
-            if let Some(close) = backtick_close(text, j + 1, is_macro) {
+            let run = marker_run(text, j, '`');
+            if let Some(close) = backtick_close(text, j + run, run, is_macro) {
                 content = true;
-                j = close + 1;
+                j = close + run;
                 continue;
             }
         }
@@ -458,11 +480,16 @@ fn emphasis_close(text: &[char], from: usize, marker: char, run: usize, is_macro
     false
 }
 
-fn backtick_close(text: &[char], from: usize, is_macro: &[bool]) -> Option<usize> {
+fn backtick_close(text: &[char], from: usize, run: usize, is_macro: &[bool]) -> Option<usize> {
     let mut j = from;
     while j < text.len() && text[j] != '\n' {
         if !is_macro[j] && text[j] == '`' {
-            return Some(j);
+            let r = marker_run(text, j, '`');
+            if r == run {
+                return Some(j);
+            }
+            j += r;
+            continue;
         }
         j += 1;
     }
@@ -692,5 +719,22 @@ mod tests {
         let rows = wrap_rows("one two three", 8);
         assert_eq!(rows, vec!["one two", "three"]);
         assert_eq!(wrap_rows("", 5), vec![""]);
+        // A space at the wrap boundary does not start the next row or
+        // split the following word.
+        assert_eq!(wrap_rows("hello world", 5), vec!["hello", "world"]);
+        assert_eq!(wrap_rows("ab cd", 2), vec!["ab", "cd"]);
+    }
+
+    #[test]
+    fn multi_backtick_code_spans_require_matching_fences() {
+        let t = theme::current();
+        let text = "``a`b``";
+        let styles = text_styles(&text.chars().collect::<Vec<char>>());
+        let code = t.code_bg();
+        // All content of the double-backtick span (including the inner
+        // single backtick) has the code background.
+        for i in 2..7 {
+            assert_eq!(styles[i].bg, Some(code), "char {i}: {:?}", styles[i]);
+        }
     }
 }

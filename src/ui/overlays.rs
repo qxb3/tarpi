@@ -1672,7 +1672,7 @@ pub fn draw_greet_edit(
         // long line wrapped onto.
         let num: Option<Span<'static>> = (gutter > 0).then(|| {
             let st = starts[r];
-            let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
+            let first = nowrap || st == 0 || view_chars.get(st - 1) == Some(&'\n');
             if first {
                 let logical = view_chars[..st].iter().filter(|c| **c == '\n').count();
                 let no = crate::ui::line_number_display(
@@ -1735,11 +1735,8 @@ pub fn draw_greet_edit(
 
     // The cursor: on the `:` line while that is open, else in the text.
     if command {
-        let col = rect.x + 1 + bottom_cols.min(rect.width.saturating_sub(2) as usize) as u16;
-        f.set_cursor_position((
-            col.min(rect.x + rect.width.saturating_sub(1)),
-            rect.y + rect.height - 1,
-        ));
+        let col = footer.x + bottom_cols.min(footer.width.saturating_sub(1) as usize) as u16;
+        f.set_cursor_position((col.min(footer.x + footer.width.saturating_sub(1)), footer.y));
     } else {
         if cr >= scroll && cr < scroll + rows {
             f.set_cursor_position((

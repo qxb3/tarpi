@@ -1173,14 +1173,12 @@ pub fn chats_dir() -> Option<PathBuf> {
     storage_root().chats_dir()
 }
 
-fn legacy_path() -> Option<PathBuf> {
-    dir().map(|d| d.join("config.toml"))
-}
-
 pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
     let Some(yaml) = root.config_path() else {
         return Ok(FileConfig::default());
     };
+    let legacy_path = root.local_dir().map(|d| d.join("config.toml"));
+    let mut source_path = yaml.clone();
     let mut cfg = if yaml.exists() {
         let text = std::fs::read_to_string(&yaml)
             .with_context(|| format!("reading {}", yaml.display()))?;
@@ -1197,7 +1195,8 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
             bail_unknown_options(&text, &yaml)?;
             cfg
         }
-    } else if let Some(toml_path) = legacy_path().filter(|p| p.exists()) {
+    } else if let Some(toml_path) = legacy_path.filter(|p| p.exists()) {
+        source_path = toml_path.clone();
         let text = std::fs::read_to_string(&toml_path)
             .with_context(|| format!("reading {}", toml_path.display()))?;
         let value: toml::Value =
@@ -1222,11 +1221,15 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
     // local `sync:` provider definitions (server address, git remote/auth,
     // default provider) belong to this machine and must survive that pull.
     if root.config_shared {
-        if let Some(local_yaml) = root
+        let local_yaml = root
             .local_dir()
             .map(|d| d.join("config.yaml"))
-            .filter(|p| p != &yaml && p.exists())
-        {
+            .filter(|p| p != &yaml && p.exists());
+        let local_toml = root
+            .local_dir()
+            .map(|d| d.join("config.toml"))
+            .filter(|p| p.exists());
+        if let Some(local_yaml) = local_yaml {
             let text = std::fs::read_to_string(&local_yaml)
                 .with_context(|| format!("reading {}", local_yaml.display()))?;
             if !text.trim().is_empty()
@@ -1241,10 +1244,26 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
                     cfg.sync = local.sync;
                 }
             }
+        } else if let Some(local_toml) = local_toml {
+            let text = std::fs::read_to_string(&local_toml)
+                .with_context(|| format!("reading {}", local_toml.display()))?;
+            if !text.trim().is_empty() {
+                let value: toml::Value = toml::from_str(&text)
+                    .with_context(|| format!("parsing {}", local_toml.display()))?;
+                if let Ok(yaml_text) = serde_yaml::to_string(&value) {
+                    bail_unknown_options(&yaml_text, &local_toml)?;
+                }
+                let local: FileConfig = value
+                    .try_into()
+                    .with_context(|| format!("parsing {}", local_toml.display()))?;
+                if local.sync.is_some() {
+                    cfg.sync = local.sync;
+                }
+            }
         }
     }
 
-    validate(&cfg, &yaml)?;
+    validate(&cfg, &source_path)?;
     Ok(cfg)
 }
 
@@ -2078,6 +2097,47 @@ mod tests {
             parse_text("sync:\n  serve_url: x\n  git:\n    remote: y\n").unwrap_err()
         );
         assert!(err.contains("cannot be mixed"), "{err}");
+    }
+
+    #[test]
+    fn legacy_toml_and_shared_local_legacy_sync_are_honoured() {
+        let base = std::env::temp_dir().join(format!(
+            "tarpi-cfg-legacy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("config.toml"), "chars_per_token = 4.5\n").unwrap();
+        let root = StorageRoot::for_root(base.clone());
+        let cfg = load_in(&root).unwrap();
+        assert_eq!(cfg.chars_per_token, Some(4.5));
+
+        let local = base.join("local");
+        let data = base.join("data");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            local.join("config.toml"),
+            "[sync]\nuse = \"git\"\n[sync.server]\nserve_url = \"local:1\"\n[sync.git]\nremote = \"local.git\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("config.yaml"),
+            "chars_per_token: 4.5\nsync:\n  use: server\n  server:\n    serve_url: \"server:2\"\n  git:\n    remote: \"server.git\"\n",
+        )
+        .unwrap();
+        let shared = StorageRoot {
+            local: Some(local),
+            data: Some(data),
+            api_local: false,
+            formatting_shared: false,
+            config_shared: true,
+        };
+        let cfg = load_in(&shared).unwrap();
+        let s = cfg.sync();
+        assert_eq!(s.use_provider, "git");
+        assert_eq!(s.serve_url.as_deref(), Some("local:1"));
+        assert_eq!(s.git.remote.as_deref(), Some("local.git"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

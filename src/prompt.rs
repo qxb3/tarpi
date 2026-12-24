@@ -278,6 +278,16 @@ fn apply_trim(s: String) -> String {
 /// macros).
 /// If `bytes[i]` starts a quoted segment with a matching closing quote,
 /// returns the index just after that quote. Escaped quotes are skipped.
+/// Whether the quote byte at `i` opens a quoted segment (an apostrophe
+/// inside a word like `don't` is literal text, not a quote).
+fn quote_open(bytes: &[u8], i: usize) -> bool {
+    match bytes.get(i) {
+        Some(b'"') => true,
+        Some(b'\'') => i == 0 || !bytes[i - 1].is_ascii_alphanumeric(),
+        _ => false,
+    }
+}
+
 fn skip_quoted(bytes: &[u8], i: usize) -> Option<usize> {
     let q = *bytes.get(i)?;
     if q != b'"' && q != b'\'' {
@@ -302,7 +312,7 @@ pub(crate) fn find_macro_end(after_open: &str) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = 0usize;
     while i + 1 < bytes.len() {
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
+        if quote_open(bytes, i) {
             if let Some(next) = skip_quoted(bytes, i) {
                 i = next;
                 continue;
@@ -332,7 +342,7 @@ fn split_top_double_colon(text: &str) -> Option<(&str, &str)> {
     let mut depth = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
+        if quote_open(bytes, i) {
             if let Some(next) = skip_quoted(bytes, i) {
                 i = next;
                 continue;
@@ -747,23 +757,25 @@ fn truthy_operand(s: &str) -> bool {
 
 /// Evaluate a comparison / boolean condition string (already macro-resolved).
 fn eval_condition_resolved(raw: &str, c: &Ctx, state: &mut MacroState) -> bool {
-    let mut s = raw.trim();
+    let s = raw.trim();
+    if let Some((a, b)) = split_bool_op(s, "||") {
+        return eval_condition_resolved(a, c, state) || eval_condition_resolved(b, c, state);
+    }
+    if let Some((a, b)) = split_bool_op(s, "&&") {
+        return eval_condition_resolved(a, c, state) && eval_condition_resolved(b, c, state);
+    }
+    let mut s = s;
     let mut negate = false;
-    if let Some(rest) = s.strip_prefix('!') {
-        negate = true;
+    while let Some(rest) = s.strip_prefix('!') {
+        negate = !negate;
         s = rest.trim_start();
     }
-    let mut result = if let Some((a, b)) = split_bool_op(s, "||") {
-        eval_condition_resolved(a, c, state) || eval_condition_resolved(b, c, state)
-    } else if let Some((a, b)) = split_bool_op(s, "&&") {
-        eval_condition_resolved(a, c, state) && eval_condition_resolved(b, c, state)
-    } else {
-        eval_term(s, c, state)
-    };
+    let result = eval_term(s, c, state);
     if negate {
-        result = !result;
+        !result
+    } else {
+        result
     }
-    result
 }
 
 fn split_bool_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
@@ -781,7 +793,7 @@ fn split_bool_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
             i += 1;
             continue;
         }
-        if b == b'"' || b == b'\'' {
+        if quote_open(bytes, i) {
             quote = Some(b);
             i += 1;
             continue;
@@ -796,7 +808,7 @@ fn split_bool_op<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
             i += 2;
             continue;
         }
-        if depth == 0 && s[i..].starts_with(op) {
+        if depth == 0 && bytes[i..].starts_with(op.as_bytes()) {
             // Require not part of a longer operator (e.g. `||` inside `||=`).
             let before = i.checked_sub(1).and_then(|j| bytes.get(j)).copied();
             if before != Some(b'|') {
@@ -823,29 +835,22 @@ fn find_comparison(s: &str) -> Option<(usize, &'static str)> {
     let bytes = s.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
+        if quote_open(bytes, i) {
             if let Some(next) = skip_quoted(bytes, i) {
                 i = next;
                 continue;
             }
         }
-        let pair = if i + 1 < bytes.len() {
-            Some(&s[i..i + 2])
-        } else {
-            None
+        let pair = match (bytes.get(i), bytes.get(i + 1)) {
+            (Some(b'='), Some(b'=')) => Some("=="),
+            (Some(b'!'), Some(b'=')) => Some("!="),
+            (Some(b'>'), Some(b'=')) => Some(">="),
+            (Some(b'<'), Some(b'=')) => Some("<="),
+            (Some(b'>'), _) => Some(">"),
+            (Some(b'<'), _) => Some("<"),
+            _ => None,
         };
-        let hit = match pair {
-            Some("==") => Some("=="),
-            Some("!=") => Some("!="),
-            Some(">=") => Some(">="),
-            Some("<=") => Some("<="),
-            _ => match bytes[i] {
-                b'>' => Some(">"),
-                b'<' => Some("<"),
-                _ => None,
-            },
-        };
-        if let Some(op) = hit {
+        if let Some(op) = pair {
             return Some((i, op));
         }
         i += 1;
@@ -1139,6 +1144,19 @@ fn expand_macro_s(inner: &str, c: &Ctx, state: &mut MacroState) -> Option<String
                 }
                 return Some(String::new());
             }
+        }
+    }
+    // Flush macros clear every variable; with or without a stored name.
+    for (kw, global) in [("flushvar", false), ("flushglobalvar", true)] {
+        if t.eq_ignore_ascii_case(kw) || macro_arg(t, kw).is_some() {
+            if global {
+                state.globals.clear();
+                state.global_order.clear();
+            } else {
+                state.vars.clear();
+                state.order.clear();
+            }
+            return Some(String::new());
         }
     }
     // `{{setvar::name::value}}`, `{{addvar::name::value}}`, `{{incvar::name}}`,
@@ -2114,6 +2132,60 @@ mod tests {
         assert_eq!(subst_s("{{getvar::arr}}", &c, &mut s), "[1,2,\"q\"]");
         assert_eq!(subst_s("{{.f = 1.5}}{{.f += 2}}{{.f}}", &c, &mut s), "3.5");
         assert_eq!(subst_s("{{.c = 2}}{{.c -= 0.5}}{{.c}}", &c, &mut s), "1.5");
+    }
+
+    #[test]
+    fn non_ascii_conditions_do_not_panic() {
+        let c = ctx();
+        let mut s = MacroState::new();
+        // The condition scanner works over bytes; a multi-byte character must
+        // not be split when checking operators or comparisons.
+        assert_eq!(
+            subst_s("{{if café}}yes{{else}}no{{/if}}", &c, &mut s),
+            "yes"
+        );
+        assert_eq!(
+            subst_s("{{if .x == \"José\"}}si{{else}}no{{/if}}", &c, &mut s),
+            "no"
+        );
+        subst_s("{{ .x = José }}", &c, &mut s);
+        assert_eq!(
+            subst_s("{{if .x == \"José\"}}si{{else}}no{{/if}}", &c, &mut s),
+            "si"
+        );
+        assert_eq!(
+            subst_s(
+                "{{if .x == \"José\" || .x == \"x\"}}si{{else}}no{{/if}}",
+                &c,
+                &mut s
+            ),
+            "si"
+        );
+    }
+
+    #[test]
+    fn apostrophes_inside_macros_and_negated_boolean_terms() {
+        let c = ctx();
+        let mut s = MacroState::new();
+        assert_eq!(subst_s("{{reverse::don't}} it's", &c, &mut s), "t'nod it's");
+        subst_s("{{ .a = 0 }}{{ .b = 1 }}", &c, &mut s);
+        assert_eq!(
+            subst_s("{{if !.a || .b}}Y{{else}}N{{/if}}", &c, &mut s),
+            "Y"
+        );
+        assert_eq!(subst_s("{{if !!.b}}Y{{else}}N{{/if}}", &c, &mut s), "Y");
+        // Flush macros clear all variables, with or without a name.
+        subst_s("{{setvar::a::1}}{{setvar::b::2}}{{flushvar}}", &c, &mut s);
+        assert_eq!(subst_s("{{getvar::a}}/{{getvar::b}}", &c, &mut s), "/");
+        subst_s(
+            "{{setglobalvar::a::1}}{{setglobalvar::b::2}}{{flushglobalvar}}",
+            &c,
+            &mut s,
+        );
+        assert_eq!(
+            subst_s("{{getglobalvar::a}}/{{getglobalvar::b}}", &c, &mut s),
+            "/"
+        );
     }
 
     #[test]

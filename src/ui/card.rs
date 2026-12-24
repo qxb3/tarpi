@@ -450,7 +450,7 @@ pub fn draw_card_modal(
                         Some(Span::raw(" ".repeat(gutter)))
                     } else {
                         let st = starts[r];
-                        let first = st == 0 || view_chars.get(st - 1) == Some(&'\n');
+                        let first = nowrap || st == 0 || view_chars.get(st - 1) == Some(&'\n');
                         Some(if first {
                             let logical = view_chars[..st].iter().filter(|c| **c == '\n').count();
                             // Relative numbers only in the field being
