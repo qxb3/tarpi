@@ -8,10 +8,125 @@ use super::ui;
 use super::App;
 use super::Line;
 use super::RenderState;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+
+/// Compact JSON with spaces after commas/colons, for readable one-line tool
+/// results: `{"rolls": [3, 4], "total": 8}`.
+fn spaced_json(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Object(map) => {
+            let inner: Vec<String> = map
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{}: {}",
+                        serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string()),
+                        spaced_json(v)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+        serde_json::Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(spaced_json).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+    }
+}
+
+fn format_tool_result(content: &str) -> String {
+    let text = content.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v) => spaced_json(&v),
+        Err(_) => text.to_string(),
+    }
+}
+
+fn wrapped_rows(text: &str, width: usize) -> Vec<String> {
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        if line.is_empty() {
+            out.push(String::new());
+        } else {
+            out.extend(ui::wrap_rows(line, width));
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+/// One muted tool-call row: `  ⚙ roll_dice  {"formula":"2d6+1"}`.
+fn push_tool_call(lines: &mut Vec<Line<'static>>, call: &crate::tools::ToolCall, width: usize) {
+    let theme = crate::theme::current();
+    let muted = Style::default().fg(theme.muted);
+    let name_style = muted.add_modifier(Modifier::BOLD);
+    let head = format!("  \u{2699} {}  ", call.name);
+    let head_w = ui::cols_of(&head);
+    let args = if call.arguments.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        call.arguments.trim().to_string()
+    };
+    let avail = width.saturating_sub(head_w).max(1);
+    for (i, row) in wrapped_rows(&args, avail).into_iter().enumerate() {
+        if i == 0 {
+            lines.push(Line::from(vec![
+                Span::styled("  \u{2699} ".to_string(), muted),
+                Span::styled(call.name.clone(), name_style),
+                Span::styled("  ".to_string(), muted),
+                Span::styled(row, muted),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::styled(" ".repeat(head_w), muted),
+                Span::styled(row, muted),
+            ]));
+        }
+    }
+}
+
+/// One muted tool-result row: `    → {"rolls": [3, 4], "total": 8}`.
+fn push_tool_result(lines: &mut Vec<Line<'static>>, content: &str, is_error: bool, width: usize) {
+    let theme = crate::theme::current();
+    let style = if is_error {
+        Style::default().fg(theme.error)
+    } else {
+        Style::default().fg(theme.muted)
+    };
+    let body = if is_error {
+        content.trim().to_string()
+    } else {
+        format_tool_result(content)
+    };
+    let prefix = "    \u{2192} ";
+    let prefix_w = ui::cols_of(prefix);
+    let avail = width.saturating_sub(prefix_w).max(1);
+    for (i, row) in wrapped_rows(&body, avail).into_iter().enumerate() {
+        if i == 0 {
+            lines.push(Line::from(vec![
+                Span::styled(prefix.to_string(), style),
+                Span::styled(row, style),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::styled(" ".repeat(prefix_w), style),
+                Span::styled(row, style),
+            ]));
+        }
+    }
+}
 
 impl App {
     /// How thinking blocks are shown (`thinking_display` in
@@ -160,6 +275,15 @@ impl App {
             let is_user = chat::is_user(m);
             let is_tool_result = chat::is_tool_result(m);
             let has_tool_calls = chat::has_tool_calls(m);
+            let next_is_tool = self
+                .chat_session
+                .chat
+                .messages()
+                .get(idx + 1)
+                .is_some_and(|n| {
+                    !chat::is_system(n) && (chat::is_tool_result(n) || chat::has_tool_calls(n))
+                });
+            let tool_trailing_blank = !next_is_tool;
             // Swipe metadata is only useful on the active (last) reply.
             let swipe = if is_user || idx + 1 != count {
                 None
@@ -170,7 +294,7 @@ impl App {
             let my_display = ns_counter;
             ns_counter += 1;
             let editing = editing_idx == Some(idx);
-            let msg_mode = if editing || is_tool_result || has_tool_calls {
+            let msg_mode = if editing {
                 crate::markup::MarkupMode::Raw
             } else {
                 mode
@@ -182,17 +306,7 @@ impl App {
             let sep = self.chat_session.msg_sep;
             let stored_reasoning = if is_user { None } else { chat::reasoning_of(m) };
             let stored_name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let tool_header = if is_tool_result {
-                let n = chat::tool_name(m);
-                format!("tool \u{00b7} {}", if n.is_empty() { "result" } else { n })
-            } else if has_tool_calls {
-                "tool call".to_string()
-            } else {
-                String::new()
-            };
-            let msg_name: &str = if is_tool_result || has_tool_calls {
-                &tool_header
-            } else if stored_name.trim().is_empty() {
+            let msg_name: &str = if stored_name.trim().is_empty() {
                 if is_user {
                     self.runtime.config.user_name()
                 } else {
@@ -222,6 +336,7 @@ impl App {
             is_user.hash(&mut key_h);
             is_tool_result.hash(&mut key_h);
             has_tool_calls.hash(&mut key_h);
+            next_is_tool.hash(&mut key_h);
             swipe.hash(&mut key_h);
             branch.hash(&mut key_h);
             continuing.hash(&mut key_h);
@@ -254,38 +369,79 @@ impl App {
                 map.push((idx, start, out.len()));
                 continue;
             }
+            // Tool calls and results are quiet transcript rows, not speaker
+            // bubbles: muted `⚙ tool args` call lines and `→ result` lines,
+            // grouped without blank rows inside one tool turn.
+            if is_tool_result || has_tool_calls {
+                let reasoning: std::sync::Arc<[Line<'static>]> = match stored_reasoning {
+                    Some(r) => self.reasoning_lines(render, Some(idx), r, width),
+                    None => std::sync::Arc::from(Vec::new()),
+                };
+                let reasoning_len = reasoning.len();
+                let mut lines: Vec<Line<'static>> = reasoning.iter().cloned().collect();
+                let mut slots: Vec<crate::inlineimg::ImageSlot> = Vec::new();
+                if has_tool_calls {
+                    let content = chat::mes(m);
+                    if !content.trim().is_empty() {
+                        let text = prompt::subst_display(
+                            content,
+                            self.runtime.config.user_name(),
+                            &self.chat_session.character.name,
+                        );
+                        let (prose, _, prose_slots) = ui::message_lines_with_images(
+                            false,
+                            msg_name,
+                            &text,
+                            width,
+                            swipe,
+                            branch,
+                            false,
+                            false,
+                            sep,
+                            msg_mode,
+                            &[],
+                        );
+                        let offset = lines.len();
+                        for mut slot in prose_slots {
+                            slot.line += offset;
+                            slots.push(slot);
+                        }
+                        lines.extend(prose);
+                    }
+                    for call in chat::tool_calls(m) {
+                        push_tool_call(&mut lines, &call, width);
+                    }
+                }
+                if is_tool_result {
+                    push_tool_result(&mut lines, chat::mes(m), chat::tool_error(m), width);
+                }
+                if tool_trailing_blank {
+                    lines.push(Line::from(""));
+                }
+                let cached = std::sync::Arc::new(CachedMessage {
+                    lines: std::sync::Arc::from(lines),
+                    header_len: 0,
+                    reasoning_len,
+                    slots: std::sync::Arc::from(slots),
+                });
+                render.cache_message(cache_key, cached.clone());
+                if reasoning_len > 0 {
+                    render.push_reasoning_range((idx, start, start + reasoning_len));
+                }
+                for mut slot in cached.slots.iter().cloned() {
+                    slot.line += start;
+                    render.push_image_slot(slot);
+                }
+                out.push(cached.lines.clone());
+                map.push((idx, start, out.len()));
+                continue;
+            }
             // Cache miss: build the display text now. {{user}} /
             // {{char}} / <USER> are shown as the names (the stored text
             // is left alone, so editing still shows what was written).
             // The message being edited always shows its raw stored
             // markup, even when the chat renders or strips markup.
-            let text: String = if is_tool_result {
-                let raw = if chat::tool_error(m) {
-                    format!("error: {}", chat::mes(m))
-                } else {
-                    chat::mes(m).to_string()
-                };
-                prompt::subst_display(
-                    &raw,
-                    self.runtime.config.user_name(),
-                    &self.chat_session.character.name,
-                )
-            } else if has_tool_calls {
-                let calls: Vec<String> = chat::tool_calls(m)
-                    .iter()
-                    .map(|c| format!("\u{2192} {}({})", c.name, c.arguments))
-                    .collect();
-                let raw = if chat::mes(m).trim().is_empty() {
-                    calls.join("\n")
-                } else {
-                    format!("{}\n{}", chat::mes(m), calls.join("\n"))
-                };
-                prompt::subst_display(
-                    &raw,
-                    self.runtime.config.user_name(),
-                    &self.chat_session.character.name,
-                )
-            } else if editing {
+            let text: String = if editing {
                 prompt::subst_display(
                     chat::mes(m),
                     self.runtime.config.user_name(),
@@ -703,5 +859,78 @@ mod tests {
             "the scheduled redraw parses the new tokens"
         );
         assert!(a.ui.render.next_redraw_at().is_none());
+    }
+
+    #[test]
+    fn tool_turns_render_as_compact_muted_call_and_result_rows() {
+        let mut chat = ChatState::new_empty("A.png", "Al", "A01");
+        chat.push_message(crate::chat::user_message("Bob", "Roll for me"));
+        let calls = vec![crate::tools::ToolCall::new(
+            "call_1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"2d6+1"}"#,
+        )];
+        chat.push_message(crate::chat::assistant_tool_call_message(
+            "Al", "", &calls, "m", "t0", "t1",
+        ));
+        chat.push_message(crate::chat::tool_result_message(
+            "call_1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"2d6+1","rolls":[3,4],"total":8}"#,
+            false,
+        ));
+        chat.push_message(crate::chat::assistant_message(
+            "Al", "It is 8.", "m", "t", "t",
+        ));
+        let mut a = App::for_test(serde_json::json!({}), Character::default(), chat);
+        let rendered = a.build_lines(80);
+        let out = rendered
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            out.contains("  \u{2699} roll_dice  {\"formula\":\"2d6+1\"}"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    \u{2192} {\"formula\": \"2d6+1\", \"rolls\": [3, 4], \"total\": 8}"),
+            "{out}"
+        );
+        // The call and its result sit together, with no blank row between.
+        assert!(
+            out.contains("{\"formula\":\"2d6+1\"}\n    \u{2192}"),
+            "call and result are adjacent: {out}"
+        );
+        let theme = crate::theme::current();
+        for line in rendered.iter() {
+            let r: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+            if r.starts_with("  \u{2699}") || r.starts_with("    \u{2192}") {
+                assert!(
+                    line.spans.iter().all(|s| s.style.fg == Some(theme.muted)),
+                    "tool row should be muted: {r:?}"
+                );
+            }
+        }
+        // A tool error stays readable in the error colour.
+        a.chat_session
+            .chat
+            .push_message(crate::chat::tool_result_message(
+                "call_2",
+                crate::tools::ROLL_DICE,
+                "error: bad formula",
+                true,
+            ));
+        let rendered = a.build_lines(80);
+        assert!(rendered.iter().any(|line| {
+            let r: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+            r.starts_with("    \u{2192} error: bad formula")
+                && line.spans.iter().all(|s| s.style.fg == Some(theme.error))
+        }));
     }
 }
