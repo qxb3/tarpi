@@ -284,8 +284,9 @@ device's own `api.yaml`.
   `search_lorebook`, `character_info`, `get_time`).
   `search_lorebook` covers the card's lorebook and active `/lore` books
   and skips disabled books/entries. Text completions and Cohere do not use
-  tools. Turn it off or change the loop cap in `config.yaml`
-  (`tools.enabled`, `tools.max_rounds`).
+  tools. Turn it off, change the loop cap, or hide the tool rows in the
+  transcript with `config.yaml` (`tools.enabled`, `tools.max_rounds`,
+  `tools.hide`).
 - Lorebooks use plain-text keys and no recursion; optional embedding
   connections (Api HTTP endpoints or Local Model2Vec `.m2v` files) can add
   semantic matches (set up in `/embedding` or `/embed`). Vector memory picks

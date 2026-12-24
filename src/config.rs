@@ -42,6 +42,9 @@ pub struct ToolsConfig {
     pub enabled: bool,
     /// Maximum tool -> model follow-up rounds per user turn. Default 4.
     pub max_rounds: usize,
+    /// Hide tool calls/results in the chat transcript. They still run and
+    /// stay in the chat file and prompt history. Default false.
+    pub hide: bool,
 }
 
 impl Default for ToolsConfig {
@@ -49,6 +52,7 @@ impl Default for ToolsConfig {
         ToolsConfig {
             enabled: true,
             max_rounds: 4,
+            hide: false,
         }
     }
 }
@@ -687,6 +691,9 @@ const TEMPLATE: &str = "\
 tools:
   enabled: true
   max_rounds: 4
+  # Hide tool calls and results in the chat transcript (they still run and
+  # stay in the chat file and prompt history).
+  hide: false
 
 # Sharing between devices (`tarpi serve` / `tarpi connect`) and Git storage.
 # Each provider is its own category under `sync:`.
@@ -1585,7 +1592,7 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
             ],
             "editor.vim" => &["enabled", "normal_mode_keys", "leader"],
             "msg_seperator" | "msg_separator" => &["enabled", "char"],
-            "tools" => &["enabled", "max_rounds"],
+            "tools" => &["enabled", "max_rounds", "hide"],
             // `keybinds:` (action names are checked elsewhere) and leaves.
             _ => return,
         };
@@ -2253,11 +2260,16 @@ mod tests {
         let cfg = parse_text("command_menu: false\n").unwrap();
         assert!(cfg.tools().enabled);
         assert_eq!(cfg.tools().max_rounds, 4);
-        let cfg = parse_text("tools:\n  enabled: false\n  max_rounds: 2\n").unwrap();
+        assert!(!cfg.tools().hide);
+        let cfg = parse_text("tools:\n  enabled: false\n  max_rounds: 2\n  hide: true\n").unwrap();
         assert!(!cfg.tools().enabled);
         assert_eq!(cfg.tools().max_rounds, 2);
+        assert!(cfg.tools().hide);
         assert!(parse_text("tools:\n  max_rounds: 0\n").is_err());
         assert!(parse_text("tools:\n  max_rounds: 99\n").is_err());
-        assert!(unknown_config_keys("tools:\n  enabled: false\n  max_rounds: 3\n").is_empty());
+        assert!(
+            unknown_config_keys("tools:\n  enabled: false\n  max_rounds: 3\n  hide: false\n")
+                .is_empty()
+        );
     }
 }

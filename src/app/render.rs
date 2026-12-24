@@ -257,12 +257,18 @@ impl App {
         let preset_display = mode == crate::markup::MarkupMode::Render
             && !self.chat_session.regex_engine.is_empty()
             && self.preset_display_native();
+        let hide_tools = self.chat_session.tools.hide;
         let total_ns = self
             .chat_session
             .chat
             .messages()
             .iter()
-            .filter(|m| !chat::is_system(m))
+            .filter(|m| {
+                !chat::is_system(m)
+                    && !(hide_tools
+                        && (chat::is_tool_result(m)
+                            || (chat::has_tool_calls(m) && chat::mes(m).trim().is_empty())))
+            })
             .count();
         let mut ns_counter = 0usize;
         for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
@@ -275,6 +281,11 @@ impl App {
             let is_user = chat::is_user(m);
             let is_tool_result = chat::is_tool_result(m);
             let has_tool_calls = chat::has_tool_calls(m);
+            if hide_tools && (is_tool_result || (has_tool_calls && chat::mes(m).trim().is_empty()))
+            {
+                continue;
+            }
+            let show_tool_turn = !hide_tools && (is_tool_result || has_tool_calls);
             let next_is_tool = self
                 .chat_session
                 .chat
@@ -336,6 +347,8 @@ impl App {
             is_user.hash(&mut key_h);
             is_tool_result.hash(&mut key_h);
             has_tool_calls.hash(&mut key_h);
+            show_tool_turn.hash(&mut key_h);
+            hide_tools.hash(&mut key_h);
             next_is_tool.hash(&mut key_h);
             swipe.hash(&mut key_h);
             branch.hash(&mut key_h);
@@ -372,7 +385,7 @@ impl App {
             // Tool calls and results are quiet transcript rows, not speaker
             // bubbles: muted `⚙ tool args` call lines and `→ result` lines,
             // grouped without blank rows inside one tool turn.
-            if is_tool_result || has_tool_calls {
+            if show_tool_turn {
                 let reasoning: std::sync::Arc<[Line<'static>]> = match stored_reasoning {
                     Some(r) => self.reasoning_lines(render, Some(idx), r, width),
                     None => std::sync::Arc::from(Vec::new()),
@@ -932,5 +945,82 @@ mod tests {
             r.starts_with("    \u{2192} error: bad formula")
                 && line.spans.iter().all(|s| s.style.fg == Some(theme.error))
         }));
+    }
+
+    #[test]
+    fn hiding_tools_removes_tool_rows_but_keeps_the_chat_and_replies() {
+        let mut chat = ChatState::new_empty("A.png", "Al", "A01");
+        chat.push_message(crate::chat::user_message("Bob", "Roll for me"));
+        let calls = vec![crate::tools::ToolCall::new(
+            "call_1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"2d6+1"}"#,
+        )];
+        chat.push_message(crate::chat::assistant_tool_call_message(
+            "Al", "", &calls, "m", "t0", "t1",
+        ));
+        chat.push_message(crate::chat::tool_result_message(
+            "call_1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"2d6+1","rolls":[3,4],"total":8}"#,
+            false,
+        ));
+        chat.push_message(crate::chat::assistant_message(
+            "Al", "It is 8.", "m", "t", "t",
+        ));
+        let mut a = App::for_test(serde_json::json!({}), Character::default(), chat);
+        a.chat_session.tools.hide = true;
+        let rendered = a.build_lines(80);
+        let out = rendered
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!out.contains("\u{2699}"), "tool call hidden: {out}");
+        assert!(!out.contains("\u{2192}"), "tool result hidden: {out}");
+        assert!(out.contains("Roll for me"), "{out}");
+        assert!(out.contains("It is 8."), "{out}");
+        assert_eq!(
+            a.chat_session.chat.messages().len(),
+            4,
+            "internals untouched"
+        );
+        assert!(crate::chat::has_tool_calls(
+            &a.chat_session.chat.messages()[1]
+        ));
+        assert!(crate::chat::is_tool_result(
+            &a.chat_session.chat.messages()[2]
+        ));
+
+        // An assistant message with prose alongside a tool call keeps its
+        // prose visible while the tool call itself is hidden.
+        a.chat_session
+            .chat
+            .push_message(crate::chat::assistant_tool_call_message(
+                "Al",
+                "Let me check that.",
+                &calls,
+                "m",
+                "t0",
+                "t1",
+            ));
+        let out = a
+            .build_lines(80)
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(out.contains("Let me check that."), "{out}");
+        assert!(!out.contains("\u{2699}"), "{out}");
     }
 }
