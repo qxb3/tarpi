@@ -1241,7 +1241,23 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
             crate::gitsync::print_warnings(sync.git.clean_api_keys);
             return Ok(ConnectRun::Done);
         }
-        let session = crate::gitsync::start_session(services.clone(), &cfg, true, true).await?;
+        // A Git connect session works on its own copy of the repository data
+        // (under `remote/git-<hash>`), not on this device's `~/.config/tarpi`:
+        // plain local sessions and connected sessions stay separate, and a
+        // local delete does not remove the chat from the repository.
+        let local =
+            config::local_dir().ok_or_else(|| anyhow!("no config directory on this system"))?;
+        let copy_root = crate::gitsync::connect_root(&local, &sync.git);
+        std::fs::create_dir_all(&copy_root)
+            .with_context(|| format!("creating {}", copy_root.display()))?;
+        let scope = sync.git.effective_scope();
+        config::set_data_dir(copy_root);
+        config::set_api_local(!scope.api);
+        config::set_formatting_shared(scope.formatting);
+        config::set_config_shared(scope.config);
+        services.set_root(config::storage_root());
+        let session =
+            crate::gitsync::start_session(services.clone(), &cfg, true, true, Some(local)).await?;
         return match session {
             Some(s) => Ok(ConnectRun::Git(s)),
             None => bail!("--use git: `sync.git.remote` is not set in config.yaml"),

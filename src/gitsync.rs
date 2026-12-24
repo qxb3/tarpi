@@ -390,6 +390,42 @@ fn cache_dir_for(local: &Path, root: &Path) -> PathBuf {
     }
 }
 
+/// The data copy `tarpi connect --use git` works in. It is separate from the
+/// device's own `~/.config/tarpi` (like the server provider's
+/// `remote/<host>-<port>` copy), so local sessions and a connected session do
+/// not share their files and deletes in one do not sync the other. The key
+/// covers the remote, branch and path so different repositories keep separate
+/// copies.
+pub fn connect_root(local: &Path, gc: &GitSyncConfig) -> PathBuf {
+    let id = format!(
+        "{}\n{}\n{}",
+        gc.remote.as_deref().unwrap_or("").trim(),
+        gc.branch,
+        gc.path.as_deref().unwrap_or("")
+    );
+    let key = hash_bytes(id.as_bytes());
+    local.join("remote").join(format!("git-{key}"))
+}
+
+/// Seed a fresh connect copy from this device's own data when the repository
+/// has no files in scope yet (first-time setup). Existing repository data
+/// always wins over local files.
+fn seed_copy_from_local(local: &Path, root: &Path, scope: Scope) -> Result<()> {
+    let mut scanner = Scanner::new(local.to_path_buf(), scope);
+    let found = scanner.scan();
+    for e in found {
+        let src = to_fs(local, &e.path);
+        let dst = to_fs(root, &e.path);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        std::fs::copy(&src, &dst)
+            .with_context(|| format!("copying {} to connect copy", src.display()))?;
+    }
+    Ok(())
+}
+
 pub fn print_warnings(clean_api_keys: bool) {
     if !clean_api_keys {
         println!("warning: sync.git.clean_api_keys is false: raw API keys in api.yaml/embeddings.yaml are synced into the repository");
@@ -1037,6 +1073,17 @@ impl GitClient {
             &entries,
         ));
         Ok((entries, time, true))
+    }
+
+    /// Whether the remote branch has any file that this scope syncs. Only
+    /// used when preparing a fresh `connect` copy (empty remote → seed from
+    /// local; otherwise the remote data wins).
+    fn remote_has_scoped_files(&mut self) -> Result<bool> {
+        let scope_names: Vec<String> = self.scope.names().into_iter().map(str::to_string).collect();
+        let Some(head) = self.fetch_head(&scope_names)? else {
+            return Ok(false);
+        };
+        Ok(!self.remote_entries(&head)?.is_empty())
     }
 
     fn local_data(
@@ -1934,6 +1981,7 @@ pub async fn start_session(
     cfg: &config::FileConfig,
     strict_initial: bool,
     announce: bool,
+    seed_from: Option<PathBuf>,
 ) -> Result<Option<Session>> {
     let sync = cfg.sync();
     let gc = sync.git;
@@ -1970,6 +2018,32 @@ pub async fn start_session(
     // so startup no longer waits on the network.
     let needs_initial = strict_initial || opened.needs_initial_sync();
     let client = Arc::new(Mutex::new(opened));
+
+    // A fresh `connect --use git` copy starts empty. If the repository has no
+    // scoped files yet, seed it from the device's local data so first-time
+    // setup can upload what is already here; otherwise the initial round
+    // pulls the repository into the copy and local files are left untouched.
+    if let Some(seed) = seed_from.as_deref().filter(|seed| *seed != root.as_path()) {
+        let c = client.clone();
+        let seed = seed.to_path_buf();
+        let copy_root = root.clone();
+        let sc = scope;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let empty = std::fs::read_dir(&copy_root)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false);
+            if !empty {
+                return Ok(());
+            }
+            let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+            if g.remote_has_scoped_files()? {
+                return Ok(());
+            }
+            seed_copy_from_local(&seed, &copy_root, sc)
+        })
+        .await
+        .map_err(|e| anyhow!("preparing git sync copy: {}", e))??;
+    }
 
     if !announce {
         // Ordinary `tarpi` sessions sync silently; still surface risky options.
@@ -3536,6 +3610,85 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root_b.join("api.yaml")).unwrap(),
             "active: a2\n"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn connect_copy_root_is_separate_and_keyed_by_provider() {
+        let local = temp_dir("connectroot-local");
+        let a = gc("https://example.com/a.git");
+        let b = gc("https://example.com/b.git");
+        let mut branch = a.clone();
+        branch.branch = "dev".into();
+        let mut path = a.clone();
+        path.path = Some("tarpi".into());
+        let ra = connect_root(&local, &a);
+        assert_eq!(ra, connect_root(&local, &a));
+        assert!(ra.starts_with(local.join("remote")));
+        assert_ne!(ra, connect_root(&local, &b));
+        assert_ne!(ra, connect_root(&local, &branch));
+        assert_ne!(ra, connect_root(&local, &path));
+        assert_ne!(ra, local);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn seeding_a_fresh_copy_copies_only_scoped_files() {
+        let base = temp_dir("seedcopy");
+        let local = base.join("local");
+        let copy = base.join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        write_root_file(&local, "chats/Tarpi/Tarpi01.jsonl", "chat\n", 1_000);
+        write_root_file(&local, "characters/Tarpi.json", "{}", 1_000);
+        write_root_file(&local, "api.yaml", "key: secret\n", 1_000);
+        write_root_file(&local, "dictionary.txt", "word\n", 1_000);
+        write_root_file(&local, "chats/Tarpi/Tarpi01.jsonl.conflict-1", "x", 1_000);
+        let scope = Scope::parse(&["chat".into()]).unwrap();
+        seed_copy_from_local(&local, &copy, scope).unwrap();
+        assert!(copy.join("chats/Tarpi/Tarpi01.jsonl").exists());
+        assert!(copy.join("characters/Tarpi.json").exists());
+        assert!(!copy.join("api.yaml").exists());
+        assert!(!copy.join("dictionary.txt").exists());
+        assert!(!copy.join("chats/Tarpi/Tarpi01.jsonl.conflict-1").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_connect_copy_does_not_see_plain_local_deletions() {
+        let (base, remote) = make_remote("connectiso");
+        let local_root = base.join("plain/tarpi");
+        let copy_root = base.join("copy/tarpi");
+        std::fs::create_dir_all(&local_root).unwrap();
+        std::fs::create_dir_all(&copy_root).unwrap();
+        let g = gc("unused");
+        write_root_file(
+            &local_root,
+            "chats/Tarpi/Tarpi01.jsonl",
+            "{\"mes\":\"hi\"}\n",
+            1_000,
+        );
+        let mut plain = open_client(&base.join("plain"), &local_root, &remote, &g);
+        plain.cycle().unwrap();
+        // The connect session has its own copy pulled from the repository.
+        let mut connected = open_client(&base.join("copy"), &copy_root, &remote, &g);
+        connected.cycle().unwrap();
+        assert!(copy_root.join("chats/Tarpi/Tarpi01.jsonl").exists());
+        assert!(connected.remote_has_scoped_files().unwrap());
+
+        // Clearing the chat in a plain local session does not touch the
+        // connected copy, so the connected session keeps the remote chat.
+        std::fs::remove_file(local_root.join("chats/Tarpi/Tarpi01.jsonl")).unwrap();
+        let stats = connected.cycle().unwrap();
+        assert_eq!(stats.deleted, 0, "{stats:?}");
+        assert!(copy_root.join("chats/Tarpi/Tarpi01.jsonl").exists());
+        let names = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(
+            names.contains("chats/Tarpi/Tarpi01.jsonl"),
+            "plain local delete leaked into remote:\n{names}"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
