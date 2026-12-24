@@ -128,6 +128,16 @@ fn push_tool_result(lines: &mut Vec<Line<'static>>, content: &str, is_error: boo
     }
 }
 
+fn speaker_header_line(name: &str) -> Line<'static> {
+    let theme = crate::theme::current();
+    Line::from(vec![Span::styled(
+        name.to_string(),
+        Style::default()
+            .fg(theme.character)
+            .add_modifier(Modifier::BOLD),
+    )])
+}
+
 impl App {
     /// How thinking blocks are shown (`thinking_display` in
     /// `/formatting`): `hidden`, `collapsed` (the default) or `expanded`.
@@ -271,6 +281,11 @@ impl App {
             })
             .count();
         let mut ns_counter = 0usize;
+        // Visible assistant prose in the current turn, and whether the last
+        // visible turn ended on a tool result: the reply after a tool result
+        // continues that same assistant turn without repeating the header.
+        let mut assistant_prose_seen = false;
+        let mut after_tool_result = false;
         for (idx, m) in self.chat_session.chat.messages().iter().enumerate() {
             if hide_last && idx + 1 == count {
                 break;
@@ -281,9 +296,27 @@ impl App {
             let is_user = chat::is_user(m);
             let is_tool_result = chat::is_tool_result(m);
             let has_tool_calls = chat::has_tool_calls(m);
-            if hide_tools && (is_tool_result || (has_tool_calls && chat::mes(m).trim().is_empty()))
-            {
+            let empty_tool_call = has_tool_calls && chat::mes(m).trim().is_empty();
+            if hide_tools && (is_tool_result || empty_tool_call) {
+                if is_tool_result {
+                    after_tool_result = true;
+                }
                 continue;
+            }
+            let continuation = !is_user && after_tool_result && assistant_prose_seen;
+            if is_tool_result {
+                after_tool_result = true;
+            } else if has_tool_calls {
+                if !chat::mes(m).trim().is_empty() {
+                    assistant_prose_seen = true;
+                }
+                after_tool_result = false;
+            } else if is_user {
+                assistant_prose_seen = false;
+                after_tool_result = false;
+            } else {
+                assistant_prose_seen = true;
+                after_tool_result = false;
             }
             let show_tool_turn = !hide_tools && (is_tool_result || has_tool_calls);
             let next_is_tool = self
@@ -349,6 +382,7 @@ impl App {
             has_tool_calls.hash(&mut key_h);
             show_tool_turn.hash(&mut key_h);
             hide_tools.hash(&mut key_h);
+            continuation.hash(&mut key_h);
             next_is_tool.hash(&mut key_h);
             swipe.hash(&mut key_h);
             branch.hash(&mut key_h);
@@ -384,16 +418,20 @@ impl App {
             }
             // Tool calls and results are quiet transcript rows, not speaker
             // bubbles: muted `⚙ tool args` call lines and `→ result` lines,
-            // grouped without blank rows inside one tool turn.
+            // grouped without blank rows inside one tool turn. Thinking is
+            // rendered after the speaker header (or in the continuation body),
+            // never above it.
             if show_tool_turn {
-                let reasoning: std::sync::Arc<[Line<'static>]> = match stored_reasoning {
-                    Some(r) => self.reasoning_lines(render, Some(idx), r, width),
-                    None => std::sync::Arc::from(Vec::new()),
-                };
-                let reasoning_len = reasoning.len();
-                let mut lines: Vec<Line<'static>> = reasoning.iter().cloned().collect();
+                let mut lines: Vec<Line<'static>> = Vec::new();
                 let mut slots: Vec<crate::inlineimg::ImageSlot> = Vec::new();
+                let mut header_len = 0usize;
+                let mut reasoning_len = 0usize;
                 if has_tool_calls {
+                    let reasoning: std::sync::Arc<[Line<'static>]> = match stored_reasoning {
+                        Some(r) => self.reasoning_lines(render, Some(idx), r, width),
+                        None => std::sync::Arc::from(Vec::new()),
+                    };
+                    reasoning_len = reasoning.len();
                     let content = chat::mes(m);
                     if !content.trim().is_empty() {
                         let text = prompt::subst_display(
@@ -401,31 +439,34 @@ impl App {
                             self.runtime.config.user_name(),
                             &self.chat_session.character.name,
                         );
-                        let (prose, _, prose_slots) = ui::message_lines_with_images(
-                            false,
-                            msg_name,
-                            &text,
-                            width,
-                            swipe,
-                            branch,
-                            false,
-                            false,
-                            sep,
-                            msg_mode,
-                            &[],
-                        );
-                        let offset = lines.len();
-                        for mut slot in prose_slots {
-                            slot.line += offset;
-                            slots.push(slot);
-                        }
+                        let (prose, prose_header, prose_slots) = if continuation {
+                            ui::continuation_lines_with_images(
+                                &text, width, false, sep, msg_mode, &reasoning,
+                            )
+                        } else {
+                            ui::message_lines_with_images(
+                                false, msg_name, &text, width, swipe, branch, false, false, sep,
+                                msg_mode, &reasoning,
+                            )
+                        };
+                        header_len = prose_header;
+                        slots.extend(prose_slots);
                         lines.extend(prose);
+                    } else if reasoning_len > 0 {
+                        header_len = 1;
+                        lines.push(speaker_header_line(msg_name));
+                        lines.extend(reasoning.iter().cloned());
                     }
                     for call in chat::tool_calls(m) {
                         push_tool_call(&mut lines, &call, width);
                     }
                 }
                 if is_tool_result {
+                    if let Some(r) = stored_reasoning {
+                        let reasoning = self.reasoning_lines(render, Some(idx), r, width);
+                        reasoning_len = reasoning.len();
+                        lines.extend(reasoning.iter().cloned());
+                    }
                     push_tool_result(&mut lines, chat::mes(m), chat::tool_error(m), width);
                 }
                 if tool_trailing_blank {
@@ -433,13 +474,14 @@ impl App {
                 }
                 let cached = std::sync::Arc::new(CachedMessage {
                     lines: std::sync::Arc::from(lines),
-                    header_len: 0,
+                    header_len,
                     reasoning_len,
                     slots: std::sync::Arc::from(slots),
                 });
                 render.cache_message(cache_key, cached.clone());
                 if reasoning_len > 0 {
-                    render.push_reasoning_range((idx, start, start + reasoning_len));
+                    let s = start + header_len;
+                    render.push_reasoning_range((idx, s, s + reasoning_len));
                 }
                 for mut slot in cached.slots.iter().cloned() {
                     slot.line += start;
@@ -496,10 +538,16 @@ impl App {
                 None => std::sync::Arc::from(Vec::new()),
             };
             let reasoning_len = reasoning.len();
-            let (mlines, header_len, slots) = ui::message_lines_with_images(
-                is_user, msg_name, &text, width, swipe, branch, continuing, editing, sep, msg_mode,
-                &reasoning,
-            );
+            let (mlines, header_len, slots) = if continuation {
+                ui::continuation_lines_with_images(
+                    &text, width, continuing, sep, msg_mode, &reasoning,
+                )
+            } else {
+                ui::message_lines_with_images(
+                    is_user, msg_name, &text, width, swipe, branch, continuing, editing, sep,
+                    msg_mode, &reasoning,
+                )
+            };
             let cached = std::sync::Arc::new(CachedMessage {
                 lines: std::sync::Arc::from(mlines),
                 header_len,
@@ -1022,5 +1070,135 @@ mod tests {
             .join("\n");
         assert!(out.contains("Let me check that."), "{out}");
         assert!(!out.contains("\u{2699}"), "{out}");
+    }
+
+    #[test]
+    fn a_reply_after_a_tool_result_continues_the_same_assistant_turn() {
+        let mut chat = ChatState::new_empty("A.png", "Al", "A01");
+        chat.push_message(crate::chat::user_message("Bob", "Guess what I picked."));
+        let calls = vec![crate::tools::ToolCall::new(
+            "call_1",
+            crate::tools::RANDOM_CHOICE,
+            r#"{"options":["snack","coffee"]}"#,
+        )];
+        chat.push_message(crate::chat::assistant_tool_call_message(
+            "Al",
+            "Alright, got it. Guess away.",
+            &calls,
+            "m",
+            "t0",
+            "t1",
+        ));
+        chat.push_message(crate::chat::tool_result_message(
+            "call_1",
+            crate::tools::RANDOM_CHOICE,
+            r#"{"choices":["coffee"]}"#,
+            false,
+        ));
+        chat.push_message(crate::chat::assistant_message(
+            "Al",
+            "Come on, one guess.",
+            "m",
+            "t",
+            "t",
+        ));
+        let mut a = App::for_test(serde_json::json!({}), Character::default(), chat);
+        let rendered = a.build_lines(80);
+        let joined: Vec<String> = rendered
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect();
+        let out = joined.join("\n");
+        assert_eq!(
+            joined.iter().filter(|l| l.as_str() == "Al").count(),
+            1,
+            "only one speaker header for the tool-continued turn:\n{out}"
+        );
+        assert!(out.contains("Alright, got it. Guess away."), "{out}");
+        assert!(out.contains("\u{2699} random_choice"), "{out}");
+        assert!(out.contains("Come on, one guess."), "{out}");
+
+        // With tools hidden the prose still reads as one uninterrupted turn.
+        a.chat_session.tools.hide = true;
+        let rendered = a.build_lines(80);
+        let joined: Vec<String> = rendered
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect();
+        let out = joined.join("\n");
+        assert_eq!(joined.iter().filter(|l| l.as_str() == "Al").count(), 1);
+        assert!(!out.contains("\u{2699}"), "{out}");
+        assert!(out.contains("Alright, got it. Guess away."), "{out}");
+        assert!(out.contains("Come on, one guess."), "{out}");
+    }
+
+    #[test]
+    fn tool_call_thinking_stays_under_the_assistant_header_not_the_user() {
+        let mut chat = ChatState::new_empty("A.png", "Al", "A01");
+        chat.push_message(crate::chat::user_message("Bob", "Pick one."));
+        let calls = vec![crate::tools::ToolCall::new(
+            "call_1",
+            crate::tools::RANDOM_CHOICE,
+            r#"{"options":["Pencil","Window"]}"#,
+        )];
+        let mut first = crate::chat::assistant_tool_call_message(
+            "Al",
+            "Al blinks at the bet.",
+            &calls,
+            "m",
+            "t0",
+            "t1",
+        );
+        crate::chat::set_reasoning(&mut first, Some("first thought"));
+        chat.push_message(first);
+        chat.push_message(crate::chat::tool_result_message(
+            "call_1",
+            crate::tools::RANDOM_CHOICE,
+            r#"{"choices":["Pencil"]}"#,
+            false,
+        ));
+        let mut second = crate::chat::assistant_message("Al", "Al fans the slips.", "m", "t", "t");
+        crate::chat::set_reasoning(&mut second, Some("second thought"));
+        chat.push_message(second);
+
+        let mut a = App::for_test(serde_json::json!({}), Character::default(), chat);
+        let rendered = a.build_lines(80);
+        let rows: Vec<String> = rendered
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect();
+        let header = rows.iter().position(|r| r == "Al").expect("speaker header");
+        let first_body = rows
+            .iter()
+            .position(|r| r.contains("Al blinks at the bet."))
+            .unwrap();
+        let thinking: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.contains("thinking"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(thinking.len(), 2, "both thinking blocks render: {rows:?}");
+        assert!(
+            header < thinking[0] && thinking[0] < first_body,
+            "first thought sits after the speaker header and before the prose: {rows:?}"
+        );
+        let result = rows
+            .iter()
+            .position(|r| r.contains("\u{2192}"))
+            .expect("tool result row");
+        let second_body = rows
+            .iter()
+            .position(|r| r.contains("Al fans the slips."))
+            .unwrap();
+        assert!(
+            first_body < result && result < thinking[1] && thinking[1] < second_body,
+            "second thought and prose follow the tool result: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter().filter(|r| r.as_str() == "Al").count(),
+            1,
+            "one speaker header for the whole tool turn: {rows:?}"
+        );
     }
 }

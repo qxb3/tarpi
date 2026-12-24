@@ -169,6 +169,7 @@ pub fn message_lines(
         sep,
         crate::markup::MarkupMode::Render,
         &[],
+        true,
     )
     .0
 }
@@ -191,7 +192,23 @@ pub fn message_lines_with_images(
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     message_lines_inner(
-        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, mid,
+        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, mid, true,
+    )
+}
+
+/// A continuation of the same assistant turn after tool results: no repeated
+/// speaker header, just the thinking block and prose (aligned like a normal
+/// message body).
+pub fn continuation_lines_with_images(
+    text: &str,
+    width: usize,
+    streaming: bool,
+    sep: Option<char>,
+    mode: crate::markup::MarkupMode,
+    mid: &[Line<'static>],
+) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
+    message_lines_inner(
+        false, "", text, width, None, None, streaming, false, sep, mode, mid, false,
     )
 }
 
@@ -565,13 +582,14 @@ fn message_lines_inner(
     _sep: Option<char>,
     mode: crate::markup::MarkupMode,
     mid: &[Line<'static>],
+    show_header: bool,
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     let theme = theme::current();
     let dim = theme.muted_style();
     // Quiet role language: the speaker's name in the terminal's role colour
     // (blue for the user, green for the character), bold; no badge blocks.
     let mut out: Vec<Line<'static>> = Vec::new();
-    {
+    if show_header {
         let role = if is_user { theme.user } else { theme.character };
         let mut header: Vec<Span<'static>> = vec![Span::styled(
             name.to_string(),

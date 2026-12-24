@@ -40,7 +40,10 @@ pub use self::editor::{
 pub use self::frame::*;
 pub use self::overlays::{draw_picker, place_spell_menu, SpellPlace};
 pub use self::preset::draw_preset_screen;
-pub use self::prose::{branch_zone, message_lines_with_images, strip_markup, swipe_zone};
+pub use self::prose::{
+    branch_zone, continuation_lines_with_images, message_lines_with_images, strip_markup,
+    swipe_zone,
+};
 #[cfg(test)]
 pub use self::text::char_width;
 pub use self::text::{
