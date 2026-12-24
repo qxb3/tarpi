@@ -388,15 +388,52 @@ impl Provider for OpenAi {
                 if !text.is_empty() {
                     return Piece::Text(text.to_string());
                 }
-                let finished = v
-                    .pointer("/choices/0/finish_reason")
-                    .map(|r| !r.is_null())
-                    .unwrap_or(false);
+                let finish = v.pointer("/choices/0/finish_reason");
+                if let Some(r) = finish
+                    .and_then(|x| x.as_str())
+                    .and_then(super::truncation_reason_for)
+                {
+                    return Piece::Truncated(r);
+                }
+                let finished = finish.map(|r| !r.is_null()).unwrap_or(false);
                 if finished {
                     Piece::Done
                 } else {
                     Piece::Skip
                 }
+            }
+        }
+    }
+
+    fn parse_stream_line_pieces(&self, line: &str) -> Vec<Piece> {
+        use super::openai_compat::{parse_sse, Sse};
+        match parse_sse(line) {
+            Sse::Skip => vec![Piece::Skip],
+            Sse::Done => vec![Piece::Done],
+            Sse::Error(e) => vec![Piece::Error(e)],
+            Sse::Json(v) => {
+                let mut pieces = Vec::new();
+                if let Some(text) = v
+                    .pointer("/choices/0/text")
+                    .and_then(|c| c.as_str())
+                    .filter(|t| !t.is_empty())
+                {
+                    pieces.push(Piece::Text(text.to_string()));
+                }
+                let finish = v.pointer("/choices/0/finish_reason");
+                if let Some(r) = finish
+                    .and_then(|x| x.as_str())
+                    .and_then(super::truncation_reason_for)
+                {
+                    pieces.push(Piece::Truncated(r));
+                }
+                if finish.map(|r| !r.is_null()).unwrap_or(false) {
+                    pieces.push(Piece::Done);
+                }
+                if pieces.is_empty() {
+                    pieces.push(Piece::Skip);
+                }
+                pieces
             }
         }
     }
@@ -690,7 +727,7 @@ mod tests {
             l.parse_stream_line(
                 "data: {\"choices\":[{\"text\":\"\",\"finish_reason\":\"length\"}]}"
             ),
-            Piece::Done
+            Piece::Truncated(r) if r == "length"
         ));
         // a usage-only chunk has no choices
         assert!(matches!(

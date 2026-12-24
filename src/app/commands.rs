@@ -198,6 +198,43 @@ impl App {
                     self.chat_session.input.clear();
                     self.runtime.open_embeddings = true;
                 }
+                "tools" => {
+                    let arg = cmd
+                        .trim_start_matches(|c: char| !c.is_whitespace())
+                        .trim()
+                        .to_lowercase();
+                    self.chat_session.input.clear();
+                    let update = match arg.as_str() {
+                        "" => Some(!self.tools_enabled()),
+                        "on" | "enable" | "true" => Some(true),
+                        "off" | "disable" | "false" => Some(false),
+                        "default" | "auto" | "reset" => None,
+                        _ => {
+                            self.set_status("usage: /tools [on|off|default]", true);
+                            return;
+                        }
+                    };
+                    if arg == "default" || arg == "auto" || arg == "reset" {
+                        self.chat_session.chat.header_mut().set_tools_override(None);
+                    } else if let Some(v) = update {
+                        self.chat_session
+                            .chat
+                            .header_mut()
+                            .set_tools_override(Some(v));
+                    }
+                    self.chat_session.tool_rounds = 0;
+                    let now = self.tools_enabled();
+                    let source = if self.chat_session.chat.header().tools_override().is_some() {
+                        "per-chat"
+                    } else {
+                        "config default"
+                    };
+                    self.save().await;
+                    self.set_status(
+                        format!("tools {} ({source})", if now { "on" } else { "off" }),
+                        false,
+                    );
+                }
                 "regen" | "regenerate" | "reroll" => {
                     // Anything after the command is a nudge for this reply.
                     let nudge = cmd

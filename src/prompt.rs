@@ -61,7 +61,9 @@ impl Serialize for ChatMsg {
             map.serialize_entry("name", name)?;
         }
         if !self.tool_calls.is_empty() {
-            map.serialize_entry("tool_calls", &self.tool_calls)?;
+            let wire: Vec<serde_json::Value> =
+                self.tool_calls.iter().map(|c| c.to_wire_value()).collect();
+            map.serialize_entry("tool_calls", &wire)?;
         }
         if let Some(id) = &self.tool_call_id {
             map.serialize_entry("tool_call_id", id)?;
@@ -121,23 +123,43 @@ fn macro_arg<'a>(t: &'a str, name: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn rand_below(n: usize) -> usize {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static STATE: AtomicU64 = AtomicU64::new(0);
-    if n == 0 {
+    if n <= 1 {
         return 0;
     }
+    // Unbiased draw from the OS CSPRNG (ring), with a clock-seeded fallback
+    // only if the system random source is unavailable.
+    let modulus = n as u64;
+    let limit = u64::MAX - (u64::MAX % modulus);
+    let rng = ring::rand::SystemRandom::new();
+    let mut bytes = [0u8; 8];
+    for _ in 0..8 {
+        if ring::rand::SecureRandom::fill(&rng, &mut bytes).is_ok() {
+            let v = u64::from_le_bytes(bytes);
+            if v < limit {
+                return (v % modulus) as usize;
+            }
+        } else {
+            break;
+        }
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0) as u64;
-    // xorshift mixed with the clock, so several rolls in one message differ.
     let mut x = STATE.load(Ordering::Relaxed) ^ nanos ^ 0x9E37_79B9_7F4A_7C15;
     x ^= x << 13;
     x ^= x >> 7;
     x ^= x << 17;
     STATE.store(x, Ordering::Relaxed);
-    (x % n as u64) as usize
+    (x % modulus) as usize
 }
+
+/// Upper bounds for dice formulas: a roll must stay small enough for
+/// `rand_below`/`i64` arithmetic to be exact and must never wrap.
+pub(crate) const MAX_DICE_COUNT: usize = 100;
+pub(crate) const MAX_DICE_SIDES: usize = 1_000_000;
 
 /// `{{roll:1d6}}`, `{{roll:d20}}`, `{{roll:20}}`, with an optional `+N` / `-N`.
 fn roll_dice(formula: &str) -> Option<String> {
@@ -145,6 +167,8 @@ fn roll_dice(formula: &str) -> Option<String> {
 }
 
 /// The individual dice and total of a dice formula (shared with the tool).
+/// Invalid/capped formulas and values that would overflow return `None`
+/// instead of panicking or wrapping.
 pub(crate) fn roll_dice_detail(formula: &str) -> Option<(Vec<i64>, i64)> {
     let f: String = formula.chars().filter(|c| !c.is_whitespace()).collect();
     let f = f.to_lowercase();
@@ -163,14 +187,16 @@ pub(crate) fn roll_dice_detail(formula: &str) -> Option<(Vec<i64>, i64)> {
         ),
         None => (1, body.parse::<usize>().ok()?),
     };
-    if count == 0 || count > 100 || sides == 0 {
+    if count == 0 || count > MAX_DICE_COUNT || sides == 0 || sides > MAX_DICE_SIDES {
         return None;
     }
     let mut rolls = Vec::with_capacity(count);
+    let mut total = modifier;
     for _ in 0..count {
-        rolls.push(rand_below(sides) as i64 + 1);
+        let roll = rand_below(sides) as i64 + 1;
+        rolls.push(roll);
+        total = total.checked_add(roll)?;
     }
-    let total = modifier + rolls.iter().sum::<i64>();
     Some((rolls, total))
 }
 
@@ -2248,5 +2274,21 @@ mod tests {
             "{:?}",
             s.warnings
         );
+    }
+    #[test]
+    fn dice_caps_sides_and_never_overflows() {
+        // Normal formulas still roll.
+        let (rolls, total) = roll_dice_detail("2d6+3").unwrap();
+        assert_eq!(rolls.len(), 2);
+        assert!(rolls.iter().all(|r| (1..=6).contains(r)));
+        assert_eq!(total, rolls.iter().sum::<i64>() + 3);
+        assert!(roll_dice_detail(&format!("1d{}", MAX_DICE_SIDES)).is_some());
+        // Huge sides (the review's u64::MAX case) are refused, not cast.
+        assert!(roll_dice_detail(&format!("1d{}", MAX_DICE_SIDES + 1)).is_none());
+        assert!(roll_dice_detail("1d18446744073709551615").is_none());
+        assert!(roll_dice_detail("101d6").is_none());
+        assert!(roll_dice_detail("0d6").is_none());
+        // A modifier that overflows the total returns None in debug and release.
+        assert!(roll_dice_detail("1d6+9223372036854775807").is_none());
     }
 }

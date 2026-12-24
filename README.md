@@ -95,6 +95,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | `/embedding` (`/embed`) | embedding connections (Api or Local) for lorebooks and vector memory |
 | `/memory` | vector memory |
 | `/note` | this chat's Author's Note |
+| `/tools [on\|off\|default]` | model tools on/off for this chat |
 | `/formatting` | context and instruct templates |
 | `/prompt` | the exact prompt of the next reply |
 | `/config` | edit `config.yaml` |
@@ -283,10 +284,13 @@ device's own `api.yaml`.
   (`roll_dice`, `random_choice`, `tarot_draw`, `search_chat`,
   `search_lorebook`, `character_info`, `get_time`).
   `search_lorebook` covers the card's lorebook and active `/lore` books
-  and skips disabled books/entries. Text completions and Cohere do not use
-  tools. Turn it off, change the loop cap, or hide the tool rows in the
-  transcript with `config.yaml` (`tools.enabled`, `tools.max_rounds`,
-  `tools.hide`).
+  and skips disabled books/entries. Tools are **off by default**; select
+  them per chat with `/tools on` (or set `tools.enabled: true` in
+  `config.yaml`). Calls/results are turn-local: only the final prose is
+  saved and replayed. Text completions and Cohere report an explicit error
+  when tools are on instead of ignoring them. Change the loop cap, result
+  cap, or hide tool rows with `tools.max_rounds`, `tools.max_result_chars`
+  and `tools.hide`.
 - Lorebooks use plain-text keys and no recursion; optional embedding
   connections (Api HTTP endpoints or Local Model2Vec `.m2v` files) can add
   semantic matches (set up in `/embedding` or `/embed`). Vector memory picks

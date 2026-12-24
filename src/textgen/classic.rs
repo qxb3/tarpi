@@ -57,6 +57,9 @@ pub struct TgArgs<'a> {
     /// regen/swipe whose earlier history still ends on the character's
     /// message): on a chat completion it becomes the final user turn.
     pub empty_send: bool,
+    /// Characters reserved for enabled tool schemas in a chat-completion
+    /// request, subtracted from the history budget before trimming.
+    pub tool_schema_chars: usize,
 }
 
 pub struct TgPrompt {
@@ -122,6 +125,8 @@ pub struct PromptInputs {
     pub global_variables: Vec<(String, String)>,
     pub dry_run: bool,
     pub empty_send: bool,
+    /// Characters reserved for enabled tool schemas in a chat request.
+    pub tool_schema_chars: usize,
     /// HTTP embedding settings for semantic lorebook matching, loaded when
     /// the prompt snapshot was taken (`None`: keyword matching only).
     pub embedding_config: Option<crate::embeddings::EmbeddingConfig>,
@@ -155,6 +160,7 @@ pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
         global_variables: inputs.global_variables.clone(),
         dry_run: inputs.dry_run,
         empty_send: inputs.empty_send,
+        tool_schema_chars: inputs.tool_schema_chars,
     };
     build_prompt_inner(
         &args,
@@ -839,6 +845,7 @@ fn build_prompt_inner(
             &cont_text,
             max_prompt,
             budget_chars_per_tok,
+            a.tool_schema_chars,
         )
     } else {
         (Vec::new(), 0)
@@ -1144,6 +1151,7 @@ mod semantic_tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         };
         let plain = build_prompt_inner(&args, None, None);
         assert!(!plain.prompt.contains(lore), "{}", plain.prompt);
@@ -1204,6 +1212,7 @@ mod semantic_tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         };
         let recalled = SemanticMemory {
             injection: Some((4, 0, "EMBED-MEMORY-99".to_string())),

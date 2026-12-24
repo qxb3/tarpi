@@ -285,6 +285,7 @@ pub(super) fn build_chat_messages(
     continue_text: &str,
     max_prompt: usize,
     chars_per_token: f32,
+    tool_schema_chars: usize,
 ) -> (Vec<ChatMsg>, usize) {
     let mut head: Vec<ChatMsg> = Vec::new();
     let system = story.trim();
@@ -317,7 +318,7 @@ pub(super) fn build_chat_messages(
     } else {
         chars_per_token
     };
-    let budget = max_prompt as f32 * cpt;
+    let budget = (max_prompt as f32 * cpt - tool_schema_chars as f32).max(0.0);
     let chars = |m: &ChatMsg| {
         m.content.chars().count()
             + m.role.chars().count()
@@ -449,7 +450,7 @@ mod tool_tests {
         t.tool_name = Some(ROLL_DICE.into());
         let msgs = vec![hmsg("user", "roll"), a, t];
         let (out, start) = build_chat_messages(
-            "sys", "", false, &msgs, "U", "A", true, false, "", 10000, 3.2,
+            "sys", "", false, &msgs, "U", "A", true, false, "", 10000, 3.2, 0,
         );
         assert_eq!(start, 1);
         let roles: Vec<&str> = out.iter().map(|m| m.role.as_str()).collect();
@@ -488,6 +489,7 @@ mod tool_tests {
                 "",
                 budget,
                 3.2,
+                0,
             );
             let hist = &out[1..];
             for (i, m) in hist.iter().enumerate() {
@@ -499,5 +501,32 @@ mod tool_tests {
                 }
             }
         }
+    }
+    #[test]
+    fn tool_schema_chars_are_reserved_in_the_trimming_budget() {
+        let msgs = vec![
+            hmsg("user", "a long earlier message that can be trimmed away"),
+            hmsg("assistant", "an earlier answer that can also be trimmed"),
+            hmsg("user", "newest question"),
+        ];
+        let (without, _) = build_chat_messages(
+            "sys", "", false, &msgs, "U", "A", true, false, "", 50, 3.2, 0,
+        );
+        let (with_tools, _) = build_chat_messages(
+            "sys", "", false, &msgs, "U", "A", true, false, "", 50, 3.2, 60,
+        );
+        assert!(
+            with_tools.len() < without.len(),
+            "tool schema reserve must trim history: {} vs {}",
+            with_tools.len(),
+            without.len()
+        );
+        assert!(with_tools.iter().any(|m| m.content == "newest question"));
+        assert!(
+            !with_tools
+                .iter()
+                .any(|m| m.content.contains("long earlier")),
+            "oldest history was trimmed for the schema reserve: {with_tools:?}"
+        );
     }
 }

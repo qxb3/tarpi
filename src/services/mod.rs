@@ -522,6 +522,7 @@ mod tests {
         assert_eq!(lanes.permits(Lane::Scan), 1);
         assert_eq!(lanes.permits(Lane::Parse), 2);
         assert_eq!(lanes.permits(Lane::External), 1);
+        assert_eq!(lanes.permits(Lane::Tool), 1);
     }
 
     #[tokio::test]

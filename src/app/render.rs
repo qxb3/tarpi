@@ -250,7 +250,15 @@ impl App {
             .runtime
             .jobs
             .pending()
-            .map(|p| p.replace_last)
+            .map(|p| {
+                p.replace_last
+                    && !self
+                        .chat_session
+                        .chat
+                        .messages()
+                        .last()
+                        .is_some_and(chat::is_tool_trace)
+            })
             .unwrap_or(false);
         // While continuing, the last message is shown with the new text appended.
         let cont: Option<(String, String)> = self.runtime.jobs.pending().and_then(|p| {

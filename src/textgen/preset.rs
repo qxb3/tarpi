@@ -1059,7 +1059,7 @@ pub(super) fn build_preset_prompt(
                 _ => None,
             })
             .sum();
-        let budget = max_prompt as f32 * budget_cpt;
+        let budget = (max_prompt as f32 * budget_cpt - a.tool_schema_chars as f32).max(0.0);
 
         let mut ex_kept = ex_chars.len();
         let mut ex_chars_kept: usize = ex_chars.iter().sum();
@@ -1293,7 +1293,7 @@ pub(super) fn build_preset_prompt(
         .filter(|(k, _)| *k == PieceKind::Hist)
         .map(|(_, t)| clen(t))
         .collect();
-    let budget_chars = max_prompt as f32 * budget_cpt;
+    let budget_chars = (max_prompt as f32 * budget_cpt - a.tool_schema_chars as f32).max(0.0);
     let mut ex_kept = text_examples.len();
     let mut ex_kept_chars = ex_total;
     let mut hist_from = 0usize;

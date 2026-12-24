@@ -183,6 +183,12 @@ pub const COMMANDS: &[Cmd] = &[
     ),
     cmd(
         SECTION_TOOLS,
+        "tools",
+        "",
+        "toggle model tools for this chat (/tools on|off|default)",
+    ),
+    cmd(
+        SECTION_TOOLS,
         "config",
         "",
         "edit config.yaml (applied when saved)",
@@ -449,6 +455,7 @@ mod tests {
                 "formatting",
                 "lore",
                 "embedding",
+                "tools",
                 "config"
             ]
         );

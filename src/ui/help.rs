@@ -263,6 +263,10 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "HTTP embedding setup for lorebooks and vector memory",
                 ),
                 entry(
+                    "/tools",
+                    "turn model tools on or off for this chat (/tools on|off|default)",
+                ),
+                entry(
                     "/config",
                     "edit config.yaml in a window (keybinds are saved there too)",
                 ),

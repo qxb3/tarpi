@@ -141,7 +141,13 @@ impl Provider for Chat {
                 if !text.is_empty() {
                     return Piece::Text(text);
                 }
-                let (_, finished) = chat_delta(delta.unwrap_or(&Value::Null), &v);
+                let (pieces, finished) = chat_delta(delta.unwrap_or(&Value::Null), &v);
+                if let Some(Piece::Truncated(r)) = pieces
+                    .into_iter()
+                    .find(|p| matches!(p, Piece::Truncated(_)))
+                {
+                    return Piece::Truncated(r);
+                }
                 if finished {
                     Piece::Done
                 } else {

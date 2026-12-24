@@ -245,12 +245,10 @@ pub(crate) fn chat_delta(delta: &Value, body: &Value) -> (Vec<Piece>, bool) {
         pieces.push(Piece::Text(text));
     }
     if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
-        for (pos, tc) in calls.iter().enumerate() {
-            let index = tc
-                .get("index")
-                .and_then(Value::as_u64)
-                .map(|i| i as usize)
-                .unwrap_or(pos);
+        for tc in calls {
+            // Missing indices are handled by the accumulator: it starts a new
+            // slot when a new id/name arrives instead of merging into 0.
+            let index = tc.get("index").and_then(Value::as_u64).map(|i| i as usize);
             let id = tc
                 .get("id")
                 .and_then(Value::as_str)
@@ -287,17 +285,20 @@ pub(crate) fn chat_delta(delta: &Value, body: &Value) -> (Vec<Piece>, bool) {
             .map(str::to_string);
         if name.is_some() || arguments.is_some() {
             pieces.push(Piece::ToolCallDelta {
-                index: 0,
+                index: Some(0),
                 id: None,
                 name,
                 arguments,
             });
         }
     }
-    let finished = body
-        .pointer("/choices/0/finish_reason")
-        .map(|r| !r.is_null())
-        .unwrap_or(false);
+    let raw_finish = body.pointer("/choices/0/finish_reason");
+    let finished = raw_finish.map(|r| !r.is_null()).unwrap_or(false);
+    if let Some(f) = raw_finish.and_then(Value::as_str) {
+        if let Some(reason) = super::truncation_reason_for(f) {
+            pieces.push(Piece::Truncated(reason));
+        }
+    }
     (pieces, finished)
 }
 

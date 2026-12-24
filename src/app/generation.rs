@@ -48,6 +48,33 @@ fn history_ends_on_character(history: &[chat::Message]) -> bool {
 }
 
 impl App {
+    /// Effective tool-calling switch for this chat: per-chat `/tools`
+    /// override when present, otherwise `tools.enabled` from config.yaml.
+    pub(crate) fn tools_enabled(&self) -> bool {
+        self.chat_session
+            .chat
+            .header()
+            .tools_override()
+            .unwrap_or(self.chat_session.tools.enabled)
+    }
+
+    /// Drop the live turn-local tool trace and reset loop state (a finished
+    /// turn's display trace is kept until the next turn starts).
+    fn reset_tool_turn(&mut self) {
+        self.chat_session.chat.remove_tool_traces();
+        self.chat_session.tool_turn_active = false;
+        self.chat_session.tool_replace_last = false;
+        self.chat_session.tool_reset = false;
+        self.chat_session.tool_rounds = 0;
+    }
+
+    /// Abort an in-flight tool follow-up cleanly: remove the turn-local trace
+    /// and tell the user instead of leaving a dangling tool turn.
+    fn abort_tool_turn(&mut self, msg: impl Into<String>) {
+        self.reset_tool_turn();
+        self.set_status(msg.into(), true);
+    }
+
     /// Snapshot everything the prompt builder reads:
     /// owned clones taken at dispatch; the build itself runs on a lane.
     pub(crate) fn prompt_inputs(
@@ -58,9 +85,28 @@ impl App {
         impersonate: bool,
         empty_send: bool,
     ) -> textgen::PromptInputs {
-        let history_all: Vec<chat::Message> = self.chat_session.chat.messages()
-            [..history_end.min(self.chat_session.chat.messages().len())]
-            .to_vec();
+        let all = self.chat_session.chat.messages();
+        let end = history_end.min(all.len());
+        // While a tool follow-up is active, its trace rows are live context.
+        // On a regenerate follow-up the original assistant sits just before
+        // the trailing trace and stays excluded from the history (the trace
+        // itself is appended after the base slice). Outside an active tool
+        // turn, trace rows are display-only and never replayed.
+        let mut history_all: Vec<chat::Message> =
+            if self.chat_session.tool_turn_active && !self.chat_session.tool_replace_last {
+                all[..end].to_vec()
+            } else {
+                all[..end]
+                    .iter()
+                    .filter(|m| !chat::is_tool_trace(m))
+                    .cloned()
+                    .collect()
+            };
+        if self.chat_session.tool_turn_active && self.chat_session.tool_replace_last {
+            if let Some(start) = self.chat_session.chat.trailing_tool_trace_start() {
+                history_all.extend_from_slice(&all[start..]);
+            }
+        }
         let (history, continue_text) = match history_all.split_last() {
             Some((last, rest)) if continue_last => {
                 (rest.to_vec(), Some(chat::mes(last).to_string()))
@@ -86,6 +132,11 @@ impl App {
             global_variables: self.runtime.config.global_variables().to_vec(),
             dry_run: false,
             empty_send,
+            tool_schema_chars: if self.tools_enabled() {
+                crate::tools::schema_chars(&crate::tools::specs())
+            } else {
+                0
+            },
             // Loaded in the prompt worker so the UI thread never blocks on
             // embeddings.yaml for a message.
             embedding_config: None,
@@ -253,7 +304,7 @@ impl App {
         tp: &textgen::TgPrompt,
         allow_tools: bool,
     ) -> anyhow::Result<conn::DirectRequest> {
-        let specs = if allow_tools && self.chat_session.tools.enabled {
+        let specs = if allow_tools && self.tools_enabled() {
             crate::tools::specs()
         } else {
             Vec::new()
@@ -262,6 +313,9 @@ impl App {
             conn::build_request_with_tools(c, &tp.prompt, &tp.messages, &tp.stop, &specs)?;
         if let Some(obj) = req.body.as_object_mut() {
             for (k, v) in &tp.extra_fields {
+                if crate::tools::is_protected_request_field(k) {
+                    continue;
+                }
                 obj.insert(k.clone(), v.clone());
             }
         }
@@ -341,8 +395,12 @@ impl App {
                 .take_pending_prompt()
                 .expect("checked above");
             if !self.stamp_current(stamp) {
-                self.chat_session.tool_rounds = 0;
-                self.set_status("superseded prompt dropped", false);
+                if self.chat_session.tool_turn_active {
+                    self.abort_tool_turn("superseded tool follow-up dropped");
+                } else {
+                    self.chat_session.tool_rounds = 0;
+                    self.set_status("superseded prompt dropped", false);
+                }
                 return true;
             }
             self.apply_prompt_variables(tp);
@@ -364,8 +422,12 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    self.chat_session.tool_rounds = 0;
-                    self.set_status(format!("{e:#}"), true);
+                    if self.chat_session.tool_turn_active {
+                        self.abort_tool_turn(format!("tool follow-up stopped: {e:#}"));
+                    } else {
+                        self.chat_session.tool_rounds = 0;
+                        self.set_status(format!("{e:#}"), true);
+                    }
                 }
             }
             return true;
@@ -561,23 +623,31 @@ impl App {
     }
 
     /// Run the next request immediately after a tool round, keeping the
-    /// current `tool_rounds` count for the cap. `allow_tools` is false for
-    /// the final answer once the cap has been reached.
+    /// current `tool_rounds` count for the cap and the original regenerate/
+    /// swipe target. `allow_tools` is false for the final answer once the cap
+    /// has been reached.
     async fn start_tool_follow_up(&mut self, allow_tools: bool) {
-        self.start_generation_mode_inner(false, false, false, true, allow_tools)
+        let replace_last = self.chat_session.tool_replace_last;
+        let reset = self.chat_session.tool_reset;
+        self.start_generation_mode_inner(replace_last, false, reset, true, allow_tools)
             .await;
     }
 
     async fn start_generation_mode_inner(
         &mut self,
-        replace_last: bool,
+        mut replace_last: bool,
         continue_last: bool,
-        reset: bool,
+        mut reset: bool,
         follow_up: bool,
         follow_up_tools: bool,
     ) {
         if !follow_up {
-            self.chat_session.tool_rounds = 0;
+            // A fresh turn drops any previous display trace and loop state.
+            self.reset_tool_turn();
+        }
+        if follow_up {
+            replace_last = self.chat_session.tool_replace_last;
+            reset = self.chat_session.tool_reset;
         }
         // A nudge belongs to this one call, whether or not it gets to run.
         let nudge = self.chat_session.next_nudge.take();
@@ -585,13 +655,16 @@ impl App {
         let mut empty_send = std::mem::take(&mut self.chat_session.next_empty_send);
         if self.is_generating() {
             if follow_up {
-                self.chat_session.tool_rounds = 0;
+                self.abort_tool_turn(
+                    "tool follow-up stopped: another generation is already running",
+                );
             }
             return;
         }
         if self.chat_session.editing.is_some() {
             if follow_up {
-                self.chat_session.tool_rounds = 0;
+                self.abort_tool_turn("tool follow-up stopped: finish editing first");
+                return;
             }
             let save = self
                 .chat_session
@@ -608,10 +681,18 @@ impl App {
             return;
         }
         self.refresh_settings().await;
+        let msg_len = self.chat_session.chat.messages().len();
+        let trace_start = self.chat_session.chat.trailing_tool_trace_start();
         let history_end = if replace_last {
-            self.chat_session.chat.messages().len().saturating_sub(1)
+            if follow_up && self.chat_session.tool_turn_active {
+                trace_start
+                    .map(|s| s.saturating_sub(1))
+                    .unwrap_or_else(|| msg_len.saturating_sub(1))
+            } else {
+                msg_len.saturating_sub(1)
+            }
         } else {
-            self.chat_session.chat.messages().len()
+            msg_len
         };
         // Regenerating or swiping a reply whose earlier history ends on the
         // character's message has the same missing user turn as an empty send:
@@ -645,8 +726,12 @@ impl App {
         };
         // Replies come only from the standalone connection (`/api`).
         let Some(c) = self.runtime.backend.connection_cloned() else {
-            self.chat_session.tool_rounds = 0;
-            self.set_status(NO_CONNECTION, true);
+            if follow_up {
+                self.abort_tool_turn(NO_CONNECTION);
+            } else {
+                self.chat_session.tool_rounds = 0;
+                self.set_status(NO_CONNECTION, true);
+            }
             return;
         };
         // the prompt is built on the Prompt lane from an owned
@@ -656,8 +741,11 @@ impl App {
             if self.chat_session.engine_deferred {
                 self.refresh_regex_engine();
             }
-            let inputs =
+            let mut inputs =
                 self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
+            if !allow_tools {
+                inputs.tool_schema_chars = 0;
+            }
             let tp = textgen::build_prompt_owned(&inputs);
             match self.direct_from_prompt(&c, &tp, allow_tools) {
                 Ok(direct) => self.spawn_generation(
@@ -669,14 +757,22 @@ impl App {
                     box_before,
                 ),
                 Err(e) => {
-                    self.chat_session.tool_rounds = 0;
-                    self.set_status(format!("{e:#}"), true);
+                    if follow_up {
+                        self.abort_tool_turn(format!("tool follow-up stopped: {e:#}"));
+                    } else {
+                        self.chat_session.tool_rounds = 0;
+                        self.set_status(format!("{e:#}"), true);
+                    }
                 }
             }
             return;
         }
         let stamp = self.stamp();
-        let inputs = self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
+        let mut inputs =
+            self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
+        if !allow_tools {
+            inputs.tool_schema_chars = 0;
+        }
         self.runtime.jobs.set_pending_prompt(PendingGen {
             stamp,
             conn: c,
@@ -806,6 +902,7 @@ impl App {
         if had_reply {
             self.finish_generation(Outcome::Stopped).await;
         } else {
+            self.reset_tool_turn();
             self.set_status("stopped", false);
         }
     }
@@ -902,14 +999,23 @@ impl App {
             return;
         }
 
-        if matches!(outcome, Outcome::Done)
-            && !p.tool_calls.is_empty()
-            && p.continue_from.is_none()
-            && self.chat_session.tool_rounds < self.chat_session.tools.max_rounds.max(1)
+        let mut stray_tool_calls = false;
+        if matches!(outcome, Outcome::Done) && !p.tool_calls.is_empty() && p.continue_from.is_none()
         {
-            self.finish_tool_round(p, thinking_flipped).await;
-            return;
+            if self.chat_session.tool_rounds < self.chat_session.tools.max_rounds.max(1) {
+                self.finish_tool_round(p, thinking_flipped).await;
+                return;
+            }
+            // Reached the round cap (or the final tool-less request still
+            // returned calls): never execute or persist them.
+            stray_tool_calls = true;
         }
+        // Detach the turn-local trace before committing/discarding the final
+        // prose; re-inserted below only for in-session display after a commit.
+        let trace = self.chat_session.chat.take_trailing_tool_traces();
+        self.chat_session.tool_turn_active = false;
+        self.chat_session.tool_replace_last = false;
+        self.chat_session.tool_reset = false;
         self.chat_session.tool_rounds = 0;
 
         if let Some(orig) = p.continue_from.as_deref() {
@@ -975,6 +1081,10 @@ impl App {
 
         if text.is_empty() {
             match outcome {
+                Outcome::Done if stray_tool_calls => self.set_status(
+                    "the model kept asking for tools after the round limit (tools.max_rounds) \u{2014} no reply",
+                    true,
+                ),
                 Outcome::Done => self.set_status("the model returned an empty reply", true),
                 Outcome::Stopped => self.set_status("stopped", false),
                 Outcome::Failed(e) => self.set_status(
@@ -1039,15 +1149,25 @@ impl App {
                 true,
             ),
         }
+        if !trace.is_empty() && !self.chat_session.chat.messages().is_empty() {
+            let at = self.chat_session.chat.messages().len() - 1;
+            self.chat_session.chat.insert_messages_at(at, trace);
+        }
         self.save().await;
     }
 
-    /// The model asked for tools: save the assistant tool-call turn, run the
-    /// calls locally, record each result as a `tool` message, then start the
-    /// follow-up generation with those results in context. Rounds per user
-    /// turn are bounded by `tools.max_rounds`; reaching the cap stops instead
-    /// of looping forever.
+    /// The model asked for tools: record the turn-local assistant tool-call
+    /// row, run the calls off the UI task, record each result as a `tool`
+    /// row, then start the follow-up generation with those rows in context.
+    /// Rounds per user turn are bounded by `tools.max_rounds`; reaching the
+    /// cap sends one final request without tools. The old reply is never
+    /// deleted here: on a regenerate/swipe it stays until final prose commits.
     async fn finish_tool_round(&mut self, p: Pending, thinking_flipped: bool) {
+        if !self.chat_session.tool_turn_active {
+            self.chat_session.tool_turn_active = true;
+            self.chat_session.tool_replace_last = p.replace_last;
+            self.chat_session.tool_reset = p.reset;
+        }
         let text = if p.text.trim().is_empty() {
             String::new()
         } else {
@@ -1055,17 +1175,6 @@ impl App {
         };
         let calls = p.tool_calls;
         let finished = chat::now_iso();
-        let last_is_assistant = self
-            .chat_session
-            .chat
-            .messages()
-            .last()
-            .map(|m| !chat::is_user(m))
-            .unwrap_or(false);
-        if p.replace_last && last_is_assistant {
-            let len = self.chat_session.chat.messages().len();
-            self.chat_session.chat.truncate_messages(len - 1);
-        }
         self.chat_session
             .chat
             .push_message(chat::assistant_tool_call_message(
@@ -1099,24 +1208,50 @@ impl App {
         } else {
             (false, Vec::new())
         };
+
+        let user_name = self.runtime.config.user_name().to_string();
+        let ch = self.chat_session.character.clone();
+        let card_book = if card_copied {
+            None
+        } else {
+            self.chat_session.character.lorebook.clone()
+        };
+        let history = self.chat_session.chat.messages().to_vec();
+        let max_result_chars = self.chat_session.tools.max_result_chars;
+        let calls_for_exec = calls.clone();
         let results: Vec<crate::tools::ToolResult> = {
-            let mut books: Vec<&crate::lorebook::Lorebook> = Vec::new();
-            if !card_copied {
-                if let Some(book) = &self.chat_session.character.lorebook {
+            let _permit = self
+                .runtime
+                .services
+                .lanes
+                .acquire(crate::services::Lane::Tool, &self.runtime.services.stats)
+                .await;
+            let joined = tokio::task::spawn_blocking(move || {
+                let mut books: Vec<&crate::lorebook::Lorebook> = Vec::new();
+                if let Some(book) = &card_book {
                     books.push(book);
                 }
-            }
-            books.extend(active_books.iter());
-            let ctx = crate::tools::ToolContext::with_books(
-                self.runtime.config.user_name(),
-                &self.chat_session.character,
-                self.chat_session.chat.messages(),
-                books,
-            );
-            calls
-                .iter()
-                .map(|call| crate::tools::execute(call, &ctx))
-                .collect()
+                books.extend(active_books.iter());
+                let ctx = crate::tools::ToolContext::with_books(&user_name, &ch, &history, books)
+                    .with_max_result_chars(max_result_chars);
+                calls_for_exec
+                    .iter()
+                    .map(|call| crate::tools::execute(call, &ctx))
+                    .collect::<Vec<_>>()
+            })
+            .await;
+            joined.unwrap_or_else(|e| {
+                let reason = format!("error: tool execution failed ({})", e);
+                calls
+                    .iter()
+                    .map(|call| crate::tools::ToolResult {
+                        tool_call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        content: reason.clone(),
+                        is_error: true,
+                    })
+                    .collect()
+            })
         };
         for r in results {
             self.chat_session
@@ -1186,6 +1321,13 @@ mod tests {
             warn: None,
         };
 
+        // Off by default: no tools and no schema reserve.
+        assert!(!a.tools_enabled());
+        let req = a.direct_from_prompt(&c, &tp, true).unwrap();
+        assert!(!req.tools_offered);
+        assert!(req.body.get("tools").is_none());
+
+        a.chat_session.tools.enabled = true;
         let req = a.direct_from_prompt(&c, &tp, true).unwrap();
         assert!(req.tools_offered);
         assert_eq!(req.body["tool_choice"], "auto");
@@ -1216,6 +1358,23 @@ mod tests {
         let req = a.direct_from_prompt(&c, &tp, true).unwrap();
         assert!(!req.tools_offered);
         assert!(req.body.get("tools").is_none());
+
+        // Per-chat override wins over the config default.
+        a.chat_session
+            .chat
+            .header_mut()
+            .set_tools_override(Some(true));
+        assert!(a.tools_enabled());
+        let req = a.direct_from_prompt(&c, &tp, true).unwrap();
+        assert!(req.tools_offered);
+        a.chat_session
+            .chat
+            .header_mut()
+            .set_tools_override(Some(false));
+        a.chat_session.tools.enabled = true;
+        assert!(!a.tools_enabled());
+        let req = a.direct_from_prompt(&c, &tp, true).unwrap();
+        assert!(!req.tools_offered);
     }
 
     #[test]
@@ -1230,5 +1389,246 @@ mod tests {
         assert!(!history_ends_on_character(&after_user));
         // An empty kept history (first message) has no character turn to cue.
         assert!(!history_ends_on_character(&[]));
+    }
+    fn app_with(msgs: Vec<chat::Message>) -> App {
+        let chat = ChatState::from_parts(
+            "",
+            "",
+            "",
+            crate::chat::ChatMetadata::from(serde_json::json!({})),
+            msgs,
+        );
+        let a = App::for_test(serde_json::json!({}), Character::default(), chat);
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-gen-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        a.runtime
+            .services
+            .set_root(crate::config::StorageRoot::for_root(dir));
+        a
+    }
+
+    #[test]
+    fn preset_extra_fields_cannot_override_protected_request_fields() {
+        let a = app();
+        let mut c = crate::conn::Connection::new("chat", "t").unwrap();
+        c.url = "http://127.0.0.1:9".into();
+        c.set("model", serde_json::json!("m"));
+        let tp = crate::textgen::TgPrompt {
+            prompt: String::new(),
+            messages: vec![crate::prompt::ChatMsg {
+                role: "user".into(),
+                content: "Keep me".into(),
+                name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
+            }],
+            stop: Vec::new(),
+            guard: Vec::new(),
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            extra_fields: vec![
+                ("assistant_prefill".into(), serde_json::json!("ok")),
+                (
+                    "messages".into(),
+                    serde_json::json!([{"role":"user","content":"hijacked"}]),
+                ),
+                ("tools".into(), serde_json::json!([{"type":"function"}])),
+                ("tool_choice".into(), serde_json::json!("required")),
+                ("stream".into(), serde_json::json!(false)),
+            ],
+            split: 0,
+            view: 0,
+            hidden: 0,
+            warn: None,
+        };
+        let req = a.direct_from_prompt(&c, &tp, true).unwrap();
+        assert_eq!(req.body["assistant_prefill"], "ok");
+        assert_eq!(req.body["messages"][0]["content"], "Keep me");
+        assert!(req.body.get("tools").is_none());
+        assert!(req.body.get("tool_choice").is_none());
+        assert_eq!(req.body["stream"], true);
+    }
+
+    #[test]
+    fn persisted_tool_traces_are_never_replayed_as_history() {
+        let calls = vec![crate::tools::ToolCall::new(
+            "c1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"d6"}"#,
+        )];
+        let a = app_with(vec![
+            chat::user_message("Bob", "roll"),
+            chat::assistant_tool_call_message("Tarpi", "", &calls, "m", "t", "t"),
+            chat::tool_result_message("c1", crate::tools::ROLL_DICE, r#"{"total":4}"#, false),
+            chat::assistant_message("Tarpi", "It is four.", "m", "t", "t"),
+        ]);
+        let inputs = a.prompt_inputs(4, false, None, false, false);
+        let contents: Vec<String> = inputs
+            .history
+            .iter()
+            .map(|m| chat::mes(m).to_string())
+            .collect();
+        assert_eq!(contents, ["roll", "It is four."]);
+        assert!(inputs.history.iter().all(|m| !chat::is_tool_trace(m)));
+
+        // During an active regenerate follow-up, the original assistant is
+        // excluded while the live trace after it is included.
+        let mut a = app_with(vec![
+            chat::user_message("Bob", "roll"),
+            chat::assistant_message("Tarpi", "old reply", "m", "t", "t"),
+            chat::assistant_tool_call_message("Tarpi", "", &calls, "m", "t", "t"),
+            chat::tool_result_message("c1", crate::tools::ROLL_DICE, r#"{"total":4}"#, false),
+        ]);
+        a.chat_session.tool_turn_active = true;
+        a.chat_session.tool_replace_last = true;
+        let trace_start = a.chat_session.chat.trailing_tool_trace_start().unwrap();
+        let inputs = a.prompt_inputs(trace_start - 1, false, None, false, false);
+        let contents: Vec<String> = inputs
+            .history
+            .iter()
+            .map(|m| chat::mes(m).to_string())
+            .collect();
+        assert_eq!(contents[0], "roll");
+        assert!(!contents.iter().any(|c| c == "old reply"), "{contents:?}");
+        assert!(
+            contents.iter().any(|c| c == r#"{"total":4}"#),
+            "{contents:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_round_on_regen_keeps_the_old_reply_and_swipes_when_followup_fails() {
+        let mut a = app_with(vec![
+            chat::user_message("Bob", "roll"),
+            chat::assistant_message("Tarpi", "old reply", "m", "t", "t"),
+        ]);
+        a.chat_session.tools.max_rounds = 1;
+        let mut p = super::super::types::Pending::streamed("");
+        p.replace_last = true;
+        p.started = chat::now_iso();
+        p.tool_calls = vec![crate::tools::ToolCall::new(
+            "c1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"d6"}"#,
+        )];
+        // No API connection: the follow-up aborts cleanly.
+        a.finish_tool_round(p, false).await;
+        let msgs = a.chat_session.chat.messages();
+        assert_eq!(msgs.len(), 2, "old reply not deleted");
+        assert_eq!(chat::mes(&msgs[1]), "old reply");
+        assert_eq!(chat::swipe_pos(&msgs[1]).unwrap().1, 1);
+        assert!(!a.chat_session.tool_turn_active);
+        assert!(!msgs.iter().any(chat::is_tool_trace));
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(status.contains("no API connection"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn final_prose_after_tools_swipes_the_old_reply_and_trace_is_not_saved() {
+        let calls = vec![crate::tools::ToolCall::new(
+            "c1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"d6"}"#,
+        )];
+        let mut a = app_with(vec![
+            chat::user_message("Bob", "roll"),
+            chat::assistant_message("Tarpi", "old reply", "m", "t", "t"),
+            chat::assistant_tool_call_message("Tarpi", "", &calls, "m", "t", "t"),
+            chat::tool_result_message("c1", crate::tools::ROLL_DICE, r#"{"total":4}"#, false),
+        ]);
+        a.chat_session.tool_turn_active = true;
+        a.chat_session.tool_replace_last = true;
+        a.chat_session.tool_rounds = 1;
+        let mut p = super::super::types::Pending::streamed("new reply");
+        p.replace_last = true;
+        p.started = chat::now_iso();
+        a.runtime.jobs.set_pending(p);
+        a.finish_generation(super::super::types::Outcome::Done)
+            .await;
+        let msgs = a.chat_session.chat.messages();
+        // user, trace rows, then the final assistant message (old + new swipe)
+        assert!(msgs.iter().any(chat::is_tool_trace));
+        let last = msgs.last().unwrap();
+        assert_eq!(chat::mes(last), "new reply");
+        assert_eq!(
+            chat::swipe_pos(last).unwrap().1,
+            2,
+            "old reply kept as swipe"
+        );
+        let saved = a.chat_session.chat.lines_text();
+        assert!(
+            !saved.contains("tool_calls")
+                && !saved.contains("tool_result")
+                && !saved.contains("\"role\":\"tool\""),
+            "tool trace is not persisted: {saved}"
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_tool_followup_clears_the_dangling_trace() {
+        let calls = vec![crate::tools::ToolCall::new(
+            "c1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"d6"}"#,
+        )];
+        let mut a = app_with(vec![
+            chat::user_message("Bob", "roll"),
+            chat::assistant_tool_call_message("Tarpi", "", &calls, "m", "t", "t"),
+            chat::tool_result_message("c1", crate::tools::ROLL_DICE, r#"{"total":4}"#, false),
+        ]);
+        a.chat_session.tool_turn_active = true;
+        a.chat_session.tool_rounds = 1;
+        a.runtime
+            .jobs
+            .set_pending(super::super::types::Pending::streamed("busy"));
+        a.start_generation_mode_inner(false, false, false, true, true)
+            .await;
+        assert!(!a.chat_session.tool_turn_active);
+        assert!(!a
+            .chat_session
+            .chat
+            .messages()
+            .iter()
+            .any(chat::is_tool_trace));
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(status.contains("tool follow-up stopped"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn round_cap_with_only_stray_tool_calls_clears_trace_and_says_why() {
+        let calls = vec![crate::tools::ToolCall::new(
+            "c1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"d6"}"#,
+        )];
+        let mut a = app_with(vec![
+            chat::user_message("Bob", "roll"),
+            chat::assistant_tool_call_message("Tarpi", "", &calls, "m", "t", "t"),
+            chat::tool_result_message("c1", crate::tools::ROLL_DICE, r#"{"total":4}"#, false),
+        ]);
+        a.chat_session.tool_turn_active = true;
+        a.chat_session.tool_rounds = 1;
+        a.chat_session.tools.max_rounds = 1;
+        let mut p = super::super::types::Pending::streamed("");
+        p.tool_calls = vec![crate::tools::ToolCall::new(
+            "c2",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"d6"}"#,
+        )];
+        a.runtime.jobs.set_pending(p);
+        a.finish_generation(super::super::types::Outcome::Done)
+            .await;
+        assert!(!a.chat_session.tool_turn_active);
+        assert!(!a
+            .chat_session
+            .chat
+            .messages()
+            .iter()
+            .any(chat::is_tool_trace));
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(status.contains("round limit"), "{status}");
     }
 }

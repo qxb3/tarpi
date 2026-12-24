@@ -1352,6 +1352,19 @@ fn anthropic_body(
         }
         if m.role == "assistant" && !m.tool_calls.is_empty() {
             let mut blocks: Vec<Value> = Vec::new();
+            // Extended thinking blocks with signatures must be returned before
+            // the tool_use blocks of the same assistant turn.
+            if let Some(first) = m.tool_calls.first() {
+                for b in &first.thinking_blocks {
+                    if !b.signature.is_empty() {
+                        blocks.push(json!({
+                            "type": "thinking",
+                            "thinking": b.thinking,
+                            "signature": b.signature,
+                        }));
+                    }
+                }
+            }
             if !m.content.trim().is_empty() {
                 blocks.push(json!({"type": "text", "text": m.content}));
             }
@@ -1360,7 +1373,7 @@ fn anthropic_body(
                     "type": "tool_use",
                     "id": c.id,
                     "name": c.name,
-                    "input": crate::tools::args_object(c),
+                    "input": crate::tools::args_wire_value(c),
                 }));
             }
             msgs.push(json!({"role": "assistant", "content": blocks}));
@@ -1452,6 +1465,7 @@ fn gemini_body(
     let mut contents: Vec<Value> = Vec::new();
     let mut call_names: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
+    let mut synthetic_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut i = 0usize;
     while i < clean.len() {
         let m = &clean[i];
@@ -1478,7 +1492,11 @@ fn gemini_body(
                     .unwrap_or_default();
                 let response = crate::tools::response_object(&t.content, t.tool_error);
                 let mut fr = json!({"name": name, "response": response});
-                if let Some(id) = t.tool_call_id.as_ref().filter(|s| !s.is_empty()) {
+                if let Some(id) = t
+                    .tool_call_id
+                    .as_ref()
+                    .filter(|s| !s.is_empty() && !synthetic_ids.contains(*s))
+                {
                     fr["id"] = json!(id);
                 }
                 parts.push(json!({"functionResponse": fr}));
@@ -1494,11 +1512,18 @@ fn gemini_body(
             }
             for c in &m.tool_calls {
                 call_names.insert(c.id.clone(), c.name.clone());
-                let mut fc = json!({"name": c.name, "args": crate::tools::args_object(c)});
-                if !c.id.is_empty() {
+                if c.synthetic_id {
+                    synthetic_ids.insert(c.id.clone());
+                }
+                let mut fc = json!({"name": c.name, "args": crate::tools::args_wire_value(c)});
+                if !c.id.is_empty() && !c.synthetic_id {
                     fc["id"] = json!(c.id);
                 }
-                parts.push(json!({"functionCall": fc}));
+                let mut part = json!({"functionCall": fc});
+                if let Some(sig) = &c.thought_signature {
+                    part["thoughtSignature"] = json!(sig);
+                }
+                parts.push(part);
             }
             contents.push(json!({"role": "model", "parts": parts}));
             i += 1;
@@ -1847,7 +1872,7 @@ fn anthropic_step(line: &str) -> Vec<Piece> {
             let block = v.get("content_block").cloned().unwrap_or(Value::Null);
             match block.get("type").and_then(|x| x.as_str()).unwrap_or("") {
                 "tool_use" => vec![Piece::ToolCallDelta {
-                    index,
+                    index: Some(index),
                     id: block.get("id").and_then(|x| x.as_str()).map(str::to_string),
                     name: block
                         .get("name")
@@ -1855,6 +1880,33 @@ fn anthropic_step(line: &str) -> Vec<Piece> {
                         .map(str::to_string),
                     arguments: None,
                 }],
+                "thinking" => {
+                    let text = block
+                        .get("thinking")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let sig = block
+                        .get("signature")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let mut out = Vec::new();
+                    if let Some(t) = &text {
+                        out.push(Piece::Reason(t.clone()));
+                    }
+                    if text.is_some() || sig.is_some() {
+                        out.push(Piece::ThinkingMeta {
+                            index,
+                            thinking: text,
+                            signature: sig,
+                        });
+                    }
+                    if out.is_empty() {
+                        out.push(Piece::Skip);
+                    }
+                    out
+                }
                 "text" => block
                     .get("text")
                     .and_then(|x| x.as_str())
@@ -1872,7 +1924,28 @@ fn anthropic_step(line: &str) -> Vec<Piece> {
                     .get("thinking")
                     .and_then(|x| x.as_str())
                     .filter(|s| !s.is_empty())
-                    .map(|s| vec![Piece::Reason(s.to_string())])
+                    .map(|s| {
+                        vec![
+                            Piece::Reason(s.to_string()),
+                            Piece::ThinkingMeta {
+                                index,
+                                thinking: Some(s.to_string()),
+                                signature: None,
+                            },
+                        ]
+                    })
+                    .unwrap_or_else(|| vec![Piece::Skip]),
+                "signature_delta" => delta
+                    .get("signature")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        vec![Piece::ThinkingMeta {
+                            index,
+                            thinking: None,
+                            signature: Some(s.to_string()),
+                        }]
+                    })
                     .unwrap_or_else(|| vec![Piece::Skip]),
                 "text_delta" => delta
                     .get("text")
@@ -1886,7 +1959,7 @@ fn anthropic_step(line: &str) -> Vec<Piece> {
                     .filter(|s| !s.is_empty())
                     .map(|s| {
                         vec![Piece::ToolCallDelta {
-                            index,
+                            index: Some(index),
                             id: None,
                             name: None,
                             arguments: Some(s.to_string()),
@@ -1896,6 +1969,12 @@ fn anthropic_step(line: &str) -> Vec<Piece> {
                 _ => vec![Piece::Skip],
             }
         }
+        "message_delta" => v
+            .pointer("/delta/stop_reason")
+            .and_then(Value::as_str)
+            .and_then(super::truncation_reason_for)
+            .map(|r| vec![Piece::Truncated(r)])
+            .unwrap_or_else(|| vec![Piece::Skip]),
         "message_stop" => vec![Piece::Done],
         "error" => vec![Piece::Error(
             error_message(&v).unwrap_or_else(|| "Anthropic stream error".to_string()),
@@ -1954,10 +2033,14 @@ fn gemini_step(line: &str) -> Vec<Piece> {
         return vec![Piece::Error(e)];
     }
     let mut pieces = gemini_parts(&v);
-    let finished = v
-        .pointer("/candidates/0/finishReason")
-        .map(|r| !r.is_null())
-        .unwrap_or(false);
+    let finish = v.pointer("/candidates/0/finishReason");
+    let finished = finish.map(|r| !r.is_null()).unwrap_or(false);
+    if let Some(r) = finish
+        .and_then(Value::as_str)
+        .and_then(super::truncation_reason_for)
+    {
+        pieces.push(Piece::Truncated(r));
+    }
     if finished {
         pieces.push(Piece::Done);
     }
@@ -2404,6 +2487,32 @@ impl Provider for CatalogProvider {
 
     fn uses_chat_messages(&self) -> bool {
         true
+    }
+
+    fn supports_tools(&self) -> bool {
+        !matches!(self.p().protocol, Cohere)
+    }
+
+    fn validate_tool_arguments(&self, messages: &[ChatMsg]) -> std::result::Result<(), String> {
+        if !matches!(self.p().protocol, Anthropic | Gemini) {
+            return Ok(());
+        }
+        for m in messages {
+            if m.role != "assistant" || m.tool_calls.is_empty() {
+                continue;
+            }
+            for c in &m.tool_calls {
+                crate::tools::args_object(c).map_err(|e| {
+                    format!(
+                        "tool call '{}' ({}) has malformed JSON arguments and cannot be replayed to {}: {e}",
+                        c.name,
+                        c.id,
+                        self.p().label
+                    )
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn build_body(&self, params: &Map<String, Value>, prompt: &str, stop: &[String]) -> Value {

@@ -77,6 +77,9 @@ impl App {
             self.set_status(format!("stop the generation first ({stop})"), false);
             return;
         }
+        // Turn-local tool rows are display-only: drop them before counting
+        // so undo acts on the saved conversation.
+        self.chat_session.chat.remove_tool_traces();
         let branched = !self.chat_session.chat.messages().is_empty()
             && chat::branch_pos(&self.chat_session.chat.messages()[0]).is_some();
         let available = self

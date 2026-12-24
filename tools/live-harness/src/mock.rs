@@ -517,6 +517,7 @@ impl MockServer {
             "catalog-anthropic" => self.catalog_anthropic(stream, path, body),
             "catalog-gemini" => self.catalog_gemini(stream, path, body),
             "catalog-cohere" => self.catalog_cohere(stream, path, body),
+            "chat-tools" => self.chat_tools(stream, path, body),
             _ => {
                 if path == "/tokenize" {
                     self.send_json(
@@ -602,6 +603,60 @@ impl MockServer {
                 }
             }
         }
+    }
+
+    /// OpenAI chat-completions mock with tool calling: when tools are offered
+    /// and the latest user message asks to "roll", emits one tool_call for
+    /// roll_dice; follow-up requests with a tool result receive the next
+    /// scripted prose reply. Requests without tools get normal scripted prose.
+    fn chat_tools(&self, stream: &mut TcpStream, path: &str, body: &Value) {
+        if !path.ends_with("/chat/completions") {
+            self.send_json(stream, 404, &json!({"error": "nope"}));
+            return;
+        }
+        let msgs = body
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let offers_tools = body.get("tools").is_some();
+        let has_tool_result = msgs
+            .iter()
+            .any(|m| m.get("role").and_then(Value::as_str) == Some("tool"));
+        let last_user = msgs
+            .iter()
+            .rev()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if offers_tools && !has_tool_result && last_user.contains("roll") {
+            let lines = vec![
+                json!({"choices": [{"delta": {"role": "assistant", "content": "", "tool_calls": [{
+                    "index": 0,
+                    "id": "call_live",
+                    "type": "function",
+                    "function": {"name": "roll_dice", "arguments": "{\"formula\":\"2d6+1\"}"}
+                }]}, "finish_reason": null}]})
+                .to_string(),
+                json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string(),
+                json!({"choices": [], "usage": self.usage_value()}).to_string(),
+                "[DONE]".to_string(),
+            ];
+            self.send_sse(stream, &lines);
+            return;
+        }
+        let reply = self.reply();
+        let mut lines: Vec<String> = Vec::new();
+        for pc in pieces(&reply, 5) {
+            lines.push(
+                json!({"choices": [{"delta": {"content": pc}, "finish_reason": null}]}).to_string(),
+            );
+        }
+        lines.push(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}).to_string());
+        lines.push(json!({"choices": [], "usage": self.usage_value()}).to_string());
+        lines.push("[DONE]".to_string());
+        self.send_sse(stream, &lines);
     }
 
     /// OpenAI Chat Completions catalog mock: records the policy-shaped

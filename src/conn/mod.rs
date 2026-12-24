@@ -265,16 +265,64 @@ pub enum Piece {
     Reason(String),
     /// Incremental piece of one streamed function tool call.
     ToolCallDelta {
-        index: usize,
+        index: Option<usize>,
         id: Option<String>,
         name: Option<String>,
         arguments: Option<String>,
     },
     /// A complete tool call delivered in one piece (Gemini functionCall).
     ToolCall(crate::tools::ToolCall),
+    /// Metadata for one Anthropic thinking block: streamed thinking text
+    /// and/or its signature (replayed before the tool_use blocks on a follow-up).
+    ThinkingMeta {
+        index: usize,
+        thinking: Option<String>,
+        signature: Option<String>,
+    },
+    /// The provider ended the reply because output was cut off or filtered.
+    Truncated(String),
     Done,
     Skip,
     Error(String),
+}
+
+/// Classify a provider finish/stop reason: `Some` when the reply was cut off
+/// or filtered rather than completed normally.
+pub(crate) fn truncation_reason_for(reason: &str) -> Option<String> {
+    let n = reason.trim().to_ascii_lowercase();
+    match n.as_str() {
+        "length"
+        | "max_tokens"
+        | "max_output_tokens"
+        | "model_context_window_exceeded"
+        | "content_filter"
+        | "safety"
+        | "recitation"
+        | "blocklist"
+        | "prohibited_content"
+        | "spii"
+        | "malformed_function_call"
+        | "refusal" => Some(reason.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// Truncation/filter reason from a whole (non-streamed) response body in any
+/// provider shape.
+pub(crate) fn body_truncation_reason(body: &Value) -> Option<String> {
+    for ptr in [
+        "/choices/0/finish_reason",
+        "/stop_reason",
+        "/candidates/0/finishReason",
+        "/finish_reason",
+    ] {
+        if let Some(s) = body.pointer(ptr).and_then(Value::as_str) {
+            if let Some(r) = truncation_reason_for(s) {
+                return Some(r);
+            }
+        }
+    }
+    None
 }
 
 /// Token counts a backend reported for one request.
@@ -442,6 +490,21 @@ pub trait Provider: Send + Sync {
     /// API) instead of one text `prompt`.
     fn uses_chat_messages(&self) -> bool {
         false
+    }
+    /// Whether this kind accepts tool definitions/history. Explicitly false
+    /// for text-completion and unsupported native chats so enabling tools is
+    /// reported before sending instead of being silently ignored.
+    fn supports_tools(&self) -> bool {
+        self.uses_chat_messages()
+    }
+    /// Reject stored tool-call arguments that the provider's wire format
+    /// cannot replay faithfully (Anthropic/Gemini require object inputs).
+    fn validate_tool_arguments(&self, _messages: &[ChatMsg]) -> std::result::Result<(), String> {
+        Ok(())
+    }
+    /// Truncation/filter reason of a whole response body, if any.
+    fn truncation_reason_full(&self, body: &Value) -> Option<String> {
+        body_truncation_reason(body)
     }
     /// The request body: settings plus the prompt and the stop strings.
     fn build_body(&self, params: &Map<String, Value>, prompt: &str, stop: &[String]) -> Value;
@@ -1433,6 +1496,22 @@ pub fn build_request_with_tools(
         bail!("connection '{}' has no address; set it with `/api`", c.name);
     }
     let params = c.resolved();
+    if !tools.is_empty() {
+        if !p.supports_tools() || !p.uses_chat_messages() {
+            bail!(
+                "{} ('{}') does not support tool calling; turn tools off for this chat with /tools off (or use a chat-completions connection)",
+                p.label(),
+                c.kind
+            );
+        }
+        if messages.is_empty() {
+            bail!("cannot offer tools without chat messages on this connection");
+        }
+    }
+    if messages.iter().any(|m| !m.tool_calls.is_empty()) {
+        p.validate_tool_arguments(messages)
+            .map_err(|e| anyhow!(e))?;
+    }
     let chat = p.uses_chat_messages() && !messages.is_empty();
     let tools_offered = chat && !tools.is_empty();
     let body = if chat {
@@ -1667,13 +1746,19 @@ impl ThinkSplitter {
 }
 
 /// Merge streamed `tool_calls` deltas (OpenAI / Anthropic) by index and
-/// carry complete calls (Gemini) into one ordered list.
+/// carry complete calls (Gemini) into one ordered list. Servers that omit
+/// `index` get a new slot whenever a new id/name starts a fresh call instead
+/// of merging parallel calls into slot 0.
 #[derive(Default)]
 struct ToolCallAccumulator {
     parts: std::collections::BTreeMap<usize, PartialToolCall>,
     complete: Vec<crate::tools::ToolCall>,
+    last_auto: Option<usize>,
+    next_auto: usize,
+    thinking: std::collections::BTreeMap<usize, crate::tools::ThinkingBlock>,
 }
 
+#[derive(Default)]
 struct PartialToolCall {
     id: Option<String>,
     name: String,
@@ -1683,27 +1768,68 @@ struct PartialToolCall {
 impl ToolCallAccumulator {
     fn delta(
         &mut self,
-        index: usize,
+        index: Option<usize>,
         id: Option<String>,
         name: Option<String>,
         arguments: Option<String>,
     ) {
-        let p = self.parts.entry(index).or_insert_with(|| PartialToolCall {
-            id: None,
-            name: String::new(),
-            arguments: String::new(),
-        });
-        if let Some(id) = id.filter(|s| !s.trim().is_empty()) {
+        let id = id.filter(|s| !s.trim().is_empty());
+        let name = name.filter(|s| !s.is_empty());
+        let key = match index {
+            Some(i) => i,
+            None => {
+                let current = self.last_auto;
+                let start_new = match current.and_then(|i| self.parts.get(&i)) {
+                    None => true,
+                    Some(p) => {
+                        if let Some(new_id) = &id {
+                            p.id.as_deref() != Some(new_id.as_str())
+                        } else if let Some(new_name) = &name {
+                            !p.name.is_empty()
+                                && p.name.as_str() != new_name.as_str()
+                                && !p.arguments.trim().is_empty()
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if start_new {
+                    let k = self
+                        .parts
+                        .keys()
+                        .next_back()
+                        .map(|k| k + 1)
+                        .unwrap_or(0)
+                        .max(self.next_auto);
+                    self.next_auto = k + 1;
+                    self.last_auto = Some(k);
+                    k
+                } else {
+                    current.unwrap_or_else(|| {
+                        let k = self.next_auto;
+                        self.next_auto += 1;
+                        self.last_auto = Some(k);
+                        k
+                    })
+                }
+            }
+        };
+        let p = self.parts.entry(key).or_default();
+        if let Some(id) = id {
             p.id = Some(id);
         }
-        if let Some(name) = name.filter(|s| !s.is_empty()) {
-            // Normally the name arrives once; tolerate gateways that repeat
-            // it every delta or split it across deltas.
-            if p.name.is_empty() || name.starts_with(&p.name) {
-                if name.len() >= p.name.len() {
+        if let Some(name) = name {
+            // Usually the name arrives once; tolerate gateways that repeat
+            // it every delta, send cumulative prefixes, or split fragments.
+            if p.name.is_empty() {
+                p.name = name;
+            } else if name == p.name || p.name.ends_with(&name) || p.name.starts_with(&name) {
+                if name.starts_with(&p.name) && name.len() > p.name.len() {
                     p.name = name;
                 }
-            } else if !p.name.ends_with(&name) {
+            } else if name.starts_with(&p.name) {
+                p.name = name;
+            } else {
                 p.name.push_str(&name);
             }
         }
@@ -1712,29 +1838,51 @@ impl ToolCallAccumulator {
         }
     }
 
+    fn thinking(&mut self, index: usize, thinking: Option<String>, signature: Option<String>) {
+        let b = self.thinking.entry(index).or_default();
+        if let Some(t) = thinking {
+            b.thinking.push_str(&t);
+        }
+        if let Some(s) = signature {
+            b.signature.push_str(&s);
+        }
+    }
+
     fn complete(&mut self, call: crate::tools::ToolCall) {
         self.complete.push(call);
     }
 
-    fn finish(&mut self) -> Vec<crate::tools::ToolCall> {
+    fn finish(&mut self, id_prefix: &str) -> Vec<crate::tools::ToolCall> {
         let mut out: Vec<crate::tools::ToolCall> = Vec::new();
         for (_, part) in std::mem::take(&mut self.parts) {
             let name = part.name.trim().to_string();
             if name.is_empty() {
                 continue;
             }
-            let id = part
-                .id
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(crate::tools::ToolCall::new_id);
+            let (id, synthetic) = match part.id.filter(|s| !s.trim().is_empty()) {
+                Some(id) => (id, false),
+                None => (
+                    crate::tools::ToolCall::synthetic_id_with_prefix(id_prefix),
+                    true,
+                ),
+            };
             let arguments = if part.arguments.trim().is_empty() {
                 "{}".to_string()
             } else {
                 part.arguments
             };
-            out.push(crate::tools::ToolCall::new(id, name, arguments));
+            let mut call = crate::tools::ToolCall::new(id, name, arguments);
+            call.synthetic_id = synthetic;
+            out.push(call);
         }
         out.extend(std::mem::take(&mut self.complete));
+        let blocks: Vec<crate::tools::ThinkingBlock> = std::mem::take(&mut self.thinking)
+            .into_values()
+            .filter(|b| !b.signature.is_empty())
+            .collect();
+        if let Some(first) = out.first_mut() {
+            first.thinking_blocks = blocks;
+        }
         out
     }
 }
@@ -1761,26 +1909,6 @@ async fn run_inner(
         .send()
         .await
         .with_context(|| format!("could not reach {} at {}", p.label(), req.conn.base()))?;
-
-    // A backend/model without tool-calling support may reject the offered
-    // tools with 400/422 before generating: retry once without them.
-    if matches!(resp.status().as_u16(), 400 | 422)
-        && req.tools_offered
-        && req.body.get("tools").is_some()
-    {
-        let mut retry_body = req.body.clone();
-        if let Some(m) = retry_body.as_object_mut() {
-            m.remove("tools");
-            m.remove("tool_choice");
-            m.remove("toolConfig");
-        }
-        resp = p
-            .auth(http.post(&url), &req.conn)
-            .json(&retry_body)
-            .send()
-            .await
-            .with_context(|| format!("could not reach {} at {}", p.label(), req.conn.base()))?;
-    }
 
     // Some gateways reject `stream_options` even though OpenAI-compatible
     // ones accept it. A 400 is returned before generation starts, so one
@@ -1809,12 +1937,18 @@ async fn run_inner(
             .ok()
             .and_then(|v| p.error_in(&v))
             .unwrap_or_else(|| short(&text, 300));
+        let tools_hint = if req.tools_offered && matches!(status.as_u16(), 400 | 422) {
+            " \u{b7} the backend rejected the request with tools; turn tools off for this chat with /tools off (or tools.enabled: false in config.yaml)"
+        } else {
+            ""
+        };
         bail!(
-            "{}: {} ({}){}",
+            "{}: {} ({}){}{}",
             p.label(),
             detail,
             status,
-            status_hint(status)
+            status_hint(status),
+            tools_hint
         );
     }
 
@@ -1824,6 +1958,9 @@ async fn run_inner(
             .with_context(|| format!("unexpected response: {}", short(&text, 200)))?;
         if let Some(e) = p.error_in(&v) {
             bail!("{}", e);
+        }
+        if let Some(reason) = p.truncation_reason_full(&v) {
+            bail!("the model's output was cut off ({reason})");
         }
         if let Some(u) = p.usage_in(&v) {
             sink.send_now(GenEvent::Usage(u)).await;
@@ -1891,6 +2028,7 @@ async fn run_inner(
     let mut guard = LeakGuard::new(&req.stop, &req.guard);
     let mut splitter = ThinkSplitter::new();
     let mut tool_acc = ToolCallAccumulator::default();
+    let mut truncated: Option<String> = None;
     // Streamed pieces fed to the guard whose text has not been let through
     // yet: one piece is one token as the server sent it, counted here and
     // attributed to the chunk that eventually carries its text.
@@ -1983,6 +2121,14 @@ async fn run_inner(
                             arguments,
                         } => tool_acc.delta(index, id, name, arguments),
                         Piece::ToolCall(call) => tool_acc.complete(call),
+                        Piece::ThinkingMeta {
+                            index,
+                            thinking,
+                            signature,
+                        } => tool_acc.thinking(index, thinking, signature),
+                        Piece::Truncated(reason) => {
+                            truncated = Some(reason);
+                        }
                         Piece::Done => {
                             done = true;
                             // Show the held-back tail now, not after the wait for
@@ -2052,6 +2198,14 @@ async fn run_inner(
                             arguments,
                         } => tool_acc.delta(index, id, name, arguments),
                         Piece::ToolCall(call) => tool_acc.complete(call),
+                        Piece::ThinkingMeta {
+                            index,
+                            thinking,
+                            signature,
+                        } => tool_acc.thinking(index, thinking, signature),
+                        Piece::Truncated(reason) => {
+                            truncated = Some(reason);
+                        }
                         Piece::Error(e) => bail!("{}", e),
                         _ => {}
                     }
@@ -2092,7 +2246,16 @@ async fn run_inner(
     if !rest.is_empty() {
         sink.push(GenEvent::Chunk(rest, held_tokens)).await;
     }
-    for call in tool_acc.finish() {
+    if let Some(reason) = truncated {
+        // Never deliver partially streamed tool calls as executable calls.
+        bail!("the model's output was cut off ({reason})");
+    }
+    let id_prefix = if p.kind() == "anthropic" {
+        "toolu"
+    } else {
+        "call"
+    };
+    for call in tool_acc.finish(id_prefix) {
         sink.send_now(GenEvent::ToolCall(call)).await;
     }
     sink.flush().await;
@@ -2553,6 +2716,47 @@ pub async fn count_tokens_for(
 #[cfg(test)]
 mod remote_host_tests {
     use super::*;
+
+    #[test]
+    fn tool_call_accumulator_merges_name_fragments_without_misjoining() {
+        let mut acc = ToolCallAccumulator::default();
+        acc.delta(
+            Some(0),
+            Some("call_1".into()),
+            Some("roll_".into()),
+            Some("{".into()),
+        );
+        acc.delta(Some(0), None, Some("dice".into()), Some("}".into()));
+        acc.delta(Some(0), None, Some("roll_dice".into()), None);
+        acc.delta(Some(0), None, Some("roll".into()), None);
+        let calls = acc.finish("call");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "roll_dice");
+        assert_eq!(calls[0].arguments, "{}");
+
+        // Missing index: a new id starts a new parallel call, fragments after
+        // it stay on that call.
+        let mut acc = ToolCallAccumulator::default();
+        acc.delta(
+            None,
+            Some("a".into()),
+            Some("roll_dice".into()),
+            Some("{".into()),
+        );
+        acc.delta(None, None, None, Some("}".into()));
+        acc.delta(
+            None,
+            Some("b".into()),
+            Some("get_time".into()),
+            Some("{}".into()),
+        );
+        let calls = acc.finish("call");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].id, "a");
+        assert_eq!(calls[0].arguments, "{}");
+        assert_eq!(calls[1].id, "b");
+        assert_eq!(calls[1].name, "get_time");
+    }
 
     #[test]
     fn this_machine_becomes_the_serve_host() {

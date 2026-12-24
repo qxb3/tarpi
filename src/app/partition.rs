@@ -77,6 +77,13 @@ pub struct ChatSession {
     pub tools: crate::config::ToolsConfig,
     /// Completed tool -> model follow-up rounds in the current user turn.
     pub tool_rounds: usize,
+    /// True while the current generation is part of a tool loop (its trace
+    /// rows are live context); cleared when the turn commits or aborts.
+    pub tool_turn_active: bool,
+    /// Original regenerate/swipe request preserved across tool follow-ups so
+    /// the final prose replaces/swipes the old message only once committed.
+    pub tool_replace_last: bool,
+    pub tool_reset: bool,
 }
 
 /// What the screen is showing: windows, render caches and transient UI state.

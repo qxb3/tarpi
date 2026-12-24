@@ -605,6 +605,180 @@ pub fn sc_backend_ollama() {
     s.stop();
 }
 
+pub fn sc_backend_tools() {
+    let mock = MockServer::start("chat-tools", 5);
+    mock.set_scripted(vec![
+        "Plain off reply.".into(),
+        "The dice say first.".into(),
+        "The dice say second.".into(),
+        "After off reply.".into(),
+    ]);
+    let (s, cfg) = launch_chat_simple("tools", Some(&mock), "chat");
+
+    // Default: tools are off, so the request body has no `tools` field.
+    type_line(&s, "hello without tools");
+    check(
+        s.wait_for("Plain off reply", "default-off reply"),
+        "reply lands with tools off",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    check(
+        !bodies.is_empty() && bodies.last().unwrap().get("tools").is_none(),
+        "tools off by default: no tools in wire body",
+    );
+
+    // Turn tools on for this chat with /tools and make the mock call one.
+    type_line(&s, "/tools on");
+    type_line(&s, "roll for me");
+    check(
+        s.wait_for("The dice say first", "tool follow-up reply"),
+        "scripted tool follow-up lands",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "The dice say first."
+        }),
+        "final tool prose persisted",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let call_body = bodies
+        .iter()
+        .find(|b| {
+            b.get("tools").is_some()
+                && b.get("messages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ms| {
+                        ms.iter().any(|m| {
+                            m.get("role").and_then(Value::as_str) == Some("user")
+                                && m.get("content").and_then(Value::as_str) == Some("roll for me")
+                        })
+                    })
+        })
+        .expect("tool-call request sent with schemas");
+    check(
+        call_body["tools"].as_array().is_some_and(|t| {
+            t.iter()
+                .any(|x| x.pointer("/function/name").and_then(Value::as_str) == Some("roll_dice"))
+        }),
+        "roll_dice schema offered after /tools on",
+    );
+    let follow = bodies.last().expect("follow-up request");
+    let follow_msgs = follow["messages"].as_array().cloned().unwrap_or_default();
+    check(
+        follow_msgs.iter().any(|m| {
+            m.get("role").and_then(Value::as_str) == Some("assistant")
+                && m.pointer("/tool_calls/0/id").and_then(Value::as_str) == Some("call_live")
+        }),
+        "follow-up carries the assistant tool_call",
+    );
+    let tool_result = follow_msgs
+        .iter()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+        .and_then(|m| m.get("content").and_then(Value::as_str))
+        .and_then(|c| serde_json::from_str::<Value>(c).ok())
+        .expect("follow-up carries the tool result JSON");
+    let rolls: Vec<i64> = tool_result["rolls"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+    check(
+        tool_result["formula"] == "2d6+1"
+            && rolls.len() == 2
+            && tool_result["total"].as_i64() == Some(rolls.iter().sum::<i64>() + 1),
+        &format!("roll_dice executed locally: {tool_result}"),
+    );
+    check(
+        s.text().contains("roll_dice") || s.text().contains("\u{2699}"),
+        "tool call row shown in the transcript",
+    );
+
+    // The chat file has only real messages; tool call/result rows are
+    // turn-local and never persisted.
+    let saved = chat_msgs(&cfg, "Tarpi", "Tarpi01");
+    check(
+        saved.iter().all(|m| {
+            m.get("tool_calls").is_none()
+                && !m
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| r == "tool")
+                && m.get("tool_call_id").is_none()
+        }),
+        "tool trace is not written to the chat file",
+    );
+
+    // A tools reply swiped with /swipe must keep the old reply as a swipe.
+    type_line(&s, "/swipe");
+    check(
+        s.wait_for("The dice say second", "swipe with tools reply"),
+        "new tool swipe reply lands",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "The dice say second."
+        }),
+        "swiped reply persisted",
+    );
+    s.key("Left");
+    check(
+        s.wait_for("The dice say first", "old swipe kept"),
+        "swipe kept the old reply as a swipe",
+    );
+    s.key("Right");
+    check(
+        s.wait_for("The dice say second", "back to new swipe"),
+        "new swipe is still selectable",
+    );
+
+    // Turning tools off per chat removes the schemas again.
+    type_line(&s, "/tools off");
+    type_line(&s, "after tools off");
+    check(
+        s.wait_for("After off reply", "tools-off reply"),
+        "reply lands after /tools off",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    check(
+        !bodies.is_empty() && bodies.last().unwrap().get("tools").is_none(),
+        "/tools off removes tools from later requests",
+    );
+    let saved = chat_msgs(&cfg, "Tarpi", "Tarpi01");
+    check(
+        saved.iter().all(|m| {
+            m.get("tool_calls").is_none()
+                && m.get("tool_call_id").is_none()
+                && m.get("role").and_then(Value::as_str) != Some("tool")
+        }),
+        "no tool trace persisted after the whole session",
+    );
+    s.capture("chat-tools");
+    s.stop();
+}
+
+pub fn sc_tools_unsupported_connection() {
+    let mock = MockServer::start("openai", 5);
+    mock.set_scripted(vec!["Should not be called.".into()]);
+    let (s, _cfg) = launch_chat_simple("toolsunsup", Some(&mock), "openai");
+    type_line(&s, "/tools on");
+    type_line(&s, "hello with unsupported tools");
+    let hit = s.wait_for_any(
+        &["does not support tool calling", "/tools off"],
+        "unsupported tools error",
+    );
+    check(
+        hit.is_some(),
+        "enabling tools on a text-completion backend reports an explicit pre-send error",
+    );
+    check(
+        wait_until(Duration::from_millis(300), || {
+            gen_bodies(&mock, "/v1/completions").is_empty()
+        }),
+        "no completion request is sent when tools are unsupported",
+    );
+    s.capture("tools-unsupported");
+    s.stop();
+}
+
 pub fn sc_backend_error_recovery() {
     let mock = MockServer::start("llamacpp", 10);
     mock.set_error(true);
@@ -4986,6 +5160,8 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "backend_openai",
             "backend_openai_nonstream",
             "backend_chat",
+            "backend_tools",
+            "tools_unsupported_connection",
             "backend_openrouter",
             "backend_ollama",
             "backend_error",
@@ -5002,6 +5178,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         "generation",
         &[
             "send_persist",
+            "backend_tools",
             "swipe_flip",
             "regen_continue",
             "undo",
@@ -5212,6 +5389,11 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("backend_openai", sc_backend_openai),
         ("backend_openai_nonstream", sc_backend_openai_nonstream),
         ("backend_chat", sc_backend_chat),
+        ("backend_tools", sc_backend_tools),
+        (
+            "tools_unsupported_connection",
+            sc_tools_unsupported_connection,
+        ),
         ("backend_openrouter", sc_backend_openrouter),
         ("backend_ollama", sc_backend_ollama),
         ("backend_error", sc_backend_error_recovery),

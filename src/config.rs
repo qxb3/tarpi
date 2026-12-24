@@ -38,21 +38,27 @@ pub struct FileConfig {
 #[serde(default)]
 pub struct ToolsConfig {
     /// Offer tarpi's built-in tools to chat-completion models and run calls.
-    /// Default true.
+    /// Default false (also overridable per chat with `/tools`).
     pub enabled: bool,
     /// Maximum tool -> model follow-up rounds per user turn. Default 4.
     pub max_rounds: usize,
-    /// Hide tool calls/results in the chat transcript. They still run and
-    /// stay in the chat file and prompt history. Default false.
+    /// Hide tool calls/results in the chat transcript. They still run.
+    /// Default false.
     pub hide: bool,
+    /// Maximum characters in one tool result. Default 8000.
+    pub max_result_chars: usize,
 }
+
+/// Default cap for one tool result, in characters.
+pub const DEFAULT_MAX_RESULT_CHARS: usize = 8000;
 
 impl Default for ToolsConfig {
     fn default() -> Self {
         ToolsConfig {
-            enabled: true,
+            enabled: false,
             max_rounds: 4,
             hide: false,
+            max_result_chars: DEFAULT_MAX_RESULT_CHARS,
         }
     }
 }
@@ -685,14 +691,16 @@ const TEMPLATE: &str = "\
 # Model tool calling (chat-completion connections): offer the built-in tools
 # (roll_dice, random_choice, tarot_draw, search_chat, search_lorebook,
 # character_info, get_time), run the model's tool
-# calls locally and let it continue with the results. The chat records the
-# call and result so it stays reproducible and works when reopening the chat.
+# calls locally and let it continue with the results. Off by default; turn it
+# on per chat with /tools on (or set enabled: true here).
+# Tool calls/results are turn-local: only the final prose is saved and replayed.
 # max_rounds bounds tool -> model follow-up rounds per turn (1-16).
+# max_result_chars caps the size of one tool result (256-100000).
 tools:
-  enabled: true
+  enabled: false
   max_rounds: 4
-  # Hide tool calls and results in the chat transcript (they still run and
-  # stay in the chat file and prompt history).
+  max_result_chars: 8000
+  # Hide tool calls and results in the chat transcript.
   hide: false
 
 # Sharing between devices (`tarpi serve` / `tarpi connect`) and Git storage.
@@ -1333,6 +1341,13 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
             tools.max_rounds
         );
     }
+    if tools.max_result_chars < 256 || tools.max_result_chars > 100_000 {
+        bail!(
+            "{}: tools.max_result_chars must be between 256 and 100000, got {}",
+            yaml.display(),
+            tools.max_result_chars
+        );
+    }
     let keys = cfg.vim().keys();
     if cfg.vim().enabled && (keys.len() < 2 || keys.iter().any(|c| c.is_whitespace())) {
         bail!(
@@ -1592,7 +1607,7 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
             ],
             "editor.vim" => &["enabled", "normal_mode_keys", "leader"],
             "msg_seperator" | "msg_separator" => &["enabled", "char"],
-            "tools" => &["enabled", "max_rounds", "hide"],
+            "tools" => &["enabled", "max_rounds", "hide", "max_result_chars"],
             // `keybinds:` (action names are checked elsewhere) and leaves.
             _ => return,
         };
@@ -2258,18 +2273,25 @@ mod tests {
     #[test]
     fn tools_section_defaults_parses_and_validates_max_rounds() {
         let cfg = parse_text("command_menu: false\n").unwrap();
-        assert!(cfg.tools().enabled);
+        assert!(!cfg.tools().enabled, "tools are off by default");
         assert_eq!(cfg.tools().max_rounds, 4);
         assert!(!cfg.tools().hide);
-        let cfg = parse_text("tools:\n  enabled: false\n  max_rounds: 2\n  hide: true\n").unwrap();
-        assert!(!cfg.tools().enabled);
+        assert_eq!(cfg.tools().max_result_chars, 8000);
+        let cfg = parse_text(
+            "tools:\n  enabled: true\n  max_rounds: 2\n  hide: true\n  max_result_chars: 1200\n",
+        )
+        .unwrap();
+        assert!(cfg.tools().enabled);
         assert_eq!(cfg.tools().max_rounds, 2);
         assert!(cfg.tools().hide);
+        assert_eq!(cfg.tools().max_result_chars, 1200);
         assert!(parse_text("tools:\n  max_rounds: 0\n").is_err());
         assert!(parse_text("tools:\n  max_rounds: 99\n").is_err());
-        assert!(
-            unknown_config_keys("tools:\n  enabled: false\n  max_rounds: 3\n  hide: false\n")
-                .is_empty()
-        );
+        assert!(parse_text("tools:\n  max_result_chars: 10\n").is_err());
+        assert!(parse_text("tools:\n  max_result_chars: 999999\n").is_err());
+        assert!(unknown_config_keys(
+            "tools:\n  enabled: false\n  max_rounds: 3\n  hide: false\n  max_result_chars: 4000\n"
+        )
+        .is_empty());
     }
 }

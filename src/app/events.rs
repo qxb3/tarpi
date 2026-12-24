@@ -1362,25 +1362,17 @@ mod tests {
         a.on_gen_event((id, GenEvent::ToolCall(call))).await;
         a.on_gen_event((id, GenEvent::Done)).await;
 
+        // The tool ran, but the follow-up could not start (no API
+        // connection): the turn-local trace is removed instead of leaving a
+        // dangling tool-call/result exchange in the chat.
         let msgs = a.chat_session.chat.messages();
-        assert_eq!(msgs.len(), 3, "user + assistant tool call + tool result");
-        assert!(chat::has_tool_calls(&msgs[1]));
-        let saved = chat::tool_calls(&msgs[1]);
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].id, "call_1");
-        assert_eq!(saved[0].name, crate::tools::ROLL_DICE);
-        assert!(chat::is_tool_result(&msgs[2]));
-        assert_eq!(chat::tool_call_id(&msgs[2]), Some("call_1"));
-        let result: serde_json::Value = serde_json::from_str(chat::mes(&msgs[2])).unwrap();
-        assert_eq!(result["formula"], "2d6+1");
-        assert_eq!(result["rolls"].as_array().unwrap().len(), 2);
-        assert_eq!(
-            result["total"].as_i64().unwrap(),
-            result["rolls"][0].as_i64().unwrap() + result["rolls"][1].as_i64().unwrap() + 1
-        );
+        assert_eq!(msgs.len(), 1, "only the user message remains");
+        assert!(chat::is_user(&msgs[0]));
+        assert!(!chat::has_tool_calls(&msgs[0]) && !chat::is_tool_result(&msgs[0]));
+        assert!(!a.chat_session.tool_turn_active);
         assert_eq!(
             a.chat_session.tool_rounds, 0,
-            "a failed final follow-up resets the counter"
+            "a failed follow-up resets the counter"
         );
         let status = &a.ui.status.as_ref().expect("follow-up status").0;
         assert!(status.contains("no API connection"), "{status}");

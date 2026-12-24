@@ -180,6 +180,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         })
         .prompt
     }
@@ -219,6 +220,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         (
             tp.prompt[..tp.split].to_string(),
@@ -259,6 +261,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 empty_send: false,
+                tool_schema_chars: 0,
                 embedding_config: None,
                 semantic: None,
                 semantic_memory: None,
@@ -308,6 +311,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         let owned = build_prompt_owned(&PromptInputs {
             config: PromptConfig::from_settings(&settings),
@@ -328,6 +332,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
             embedding_config: None,
             semantic: None,
             semantic_memory: None,
@@ -481,6 +486,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         })
         .prompt
     }
@@ -575,6 +581,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 empty_send: false,
+                tool_schema_chars: 0,
             })
             .prompt
         };
@@ -642,6 +649,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         })
         .prompt;
         let _ = std::fs::remove_dir_all(&root);
@@ -688,6 +696,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send,
+            tool_schema_chars: 0,
         })
     }
 
@@ -849,6 +858,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         // ST sends the continued message as an assistant turn followed by a
         // system continue-nudge control message.
@@ -888,6 +898,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         assert_eq!(p.messages.last().unwrap().role, "system");
         assert!(p.messages.last().unwrap().content.contains("make it funny"));
@@ -1093,6 +1104,7 @@ mod tests {
             "",
             22,
             3.2,
+            0,
         );
         let got: Vec<(&str, Option<&str>, &str)> = msgs
             .iter()
@@ -1248,6 +1260,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send,
+            tool_schema_chars: 0,
         })
     }
 
@@ -1573,6 +1586,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         assert!(!roles(&cont)
             .iter()
@@ -1684,6 +1698,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 empty_send: false,
+                tool_schema_chars: 0,
             })
         };
         // Plain text path: impersonation segment, then the user's cue.
@@ -1737,6 +1752,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         assert!(!roles(&pcl).iter().any(|(_, c)| *c == "PREFILLED_START"));
         assert!(
@@ -1793,6 +1809,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 empty_send: false,
+                tool_schema_chars: 0,
             })
         };
         // Text path: default prompt segment, then the user's cue.
@@ -1829,6 +1846,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         assert!(p.prompt.contains("point of view of Bob"), "{}", p.prompt);
         assert!(p.prompt.trim_end().ends_with("Bob:"), "{}", p.prompt);
@@ -1923,6 +1941,7 @@ mod tests {
             global_variables,
             dry_run,
             empty_send: false,
+            tool_schema_chars: 0,
         })
     }
 
@@ -2287,6 +2306,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         let r = roles(&p);
         assert!(
@@ -2619,6 +2639,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         let t = &p.prompt;
         let at = |x: &str| t.find(x).unwrap_or_else(|| panic!("missing {x}: {t}"));
@@ -2680,6 +2701,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         let t = &p.prompt;
         let at = |x: &str| t.find(x).unwrap_or_else(|| panic!("missing {x}: {t}"));
@@ -3064,6 +3086,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             empty_send: false,
+            tool_schema_chars: 0,
         });
         assert!(
             roles(&p)
@@ -3173,6 +3196,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 empty_send: false,
+                tool_schema_chars: 0,
             })
         };
 

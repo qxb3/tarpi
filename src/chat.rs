@@ -246,6 +246,32 @@ impl ChatMetadata {
         self.ensure_metadata().insert(key.to_string(), json!(value));
     }
 
+    /// Per-chat tool override (`/tools on|off`), if one is stored.
+    pub fn tools_override(&self) -> Option<bool> {
+        self.meta()
+            .and_then(|m| m.get("tarpi_tools"))
+            .and_then(Value::as_bool)
+    }
+
+    /// Set (`Some`) or clear (`None`) this chat's tool override.
+    pub fn set_tools_override(&mut self, value: Option<bool>) {
+        match value {
+            Some(v) => {
+                self.ensure_metadata()
+                    .insert("tarpi_tools".to_string(), json!(v));
+            }
+            None => {
+                if let Some(m) = self
+                    .inner
+                    .get_mut("chat_metadata")
+                    .and_then(Value::as_object_mut)
+                {
+                    m.remove("tarpi_tools");
+                }
+            }
+        }
+    }
+
     /// ST-style local variables (`chat_metadata.variables`), ordered by key.
     pub fn variables(&self) -> Vec<(String, String)> {
         let Some(vars) = self
@@ -937,7 +963,12 @@ impl ChatState {
         let mut messages: Vec<Message> = Vec::new();
         for (idx, v) in lines.into_iter().enumerate() {
             if v.get("mes").is_some() {
-                messages.push(Message::from_value(expand_message_value(v)));
+                let msg = Message::from_value(expand_message_value(v));
+                // Tool exchanges are turn-local and never replayed from a
+                // saved chat; older files that stored them are cleaned on load.
+                if !is_tool_trace(&msg) {
+                    messages.push(msg);
+                }
             } else if idx == 0 {
                 header = Some(ChatMetadata::from_value(v));
             }
@@ -970,7 +1001,7 @@ impl ChatState {
     /// to hand the writer a snapshot (see `mark_dirty`).
     pub fn lines_text(&self) -> String {
         let mut out = serde_json::to_string(&self.header.inner).unwrap_or_default();
-        for m in &self.messages {
+        for m in self.messages.iter().filter(|m| !is_tool_trace(m)) {
             out.push('\n');
             out.push_str(&serde_json::to_string(&*m.compact_value()).unwrap_or_default());
         }
@@ -981,9 +1012,10 @@ impl ChatState {
     /// `.jsonl` chat file. (Production saving uses `lines_text`.)
     #[cfg(test)]
     pub fn lines(&self) -> Vec<Value> {
-        let mut out = Vec::with_capacity(self.messages.len() + 1);
+        let persisted: Vec<&Message> = self.messages.iter().filter(|m| !is_tool_trace(m)).collect();
+        let mut out = Vec::with_capacity(persisted.len() + 1);
         out.push(self.header.to_value());
-        out.extend(self.messages.iter().map(|m| (*m.compact_value()).clone()));
+        out.extend(persisted.into_iter().map(|m| (*m.compact_value()).clone()));
         out
     }
 
@@ -992,10 +1024,53 @@ impl ChatState {
     pub fn copy_lines(&self) -> Vec<Value> {
         let mut header = self.header.clone();
         header.refresh_integrity();
-        let mut out = Vec::with_capacity(self.messages.len() + 1);
+        let persisted: Vec<&Message> = self.messages.iter().filter(|m| !is_tool_trace(m)).collect();
+        let mut out = Vec::with_capacity(persisted.len() + 1);
         out.push(header.to_value());
-        out.extend(self.messages.iter().map(|m| (*m.compact_value()).clone()));
+        out.extend(persisted.into_iter().map(|m| (*m.compact_value()).clone()));
         out
+    }
+
+    /// Start index of the contiguous trailing tool-call/result rows, if any.
+    pub fn trailing_tool_trace_start(&self) -> Option<usize> {
+        let mut start = self.messages.len();
+        while start > 0 && is_tool_trace(&self.messages[start - 1]) {
+            start -= 1;
+        }
+        (start < self.messages.len()).then_some(start)
+    }
+
+    /// Remove every transient tool-call/result row from the in-memory chat
+    /// (they are never saved; this clears a finished turn before the next).
+    pub fn remove_tool_traces(&mut self) -> usize {
+        let before = self.messages.len();
+        self.messages.retain(|m| !is_tool_trace(m));
+        let removed = before - self.messages.len();
+        if removed > 0 {
+            self.bump();
+        }
+        removed
+    }
+
+    /// Detach the trailing tool-call/result rows from the chat, keeping them
+    /// for optional display after the final prose is committed.
+    pub fn take_trailing_tool_traces(&mut self) -> Vec<Message> {
+        let Some(start) = self.trailing_tool_trace_start() else {
+            return Vec::new();
+        };
+        let taken = self.messages.split_off(start);
+        self.bump();
+        taken
+    }
+
+    /// Insert previously detached tool rows at `at` (for session display).
+    pub fn insert_messages_at(&mut self, at: usize, msgs: Vec<Message>) {
+        if msgs.is_empty() {
+            return;
+        }
+        let at = at.min(self.messages.len());
+        self.messages.splice(at..at, msgs);
+        self.bump();
     }
 }
 
@@ -1059,6 +1134,12 @@ pub fn tool_name(m: &Message) -> &str {
 
 pub fn tool_error(m: &Message) -> bool {
     jbool(m, "tool_error", false)
+}
+
+/// A turn-local tool-call or tool-result row: never persisted to the chat
+/// file and never replayed on a later user turn.
+pub fn is_tool_trace(m: &Message) -> bool {
+    is_tool_result(m) || has_tool_calls(m)
 }
 /// The nearest index at or before `keep` where truncating leaves no
 /// assistant tool call without its complete set of tool results. Tool
@@ -2269,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_call_and_result_messages_survive_jsonl_round_trip() {
+    fn tool_call_and_result_messages_are_turn_local_not_persisted() {
         let calls = vec![crate::tools::ToolCall::new(
             "call_1",
             crate::tools::ROLL_DICE,
@@ -2286,25 +2367,38 @@ mod tests {
             r#"{"formula":"2d6+1","rolls":[2,5],"total":8}"#,
             false,
         ));
+        // In memory they render, but saving writes only the real messages.
+        assert_eq!(chat.messages().len(), 3);
         let text = chat.lines_text();
         let lines: Vec<Value> = text
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
+        assert_eq!(lines.len(), 2, "header + user message only");
         let loaded = ChatState::from_lines("A.png", "Al", "A01", lines);
         let msgs = loaded.messages();
-        assert_eq!(msgs.len(), 3);
-        assert!(has_tool_calls(&msgs[1]));
-        assert_eq!(tool_calls(&msgs[1])[0].name, crate::tools::ROLL_DICE);
-        assert_eq!(tool_calls(&msgs[1])[0].arguments, r#"{"formula":"2d6+1"}"#);
-        assert!(is_tool_result(&msgs[2]));
-        assert_eq!(tool_call_id(&msgs[2]), Some("call_1"));
-        assert_eq!(tool_name(&msgs[2]), crate::tools::ROLL_DICE);
-        assert!(!tool_error(&msgs[2]));
-        assert_eq!(
-            mes(&msgs[2]),
-            r#"{"formula":"2d6+1","rolls":[2,5],"total":8}"#
-        );
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(mes(&msgs[0]), "Roll for me");
+
+        // A legacy file that still contains tool rows is cleaned on load.
+        let legacy = vec![
+            json!({"chat_metadata": {}}),
+            serde_json::to_value(user_message("Me", "Roll for me")).unwrap(),
+            serde_json::to_value(assistant_tool_call_message(
+                "Al", "", &calls, "m", "t0", "t1",
+            ))
+            .unwrap(),
+            serde_json::to_value(tool_result_message(
+                "call_1",
+                crate::tools::ROLL_DICE,
+                r#"{"total":8}"#,
+                false,
+            ))
+            .unwrap(),
+        ];
+        let cleaned = ChatState::from_lines("A.png", "Al", "A01", legacy);
+        assert_eq!(cleaned.messages().len(), 1);
+        assert!(!cleaned.messages().iter().any(is_tool_trace));
     }
 
     #[test]

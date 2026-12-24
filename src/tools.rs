@@ -2,10 +2,14 @@
 //!
 //! The model is given a small set of read-only/utility tools with JSON-Schema
 //! parameter definitions. A provider returns one or more tool calls; the app
-//! executes them locally, records the calls and results in the chat (in the
-//! standard assistant `tool_calls` / `tool` message shapes), then asks the
-//! model for its follow-up reply with the results in context. Loops are
-//! bounded by `tools.max_rounds` in `config.yaml`.
+//! executes them locally off the UI task, records the calls and results as
+//! turn-local rows (standard assistant `tool_calls` / `tool` shapes) for the
+//! immediate follow-up request, then commits only the final prose message.
+//! Tool traces are never written to the chat file and never replayed on a
+//! later turn; the old reply stays intact until final prose is committed.
+//! Loops are bounded by `tools.max_rounds` in `config.yaml` and results by
+//! `tools.max_result_chars`. All built-in tools are read-only, so the chosen
+//! design needs no approval modals or provider-specific story/general planes.
 
 use crate::character::Character;
 use crate::chat;
@@ -17,6 +21,14 @@ use std::cell::OnceCell;
 use std::fmt;
 use uuid::Uuid;
 
+/// One Anthropic extended-thinking block replayed with a tool_use turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinkingBlock {
+    pub thinking: String,
+    #[serde(default)]
+    pub signature: String,
+}
+
 /// One tool call as carried in a chat message and provider request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolCall {
@@ -24,6 +36,15 @@ pub struct ToolCall {
     pub name: String,
     /// JSON-encoded arguments, exactly as the model produced them.
     pub arguments: String,
+    /// True when the provider omitted an id and tarpi synthesized one for
+    /// local correlation; protocols that do not require ids omit it again.
+    pub synthetic_id: bool,
+    /// Gemini function-call thought signature (replayed on the same part).
+    pub thought_signature: Option<String>,
+    /// Anthropic thinking blocks (text + signature) preceding the tool_use
+    /// blocks in the same assistant message; replayed before tool_use when
+    /// extended thinking is enabled.
+    pub thinking_blocks: Vec<ThinkingBlock>,
 }
 
 impl ToolCall {
@@ -36,11 +57,33 @@ impl ToolCall {
             id: id.into(),
             name: name.into(),
             arguments: arguments.into(),
+            synthetic_id: false,
+            thought_signature: None,
+            thinking_blocks: Vec::new(),
         }
     }
 
     pub fn new_id() -> String {
-        format!("call_{}", &Uuid::new_v4().simple().to_string()[..16])
+        Self::new_id_with_prefix("call")
+    }
+
+    pub fn new_id_with_prefix(prefix: &str) -> String {
+        format!("{}_{}", prefix, &Uuid::new_v4().simple().to_string()[..16])
+    }
+
+    /// A synthesized id for a provider response that omitted one.
+    pub fn synthetic_id_with_prefix(prefix: &str) -> String {
+        Self::new_id_with_prefix(prefix)
+    }
+
+    pub fn with_thought_signature(mut self, signature: Option<String>) -> ToolCall {
+        self.thought_signature = signature;
+        self
+    }
+
+    pub fn with_thinking_blocks(mut self, blocks: Vec<ThinkingBlock>) -> ToolCall {
+        self.thinking_blocks = blocks;
+        self
     }
 
     pub fn parsed_arguments(&self) -> Result<Value, String> {
@@ -96,20 +139,54 @@ impl ToolCall {
             id,
             name,
             arguments,
+            synthetic_id: false,
+            thought_signature: None,
+            thinking_blocks: Vec::new(),
         })
+    }
+
+    /// Deserialize a tool call from stored chat metadata, keeping its replay
+    /// metadata (the wire shape itself never carries these extra fields).
+    fn from_stored_value(v: &Value) -> Option<ToolCall> {
+        let mut call = ToolCall::from_wire_value(v)?;
+        call.synthetic_id = v
+            .get("synthetic_id")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        call.thought_signature = v
+            .get("thought_signature")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        call.thinking_blocks = v
+            .get("thinking_blocks")
+            .and_then(|b| serde_json::from_value::<Vec<ThinkingBlock>>(b.clone()).ok())
+            .unwrap_or_default();
+        Some(call)
     }
 }
 
 impl Serialize for ToolCall {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.to_wire_value().serialize(serializer)
+        let mut v = self.to_wire_value();
+        if let Some(obj) = v.as_object_mut() {
+            if self.synthetic_id {
+                obj.insert("synthetic_id".to_string(), json!(true));
+            }
+            if let Some(sig) = &self.thought_signature {
+                obj.insert("thought_signature".to_string(), json!(sig));
+            }
+            if !self.thinking_blocks.is_empty() {
+                obj.insert("thinking_blocks".to_string(), json!(self.thinking_blocks));
+            }
+        }
+        v.serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for ToolCall {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<ToolCall, D::Error> {
         let v = Value::deserialize(deserializer)?;
-        ToolCall::from_wire_value(&v)
+        ToolCall::from_stored_value(&v)
             .ok_or_else(|| D::Error::custom("invalid tool call (missing function name)"))
     }
 }
@@ -306,6 +383,8 @@ pub struct ToolContext<'a> {
     /// Lowercased lorebook haystacks, likewise reused by repeated
     /// `search_lorebook` calls.
     lore_hay: OnceCell<Vec<String>>,
+    /// Maximum characters in one serialized tool result.
+    max_result_chars: usize,
 }
 
 impl<'a> ToolContext<'a> {
@@ -337,7 +416,14 @@ impl<'a> ToolContext<'a> {
             lore_entries,
             lower_history: OnceCell::new(),
             lore_hay: OnceCell::new(),
+            max_result_chars: crate::config::DEFAULT_MAX_RESULT_CHARS,
         }
+    }
+
+    /// Cap every result this context executes to `max` characters.
+    pub fn with_max_result_chars(mut self, max: usize) -> ToolContext<'a> {
+        self.max_result_chars = max.max(1);
+        self
     }
 
     fn lower_history(&self) -> &[String] {
@@ -424,6 +510,43 @@ fn snippet(text: &str, max: usize) -> String {
 /// execution errors become `is_error` tool results instead of aborting the
 /// turn, so the model can see what went wrong and recover.
 pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
+    let mut result = execute_inner(call, ctx);
+    cap_result(&mut result.content, ctx.max_result_chars);
+    result
+}
+
+/// Cap a serialized result at `max_chars`, keeping valid JSON: an oversized
+/// result becomes `{"truncated": true, "original_chars": N, "preview": "..."}`
+/// whose serialized form still fits the cap.
+fn cap_result(content: &mut String, max_chars: usize) {
+    let max_chars = max_chars.max(64);
+    let total = content.chars().count();
+    if total <= max_chars {
+        return;
+    }
+    let build = |n: usize| -> String {
+        let preview: String = content.chars().take(n).collect();
+        json!({
+            "truncated": true,
+            "original_chars": total,
+            "preview": preview,
+        })
+        .to_string()
+    };
+    let mut lo = 0usize;
+    let mut hi = total;
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if build(mid).chars().count() <= max_chars {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    *content = build(lo);
+}
+
+fn execute_inner(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
     let args = match call.parsed_arguments() {
         Ok(a) => a,
         Err(e) => return ToolResult::err(call, format!("error: {e}")),
@@ -441,9 +564,7 @@ pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
                 ),
                 None => ToolResult::err(
                     call,
-                    format!(
-                        "error: invalid dice formula '{formula}' (try 2d6+1, d20, or 3d8-2)"
-                    ),
+                    format!("error: invalid dice formula '{formula}' (try 2d6+1, d20, or 3d8-2)"),
                 ),
             }
         }
@@ -478,13 +599,15 @@ pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
                 None | Some(Value::Null) => 1usize,
                 Some(v) => match v.as_u64() {
                     Some(n) if (1..=10).contains(&n) => n as usize,
-                    _ => return ToolResult::err(call, "error: count must be an integer from 1 to 10"),
+                    _ => {
+                        return ToolResult::err(
+                            call,
+                            "error: count must be an integer from 1 to 10",
+                        )
+                    }
                 },
             };
-            let unique = args
-                .get("unique")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let unique = args.get("unique").and_then(Value::as_bool).unwrap_or(true);
             if unique && count > pool.len() {
                 return ToolResult::err(
                     call,
@@ -510,7 +633,9 @@ pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
                 None | Some(Value::Null) => 1usize,
                 Some(v) => match v.as_u64() {
                     Some(n) if (1..=5).contains(&n) => n as usize,
-                    _ => return ToolResult::err(call, "error: count must be an integer from 1 to 5"),
+                    _ => {
+                        return ToolResult::err(call, "error: count must be an integer from 1 to 5")
+                    }
                 },
             };
             let allow_reversed = args
@@ -533,7 +658,8 @@ pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
         }
         CHARACTER_INFO => {
             let ch = ctx.character;
-            let clean = |s: &str| snippet(&crate::prompt::strip_comments(s).trim().to_string(), 4000);
+            let clean =
+                |s: &str| snippet(&crate::prompt::strip_comments(s).trim().to_string(), 4000);
             let depth = ch.depth_prompt.as_ref().map(|d| {
                 json!({
                     "prompt": clean(&d.prompt),
@@ -596,7 +722,10 @@ pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
                     )
                 }
             };
-            ToolResult::ok(call, json!({ "name": ch.name, "field": field, "value": value }))
+            ToolResult::ok(
+                call,
+                json!({ "name": ch.name, "field": field, "value": value }),
+            )
         }
         SEARCH_CHAT => {
             let query = match text_arg(&args, "query") {
@@ -676,10 +805,16 @@ pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
                 }),
             )
         }
-        other => ToolResult::err(
-            call,
-            format!("error: unknown tool '{other}' (available: roll_dice, search_chat, search_lorebook, get_time)"),
-        ),
+        other => {
+            let names: Vec<&str> = specs().iter().map(|t| t.name).collect();
+            ToolResult::err(
+                call,
+                format!(
+                    "error: unknown tool '{other}' (available: {})",
+                    names.join(", ")
+                ),
+            )
+        }
     }
 }
 
@@ -742,6 +877,7 @@ pub fn parse_openai_tool_calls(body: &Value) -> Vec<ToolCall> {
             if let Some(mut c) = ToolCall::from_wire_value(v) {
                 if c.id.is_empty() {
                     c.id = ToolCall::new_id();
+                    c.synthetic_id = true;
                 }
                 out.push(c);
             }
@@ -752,6 +888,7 @@ pub fn parse_openai_tool_calls(body: &Value) -> Vec<ToolCall> {
         if let Some(f) = body.pointer("/choices/0/message/function_call") {
             if let Some(mut c) = ToolCall::from_wire_value(&json!({ "function": f })) {
                 c.id = ToolCall::new_id();
+                c.synthetic_id = true;
                 out.push(c);
             }
         }
@@ -759,11 +896,33 @@ pub fn parse_openai_tool_calls(body: &Value) -> Vec<ToolCall> {
     out
 }
 
-/// Tool calls in a complete Anthropic response (`content[].type == tool_use`).
+/// Tool calls in a complete Anthropic response (`content[].type == "tool_use"`).
+/// Thinking blocks with signatures are attached to the first tool call so the
+/// follow-up request can replay them before the tool_use blocks.
 pub fn parse_anthropic_tool_calls(body: &Value) -> Vec<ToolCall> {
     let mut out = Vec::new();
+    let mut thinking: Vec<ThinkingBlock> = Vec::new();
     if let Some(blocks) = body.get("content").and_then(Value::as_array) {
         for b in blocks {
+            if b.get("type").and_then(Value::as_str) == Some("thinking") {
+                let text = b
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let signature = b
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !signature.is_empty() {
+                    thinking.push(ThinkingBlock {
+                        thinking: text,
+                        signature,
+                    });
+                }
+                continue;
+            }
             if b.get("type").and_then(Value::as_str) != Some("tool_use") {
                 continue;
             }
@@ -775,21 +934,42 @@ pub fn parse_anthropic_tool_calls(body: &Value) -> Vec<ToolCall> {
             else {
                 continue;
             };
-            let id = b
+            let mut synthetic = false;
+            let id = match b
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(ToolCall::new_id);
+            {
+                Some(id) => id,
+                None => {
+                    synthetic = true;
+                    ToolCall::synthetic_id_with_prefix("toolu")
+                }
+            };
             let input = b.get("input").cloned().unwrap_or_else(|| json!({}));
             let arguments = match input {
                 Value::String(s) => s,
                 other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
             };
-            out.push(ToolCall::new(id, name, arguments));
+            let mut call = ToolCall::new(id, name, arguments);
+            call.synthetic_id = synthetic;
+            out.push(call);
         }
     }
+    if let Some(first) = out.first_mut() {
+        first.thinking_blocks = thinking;
+    }
     out
+}
+
+/// A Gemini `parts[].thoughtSignature` / `thought_signature` value.
+pub fn gemini_thought_signature(part: &Value) -> Option<String> {
+    part.get("thoughtSignature")
+        .or_else(|| part.get("thought_signature"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// One Gemini `parts[]` entry that is a `functionCall`.
@@ -799,35 +979,100 @@ pub fn parse_gemini_part(part: &Value) -> Option<ToolCall> {
     if name.is_empty() {
         return None;
     }
-    let id = fc
+    let mut synthetic = false;
+    let id = match fc
         .get("id")
         .or_else(|| part.get("id"))
         .and_then(Value::as_str)
         .map(str::to_string)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(ToolCall::new_id);
+    {
+        Some(id) => id,
+        None => {
+            synthetic = true;
+            ToolCall::new_id()
+        }
+    };
     let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
     let arguments = match args {
         Value::String(s) => s,
         other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
     };
-    Some(ToolCall::new(id, name, arguments))
+    let mut call = ToolCall::new(id, name, arguments);
+    call.synthetic_id = synthetic;
+    call.thought_signature = gemini_thought_signature(part);
+    Some(call)
 }
 
 /// Tool calls in a complete Gemini response (`parts[].functionCall`).
 pub fn parse_gemini_tool_calls(body: &Value) -> Vec<ToolCall> {
-    body.pointer("/candidates/0/content/parts")
+    let Some(parts) = body
+        .pointer("/candidates/0/content/parts")
         .and_then(Value::as_array)
-        .map(|parts| parts.iter().filter_map(parse_gemini_part).collect())
-        .unwrap_or_default()
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<ToolCall> = Vec::new();
+    let mut pending_sig: Option<String> = None;
+    for part in parts {
+        if let Some(mut call) = parse_gemini_part(part) {
+            if call.thought_signature.is_none() {
+                call.thought_signature = pending_sig.take();
+            }
+            out.push(call);
+        } else if let Some(sig) = gemini_thought_signature(part) {
+            pending_sig = Some(sig);
+        }
+    }
+    out
 }
 
-/// Format args as an object for providers that require structured input.
-pub fn args_object(call: &ToolCall) -> Value {
+/// Parse args as an object for providers that require structured input.
+/// Malformed arguments are an error, never silently rewritten to `{}`.
+pub fn args_object(call: &ToolCall) -> Result<Value, String> {
+    call.parsed_arguments()
+}
+
+/// Wire value for a structured-input provider. Valid object arguments stay
+/// as-is; malformed arguments are preserved verbatim as a JSON string (and
+/// the request builder normally rejects replaying them to providers that
+/// require objects).
+pub fn args_wire_value(call: &ToolCall) -> Value {
     match call.parsed_arguments() {
         Ok(v) => v,
-        Err(_) => json!({}),
+        Err(_) => Value::String(call.arguments.clone()),
     }
+}
+
+/// Request fields preset extra_fields / user extras must never displace:
+/// the built prompt, tool definitions, or stream switch.
+pub fn is_protected_request_field(key: &str) -> bool {
+    matches!(
+        key,
+        "messages"
+            | "prompt"
+            | "contents"
+            | "input"
+            | "system"
+            | "systemInstruction"
+            | "tools"
+            | "tool_choice"
+            | "toolConfig"
+            | "functions"
+            | "function_call"
+            | "stream"
+    )
+}
+
+/// Characters in the serialized OpenAI tool definitions, used by the prompt
+/// builder to reserve room for schemas before trimming history.
+pub fn schema_chars(tools: &[ToolSpec]) -> usize {
+    if tools.is_empty() {
+        return 0;
+    }
+    serde_json::to_string(&openai_tools(tools))
+        .map(|s| s.chars().count())
+        .unwrap_or(0)
 }
 
 /// A simple JSON response wrapper for Gemini `functionResponse.response`.
@@ -1210,6 +1455,111 @@ She keeps a black cat."
         );
         let v: Value = serde_json::from_str(&r.content).unwrap();
         assert_eq!(v["field"], "first_mes");
+    }
+
+    #[test]
+    fn unknown_tool_error_lists_every_available_tool() {
+        let ch = Character::default();
+        let c = ctx(&ch, &[], "Bob");
+        let r = execute(&ToolCall::new("1", "not_a_tool", "{}"), &c);
+        assert!(r.is_error);
+        for spec in specs() {
+            assert!(
+                r.content.contains(spec.name),
+                "{} missing '{}': {}",
+                r.content,
+                spec.name,
+                r.content
+            );
+        }
+    }
+
+    #[test]
+    fn max_result_chars_caps_huge_character_info_as_valid_json() {
+        let mut ch = Character::default();
+        ch.name = "Luna".into();
+        ch.alternate_greetings = (0..500)
+            .map(|i| format!("Greeting {i}: {}", "word ".repeat(80)))
+            .collect();
+        let c = ctx(&ch, &[], "Bob").with_max_result_chars(600);
+        let r = execute(&ToolCall::new("1", CHARACTER_INFO, "{}"), &c);
+        assert!(!r.is_error);
+        assert!(
+            r.content.chars().count() <= 600,
+            "{} chars",
+            r.content.chars().count()
+        );
+        let v: Value = serde_json::from_str(&r.content).expect("cap keeps valid JSON");
+        assert_eq!(v["truncated"], true);
+        assert!(v["original_chars"].as_u64().unwrap() > 600);
+        assert!(v["preview"].as_str().is_some());
+    }
+
+    #[test]
+    fn malformed_tool_arguments_are_reported_not_rewritten_to_empty_object() {
+        let call = ToolCall::new("c1", ROLL_DICE, "not json");
+        assert!(args_object(&call).is_err());
+        assert_eq!(
+            args_wire_value(&call),
+            Value::String("not json".to_string()),
+            "raw arguments are preserved, not replaced with {{}}"
+        );
+        let ok = ToolCall::new("c2", ROLL_DICE, r#"{"formula":"d6"}"#);
+        assert_eq!(args_object(&ok).unwrap(), json!({"formula":"d6"}));
+        assert_eq!(args_wire_value(&ok), json!({"formula":"d6"}));
+    }
+
+    #[test]
+    fn tool_call_replay_metadata_survives_storage_but_not_wire_chatmsg() {
+        use crate::prompt::ChatMsg;
+        let mut call = ToolCall::new("toolu_1", ROLL_DICE, r#"{"formula":"d6"}"#);
+        call.synthetic_id = true;
+        call.thought_signature = Some("sig-gem".into());
+        call.thinking_blocks = vec![ThinkingBlock {
+            thinking: "why".into(),
+            signature: "sig-ant".into(),
+        }];
+        let stored: ToolCall =
+            serde_json::from_value(serde_json::to_value(&call).unwrap()).unwrap();
+        assert_eq!(stored, call);
+        let msg = ChatMsg {
+            role: "assistant".into(),
+            content: String::new(),
+            name: None,
+            tool_calls: vec![call],
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        };
+        let wire = serde_json::to_value(&msg).unwrap();
+        let c = &wire["tool_calls"][0];
+        assert_eq!(c["function"]["name"], ROLL_DICE);
+        assert!(c.get("thinking_blocks").is_none());
+        assert!(c.get("thought_signature").is_none());
+        assert!(c.get("synthetic_id").is_none());
+    }
+
+    #[test]
+    fn complete_tool_parsers_keep_provider_signatures() {
+        let anth = json!({"content": [
+            {"type": "thinking", "thinking": "plan", "signature": "sig-1"},
+            {"type": "tool_use", "id": "toolu_1", "name": "get_time", "input": {}}
+        ]});
+        let calls = parse_anthropic_tool_calls(&anth);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].thinking_blocks.len(), 1);
+        assert_eq!(calls[0].thinking_blocks[0].signature, "sig-1");
+
+        let gem = json!({"candidates": [{"content": {"parts": [
+            {"functionCall": {"name": "get_time", "args": {}}, "thoughtSignature": "gem-sig"}
+        ]}}]});
+        let calls = parse_gemini_tool_calls(&gem);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].thought_signature.as_deref(), Some("gem-sig"));
+        assert!(schema_chars(&specs()) > 100);
+        assert!(is_protected_request_field("tools"));
+        assert!(is_protected_request_field("messages"));
+        assert!(!is_protected_request_field("assistant_prefill"));
     }
 
     #[test]

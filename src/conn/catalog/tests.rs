@@ -1941,13 +1941,9 @@ async fn gemini_native_stream_emits_function_call_parts() {
 }
 
 #[tokio::test]
-async fn a_backend_without_tool_support_retries_once_without_tools() {
+async fn a_backend_that_rejects_tools_surfaces_error_without_silent_retry() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let sse = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"plain\"},\"finish_reason\":\"stop\"}]}\n\n",
-        "data: [DONE]\n\n",
-    );
     let server = async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let req = read_request(&mut sock).await;
@@ -1961,14 +1957,13 @@ async fn a_backend_without_tool_support_retries_once_without_tools() {
             r#"{"error":{"message":"tools are not supported"}}"#,
         )
         .await;
-        let (mut sock, _) = listener.accept().await.unwrap();
-        let req = read_request(&mut sock).await;
-        assert!(!req.contains("\"tools\""), "retry omits tools: {req}");
+        // No silent retry without tools may be sent.
         assert!(
-            !req.contains("\"tool_choice\""),
-            "retry omits tool_choice: {req}"
+            tokio::time::timeout(Duration::from_millis(250), listener.accept())
+                .await
+                .is_err(),
+            "must not retry without tools"
         );
-        write_response(&mut sock, "200 OK", sse).await;
     };
     let mut c = conn("openai_cloud");
     c.url = format!("http://127.0.0.1:{port}");
@@ -1982,9 +1977,369 @@ async fn a_backend_without_tool_support_retries_once_without_tools() {
     let http = crate::conn::build_client().unwrap();
     let client = async move {
         crate::conn::run(req, 24, tx, http, None).await;
+        let mut err = None;
+        while let Ok(Some((_, ev))) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await
+        {
+            if let crate::gen::GenEvent::Error(e) = ev {
+                err = Some(e);
+                break;
+            }
+        }
+        err
+    };
+    let (_, err) = tokio::join!(server, client);
+    let err = err.expect("backend error surfaced");
+    assert!(err.contains("tools are not supported"), "{err}");
+    assert!(err.contains("/tools off"), "error suggests /tools: {err}");
+}
+
+#[test]
+fn tools_are_rejected_before_sending_on_unsupported_connections() {
+    let tools = crate::tools::specs();
+    let mut legacy_or = Connection::new("openrouter", "or").unwrap();
+    legacy_or.url = "http://127.0.0.1:9".into();
+    let mut cases: Vec<Connection> = vec![
+        Connection::new("openai", "text").unwrap(),
+        legacy_or,
+        Connection::new("ollama", "ollama").unwrap(),
+        Connection::new("llamacpp", "llama").unwrap(),
+        conn("cohere"),
+    ];
+    for c in &mut cases {
+        if c.url.trim().is_empty() {
+            c.url = "http://127.0.0.1:9".into();
+        }
+        let err = match crate::conn::build_request_with_tools(c, "hi", &messages(), &[], &tools) {
+            Ok(_) => panic!("expected unsupported-tools error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("does not support tool calling"), "{err}");
+        assert!(err.contains("/tools off"), "suggestion missing: {err}");
+        // Without tools the same request still builds normally.
+        assert!(crate::conn::build_request(c, "hi", &messages(), &[]).is_ok());
+    }
+    // Supported chat protocols still accept tools.
+    for id in ["openai_cloud", "anthropic", "gemini"] {
+        let c = conn(id);
+        assert!(
+            crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).is_ok(),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn malformed_tool_arguments_are_not_replayed_as_empty_objects() {
+    let tools = crate::tools::specs();
+    let call = crate::tools::ToolCall::new("c1", crate::tools::ROLL_DICE, "not json");
+    let history = vec![
+        ChatMsg {
+            role: "user".into(),
+            content: "Roll".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "assistant".into(),
+            content: String::new(),
+            name: None,
+            tool_calls: vec![call],
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "tool".into(),
+            content: "error: invalid JSON arguments".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: Some("c1".into()),
+            tool_name: Some(crate::tools::ROLL_DICE.into()),
+            tool_error: true,
+        },
+    ];
+    for id in ["anthropic", "gemini"] {
+        let c = conn(id);
+        let err = match crate::conn::build_request_with_tools(&c, "", &history, &[], &tools) {
+            Ok(_) => panic!("expected malformed-arguments error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("malformed JSON arguments"), "{id}: {err}");
+    }
+    // OpenAI-compatible chat can replay the raw string verbatim, never `{}`.
+    let c = conn("openai_cloud");
+    let req = crate::conn::build_request_with_tools(&c, "", &history, &[], &tools).unwrap();
+    let acall = req.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m.get("tool_calls").is_some())
+        .expect("assistant tool call");
+    assert_eq!(acall["tool_calls"][0]["function"]["arguments"], "not json");
+    assert_ne!(acall["tool_calls"][0]["function"]["arguments"], json!("{}"));
+}
+
+#[test]
+fn anthropic_and_gemini_replay_signature_metadata() {
+    // Anthropic thinking block with signature before tool_use.
+    let mut call = crate::tools::ToolCall::new("toolu_1", crate::tools::ROLL_DICE, "{}");
+    call.thinking_blocks = vec![crate::tools::ThinkingBlock {
+        thinking: "deep thought".into(),
+        signature: "sig-anth".into(),
+    }];
+    let msgs = vec![
+        ChatMsg {
+            role: "user".into(),
+            content: "Roll".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "assistant".into(),
+            content: String::new(),
+            name: None,
+            tool_calls: vec![call],
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+    ];
+    let a = conn("anthropic");
+    let req = crate::conn::build_request(&a, "", &msgs, &[]).unwrap();
+    let blocks = req.body["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], "thinking");
+    assert_eq!(blocks[0]["thinking"], "deep thought");
+    assert_eq!(blocks[0]["signature"], "sig-anth");
+    assert_eq!(blocks[1]["type"], "tool_use");
+
+    // Gemini signed functionCall part (synthetic id omitted) and response id.
+    let mut gcall = crate::tools::ToolCall::new("call_syn", crate::tools::GET_TIME, "{}");
+    gcall.synthetic_id = true;
+    gcall.thought_signature = Some("sig-gem".into());
+    let gmsgs = vec![
+        ChatMsg {
+            role: "user".into(),
+            content: "Time?".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "assistant".into(),
+            content: String::new(),
+            name: None,
+            tool_calls: vec![gcall],
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "tool".into(),
+            content: "{\"utc\":\"now\"}".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: Some("call_syn".into()),
+            tool_name: Some(crate::tools::GET_TIME.into()),
+            tool_error: false,
+        },
+    ];
+    let g = conn("gemini");
+    let req = crate::conn::build_request(&g, "", &gmsgs, &[]).unwrap();
+    let model = req.body["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["role"] == "model")
+        .expect("model turn");
+    let part = model["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.get("functionCall").is_some())
+        .unwrap();
+    assert_eq!(part["functionCall"]["name"], "get_time");
+    assert!(
+        part["functionCall"].get("id").is_none(),
+        "synthetic id omitted"
+    );
+    assert_eq!(part["thoughtSignature"], "sig-gem");
+    let result = req.body["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|c| {
+            c["parts"]
+                .as_array()
+                .and_then(|ps| ps.iter().find(|p| p.get("functionResponse").is_some()))
+        })
+        .expect("functionResponse");
+    assert!(result["functionResponse"].get("id").is_none());
+}
+
+#[test]
+fn truncated_stream_and_message_finish_reasons_are_detected() {
+    let a = conn("anthropic");
+    let p = a.provider().unwrap();
+    let ps = p.parse_stream_line_pieces(
+        r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+    );
+    assert!(
+        ps.iter()
+            .any(|x| matches!(x, Piece::Truncated(r) if r == "max_tokens")),
+        "anthropic max_tokens is truncation"
+    );
+    let g = conn("gemini");
+    let ps = g.provider().unwrap().parse_stream_line_pieces(
+        r#"data: {"candidates":[{"content":{"parts":[{"text":"part"}]},"finishReason":"MAX_TOKENS"}]}"#,
+    );
+    assert!(ps
+        .iter()
+        .any(|x| matches!(x, Piece::Truncated(r) if r == "MAX_TOKENS")));
+    // Anthropic full body stop_reason too.
+    assert_eq!(
+        g.provider()
+            .unwrap()
+            .truncation_reason_full(&json!({"candidates": [{"finishReason": "SAFETY"}]})),
+        Some("SAFETY".to_string())
+    );
+}
+
+#[tokio::test]
+async fn parallel_tool_calls_without_index_are_not_merged() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c_a\",\"type\":\"function\",\"function\":{\"name\":\"roll_dice\",\"arguments\":\"{\\\"formula\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"d6\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c_b\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _req = read_request(&mut sock).await;
+        write_response(&mut sock, "200 OK", sse).await;
+    };
+    let mut c = conn("openai_cloud");
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "k".into();
+    c.set("model", json!("test-model"));
+    c.set("stream", json!(true));
+    let tools = crate::tools::specs();
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 51, tx, http, None).await;
         collect_tool_events(&mut rx).await
     };
-    let (_, (text, calls)) = tokio::join!(server, client);
-    assert_eq!(text, "plain");
-    assert!(calls.is_empty());
+    let (_, (_, calls)) = tokio::join!(server, client);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].id, "c_a");
+    assert_eq!(calls[0].name, "roll_dice");
+    assert_eq!(calls[0].arguments, r#"{"formula":"d6"}"#);
+    assert_eq!(calls[1].id, "c_b");
+    assert_eq!(calls[1].name, "get_time");
+}
+
+#[tokio::test]
+async fn truncated_stream_neither_emits_nor_executes_partial_tool_calls() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"roll_dice\",\"arguments\":\"{\\\"formula\\\":\\\"d6\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _req = read_request(&mut sock).await;
+        write_response(&mut sock, "200 OK", sse).await;
+    };
+    let mut c = conn("openai_cloud");
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "k".into();
+    c.set("model", json!("test-model"));
+    c.set("stream", json!(true));
+    let tools = crate::tools::specs();
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 52, tx, http, None).await;
+        let (mut calls, mut err) = (Vec::new(), None);
+        while let Ok(Some((_, ev))) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await
+        {
+            match ev {
+                crate::gen::GenEvent::ToolCall(c) => calls.push(c),
+                crate::gen::GenEvent::Error(e) => {
+                    err = Some(e);
+                    break;
+                }
+                crate::gen::GenEvent::Done => break,
+                _ => {}
+            }
+        }
+        (calls, err)
+    };
+    let (_, (calls, err)) = tokio::join!(server, client);
+    assert!(calls.is_empty(), "partial call must not be emitted");
+    let err = err.expect("truncation surfaces as an error");
+    assert!(err.contains("cut off") && err.contains("length"), "{err}");
+}
+
+#[tokio::test]
+async fn anthropic_stream_keeps_thinking_signature_with_tool_call() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = concat!(
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-stream\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"roll_dice\",\"input\":{}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"formula\\\":\\\"d20\\\"}\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _req = read_request(&mut sock).await;
+        write_response(&mut sock, "200 OK", sse).await;
+    };
+    let mut c = conn("anthropic");
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "sk-ant-test".into();
+    c.set("model", json!("claude-test"));
+    c.set("stream", json!(true));
+    let tools = crate::tools::specs();
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 53, tx, http, None).await;
+        let mut calls = Vec::new();
+        while let Ok(Some((_, ev))) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await
+        {
+            match ev {
+                crate::gen::GenEvent::ToolCall(c) => calls.push(c),
+                crate::gen::GenEvent::Done => break,
+                crate::gen::GenEvent::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        calls
+    };
+    let (_, calls) = tokio::join!(server, client);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "roll_dice");
+    assert_eq!(calls[0].thinking_blocks.len(), 1);
+    assert_eq!(calls[0].thinking_blocks[0].thinking, "plan");
+    assert_eq!(calls[0].thinking_blocks[0].signature, "sig-stream");
 }
