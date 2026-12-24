@@ -410,6 +410,10 @@ mod tests {
             role: role.to_string(),
             content: content.to_string(),
             name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         };
         let plain = PromptPayload {
             text: "Hello".into(),

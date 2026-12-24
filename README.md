@@ -275,9 +275,17 @@ device's own `api.yaml`.
 
 ## limits
 
-- No tool calling or group chats. On a Chat completions connection the
-  server applies the model's chat template, so tarpi's instruct template is
-  unused (the context template still applies).
+- No group chats. On a Chat completions connection the server applies the
+  model's chat template, so tarpi's instruct template is unused (the
+  context template still applies).
+- Tool calling is limited to Chat completions connections (generic Chat,
+  OpenAI Chat, Anthropic, Gemini) and tarpi's built-in read-only tools
+  (`roll_dice`, `random_choice`, `tarot_draw`, `search_chat`,
+  `search_lorebook`, `character_info`, `get_time`).
+  `search_lorebook` covers the card's lorebook and active `/lore` books
+  and skips disabled books/entries. Text completions and Cohere do not use
+  tools. Turn it off or change the loop cap in `config.yaml`
+  (`tools.enabled`, `tools.max_rounds`).
 - Lorebooks use plain-text keys and no recursion; optional embedding
   connections (Api HTTP endpoints or Local Model2Vec `.m2v` files) can add
   semantic matches (set up in `/embedding` or `/embed`). Vector memory picks

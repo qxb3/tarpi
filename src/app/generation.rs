@@ -43,7 +43,7 @@ fn history_ends_on_character(history: &[chat::Message]) -> bool {
     history
         .iter()
         .rev()
-        .find(|m| !chat::is_system(m))
+        .find(|m| !chat::is_system(m) && !chat::is_tool_result(m) && !chat::has_tool_calls(m))
         .is_some_and(|m| !chat::is_user(m))
 }
 
@@ -251,8 +251,15 @@ impl App {
         &self,
         c: &conn::Connection,
         tp: &textgen::TgPrompt,
+        allow_tools: bool,
     ) -> anyhow::Result<conn::DirectRequest> {
-        let mut req = conn::build_request(c, &tp.prompt, &tp.messages, &tp.stop)?;
+        let specs = if allow_tools && self.chat_session.tools.enabled {
+            crate::tools::specs()
+        } else {
+            Vec::new()
+        };
+        let mut req =
+            conn::build_request_with_tools(c, &tp.prompt, &tp.messages, &tp.stop, &specs)?;
         if let Some(obj) = req.body.as_object_mut() {
             for (k, v) in &tp.extra_fields {
                 obj.insert(k.clone(), v.clone());
@@ -307,6 +314,7 @@ impl App {
                 reasoning: String::new(),
                 end: None,
                 imp: super::types::ImpState::new(),
+                tool_calls: Vec::new(),
             },
             handle,
         );
@@ -333,11 +341,12 @@ impl App {
                 .take_pending_prompt()
                 .expect("checked above");
             if !self.stamp_current(stamp) {
+                self.chat_session.tool_rounds = 0;
                 self.set_status("superseded prompt dropped", false);
                 return true;
             }
             self.apply_prompt_variables(tp);
-            match self.direct_from_prompt(&pg.conn, tp) {
+            match self.direct_from_prompt(&pg.conn, tp, pg.allow_tools) {
                 Ok(direct) => {
                     self.spawn_generation(
                         direct,
@@ -354,7 +363,10 @@ impl App {
                         );
                     }
                 }
-                Err(e) => self.set_status(format!("{e:#}"), true),
+                Err(e) => {
+                    self.chat_session.tool_rounds = 0;
+                    self.set_status(format!("{e:#}"), true);
+                }
             }
             return true;
         }
@@ -544,14 +556,43 @@ impl App {
         continue_last: bool,
         reset: bool,
     ) {
+        self.start_generation_mode_inner(replace_last, continue_last, reset, false, true)
+            .await;
+    }
+
+    /// Run the next request immediately after a tool round, keeping the
+    /// current `tool_rounds` count for the cap. `allow_tools` is false for
+    /// the final answer once the cap has been reached.
+    async fn start_tool_follow_up(&mut self, allow_tools: bool) {
+        self.start_generation_mode_inner(false, false, false, true, allow_tools)
+            .await;
+    }
+
+    async fn start_generation_mode_inner(
+        &mut self,
+        replace_last: bool,
+        continue_last: bool,
+        reset: bool,
+        follow_up: bool,
+        follow_up_tools: bool,
+    ) {
+        if !follow_up {
+            self.chat_session.tool_rounds = 0;
+        }
         // A nudge belongs to this one call, whether or not it gets to run.
         let nudge = self.chat_session.next_nudge.take();
         let impersonate = std::mem::take(&mut self.chat_session.next_impersonate);
         let mut empty_send = std::mem::take(&mut self.chat_session.next_empty_send);
         if self.is_generating() {
+            if follow_up {
+                self.chat_session.tool_rounds = 0;
+            }
             return;
         }
         if self.chat_session.editing.is_some() {
+            if follow_up {
+                self.chat_session.tool_rounds = 0;
+            }
             let save = self
                 .chat_session
                 .keybinds
@@ -597,8 +638,14 @@ impl App {
         } else {
             String::new()
         };
+        let allow_tools = if follow_up {
+            follow_up_tools
+        } else {
+            continue_from.is_none() && !impersonate
+        };
         // Replies come only from the standalone connection (`/api`).
         let Some(c) = self.runtime.backend.connection_cloned() else {
+            self.chat_session.tool_rounds = 0;
             self.set_status(NO_CONNECTION, true);
             return;
         };
@@ -612,7 +659,7 @@ impl App {
             let inputs =
                 self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
             let tp = textgen::build_prompt_owned(&inputs);
-            match self.direct_from_prompt(&c, &tp) {
+            match self.direct_from_prompt(&c, &tp, allow_tools) {
                 Ok(direct) => self.spawn_generation(
                     direct,
                     replace_last,
@@ -621,7 +668,10 @@ impl App {
                     impersonate,
                     box_before,
                 ),
-                Err(e) => self.set_status(format!("{e:#}"), true),
+                Err(e) => {
+                    self.chat_session.tool_rounds = 0;
+                    self.set_status(format!("{e:#}"), true);
+                }
             }
             return;
         }
@@ -635,6 +685,7 @@ impl App {
             continue_from,
             impersonate,
             box_before,
+            allow_tools,
         });
         self.ui.status = None;
         self.dispatch_prompt_job(inputs, stamp);
@@ -653,7 +704,12 @@ impl App {
             .chat
             .messages()
             .last()
-            .map(|m| !chat::is_user(m) && !chat::is_system(m))
+            .map(|m| {
+                !chat::is_user(m)
+                    && !chat::is_system(m)
+                    && !chat::is_tool_result(m)
+                    && !chat::has_tool_calls(m)
+            })
             .unwrap_or(false);
         if !ok {
             self.set_status(
@@ -706,6 +762,11 @@ impl App {
                     self.runtime.jobs.set_reported_pending(u.accounted_total());
                 }
             }
+            GenEvent::ToolCall(call) => {
+                if let Some(p) = self.runtime.jobs.pending_mut() {
+                    p.tool_calls.push(call);
+                }
+            }
             GenEvent::Done => self.end_generation(Outcome::Done).await,
             GenEvent::Error(e) => self.end_generation(Outcome::Failed(e)).await,
         }
@@ -734,6 +795,7 @@ impl App {
 
     pub(super) async fn cancel_generation(&mut self) {
         let had_reply = self.runtime.jobs.pending().is_some();
+        self.chat_session.tool_rounds = 0;
         // A prompt build still in flight is dropped with the generation.
         self.runtime.jobs.drop_prompt_jobs();
         if let Some(h) = self.runtime.jobs.take_handle() {
@@ -780,6 +842,7 @@ impl App {
         let thinking_flipped = self.ui.render.take_pending_flip();
 
         if p.summary {
+            self.chat_session.tool_rounds = 0;
             self.finish_summary_pass(p, outcome).await;
             return;
         }
@@ -790,6 +853,7 @@ impl App {
             // never saved). What lands here is the final clean of the
             // whole text; a failure or an empty return puts back the
             // draft that was in the box when impersonation was asked for.
+            self.chat_session.tool_rounds = 0;
             let mut text = self.clean_reply(&p.text);
             let user_prefix = format!("{}:", self.runtime.config.user_name());
             if let Some(rest) = text.strip_prefix(&user_prefix) {
@@ -837,6 +901,16 @@ impl App {
             }
             return;
         }
+
+        if matches!(outcome, Outcome::Done)
+            && !p.tool_calls.is_empty()
+            && p.continue_from.is_none()
+            && self.chat_session.tool_rounds < self.chat_session.tools.max_rounds.max(1)
+        {
+            self.finish_tool_round(p, thinking_flipped).await;
+            return;
+        }
+        self.chat_session.tool_rounds = 0;
 
         if let Some(orig) = p.continue_from.as_deref() {
             match self.clean_continuation(orig, &p.text) {
@@ -917,7 +991,12 @@ impl App {
             .chat
             .messages()
             .last()
-            .map(|m| !chat::is_user(m))
+            .map(|m| {
+                !chat::is_user(m)
+                    && !chat::is_system(m)
+                    && !chat::is_tool_result(m)
+                    && !chat::has_tool_calls(m)
+            })
             .unwrap_or(false);
         if p.replace_last && last_is_assistant {
             if let Some(m) = self.chat_session.chat.last_message_mut() {
@@ -962,12 +1041,182 @@ impl App {
         }
         self.save().await;
     }
+
+    /// The model asked for tools: save the assistant tool-call turn, run the
+    /// calls locally, record each result as a `tool` message, then start the
+    /// follow-up generation with those results in context. Rounds per user
+    /// turn are bounded by `tools.max_rounds`; reaching the cap stops instead
+    /// of looping forever.
+    async fn finish_tool_round(&mut self, p: Pending, thinking_flipped: bool) {
+        let text = if p.text.trim().is_empty() {
+            String::new()
+        } else {
+            self.clean_reply(&p.text)
+        };
+        let calls = p.tool_calls;
+        let finished = chat::now_iso();
+        let last_is_assistant = self
+            .chat_session
+            .chat
+            .messages()
+            .last()
+            .map(|m| !chat::is_user(m))
+            .unwrap_or(false);
+        if p.replace_last && last_is_assistant {
+            let len = self.chat_session.chat.messages().len();
+            self.chat_session.chat.truncate_messages(len - 1);
+        }
+        self.chat_session
+            .chat
+            .push_message(chat::assistant_tool_call_message(
+                &self.chat_session.character.name,
+                &text,
+                &calls,
+                self.runtime.backend.model(),
+                &p.started,
+                &finished,
+            ));
+        if !p.reasoning.trim().is_empty() {
+            if let Some(m) = self.chat_session.chat.last_message_mut() {
+                chat::set_reasoning(m, Some(&p.reasoning));
+            }
+        }
+        self.transfer_thinking_flip(thinking_flipped);
+
+        let wants_lore = calls
+            .iter()
+            .any(|call| call.name == crate::tools::SEARCH_LOREBOOK);
+        let (card_copied, active_books) = if wants_lore {
+            let avatar = self.chat_session.character.avatar.clone();
+            tokio::task::spawn_blocking(move || {
+                (
+                    crate::lorestore::replaces_card_book(&avatar),
+                    crate::lorestore::active_books(&avatar),
+                )
+            })
+            .await
+            .unwrap_or_else(|_| (false, Vec::new()))
+        } else {
+            (false, Vec::new())
+        };
+        let results: Vec<crate::tools::ToolResult> = {
+            let mut books: Vec<&crate::lorebook::Lorebook> = Vec::new();
+            if !card_copied {
+                if let Some(book) = &self.chat_session.character.lorebook {
+                    books.push(book);
+                }
+            }
+            books.extend(active_books.iter());
+            let ctx = crate::tools::ToolContext::with_books(
+                self.runtime.config.user_name(),
+                &self.chat_session.character,
+                self.chat_session.chat.messages(),
+                books,
+            );
+            calls
+                .iter()
+                .map(|call| crate::tools::execute(call, &ctx))
+                .collect()
+        };
+        for r in results {
+            self.chat_session
+                .chat
+                .push_message(chat::tool_result_message(
+                    &r.tool_call_id,
+                    &r.name,
+                    &r.content,
+                    r.is_error,
+                ));
+        }
+
+        self.chat_session.tool_rounds += 1;
+        let max_rounds = self.chat_session.tools.max_rounds.max(1);
+        self.save().await;
+        // Up to `max_rounds` tool batches, then one final request without
+        // tools so the model has to answer from the collected results.
+        let more_tools = self.chat_session.tool_rounds < max_rounds;
+        self.start_tool_follow_up(more_tools).await;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::history_ends_on_character;
+    use crate::app::App;
+    use crate::character::Character;
     use crate::chat;
+    use crate::chat::ChatState;
+
+    fn app() -> App {
+        let chat = ChatState::from_parts(
+            "",
+            "",
+            "",
+            crate::chat::ChatMetadata::from(serde_json::json!({})),
+            vec![chat::user_message("Bob", "Hello")],
+        );
+        App::for_test(serde_json::json!({}), Character::default(), chat)
+    }
+
+    #[test]
+    fn direct_from_prompt_offers_builtin_tools_only_when_enabled_and_allowed() {
+        let mut a = app();
+        let mut c = crate::conn::Connection::new("chat", "t").unwrap();
+        c.url = "http://127.0.0.1:9".into();
+        c.set("model", serde_json::json!("m"));
+        let tp = crate::textgen::TgPrompt {
+            prompt: String::new(),
+            messages: vec![crate::prompt::ChatMsg {
+                role: "user".into(),
+                content: "Hello".into(),
+                name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
+            }],
+            stop: Vec::new(),
+            guard: Vec::new(),
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            extra_fields: Vec::new(),
+            split: 0,
+            view: 0,
+            hidden: 0,
+            warn: None,
+        };
+
+        let req = a.direct_from_prompt(&c, &tp, true).unwrap();
+        assert!(req.tools_offered);
+        assert_eq!(req.body["tool_choice"], "auto");
+        let names: Vec<&str> = req.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "roll_dice",
+                "random_choice",
+                "tarot_draw",
+                "search_chat",
+                "search_lorebook",
+                "character_info",
+                "get_time"
+            ]
+        );
+
+        let req = a.direct_from_prompt(&c, &tp, false).unwrap();
+        assert!(!req.tools_offered);
+        assert!(req.body.get("tools").is_none());
+
+        a.chat_session.tools.enabled = false;
+        let req = a.direct_from_prompt(&c, &tp, true).unwrap();
+        assert!(!req.tools_offered);
+        assert!(req.body.get("tools").is_none());
+    }
 
     #[test]
     fn regen_or_swipe_history_ending_on_character_needs_the_empty_send_cue() {

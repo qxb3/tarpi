@@ -102,6 +102,10 @@ impl Provider for Chat {
             role: "user".to_string(),
             content: prompt.to_string(),
             name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         }];
         self.build_chat_body(params, &messages, stop)
     }
@@ -240,11 +244,19 @@ mod tests {
                 role: "system".into(),
                 content: "You are Tarpi.".into(),
                 name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
             },
             ChatMsg {
                 role: "user".into(),
                 content: "Hi".into(),
                 name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
             },
         ]
     }
@@ -476,16 +488,28 @@ mod tests {
                 role: "narrator".into(),
                 content: "once upon a time".into(),
                 name: Some("Mary Jane".into()),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
             },
             ChatMsg {
                 role: "user".into(),
                 content: "   ".into(),
                 name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
             },
             ChatMsg {
                 role: "assistant".into(),
                 content: "hi".into(),
                 name: Some("so_fia-2".into()),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
             },
         ];
         let b = Chat.build_chat_body(&defaults(), &bad, &[]);
@@ -572,6 +596,7 @@ mod tests {
                 match ev {
                     crate::gen::GenEvent::Chunk(t, _) => text.push_str(&t),
                     crate::gen::GenEvent::Reason(_) => {}
+                    crate::gen::GenEvent::ToolCall(_) => {}
                     crate::gen::GenEvent::Usage(u) => {
                         usage = Some((u.prompt_tokens, u.completion_tokens))
                     }

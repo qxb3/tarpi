@@ -1270,7 +1270,12 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
             "max_context_unlocked is a UI-only ST switch: the connection's context size is used",
         ));
     }
-    flag(p, &mut out, "function_calling", "function calling");
+    if p.field_bool("function_calling").unwrap_or(false) {
+        out.push(mk_lint(
+            LintLevel::Note,
+            "function_calling: tarpi offers its own built-in tools on chat-completion connections (config.yaml tools:), not preset tool definitions",
+        ));
+    }
     flag(p, &mut out, "enable_web_search", "web search");
     flag(p, &mut out, "request_images", "image requests");
     if let Some(bias) = p.field("bias_preset_selected") {

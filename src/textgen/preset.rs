@@ -20,6 +20,10 @@ fn sys_hmsg(text: String) -> HMsg {
         mes: text,
         injected: false,
         force_avatar: false,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        tool_name: None,
+        tool_error: false,
     }
 }
 
@@ -33,6 +37,10 @@ fn role_hmsg(role: &str, text: String, user: &str, chn: &str) -> HMsg {
             mes: text,
             injected: false,
             force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         },
         "assistant" => HMsg {
             name: Some(chn.to_string()),
@@ -42,6 +50,10 @@ fn role_hmsg(role: &str, text: String, user: &str, chn: &str) -> HMsg {
             mes: text,
             injected: false,
             force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         },
         _ => sys_hmsg(text),
     }
@@ -517,9 +529,51 @@ pub(super) fn build_preset_prompt(
         if chat::is_system(m) {
             continue;
         }
-        let is_user = chat::is_user(m);
         let depth_from_end = hist_total.saturating_sub(1 + hist_idx);
         hist_idx += 1;
+        if !chat && chat::is_tool_result(m) {
+            continue;
+        }
+        if chat && chat::is_tool_result(m) {
+            hist_msgs.push(HMsg {
+                name: None,
+                is_user: false,
+                narrator: false,
+                role: "tool",
+                mes: chat::mes(m).to_string(),
+                injected: false,
+                force_avatar: false,
+                tool_calls: Vec::new(),
+                tool_call_id: chat::tool_call_id(m).map(str::to_string),
+                tool_name: Some(chat::tool_name(m).to_string()),
+                tool_error: chat::tool_error(m),
+            });
+            continue;
+        }
+        if !chat && chat::has_tool_calls(m) && chat::mes(m).trim().is_empty() {
+            continue;
+        }
+        if chat && chat::has_tool_calls(m) {
+            let mut snap = history_state.snapshot();
+            let evaluated = subst_clean(chat::mes(m), ctx, &mut snap);
+            let mes =
+                engine.apply_prompt_state(&evaluated, 2, Some(depth_from_end), ctx, &mut snap);
+            hist_msgs.push(HMsg {
+                name: Some(chn.to_string()),
+                is_user: false,
+                narrator: false,
+                role: "assistant",
+                mes,
+                injected: false,
+                force_avatar: false,
+                tool_calls: chat::tool_calls(m),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
+            });
+            continue;
+        }
+        let is_user = chat::is_user(m);
         let nm = chat::name(m);
         let name = if nm.is_empty() {
             if is_user {
@@ -550,6 +604,10 @@ pub(super) fn build_preset_prompt(
             mes,
             injected: false,
             force_avatar,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         });
     }
     final_state.replace_maps_with(&history_state);
@@ -606,6 +664,10 @@ pub(super) fn build_preset_prompt(
                 mes: text,
                 injected: true,
                 force_avatar: false,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
             })
         }
     } else {

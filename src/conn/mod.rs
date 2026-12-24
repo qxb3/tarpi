@@ -263,6 +263,15 @@ pub enum Piece {
     Text(String),
     /// Reasoning/thinking, apart from the reply text.
     Reason(String),
+    /// Incremental piece of one streamed function tool call.
+    ToolCallDelta {
+        index: usize,
+        id: Option<String>,
+        name: Option<String>,
+        arguments: Option<String>,
+    },
+    /// A complete tool call delivered in one piece (Gemini functionCall).
+    ToolCall(crate::tools::ToolCall),
     Done,
     Skip,
     Error(String),
@@ -446,6 +455,40 @@ pub trait Provider: Send + Sync {
         _stop: &[String],
     ) -> Value {
         Value::Null
+    }
+    /// Add provider-specific tool definitions to a chat request body.
+    /// Defaults to the OpenAI `tools` + `tool_choice: "auto"` shape.
+    fn add_tools(
+        &self,
+        body: &mut Value,
+        _params: &Map<String, Value>,
+        tools: &[crate::tools::ToolSpec],
+    ) {
+        if tools.is_empty() {
+            return;
+        }
+        if let Some(m) = body.as_object_mut() {
+            m.insert("tools".to_string(), crate::tools::openai_tools(tools));
+            m.insert("tool_choice".to_string(), json!("auto"));
+        }
+    }
+    /// Build a chat request including tool definitions when non-empty.
+    fn build_chat_body_with_tools(
+        &self,
+        params: &Map<String, Value>,
+        messages: &[ChatMsg],
+        stop: &[String],
+        tools: &[crate::tools::ToolSpec],
+    ) -> Value {
+        let mut body = self.build_chat_body(params, messages, stop);
+        if !tools.is_empty() {
+            self.add_tools(&mut body, params, tools);
+        }
+        body
+    }
+    /// Tool calls in a complete (non-streamed) response body.
+    fn parse_tool_calls_full(&self, body: &Value) -> Vec<crate::tools::ToolCall> {
+        crate::tools::parse_openai_tool_calls(body)
     }
     /// One line of a streamed reply.
     fn parse_stream_line(&self, line: &str) -> Piece;
@@ -1359,6 +1402,8 @@ pub struct DirectRequest {
     /// out of the reply as `Piece::Reason` instead of reply text. Set by
     /// the caller when an RP preset is active; off keeps today's bytes.
     pub extract_think: bool,
+    /// Whether this request body offered tools (so a 400 can retry without).
+    pub tools_offered: bool,
 }
 
 /// Build the request with the connection's settings: from `prompt` (already
@@ -1370,6 +1415,17 @@ pub fn build_request(
     messages: &[ChatMsg],
     stop: &[String],
 ) -> Result<DirectRequest> {
+    build_request_with_tools(c, prompt, messages, stop, &[])
+}
+
+/// Build a request, offering `tools` when the connection takes chat messages.
+pub fn build_request_with_tools(
+    c: &Connection,
+    prompt: &str,
+    messages: &[ChatMsg],
+    stop: &[String],
+    tools: &[crate::tools::ToolSpec],
+) -> Result<DirectRequest> {
     let p = c
         .provider()
         .ok_or_else(|| anyhow!("connection '{}' has an unknown kind '{}'", c.name, c.kind))?;
@@ -1377,8 +1433,10 @@ pub fn build_request(
         bail!("connection '{}' has no address; set it with `/api`", c.name);
     }
     let params = c.resolved();
-    let body = if p.uses_chat_messages() && !messages.is_empty() {
-        p.build_chat_body(&params, messages, stop)
+    let chat = p.uses_chat_messages() && !messages.is_empty();
+    let tools_offered = chat && !tools.is_empty();
+    let body = if chat {
+        p.build_chat_body_with_tools(&params, messages, stop, tools)
     } else {
         p.build_body(&params, prompt, stop)
     };
@@ -1389,6 +1447,7 @@ pub fn build_request(
         stop: stop.to_vec(),
         guard: Vec::new(),
         extract_think: false,
+        tools_offered,
     })
 }
 
@@ -1607,6 +1666,79 @@ impl ThinkSplitter {
     }
 }
 
+/// Merge streamed `tool_calls` deltas (OpenAI / Anthropic) by index and
+/// carry complete calls (Gemini) into one ordered list.
+#[derive(Default)]
+struct ToolCallAccumulator {
+    parts: std::collections::BTreeMap<usize, PartialToolCall>,
+    complete: Vec<crate::tools::ToolCall>,
+}
+
+struct PartialToolCall {
+    id: Option<String>,
+    name: String,
+    arguments: String,
+}
+
+impl ToolCallAccumulator {
+    fn delta(
+        &mut self,
+        index: usize,
+        id: Option<String>,
+        name: Option<String>,
+        arguments: Option<String>,
+    ) {
+        let p = self.parts.entry(index).or_insert_with(|| PartialToolCall {
+            id: None,
+            name: String::new(),
+            arguments: String::new(),
+        });
+        if let Some(id) = id.filter(|s| !s.trim().is_empty()) {
+            p.id = Some(id);
+        }
+        if let Some(name) = name.filter(|s| !s.is_empty()) {
+            // Normally the name arrives once; tolerate gateways that repeat
+            // it every delta or split it across deltas.
+            if p.name.is_empty() || name.starts_with(&p.name) {
+                if name.len() >= p.name.len() {
+                    p.name = name;
+                }
+            } else if !p.name.ends_with(&name) {
+                p.name.push_str(&name);
+            }
+        }
+        if let Some(args) = arguments {
+            p.arguments.push_str(&args);
+        }
+    }
+
+    fn complete(&mut self, call: crate::tools::ToolCall) {
+        self.complete.push(call);
+    }
+
+    fn finish(&mut self) -> Vec<crate::tools::ToolCall> {
+        let mut out: Vec<crate::tools::ToolCall> = Vec::new();
+        for (_, part) in std::mem::take(&mut self.parts) {
+            let name = part.name.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let id = part
+                .id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(crate::tools::ToolCall::new_id);
+            let arguments = if part.arguments.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                part.arguments
+            };
+            out.push(crate::tools::ToolCall::new(id, name, arguments));
+        }
+        out.extend(std::mem::take(&mut self.complete));
+        out
+    }
+}
+
 async fn run_inner(
     req: &DirectRequest,
     id: u64,
@@ -1629,6 +1761,26 @@ async fn run_inner(
         .send()
         .await
         .with_context(|| format!("could not reach {} at {}", p.label(), req.conn.base()))?;
+
+    // A backend/model without tool-calling support may reject the offered
+    // tools with 400/422 before generating: retry once without them.
+    if matches!(resp.status().as_u16(), 400 | 422)
+        && req.tools_offered
+        && req.body.get("tools").is_some()
+    {
+        let mut retry_body = req.body.clone();
+        if let Some(m) = retry_body.as_object_mut() {
+            m.remove("tools");
+            m.remove("tool_choice");
+            m.remove("toolConfig");
+        }
+        resp = p
+            .auth(http.post(&url), &req.conn)
+            .json(&retry_body)
+            .send()
+            .await
+            .with_context(|| format!("could not reach {} at {}", p.label(), req.conn.base()))?;
+    }
 
     // Some gateways reject `stream_options` even though OpenAI-compatible
     // ones accept it. A 400 is returned before generation starts, so one
@@ -1677,7 +1829,8 @@ async fn run_inner(
             sink.send_now(GenEvent::Usage(u)).await;
         }
         let out = p.parse_full(&v).unwrap_or_default();
-        if out.is_empty() {
+        let tool_calls = p.parse_tool_calls_full(&v);
+        if out.is_empty() && tool_calls.is_empty() {
             bail!("the model returned an empty response");
         }
         // Provider-reported reasoning is always surfaced, whether or not
@@ -1685,6 +1838,9 @@ async fn run_inner(
         let reason = p.parse_reason_full(&v);
         if !reason.is_empty() {
             sink.push(GenEvent::Reason(reason)).await;
+        }
+        for call in tool_calls {
+            sink.send_now(GenEvent::ToolCall(call)).await;
         }
         let mut guard = LeakGuard::new(&req.stop, &req.guard);
         let mut text = String::new();
@@ -1734,6 +1890,7 @@ async fn run_inner(
     let mut buf: Vec<u8> = Vec::new();
     let mut guard = LeakGuard::new(&req.stop, &req.guard);
     let mut splitter = ThinkSplitter::new();
+    let mut tool_acc = ToolCallAccumulator::default();
     // Streamed pieces fed to the guard whose text has not been let through
     // yet: one piece is one token as the server sent it, counted here and
     // attributed to the chunk that eventually carries its text.
@@ -1819,6 +1976,13 @@ async fn run_inner(
                                 sink.push(GenEvent::Reason(r)).await;
                             }
                         }
+                        Piece::ToolCallDelta {
+                            index,
+                            id,
+                            name,
+                            arguments,
+                        } => tool_acc.delta(index, id, name, arguments),
+                        Piece::ToolCall(call) => tool_acc.complete(call),
                         Piece::Done => {
                             done = true;
                             // Show the held-back tail now, not after the wait for
@@ -1881,6 +2045,13 @@ async fn run_inner(
                         Piece::Reason(r) if !r.is_empty() => {
                             sink.push(GenEvent::Reason(r)).await;
                         }
+                        Piece::ToolCallDelta {
+                            index,
+                            id,
+                            name,
+                            arguments,
+                        } => tool_acc.delta(index, id, name, arguments),
+                        Piece::ToolCall(call) => tool_acc.complete(call),
                         Piece::Error(e) => bail!("{}", e),
                         _ => {}
                     }
@@ -1920,6 +2091,9 @@ async fn run_inner(
     let rest = guard.finish();
     if !rest.is_empty() {
         sink.push(GenEvent::Chunk(rest, held_tokens)).await;
+    }
+    for call in tool_acc.finish() {
+        sink.send_now(GenEvent::ToolCall(call)).await;
     }
     sink.flush().await;
     read

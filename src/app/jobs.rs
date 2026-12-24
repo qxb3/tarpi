@@ -301,6 +301,7 @@ mod tests {
             continue_from: None,
             impersonate: false,
             box_before: String::new(),
+            allow_tools: true,
         });
         assert!(
             jobs.is_generating(),

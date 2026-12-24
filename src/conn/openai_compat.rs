@@ -160,31 +160,50 @@ pub(crate) fn reasoning_of(container: &Value) -> String {
 /// roles only, legal `name` values; an empty list becomes one minimal user
 /// message so the request is still well-formed.
 pub(crate) fn sendable_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
-    let mut out: Vec<ChatMsg> = messages
-        .iter()
-        .filter(|m| !m.content.trim().is_empty())
-        .map(|m| {
-            let role = match m.role.as_str() {
+    let mut out: Vec<ChatMsg> = Vec::new();
+    for m in messages {
+        let is_tool = m.role == "tool" || m.tool_call_id.is_some();
+        let has_calls = !m.tool_calls.is_empty();
+        if !is_tool && !has_calls && m.content.trim().is_empty() {
+            continue;
+        }
+        let role = if is_tool {
+            "tool".to_string()
+        } else {
+            match m.role.as_str() {
                 "system" | "user" | "assistant" => m.role.clone(),
                 _ => "user".to_string(),
-            };
-            let name = m.name.clone().filter(|n| {
-                !n.is_empty()
-                    && n.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            });
-            ChatMsg {
-                role,
-                content: m.content.clone(),
-                name,
             }
-        })
-        .collect();
+        };
+        let name = m.name.clone().filter(|n| {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        });
+        let content = if is_tool && m.content.trim().is_empty() {
+            " ".to_string()
+        } else {
+            m.content.clone()
+        };
+        out.push(ChatMsg {
+            role,
+            content,
+            name,
+            tool_calls: m.tool_calls.clone(),
+            tool_call_id: m.tool_call_id.clone(),
+            tool_name: m.tool_name.clone(),
+            tool_error: m.tool_error,
+        });
+    }
     if out.is_empty() {
         out.push(ChatMsg {
             role: "user".to_string(),
             content: " ".to_string(),
             name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         });
     }
     out
@@ -224,6 +243,56 @@ pub(crate) fn chat_delta(delta: &Value, body: &Value) -> (Vec<Piece>, bool) {
         .unwrap_or_default();
     if !text.is_empty() {
         pieces.push(Piece::Text(text));
+    }
+    if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+        for (pos, tc) in calls.iter().enumerate() {
+            let index = tc
+                .get("index")
+                .and_then(Value::as_u64)
+                .map(|i| i as usize)
+                .unwrap_or(pos);
+            let id = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let name = tc
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let arguments = tc
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if id.is_some() || name.is_some() || arguments.is_some() {
+                pieces.push(Piece::ToolCallDelta {
+                    index,
+                    id,
+                    name,
+                    arguments,
+                });
+            }
+        }
+    } else if let Some(fc) = delta.get("function_call") {
+        // Deprecated single function_call delta.
+        let name = fc
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let arguments = fc
+            .get("arguments")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if name.is_some() || arguments.is_some() {
+            pieces.push(Piece::ToolCallDelta {
+                index: 0,
+                id: None,
+                name,
+                arguments,
+            });
+        }
     }
     let finished = body
         .pointer("/choices/0/finish_reason")

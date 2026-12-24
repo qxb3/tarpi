@@ -22,16 +22,52 @@ use crate::cardedit::comment_ranges;
 use crate::character::Character;
 use crate::textgen::replace_ci;
 use chrono::Local;
-use serde::Serialize;
+use serde::ser::{Serialize, Serializer};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ChatMsg {
     pub role: String,
     pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// OpenAI-style function tool calls attached to an assistant turn.
+    pub tool_calls: Vec<crate::tools::ToolCall>,
+    /// Set on a `tool` role message: the call it answers.
+    pub tool_call_id: Option<String>,
+    /// Internal tool name for providers that need it (Gemini functionResponse).
+    pub tool_name: Option<String>,
+    /// True when the tool result is an error (Anthropic `is_error`).
+    pub tool_error: bool,
+}
+
+impl Serialize for ChatMsg {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len = 2
+            + usize::from(self.name.is_some())
+            + usize::from(!self.tool_calls.is_empty())
+            + usize::from(self.tool_call_id.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("role", &self.role)?;
+        // OpenAI expects null content on an assistant tool-call turn with no
+        // prose; ordinary messages keep their string content.
+        if self.content.is_empty() && !self.tool_calls.is_empty() {
+            map.serialize_entry("content", &serde_json::Value::Null)?;
+        } else {
+            map.serialize_entry("content", &self.content)?;
+        }
+        if let Some(name) = &self.name {
+            map.serialize_entry("name", name)?;
+        }
+        if !self.tool_calls.is_empty() {
+            map.serialize_entry("tool_calls", &self.tool_calls)?;
+        }
+        if let Some(id) = &self.tool_call_id {
+            map.serialize_entry("tool_call_id", id)?;
+        }
+        map.end()
+    }
 }
 
 // ------------------------------------------------------------------ macros
@@ -84,7 +120,7 @@ fn macro_arg<'a>(t: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
-fn rand_below(n: usize) -> usize {
+pub(crate) fn rand_below(n: usize) -> usize {
     use std::sync::atomic::{AtomicU64, Ordering};
     static STATE: AtomicU64 = AtomicU64::new(0);
     if n == 0 {
@@ -105,6 +141,11 @@ fn rand_below(n: usize) -> usize {
 
 /// `{{roll:1d6}}`, `{{roll:d20}}`, `{{roll:20}}`, with an optional `+N` / `-N`.
 fn roll_dice(formula: &str) -> Option<String> {
+    roll_dice_detail(formula).map(|(_, total)| total.to_string())
+}
+
+/// The individual dice and total of a dice formula (shared with the tool).
+pub(crate) fn roll_dice_detail(formula: &str) -> Option<(Vec<i64>, i64)> {
     let f: String = formula.chars().filter(|c| !c.is_whitespace()).collect();
     let f = f.to_lowercase();
     let (body, modifier) = match f.find(['+', '-']) {
@@ -125,11 +166,12 @@ fn roll_dice(formula: &str) -> Option<String> {
     if count == 0 || count > 100 || sides == 0 {
         return None;
     }
-    let mut total = modifier;
+    let mut rolls = Vec::with_capacity(count);
     for _ in 0..count {
-        total += rand_below(sides) as i64 + 1;
+        rolls.push(rand_below(sides) as i64 + 1);
     }
-    Some(total.to_string())
+    let total = modifier + rolls.iter().sum::<i64>();
+    Some((rolls, total))
 }
 
 /// `{{time_UTC+2}}`: the current time at a UTC offset.

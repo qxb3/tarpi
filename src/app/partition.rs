@@ -73,6 +73,10 @@ pub struct ChatSession {
     pub tap_open_keyboard: bool,
     /// The character of the line between messages; `None`: an empty row.
     pub msg_sep: Option<char>,
+    /// Config `tools:` — model tool calling for chat-completion replies.
+    pub tools: crate::config::ToolsConfig,
+    /// Completed tool -> model follow-up rounds in the current user turn.
+    pub tool_rounds: usize,
 }
 
 /// What the screen is showing: windows, render caches and transient UI state.

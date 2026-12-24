@@ -29,6 +29,28 @@ pub struct FileConfig {
     /// `keybinds:` — override any chat action's key(s); omitted actions keep
     /// their built-in defaults (see [`crate::keybinds`]).
     keybinds: Option<BTreeMap<String, crate::keybinds::KeybindSpec>>,
+    /// `tools:` — model tool calling for chat-completion connections.
+    tools: Option<ToolsConfig>,
+}
+
+/// Global tool-calling settings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ToolsConfig {
+    /// Offer tarpi's built-in tools to chat-completion models and run calls.
+    /// Default true.
+    pub enabled: bool,
+    /// Maximum tool -> model follow-up rounds per user turn. Default 4.
+    pub max_rounds: usize,
+}
+
+impl Default for ToolsConfig {
+    fn default() -> Self {
+        ToolsConfig {
+            enabled: true,
+            max_rounds: 4,
+        }
+    }
 }
 
 /// `sync:` section as written in the file (every key optional).
@@ -629,6 +651,11 @@ impl FileConfig {
         self.msg_separator.clone().unwrap_or_default()
     }
 
+    /// The `tools:` section, with defaults for whatever is missing.
+    pub fn tools(&self) -> ToolsConfig {
+        self.tools.clone().unwrap_or_default()
+    }
+
     /// Resolved chat keybinds (defaults plus any `keybinds:` overrides).
     pub fn keybinds(&self) -> crate::keybinds::Keybinds {
         crate::keybinds::Keybinds::from_config(self.keybinds.as_ref())
@@ -650,6 +677,16 @@ const TEMPLATE: &str = "\
 # through it, Enter chooses the highlighted one (and adds a space). false: no
 # menu, and Enter runs exactly what you typed.
 # command_menu: true
+
+# Model tool calling (chat-completion connections): offer the built-in tools
+# (roll_dice, random_choice, tarot_draw, search_chat, search_lorebook,
+# character_info, get_time), run the model's tool
+# calls locally and let it continue with the results. The chat records the
+# call and result so it stays reproducible and works when reopening the chat.
+# max_rounds bounds tool -> model follow-up rounds per turn (1-16).
+tools:
+  enabled: true
+  max_rounds: 4
 
 # Sharing between devices (`tarpi serve` / `tarpi connect`) and Git storage.
 # Each provider is its own category under `sync:`.
@@ -1281,6 +1318,14 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
             );
         }
     }
+    let tools = cfg.tools();
+    if tools.max_rounds == 0 || tools.max_rounds > 16 {
+        bail!(
+            "{}: tools.max_rounds must be between 1 and 16, got {}",
+            yaml.display(),
+            tools.max_rounds
+        );
+    }
     let keys = cfg.vim().keys();
     if cfg.vim().enabled && (keys.len() < 2 || keys.iter().any(|c| c.is_whitespace())) {
         bail!(
@@ -1491,6 +1536,7 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
             "" => &[
                 "chars_per_token",
                 "command_menu",
+                "tools",
                 "sync",
                 "mouse",
                 "editor",
@@ -1539,6 +1585,7 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
             ],
             "editor.vim" => &["enabled", "normal_mode_keys", "leader"],
             "msg_seperator" | "msg_separator" => &["enabled", "char"],
+            "tools" => &["enabled", "max_rounds"],
             // `keybinds:` (action names are checked elsewhere) and leaves.
             _ => return,
         };
@@ -2199,5 +2246,18 @@ mod tests {
             .with_formatting_shared(true);
         assert_eq!(shared.api_path(), Some(PathBuf::from("/tmp/a/api.yaml")));
         assert_ne!(root.key("persona"), shared.key("persona"));
+    }
+
+    #[test]
+    fn tools_section_defaults_parses_and_validates_max_rounds() {
+        let cfg = parse_text("command_menu: false\n").unwrap();
+        assert!(cfg.tools().enabled);
+        assert_eq!(cfg.tools().max_rounds, 4);
+        let cfg = parse_text("tools:\n  enabled: false\n  max_rounds: 2\n").unwrap();
+        assert!(!cfg.tools().enabled);
+        assert_eq!(cfg.tools().max_rounds, 2);
+        assert!(parse_text("tools:\n  max_rounds: 0\n").is_err());
+        assert!(parse_text("tools:\n  max_rounds: 99\n").is_err());
+        assert!(unknown_config_keys("tools:\n  enabled: false\n  max_rounds: 3\n").is_empty());
     }
 }

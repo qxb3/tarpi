@@ -11,7 +11,11 @@ pub(super) fn last_is_character(history: &[crate::chat::Message]) -> bool {
     history
         .iter()
         .rev()
-        .find(|m| !crate::chat::is_system(m))
+        .find(|m| {
+            !crate::chat::is_system(m)
+                && !crate::chat::is_tool_result(m)
+                && !crate::chat::has_tool_calls(m)
+        })
         .is_some_and(|m| !crate::chat::is_user(m))
 }
 /// Whether the story-string template itself places the example dialogue
@@ -30,6 +34,10 @@ pub(super) fn chat_msg(role: &str, content: &str) -> ChatMsg {
         role: role.to_string(),
         content: content.to_string(),
         name: None,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        tool_name: None,
+        tool_error: false,
     }
 }
 
@@ -74,6 +82,42 @@ pub(super) fn history_to_chat(
     names_behavior: i64,
 ) -> Option<ChatMsg> {
     let content = &m.mes;
+    // Tool result rows: keep role `tool`, id / name / error flag; empty
+    // content is allowed (the provider still gets the call id).
+    if m.role == "tool" || m.tool_call_id.is_some() {
+        if content.is_empty() && m.tool_call_id.is_none() {
+            return None;
+        }
+        return Some(ChatMsg {
+            role: "tool".to_string(),
+            content: content.clone(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: m.tool_call_id.clone(),
+            tool_name: m.tool_name.clone(),
+            tool_error: m.tool_error,
+        });
+    }
+    // Assistant tool-call rows may have empty prose but must stay in the
+    // request so their calls line up with the following tool results.
+    if !m.tool_calls.is_empty() {
+        let mut msg = ChatMsg {
+            role: "assistant".to_string(),
+            content: content.clone(),
+            name: None,
+            tool_calls: m.tool_calls.clone(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        };
+        if names_behavior == 1 {
+            let raw_name = m.name.as_deref().unwrap_or(ch);
+            if !raw_name.is_empty() {
+                msg.name = Some(sanitize_name(raw_name));
+            }
+        }
+        return Some(msg);
+    }
     if content.is_empty() {
         return None;
     }
@@ -174,6 +218,10 @@ pub(super) fn st_example_blocks(
                     role: "system".to_string(),
                     content,
                     name: Some(role_name.to_string()),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_error: false,
                 });
             }
             content_lines.clear();
@@ -270,7 +318,15 @@ pub(super) fn build_chat_messages(
         chars_per_token
     };
     let budget = max_prompt as f32 * cpt;
-    let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
+    let chars = |m: &ChatMsg| {
+        m.content.chars().count()
+            + m.role.chars().count()
+            + m.tool_calls
+                .iter()
+                .map(|c| c.name.chars().count() + c.arguments.chars().count())
+                .sum::<usize>()
+            + 4
+    };
     let fixed_chars: usize = head.iter().map(chars).sum();
     let ex_chars: Vec<usize> = ex_blocks
         .iter()
@@ -281,19 +337,38 @@ pub(super) fn build_chat_messages(
     let mut ex_sum: usize = ex_chars.iter().sum();
     let mut start = 0usize;
     let mut hist_sum: usize = hist_chars.iter().sum();
+    // Drop oldest history in whole units: an assistant tool-call row and
+    // the tool results answering it must stay together (a tool message with
+    // no preceding call is rejected by providers).
+    let unit_end = |from: usize| -> usize {
+        let mut end = from + 1;
+        if hist.get(from).is_some_and(|m| !m.tool_calls.is_empty()) {
+            while end < hist.len() && hist[end].role == "tool" {
+                end += 1;
+            }
+        } else if hist.get(from).is_some_and(|m| m.role == "tool") {
+            while end < hist.len() && hist[end].role == "tool" {
+                end += 1;
+            }
+        }
+        end.min(hist.len())
+    };
+    let drop_oldest = |start: &mut usize, hist_sum: &mut usize| {
+        let end = unit_end(*start);
+        *hist_sum -= hist_chars[*start..end].iter().sum::<usize>();
+        *start = end;
+    };
     if pin_examples {
         while (fixed_chars + ex_sum) as f32 > budget && ex_n > 0 {
             ex_n -= 1;
             ex_sum -= ex_chars[ex_n];
         }
         while (fixed_chars + ex_sum + hist_sum) as f32 > budget && start < hist_chars.len() {
-            hist_sum -= hist_chars[start];
-            start += 1;
+            drop_oldest(&mut start, &mut hist_sum);
         }
     } else {
         while (fixed_chars + hist_sum) as f32 > budget && start < hist_chars.len() {
-            hist_sum -= hist_chars[start];
-            start += 1;
+            drop_oldest(&mut start, &mut hist_sum);
         }
         while (fixed_chars + hist_sum + ex_sum) as f32 > budget && ex_n > 0 {
             ex_n -= 1;
@@ -331,8 +406,98 @@ pub(super) fn render_chat_messages(
             view = Some(text.len());
         }
         text.push_str(&format!("[{}]\n{}\n", m.role, m.content));
+        for c in &m.tool_calls {
+            text.push_str(&format!(
+                "  tool_call {} {}({})\n",
+                c.id, c.name, c.arguments
+            ));
+        }
     }
     let split = split.unwrap_or(text.len());
     let view = view.unwrap_or(text.len()).max(split);
     (text, split, view, from.saturating_sub(history_start))
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+    use crate::tools::{ToolCall, ROLL_DICE};
+
+    fn hmsg(role: &'static str, mes: &str) -> HMsg {
+        HMsg {
+            name: None,
+            is_user: role == "user",
+            narrator: false,
+            role,
+            mes: mes.to_string(),
+            injected: false,
+            force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        }
+    }
+
+    #[test]
+    fn tool_call_and_result_rows_survive_chat_history_building() {
+        let call = ToolCall::new("call_1", ROLL_DICE, r#"{"formula":"2d6"}"#);
+        let mut a = hmsg("assistant", "");
+        a.tool_calls = vec![call];
+        let mut t = hmsg("tool", r#"{"total":7}"#);
+        t.tool_call_id = Some("call_1".into());
+        t.tool_name = Some(ROLL_DICE.into());
+        let msgs = vec![hmsg("user", "roll"), a, t];
+        let (out, start) = build_chat_messages(
+            "sys", "", false, &msgs, "U", "A", true, false, "", 10000, 3.2,
+        );
+        assert_eq!(start, 1);
+        let roles: Vec<&str> = out.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "tool"]);
+        assert!(out[2].content.is_empty());
+        assert_eq!(out[2].tool_calls[0].id, "call_1");
+        assert_eq!(out[3].tool_call_id.as_deref(), Some("call_1"));
+        assert_eq!(out[3].tool_name.as_deref(), Some(ROLL_DICE));
+    }
+
+    #[test]
+    fn budget_trimming_never_leaves_an_orphan_tool_result() {
+        let call = ToolCall::new("call_1", ROLL_DICE, r#"{"formula":"2d6"}"#);
+        let mut a = hmsg("assistant", "");
+        a.tool_calls = vec![call];
+        let mut t = hmsg("tool", r#"{"total":7}"#);
+        t.tool_call_id = Some("call_1".into());
+        t.tool_name = Some(ROLL_DICE.into());
+        let msgs = vec![
+            hmsg("user", "a long earlier message that can be trimmed"),
+            hmsg("assistant", "an earlier answer that can also be trimmed"),
+            hmsg("user", "roll"),
+            a,
+            t,
+        ];
+        for budget in 0..160 {
+            let (out, _) = build_chat_messages(
+                "system prompt",
+                "",
+                false,
+                &msgs,
+                "U",
+                "A",
+                true,
+                false,
+                "",
+                budget,
+                3.2,
+            );
+            let hist = &out[1..];
+            for (i, m) in hist.iter().enumerate() {
+                if m.role == "tool" {
+                    assert!(
+                        i > 0 && !hist[i - 1].tool_calls.is_empty(),
+                        "orphan tool result at budget {budget}: {hist:?}"
+                    );
+                }
+            }
+        }
+    }
 }

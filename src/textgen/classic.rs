@@ -197,7 +197,7 @@ pub(super) fn lore_raw_entries(
     let mut scanned: Vec<String> = a
         .history
         .iter()
-        .filter(|m| !chat::is_system(m))
+        .filter(|m| !chat::is_system(m) && !chat::is_tool_result(m) && !chat::has_tool_calls(m))
         .map(|m| chat::mes(m).to_string())
         .collect();
     if let Some(t) = a.continue_text {
@@ -305,7 +305,7 @@ fn build_prompt_inner(
     ctx.persona = subst(a.persona, &ctx).trim().to_string();
     ctx.mes_examples = subst(&ch.mes_example, &ctx);
     for m in a.history.iter().rev() {
-        if chat::is_system(m) {
+        if chat::is_system(m) || chat::is_tool_result(m) || chat::has_tool_calls(m) {
             continue;
         }
         let text = chat::mes(m).to_string();
@@ -661,6 +661,44 @@ fn build_prompt_inner(
         if chat::is_system(m) {
             continue;
         }
+        if !chat && chat::is_tool_result(m) {
+            continue;
+        }
+        if chat && chat::is_tool_result(m) {
+            msgs.push(HMsg {
+                name: None,
+                is_user: false,
+                narrator: false,
+                role: "tool",
+                mes: chat::mes(m).to_string(),
+                injected: false,
+                force_avatar: false,
+                tool_calls: Vec::new(),
+                tool_call_id: chat::tool_call_id(m).map(str::to_string),
+                tool_name: Some(chat::tool_name(m).to_string()),
+                tool_error: chat::tool_error(m),
+            });
+            continue;
+        }
+        if !chat && chat::has_tool_calls(m) && chat::mes(m).trim().is_empty() {
+            continue;
+        }
+        if chat && chat::has_tool_calls(m) {
+            msgs.push(HMsg {
+                name: Some(chn.to_string()),
+                is_user: false,
+                narrator: false,
+                role: "assistant",
+                mes: subst(chat::mes(m), &ctx),
+                injected: false,
+                force_avatar: false,
+                tool_calls: chat::tool_calls(m),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
+            });
+            continue;
+        }
         let is_user = chat::is_user(m);
         let nm = chat::name(m);
         let name = if nm.is_empty() {
@@ -684,6 +722,10 @@ fn build_prompt_inner(
             mes: subst(chat::mes(m), &ctx),
             injected: false,
             force_avatar,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         });
     }
     inject_into_chat(&mut msgs, &injects, user, chn);
@@ -703,6 +745,10 @@ fn build_prompt_inner(
             mes: crate::preset::DEFAULT_SEND_IF_EMPTY.to_string(),
             injected: true,
             force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         });
     }
     if !post_history.trim().is_empty() {
@@ -716,6 +762,10 @@ fn build_prompt_inner(
             mes: post_history,
             injected: false,
             force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         });
     }
     if let Some(n) = a.nudge {
@@ -729,6 +779,10 @@ fn build_prompt_inner(
                 mes: format!("[Direction for {}'s next reply: {}]", chn, n),
                 injected: false,
                 force_avatar: false,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
             });
         }
     }
@@ -748,6 +802,10 @@ fn build_prompt_inner(
                     mes: text,
                     injected: false,
                     force_avatar: false,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_error: false,
                 });
             } else {
                 msgs.push(HMsg {
@@ -758,6 +816,10 @@ fn build_prompt_inner(
                     mes: text,
                     injected: false,
                     force_avatar: false,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_error: false,
                 });
             }
         }

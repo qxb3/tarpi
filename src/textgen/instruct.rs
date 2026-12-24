@@ -564,6 +564,10 @@ pub(super) struct HMsg {
     pub(super) injected: bool,
     /// ST chat message `force_avatar`: a send-as speaker in DEFAULT mode.
     pub(super) force_avatar: bool,
+    pub(super) tool_calls: Vec<crate::tools::ToolCall>,
+    pub(super) tool_call_id: Option<String>,
+    pub(super) tool_name: Option<String>,
+    pub(super) tool_error: bool,
 }
 
 pub(super) struct Inject {
@@ -650,13 +654,26 @@ pub(super) fn inject_into_chat(msgs: &mut Vec<HMsg>, injects: &[Inject], user: &
                     mes: text,
                     injected: true,
                     force_avatar: false,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    tool_name: None,
+                    tool_error: false,
                 });
             }
         }
         if role_msgs.is_empty() {
             continue;
         }
-        let idx = (depth + total_inserted).min(msgs.len());
+        let mut idx = (depth + total_inserted).min(msgs.len());
+        // `msgs` is reversed (newest first): an insertion between an
+        // assistant tool-call row (older) and its tool results (newer) would
+        // orphan the results in the request. Move the injection after the
+        // tool result block instead.
+        if idx > 0 && idx < msgs.len() && msgs[idx - 1].role == "tool" {
+            while idx > 0 && msgs[idx - 1].role == "tool" {
+                idx -= 1;
+            }
+        }
         total_inserted += role_msgs.len();
         for (k, m) in role_msgs.into_iter().enumerate() {
             msgs.insert(idx + k, m);
@@ -670,5 +687,71 @@ pub(super) fn role_num(s: &str) -> u8 {
         "user" => 1,
         "assistant" => 2,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tool_inject_tests {
+    use super::*;
+
+    fn msg(role: &'static str, mes: &str, tool_call_id: Option<&str>) -> HMsg {
+        HMsg {
+            name: None,
+            is_user: role == "user",
+            narrator: role == "system",
+            role,
+            mes: mes.to_string(),
+            injected: false,
+            force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: tool_call_id.map(str::to_string),
+            tool_name: tool_call_id.map(|_| "roll_dice".to_string()),
+            tool_error: false,
+        }
+    }
+
+    #[test]
+    fn depth_injections_do_not_split_a_multi_result_tool_group() {
+        for depth in 0..=4 {
+            let mut msgs = vec![
+                msg("user", "roll twice", None),
+                msg("assistant", "", None),
+                msg("tool", "{\"total\":3}", Some("c1")),
+                msg("tool", "{\"total\":9}", Some("c2")),
+                msg("assistant", "done", None),
+            ];
+            if let Some(assistant) = msgs.get_mut(1) {
+                assistant.tool_calls = vec![crate::tools::ToolCall::new("c1", "roll_dice", "{}")];
+            }
+            let injects = vec![Inject {
+                depth,
+                role: 0,
+                text: "INJECTED".into(),
+                order: 100,
+                extension: true,
+            }];
+            inject_into_chat(&mut msgs, &injects, "U", "A");
+            let tool_indices: Vec<usize> = msgs
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.role == "tool")
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(tool_indices.len(), 2);
+            assert_eq!(
+                tool_indices[1],
+                tool_indices[0] + 1,
+                "tool results stay adjacent at depth {depth}"
+            );
+            let call_idx = msgs
+                .iter()
+                .position(|m| !m.tool_calls.is_empty())
+                .expect("assistant tool call");
+            assert_eq!(
+                call_idx + 1,
+                tool_indices[0],
+                "call directly precedes results at depth {depth}"
+            );
+        }
     }
 }

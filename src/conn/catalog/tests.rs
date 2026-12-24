@@ -15,11 +15,19 @@ fn messages() -> Vec<ChatMsg> {
             role: "system".into(),
             content: "Stay in character.".into(),
             name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         },
         ChatMsg {
             role: "user".into(),
             content: "Hello".into(),
             name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         },
     ]
 }
@@ -1302,6 +1310,7 @@ async fn collect_events(
             GenEvent::Chunk(t, _) => text.push_str(&t),
             GenEvent::Reason(r) => reason.push_str(&r),
             GenEvent::Usage(u) => usage.push(u),
+            GenEvent::ToolCall(_) => {}
             GenEvent::Done => break,
             GenEvent::Error(e) => panic!("generation failed: {e}"),
         }
@@ -1604,6 +1613,10 @@ fn stream_errors_usage_nulls_and_system_only_count_requests() {
         role: "system".into(),
         content: "Stay in character.".into(),
         name: None,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        tool_name: None,
+        tool_error: false,
     }];
     let mut params = Map::new();
     params.insert("model".into(), json!("claude-test"));
@@ -1612,4 +1625,366 @@ fn stream_errors_usage_nulls_and_system_only_count_requests() {
     assert_eq!(req.body["messages"][0]["role"], "user");
     assert_eq!(req.body["messages"][0]["content"], "Hi");
     let _ = p;
+}
+
+// ------------------------------------------------------- tool calling
+
+fn tool_history() -> Vec<ChatMsg> {
+    let call =
+        crate::tools::ToolCall::new("call_1", crate::tools::ROLL_DICE, r#"{"formula":"2d6+1"}"#);
+    vec![
+        ChatMsg {
+            role: "system".into(),
+            content: "Stay in character.".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "user".into(),
+            content: "Roll for me".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "assistant".into(),
+            content: String::new(),
+            name: None,
+            tool_calls: vec![call],
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+        },
+        ChatMsg {
+            role: "tool".into(),
+            content: r#"{"formula":"2d6+1","rolls":[2,5],"total":8}"#.into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: Some("call_1".into()),
+            tool_name: Some(crate::tools::ROLL_DICE.into()),
+            tool_error: false,
+        },
+    ]
+}
+
+#[test]
+fn tool_definitions_and_history_are_encoded_for_each_protocol() {
+    let tools = crate::tools::specs();
+
+    // OpenAI Chat (catalog) and the generic Chat provider share the shape.
+    for c in [conn("openai_cloud"), Connection::new("chat", "t").unwrap()] {
+        let req =
+            crate::conn::build_request_with_tools(&c, "", &tool_history(), &[], &tools).unwrap();
+        let body = &req.body;
+        assert!(req.tools_offered);
+        assert_eq!(body["tool_choice"], "auto");
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["function"]["name"], "roll_dice");
+        assert_eq!(body["tools"][0]["function"]["parameters"]["type"], "object");
+        let msgs = body["messages"].as_array().unwrap();
+        let acall = msgs
+            .iter()
+            .find(|m| m.get("tool_calls").is_some())
+            .expect("assistant tool call");
+        assert!(acall["content"].is_null());
+        assert_eq!(acall["tool_calls"][0]["id"], "call_1");
+        assert_eq!(acall["tool_calls"][0]["function"]["name"], "roll_dice");
+        let tres = msgs
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .expect("tool result");
+        assert_eq!(tres["tool_call_id"], "call_1");
+        assert!(tres["content"].as_str().unwrap().contains("\"total\":8"));
+    }
+
+    // Anthropic Messages: input_schema tools, tool_use / tool_result blocks.
+    let mut a = conn("anthropic");
+    a.api_key = "k".into();
+    let req = crate::conn::build_request_with_tools(&a, "", &tool_history(), &[], &tools).unwrap();
+    let body = &req.body;
+    assert!(req.tools_offered);
+    assert_eq!(body["tool_choice"], json!({"type": "auto"}));
+    assert_eq!(body["tools"][0]["name"], "roll_dice");
+    assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+    assert_eq!(body["system"], "Stay in character.");
+    let msgs = body["messages"].as_array().unwrap();
+    let acall = msgs
+        .iter()
+        .find(|m| m["role"] == "assistant" && m["content"].is_array())
+        .expect("assistant content blocks");
+    let tool_use = acall["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "tool_use")
+        .expect("tool_use block");
+    assert_eq!(tool_use["id"], "call_1");
+    assert_eq!(tool_use["name"], "roll_dice");
+    assert_eq!(tool_use["input"]["formula"], "2d6+1");
+    let tres = msgs
+        .iter()
+        .find(|m| m["role"] == "user" && m["content"].is_array())
+        .expect("tool result user block");
+    let result = tres["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "tool_result")
+        .expect("tool_result block");
+    assert_eq!(result["tool_use_id"], "call_1");
+    assert!(result["content"].as_str().unwrap().contains("\"total\":8"));
+
+    // Gemini: functionDeclarations, functionCall / functionResponse parts.
+    let mut g = conn("gemini");
+    g.api_key = "k".into();
+    let req = crate::conn::build_request_with_tools(&g, "", &tool_history(), &[], &tools).unwrap();
+    let body = &req.body;
+    assert!(req.tools_offered);
+    assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "AUTO");
+    assert_eq!(
+        body["tools"][0]["functionDeclarations"][0]["name"],
+        "roll_dice"
+    );
+    let contents = body["contents"].as_array().unwrap();
+    let model = contents
+        .iter()
+        .find(|c| c["role"] == "model")
+        .expect("model content");
+    let fc = model["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.get("functionCall").is_some())
+        .expect("functionCall part");
+    assert_eq!(fc["functionCall"]["name"], "roll_dice");
+    assert_eq!(fc["functionCall"]["args"]["formula"], "2d6+1");
+    let result_content = contents
+        .iter()
+        .rev()
+        .find(|c| {
+            c["parts"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|x| x.get("functionResponse").is_some()))
+        })
+        .expect("functionResponse content");
+    let fr = result_content["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p.get("functionResponse").is_some())
+        .unwrap();
+    assert_eq!(fr["functionResponse"]["name"], "roll_dice");
+    assert_eq!(fr["functionResponse"]["response"]["total"], 8);
+}
+
+#[test]
+fn complete_tool_call_bodies_parse_for_each_protocol() {
+    let openai = json!({"choices":[{"message":{"role":"assistant","content":null,
+        "tool_calls":[{"id":"c1","type":"function","function":{"name":"roll_dice","arguments":"{\"formula\":\"d20\"}"}}]}}]});
+    let calls = conn("openai_cloud")
+        .provider()
+        .unwrap()
+        .parse_tool_calls_full(&openai);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "roll_dice");
+
+    let anthropic = json!({"content":[{"type":"tool_use","id":"u1","name":"get_time","input":{}}]});
+    let calls = conn("anthropic")
+        .provider()
+        .unwrap()
+        .parse_tool_calls_full(&anthropic);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "u1");
+    assert_eq!(calls[0].name, "get_time");
+
+    let gemini = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"search_chat","args":{"query":"dragon"}}}]}}]});
+    let calls = conn("gemini")
+        .provider()
+        .unwrap()
+        .parse_tool_calls_full(&gemini);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "search_chat");
+    assert_eq!(calls[0].parsed_arguments().unwrap()["query"], "dragon");
+}
+
+async fn collect_tool_events(
+    rx: &mut tokio::sync::mpsc::Receiver<crate::gen::GenMsg>,
+) -> (String, Vec<crate::tools::ToolCall>) {
+    use crate::gen::GenEvent;
+    let (mut text, mut calls) = (String::new(), Vec::new());
+    while let Ok(Some((_, ev))) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+        match ev {
+            GenEvent::Chunk(t, _) => text.push_str(&t),
+            GenEvent::Reason(_) | GenEvent::Usage(_) => {}
+            GenEvent::ToolCall(c) => calls.push(c),
+            GenEvent::Done => break,
+            GenEvent::Error(e) => panic!("generation failed: {e}"),
+        }
+    }
+    (text, calls)
+}
+
+#[tokio::test]
+async fn openai_native_stream_accumulates_fragmented_tool_calls() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"roll_dice\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"formula\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"2d6\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = read_request(&mut sock).await;
+        assert!(req.contains("\"tools\""), "{req}");
+        assert!(req.contains("\"function\""), "{req}");
+        write_response(&mut sock, "200 OK", sse).await;
+    };
+    let mut c = conn("openai_cloud");
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "k".into();
+    c.set("model", json!("test-model"));
+    c.set("stream", json!(true));
+    let tools = crate::tools::specs();
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 21, tx, http, None).await;
+        collect_tool_events(&mut rx).await
+    };
+    let (_, (text, calls)) = tokio::join!(server, client);
+    assert_eq!(text, "");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "call_a");
+    assert_eq!(calls[0].name, "roll_dice");
+    assert_eq!(calls[0].arguments, r#"{"formula":"2d6"}"#);
+}
+
+#[tokio::test]
+async fn anthropic_native_stream_accumulates_tool_use_input_deltas() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = concat!(
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"roll_dice\",\"input\":{}}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"formula\\\":\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"d20\\\"}\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = read_request(&mut sock).await;
+        assert!(req.contains("\"input_schema\""), "{req}");
+        assert!(req.contains("\"tool_choice\""), "{req}");
+        write_response(&mut sock, "200 OK", sse).await;
+    };
+    let mut c = conn("anthropic");
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "sk-ant-test".into();
+    c.set("model", json!("claude-test"));
+    c.set("stream", json!(true));
+    let tools = crate::tools::specs();
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 22, tx, http, None).await;
+        collect_tool_events(&mut rx).await
+    };
+    let (_, (text, calls)) = tokio::join!(server, client);
+    assert_eq!(text, "");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "toolu_1");
+    assert_eq!(calls[0].name, "roll_dice");
+    assert_eq!(calls[0].arguments, r#"{"formula":"d20"}"#);
+}
+
+#[tokio::test]
+async fn gemini_native_stream_emits_function_call_parts() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"search_chat\",\"args\":{\"query\":\"dragon\"}}}]},\"finishReason\":\"STOP\"}]}\n\n",
+    );
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = read_request(&mut sock).await;
+        assert!(req.contains("\"functionDeclarations\""), "{req}");
+        assert!(req.contains("\"toolConfig\""), "{req}");
+        write_response(&mut sock, "200 OK", sse).await;
+    };
+    let mut c = conn("gemini");
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "g-key".into();
+    c.set("model", json!("gemini-helium"));
+    c.set("stream", json!(true));
+    let tools = crate::tools::specs();
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 23, tx, http, None).await;
+        collect_tool_events(&mut rx).await
+    };
+    let (_, (text, calls)) = tokio::join!(server, client);
+    assert_eq!(text, "");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "search_chat");
+    assert_eq!(calls[0].parsed_arguments().unwrap()["query"], "dragon");
+}
+
+#[tokio::test]
+async fn a_backend_without_tool_support_retries_once_without_tools() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"plain\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = read_request(&mut sock).await;
+        assert!(
+            req.contains("\"tools\""),
+            "first attempt offers tools: {req}"
+        );
+        write_response(
+            &mut sock,
+            "400 Bad Request",
+            r#"{"error":{"message":"tools are not supported"}}"#,
+        )
+        .await;
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = read_request(&mut sock).await;
+        assert!(!req.contains("\"tools\""), "retry omits tools: {req}");
+        assert!(
+            !req.contains("\"tool_choice\""),
+            "retry omits tool_choice: {req}"
+        );
+        write_response(&mut sock, "200 OK", sse).await;
+    };
+    let mut c = conn("openai_cloud");
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "k".into();
+    c.set("model", json!("test-model"));
+    c.set("stream", json!(true));
+    let tools = crate::tools::specs();
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &tools).unwrap();
+    assert!(req.tools_offered);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 24, tx, http, None).await;
+        collect_tool_events(&mut rx).await
+    };
+    let (_, (text, calls)) = tokio::join!(server, client);
+    assert_eq!(text, "plain");
+    assert!(calls.is_empty());
 }

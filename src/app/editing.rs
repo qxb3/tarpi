@@ -12,12 +12,12 @@ impl App {
         if self.one_shot_blocks("editing") {
             return;
         }
-        let found = self
-            .chat_session
-            .chat
-            .messages()
-            .iter()
-            .rposition(|m| !chat::is_system(m) && chat::is_user(m) == user);
+        let found = self.chat_session.chat.messages().iter().rposition(|m| {
+            !chat::is_system(m)
+                && !chat::is_tool_result(m)
+                && !chat::has_tool_calls(m)
+                && chat::is_user(m) == user
+        });
         match found {
             Some(idx) => self.begin_edit(idx),
             None => self.set_status(
@@ -52,6 +52,13 @@ impl App {
         let Some(m) = self.chat_session.chat.messages().get(idx) else {
             return;
         };
+        if chat::is_tool_result(m) || chat::has_tool_calls(m) {
+            self.set_status(
+                "tool calls and results are not editable chat messages",
+                false,
+            );
+            return;
+        }
         let text = chat::mes(m).to_string();
         let draft = match self.chat_session.editing.take() {
             Some(e) => e.draft,

@@ -1070,6 +1070,10 @@ mod tests {
             mes: mes.to_string(),
             injected: false,
             force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         };
         // Sizes (content + role + 4): each ST example block (heading +
         // example_user + example_assistant) is 53 chars, the history message
@@ -3107,6 +3111,10 @@ mod tests {
             mes: chat::mes(m).to_string(),
             injected: false,
             force_avatar: false,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         })
         .collect::<Vec<_>>();
         let injects = vec![

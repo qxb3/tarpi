@@ -1319,16 +1319,61 @@ fn anthropic_body(
     messages: &[ChatMsg],
     stop: &[String],
 ) -> Value {
+    let clean = sendable_messages(messages);
     let mut system: Vec<String> = Vec::new();
     let mut msgs: Vec<Value> = Vec::new();
-    for m in sendable_messages(messages) {
+    let mut i = 0usize;
+    while i < clean.len() {
+        let m = &clean[i];
         if m.role == "system" {
             if !m.content.trim().is_empty() {
-                system.push(m.content);
+                system.push(m.content.clone());
             }
-        } else {
-            msgs.push(json!({"role": m.role, "content": m.content}));
+            i += 1;
+            continue;
         }
+        if m.role == "tool" {
+            let mut blocks: Vec<Value> = Vec::new();
+            while i < clean.len() && clean[i].role == "tool" {
+                let t = &clean[i];
+                let mut b = json!({
+                    "type": "tool_result",
+                    "tool_use_id": t.tool_call_id.clone().unwrap_or_default(),
+                    "content": t.content,
+                });
+                if t.tool_error {
+                    b["is_error"] = json!(true);
+                }
+                blocks.push(b);
+                i += 1;
+            }
+            msgs.push(json!({"role": "user", "content": blocks}));
+            continue;
+        }
+        if m.role == "assistant" && !m.tool_calls.is_empty() {
+            let mut blocks: Vec<Value> = Vec::new();
+            if !m.content.trim().is_empty() {
+                blocks.push(json!({"type": "text", "text": m.content}));
+            }
+            for c in &m.tool_calls {
+                blocks.push(json!({
+                    "type": "tool_use",
+                    "id": c.id,
+                    "name": c.name,
+                    "input": crate::tools::args_object(c),
+                }));
+            }
+            msgs.push(json!({"role": "assistant", "content": blocks}));
+            i += 1;
+            continue;
+        }
+        let role = if m.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        msgs.push(json!({"role": role, "content": m.content}));
+        i += 1;
     }
     if msgs.is_empty() {
         msgs.push(json!({"role": "user", "content": " "}));
@@ -1402,19 +1447,68 @@ fn gemini_body(
     messages: &[ChatMsg],
     stop: &[String],
 ) -> Value {
+    let clean = sendable_messages(messages);
     let mut system: Vec<String> = Vec::new();
     let mut contents: Vec<Value> = Vec::new();
-    for m in sendable_messages(messages) {
+    let mut call_names: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut i = 0usize;
+    while i < clean.len() {
+        let m = &clean[i];
         if m.role == "system" {
             if !m.content.trim().is_empty() {
-                system.push(m.content);
+                system.push(m.content.clone());
             }
-        } else {
-            contents.push(json!({
-                "role": gemini_role(&m.role),
-                "parts": gemini_parts_text(&m.content),
-            }));
+            i += 1;
+            continue;
         }
+        if m.role == "tool" {
+            let mut parts: Vec<Value> = Vec::new();
+            while i < clean.len() && clean[i].role == "tool" {
+                let t = &clean[i];
+                let name = t
+                    .tool_name
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        t.tool_call_id
+                            .as_ref()
+                            .and_then(|id| call_names.get(id).cloned())
+                    })
+                    .unwrap_or_default();
+                let response = crate::tools::response_object(&t.content, t.tool_error);
+                let mut fr = json!({"name": name, "response": response});
+                if let Some(id) = t.tool_call_id.as_ref().filter(|s| !s.is_empty()) {
+                    fr["id"] = json!(id);
+                }
+                parts.push(json!({"functionResponse": fr}));
+                i += 1;
+            }
+            contents.push(json!({"role": "user", "parts": parts}));
+            continue;
+        }
+        if m.role == "assistant" && !m.tool_calls.is_empty() {
+            let mut parts: Vec<Value> = Vec::new();
+            if !m.content.trim().is_empty() {
+                parts.push(json!({"text": m.content}));
+            }
+            for c in &m.tool_calls {
+                call_names.insert(c.id.clone(), c.name.clone());
+                let mut fc = json!({"name": c.name, "args": crate::tools::args_object(c)});
+                if !c.id.is_empty() {
+                    fc["id"] = json!(c.id);
+                }
+                parts.push(json!({"functionCall": fc}));
+            }
+            contents.push(json!({"role": "model", "parts": parts}));
+            i += 1;
+            continue;
+        }
+        contents.push(json!({
+            "role": gemini_role(&m.role),
+            "parts": gemini_parts_text(&m.content),
+        }));
+        i += 1;
     }
     if contents.is_empty() {
         contents.push(json!({"role": "user", "parts": [{"text": " "}]}));
@@ -1748,7 +1842,30 @@ fn anthropic_step(line: &str) -> Vec<Piece> {
     };
     let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
     match ty {
+        "content_block_start" => {
+            let index = v.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            let block = v.get("content_block").cloned().unwrap_or(Value::Null);
+            match block.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                "tool_use" => vec![Piece::ToolCallDelta {
+                    index,
+                    id: block.get("id").and_then(|x| x.as_str()).map(str::to_string),
+                    name: block
+                        .get("name")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                    arguments: None,
+                }],
+                "text" => block
+                    .get("text")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| vec![Piece::Text(s.to_string())])
+                    .unwrap_or_else(|| vec![Piece::Skip]),
+                _ => vec![Piece::Skip],
+            }
+        }
         "content_block_delta" => {
+            let index = v.get("index").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
             let delta = v.get("delta").cloned().unwrap_or(Value::Null);
             match delta.get("type").and_then(|x| x.as_str()).unwrap_or("") {
                 "thinking_delta" => delta
@@ -1762,6 +1879,19 @@ fn anthropic_step(line: &str) -> Vec<Piece> {
                     .and_then(|x| x.as_str())
                     .filter(|s| !s.is_empty())
                     .map(|s| vec![Piece::Text(s.to_string())])
+                    .unwrap_or_else(|| vec![Piece::Skip]),
+                "input_json_delta" => delta
+                    .get("partial_json")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        vec![Piece::ToolCallDelta {
+                            index,
+                            id: None,
+                            name: None,
+                            arguments: Some(s.to_string()),
+                        }]
+                    })
                     .unwrap_or_else(|| vec![Piece::Skip]),
                 _ => vec![Piece::Skip],
             }
@@ -1783,6 +1913,10 @@ fn gemini_parts(body: &Value) -> Vec<Piece> {
         return out;
     };
     for part in parts {
+        if let Some(call) = crate::tools::parse_gemini_part(part) {
+            out.push(Piece::ToolCall(call));
+            continue;
+        }
         let text = part.get("text").and_then(|t| t.as_str()).unwrap_or("");
         if text.is_empty() {
             continue;
@@ -2277,6 +2411,10 @@ impl Provider for CatalogProvider {
             role: "user".to_string(),
             content: prompt.to_string(),
             name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
         }];
         self.build_chat_body(params, &messages, stop)
     }
@@ -2292,6 +2430,47 @@ impl Provider for CatalogProvider {
             Anthropic => anthropic_body(self.p(), params, messages, stop),
             Gemini => gemini_body(self.p(), params, messages, stop),
             Cohere => cohere_body(self.p(), params, messages, stop),
+        }
+    }
+
+    fn add_tools(
+        &self,
+        body: &mut Value,
+        _params: &Map<String, Value>,
+        tools: &[crate::tools::ToolSpec],
+    ) {
+        if tools.is_empty() {
+            return;
+        }
+        let Some(m) = body.as_object_mut() else {
+            return;
+        };
+        match self.p().protocol {
+            OpenAiChat => {
+                m.insert("tools".to_string(), crate::tools::openai_tools(tools));
+                m.insert("tool_choice".to_string(), json!("auto"));
+            }
+            Cohere => {}
+            Anthropic => {
+                m.insert("tools".to_string(), crate::tools::anthropic_tools(tools));
+                m.insert("tool_choice".to_string(), json!({"type": "auto"}));
+            }
+            Gemini => {
+                m.insert("tools".to_string(), crate::tools::gemini_tools(tools));
+                m.insert(
+                    "toolConfig".to_string(),
+                    json!({"functionCallingConfig": {"mode": "AUTO"}}),
+                );
+            }
+        }
+    }
+
+    fn parse_tool_calls_full(&self, body: &Value) -> Vec<crate::tools::ToolCall> {
+        match self.p().protocol {
+            OpenAiChat => crate::tools::parse_openai_tool_calls(body),
+            Anthropic => crate::tools::parse_anthropic_tool_calls(body),
+            Gemini => crate::tools::parse_gemini_tool_calls(body),
+            Cohere => Vec::new(),
         }
     }
 

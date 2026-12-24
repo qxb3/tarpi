@@ -139,6 +139,8 @@ impl App {
         }
         self.chat_session.tap_move_cursor = cfg.mouse().tap_to_move_cursor;
         self.chat_session.tap_open_keyboard = cfg.mouse().open_keyboard_on_tap;
+        self.chat_session.tools = cfg.tools();
+        self.chat_session.tool_rounds = 0;
         self.chat_session
             .input
             .set_tap_move_cursor(self.chat_session.tap_move_cursor);

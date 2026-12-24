@@ -213,6 +213,8 @@ impl App {
                 tap_move_cursor: true,
                 tap_open_keyboard: true,
                 msg_sep: Some('\u{254C}'),
+                tools: crate::config::ToolsConfig::default(),
+                tool_rounds: 0,
             },
             ui: UiState {
                 theme: crate::theme::Theme::default_theme(),

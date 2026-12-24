@@ -158,6 +158,8 @@ impl App {
                 continue;
             }
             let is_user = chat::is_user(m);
+            let is_tool_result = chat::is_tool_result(m);
+            let has_tool_calls = chat::has_tool_calls(m);
             // Swipe metadata is only useful on the active (last) reply.
             let swipe = if is_user || idx + 1 != count {
                 None
@@ -168,7 +170,7 @@ impl App {
             let my_display = ns_counter;
             ns_counter += 1;
             let editing = editing_idx == Some(idx);
-            let msg_mode = if editing {
+            let msg_mode = if editing || is_tool_result || has_tool_calls {
                 crate::markup::MarkupMode::Raw
             } else {
                 mode
@@ -180,7 +182,17 @@ impl App {
             let sep = self.chat_session.msg_sep;
             let stored_reasoning = if is_user { None } else { chat::reasoning_of(m) };
             let stored_name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let msg_name: &str = if stored_name.trim().is_empty() {
+            let tool_header = if is_tool_result {
+                let n = chat::tool_name(m);
+                format!("tool \u{00b7} {}", if n.is_empty() { "result" } else { n })
+            } else if has_tool_calls {
+                "tool call".to_string()
+            } else {
+                String::new()
+            };
+            let msg_name: &str = if is_tool_result || has_tool_calls {
+                &tool_header
+            } else if stored_name.trim().is_empty() {
                 if is_user {
                     self.runtime.config.user_name()
                 } else {
@@ -208,6 +220,8 @@ impl App {
             self.runtime.config.user_name().hash(&mut key_h);
             self.chat_session.character.name.hash(&mut key_h);
             is_user.hash(&mut key_h);
+            is_tool_result.hash(&mut key_h);
+            has_tool_calls.hash(&mut key_h);
             swipe.hash(&mut key_h);
             branch.hash(&mut key_h);
             continuing.hash(&mut key_h);
@@ -245,7 +259,33 @@ impl App {
             // is left alone, so editing still shows what was written).
             // The message being edited always shows its raw stored
             // markup, even when the chat renders or strips markup.
-            let text: String = if editing {
+            let text: String = if is_tool_result {
+                let raw = if chat::tool_error(m) {
+                    format!("error: {}", chat::mes(m))
+                } else {
+                    chat::mes(m).to_string()
+                };
+                prompt::subst_display(
+                    &raw,
+                    self.runtime.config.user_name(),
+                    &self.chat_session.character.name,
+                )
+            } else if has_tool_calls {
+                let calls: Vec<String> = chat::tool_calls(m)
+                    .iter()
+                    .map(|c| format!("\u{2192} {}({})", c.name, c.arguments))
+                    .collect();
+                let raw = if chat::mes(m).trim().is_empty() {
+                    calls.join("\n")
+                } else {
+                    format!("{}\n{}", chat::mes(m), calls.join("\n"))
+                };
+                prompt::subst_display(
+                    &raw,
+                    self.runtime.config.user_name(),
+                    &self.chat_session.character.name,
+                )
+            } else if editing {
                 prompt::subst_display(
                     chat::mes(m),
                     self.runtime.config.user_name(),
@@ -446,7 +486,11 @@ impl App {
             return None;
         }
         let m = self.chat_session.chat.messages().last()?;
-        if chat::is_user(m) || chat::is_system(m) {
+        if chat::is_user(m)
+            || chat::is_system(m)
+            || chat::is_tool_result(m)
+            || chat::has_tool_calls(m)
+        {
             return None;
         }
         let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));

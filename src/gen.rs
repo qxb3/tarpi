@@ -12,6 +12,8 @@ pub enum GenEvent {
     /// reply text: shown dimmed and stored on the message, never sent back
     /// as part of the reply (see `conn::Piece::Reason`).
     Reason(String),
+    /// One complete tool call requested by the model (all deltas merged).
+    ToolCall(crate::tools::ToolCall),
     Done,
     Error(String),
 }

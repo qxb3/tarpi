@@ -1019,6 +1019,85 @@ pub fn is_generated(m: &Message) -> bool {
     m.get("extra").and_then(|e| e.get("api")).is_some()
 }
 
+/// Tool calls attached to an assistant message (standard OpenAI `tool_calls`
+/// array, also the on-disk shape).
+pub fn has_tool_calls(m: &Message) -> bool {
+    m.get("tool_calls")
+        .and_then(|t| t.as_array())
+        .is_some_and(|a| !a.is_empty())
+}
+
+pub fn tool_calls(m: &Message) -> Vec<crate::tools::ToolCall> {
+    m.get("tool_calls")
+        .and_then(|t| t.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| serde_json::from_value::<crate::tools::ToolCall>(v.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A message holding the result of one tool call (role `tool`).
+pub fn is_tool_result(m: &Message) -> bool {
+    m.get("role").and_then(|r| r.as_str()) == Some("tool")
+        || m.get("tool_call_id")
+            .and_then(|id| id.as_str())
+            .is_some_and(|id| !id.is_empty())
+}
+
+pub fn tool_call_id(m: &Message) -> Option<&str> {
+    m.get("tool_call_id").and_then(|v| v.as_str())
+}
+
+pub fn tool_name(m: &Message) -> &str {
+    m.get("tool_name")
+        .or_else(|| m.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+}
+
+pub fn tool_error(m: &Message) -> bool {
+    jbool(m, "tool_error", false)
+}
+/// The nearest index at or before `keep` where truncating leaves no
+/// assistant tool call without its complete set of tool results. Tool
+/// results are only valid as a block right after the calls that asked for
+/// them, so cutting inside such a block backs up past the whole call turn.
+pub fn tool_safe_keep(messages: &[Message], keep: usize) -> usize {
+    let mut keep = keep.min(messages.len());
+    loop {
+        if keep == 0 {
+            return 0;
+        }
+        let last = &messages[keep - 1];
+        if has_tool_calls(last) {
+            keep -= 1;
+            continue;
+        }
+        if is_tool_result(last) {
+            let mut start = keep;
+            while start > 0 && is_tool_result(&messages[start - 1]) {
+                start -= 1;
+            }
+            let expected = if start > 0 && has_tool_calls(&messages[start - 1]) {
+                Some(tool_calls(&messages[start - 1]).len())
+            } else {
+                None
+            };
+            if expected == Some(keep - start) {
+                return keep;
+            }
+            keep = start;
+            if keep > 0 && has_tool_calls(&messages[keep - 1]) {
+                keep -= 1;
+            }
+            continue;
+        }
+        return keep;
+    }
+}
+
 pub fn name(m: &Message) -> String {
     jstr(m, "name")
 }
@@ -1073,6 +1152,62 @@ pub fn assistant_message(
             "gen_finished": finished,
             "extra": extra,
         }],
+    })
+    .into()
+}
+
+/// An assistant turn that requested one or more tools. `text` is any prose
+/// the model wrote alongside the calls (possibly empty).
+pub fn assistant_tool_call_message(
+    name: &str,
+    text: &str,
+    calls: &[crate::tools::ToolCall],
+    model: &str,
+    started: &str,
+    finished: &str,
+) -> Message {
+    let extra = json!({ "api": "openai", "model": model });
+    json!({
+        "role": "assistant",
+        "name": name,
+        "is_user": false,
+        "is_system": false,
+        "send_date": started,
+        "gen_started": started,
+        "gen_finished": finished,
+        "mes": text,
+        "extra": extra,
+        "tool_calls": calls,
+        "swipe_id": 0,
+        "swipes": [text],
+        "swipe_info": [{
+            "send_date": started,
+            "gen_started": started,
+            "gen_finished": finished,
+            "extra": extra,
+        }],
+    })
+    .into()
+}
+
+/// A local tool result answering one model tool call.
+pub fn tool_result_message(
+    tool_call_id: &str,
+    tool_name: &str,
+    content: &str,
+    is_error: bool,
+) -> Message {
+    json!({
+        "role": "tool",
+        "name": tool_name,
+        "tool_call_id": tool_call_id,
+        "tool_name": tool_name,
+        "tool_error": is_error,
+        "is_user": false,
+        "is_system": false,
+        "send_date": now_iso(),
+        "mes": content,
+        "extra": {},
     })
     .into()
 }
@@ -2131,5 +2266,72 @@ mod tests {
         assert!(m.to_value()["chat_metadata"]["variables"]
             .get("arr")
             .is_none());
+    }
+
+    #[test]
+    fn tool_call_and_result_messages_survive_jsonl_round_trip() {
+        let calls = vec![crate::tools::ToolCall::new(
+            "call_1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"2d6+1"}"#,
+        )];
+        let mut chat = ChatState::new_empty("A.png", "Al", "A01");
+        chat.push_message(user_message("Me", "Roll for me"));
+        chat.push_message(assistant_tool_call_message(
+            "Al", "", &calls, "m", "t0", "t1",
+        ));
+        chat.push_message(tool_result_message(
+            "call_1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"2d6+1","rolls":[2,5],"total":8}"#,
+            false,
+        ));
+        let text = chat.lines_text();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let loaded = ChatState::from_lines("A.png", "Al", "A01", lines);
+        let msgs = loaded.messages();
+        assert_eq!(msgs.len(), 3);
+        assert!(has_tool_calls(&msgs[1]));
+        assert_eq!(tool_calls(&msgs[1])[0].name, crate::tools::ROLL_DICE);
+        assert_eq!(tool_calls(&msgs[1])[0].arguments, r#"{"formula":"2d6+1"}"#);
+        assert!(is_tool_result(&msgs[2]));
+        assert_eq!(tool_call_id(&msgs[2]), Some("call_1"));
+        assert_eq!(tool_name(&msgs[2]), crate::tools::ROLL_DICE);
+        assert!(!tool_error(&msgs[2]));
+        assert_eq!(
+            mes(&msgs[2]),
+            r#"{"formula":"2d6+1","rolls":[2,5],"total":8}"#
+        );
+    }
+
+    #[test]
+    fn tool_safe_keep_never_orphans_calls_or_results() {
+        let calls = vec![
+            crate::tools::ToolCall::new("c1", "roll_dice", "{}"),
+            crate::tools::ToolCall::new("c2", "get_time", "{}"),
+        ];
+        let mut c = ChatState::new_empty("A.png", "Al", "A01");
+        c.push_message(user_message("Me", "hi"));
+        c.push_message(assistant_tool_call_message(
+            "Al", "", &calls, "m", "t0", "t1",
+        ));
+        c.push_message(tool_result_message("c1", "roll_dice", "{}", false));
+        c.push_message(tool_result_message("c2", "get_time", "{}", false));
+        let msgs = c.messages();
+        assert_eq!(tool_safe_keep(msgs, 4), 4, "complete call+results kept");
+        assert_eq!(
+            tool_safe_keep(msgs, 3),
+            1,
+            "partial results drop the call turn"
+        );
+        assert_eq!(
+            tool_safe_keep(msgs, 2),
+            1,
+            "a call without results is dropped"
+        );
+        assert_eq!(tool_safe_keep(msgs, 1), 1, "plain user message is safe");
     }
 }

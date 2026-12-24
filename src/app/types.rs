@@ -21,6 +21,9 @@ pub struct PendingGen {
     /// `/impersonate`: the input box as it was when asked for, restored
     /// if the impersonation fails or comes back empty.
     pub(super) box_before: String,
+    /// Offer built-in tools on this request (off for impersonation,
+    /// continuations, and the final answer after the tool-round cap).
+    pub(super) allow_tools: bool,
 }
 
 /// A reply that is currently streaming in.
@@ -75,6 +78,9 @@ pub struct Pending {
     /// `sync_impersonate_box`): only the newly revealed suffix is
     /// scrubbed per chunk instead of the whole text so far.
     pub(super) imp: ImpState,
+    /// Complete tool calls the model requested in this turn (merged from
+    /// stream deltas); executed in `finish_generation`.
+    pub(super) tool_calls: Vec<crate::tools::ToolCall>,
 }
 
 /// Incremental scrub state for an impersonation streaming into the
@@ -124,6 +130,7 @@ impl Pending {
             reasoning: String::new(),
             end: None,
             imp: ImpState::new(),
+            tool_calls: Vec::new(),
         }
     }
 
@@ -461,6 +468,7 @@ mod tests {
             reasoning: String::new(),
             end: None,
             imp: ImpState::new(),
+            tool_calls: Vec::new(),
         }
     }
 

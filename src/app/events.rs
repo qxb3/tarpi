@@ -487,6 +487,7 @@ mod tests {
             reasoning: String::new(),
             end: None,
             imp: crate::app::types::ImpState::new(),
+            tool_calls: Vec::new(),
         };
         for (text, tokens) in chunks {
             p.push_chunk(text, *tokens);
@@ -1241,6 +1242,7 @@ mod tests {
                 continue_from: None,
                 impersonate: false,
                 box_before: String::new(),
+                allow_tools: true,
             });
         let stale = Stamp {
             job_id: newer.job_id - 1,
@@ -1332,5 +1334,85 @@ mod tests {
             "leaving the button clears the highlight"
         );
         assert_eq!(a.ui.pointer.hover(), Some((1, 1)));
+    }
+
+    #[tokio::test]
+    async fn a_model_tool_call_runs_locally_and_is_recorded_then_capped() {
+        let mut a = app();
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-tool-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        a.runtime
+            .services
+            .set_root(crate::config::StorageRoot::for_root(dir.clone()));
+        a.runtime.backend.replace(None);
+        a.chat_session.tools.max_rounds = 1;
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("Bob", "Roll 2d6+1 for me"));
+        let mut p = pending_with(&[]);
+        p.started = chat::now_iso();
+        a.runtime.jobs.set_pending(p);
+        let id = a.runtime.jobs.id();
+        let call = crate::tools::ToolCall::new(
+            "call_1",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"2d6+1"}"#,
+        );
+        a.on_gen_event((id, GenEvent::ToolCall(call))).await;
+        a.on_gen_event((id, GenEvent::Done)).await;
+
+        let msgs = a.chat_session.chat.messages();
+        assert_eq!(msgs.len(), 3, "user + assistant tool call + tool result");
+        assert!(chat::has_tool_calls(&msgs[1]));
+        let saved = chat::tool_calls(&msgs[1]);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, "call_1");
+        assert_eq!(saved[0].name, crate::tools::ROLL_DICE);
+        assert!(chat::is_tool_result(&msgs[2]));
+        assert_eq!(chat::tool_call_id(&msgs[2]), Some("call_1"));
+        let result: serde_json::Value = serde_json::from_str(chat::mes(&msgs[2])).unwrap();
+        assert_eq!(result["formula"], "2d6+1");
+        assert_eq!(result["rolls"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            result["total"].as_i64().unwrap(),
+            result["rolls"][0].as_i64().unwrap() + result["rolls"][1].as_i64().unwrap() + 1
+        );
+        assert_eq!(
+            a.chat_session.tool_rounds, 0,
+            "a failed final follow-up resets the counter"
+        );
+        let status = &a.ui.status.as_ref().expect("follow-up status").0;
+        assert!(status.contains("no API connection"), "{status}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_returned_after_the_round_cap_is_not_executed() {
+        let mut a = app();
+        a.chat_session.tools.max_rounds = 1;
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("Bob", "Roll for me"));
+        // Simulate the final, tool-less follow-up request after one round.
+        a.chat_session.tool_rounds = 1;
+        let mut p = pending_with(&[("final answer", 0)]);
+        p.started = chat::now_iso();
+        a.runtime.jobs.set_pending(p);
+        let id = a.runtime.jobs.id();
+        let call = crate::tools::ToolCall::new(
+            "call_extra",
+            crate::tools::ROLL_DICE,
+            r#"{"formula":"d20"}"#,
+        );
+        a.on_gen_event((id, GenEvent::ToolCall(call))).await;
+        a.on_gen_event((id, GenEvent::Done)).await;
+
+        let msgs = a.chat_session.chat.messages();
+        assert_eq!(msgs.len(), 2, "the stray tool call is ignored");
+        assert!(!chat::is_generated(&msgs[1]) || !chat::has_tool_calls(&msgs[1]));
+        assert_eq!(chat::mes(&msgs[1]), "final answer");
+        assert!(!chat::is_tool_result(&msgs[1]));
+        assert_eq!(a.chat_session.tool_rounds, 0);
     }
 }

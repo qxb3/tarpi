@@ -132,6 +132,7 @@ impl App {
                 reasoning: String::new(),
                 end: None,
                 imp: super::types::ImpState::new(),
+                tool_calls: Vec::new(),
             },
             handle,
         );

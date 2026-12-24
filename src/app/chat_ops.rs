@@ -94,24 +94,34 @@ impl App {
             }
             return;
         }
+        let len = self.chat_session.chat.messages().len();
         let n = count.min(available);
-        let keep = self.chat_session.chat.messages().len() - n;
+        let min_keep = usize::from(branched);
+        let keep = chat::tool_safe_keep(self.chat_session.chat.messages(), len - n)
+            .max(min_keep)
+            .min(len);
+        let removed = len - keep;
         self.chat_session.chat.truncate_messages(keep);
         self.chat_session.scroll = 0;
         self.save().await;
-        let msg = if n == 1 {
+        let msg = if removed == 1 {
             if count > 1 {
                 "deleted the last message (that was all there was to undo)".to_string()
             } else {
                 "deleted the last message".to_string()
             }
-        } else if n < count {
+        } else if removed < count {
             format!(
                 "deleted the last {} messages (that was all there was to undo)",
-                n
+                removed
+            )
+        } else if removed > count {
+            format!(
+                "deleted the last {} messages (a tool call and its results stay together)",
+                removed
             )
         } else {
-            format!("deleted the last {} messages", n)
+            format!("deleted the last {} messages", removed)
         };
         self.set_status(msg, false);
     }
@@ -193,7 +203,12 @@ impl App {
         let Some(last) = self.chat_session.chat.messages().last() else {
             return;
         };
-        if chat::is_user(last) {
+        if chat::is_tool_result(last) || chat::has_tool_calls(last) {
+            // The model stopped after a tool round (e.g. the round cap):
+            // continue from the recorded calls/results instead of treating
+            // the synthetic turn as a swipable reply.
+            self.start_generation_mode(false, false, false).await;
+        } else if chat::is_user(last) {
             self.chat_session.next_nudge = nudge;
             self.start_generation(false).await;
         } else if self.chat_session.chat.messages().len() < 2 && !chat::is_generated(last) {
@@ -332,6 +347,13 @@ impl App {
         let Some(last) = self.chat_session.chat.messages().last() else {
             return;
         };
+        if chat::is_tool_result(last) || chat::has_tool_calls(last) {
+            self.set_status(
+                "the last message is a tool turn, not a swipable reply",
+                true,
+            );
+            return;
+        }
         if chat::is_user(last)
             || (self.chat_session.chat.messages().len() < 2 && !chat::is_generated(last))
         {
@@ -358,7 +380,7 @@ impl App {
         let Some(m) = self.chat_session.chat.last_message_mut() else {
             return;
         };
-        if chat::is_user(m) {
+        if chat::is_user(m) || chat::is_tool_result(m) || chat::has_tool_calls(m) {
             return;
         }
         let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));
