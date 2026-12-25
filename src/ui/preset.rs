@@ -73,15 +73,17 @@ fn row_text(
             rows
         }
         PresetScreenKind::Vars => preset
-            .dry_run_vars()
+            .dry_run_vars_for(screen.character_id)
             .0
             .iter()
             .map(|(n, v)| format!("{n} = {v}"))
             .collect(),
-        PresetScreenKind::Lint => crate::preset::lint_full(preset, provider)
-            .iter()
-            .map(|l| format!("{}: {}", l.level.word(), l.msg))
-            .collect(),
+        PresetScreenKind::Lint => {
+            { crate::preset::lint_full_for(preset, provider, screen.character_id) }
+                .iter()
+                .map(|l| format!("{}: {}", l.level.word(), l.msg))
+                .collect()
+        }
     }
 }
 
@@ -115,7 +117,7 @@ pub fn draw_preset_screen(
     }
     let rows = row_text(screen, preset, provider, form_rows);
     let lint_count = if screen.kind == PresetScreenKind::Lint {
-        crate::preset::lint_full(preset, provider).len()
+        crate::preset::lint_full_for(preset, provider, screen.character_id).len()
     } else {
         0
     };
@@ -254,7 +256,7 @@ pub fn draw_preset_screen(
                 " \u{2191}\u{2193} select \u{b7} Enter edit/change \u{b7} \u{2190}\u{2192} change \u{b7} Tab page \u{b7} Ctrl+S save \u{b7} q back"
             }
             PresetScreenKind::Blocks => {
-                " \u{2191}\u{2193} move \u{b7} Space on/off \u{b7} Enter edit \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} [ ] order group \u{b7} Tab page \u{b7} Esc back"
+                " \u{2191}\u{2193} move \u{b7} Space on/off \u{b7} Enter edit \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} c char order \u{b7} [ ] order group \u{b7} Tab page \u{b7} Esc back"
             }
             PresetScreenKind::Vars => {
                 " \u{2191}\u{2193} move \u{b7} Enter/Space flip \u{b7} Tab page \u{b7} Esc back"

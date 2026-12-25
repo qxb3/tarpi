@@ -56,7 +56,9 @@ pub fn build_summary_prompt_with(
             ctx.alternate_greetings = c.alternate_greetings.clone();
         }
         let mut state = MacroState::new();
-        for (block, enabled) in preset.ordered_blocks_for(character.and_then(|c| c.character_id)) {
+        for (block, enabled) in
+            preset.ordered_blocks_for(character.and_then(|c| c.effective_character_id()))
+        {
             if !enabled || !crate::preset::trigger_matches(&block.injection_trigger, "quiet") {
                 continue;
             }

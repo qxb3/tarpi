@@ -39,6 +39,7 @@ pub(super) fn chat_msg(role: &str, content: &str) -> ChatMsg {
         tool_name: None,
         tool_error: false,
         attachments: Vec::new(),
+        local_media_trusted: false,
     }
 }
 
@@ -98,6 +99,7 @@ pub(super) fn history_to_chat(
             tool_name: m.tool_name.clone(),
             tool_error: m.tool_error,
             attachments: Vec::new(),
+            local_media_trusted: false,
         });
     }
     // Assistant tool-call rows may have empty prose but must stay in the
@@ -112,6 +114,7 @@ pub(super) fn history_to_chat(
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         };
         if names_behavior == 1 {
             let raw_name = m.name.as_deref().unwrap_or(ch);
@@ -134,13 +137,18 @@ pub(super) fn history_to_chat(
     } else {
         ""
     };
+    let trusted = m.is_user && !m.injected && m.role == "user";
+    let mark = |mut msg: ChatMsg| {
+        msg.local_media_trusted = trusted;
+        Some(msg)
+    };
     match names_behavior {
-        -1 => Some(chat_msg(m.role, content)),
+        -1 => mark(chat_msg(m.role, content)),
         2 => {
             if m.role != "system" && !display_name.is_empty() {
-                Some(chat_msg(m.role, &format!("{}: {}", display_name, content)))
+                mark(chat_msg(m.role, &format!("{}: {}", display_name, content)))
             } else {
-                Some(chat_msg(m.role, content))
+                mark(chat_msg(m.role, content))
             }
         }
         1 => {
@@ -148,7 +156,7 @@ pub(super) fn history_to_chat(
             if !display_name.is_empty() {
                 msg.name = Some(sanitize_name(display_name));
             }
-            Some(msg)
+            mark(msg)
         }
         0 => {
             // DEFAULT: ST only prefixes in groups (not supported) or for a
@@ -162,9 +170,9 @@ pub(super) fn history_to_chat(
             } else {
                 content.clone()
             };
-            Some(chat_msg(m.role, &content))
+            mark(chat_msg(m.role, &content))
         }
-        _ => Some(chat_msg(m.role, content)),
+        _ => mark(chat_msg(m.role, content)),
     }
 }
 
@@ -226,6 +234,7 @@ pub(super) fn st_example_blocks(
                     tool_name: None,
                     tool_error: false,
                     attachments: Vec::new(),
+                    local_media_trusted: false,
                 });
             }
             content_lines.clear();

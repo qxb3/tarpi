@@ -326,11 +326,113 @@ pub fn load_sync(src: &str) -> Result<InlineMedia, String> {
     Ok(InlineMedia::new(mime, bytes))
 }
 
-/// Fetch a remote http(s) image (bounded size and time).
+fn ip_blocked(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+                || (o[0] == 198 && (18..=19).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_multicast()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| ip_blocked(IpAddr::V4(v4)))
+        }
+    }
+}
+
+/// Why a remote source must not be fetched (private/loopback address, bad
+/// scheme or unresolvable host); `None` when it is safe to request.
+async fn remote_block_reason(src: &str) -> Option<String> {
+    let url = reqwest::Url::parse(src).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Some("only http(s) image URLs are supported".to_string());
+    }
+    let host = url.host_str()?.to_string();
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return Some(format!(
+            "image URL host '{host}' is a private/loopback address"
+        ));
+    }
+    let port = url.port_or_known_default().unwrap_or(80);
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if ip_blocked(ip) {
+            return Some(format!(
+                "image URL host '{host}' is a private/loopback address"
+            ));
+        }
+        return None;
+    }
+    let lookup = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host((host.as_str(), port)),
+    )
+    .await;
+    match lookup {
+        Ok(Ok(addrs)) => {
+            let list: Vec<std::net::IpAddr> = addrs.map(|a| a.ip()).collect();
+            if list.is_empty() {
+                return Some(format!("image URL host '{host}' did not resolve"));
+            }
+            if list.iter().any(|ip| ip_blocked(*ip)) {
+                return Some(format!(
+                    "image URL host '{host}' resolves to a private address"
+                ));
+            }
+            None
+        }
+        _ => Some(format!("image URL host '{host}' did not resolve")),
+    }
+}
+
+/// Fetch a remote http(s) image (bounded size and time). Private, loopback and
+/// link-local destinations are refused so card/lore text cannot probe a local
+/// network; redirects are not followed.
 pub async fn fetch_remote(http: &reqwest::Client, src: &str) -> Result<InlineMedia, String> {
+    fetch_remote_inner(http, src, false).await
+}
+
+async fn fetch_remote_inner(
+    http: &reqwest::Client,
+    src: &str,
+    allow_private: bool,
+) -> Result<InlineMedia, String> {
+    if !allow_private {
+        if let Some(reason) = remote_block_reason(src).await {
+            return Err(reason);
+        }
+    }
+    let _ = http;
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("image HTTP client")
+    });
     let mut resp = tokio::time::timeout(
         Duration::from_secs(15),
-        http.get(src).header("User-Agent", "tarpi").send(),
+        client.get(src).header("User-Agent", "tarpi").send(),
     )
     .await
     .map_err(|_| "image fetch timed out".to_string())?
@@ -366,6 +468,10 @@ pub async fn fetch_remote(http: &reqwest::Client, src: &str) -> Result<InlineMed
 /// Inline images in the outgoing chat messages according to the active
 /// preset. Returns human-readable warnings for images that could not be
 /// loaded or were over the limits; unsupported references stay as text.
+///
+/// Budgets (image count and total bytes) are allocated newest-first, so a long
+/// chat keeps its latest pictures. Local filesystem paths are only read from
+/// user messages, never from card, lorebook or preset prompt text.
 pub fn inline_chat_messages(
     messages: &mut [ChatMsg],
     preset: Option<&Preset>,
@@ -391,20 +497,23 @@ pub fn inline_chat_messages(
         }
         return warnings;
     }
+    let parsed: Vec<Vec<ImageMatch>> = messages.iter().map(|m| parse_images(&m.content)).collect();
+    let mut chosen: Vec<Vec<Option<InlineMedia>>> =
+        parsed.iter().map(|v| vec![None; v.len()]).collect();
     let mut count = 0usize;
     let mut total = 0usize;
-    for m in messages.iter_mut() {
-        let matches = parse_images(&m.content);
-        if matches.is_empty() {
-            continue;
-        }
-        let original = m.content.clone();
-        let mut out = String::with_capacity(original.len());
-        let mut last = 0usize;
-        let mut attachments = Vec::new();
-        for im in matches {
-            out.push_str(&original[last..im.start]);
+    for mi in (0..messages.len()).rev() {
+        let trusted_local = messages[mi].local_media_trusted && messages[mi].role == "user";
+        for ii in (0..parsed[mi].len()).rev() {
+            let im = &parsed[mi][ii];
             let remote = is_remote(&im.src);
+            if !remote && !trusted_local {
+                warnings.push(format!(
+                    "local image skipped (local files are only inlined from user chat messages): {}",
+                    im.src
+                ));
+                continue;
+            }
             let loaded = if remote && !preset.request_images {
                 Err("remote image skipped (request_images off)".to_string())
             } else if let Some(hit) = cache.and_then(|c| c.get(&im.src)) {
@@ -420,7 +529,6 @@ pub fn inline_chat_messages(
                         "image skipped (at most {MAX_IMAGES} images per request): {}",
                         im.src
                     ));
-                    out.push_str(&original[im.start..im.end]);
                 }
                 Ok(media) if total + media.bytes > MAX_TOTAL_BYTES => {
                     warnings.push(format!(
@@ -428,36 +536,51 @@ pub fn inline_chat_messages(
                         MAX_TOTAL_BYTES / (1024 * 1024),
                         im.src
                     ));
-                    out.push_str(&original[im.start..im.end]);
                 }
                 Ok(media) => {
                     count += 1;
                     total += media.bytes;
-                    let alt = im.alt.trim().replace(']', ")");
-                    if alt.is_empty() {
-                        out.push_str("[image]");
-                    } else {
-                        out.push_str(&format!("[image: {alt}]"));
-                    }
-                    attachments.push(MediaAttachment {
-                        mime: media.mime,
-                        data: media.base64,
-                        alt: im.alt,
-                    });
+                    chosen[mi][ii] = Some(media);
                 }
                 Err(e) => {
                     if !(remote && !preset.request_images) {
                         warnings.push(format!("image not inlined ({}): {e}", im.src));
                     }
-                    out.push_str(&original[im.start..im.end]);
                 }
+            }
+        }
+    }
+    for mi in 0..messages.len() {
+        if parsed[mi].is_empty() {
+            continue;
+        }
+        let original = messages[mi].content.clone();
+        let mut out = String::with_capacity(original.len());
+        let mut last = 0usize;
+        let mut attachments = Vec::new();
+        for (ii, im) in parsed[mi].iter().enumerate() {
+            out.push_str(&original[last..im.start]);
+            if let Some(media) = &chosen[mi][ii] {
+                let alt = im.alt.trim().replace(']', ")");
+                if alt.is_empty() {
+                    out.push_str("[image]");
+                } else {
+                    out.push_str(&format!("[image: {alt}]"));
+                }
+                attachments.push(MediaAttachment {
+                    mime: media.mime.clone(),
+                    data: media.base64.clone(),
+                    alt: im.alt.clone(),
+                });
+            } else {
+                out.push_str(&original[im.start..im.end]);
             }
             last = im.end;
         }
         out.push_str(&original[last..]);
         if !attachments.is_empty() {
-            m.content = out;
-            m.attachments = attachments;
+            messages[mi].content = out;
+            messages[mi].attachments = attachments;
         }
     }
     warnings
@@ -517,6 +640,7 @@ mod tests {
                     alt: "b".into(),
                 },
             ],
+            local_media_trusted: false,
         };
         assert_eq!(attached_tokens(&[m]), 2 * IMAGE_TOKENS_ESTIMATE);
     }
@@ -536,6 +660,7 @@ mod tests {
                 data: "QUJD".into(),
                 alt: "dot".into(),
             }],
+            local_media_trusted: false,
         };
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["content"][1]["type"], "image_url");
@@ -543,6 +668,24 @@ mod tests {
             v["content"][1]["image_url"]["url"],
             "data:image/png;base64,QUJD"
         );
+    }
+
+    #[tokio::test]
+    async fn remote_private_and_loopback_hosts_are_blocked() {
+        for url in [
+            "http://127.0.0.1/a.png",
+            "http://localhost/a.png",
+            "http://10.0.0.5/a.png",
+            "http://192.168.1.2/a.png",
+            "http://169.254.169.254/latest",
+            "http://[::1]/a.png",
+            "file:///etc/passwd",
+        ] {
+            assert!(remote_block_reason(url).await.is_some(), "must block {url}");
+        }
+        assert!(remote_block_reason("https://93.184.216.34/a.png")
+            .await
+            .is_none());
     }
 
     #[tokio::test]
@@ -564,7 +707,8 @@ mod tests {
         });
         let http = crate::conn::build_client().unwrap();
         let url = format!("http://{addr}/dot.png");
-        let m = fetch_remote(&http, &url).await.unwrap();
+        assert!(remote_block_reason(&url).await.is_some());
+        let m = fetch_remote_inner(&http, &url, true).await.unwrap();
         assert_eq!(m.mime, "image/png");
         assert_eq!(m.base64, crate::base64::encode(b"\x89PNG\r\n\x1a\nrest"));
         server.await.unwrap();
@@ -583,6 +727,7 @@ mod tests {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         }];
         let warns = inline_chat_messages(&mut msgs, Some(&preset), Some(&cache), true);
         assert!(warns.is_empty(), "{warns:?}");
@@ -604,6 +749,7 @@ mod tests {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: true,
         }];
         // Defaults: media_inlining true, request_images false.
         let warns = inline_chat_messages(&mut msgs, Some(&preset), None, true);
@@ -616,6 +762,7 @@ mod tests {
             role: "user".into(),
             content: format!("look ![x]({uri})"),
             attachments: Vec::new(),
+            local_media_trusted: false,
             ..msgs[0].clone()
         }];
         let warns = inline_chat_messages(&mut msgs, Some(&preset), None, false);
@@ -628,10 +775,89 @@ mod tests {
             role: "user".into(),
             content: format!("![x]({uri})"),
             attachments: Vec::new(),
+            local_media_trusted: false,
             ..msgs[0].clone()
         }];
         inline_chat_messages(&mut msgs, Some(&preset), None, true);
         assert!(msgs[0].attachments.is_empty());
         assert!(msgs[0].content.starts_with("![x]"));
+    }
+    #[test]
+    fn local_files_are_only_read_from_user_messages() {
+        let dir = std::env::temp_dir().join(format!("tarpi-media-sec-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pic.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let src = path.to_str().unwrap().to_string();
+        let preset = Preset::default();
+        let mut msgs = vec![
+            ChatMsg {
+                role: "system".into(),
+                content: format!("card text ![x]({src})"),
+                name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
+                attachments: Vec::new(),
+                local_media_trusted: false,
+            },
+            ChatMsg {
+                role: "user".into(),
+                content: format!("my image ![mine]({src})"),
+                name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
+                attachments: Vec::new(),
+                local_media_trusted: true,
+            },
+        ];
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), None, true);
+        assert!(
+            msgs[0].attachments.is_empty(),
+            "system/card file read blocked"
+        );
+        assert!(msgs[0].content.starts_with("card text ![x]("));
+        assert!(warns
+            .iter()
+            .any(|w| w.contains("only inlined from user chat messages")));
+        assert_eq!(msgs[1].attachments.len(), 1, "user image attaches");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_budget_is_allocated_newest_first() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let uri = format!("data:image/png;base64,{}", crate::base64::encode(png));
+        let preset = Preset::default();
+        let mut msgs: Vec<ChatMsg> = (0..MAX_IMAGES + 1)
+            .map(|i| ChatMsg {
+                role: "user".into(),
+                content: format!("![n{i}]({uri})"),
+                name: None,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                tool_error: false,
+                attachments: Vec::new(),
+                local_media_trusted: true,
+            })
+            .collect();
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), None, true);
+        assert!(
+            msgs[0].attachments.is_empty(),
+            "oldest image is over budget"
+        );
+        assert!(
+            msgs[0].content.starts_with("![n0]("),
+            "oldest stays markdown"
+        );
+        for (i, m) in msgs.iter().enumerate().skip(1) {
+            assert_eq!(m.attachments.len(), 1, "newer image {i} is attached");
+            assert!(m.content.contains(&format!("[image: n{i}]")));
+        }
+        assert!(warns.iter().any(|w| w.contains("at most")));
     }
 }

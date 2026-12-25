@@ -186,6 +186,36 @@ fn upgrade(raw: &Value) -> Value {
     })
 }
 
+/// Deterministic numeric prompt-order id for a character card created
+/// natively (not imported from SillyTavern's server list). Kept out of the
+/// global/default and small ST server-index range so it can key a
+/// per-character `prompt_order` group in `/presets`.
+pub fn native_character_id(key: &str) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.trim().to_lowercase().as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    1_000_000_000_000 + (h % 1_000_000_000_000) as i64
+}
+
+impl Character {
+    /// The numeric id used to select a per-character preset `prompt_order`:
+    /// the stored SillyTavern / manual id, else a stable native id derived
+    /// from the card's avatar (or name).
+    pub fn effective_character_id(&self) -> Option<i64> {
+        if let Some(id) = self.character_id {
+            return Some(id);
+        }
+        let key = if !self.avatar.trim().is_empty() {
+            self.avatar.as_str()
+        } else {
+            self.name.as_str()
+        };
+        (!key.trim().is_empty()).then(|| native_character_id(key))
+    }
+}
+
 impl Card {
     /// Parse any supported card (V1, V2, V3 or Pygmalion) into the typed
     /// model, retaining every unknown field in private `extra` maps.

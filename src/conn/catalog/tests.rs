@@ -20,6 +20,7 @@ fn messages() -> Vec<ChatMsg> {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "user".into(),
@@ -30,6 +31,7 @@ fn messages() -> Vec<ChatMsg> {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
     ]
 }
@@ -50,6 +52,7 @@ fn media_attachments_become_provider_specific_content_parts() {
         tool_name: None,
         tool_error: false,
         attachments: vec![att],
+        local_media_trusted: false,
     }];
     // OpenAI-compatible chat: image_url content part (via ChatMsg Serialize).
     let mut c = conn("openai_cloud");
@@ -81,14 +84,17 @@ fn media_attachments_become_provider_specific_content_parts() {
 #[test]
 fn catalog_vision_capability_gates_cohere_and_honours_the_vision_toggle() {
     let mut o = conn("openai_cloud");
+    assert!(!o.supports_image_input());
+    o.set("vision", json!(true));
     assert!(o.supports_image_input());
     o.set("vision", json!(false));
     assert!(!o.supports_image_input());
     let mut a = conn("anthropic");
-    assert!(a.supports_image_input());
-    a.set("vision", json!(false));
     assert!(!a.supports_image_input());
-    let c = conn("cohere");
+    a.set("vision", json!(true));
+    assert!(a.supports_image_input());
+    let mut c = conn("cohere");
+    c.params.insert("vision".into(), json!(true));
     assert!(!c.supports_image_input());
 }
 
@@ -1678,6 +1684,7 @@ fn stream_errors_usage_nulls_and_system_only_count_requests() {
         tool_name: None,
         tool_error: false,
         attachments: Vec::new(),
+        local_media_trusted: false,
     }];
     let mut params = Map::new();
     params.insert("model".into(), json!("claude-test"));
@@ -1703,6 +1710,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "user".into(),
@@ -1713,6 +1721,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "assistant".into(),
@@ -1723,6 +1732,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "tool".into(),
@@ -1733,6 +1743,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_name: Some(crate::tools::ROLL_DICE.into()),
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
     ]
 }
@@ -2107,6 +2118,7 @@ fn malformed_tool_arguments_are_not_replayed_as_empty_objects() {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "assistant".into(),
@@ -2117,6 +2129,7 @@ fn malformed_tool_arguments_are_not_replayed_as_empty_objects() {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "tool".into(),
@@ -2127,6 +2140,7 @@ fn malformed_tool_arguments_are_not_replayed_as_empty_objects() {
             tool_name: Some(crate::tools::ROLL_DICE.into()),
             tool_error: true,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
     ];
     for id in ["anthropic", "gemini"] {
@@ -2168,6 +2182,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "assistant".into(),
@@ -2178,6 +2193,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
     ];
     let a = conn("anthropic");
@@ -2202,6 +2218,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "assistant".into(),
@@ -2212,6 +2229,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
         ChatMsg {
             role: "tool".into(),
@@ -2222,6 +2240,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_name: Some(crate::tools::GET_TIME.into()),
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         },
     ];
     let g = conn("gemini");

@@ -268,10 +268,12 @@ pub(super) fn build_preset_prompt(
     let mut main_abs: Option<(String, usize, i64, bool)> = None;
     let mut main_depth_pos: Option<usize> = None;
 
-    let ordered = preset.ordered_blocks_for(ch.character_id);
-    let has_char_description = ordered
-        .iter()
-        .any(|(b, enabled)| *enabled && b.identifier == "charDescription");
+    let ordered = preset.ordered_blocks_for(ch.effective_character_id());
+    let has_char_description = ordered.iter().any(|(b, enabled)| {
+        *enabled
+            && b.identifier == "charDescription"
+            && crate::preset::trigger_matches(&b.injection_trigger, gen_type)
+    });
     for (block, enabled) in ordered {
         let id = block.identifier.as_str();
         let trigger_ok = crate::preset::trigger_matches(&block.injection_trigger, gen_type);

@@ -494,6 +494,62 @@ mod tests {
     }
 
     #[test]
+    fn persona_after_character_emits_when_char_description_trigger_skips() {
+        let mut v = mini_voyage();
+        v["prompts"].as_array_mut().unwrap().push(json!({
+            "identifier":"personaDescription","name":"Persona Description","marker":true
+        }));
+        // charDescription only fires on continue; current mode is normal.
+        for b in v["prompts"].as_array_mut().unwrap() {
+            if b["identifier"] == "charDescription" {
+                b["injection_trigger"] = json!(["continue"]);
+            }
+        }
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"personaDescription","enabled":true}));
+        let preset = preset_of(v);
+        let s = chat_settings("{{description}}");
+        let p = build_prompt(&TgArgs {
+            config: &PromptConfig::from_settings(&s),
+            ch: &card(),
+            user_name: "Bob",
+            persona: "PERSONA_FALLBACK",
+            persona_position: 1,
+            note: &Note::default(),
+            history: &history(),
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
+            preset: Some(&preset),
+            impersonate: false,
+            regex_engine: None,
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            dry_run: false,
+            gen_type: "normal",
+            media: None,
+            vision: true,
+            lore_state: crate::lorebook::LoreState::default().into(),
+            empty_send: false,
+            tool_schema_chars: 0,
+        });
+        assert_eq!(
+            p.prompt.matches("PERSONA_FALLBACK").count(),
+            1,
+            "persona must still appear once via personaDescription: {}",
+            p.prompt
+        );
+        assert!(
+            !p.prompt.contains("A baker."),
+            "charDescription skipped by trigger"
+        );
+    }
+
+    #[test]
     fn preset_persona_after_character_lands_after_char_description_only() {
         let mut v = mini_voyage();
         v["prompts"].as_array_mut().unwrap().push(json!({
@@ -3096,6 +3152,45 @@ mod tests {
         let msg = off.messages.iter().find(|m| m.role == "user").unwrap();
         assert!(msg.attachments.is_empty());
         assert!(msg.content.starts_with("look ![dot]("), "{}", msg.content);
+    }
+
+    #[test]
+    fn local_images_inline_only_from_user_history_not_card_text() {
+        let dir = std::env::temp_dir().join(format!("tarpi-media-user-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pic.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let src = path.to_string_lossy().to_string();
+        let mut ch = card();
+        ch.description = format!("card ![secret]({src})");
+        let h = vec![
+            chat::user_message("Bob", &format!("look ![mine]({src})")),
+            chat::assistant_message("Tarpi", "seen", "m", "t", "t"),
+        ];
+        let preset = preset_of(mini_voyage());
+        let p = preset_build_with(
+            &chat_settings("{{description}}"),
+            &ch,
+            &h,
+            &preset,
+            None,
+            false,
+        );
+        let user = p.messages.iter().find(|m| m.role == "user").unwrap();
+        assert_eq!(user.attachments.len(), 1, "user local image attaches");
+        assert!(user.content.contains("[image: mine]"), "{}", user.content);
+        let system = p
+            .messages
+            .iter()
+            .find(|m| m.content.contains("card ![secret]"))
+            .expect("card text message");
+        assert!(system.attachments.is_empty(), "card local path stays text");
+        assert!(p
+            .warn
+            .as_deref()
+            .unwrap_or("")
+            .contains("only inlined from user chat messages"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

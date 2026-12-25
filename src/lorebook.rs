@@ -569,15 +569,7 @@ impl Entry {
     }
 
     fn trigger_ok(&self, gen_type: &str) -> bool {
-        // tarpi has one replace-last path for regenerate and swipe, so a
-        // `swipe` trigger fires there too; `normal` is the fallback for
-        // ordinary regenerations.
-        self.triggers.is_empty()
-            || self.triggers.iter().any(|t| {
-                t.eq_ignore_ascii_case(gen_type)
-                    || (t.eq_ignore_ascii_case("swipe") && gen_type == "regenerate")
-                    || (t.eq_ignore_ascii_case("normal") && gen_type == "regenerate")
-            })
+        crate::preset::trigger_matches(&self.triggers, gen_type)
     }
 
     fn filter_ok(&self, query: &LoreQuery<'_>) -> bool {
@@ -597,36 +589,53 @@ pub(crate) fn is_regex_key(k: &str) -> bool {
 }
 
 fn regex_key(k: &str) -> Option<regex::Regex> {
-    if !k.starts_with('/') {
-        return None;
-    }
-    let body = &k[1..];
-    let close = body.rfind('/')?;
-    if close == 0 {
-        return None;
-    }
-    let pattern = &body[..close];
-    let flags = &body[close + 1..];
-    if !flags.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    let mut b = RegexBuilder::new(pattern);
-    for f in flags.chars() {
-        match f {
-            'i' => {
-                b.case_insensitive(true);
-            }
-            'm' => {
-                b.multi_line(true);
-            }
-            's' => {
-                b.dot_matches_new_line(true);
-            }
-            'g' | 'u' | 'y' | 'd' | 'v' => {}
-            _ => return None,
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Option<regex::Regex>>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(hit) = map.get(k) {
+            return hit.clone();
         }
     }
-    b.build().ok()
+    let compiled = (|| -> Option<regex::Regex> {
+        if !k.starts_with('/') {
+            return None;
+        }
+        let body = &k[1..];
+        let close = body.rfind('/')?;
+        if close == 0 {
+            return None;
+        }
+        let pattern = &body[..close];
+        let flags = &body[close + 1..];
+        if !flags.chars().all(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        let mut b = RegexBuilder::new(pattern);
+        for f in flags.chars() {
+            match f {
+                'i' => {
+                    b.case_insensitive(true);
+                }
+                'm' => {
+                    b.multi_line(true);
+                }
+                's' => {
+                    b.dot_matches_new_line(true);
+                }
+                'g' | 'u' | 'y' | 'd' | 'v' => {}
+                _ => return None,
+            }
+        }
+        b.build().ok()
+    })();
+    if let Ok(mut map) = cache.lock() {
+        if map.len() < 4096 {
+            map.insert(k.to_string(), compiled.clone());
+        }
+    }
+    compiled
 }
 
 impl Lorebook {
@@ -765,13 +774,13 @@ impl Lorebook {
             state
                 .entries
                 .get(&e.uid)
-                .is_some_and(|t| t.sticky_until >= turn && turn > 0)
+                .is_some_and(|t| t.sticky_until > 0 && t.sticky_until >= turn)
         };
         let cooldown_active = |e: &Entry, state: &LoreState| -> bool {
             state
                 .entries
                 .get(&e.uid)
-                .is_some_and(|t| t.cooldown_until >= turn && turn > 0)
+                .is_some_and(|t| t.cooldown_until > 0 && t.cooldown_until >= turn)
         };
 
         // Sticky entries stay active regardless of keys/probability.
@@ -823,9 +832,29 @@ impl Lorebook {
                 }
                 break;
             }
-            // Inclusion groups pick winners first.
-            let mut alive: Vec<usize> = candidates.iter().map(|(i, _)| *i).collect();
-            let candidate_order: Vec<usize> = alive.clone();
+            // Probability is rolled before inclusion-group resolution. A
+            // failed roll does not settle the entry, so a later recursive
+            // pass can roll it again after new text arrives.
+            let candidate_order: Vec<usize> = candidates.iter().map(|(i, _)| *i).collect();
+            let mut alive: Vec<usize> = Vec::new();
+            for &i in &candidate_order {
+                let e = &self.entries[i];
+                if e.use_probability && e.probability < 100 {
+                    if e.probability == 0
+                        || crate::prompt::rand_below(100) >= e.probability as usize
+                    {
+                        continue;
+                    }
+                }
+                alive.push(i);
+            }
+            if alive.is_empty() {
+                if step == 0 && !extra.is_empty() {
+                    step = 1;
+                    continue;
+                }
+                break;
+            }
             let score_of = |i: usize| -> usize {
                 candidates
                     .iter()
@@ -903,7 +932,6 @@ impl Lorebook {
                             .any(|x| winner_groups.contains(x.as_str()))
                 });
             }
-            // Probability roll happens after group selection.
             let mut newly = Vec::new();
             for i in candidate_order {
                 if !alive.contains(&i) {
@@ -911,14 +939,6 @@ impl Lorebook {
                     continue;
                 }
                 let e = &self.entries[i];
-                if e.use_probability && e.probability < 100 {
-                    if e.probability == 0
-                        || crate::prompt::rand_below(100) >= e.probability as usize
-                    {
-                        settled[i] = true;
-                        continue;
-                    }
-                }
                 activated[i] = true;
                 selected.push(i);
                 let timing = state.entries.entry(e.uid.clone()).or_default();
@@ -952,9 +972,9 @@ impl Lorebook {
             step += 1;
         }
         // Forget expired timers so the chat metadata stays small.
-        state.entries.retain(|_, t| {
-            (t.sticky_until >= turn && turn > 0) || (t.cooldown_until >= turn && turn > 0)
-        });
+        state
+            .entries
+            .retain(|_, t| t.sticky_until > turn || t.cooldown_until > turn);
 
         let mut on: Vec<&Entry> = selected.into_iter().map(|i| &self.entries[i]).collect();
         let budget = if self.token_budget > 0 {
@@ -1604,8 +1624,8 @@ mod tests {
         };
         assert_eq!(run("normal"), vec!["normal only"]);
         assert_eq!(run("continue"), Vec::<String>::new());
-        assert!(run("regenerate").contains(&"regen only".to_string()));
-        assert!(run("regenerate").contains(&"swipe only".to_string()));
+        assert_eq!(run("regenerate"), vec!["regen only"]);
+        assert_eq!(run("swipe"), vec!["swipe only"]);
         assert_eq!(run("impersonate"), vec!["imp only"]);
     }
 
@@ -1671,6 +1691,37 @@ mod tests {
         );
         let texts: Vec<&str> = on.iter().map(|e| e.content.as_str()).collect();
         assert_eq!(texts, vec!["vec true"]);
+    }
+
+    #[test]
+    fn probability_is_rolled_before_group_resolution() {
+        let b = book(json!([
+            { "keys": ["x"], "content": "blocked", "group": "g", "groupOverride": true,
+              "insertion_order": 20, "useProbability": true, "probability": 0 },
+            { "keys": ["x"], "content": "survivor", "group": "g", "groupOverride": true,
+              "insertion_order": 10, "useProbability": true, "probability": 100 }
+        ]));
+        // The probability-0 groupOverride winner is removed before grouping,
+        // so the 100% group member wins instead of the whole group yielding nothing.
+        assert_eq!(texts(&b, &["x"]), vec!["survivor"]);
+    }
+
+    #[test]
+    fn sticky_and_cooldown_survive_turn_zero() {
+        let b = book(json!([{
+            "keys": [], "constant": true, "content": "sticky zero", "sticky": 2, "cooldown": 1
+        }]));
+        let query = LoreQuery::normal("Anna", &[]);
+        let mut state = LoreState::default();
+        // Constant entry triggers on an empty chat (turn 0); its sticky state must persist.
+        let on = b.activate_with_context(&[], 3.2, 0, None, &query, &mut state);
+        assert_eq!(on.len(), 1, "empty-chat constant fires");
+        assert!(!state.is_empty(), "turn-0 timers are kept");
+        let ms = vec!["unrelated".to_string()];
+        let mut q = query.clone();
+        q.turn = 1;
+        let on = b.activate_with_context(&ms, 3.2, 0, None, &q, &mut state);
+        assert_eq!(on.len(), 1, "sticky entry stays active at turn 1");
     }
 
     #[test]

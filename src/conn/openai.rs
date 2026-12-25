@@ -38,8 +38,8 @@ impl OpenAi {
             key: "vision",
             label: "Image input (vision)",
             group: G_ADV,
-            help: "Send inlined images as multimodal content parts. On by default for chat-completion connections; turn it off for text-only models so images stay as markdown text.",
-            kind: ParamKind::Toggle { default: true },
+            help: "Send inlined images as multimodal content parts. Off by default; turn it on for vision-capable models. When off, images stay as markdown text.",
+            kind: ParamKind::Toggle { default: false },
         }
     }
 

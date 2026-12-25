@@ -530,7 +530,11 @@ pub const INJECTION_TRIGGERS: &[&str] = &[
 /// Whether a prompt block's triggers include this generation type (empty
 /// triggers mean every mode).
 pub fn trigger_matches(triggers: &[String], gen_type: &str) -> bool {
-    triggers.is_empty() || triggers.iter().any(|t| t.eq_ignore_ascii_case(gen_type))
+    let gen_type = gen_type.trim();
+    triggers.is_empty()
+        || triggers
+            .iter()
+            .any(|t| t.trim().eq_ignore_ascii_case(gen_type))
 }
 
 /// Whether every trigger is one SillyTavern understands.
@@ -1084,7 +1088,6 @@ impl Preset {
 
     /// Add a copy of the chosen order as a per-character group; an existing
     /// group with the same numeric id is returned instead.
-    #[cfg(test)]
     pub fn add_order_group(&mut self, character_id: i64) -> usize {
         if let Some(i) = self
             .prompt_order
@@ -1186,10 +1189,20 @@ impl Preset {
     /// assignments are literals) and report the final variable values, the
     /// warnings met, and variables read before assignment. This is the one
     /// dry run behind the variables panel and the lint residue checks.
+    #[cfg(test)]
     pub fn dry_run_vars(&self) -> (Vec<(String, String)>, Vec<String>, Vec<String>) {
+        self.dry_run_vars_for(None)
+    }
+
+    /// Like [`Self::dry_run_vars`], evaluated in the chosen order for
+    /// `character_id` (per-character `prompt_order` groups included).
+    pub fn dry_run_vars_for(
+        &self,
+        character_id: Option<i64>,
+    ) -> (Vec<(String, String)>, Vec<String>, Vec<String>) {
         let mut state = crate::prompt::MacroState::new();
         let ctx = crate::prompt::Ctx::default();
-        for (block, enabled) in self.ordered_blocks() {
+        for (block, enabled) in self.ordered_blocks_for(character_id) {
             if !enabled {
                 continue;
             }
@@ -1204,8 +1217,15 @@ impl Preset {
     /// order (block contents stay the single source of truth). When no
     /// site exists, append the assignment to the first assignments-only
     /// block, creating one at the front of the order when there is none.
+    #[cfg(test)]
     pub fn toggle_variable(&mut self, var: &str) -> bool {
-        let (values, _, _) = self.dry_run_vars();
+        self.toggle_variable_for(var, None)
+    }
+
+    /// Like [`Self::toggle_variable`], using the order selected for
+    /// `character_id`.
+    pub fn toggle_variable_for(&mut self, var: &str, character_id: Option<i64>) -> bool {
+        let (values, _, _) = self.dry_run_vars_for(character_id);
         let current = values
             .iter()
             .find(|(n, _)| n == var)
@@ -1214,7 +1234,7 @@ impl Preset {
         let flipped = if current { "0" } else { "1" };
         let token = format!("{{{{ .{var} = {flipped} }}}}");
         // Last assignment site in chosen-order sequence.
-        let order_ids: Vec<String> = match self.chosen_order() {
+        let order_ids: Vec<String> = match self.chosen_order_for(character_id) {
             Some(g) => g
                 .order
                 .iter()
@@ -1298,6 +1318,12 @@ fn mk_lint(level: LintLevel, msg: impl Into<String>) -> Lint {
 /// deterministic: the same preset gives the same list (import, activation
 /// and the `/presets` window all read it).
 pub fn lint(p: &Preset) -> Vec<Lint> {
+    lint_for(p, None)
+}
+
+/// Like [`lint`], checking the order selected for `character_id` (so lint
+/// matches the prompt the active character would actually receive).
+pub fn lint_for(p: &Preset, character_id: Option<i64>) -> Vec<Lint> {
     let mut out = Vec::new();
     if p.prompts.is_empty() {
         out.push(mk_lint(
@@ -1376,7 +1402,7 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
         }
     }
     // Order vs prompts.
-    if let Some(group) = p.chosen_order() {
+    if let Some(group) = p.chosen_order_for(character_id) {
         // Duplicate order entries (the builder emits the first only).
         let mut order_seen: HashSet<&str> = HashSet::new();
         let mut order_dupes: Vec<String> = Vec::new();
@@ -1522,8 +1548,18 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
 /// macro warnings, blocks left with `{{…}}` residue, unread variables).
 /// `provider` may be `None` (sampler notes omitted). Pure and local — no
 /// tokenize requests, no network.
+#[cfg(test)]
 pub fn lint_full(p: &Preset, provider: Option<&dyn crate::conn::Provider>) -> Vec<Lint> {
-    let mut out = lint(p);
+    lint_full_for(p, provider, None)
+}
+
+/// Like [`lint_full`], for the order selected for `character_id`.
+pub fn lint_full_for(
+    p: &Preset,
+    provider: Option<&dyn crate::conn::Provider>,
+    character_id: Option<i64>,
+) -> Vec<Lint> {
+    let mut out = lint_for(p, character_id);
     if let Some(provider) = provider {
         let m = sampler_map(p, provider);
         for c in &m.clamped {
@@ -1539,7 +1575,7 @@ pub fn lint_full(p: &Preset, provider: Option<&dyn crate::conn::Provider>) -> Ve
             ));
         }
     }
-    let (_values, warnings, unassigned) = p.dry_run_vars();
+    let (_values, warnings, unassigned) = p.dry_run_vars_for(character_id);
     for w in &warnings {
         out.push(mk_lint(LintLevel::Warn, format!("dry run: {w}")));
     }
@@ -1557,7 +1593,7 @@ pub fn lint_full(p: &Preset, provider: Option<&dyn crate::conn::Provider>) -> Ve
     let ctx = crate::prompt::Ctx::default();
     let mut state = crate::prompt::MacroState::new();
     let mut residue: Vec<String> = Vec::new();
-    for (block, enabled) in p.ordered_blocks() {
+    for (block, enabled) in p.ordered_blocks_for(character_id) {
         if !enabled {
             continue;
         }
@@ -2244,6 +2280,61 @@ mod tests {
         assert_eq!(p.regex_scripts[0].script_name, "Voyage - Header");
         assert_eq!(p.regex_scripts[0].placement, vec![2]);
         assert!(p.regex_scripts[0].markdown_only);
+    }
+
+    #[test]
+    fn trigger_matching_trims_whitespace_and_is_shared_with_lorebook() {
+        assert!(trigger_matches(&[" swipe ".into()], "swipe"));
+        assert!(triggers_known(&[" swipe ".into()]));
+        assert!(!trigger_matches(&["swipe".into()], "regenerate"));
+    }
+
+    #[test]
+    fn character_order_is_used_by_dry_run_and_lint() {
+        let v = json!({
+            "prompts": [
+                {"identifier":"g","name":"Global var","role":"system","content":"{{ .x = 1 }}","marker":false},
+                {"identifier":"c","name":"Char var","role":"system","content":"{{ .x = 2 }}","marker":false}
+            ],
+            "prompt_order": [
+                {"character_id":100001,"order":[{"identifier":"g","enabled":true},{"identifier":"c","enabled":false}]},
+                {"character_id":7,"order":[{"identifier":"g","enabled":false},{"identifier":"c","enabled":true},{"identifier":"missing","enabled":true}]}
+            ]
+        });
+        let p = Preset::from_value(&v, "Chars");
+        assert_eq!(p.dry_run_vars().0[0].1, "1");
+        assert_eq!(p.dry_run_vars_for(Some(7)).0[0].1, "2");
+        let global = lint(&p);
+        let char_lint = lint_for(&p, Some(7));
+        assert!(!global.iter().any(|l| l.msg.contains("'missing'")));
+        assert!(char_lint.iter().any(|l| l.msg.contains("'missing'")));
+        // Toggling variable follows the character's order too.
+        let mut p2 = p.clone();
+        assert!(p2.toggle_variable_for("x", Some(7)));
+        let text = p2.block("c").unwrap().content.clone();
+        assert!(text.contains("= 0") || text.contains("= 1"), "{text}");
+        let text_g = p2.block("g").unwrap().content.clone();
+        assert_eq!(text_g, "{{ .x = 1 }}", "global block untouched");
+    }
+
+    #[test]
+    fn native_character_ids_are_stable_and_distinct_from_st_ids() {
+        let a = crate::character::native_character_id("Alice.png");
+        let b = crate::character::native_character_id("alice.png");
+        assert_eq!(a, b);
+        assert_ne!(a, crate::character::native_character_id("Bob.png"));
+        assert!(a > 1_000_000_000);
+        let ch = crate::character::Character {
+            name: "Alice".into(),
+            avatar: "Alice.png".into(),
+            ..Default::default()
+        };
+        assert_eq!(ch.effective_character_id(), Some(a));
+        let explicit = crate::character::Character {
+            character_id: Some(7),
+            ..ch
+        };
+        assert_eq!(explicit.effective_character_id(), Some(7));
     }
 
     #[test]

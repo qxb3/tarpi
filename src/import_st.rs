@@ -71,6 +71,18 @@ fn with_scheme(url: &str) -> String {
     }
 }
 
+/// The SillyTavern character id used by per-character `prompt_order` groups:
+/// numeric `id` (or a numeric string), else the character's index in the
+/// `/api/characters/all` list.
+fn st_character_id(c: &Value, index: usize) -> i64 {
+    c.get("id")
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .unwrap_or(index as i64)
+}
+
 pub async fn run() -> Result<()> {
     let services = std::sync::Arc::new(crate::services::Services::new()?);
     // argv is `tarpi import-st ...`; drop the program name so "import-st"
@@ -256,7 +268,7 @@ pub async fn run() -> Result<()> {
             // SillyTavern's per-character `prompt_order` groups key on the
             // character's index in the server's list. Keep that id in the
             // card extension so the matching group can be used later.
-            let character_id = c.get("id").and_then(Value::as_i64).unwrap_or(i as i64);
+            let character_id = st_character_id(c, i);
             charstore::set_field_in(
                 &config::storage_root(),
                 &avatar,
@@ -338,4 +350,19 @@ pub async fn run() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn character_id_uses_numeric_or_string_id_then_list_index() {
+        assert_eq!(st_character_id(&json!({"id": 7}), 3), 7);
+        assert_eq!(st_character_id(&json!({"id": "12"}), 3), 12);
+        assert_eq!(st_character_id(&json!({"id": " 9 "}), 3), 9);
+        assert_eq!(st_character_id(&json!({"avatar": "a.png"}), 4), 4);
+        assert_eq!(st_character_id(&json!({"id": "nope"}), 5), 5);
+    }
 }

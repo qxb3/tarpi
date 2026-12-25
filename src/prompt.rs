@@ -41,6 +41,9 @@ pub struct ChatMsg {
     pub tool_error: bool,
     /// Model-readable image attachments inlined into this message.
     pub attachments: Vec<crate::media::MediaAttachment>,
+    /// True only for a real user chat-history turn: local image paths from
+    /// card/lorebook/preset or assistant text are never read from disk.
+    pub local_media_trusted: bool,
 }
 
 impl Serialize for ChatMsg {

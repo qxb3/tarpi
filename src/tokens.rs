@@ -421,6 +421,7 @@ mod tests {
                 data: "QUJD".into(),
                 alt: "dot".into(),
             }],
+            local_media_trusted: false,
         };
         let t = counter.request(None, "look [image: dot]", &[msg], 3.2);
         let text_est = ("look [image: dot]".chars().count() as f32 / 3.2).ceil() as usize;
@@ -441,6 +442,7 @@ mod tests {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         };
         let plain = PromptPayload {
             text: "Hello".into(),

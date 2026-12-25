@@ -1153,16 +1153,10 @@ pub fn sc_preset_parity() {
         .unwrap();
         std::fs::write(cfg.join("presets/active"), "parity\n").unwrap();
     };
-    let (s, cfg) = launch_chat(
-        "parity",
-        Some(&mock),
-        "chat",
-        Some(&setup),
-        (110, 32),
-        4,
-        &["Tarpi", "Tarpi01"],
-        "",
-    );
+    let (xdg, cfg) = fixture::make_xdg("parity", 4, Some(|p: &Path| setup(p)));
+    fixture::write_api(&cfg, "chat", mock.port(), "vision: true\n", None, "");
+    let s = Sess::start(&xdg, &["Tarpi", "Tarpi01"], (110, 32));
+    s.wait_splash();
     let last_text = |mock: &Arc<MockServer>| -> String {
         let bodies = gen_bodies(mock, "/v1/chat/completions");
         bodies

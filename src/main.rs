@@ -1312,11 +1312,17 @@ async fn run_tui(
                 app.runtime.effects.push(Effect::SetMouse(true));
             }
             screen_token = Some(app.runtime.session.child());
+            let character = app
+                .chat_session
+                .character
+                .effective_character_id()
+                .map(|id| (id, app.chat_session.character.name.clone()));
             let provider = app.api_provider();
             screen = Screen::Presets(crate::presetstui::PresetsScreen::new(
                 app.runtime.services.clone(),
                 &app.chat_session.input,
                 provider,
+                character,
             ));
             dirty = true;
             bypass = true;

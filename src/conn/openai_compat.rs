@@ -194,6 +194,7 @@ pub(crate) fn sendable_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
             tool_name: m.tool_name.clone(),
             tool_error: m.tool_error,
             attachments: m.attachments.clone(),
+            local_media_trusted: m.local_media_trusted,
         });
     }
     if out.is_empty() {
@@ -206,6 +207,7 @@ pub(crate) fn sendable_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         });
     }
     out

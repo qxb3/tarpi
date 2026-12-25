@@ -100,7 +100,7 @@ impl Provider for Chat {
         params
             .get("vision")
             .and_then(Value::as_bool)
-            .unwrap_or(true)
+            .unwrap_or(false)
     }
 
     /// Unused: `build_chat_body` is what sends a generation. It is kept so a
@@ -115,6 +115,7 @@ impl Provider for Chat {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         }];
         self.build_chat_body(params, &messages, stop)
     }
@@ -264,6 +265,7 @@ mod tests {
                 tool_name: None,
                 tool_error: false,
                 attachments: Vec::new(),
+                local_media_trusted: false,
             },
             ChatMsg {
                 role: "user".into(),
@@ -274,6 +276,7 @@ mod tests {
                 tool_name: None,
                 tool_error: false,
                 attachments: Vec::new(),
+                local_media_trusted: false,
             },
         ]
     }
@@ -349,13 +352,15 @@ mod tests {
     }
 
     #[test]
-    fn vision_capability_is_on_for_chat_connections_and_can_be_disabled() {
+    fn vision_capability_is_opt_in_for_chat_connections() {
         let mut c = crate::conn::Connection::new("chat", "c").unwrap();
+        assert!(!c.supports_image_input());
+        assert!(!Chat.supports_image_input(&c.resolved()));
+        c.set("vision", json!(true));
         assert!(c.supports_image_input());
         assert!(Chat.supports_image_input(&c.resolved()));
         c.set("vision", json!(false));
         assert!(!c.supports_image_input());
-        assert!(!Chat.supports_image_input(&c.resolved()));
         // Text-completion kinds never carry image content parts.
         let l = crate::conn::Connection::new("llamacpp", "l").unwrap();
         assert!(!l.supports_image_input());
@@ -523,6 +528,7 @@ mod tests {
                 tool_name: None,
                 tool_error: false,
                 attachments: Vec::new(),
+                local_media_trusted: false,
             },
             ChatMsg {
                 role: "user".into(),
@@ -533,6 +539,7 @@ mod tests {
                 tool_name: None,
                 tool_error: false,
                 attachments: Vec::new(),
+                local_media_trusted: false,
             },
             ChatMsg {
                 role: "assistant".into(),
@@ -543,6 +550,7 @@ mod tests {
                 tool_name: None,
                 tool_error: false,
                 attachments: Vec::new(),
+                local_media_trusted: false,
             },
         ];
         let b = Chat.build_chat_body(&defaults(), &bad, &[]);

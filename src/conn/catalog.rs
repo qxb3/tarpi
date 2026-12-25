@@ -2546,7 +2546,7 @@ impl Provider for CatalogProvider {
         params
             .get("vision")
             .and_then(Value::as_bool)
-            .unwrap_or(true)
+            .unwrap_or(false)
     }
 
     fn supports_tools(&self) -> bool {
@@ -2585,6 +2585,7 @@ impl Provider for CatalogProvider {
             tool_name: None,
             tool_error: false,
             attachments: Vec::new(),
+            local_media_trusted: false,
         }];
         self.build_chat_body(params, &messages, stop)
     }

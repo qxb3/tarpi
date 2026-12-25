@@ -492,6 +492,8 @@ struct Tui {
     edited_active: bool,
     /// The pointer position from the last mouse event, for hover highlights.
     hover: Option<Position>,
+    /// Active chat character `(effective id, name)`, if any.
+    character: Option<(i64, String)>,
 }
 
 impl Tui {
@@ -596,6 +598,7 @@ impl PresetsScreen {
         services: Arc<Services>,
         cfg: &Input,
         provider: Option<&'static dyn Provider>,
+        character: Option<(i64, String)>,
     ) -> PresetsScreen {
         let mut input = Input::default();
         input.copy_config(cfg);
@@ -621,6 +624,7 @@ impl PresetsScreen {
             activated: None,
             edited_active: false,
             hover: None,
+            character,
         };
         t.rebuild_list();
         t.select_current();
@@ -874,6 +878,8 @@ impl PresetsScreen {
         };
         let mut screen = PresetScreen::new(PresetScreenKind::Form);
         screen.preset_id = Some(id.to_string());
+        screen.character_id = self.t.character.as_ref().map(|(id, _)| *id);
+        screen.character_name = self.t.character.as_ref().map(|(_, name)| name.clone());
         screen.preset = Some(p.clone());
         self.t.saved_preset = Some(p);
         self.t.preset_discard_armed = false;
@@ -889,6 +895,8 @@ impl PresetsScreen {
         let p = preset::Preset::starter();
         let mut screen = PresetScreen::new(PresetScreenKind::Form);
         screen.preset_id = None;
+        screen.character_id = self.t.character.as_ref().map(|(id, _)| *id);
+        screen.character_name = self.t.character.as_ref().map(|(_, name)| name.clone());
         screen.preset = Some(p.clone());
         self.t.saved_preset = Some(p);
         self.t.preset_discard_armed = false;
@@ -1618,6 +1626,32 @@ impl PresetsScreen {
                     KeyCode::PageUp => screen.sel = screen.sel.saturating_sub(page),
                     KeyCode::Home | KeyCode::Char('g') if !ctrl => screen.sel = 0,
                     KeyCode::End | KeyCode::Char('G') if !ctrl => screen.sel = usize::MAX,
+                    KeyCode::Char('c') if !ctrl && !alt => {
+                        if let Some((cid, cname)) = self.t.character.clone() {
+                            let mut idx = None;
+                            match self
+                                .mutate_screen_preset(&mut screen, |p| {
+                                    idx = Some(p.add_order_group(cid));
+                                })
+                                .await
+                            {
+                                Ok(()) => {
+                                    if let Some(i) = idx {
+                                        screen.order_group = i;
+                                        screen.sel = 0;
+                                        screen.scroll = 0;
+                                        screen.note = Some((
+                                            format!("order: character {cname} ({cid})"),
+                                            false,
+                                        ));
+                                    }
+                                }
+                                Err(e) => screen.note = Some((e, true)),
+                            }
+                        } else {
+                            screen.note = Some(("no character in this chat".to_string(), true));
+                        }
+                    }
                     KeyCode::Char('[') | KeyCode::Char(']') if !ctrl && !alt => {
                         let n = screen
                             .preset
@@ -1748,7 +1782,13 @@ impl PresetsScreen {
                 let names: Vec<String> = screen
                     .preset
                     .as_ref()
-                    .map(|p| p.dry_run_vars().0.iter().map(|(n, _)| n.clone()).collect())
+                    .map(|p| {
+                        p.dry_run_vars_for(screen.character_id)
+                            .0
+                            .iter()
+                            .map(|(n, _)| n.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 match k.code {
                     KeyCode::Esc | KeyCode::Char('q') if !ctrl && !alt => close_to_form = true,
@@ -1764,9 +1804,10 @@ impl PresetsScreen {
                     KeyCode::End | KeyCode::Char('G') if !ctrl => screen.sel = usize::MAX,
                     KeyCode::Enter | KeyCode::Char(' ') if !ctrl && !alt => {
                         if let Some(name) = names.get(screen.sel).cloned() {
+                            let cid = screen.character_id;
                             match self
                                 .mutate_screen_preset(&mut screen, |p| {
-                                    p.toggle_variable(&name);
+                                    p.toggle_variable_for(&name, cid);
                                 })
                                 .await
                             {
@@ -1799,7 +1840,7 @@ impl PresetsScreen {
                 screen
                     .preset
                     .as_ref()
-                    .map(|p| preset::lint_full(p, self.t.provider).len())
+                    .map(|p| preset::lint_full_for(p, self.t.provider, screen.character_id).len())
                     .unwrap_or(0)
             }
         };

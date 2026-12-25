@@ -322,6 +322,10 @@ pub struct PresetScreen {
     /// Index of the `prompt_order` group shown/edited on the blocks page
     /// (character-specific orders can be selected with `[` / `]`).
     pub(crate) order_group: usize,
+    /// Numeric id and name of the chat character, for per-character order
+    /// creation and character-aware dry-run/lint.
+    pub(crate) character_id: Option<i64>,
+    pub(crate) character_name: Option<String>,
 }
 
 impl PresetScreen {
@@ -338,6 +342,8 @@ impl PresetScreen {
             confirm_delete: None,
             note: None,
             order_group: 0,
+            character_id: None,
+            character_name: None,
         }
     }
 }

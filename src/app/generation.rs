@@ -253,51 +253,54 @@ impl App {
                         }
                     }
                 }
-                if let Some(preset) = inputs.preset.as_ref() {
-                    if preset.media_inlining && preset.request_images {
-                        let mut texts: Vec<String> = Vec::new();
-                        for m in &inputs.history {
-                            texts.push(chat::mes(m).to_string());
-                        }
-                        if let Some(t) = &inputs.continue_text {
-                            texts.push(t.clone());
-                        }
-                        texts.extend([
-                            inputs.ch.name.clone(),
-                            inputs.ch.description.clone(),
-                            inputs.ch.personality.clone(),
-                            inputs.ch.scenario.clone(),
-                            inputs.ch.first_mes.clone(),
-                            inputs.ch.mes_example.clone(),
-                            inputs.ch.system_prompt.clone(),
-                            inputs.ch.post_history_instructions.clone(),
-                            inputs.persona.clone(),
-                            inputs.note.text.clone(),
-                        ]);
-                        texts.extend(inputs.ch.alternate_greetings.iter().cloned());
-                        if let Some(dp) = &inputs.ch.depth_prompt {
-                            texts.push(dp.prompt.clone());
-                        }
-                        if let Some(book) = &inputs.ch.lorebook {
-                            for e in &book.entries {
-                                texts.push(e.content.clone());
+                let prefetch = inputs
+                    .preset
+                    .as_ref()
+                    .map(|p| (p.media_inlining, p.request_images))
+                    .unwrap_or((false, false));
+                if prefetch.0 && prefetch.1 && inputs.vision {
+                    let mut sources: Vec<String> = Vec::new();
+                    let mut add_text = |text: &str| {
+                        for im in crate::media::parse_images(text) {
+                            if crate::media::is_remote(&im.src)
+                                && sources.len() < crate::media::MAX_IMAGES
+                                && !sources.contains(&im.src)
+                            {
+                                sources.push(im.src);
                             }
                         }
-                        for b in &preset.prompts {
-                            texts.push(b.content.clone());
+                    };
+                    if let Some(t) = &inputs.continue_text {
+                        add_text(t);
+                    }
+                    for m in inputs.history.iter().rev() {
+                        add_text(&chat::mes(m));
+                    }
+                    for t in [
+                        &inputs.ch.description,
+                        &inputs.ch.personality,
+                        &inputs.ch.scenario,
+                        &inputs.ch.mes_example,
+                        &inputs.ch.system_prompt,
+                        &inputs.ch.post_history_instructions,
+                        &inputs.persona,
+                        &inputs.note.text,
+                    ] {
+                        add_text(t);
+                    }
+                    if let Some(dp) = &inputs.ch.depth_prompt {
+                        add_text(&dp.prompt);
+                    }
+                    let fetched = futures_util::future::join_all(sources.into_iter().map(|src| {
+                        let http = services.http.clone();
+                        async move {
+                            let res = crate::media::fetch_remote(&http, &src).await;
+                            (src, res)
                         }
-                        let mut sources: Vec<String> = Vec::new();
-                        for t in &texts {
-                            for im in crate::media::parse_images(t) {
-                                if crate::media::is_remote(&im.src) && !sources.contains(&im.src) {
-                                    sources.push(im.src);
-                                }
-                            }
-                        }
-                        for src in sources {
-                            let res = crate::media::fetch_remote(&services.http, &src).await;
-                            inputs.media.insert(src, res);
-                        }
+                    }))
+                    .await;
+                    for (src, res) in fetched {
+                        inputs.media.insert(src, res);
                     }
                 }
                 let built =
@@ -1537,6 +1540,7 @@ mod tests {
                 tool_name: None,
                 tool_error: false,
                 attachments: Vec::new(),
+                local_media_trusted: false,
             }],
             stop: Vec::new(),
             guard: Vec::new(),
@@ -1655,6 +1659,7 @@ mod tests {
                 tool_name: None,
                 tool_error: false,
                 attachments: Vec::new(),
+                local_media_trusted: false,
             }],
             stop: Vec::new(),
             guard: Vec::new(),
