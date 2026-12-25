@@ -504,6 +504,10 @@ pub struct GitClient {
     scope: Scope,
     clean_api_keys: bool,
     env: Vec<(String, String)>,
+    /// `auth: token` supplies credentials via GIT_ASKPASS; configured Git
+    /// credential helpers must not override that token with stale stored
+    /// credentials.
+    token_auth: bool,
     state: SyncState,
     /// The state file's bytes as last loaded/written, so `save_state` can
     /// skip the write (and the re-read) when nothing changed.
@@ -640,6 +644,7 @@ impl GitClient {
                 gc.auth
             );
         }
+        config::validate_git_remote_auth(&remote, &gc.auth)?;
         let scope = gc.effective_scope();
         std::fs::create_dir_all(&cache_dir)
             .with_context(|| format!("creating {}", cache_dir.display()))?;
@@ -712,6 +717,7 @@ impl GitClient {
             scope,
             clean_api_keys: gc.clean_api_keys,
             env,
+            token_auth: gc.auth == "token",
             state,
             saved_state: state_bytes,
             scanner,
@@ -741,9 +747,15 @@ impl GitClient {
 
     fn command(&self, args: &[&str], cwd: &Path, extra_env: &[(&str, &str)]) -> Command {
         let mut c = Command::new("git");
-        c.arg("-c")
-            .arg("core.hooksPath=/dev/null")
-            .arg("--git-dir")
+        c.arg("-c").arg("core.hooksPath=/dev/null");
+        if self.token_auth {
+            // An empty helper value resets the helper list from system,
+            // global and repository config, so the token askpass helper is
+            // used instead of stale credentials in `store`, `cache`,
+            // credential managers, or `gh auth git-credential`.
+            c.arg("-c").arg("credential.helper=");
+        }
+        c.arg("--git-dir")
             .arg(&self.repo)
             .args(args)
             .current_dir(cwd);
@@ -2419,6 +2431,50 @@ mod tests {
     }
 
     #[test]
+    fn token_auth_resets_ambient_credential_helpers() {
+        let base = temp_dir("token-helper");
+        let var = "TARPI_GIT_TEST_TOKEN_HELPER_SET";
+        std::env::set_var(var, "secret-token");
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut g = gc("https://example.com/r.git");
+        g.auth = "token".into();
+        g.token_env = Some(var.into());
+        let client =
+            GitClient::open(root.clone(), base.join("cache"), base.join("sync.lock"), &g).unwrap();
+        let args: Vec<String> = client
+            .command(&["ls-remote", "origin"], &root, &[])
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "credential.helper="),
+            "token auth must reset configured credential helpers: {args:?}"
+        );
+
+        // Other auth modes leave the user's credential helpers alone.
+        let base_auto = temp_dir("helper-auto");
+        let mut ga = gc("file:///tmp/unused.git");
+        ga.auth = "auto".into();
+        let client = open_client(&base_auto, &root, &base_auto.join("remote.git"), &ga);
+        let args: Vec<String> = client
+            .command(&["ls-remote", "origin"], &root, &[])
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !args
+                .windows(2)
+                .any(|w| w[0] == "-c" && w[1] == "credential.helper="),
+            "auto auth should not disable credential helpers: {args:?}"
+        );
+        std::env::remove_var(var);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base_auto);
+    }
+
+    #[test]
     fn clean_api_keys_defaults_true() {
         let g = gc("file:///tmp/x");
         assert!(g.clean_api_keys, "API keys are cleaned by default");
@@ -2936,6 +2992,23 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(err.contains("sync.git.path"), "{err}");
+        g.path = None;
+        g.auth = "token".into();
+        g.remote = Some("git@github.com:me/r.git".into());
+        let err = GitClient::open(base.join("r"), base.join("c"), base.join("l"), &g)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("sync.git.auth"), "{err}");
+        assert!(err.contains("requires an http(s) remote"), "{err}");
+        g.auth = "ssh".into();
+        g.remote = Some("https://github.com/me/r.git".into());
+        let err = GitClient::open(base.join("r"), base.join("c"), base.join("l"), &g)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("sync.git.auth"), "{err}");
+        assert!(err.contains("requires an SSH remote"), "{err}");
         assert!(is_non_fast_forward(
             "! [rejected] main -> main (non-fast-forward)"
         ));

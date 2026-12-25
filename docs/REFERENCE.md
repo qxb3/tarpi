@@ -881,6 +881,8 @@ sync:
   #   items: [chat, api, formatting, system, config, preset]
   #   clean_api_keys: true
   #   auth: auto                 # auto | ssh | token | helper
+  #   # auto accepts any remote; ssh needs user@host:path or ssh://;
+  #   # token and helper need an http(s) remote.
   #   interval_secs: 60
 ```
 
@@ -993,9 +995,11 @@ export TARPI_GIT_TOKEN=your_token_here
 tarpi git-sync --once                  # check that authentication works
 ```
 
-If tarpi runs from a terminal, put the export in your shell profile. If a service or launcher starts it, set the variable there. The token reaches only the Git process, through a private helper. It is never written to the config, the repository or the command line. The helper sends `TARPI_GIT_USERNAME` if set, which defaults to `x-access-token`. On GitLab, `export TARPI_GIT_USERNAME=oauth2` is the usual HTTPS username.
+If tarpi runs from a terminal, put the export in your shell profile. If a service or launcher starts it, set the variable there. The token reaches only the Git process, through a private helper. It is never written to the config, the repository or the command line. The helper sends `TARPI_GIT_USERNAME` if set, which defaults to `x-access-token`. On GitLab, `export TARPI_GIT_USERNAME=oauth2` is the usual HTTPS username. With `auth: token`, credential helpers configured in Git (such as `credential.helper=store`, a credential cache, or a credential manager) are ignored, so stored credentials cannot override the token.
 
 **Using SSH instead.** Create a key with `ssh-keygen -t ed25519`, and add the `.pub` file to the host's SSH keys page. Then use an SSH remote, such as `git@github.com:you/tarpi-data.git`, with `auth: auto` or `auth: ssh`. `auth: ssh` never prompts for a password or passphrase, so use a key without a passphrase or one loaded in ssh-agent.
+
+`auth: token` and `auth: helper` require an `http(s)://` remote. `auth: ssh` requires an SSH remote (`user@host:path` or `ssh://...`). `auth: auto` accepts any remote. A mismatch is refused in `/config` and when Git sync starts.
 
 #### Automatic sync flow
 

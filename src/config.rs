@@ -763,6 +763,8 @@ sync:
   #   # Set false to store raw API keys in the repository (risky).
   #   clean_api_keys: true
   #   # auth: auto | ssh | token | helper (token read from environment)
+  #   # auto accepts any remote; ssh needs user@host:path or ssh://;
+  #   # token and helper need an http(s) remote.
   #   auth: auto
   #   # token_env: TARPI_GIT_TOKEN
   #   # Background auto-sync interval; 0 disables the timer.
@@ -1435,6 +1437,11 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
                 g.auth
             );
         }
+        if let Some(remote) = &g.remote {
+            if let Err(e) = validate_git_remote_auth(remote.trim(), &g.auth) {
+                bail!("{}: {e}", yaml.display());
+            }
+        }
         if let Some(env) = &g.token_env {
             if env.trim().is_empty() || env.chars().any(char::is_whitespace) {
                 bail!(
@@ -1491,6 +1498,100 @@ fn valid_git_path(s: &str) -> bool {
         && !s.contains(['\\', '\0'])
         && !s.chars().any(char::is_control)
         && s.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitRemoteKind {
+    Http,
+    Ssh,
+    Git,
+    File,
+    Local,
+    Other,
+}
+
+impl GitRemoteKind {
+    fn label(self) -> &'static str {
+        match self {
+            GitRemoteKind::Http => "HTTP(S)",
+            GitRemoteKind::Ssh => "SSH",
+            GitRemoteKind::Git => "git://",
+            GitRemoteKind::File => "file://",
+            GitRemoteKind::Local => "local path",
+            GitRemoteKind::Other => "non-HTTP(S)",
+        }
+    }
+}
+
+/// Classify a Git remote URL the way Git transports do: scheme URLs,
+/// scp-like `[user@]host:path`, or a local path.
+fn git_remote_kind(remote: &str) -> GitRemoteKind {
+    let r = remote.trim();
+    if let Some((scheme, _rest)) = r.split_once("://") {
+        return match scheme.to_ascii_lowercase().as_str() {
+            "http" | "https" => GitRemoteKind::Http,
+            "ssh" | "git+ssh" | "ssh+git" => GitRemoteKind::Ssh,
+            "git" => GitRemoteKind::Git,
+            "file" => GitRemoteKind::File,
+            _ => GitRemoteKind::Other,
+        };
+    }
+    if r.starts_with('/')
+        || r.starts_with("./")
+        || r.starts_with("../")
+        || r.starts_with('\\')
+        || r.starts_with(".\\")
+        || r.starts_with("..\\")
+    {
+        return GitRemoteKind::Local;
+    }
+    let Some(colon) = r.find(':') else {
+        return GitRemoteKind::Local;
+    };
+    let before = &r[..colon];
+    let after = &r[colon + 1..];
+    // Windows drive paths (`C:\repo`, `C:/repo`) are local, not scp-like.
+    let dos_drive = before.len() == 1
+        && before.as_bytes()[0].is_ascii_alphabetic()
+        && (after.starts_with('\\') || after.starts_with('/'));
+    let slash_before_colon = r.find('/').is_some_and(|slash| slash < colon);
+    // `ext::command` is a Git remote-helper address, not scp-like.
+    let helper_syntax = after.starts_with(':');
+    if !before.is_empty() && !dos_drive && !slash_before_colon && !helper_syntax {
+        return GitRemoteKind::Ssh;
+    }
+    GitRemoteKind::Local
+}
+
+/// Check that the configured authentication mode matches the remote
+/// transport. `auto` works with anything; `token` and `helper` are HTTP(S)
+/// only; `ssh` requires an SSH remote.
+pub(crate) fn validate_git_remote_auth(remote: &str, auth: &str) -> Result<()> {
+    let kind = git_remote_kind(remote);
+    match auth {
+        "auto" => Ok(()),
+        "token" | "helper" => {
+            if kind == GitRemoteKind::Http {
+                Ok(())
+            } else {
+                bail!(
+                    "sync.git.auth: `{auth}` requires an http(s) remote URL, got {} remote `{remote}`",
+                    kind.label()
+                )
+            }
+        }
+        "ssh" => {
+            if kind == GitRemoteKind::Ssh {
+                Ok(())
+            } else {
+                bail!(
+                    "sync.git.auth: `ssh` requires an SSH remote (user@host:path or ssh://...), got {} remote `{remote}`",
+                    kind.label()
+                )
+            }
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Lightweight live status for the `/config` header.
@@ -2076,7 +2177,7 @@ mod tests {
     #[test]
     fn nested_sync_providers_use_selector_and_git_defaults() {
         let cfg = parse_text(
-            "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: git@github.com:me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    items: [chat, api, formatting, system, config, preset]\n    auth: token\n    token_env: MY_TOKEN\n    interval_secs: 0\n",
+            "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: https://github.com/me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    items: [chat, api, formatting, system, config, preset]\n    auth: token\n    token_env: MY_TOKEN\n    interval_secs: 0\n",
         )
         .unwrap();
         let s = cfg.sync();
@@ -2087,7 +2188,7 @@ mod tests {
         assert_eq!(s.offer().names(), vec!["chat", "system"]);
         assert_eq!(
             s.git.remote.as_deref(),
-            Some("git@github.com:me/tarpi-data.git")
+            Some("https://github.com/me/tarpi-data.git")
         );
         assert_eq!(s.git.branch, "data");
         assert_eq!(s.git.path.as_deref(), Some("tarpi/data"));
@@ -2168,6 +2269,62 @@ mod tests {
             parse_text("sync:\n  serve_url: x\n  git:\n    remote: y\n").unwrap_err()
         );
         assert!(err.contains("cannot be mixed"), "{err}");
+    }
+
+    #[test]
+    fn git_auth_must_match_remote_transport() {
+        let parse_git = |remote: &str, auth: &str| {
+            parse_text(&format!(
+                "sync:\n  git:\n    remote: {remote}\n    auth: {auth}\n"
+            ))
+        };
+        for (remote, auth) in [
+            ("https://github.com/me/r.git", "token"),
+            ("http://git.example/r.git", "token"),
+            ("https://github.com/me/r.git", "helper"),
+            ("git@github.com:me/r.git", "ssh"),
+            ("ssh://git@github.com/me/r.git", "ssh"),
+            ("git+ssh://git@github.com/me/r.git", "ssh"),
+            ("https://github.com/me/r.git", "auto"),
+            ("git@github.com:me/r.git", "auto"),
+            ("file:///tmp/r.git", "auto"),
+            ("/tmp/r.git", "auto"),
+            ("git://github.com/me/r.git", "auto"),
+        ] {
+            parse_git(remote, auth)
+                .unwrap_or_else(|e| panic!("{remote} with auth {auth} should be valid: {e}"));
+        }
+        for (remote, auth, needle) in [
+            (
+                "git@github.com:me/r.git",
+                "token",
+                "requires an http(s) remote",
+            ),
+            (
+                "ssh://git@github.com/me/r.git",
+                "token",
+                "requires an http(s) remote",
+            ),
+            ("/tmp/r.git", "token", "requires an http(s) remote"),
+            ("file:///tmp/r.git", "token", "requires an http(s) remote"),
+            (
+                "git@github.com:me/r.git",
+                "helper",
+                "requires an http(s) remote",
+            ),
+            (
+                "https://github.com/me/r.git",
+                "ssh",
+                "requires an SSH remote",
+            ),
+            ("file:///tmp/r.git", "ssh", "requires an SSH remote"),
+            ("/tmp/r.git", "ssh", "requires an SSH remote"),
+            ("git://github.com/me/r.git", "ssh", "requires an SSH remote"),
+        ] {
+            let err = parse_git(remote, auth).unwrap_err().to_string();
+            assert!(err.contains("sync.git.auth"), "{remote}/{auth}: {err}");
+            assert!(err.contains(needle), "{remote}/{auth}: {err}");
+        }
     }
 
     #[test]
