@@ -1055,7 +1055,8 @@ fn row_line(t: &Tui, idx: usize, width: usize, label_w: usize) -> Line<'static> 
                 }
                 _ if fd.key == "preset_display"
                     || fd.key == "thinking_display"
-                    || fd.key == "markup_render" =>
+                    || fd.key == "markup_render"
+                    || fd.key == "image_render" =>
                 {
                     // Stepped selectors, shown like the lorebook editor's
                     // pick rows: `‹ value ›` (arrows step, Enter steps —
@@ -2762,6 +2763,26 @@ mod tests {
         assert_eq!(t.fmt.get(md), json!("raw"));
         t.adjust(1);
         assert_eq!(t.fmt.get(md), json!("render"), "wraps around");
+        select(&mut t, "image_render");
+        assert!(
+            shown(&t).contains("\u{2039} render \u{203a}"),
+            "{}",
+            shown(&t)
+        );
+        let img = FIELDS.iter().find(|f| f.key == "image_render").unwrap();
+        assert_eq!(img.label, "Image rendering");
+        t.adjust(1);
+        assert_eq!(t.fmt.get(img), json!("text"));
+        t.adjust(1);
+        assert_eq!(t.fmt.get(img), json!("hide"));
+        t.adjust(1);
+        assert_eq!(t.fmt.get(img), json!("render"), "wraps around");
+        let md_pos = FIELDS
+            .iter()
+            .position(|f| f.key == "markup_render")
+            .unwrap();
+        let img_pos = FIELDS.iter().position(|f| f.key == "image_render").unwrap();
+        assert_eq!(img_pos, md_pos + 1, "Image rendering sits below markup");
         assert!(FIELDS.iter().all(|f| f.key != "hide_markup"));
     }
 

@@ -56,6 +56,41 @@ impl MarkupMode {
     }
 }
 
+/// How embedded images are shown in chat messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ImageRenderMode {
+    /// Load and draw the image.
+    #[default]
+    Render,
+    /// Show `[Image]` without loading the image.
+    Text,
+    /// Show nothing and do not load the image.
+    Hide,
+}
+
+impl ImageRenderMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ImageRenderMode::Render => "render",
+            ImageRenderMode::Text => "text",
+            ImageRenderMode::Hide => "hide",
+        }
+    }
+
+    /// Read a stored value generously; unknown values mean `render`.
+    pub fn from_setting(s: &str) -> ImageRenderMode {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "text" => ImageRenderMode::Text,
+            "hide" | "hidden" => ImageRenderMode::Hide,
+            _ => ImageRenderMode::Render,
+        }
+    }
+
+    pub fn options() -> &'static [&'static str] {
+        &["render", "text", "hide"]
+    }
+}
+
 /// A rendered message: styled lines plus the image elements that appeared in
 /// them in document order (each replaced by an [`inlineimg::IMAGE_MARKER`]
 /// line in `lines`).
@@ -98,8 +133,18 @@ pub fn render(text: &str, mode: MarkupMode) -> Vec<Vec<StyledChar>> {
 
 /// Render one message's text into styled lines and image specs.
 pub fn render_document(text: &str, mode: MarkupMode) -> RenderDoc {
+    render_document_with_image_mode(text, mode, ImageRenderMode::Render)
+}
+
+/// Render one message with an explicit image display mode. `text` and `hide`
+/// never emit image specs or markers, so the image is never loaded.
+pub fn render_document_with_image_mode(
+    text: &str,
+    mode: MarkupMode,
+    image_mode: ImageRenderMode,
+) -> RenderDoc {
     match mode {
-        MarkupMode::Render => render_rich_doc(text),
+        MarkupMode::Render => render_rich_doc(text, image_mode),
         MarkupMode::Strip => RenderDoc {
             lines: render_raw(&crate::ui::strip_markup(text)),
             images: Vec::new(),
@@ -156,18 +201,20 @@ pub fn render_plain(text: &str, mode: MarkupMode) -> String {
 struct RenderCtx {
     images: Vec<ImageSpec>,
     allow_images: bool,
+    image_mode: ImageRenderMode,
 }
 
 impl RenderCtx {
-    fn new() -> RenderCtx {
+    fn new(image_mode: ImageRenderMode) -> RenderCtx {
         RenderCtx {
             images: Vec::new(),
             allow_images: true,
+            image_mode,
         }
     }
 
     fn emit_image(&mut self, el: &scraper::node::Element) -> Option<ImageSpec> {
-        if !self.allow_images {
+        if !self.allow_images || self.image_mode != ImageRenderMode::Render {
             return None;
         }
         let src = el.attr("src").map(str::trim).filter(|s| !s.is_empty())?;
@@ -530,7 +577,7 @@ fn html_tag_end(chars: &[char], start: usize) -> Option<usize> {
     None
 }
 
-fn render_rich_doc(text: &str) -> RenderDoc {
+fn render_rich_doc(text: &str, image_mode: ImageRenderMode) -> RenderDoc {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -543,7 +590,7 @@ fn render_rich_doc(text: &str) -> RenderDoc {
 
     let document = Html::parse_fragment(&html);
     let theme = theme::current();
-    let mut ctx = RenderCtx::new();
+    let mut ctx = RenderCtx::new(image_mode);
     let mut lines = render_blocks(
         document.tree.root(),
         InlineStyle::default(),
@@ -1006,19 +1053,29 @@ impl<'a> InlineWriter<'a> {
                         self.after_tag = true;
                     }
                     "img" => {
-                        if let Some(_spec) = self.ctx.emit_image(el) {
-                            self.flush_before_block();
-                            let marker_style = self.prose_style(style);
-                            self.lines
-                                .push(vec![(inlineimg::IMAGE_MARKER, marker_style)]);
-                            self.after_tag = true;
-                        } else {
-                            let alt = el
-                                .attr("alt")
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or("image");
-                            self.after_tag = true;
-                            self.text(&format!("[{alt}]"), style);
+                        let image_mode = self.ctx.image_mode;
+                        match image_mode {
+                            ImageRenderMode::Hide => {}
+                            ImageRenderMode::Text => {
+                                self.after_tag = true;
+                                self.text("[Image]", style);
+                            }
+                            ImageRenderMode::Render => {
+                                if let Some(_spec) = self.ctx.emit_image(el) {
+                                    self.flush_before_block();
+                                    let marker_style = self.prose_style(style);
+                                    self.lines
+                                        .push(vec![(inlineimg::IMAGE_MARKER, marker_style)]);
+                                    self.after_tag = true;
+                                } else {
+                                    let alt = el
+                                        .attr("alt")
+                                        .filter(|s| !s.trim().is_empty())
+                                        .unwrap_or("image");
+                                    self.after_tag = true;
+                                    self.text(&format!("[{alt}]"), style);
+                                }
+                            }
                         }
                     }
                     "input" => {
@@ -1204,26 +1261,32 @@ fn render_block_element(
         "hr" => vec![rule_line(theme)],
         "br" => vec![Vec::new()],
         "img" => {
-            if ctx.emit_image(el).is_some() {
-                let style = InlineStyle {
-                    bold: false,
-                    ..base_style
-                };
-                return vec![inlineimg::marker_line(char_style(
-                    &theme, style, false, false,
-                ))];
-            }
-            let alt = el
-                .attr("alt")
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("image");
             let style = InlineStyle {
                 bold: false,
                 ..base_style
             };
-            let mut w = InlineWriter::new(theme, ctx);
-            w.text(&format!("[{alt}]"), style);
-            w.finish()
+            match ctx.image_mode {
+                ImageRenderMode::Hide => Vec::new(),
+                ImageRenderMode::Text => {
+                    let mut w = InlineWriter::new(theme, ctx);
+                    w.text("[Image]", style);
+                    w.finish()
+                }
+                ImageRenderMode::Render => {
+                    if ctx.emit_image(el).is_some() {
+                        return vec![inlineimg::marker_line(char_style(
+                            &theme, style, false, false,
+                        ))];
+                    }
+                    let alt = el
+                        .attr("alt")
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("image");
+                    let mut w = InlineWriter::new(theme, ctx);
+                    w.text(&format!("[{alt}]"), style);
+                    w.finish()
+                }
+            }
         }
         "input" => {
             if el
@@ -1721,5 +1784,76 @@ mod tests {
             rows("<span title=\"*hi *\">x</span>", MarkupMode::Render),
             vec!["x"]
         );
+    }
+
+    #[test]
+    fn image_render_modes_show_text_or_hide_without_image_specs() {
+        let src = "data:image/png;base64,AAAA";
+        let md = format!("before\n\n![cat]({src})\n\nafter");
+        let html = format!("<p>a <img src=\"{src}\" alt=\"cat\" width=\"40\"> b</p>");
+
+        for input in [&md, &html] {
+            let doc =
+                render_document_with_image_mode(input, MarkupMode::Render, ImageRenderMode::Text);
+            assert!(
+                doc.images.is_empty(),
+                "text mode must not emit an image spec"
+            );
+            assert!(
+                !doc.lines.iter().any(|l| inlineimg::is_marker_line(l)),
+                "text mode must not emit an image marker"
+            );
+            let text: String = doc
+                .lines
+                .iter()
+                .flat_map(|l| l.iter().map(|(c, _)| *c))
+                .collect();
+            assert!(
+                text.contains("[Image]"),
+                "text mode shows [Image]: {text:?}"
+            );
+            assert!(!text.contains("cat"), "alt text is not used: {text:?}");
+            assert!(!text.contains(src), "source URL is not shown: {text:?}");
+
+            let doc =
+                render_document_with_image_mode(input, MarkupMode::Render, ImageRenderMode::Hide);
+            assert!(
+                doc.images.is_empty(),
+                "hide mode must not emit an image spec"
+            );
+            assert!(
+                !doc.lines.iter().any(|l| inlineimg::is_marker_line(l)),
+                "hide mode must not emit an image marker"
+            );
+            let text: String = doc
+                .lines
+                .iter()
+                .flat_map(|l| l.iter().map(|(c, _)| *c))
+                .collect();
+            assert!(!text.contains("[Image]"), "hide shows nothing: {text:?}");
+            assert!(!text.contains("cat"), "hide shows no alt text: {text:?}");
+            assert!(text.contains("before") || text.contains('a'), "{text:?}");
+        }
+
+        // Strip and raw keep their own markup handling; image mode does not
+        // override them.
+        let strip = render_document_with_image_mode(&md, MarkupMode::Strip, ImageRenderMode::Text);
+        assert!(strip.images.is_empty());
+        let strip_text: String = strip
+            .lines
+            .iter()
+            .flat_map(|l| l.iter().map(|(c, _)| *c))
+            .collect();
+        assert!(!strip_text.contains("[Image]"), "{strip_text:?}");
+        assert!(strip_text.contains("cat"), "{strip_text:?}");
+        let raw = render_document_with_image_mode(&md, MarkupMode::Raw, ImageRenderMode::Text);
+        assert!(raw.images.is_empty());
+        let raw_text: String = raw
+            .lines
+            .iter()
+            .flat_map(|l| l.iter().map(|(c, _)| *c))
+            .collect();
+        assert!(raw_text.contains("![cat]"), "{raw_text:?}");
+        assert!(!raw_text.contains("[Image]"), "{raw_text:?}");
     }
 }

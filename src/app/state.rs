@@ -624,6 +624,7 @@ pub(super) struct PendingCache {
     pub(super) job_id: u64,
     pub(super) width: usize,
     pub(super) mode: crate::markup::MarkupMode,
+    pub(super) image_mode: crate::markup::ImageRenderMode,
     pub(super) flipped: bool,
     /// The shown text at parse time; a later frame may reuse the parse
     /// while its shown text still starts with this (same reply, grown).

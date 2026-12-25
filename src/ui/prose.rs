@@ -168,6 +168,7 @@ pub fn message_lines(
         _highlight,
         sep,
         crate::markup::MarkupMode::Render,
+        crate::markup::ImageRenderMode::Render,
         &[],
         true,
     )
@@ -178,6 +179,7 @@ pub fn message_lines(
 /// terminal graphics protocol. `mid` lines (a thinking block) sit between
 /// the header and the body.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn message_lines_with_images(
     is_user: bool,
     name: &str,
@@ -191,14 +193,48 @@ pub fn message_lines_with_images(
     mode: crate::markup::MarkupMode,
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
+    message_lines_with_image_mode(
+        is_user,
+        name,
+        text,
+        width,
+        swipe,
+        branch,
+        streaming,
+        highlight,
+        sep,
+        mode,
+        crate::markup::ImageRenderMode::Render,
+        mid,
+    )
+}
+
+/// [`message_lines_with_images`] with an explicit image display mode.
+#[allow(clippy::too_many_arguments)]
+pub fn message_lines_with_image_mode(
+    is_user: bool,
+    name: &str,
+    text: &str,
+    width: usize,
+    swipe: Option<(usize, usize)>,
+    branch: Option<(usize, usize)>,
+    streaming: bool,
+    highlight: bool,
+    sep: Option<char>,
+    mode: crate::markup::MarkupMode,
+    image_mode: crate::markup::ImageRenderMode,
+    mid: &[Line<'static>],
+) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     message_lines_inner(
-        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, mid, true,
+        is_user, name, text, width, swipe, branch, streaming, highlight, sep, mode, image_mode,
+        mid, true,
     )
 }
 
 /// A continuation of the same assistant turn after tool results: no repeated
 /// speaker header, just the thinking block and prose (aligned like a normal
 /// message body).
+#[allow(dead_code)]
 pub fn continuation_lines_with_images(
     text: &str,
     width: usize,
@@ -207,8 +243,29 @@ pub fn continuation_lines_with_images(
     mode: crate::markup::MarkupMode,
     mid: &[Line<'static>],
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
+    continuation_lines_with_image_mode(
+        text,
+        width,
+        streaming,
+        sep,
+        mode,
+        crate::markup::ImageRenderMode::Render,
+        mid,
+    )
+}
+
+/// [`continuation_lines_with_images`] with an explicit image display mode.
+pub fn continuation_lines_with_image_mode(
+    text: &str,
+    width: usize,
+    streaming: bool,
+    sep: Option<char>,
+    mode: crate::markup::MarkupMode,
+    image_mode: crate::markup::ImageRenderMode,
+    mid: &[Line<'static>],
+) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
     message_lines_inner(
-        false, "", text, width, None, None, streaming, false, sep, mode, mid, false,
+        false, "", text, width, None, None, streaming, false, sep, mode, image_mode, mid, false,
     )
 }
 
@@ -581,6 +638,7 @@ fn message_lines_inner(
     _highlight: bool,
     _sep: Option<char>,
     mode: crate::markup::MarkupMode,
+    image_mode: crate::markup::ImageRenderMode,
     mid: &[Line<'static>],
     show_header: bool,
 ) -> (Vec<Line<'static>>, usize, Vec<crate::inlineimg::ImageSlot>) {
@@ -624,7 +682,7 @@ fn message_lines_inner(
             Span::styled("(empty message)".to_string(), dim),
         ]));
     } else {
-        let doc = crate::markup::render_document(text, mode);
+        let doc = crate::markup::render_document_with_image_mode(text, mode, image_mode);
         let paras = doc.lines;
         let mut images = doc.images.into_iter();
         let empty = paras.len() == 1 && paras[0].is_empty();

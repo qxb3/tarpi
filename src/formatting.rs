@@ -169,6 +169,8 @@ pub static FIELDS: &[Field] = &[
         "How reasoning (thinking) blocks are shown: hidden shows none, collapsed shows just the header (click it to expand), expanded shows all. Pick with \u{2190} / \u{2192}. Display only: this never changes what is sent to the model or whether it reasons (that is the Reasoning effort in /api)."),
     fld(Sec::Display, "markup_render", "HTML/Markdown rendering", Kind::Choice(&["render", "strip", "raw"]), "render",
         "How HTML and Markdown in chat messages are shown: render parses them into terminal styling (headings bold, emphasis, lists, quotes, code, tables, links, <details> dimmed, <font color> colours); strip removes the markup and hides markup blocks (HTML comments, <details>/tracker panels, style/script); raw shows the text exactly as written. Display only — the stored message is unchanged, and editing a message always shows the raw markup. Preset display transforms run only in render mode."),
+    fld(Sec::Display, "image_render", "Image rendering", Kind::Choice(&["render", "text", "hide"]), "render",
+        "How images in chat messages are shown: render loads and draws them; text shows [Image] instead without loading them; hide shows nothing and does not load them. Only applies while HTML/Markdown rendering is render; strip and raw never render or load images. Display only — the stored message is unchanged."),
     fld(Sec::Display, "streaming_speed", "Streaming speed", Kind::Text, "0",
         "Streamed tokens per second shown while a reply streams in (one streamed piece is one token, as the server sends it). Left/Right step by 1 (Shift: 10), Enter types an exact number. 0 = as fast as it arrives. Display only: the reply itself is not slowed down; when the stream ends the rest still types out at this speed (Esc skips the wait)."),
 ];
@@ -970,6 +972,7 @@ pub struct FormattingConfig {
     pub preset_display: String,
     pub thinking_display: String,
     pub markup_render: String,
+    pub image_render: String,
     pub streaming_speed: String,
 }
 
@@ -1015,6 +1018,7 @@ impl Default for FormattingConfig {
             preset_display: "native".to_string(),
             thinking_display: "collapsed".to_string(),
             markup_render: "render".to_string(),
+            image_render: "render".to_string(),
             streaming_speed: "0".to_string(),
         }
     }
@@ -1072,6 +1076,7 @@ impl FormattingConfig {
             "preset_display" => json!(self.preset_display),
             "thinking_display" => json!(self.thinking_display),
             "markup_render" => json!(self.markup_render),
+            "image_render" => json!(self.image_render),
             "streaming_speed" => json!(self.streaming_speed),
             _ => Value::Null,
         }
@@ -1123,6 +1128,7 @@ impl FormattingConfig {
             "preset_display" => self.preset_display = s(),
             "thinking_display" => self.thinking_display = s(),
             "markup_render" => self.markup_render = s(),
+            "image_render" => self.image_render = s(),
             "streaming_speed" => self.streaming_speed = s(),
             _ => {}
         }
@@ -1203,6 +1209,7 @@ impl FormattingConfig {
             pin_examples: self.examples == "always include",
             strip_examples: self.examples == "never include",
             markup_render: crate::markup::MarkupMode::from_setting(&self.markup_render),
+            image_render: crate::markup::ImageRenderMode::from_setting(&self.image_render),
             always_force_name2: self.always_force_name2,
             prefer_character_prompt: true,
             prefer_character_jailbreak: true,
@@ -1755,6 +1762,26 @@ mod tests {
         let saved = serde_yaml::to_string(&on.normalized()).unwrap();
         assert!(!saved.contains("hide_markup"), "{saved}");
         assert!(saved.contains("markup_render: strip"), "{saved}");
+    }
+
+    #[test]
+    fn image_render_defaults_to_render_and_round_trips() {
+        let mut f = Formatting::default();
+        assert_eq!(f.get(field("image_render")), json!("render"));
+        f.set(field("image_render"), json!("text"));
+        let mut s = json!({});
+        f.apply(&mut s);
+        assert_eq!(s["power_user"]["image_render"], json!("text"));
+        let saved = serde_yaml::to_string(&f.normalized()).unwrap();
+        assert!(saved.contains("image_render: text"), "{saved}");
+        let back: Formatting = serde_yaml::from_str(&saved).unwrap();
+        assert_eq!(back.get(field("image_render")), json!("text"));
+        // Hand-edited files coerce via the Choice options; unknown values
+        // fall back to render.
+        let hidden: Formatting = serde_yaml::from_str("display:\n  image_render: hide\n").unwrap();
+        assert_eq!(hidden.get(field("image_render")), json!("hide"));
+        let bad: Formatting = serde_yaml::from_str("display:\n  image_render: nope\n").unwrap();
+        assert_eq!(bad.get(field("image_render")), json!("render"));
     }
 
     #[test]

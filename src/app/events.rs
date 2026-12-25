@@ -996,6 +996,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn image_render_modes_switch_text_and_hide_in_chat() {
+        use crate::markup::{ImageRenderMode, MarkupMode};
+        let mut a = app();
+        a.chat_session.preset = None;
+        a.chat_session.regex_engine =
+            std::sync::Arc::new(crate::regexscript::RegexEngine::default());
+        let src = "data:image/png;base64,AAAA";
+        let raw = format!("before ![cat]({src}) after");
+        a.chat_session
+            .chat
+            .push_message(chat::assistant_message("Al", &raw, "m", "t", "t"));
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Render);
+
+        a.runtime
+            .config
+            .edit_power_user(|p| p.image_render = ImageRenderMode::Text);
+        let text = lines_text(&a.build_lines(80));
+        assert!(text.contains("[Image]"), "text mode: {text}");
+        assert!(!text.contains("cat"), "text mode hides alt: {text}");
+        assert!(
+            text.contains("before") && text.contains("after"),
+            "text mode keeps surrounding words: {text}"
+        );
+
+        a.runtime
+            .config
+            .edit_power_user(|p| p.image_render = ImageRenderMode::Hide);
+        let text = lines_text(&a.build_lines(80));
+        assert!(!text.contains("[Image]"), "hide mode: {text}");
+        assert!(!text.contains("cat"), "hide mode hides alt: {text}");
+        assert!(text.contains("before") && text.contains("after"), "{text}");
+
+        // HTML/Markdown mode wins over the image setting.
+        a.runtime
+            .config
+            .edit_power_user(|p| p.markup_render = MarkupMode::Strip);
+        let text = lines_text(&a.build_lines(80));
+        assert!(
+            !text.contains("[Image]"),
+            "strip ignores image text mode: {text}"
+        );
+        assert!(
+            text.contains("cat"),
+            "strip keeps stripped alt text: {text}"
+        );
+    }
+
+    #[tokio::test]
     async fn thinking_flips_while_streaming_and_sticks_after() {
         let mut a = app();
         let mut p = crate::preset::Preset::default();

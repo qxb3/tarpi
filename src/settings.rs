@@ -174,6 +174,9 @@ pub struct PowerUser {
     /// How HTML/Markdown markup is shown in the chat: `render` (default),
     /// `strip` or `raw`. Legacy `hide_markup: true` reads as `strip`.
     pub markup_render: crate::markup::MarkupMode,
+    /// How embedded images are shown: `render` (default), `text` (`[Image]`)
+    /// or `hide`. Applies when `markup_render` is `render`.
+    pub image_render: crate::markup::ImageRenderMode,
     /// Add `Char:` before a reply. `context.always_force_name2` wins when it
     /// is set; `power_user.always_force_name2` is the fallback, and true is
     /// the default when neither exists.
@@ -235,6 +238,7 @@ impl PowerUser {
                     crate::markup::MarkupMode::Render
                 }
             },
+            image_render: crate::markup::ImageRenderMode::from_setting(&jstr(pu, "image_render")),
             always_force_name2: jbool(
                 ctx,
                 "always_force_name2",
@@ -679,6 +683,7 @@ mod tests {
         assert!(!pu.pin_examples);
         assert!(!pu.strip_examples);
         assert_eq!(pu.markup_render, crate::markup::MarkupMode::Render);
+        assert_eq!(pu.image_render, crate::markup::ImageRenderMode::Render);
         // No `always_force_name2` anywhere means "add the name".
         assert!(pu.always_force_name2);
 
@@ -732,6 +737,27 @@ mod tests {
             power_user(&json!({"power_user": {"hide_markup": true, "markup_render": "raw"}}))
                 .markup_render,
             MarkupMode::Raw
+        );
+    }
+
+    #[test]
+    fn image_render_reads_modes() {
+        use crate::markup::ImageRenderMode;
+        assert_eq!(
+            power_user(&json!({"power_user": {"image_render": "text"}})).image_render,
+            ImageRenderMode::Text
+        );
+        assert_eq!(
+            power_user(&json!({"power_user": {"image_render": "hide"}})).image_render,
+            ImageRenderMode::Hide
+        );
+        assert_eq!(
+            power_user(&json!({"power_user": {"image_render": "render"}})).image_render,
+            ImageRenderMode::Render
+        );
+        assert_eq!(
+            power_user(&json!({"power_user": {"image_render": "bogus"}})).image_render,
+            ImageRenderMode::Render
         );
     }
 

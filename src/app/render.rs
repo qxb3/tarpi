@@ -163,6 +163,12 @@ impl App {
         }
     }
 
+    /// How embedded images are shown (`image_render` in `/formatting`
+    /// Display): `render`, `text` (`[Image]`) or `hide`.
+    fn image_mode(&self) -> crate::markup::ImageRenderMode {
+        self.runtime.config.power_user().image_render
+    }
+
     /// Dimmed "thinking" lines for a reply's stored/streaming reasoning:
     /// a one-line `▸ thinking…` header when collapsed (the formatting
     /// default, or flipped by clicking the block), the header plus the
@@ -269,6 +275,7 @@ impl App {
         let editing_idx = self.chat_session.editing.as_ref().map(|e| e.idx);
         let count = self.chat_session.chat.messages().len();
         let mode = self.markup_mode();
+        let image_mode = self.image_mode();
         // RP-preset display transforms run only on a cache miss below
         // (they need `&mut self` for the cache while the loop borrows the
         // messages); raw/strip modes show the stored text itself.
@@ -405,6 +412,7 @@ impl App {
             sep.hash(&mut key_h);
             msg_mode.as_str().hash(&mut key_h);
             mode.as_str().hash(&mut key_h);
+            image_mode.as_str().hash(&mut key_h);
             self.thinking_mode().hash(&mut key_h);
             render.is_toggled(idx).hash(&mut key_h);
             self.runtime.revisions.preset_rev().hash(&mut key_h);
@@ -448,13 +456,13 @@ impl App {
                             &self.chat_session.character.name,
                         );
                         let (prose, prose_header, prose_slots) = if continuation {
-                            ui::continuation_lines_with_images(
-                                &text, width, false, sep, msg_mode, &reasoning,
+                            ui::continuation_lines_with_image_mode(
+                                &text, width, false, sep, msg_mode, image_mode, &reasoning,
                             )
                         } else {
-                            ui::message_lines_with_images(
+                            ui::message_lines_with_image_mode(
                                 false, msg_name, &text, width, swipe, branch, false, false, sep,
-                                msg_mode, &reasoning,
+                                msg_mode, image_mode, &reasoning,
                             )
                         };
                         header_len = prose_header;
@@ -547,13 +555,13 @@ impl App {
             };
             let reasoning_len = reasoning.len();
             let (mlines, header_len, slots) = if continuation {
-                ui::continuation_lines_with_images(
-                    &text, width, continuing, sep, msg_mode, &reasoning,
+                ui::continuation_lines_with_image_mode(
+                    &text, width, continuing, sep, msg_mode, image_mode, &reasoning,
                 )
             } else {
-                ui::message_lines_with_images(
+                ui::message_lines_with_image_mode(
                     is_user, msg_name, &text, width, swipe, branch, continuing, editing, sep,
-                    msg_mode, &reasoning,
+                    msg_mode, image_mode, &reasoning,
                 )
             };
             let cached = std::sync::Arc::new(CachedMessage {
@@ -601,6 +609,7 @@ impl App {
                     c.job_id == job_id
                         && c.width == width
                         && c.mode == mode
+                        && c.image_mode == image_mode
                         && c.flipped == flipped
                         && shown.starts_with(&c.shown_prefix)
                         && c.at.elapsed() < super::state::PENDING_PARSE_THROTTLE
@@ -648,7 +657,7 @@ impl App {
                     let text = raw_text.as_str();
                     let mid = self.reasoning_lines(render, None, &p.reasoning, width);
                     let mid_len = mid.len();
-                    let (mlines, header_len, image_slots) = ui::message_lines_with_images(
+                    let (mlines, header_len, image_slots) = ui::message_lines_with_image_mode(
                         false,
                         &self.chat_session.character.name,
                         text,
@@ -663,6 +672,7 @@ impl App {
                         // lands as the last message).
                         self.chat_session.msg_sep,
                         mode,
+                        image_mode,
                         &mid,
                     );
                     if mid_len > 0 {
@@ -680,6 +690,7 @@ impl App {
                             job_id,
                             width,
                             mode,
+                            image_mode,
                             flipped,
                             shown_prefix: p.shown_text().to_string(),
                             at: std::time::Instant::now(),
