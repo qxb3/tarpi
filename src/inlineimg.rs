@@ -25,7 +25,7 @@ use image::{imageops::FilterType, RgbImage};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use crate::imgproto::{self, Proto};
+use crate::imgproto::{self, Proto, SourceRect};
 
 /// Standalone line marker used between the markup parser and the chat
 /// layout; it is never shown on screen.
@@ -85,6 +85,9 @@ pub struct ImageSlot {
 pub struct ImagePlacement {
     pub rect: Rect,
     pub key: String,
+    /// Set when the viewport clips the picture: `(first visible row,
+    /// total rows)`. The terminal draws only that source slice.
+    pub crop: Option<(u16, u16)>,
 }
 
 /// A visible inline picture's clickable screen rectangle.
@@ -176,6 +179,7 @@ struct EscapeKey {
     cw: u32,
     ch: u32,
     placement: u32,
+    source: Option<SourceRect>,
 }
 
 type BlockCache = VecDeque<(SizeKey, Arc<Vec<Vec<(Color, Color)>>>)>;
@@ -247,7 +251,11 @@ impl LoadedImage {
         let small = if (pw, ph) == (iw, ih) {
             self.rgb.clone()
         } else {
-            image::imageops::resize(&self.rgb, pw, ph, FilterType::Triangle)
+            // Dispatch through DynamicImage so the generic resize code is
+            // monomorphized in the image crate (optimized in debug builds).
+            image::DynamicImage::ImageRgb8(self.rgb.clone())
+                .resize(pw, ph, FilterType::Triangle)
+                .into_rgb8()
         };
         let (out_w, out_h, canvas) = if key.center {
             let mut sq = RgbImage::new(key.max_pw, key.max_ph);
@@ -319,14 +327,35 @@ impl LoadedImage {
         data
     }
 
+    /// Pixel slice of a stored picture when only `visible_rows` starting at
+    /// `crop.0` (out of `crop.1` total rows) are on screen.
+    fn source_rect(&self, crop: Option<(u16, u16)>, visible_rows: u16) -> Option<SourceRect> {
+        let (top, total_rows) = crop?;
+        let total = total_rows.max(1);
+        let top = top.min(total);
+        let bottom = top.saturating_add(visible_rows.min(total - top));
+        if top == 0 && bottom == total {
+            return None;
+        }
+        let (iw, ih) = self.rgb.dimensions();
+        let total = total as u64;
+        let y = (top as u64 * ih as u64 / total) as u32;
+        let y2 = (bottom as u64 * ih as u64 / total) as u32;
+        let y = y.min(ih.saturating_sub(1));
+        let h = y2.saturating_sub(y).max(1).min(ih - y);
+        Some(SourceRect { x: 0, y, w: iw, h })
+    }
+
     fn escape_payload(
         &self,
         proto: Proto,
         cols: u16,
         rows: u16,
         placement_id: u32,
+        crop: Option<(u16, u16)>,
     ) -> Arc<Vec<u8>> {
         let (cw, ch) = imgproto::cell_px();
+        let source = self.source_rect(crop, rows);
         let (cw_bits, ch_bits) = (cw.to_bits(), ch.to_bits());
         let key = EscapeKey {
             proto: proto as u8,
@@ -339,6 +368,7 @@ impl LoadedImage {
             } else {
                 0
             },
+            source,
         };
         if let Some(cached) = self
             .escapes
@@ -355,15 +385,57 @@ impl LoadedImage {
         } else {
             None
         };
-        let payload = Arc::new(imgproto::payload(
-            proto,
-            &self.png,
-            &self.rgb,
-            cols,
-            rows,
-            (cw, ch),
-            kitty_ids,
-        ));
+        let payload = Arc::new(if let Some(src) = source {
+            if proto == Proto::Kitty {
+                // Kitty crops at display time from the transmitted PNG.
+                imgproto::payload_region(
+                    proto,
+                    &self.png,
+                    &self.rgb,
+                    cols,
+                    rows,
+                    (cw, ch),
+                    kitty_ids,
+                    Some(src),
+                )
+            } else {
+                // iTerm2 / Sixel have no source rectangle: crop the small
+                // stored RGB image first (and re-encode PNG for iTerm2).
+                let cropped =
+                    image::imageops::crop_imm(&self.rgb, src.x, src.y, src.w, src.h).to_image();
+                let cropped_png = if proto == Proto::Iterm {
+                    encode_rgb_png(&cropped)
+                } else {
+                    Vec::new()
+                };
+                let png: &[u8] = if proto == Proto::Iterm {
+                    &cropped_png
+                } else {
+                    &self.png
+                };
+                imgproto::payload_region(
+                    proto,
+                    png,
+                    &cropped,
+                    cols,
+                    rows,
+                    (cw, ch),
+                    kitty_ids,
+                    None,
+                )
+            }
+        } else {
+            imgproto::payload_region(
+                proto,
+                &self.png,
+                &self.rgb,
+                cols,
+                rows,
+                (cw, ch),
+                kitty_ids,
+                None,
+            )
+        });
         let mut cache = self.escapes.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= MAX_SIZES_PER_IMAGE {
             cache.pop_front();
@@ -375,14 +447,33 @@ impl LoadedImage {
     /// Escape bytes that place this picture at `rect` (cursor move included),
     /// cached per protocol/size.
     pub fn escape_at(&self, proto: Proto, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
+        self.escape_at_region(proto, rect, placement_id, None)
+    }
+
+    /// Like [`Self::escape_at`], drawing only the visible source slice when
+    /// the viewport clips the picture.
+    pub fn escape_at_region(
+        &self,
+        proto: Proto,
+        rect: Rect,
+        placement_id: u32,
+        crop: Option<(u16, u16)>,
+    ) -> Option<Vec<u8>> {
         if proto == Proto::Blocks || rect.width == 0 || rect.height == 0 {
             return None;
         }
-        let payload = self.escape_payload(proto, rect.width, rect.height, placement_id);
+        let payload = self.escape_payload(proto, rect.width, rect.height, placement_id, crop);
         let mut out = format!("\x1b[{};{}H", rect.y + 1, rect.x + 1).into_bytes();
         out.extend_from_slice(&payload);
         Some(out)
     }
+}
+
+fn encode_rgb_png(rgb: &RgbImage) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = image::DynamicImage::ImageRgb8(rgb.clone())
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png);
+    out
 }
 
 fn image_id(key: &str) -> u32 {
@@ -538,7 +629,8 @@ pub fn render_block(spec: &ImageSpec, max_cols: usize, max_rows: usize) -> Block
                 }
             }
         },
-        Status::Loading | Status::Failed => BlockRender::Text(format!("[{}]", spec.label())),
+        Status::Loading => BlockRender::Text(format!("[{} loading\u{2026}]", spec.label())),
+        Status::Failed => BlockRender::Text(format!("[{}]", spec.label())),
     }
 }
 
@@ -582,21 +674,33 @@ pub fn kitty_transmit_for(key: &str) -> Option<Arc<Vec<u8>>> {
 
 /// Tiny Kitty placement command for an already-uploaded picture.
 pub fn kitty_place_for(key: &str, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
+    kitty_place_region_for(key, rect, placement_id, None)
+}
+
+/// Kitty placement for the visible slice of an uploaded picture.
+pub fn kitty_place_region_for(
+    key: &str,
+    rect: Rect,
+    placement_id: u32,
+    crop: Option<(u16, u16)>,
+) -> Option<Vec<u8>> {
     let id = image_id(key);
     let reg = registry().read().unwrap_or_else(|e| e.into_inner());
     let entry = reg.entries.get(key)?.clone();
     drop(reg);
     let state = entry.state.lock().unwrap_or_else(|e| e.into_inner());
-    if !matches!(&*state, EntryState::Ready(_)) {
-        return None;
-    }
+    let source = match &*state {
+        EntryState::Ready(img) => img.source_rect(crop, rect.height),
+        _ => return None,
+    };
     drop(state);
     let mut out = format!("\x1b[{};{}H", rect.y + 1, rect.x + 1).into_bytes();
-    out.extend_from_slice(&imgproto::kitty_place(
+    out.extend_from_slice(&imgproto::kitty_place_region(
         rect.width,
         rect.height,
         id,
         placement_id.max(1),
+        source,
     ));
     Some(out)
 }
@@ -604,6 +708,17 @@ pub fn kitty_place_for(key: &str, rect: Rect, placement_id: u32) -> Option<Vec<u
 /// Escape bytes that place a ready picture at `rect` (cursor move included).
 /// `placement_id` keeps repeated copies of one picture apart under Kitty.
 pub fn escape_for(key: &str, proto: Proto, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
+    escape_region_for(key, proto, rect, placement_id, None)
+}
+
+/// Like [`escape_for`], drawing only the visible slice when clipped.
+pub fn escape_region_for(
+    key: &str,
+    proto: Proto,
+    rect: Rect,
+    placement_id: u32,
+    crop: Option<(u16, u16)>,
+) -> Option<Vec<u8>> {
     if proto == Proto::Blocks || rect.width == 0 || rect.height == 0 {
         return None;
     }
@@ -617,7 +732,7 @@ pub fn escape_for(key: &str, proto: Proto, rect: Rect, placement_id: u32) -> Opt
             _ => return None,
         }
     };
-    img.escape_at(proto, rect, placement_id)
+    img.escape_at_region(proto, rect, placement_id, crop)
 }
 
 fn is_remote(src: &str) -> bool {
@@ -766,7 +881,17 @@ fn decode_image(key: String, bytes: Vec<u8>) -> Result<LoadedImage, String> {
         let scale = (MAX_STORED_DIM as f32 / w as f32).min(MAX_STORED_DIM as f32 / h as f32);
         let nw = ((w as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
         let nh = ((h as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
-        image::imageops::resize(&rgb, nw, nh, FilterType::Triangle)
+        // Large downscales (common for generated art) use the sampling
+        // thumbnailer: much faster than a full convolution with virtually
+        // identical results at this scale. Dispatch through DynamicImage so
+        // the generic resize code lives in the optimized image crate.
+        let factor = (w as f32 / nw as f32).max(h as f32 / nh as f32);
+        let dynimg = image::DynamicImage::ImageRgb8(rgb);
+        if factor >= 2.0 {
+            dynimg.thumbnail(nw, nh).into_rgb8()
+        } else {
+            dynimg.resize(nw, nh, FilterType::Triangle).into_rgb8()
+        }
     } else {
         rgb
     };
@@ -937,6 +1062,12 @@ mod tests {
             alt: "broken".to_string(),
             ..Default::default()
         };
+        // First sight queues a background load and shows a loading label.
+        match render_block(&bad, 40, 20) {
+            BlockRender::Text(t) => assert_eq!(t, "[broken loading\u{2026}]"),
+            _ => panic!("pending image should show a loading label"),
+        }
+        complete(&bad.src, Err("bad image".to_string()));
         match render_block(&bad, 40, 20) {
             BlockRender::Text(t) => assert_eq!(t, "[broken]"),
             _ => panic!("bad image should fall back to alt text"),
@@ -965,6 +1096,28 @@ mod tests {
         assert!(escape_for(&src, Proto::Blocks, rect, 2).is_none());
         // Unknown keys never panic.
         assert!(escape_for("data:image/png;base64,unknown", Proto::Kitty, rect, 1).is_none());
+    }
+
+    #[test]
+    fn clipped_graphics_placements_use_only_the_visible_slice() {
+        let src = png_data_uri("crop");
+        load_now(&src);
+        let rect = Rect::new(1, 2, 6, 1);
+        let place =
+            String::from_utf8_lossy(&kitty_place_region_for(&src, rect, 3, Some((1, 2))).unwrap())
+                .to_string();
+        // Second half of a 2x2 picture: source y=1 h=1, displayed in 1 row.
+        assert!(place.contains(",p=3,x=0,y=1,w=2,h=1,c=6,r=1,"), "{place}");
+        // A fully visible crop stays a plain placement.
+        let full = String::from_utf8_lossy(
+            &kitty_place_region_for(&src, Rect::new(1, 2, 2, 2), 3, Some((0, 2))).unwrap(),
+        )
+        .to_string();
+        assert!(!full.contains("x="), "{full}");
+        for proto in [Proto::Iterm, Proto::Sixel] {
+            let esc = escape_region_for(&src, proto, rect, 2, Some((1, 2))).unwrap();
+            assert!(esc.starts_with(b"\x1b[3;2H"));
+        }
     }
 
     #[test]

@@ -13,6 +13,16 @@
 
 use image::{imageops::FilterType, RgbImage};
 
+/// A pixel rectangle of a source picture, used by Kitty to display only the
+/// visible part of a picture clipped by the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SourceRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
 /// How a picture reaches the screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Proto {
@@ -98,9 +108,25 @@ pub fn payload(
     cell: (f32, f32),
     kitty_ids: Option<(u32, u32)>,
 ) -> Vec<u8> {
+    payload_region(proto, png, rgb, cols, rows, cell, kitty_ids, None)
+}
+
+/// Like [`payload`], with an optional Kitty source rectangle (for pictures
+/// clipped by the viewport). Other protocols receive an already-cropped
+/// `png` / `rgb` instead.
+pub fn payload_region(
+    proto: Proto,
+    png: &[u8],
+    rgb: &RgbImage,
+    cols: u16,
+    rows: u16,
+    cell: (f32, f32),
+    kitty_ids: Option<(u32, u32)>,
+    kitty_source: Option<SourceRect>,
+) -> Vec<u8> {
     match proto {
         Proto::Blocks => Vec::new(),
-        Proto::Kitty => kitty(png, cols.max(1), rows.max(1), kitty_ids),
+        Proto::Kitty => kitty(png, cols.max(1), rows.max(1), kitty_ids, kitty_source),
         Proto::Iterm => iterm(png, cols.max(1), rows.max(1)),
         Proto::Sixel => {
             let (cw, ch) = if cell.0 > 0.0 && cell.1 > 0.0 {
@@ -122,7 +148,13 @@ pub fn payload(
     }
 }
 
-fn kitty(png: &[u8], cols: u16, rows: u16, ids: Option<(u32, u32)>) -> Vec<u8> {
+fn kitty(
+    png: &[u8],
+    cols: u16,
+    rows: u16,
+    ids: Option<(u32, u32)>,
+    source: Option<SourceRect>,
+) -> Vec<u8> {
     let data = crate::base64::encode(png);
     let mut out = Vec::with_capacity(data.len() + 128);
     let chunks: Vec<&[u8]> = data.as_bytes().chunks(4096).collect();
@@ -132,6 +164,11 @@ fn kitty(png: &[u8], cols: u16, rows: u16, ids: Option<(u32, u32)>) -> Vec<u8> {
         let more = if idx + 1 < total { 1 } else { 0 };
         if first {
             out.extend_from_slice(b"\x1b_Ga=T,f=100,");
+            if let Some(s) = source {
+                out.extend_from_slice(
+                    format!("x={},y={},w={},h={},", s.x, s.y, s.w, s.h).as_bytes(),
+                );
+            }
             if let Some((id, p)) = ids {
                 if id != 0 {
                     out.extend_from_slice(format!("i={id},p={p},").as_bytes());
@@ -169,8 +206,23 @@ pub fn kitty_transmit(png: &[u8], id: u32) -> Vec<u8> {
 
 /// Tiny Kitty placement command for an already-transmitted image.
 pub fn kitty_place(cols: u16, rows: u16, id: u32, placement: u32) -> Vec<u8> {
+    kitty_place_region(cols, rows, id, placement, None)
+}
+
+/// Kitty placement for a source rectangle of the transmitted image (used
+/// while the picture is clipped by the viewport).
+pub fn kitty_place_region(
+    cols: u16,
+    rows: u16,
+    id: u32,
+    placement: u32,
+    source: Option<SourceRect>,
+) -> Vec<u8> {
+    let source_keys = source
+        .map(|s| format!("x={},y={},w={},h={},", s.x, s.y, s.w, s.h))
+        .unwrap_or_default();
     format!(
-        "\x1b_Ga=p,i={id},p={placement},c={},r={},C=1,q=2\x1b\\",
+        "\x1b_Ga=p,i={id},p={placement},{source_keys}c={},r={},C=1,q=2\x1b\\",
         cols.max(1),
         rows.max(1)
     )

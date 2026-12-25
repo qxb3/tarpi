@@ -718,9 +718,12 @@ async fn run_tui(
                         // Remove old placements without freeing image data.
                         bytes.extend_from_slice(b"\x1b_Ga=d,d=a,q=2\x1b\\");
                         for (i, p) in placements.iter().enumerate() {
-                            if let Some(esc) =
-                                crate::inlineimg::kitty_place_for(&p.key, p.rect, i as u32 + 1)
-                            {
+                            if let Some(esc) = crate::inlineimg::kitty_place_region_for(
+                                &p.key,
+                                p.rect,
+                                i as u32 + 1,
+                                p.crop,
+                            ) {
                                 bytes.extend_from_slice(&esc);
                             }
                         }
@@ -741,11 +744,12 @@ async fn run_tui(
                         } else if !placements.is_empty() {
                             let mut bytes = Vec::new();
                             for (i, p) in placements.iter().enumerate() {
-                                if let Some(esc) = crate::inlineimg::escape_for(
+                                if let Some(esc) = crate::inlineimg::escape_region_for(
                                     &p.key,
                                     img_proto,
                                     p.rect,
                                     i as u32 + 1,
+                                    p.crop,
                                 ) {
                                     bytes.extend_from_slice(&esc);
                                 }

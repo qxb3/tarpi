@@ -50,3 +50,17 @@ tokio = { version = "1", features = ["test-util"] }
 opt-level = 3
 lto = true
 strip = true
+
+# Image decoding and resizing dominate inline-picture load time; keep those
+# dependencies optimized in debug builds too.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3

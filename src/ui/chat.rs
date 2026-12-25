@@ -223,10 +223,12 @@ impl MessageView<'_> {
         self.layout.msg_text_x = mx;
         self.layout.view_start = start;
         // Reserve terminal graphics placements for the visible part of the
-        // transcript. Pictures straddling the viewport edge appear once fully
-        // visible; Blocks protocol pictures are already in the text lines.
+        // transcript, cropping pictures that straddle a viewport edge;
+        // Blocks protocol pictures are already in the text lines.
         self.layout.inline_images.clear();
         self.layout.image_hits.clear();
+        let row_end = msg_area.y.saturating_add(msg_area.height);
+        let area_rows = msg_area.height as usize;
         for slot in self.render.image_slots() {
             let slot_end = slot.line + slot.rows as usize;
             let x = mx + 2 + slot.indent;
@@ -235,33 +237,35 @@ impl MessageView<'_> {
                 continue;
             }
             let cols = slot.cols.min(max_x - x);
-            // Clickable hit rectangle: clip the visible part of the picture.
+            // The part of the picture inside both the scroll viewport and
+            // the message area.
             let vis_start = slot.line.max(start);
-            let vis_end = slot_end.min(end);
-            if vis_start < vis_end {
-                let y = msg_area.y + (vis_start - start) as u16;
-                self.layout.image_hits.push(crate::inlineimg::ImageHit {
-                    rect: Rect::new(x, y, cols, (vis_end - vis_start) as u16),
-                    key: slot.key.clone(),
-                    title: slot.title.clone(),
-                });
-            }
-            if !slot.graphic {
+            let vis_end = slot_end.min(end).min(start.saturating_add(area_rows));
+            if vis_start >= vis_end {
                 continue;
             }
-            if slot.line < start || slot_end > end {
+            let y = msg_area.y + (vis_start - start) as u16;
+            let rows = (vis_end - vis_start) as u16;
+            // Clickable hit rectangle: the visible part of the picture.
+            self.layout.image_hits.push(crate::inlineimg::ImageHit {
+                rect: Rect::new(x, y, cols, rows),
+                key: slot.key.clone(),
+                title: slot.title.clone(),
+            });
+            if !slot.graphic || y >= row_end {
                 continue;
             }
-            let y = msg_area.y + (slot.line - start) as u16;
-            let row_end = msg_area.y + msg_area.height;
-            if y < msg_area.y || y + slot.rows > row_end {
-                continue;
-            }
+            let crop = if vis_start == slot.line && vis_end == slot_end {
+                None
+            } else {
+                Some(((vis_start - slot.line) as u16, slot.rows))
+            };
             self.layout
                 .inline_images
                 .push(crate::inlineimg::ImagePlacement {
-                    rect: Rect::new(x, y, cols, slot.rows),
+                    rect: Rect::new(x, y, cols, rows.min(row_end - y)),
                     key: slot.key.clone(),
+                    crop,
                 });
         }
     }
