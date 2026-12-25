@@ -1268,6 +1268,7 @@ mod tests {
             view: 0,
             hidden: 0,
             warn: None,
+            lore_state: crate::lorebook::LoreState::default(),
         };
         assert!(
             !a.apply_prompt_ready(&stale, &tp, Some("embedding down".into())),

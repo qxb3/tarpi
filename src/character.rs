@@ -20,6 +20,8 @@ pub struct Character {
     /// group. Imported cards carry SillyTavern's index as
     /// `data.extensions.tarpi_character_id`.
     pub character_id: Option<i64>,
+    /// Card tags (`data.tags`), used by lorebook character filters.
+    pub tags: Vec<String>,
     pub description: String,
     pub personality: String,
     pub scenario: String,
@@ -284,6 +286,7 @@ impl Card {
                         | "system_prompt"
                         | "post_history_instructions"
                         | "alternate_greetings"
+                        | "tags"
                         | "extensions"
                 ) {
                     continue;
@@ -305,6 +308,18 @@ impl Card {
             .and_then(Value::as_i64)
             .or_else(|| extensions.get("character_id").and_then(Value::as_i64))
             .or_else(|| v.get("character_id").and_then(Value::as_i64));
+        let tags: Vec<String> = data
+            .get("tags")
+            .or_else(|| v.get("tags"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         let fav =
             is_true(raw.get("fav")) || is_true(data.get("extensions").and_then(|e| e.get("fav")));
         Card {
@@ -316,6 +331,7 @@ impl Card {
                 avatar: String::new(),
                 name,
                 character_id,
+                tags,
                 description: pick("description"),
                 personality: pick("personality"),
                 scenario: pick("scenario"),
@@ -374,6 +390,7 @@ impl Card {
             json!(ch.post_history_instructions),
         );
         data.insert("alternate_greetings".into(), json!(ch.alternate_greetings));
+        data.insert("tags".into(), json!(ch.tags));
         let mut ext = self.extensions_extra.clone();
         if let Some(id) = ch.character_id {
             ext.insert("tarpi_character_id".into(), json!(id));
@@ -548,6 +565,7 @@ mod tests {
         assert_eq!(out["data"]["first_mes"], json!("New first"));
         assert_eq!(out["custom_top"], json!({"keep": [1, 2, 3]}));
         assert_eq!(out["data"]["tags"], json!(["cozy"]));
+        assert_eq!(card.character().tags, vec!["cozy"]);
         assert_eq!(out["data"]["unknown_data"], Value::Null);
         assert_eq!(out["data"]["extensions"]["other"], json!(7));
         assert_eq!(out["data"]["extensions"]["depth_prompt"]["depth"], json!(2));

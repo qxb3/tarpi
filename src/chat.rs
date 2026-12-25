@@ -327,6 +327,31 @@ impl ChatMetadata {
             .insert("variables".to_string(), Value::Object(map));
     }
 
+    /// Per-chat World Info timed-effect state (`sticky`/`cooldown`).
+    pub fn lore_state(&self) -> crate::lorebook::LoreState {
+        self.meta()
+            .and_then(|m| m.get("tarpi_lore_state"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_lore_state(&mut self, state: &crate::lorebook::LoreState) {
+        if state.is_empty() {
+            if let Some(m) = self
+                .inner
+                .get_mut("chat_metadata")
+                .and_then(Value::as_object_mut)
+            {
+                m.remove("tarpi_lore_state");
+            }
+            return;
+        }
+        if let Ok(v) = serde_json::to_value(state) {
+            self.ensure_metadata()
+                .insert("tarpi_lore_state".to_string(), v);
+        }
+    }
+
     pub fn is_one_shot(&self) -> bool {
         self.get_bool("tarpi_one_shot", false)
     }

@@ -1,25 +1,230 @@
-//! Lorebooks (World Info), the small part of them that character cards carry:
-//! the `character_book` of a V2 / V3 card, as SillyTavern and chub.ai write it.
+//! Lorebooks (World Info): keyword/semantic entries added to the prompt.
 //!
-//! An entry is some text that is added to the prompt when one of its keys
-//! appears in the latest messages (or always, when it is `constant`). Where it
-//! goes is the entry's position: before or after the character's definition
-//! (`{{wiBefore}}` / `{{wiAfter}}` of the story string) or at a depth in the
-//! chat (like the Author's Note). `textgen::build_prompt` does the placing;
-//! this file only reads the book and decides which entries are on.
-//!
-//! Deliberately left out: regex keys, recursive scanning, probability,
-//! sticky / cooldown / delay, inclusion groups, per-entry scan depth and
-//! lorebook files of their own. A key is plain text.
+//! An entry is some text added when a key appears in the latest messages (or
+//! always, when `constant`). It supports SillyTavern's regex keys, secondary
+//! keys, whole-word matching, per-entry scan depth, probability, sticky /
+//! cooldown / delay timing, inclusion groups, recursive scanning, generation
+//! triggers and character filters. Where it goes is `Place`; `textgen` places
+//! the activated entries.
 
 use crate::embeddings::{content_key, SemanticLore};
 use crate::jv::*;
 use crate::prompt::est_tokens;
+use regex::RegexBuilder;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// How many of the latest messages are searched for keys when the book does
 /// not say (`scan_depth`).
 const DEFAULT_SCAN_DEPTH: usize = 4;
+
+/// Maximum recursive scanning passes, so a cyclic pair of entries cannot
+/// loop forever.
+const MAX_RECURSION_STEPS: usize = 12;
+
+/// Timers for an entry that carries sticky / cooldown timing, stored in the
+/// chat metadata as absolute chat-message counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryTiming {
+    #[serde(default)]
+    pub sticky_until: i64,
+    #[serde(default)]
+    pub cooldown_until: i64,
+}
+
+/// Per-chat World Info timed-effect state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoreState {
+    #[serde(default)]
+    pub entries: BTreeMap<String, EntryTiming>,
+}
+
+impl LoreState {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// What the activation pass should know about the current request.
+#[derive(Clone, Debug)]
+pub struct LoreQuery<'a> {
+    /// `normal`, `continue`, `impersonate` (or `swipe` / `regenerate` / `quiet`).
+    pub gen_type: &'a str,
+    pub character_name: &'a str,
+    pub character_tags: &'a [String],
+    pub persona_name: &'a str,
+    /// Chat message count at evaluation time (timers use message counts).
+    pub turn: i64,
+}
+
+impl<'a> LoreQuery<'a> {
+    #[cfg(test)]
+    pub fn normal(character_name: &'a str, character_tags: &'a [String]) -> LoreQuery<'a> {
+        LoreQuery {
+            gen_type: "normal",
+            character_name,
+            character_tags,
+            persona_name: "",
+            turn: 0,
+        }
+    }
+}
+
+/// One item of a character filter and its SillyTavern mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FilterMode {
+    OneOf,
+    Required,
+    Excluded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterItem {
+    pub value: String,
+    pub mode: FilterMode,
+}
+
+/// SillyTavern `characterFilter`, including both the legacy `isExclude`
+/// shape and the newer three-state names/tags/personas entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CharacterFilter {
+    pub names: Vec<FilterItem>,
+    pub tags: Vec<FilterItem>,
+    pub personas: Vec<FilterItem>,
+}
+
+impl CharacterFilter {
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.tags.is_empty() && self.personas.is_empty()
+    }
+
+    pub fn from_value(v: Option<&Value>) -> CharacterFilter {
+        let Some(v) = v.filter(|v| v.is_object()) else {
+            return CharacterFilter::default();
+        };
+        let legacy_exclude = jbool(v, "isExclude", false) || jbool(v, "exclude", false);
+        let parse = |key: &str| -> Vec<FilterItem> {
+            let mut out = Vec::new();
+            if let Some(list) = v.get(key).and_then(Value::as_array) {
+                for item in list {
+                    match item {
+                        Value::String(s) => {
+                            let s = s.trim();
+                            if !s.is_empty() {
+                                out.push(FilterItem {
+                                    value: s.to_string(),
+                                    mode: if legacy_exclude {
+                                        FilterMode::Excluded
+                                    } else {
+                                        FilterMode::OneOf
+                                    },
+                                });
+                            }
+                        }
+                        Value::Object(o) => {
+                            let obj_str = |key: &str| {
+                                o.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+                            };
+                            let obj_bool =
+                                |key: &str| o.get(key).and_then(Value::as_bool).unwrap_or(false);
+                            let value = obj_str("name");
+                            let value = if value.trim().is_empty() {
+                                obj_str("tag")
+                            } else {
+                                value
+                            };
+                            let value = if value.trim().is_empty() {
+                                obj_str("value")
+                            } else {
+                                value
+                            };
+                            let value = value.trim();
+                            if value.is_empty() {
+                                continue;
+                            }
+                            let mode_raw = obj_str("mode").to_lowercase();
+                            let mode = match mode_raw.as_str() {
+                                "required" | "require" | "must" | "and" => FilterMode::Required,
+                                "excluded" | "exclude" | "not" | "none" => FilterMode::Excluded,
+                                "one_of" | "one-of" | "oneof" | "any" | "or" => FilterMode::OneOf,
+                                _ => {
+                                    if obj_bool("excluded") || obj_bool("exclude") {
+                                        FilterMode::Excluded
+                                    } else if obj_bool("required") {
+                                        FilterMode::Required
+                                    } else if legacy_exclude {
+                                        FilterMode::Excluded
+                                    } else {
+                                        FilterMode::OneOf
+                                    }
+                                }
+                            };
+                            out.push(FilterItem {
+                                value: value.to_string(),
+                                mode,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            out
+        };
+        CharacterFilter {
+            names: parse("names"),
+            tags: parse("tags"),
+            personas: parse("personas"),
+        }
+    }
+
+    fn matches(&self, query: &LoreQuery<'_>) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let char_name = query.character_name.trim().to_lowercase();
+        let persona = query.persona_name.trim().to_lowercase();
+        let tags: Vec<String> = query
+            .character_tags
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .collect();
+        let check = |rules: &[FilterItem], match_value: &dyn Fn(&str) -> bool| -> bool {
+            if rules.is_empty() {
+                return true;
+            }
+            let mut any = false;
+            let mut one_of_matched = false;
+            let mut has_one_of = false;
+            for r in rules {
+                let hit = match_value(r.value.trim().to_lowercase().as_str());
+                match r.mode {
+                    FilterMode::Excluded => {
+                        if hit {
+                            return false;
+                        }
+                    }
+                    FilterMode::Required => {
+                        if !hit {
+                            return false;
+                        }
+                    }
+                    FilterMode::OneOf => {
+                        has_one_of = true;
+                        if hit {
+                            one_of_matched = true;
+                        }
+                    }
+                }
+                any |= hit;
+            }
+            (!has_one_of || one_of_matched) || !any && !has_one_of
+        };
+        check(&self.names, &|v| v == char_name)
+            && check(&self.tags, &|v| tags.iter().any(|t| t == v))
+            && check(&self.personas, &|v| !persona.is_empty() && v == persona)
+    }
+}
 
 /// Where an activated entry's text goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +264,30 @@ pub struct Entry {
     pub order: i64,
     pub place: Place,
     pub content: String,
+    /// Stable state key for timed effects (uid/id else content hash).
+    pub uid: String,
+    /// Per-entry scan depth; `None` uses the book's.
+    pub scan_depth: Option<usize>,
+    /// Probability percentage (0-100) applied when `use_probability`.
+    pub probability: u8,
+    pub use_probability: bool,
+    /// Timed effects, in messages.
+    pub sticky: usize,
+    pub cooldown: usize,
+    pub delay: usize,
+    /// Inclusion group names (comma-separated in the file).
+    pub groups: Vec<String>,
+    pub group_override: bool,
+    pub group_weight: u32,
+    pub use_group_scoring: bool,
+    /// Recursion flags.
+    pub exclude_recursion: bool,
+    pub prevent_recursion: bool,
+    pub delay_until_recursion: bool,
+    /// Generation types this entry is limited to (empty = all).
+    pub triggers: Vec<String>,
+    /// Character/tag/persona filter.
+    pub filter: CharacterFilter,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -163,6 +392,64 @@ impl Entry {
         let case_sensitive = jbool(e, "case_sensitive", false);
         let folded_keys = needles(&keys, case_sensitive);
         let folded_secondary = needles(&secondary, case_sensitive);
+        let num = |key: &str, default: i64| -> i64 {
+            e.get(key)
+                .and_then(Value::as_i64)
+                .or_else(|| ext.get(key).and_then(Value::as_i64))
+                .unwrap_or(default)
+        };
+        let flag = |key: &str, default: bool| -> bool {
+            e.get(key)
+                .and_then(Value::as_bool)
+                .or_else(|| ext.get(key).and_then(Value::as_bool))
+                .unwrap_or(default)
+        };
+        let str_list = |key: &str| -> Vec<String> { strings(e.get(key).or_else(|| ext.get(key))) };
+        let groups: Vec<String> = {
+            let raw = e
+                .get("group")
+                .or_else(|| ext.get("group"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        let triggers = str_list("triggers");
+        let filter_raw = e
+            .get("characterFilter")
+            .or_else(|| ext.get("characterFilter"));
+        let scan_depth = e
+            .get("scanDepth")
+            .or_else(|| ext.get("scanDepth"))
+            .and_then(Value::as_i64)
+            .filter(|n| *n >= 0)
+            .map(|n| n as usize);
+        let uid = {
+            let raw_uid = {
+                let u = jstr(e, "uid");
+                if !u.trim().is_empty() {
+                    u
+                } else {
+                    jstr(e, "id")
+                }
+            };
+            let hash = format!("{:016x}", content_key(&content));
+            if raw_uid.trim().is_empty() {
+                hash
+            } else {
+                // Entries in different books often share uid 0, so the
+                // content hash keeps their timed state apart.
+                format!("{}:{}", raw_uid.trim(), hash)
+            }
+        };
+        let probability = num("probability", 100).clamp(0, 100) as u8;
+        let use_probability = flag("useProbability", false);
+        let sticky = num("sticky", 0).max(0) as usize;
+        let cooldown = num("cooldown", 0).max(0) as usize;
+        let delay = num("delay", 0).max(0) as usize;
+        let group_weight = num("groupWeight", 100).clamp(1, 1_000_000) as u32;
         Some(Entry {
             title,
             keys,
@@ -176,7 +463,23 @@ impl Entry {
             whole_words: jbool(ext, "matchWholeWords", false),
             order: ji64(e, "insertion_order", 100),
             place,
-            content,
+            content: content.clone(),
+            uid,
+            scan_depth,
+            probability,
+            use_probability,
+            sticky,
+            cooldown,
+            delay,
+            groups,
+            group_override: flag("groupOverride", false),
+            group_weight,
+            use_group_scoring: flag("useGroupScoring", false),
+            exclude_recursion: flag("excludeRecursion", false),
+            prevent_recursion: flag("preventRecursion", false),
+            delay_until_recursion: flag("delayUntilRecursion", false),
+            triggers,
+            filter: CharacterFilter::from_value(filter_raw),
         })
     }
 
@@ -199,35 +502,124 @@ impl Entry {
         })
     }
 
-    /// Does any of the (folded) `keys` appear in the text?
-    fn any_key_in(&self, keys: &[String], text: &str, lower: &str) -> bool {
-        keys.iter().any(|k| self.key_in(k, text, lower))
+    fn key_matches(&self, idx: usize, text: &str, lower: &str) -> bool {
+        let raw = self.keys.get(idx).map(String::as_str).unwrap_or("");
+        if is_regex_key(raw) {
+            if let Some(re) = regex_key(raw) {
+                return re.is_match(text);
+            }
+        }
+        let needle = self.folded_keys.get(idx).map(String::as_str).unwrap_or("");
+        self.key_in(needle, text, lower)
     }
 
-    /// Does every one of the (folded) `keys` appear in the text?
-    fn all_keys_in(&self, keys: &[String], text: &str, lower: &str) -> bool {
-        keys.iter().all(|k| self.key_in(k, text, lower))
-    }
-
-    fn fires(&self, text: &str, lower: &str) -> bool {
+    /// Does any of the (folded) `keys` appear in the text? Returns the
+    /// number of primary keys matched (used by inclusion-group scoring).
+    fn match_score(&self, text: &str, lower: &str) -> Option<usize> {
         if self.constant {
-            return true;
+            return Some(0);
         }
-        if !self.any_key_in(&self.folded_keys, text, lower) {
-            return false;
+        let mut primary = 0usize;
+        for i in 0..self.keys.len() {
+            if self.key_matches(i, text, lower) {
+                primary += 1;
+            }
         }
-        // A selective entry also looks at its secondary keys; one with none
-        // listed is an ordinary entry.
+        if primary == 0 {
+            return None;
+        }
         if !self.selective || self.secondary.is_empty() {
-            return true;
+            return Some(primary);
         }
-        match self.logic {
-            1 => !self.all_keys_in(&self.folded_secondary, text, lower),
-            2 => !self.any_key_in(&self.folded_secondary, text, lower),
-            3 => self.all_keys_in(&self.folded_secondary, text, lower),
-            _ => self.any_key_in(&self.folded_secondary, text, lower),
+        let mut sec = 0usize;
+        for i in 0..self.secondary.len() {
+            let raw = self.secondary.get(i).map(String::as_str).unwrap_or("");
+            let hit = if is_regex_key(raw) {
+                regex_key(raw).is_some_and(|re| re.is_match(text))
+            } else {
+                self.folded_secondary
+                    .get(i)
+                    .is_some_and(|k| self.key_in(k, text, lower))
+            };
+            if hit {
+                sec += 1;
+            }
+        }
+        let ok = match self.logic {
+            1 => sec < self.secondary.len(),
+            2 => sec == 0,
+            3 => sec == self.secondary.len(),
+            _ => sec > 0,
+        };
+        if ok {
+            Some(match self.logic {
+                0 | 3 => primary + sec,
+                _ => primary,
+            })
+        } else {
+            None
         }
     }
+
+    fn trigger_ok(&self, gen_type: &str) -> bool {
+        // tarpi has one replace-last path for regenerate and swipe, so a
+        // `swipe` trigger fires there too; `normal` is the fallback for
+        // ordinary regenerations.
+        self.triggers.is_empty()
+            || self.triggers.iter().any(|t| {
+                t.eq_ignore_ascii_case(gen_type)
+                    || (t.eq_ignore_ascii_case("swipe") && gen_type == "regenerate")
+                    || (t.eq_ignore_ascii_case("normal") && gen_type == "regenerate")
+            })
+    }
+
+    fn filter_ok(&self, query: &LoreQuery<'_>) -> bool {
+        self.filter.matches(query)
+    }
+}
+
+/// A SillyTavern regex key: `/pattern/flags` (valid flags are i, m, s;
+/// g/u/y are accepted and ignored). Invalid regexes fall back to plain text.
+pub(crate) fn is_regex_key(k: &str) -> bool {
+    if !k.starts_with('/') || k.len() < 3 {
+        return false;
+    }
+    let body = &k[1..];
+    body.rfind('/')
+        .is_some_and(|i| i > 0 && body[i + 1..].chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+fn regex_key(k: &str) -> Option<regex::Regex> {
+    if !k.starts_with('/') {
+        return None;
+    }
+    let body = &k[1..];
+    let close = body.rfind('/')?;
+    if close == 0 {
+        return None;
+    }
+    let pattern = &body[..close];
+    let flags = &body[close + 1..];
+    if !flags.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut b = RegexBuilder::new(pattern);
+    for f in flags.chars() {
+        match f {
+            'i' => {
+                b.case_insensitive(true);
+            }
+            'm' => {
+                b.multi_line(true);
+            }
+            's' => {
+                b.dot_matches_new_line(true);
+            }
+            'g' | 'u' | 'y' | 'd' | 'v' => {}
+            _ => return None,
+        }
+    }
+    b.build().ok()
 }
 
 impl Lorebook {
@@ -275,6 +667,7 @@ impl Lorebook {
     /// book may add up to `semantic.max_results` entries whose content vector
     /// is close enough to the query. The token budget and insertion order are
     /// still applied to the combined set.
+    #[cfg(test)]
     pub fn activate_within_semantic(
         &self,
         messages: &[String],
@@ -282,25 +675,53 @@ impl Lorebook {
         room: usize,
         semantic: Option<&SemanticLore>,
     ) -> Vec<&Entry> {
-        let from = messages.len().saturating_sub(self.scan_depth);
-        let text = fold(&messages[from..].join("\n"));
-        let lower = text.to_lowercase();
-        let keyword: Vec<bool> = self
-            .entries
-            .iter()
-            .map(|e| e.fires(&text, &lower))
-            .collect();
-        let mut semantic_on = vec![false; self.entries.len()];
+        let query = LoreQuery {
+            gen_type: "normal",
+            character_name: "",
+            character_tags: &[],
+            persona_name: "",
+            turn: messages.len() as i64,
+        };
+        let mut state = LoreState::default();
+        self.activate_with_context(
+            messages,
+            chars_per_token,
+            room,
+            semantic,
+            &query,
+            &mut state,
+        )
+    }
+
+    /// Full World Info activation: per-entry scan depth, regex keys,
+    /// triggers/character filters, timed effects, inclusion groups,
+    /// probability and recursive scanning.
+    pub fn activate_with_context(
+        &self,
+        messages: &[String],
+        chars_per_token: f32,
+        room: usize,
+        semantic: Option<&SemanticLore>,
+        query: &LoreQuery<'_>,
+        state: &mut LoreState,
+    ) -> Vec<&Entry> {
+        let n = self.entries.len();
+        let turn = query.turn;
+        let mut activated = vec![false; n];
+        let mut settled = vec![false; n];
+        let mut selected = Vec::new();
+        let mut base_cache: HashMap<usize, (String, String)> = HashMap::new();
+
+        // Semantic candidates are computed once; timed/recursion rules still
+        // decide whether they can actually activate.
+        let mut semantic_on = vec![false; n];
         if let Some(sem) = semantic {
-            // `scan_depth` bounds keyword scanning; semantic matching uses the
-            // configured query directly, so a book with scan_depth 0 still
-            // gets semantic matches when embeddings are enabled.
             if sem.max_results > 0 && !sem.scores.is_empty() {
                 let mut scored: Vec<(usize, f32)> = self
                     .entries
                     .iter()
                     .enumerate()
-                    .filter(|(i, e)| !keyword[*i] && !e.constant)
+                    .filter(|(_, e)| !e.constant)
                     .filter_map(|(i, e)| {
                         let score = *sem.scores.get(&content_key(&e.content))?;
                         score.is_finite().then_some((i, score))
@@ -325,13 +746,210 @@ impl Lorebook {
                 }
             }
         }
-        let mut on: Vec<&Entry> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(i, _e)| keyword[*i] || semantic_on[*i])
-            .map(|(_, e)| e)
-            .collect();
+
+        // Validate a candidate's static gates (generation trigger, character
+        // filter, delay) before looking at keys or timers.
+        let base_ok = |e: &Entry| -> bool {
+            e.trigger_ok(query.gen_type)
+                && e.filter_ok(query)
+                && (e.delay == 0 || messages.len() >= e.delay)
+        };
+        let sticky_active = |e: &Entry, state: &LoreState| -> bool {
+            state
+                .entries
+                .get(&e.uid)
+                .is_some_and(|t| t.sticky_until >= turn && turn > 0)
+        };
+        let cooldown_active = |e: &Entry, state: &LoreState| -> bool {
+            state
+                .entries
+                .get(&e.uid)
+                .is_some_and(|t| t.cooldown_until >= turn && turn > 0)
+        };
+
+        // Sticky entries stay active regardless of keys/probability.
+        let mut extra = String::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            if base_ok(e) && sticky_active(e, state) {
+                activated[i] = true;
+                selected.push(i);
+                if !e.prevent_recursion && !e.content.trim().is_empty() {
+                    if !extra.is_empty() {
+                        extra.push('\n');
+                    }
+                    extra.push_str(&fold(&e.content));
+                }
+            }
+        }
+
+        let mut step = 0usize;
+        while step < MAX_RECURSION_STEPS {
+            let mut depth_cache = &mut base_cache;
+            let mut candidates: Vec<(usize, usize)> = Vec::new();
+            for (i, e) in self.entries.iter().enumerate() {
+                if activated[i] || settled[i] || !base_ok(e) {
+                    continue;
+                }
+                if step == 0 && e.delay_until_recursion {
+                    continue;
+                }
+                if step > 0 && e.exclude_recursion {
+                    continue;
+                }
+                if cooldown_active(e, state) {
+                    continue;
+                }
+                let depth = e.scan_depth.unwrap_or(self.scan_depth);
+                let (text, lower) = scanned_text(messages, depth, &extra, &mut depth_cache);
+                let hit = e.match_score(&text, &lower);
+                let sem = step == 0 && semantic_on[i] && hit.is_none();
+                if let Some(score) = hit {
+                    candidates.push((i, score));
+                } else if sem {
+                    candidates.push((i, 1));
+                }
+            }
+            if candidates.is_empty() {
+                if step == 0 && !extra.is_empty() {
+                    step = 1;
+                    continue;
+                }
+                break;
+            }
+            // Inclusion groups pick winners first.
+            let mut alive: Vec<usize> = candidates.iter().map(|(i, _)| *i).collect();
+            let candidate_order: Vec<usize> = alive.clone();
+            let score_of = |i: usize| -> usize {
+                candidates
+                    .iter()
+                    .find(|(c, _)| *c == i)
+                    .map(|(_, s)| *s)
+                    .unwrap_or(0)
+            };
+            let mut groups: Vec<String> = Vec::new();
+            for &i in &alive {
+                for g in &self.entries[i].groups {
+                    if !groups.contains(g) {
+                        groups.push(g.clone());
+                    }
+                }
+            }
+            groups.sort();
+            for g in groups {
+                let members: Vec<usize> = alive
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.entries[i].groups.iter().any(|x| x == &g))
+                    .collect();
+                if members.len() < 2 {
+                    continue;
+                }
+                let winners: Vec<usize> =
+                    if members.iter().any(|&i| self.entries[i].use_group_scoring) {
+                        let best = members.iter().map(|&i| score_of(i)).max().unwrap_or(0);
+                        members
+                            .iter()
+                            .copied()
+                            .filter(|&i| score_of(i) == best)
+                            .collect()
+                    } else {
+                        members.clone()
+                    };
+                let winner = if winners.iter().any(|&i| self.entries[i].group_override) {
+                    *winners
+                        .iter()
+                        .filter(|&&i| self.entries[i].group_override)
+                        .max_by(|&&a, &&b| {
+                            self.entries[a]
+                                .order
+                                .cmp(&self.entries[b].order)
+                                .then(b.cmp(&a))
+                        })
+                        .unwrap()
+                } else {
+                    let total: u64 = winners
+                        .iter()
+                        .map(|&i| self.entries[i].group_weight.max(1) as u64)
+                        .sum();
+                    let mut pick = crate::prompt::rand_below(total.max(1) as usize) as u64;
+                    let mut chosen = *winners.last().unwrap();
+                    for &i in &winners {
+                        let w = self.entries[i].group_weight.max(1) as u64;
+                        if pick < w {
+                            chosen = i;
+                            break;
+                        }
+                        pick -= w;
+                    }
+                    chosen
+                };
+                let winner_groups: HashSet<&str> = self.entries[winner]
+                    .groups
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                alive.retain(|&i| {
+                    i == winner
+                        || !self.entries[i]
+                            .groups
+                            .iter()
+                            .any(|x| winner_groups.contains(x.as_str()))
+                });
+            }
+            // Probability roll happens after group selection.
+            let mut newly = Vec::new();
+            for i in candidate_order {
+                if !alive.contains(&i) {
+                    settled[i] = true;
+                    continue;
+                }
+                let e = &self.entries[i];
+                if e.use_probability && e.probability < 100 {
+                    if e.probability == 0
+                        || crate::prompt::rand_below(100) >= e.probability as usize
+                    {
+                        settled[i] = true;
+                        continue;
+                    }
+                }
+                activated[i] = true;
+                selected.push(i);
+                let timing = state.entries.entry(e.uid.clone()).or_default();
+                if e.sticky > 0 {
+                    timing.sticky_until = turn + e.sticky as i64;
+                    if e.cooldown > 0 {
+                        timing.cooldown_until = timing.sticky_until + e.cooldown as i64;
+                    } else {
+                        timing.cooldown_until = 0;
+                    }
+                } else if e.cooldown > 0 {
+                    timing.cooldown_until = turn + e.cooldown as i64;
+                }
+                if !e.prevent_recursion && !e.content.trim().is_empty() {
+                    newly.push(fold(&e.content));
+                }
+            }
+            if newly.is_empty() {
+                break;
+            }
+            let before = extra.len();
+            for text in newly {
+                if !extra.is_empty() {
+                    extra.push('\n');
+                }
+                extra.push_str(&text);
+            }
+            if extra.len() == before {
+                break;
+            }
+            step += 1;
+        }
+        // Forget expired timers so the chat metadata stays small.
+        state.entries.retain(|_, t| {
+            (t.sticky_until >= turn && turn > 0) || (t.cooldown_until >= turn && turn > 0)
+        });
+
+        let mut on: Vec<&Entry> = selected.into_iter().map(|i| &self.entries[i]).collect();
         let budget = if self.token_budget > 0 {
             self.token_budget
         } else {
@@ -356,6 +974,31 @@ impl Lorebook {
     }
 }
 
+fn scanned_text(
+    messages: &[String],
+    depth: usize,
+    extra: &str,
+    cache: &mut HashMap<usize, (String, String)>,
+) -> (String, String) {
+    let base = cache.entry(depth).or_insert_with(|| {
+        let from = messages.len().saturating_sub(depth);
+        let text = fold(&messages[from..].join("\n"));
+        let lower = text.to_lowercase();
+        (text, lower)
+    });
+    if extra.is_empty() {
+        (base.0.clone(), base.1.clone())
+    } else {
+        let text = if base.0.is_empty() {
+            extra.to_string()
+        } else {
+            format!("{}\n{}", base.0, extra)
+        };
+        let lower = text.to_lowercase();
+        (text, lower)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +1010,16 @@ mod tests {
 
     fn msgs(m: &[&str]) -> Vec<String> {
         m.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn q<'a>(gen_type: &'a str, name: &'a str, tags: &'a [String]) -> LoreQuery<'a> {
+        LoreQuery {
+            gen_type,
+            character_name: name,
+            character_tags: tags,
+            persona_name: "",
+            turn: 1,
+        }
     }
 
     fn texts(b: &Lorebook, m: &[&str]) -> Vec<String> {
@@ -738,6 +1391,244 @@ mod tests {
         assert!(book
             .activate_within_semantic(&msgs(&["something"]), 3.2, 0, Some(&none))
             .is_empty());
+    }
+
+    #[test]
+    fn regex_keys_match_and_invalid_regex_falls_back_to_plain_text() {
+        let b = book(json!([
+            { "keys": ["/dr[ae]gon/i"], "content": "regex" },
+            { "keys": ["/[/"], "content": "broken" }
+        ]));
+        assert_eq!(texts(&b, &["a Dragon appears"]), vec!["regex"]);
+        assert_eq!(texts(&b, &["snake"]), Vec::<String>::new());
+        assert!(texts(&b, &["broken"]).is_empty());
+    }
+
+    #[test]
+    fn per_entry_scan_depth_overrides_the_book() {
+        let b = Lorebook::from_card_data(&json!({
+            "character_book": {
+                "scan_depth": 1,
+                "entries": [
+                    { "keys": ["old"], "content": "deep", "scanDepth": 2 },
+                    { "keys": ["old"], "content": "book" }
+                ]
+            }
+        }))
+        .unwrap();
+        assert_eq!(texts(&b, &["old news", "latest"]), vec!["deep"]);
+    }
+
+    #[test]
+    fn probability_zero_blocks_and_hundred_always_allows() {
+        let zero = book(json!([{ "keys": ["x"], "content": "zero",
+            "useProbability": true, "probability": 0 }]));
+        assert!(texts(&zero, &["x"]).is_empty());
+        let full = book(json!([{ "keys": ["x"], "content": "full",
+            "useProbability": true, "probability": 100 }]));
+        assert_eq!(texts(&full, &["x"]), vec!["full"]);
+        // useProbability off ignores the number.
+        let off = book(json!([{ "keys": ["x"], "content": "off", "probability": 0 }]));
+        assert_eq!(texts(&off, &["x"]), vec!["off"]);
+    }
+
+    #[test]
+    fn timed_sticky_cooldown_and_delay_follow_message_counts() {
+        let b = book(json!([{
+            "keys": ["x"], "content": "timed",
+            "sticky": 2, "cooldown": 1, "delay": 2
+        }]));
+        let query = LoreQuery::normal("Anna", &[]);
+        let mut state = LoreState::default();
+        let run = |items: &[&str], state: &mut LoreState| -> Vec<String> {
+            let ms = msgs(items);
+            let mut q = query.clone();
+            q.turn = ms.len() as i64;
+            b.activate_with_context(&ms, 3.2, 0, None, &q, state)
+                .iter()
+                .map(|e| e.content.clone())
+                .collect()
+        };
+        // Delay 2: one message is too early, two messages can trigger.
+        assert!(run(&["x"], &mut state).is_empty());
+        assert_eq!(run(&["x", "y"], &mut state), vec!["timed"]);
+        // Sticky 2 keeps it active for turns 3 and 4 even without the key.
+        assert_eq!(run(&["a", "b", "c"], &mut state), vec!["timed"]);
+        assert_eq!(run(&["a", "b", "c", "d"], &mut state), vec!["timed"]);
+        // Cooldown 1 blocks the next message (turn 5) even though x matches.
+        assert!(run(&["y", "z", "w", "v", "x"], &mut state).is_empty());
+        // Expired: turn 6 can activate again.
+        assert_eq!(
+            run(&["y", "z", "w", "v", "u", "x"], &mut state),
+            vec!["timed"]
+        );
+    }
+
+    #[test]
+    fn inclusion_groups_pick_one_winner() {
+        let b = book(json!([
+            { "keys": ["a"], "content": "one", "group": "g", "groupOverride": true, "insertion_order": 1 },
+            { "keys": ["a"], "content": "two", "group": "g", "insertion_order": 9 },
+            { "keys": ["a"], "content": "three", "group": "other", "insertion_order": 5 }
+        ]));
+        assert_eq!(texts(&b, &["a"]), vec!["one", "three"]);
+        // A single entry in a group is unaffected.
+        let single = book(json!([{ "keys": ["a"], "content": "only", "group": "g" }]));
+        assert_eq!(texts(&single, &["a"]), vec!["only"]);
+    }
+
+    #[test]
+    fn recursive_scanning_activates_chained_and_delayed_entries() {
+        let json = json!([
+            { "keys": ["bessie"], "content": "Bessie knows rufus." },
+            { "keys": ["rufus"], "content": "Rufus is a dog." }
+        ]);
+        let b = book(json.clone());
+        assert_eq!(
+            texts(&b, &["Bessie mooed"]),
+            vec!["Bessie knows rufus.", "Rufus is a dog."]
+        );
+        // excludeRecursion: not activated by another entry's text.
+        let mut v = json.clone();
+        v[1]["excludeRecursion"] = json!(true);
+        let b = book(v);
+        assert_eq!(texts(&b, &["Bessie mooed"]), vec!["Bessie knows rufus."]);
+        // preventRecursion: its content does not trigger other entries.
+        let mut v = json.clone();
+        v[0]["preventRecursion"] = json!(true);
+        let b = book(v);
+        assert_eq!(texts(&b, &["Bessie mooed"]), vec!["Bessie knows rufus."]);
+        // delayUntilRecursion: skipped on the direct pass, fires on recursion.
+        let mut v = json.clone();
+        v[1]["delayUntilRecursion"] = json!(true);
+        let b = book(v);
+        assert!(texts(&b, &["rufus"]).is_empty());
+        assert_eq!(
+            texts(&b, &["Bessie mooed"]),
+            vec!["Bessie knows rufus.", "Rufus is a dog."]
+        );
+    }
+
+    #[test]
+    fn triggers_and_character_filters_gate_entries() {
+        let b = book(json!([
+            { "keys": ["x"], "content": "continue only",
+              "triggers": ["continue"] },
+            { "keys": ["y"], "content": "filtered",
+              "characterFilter": { "names": ["Anna"], "tags": ["fantasy"] } }
+        ]));
+        let tags = vec!["Fantasy".to_string()];
+        let mut state = LoreState::default();
+        let run = |q: &LoreQuery<'_>, state: &mut LoreState| -> Vec<String> {
+            b.activate_with_context(&msgs(&["x", "y"]), 3.2, 0, None, q, state)
+                .iter()
+                .map(|e| e.content.clone())
+                .collect()
+        };
+        assert_eq!(
+            run(&q("normal", "Anna", &tags), &mut state),
+            vec!["filtered"]
+        );
+        assert_eq!(
+            run(&q("continue", "Anna", &tags), &mut state),
+            vec!["continue only", "filtered"]
+        );
+        assert_eq!(
+            run(&q("continue", "Ben", &tags), &mut state),
+            vec!["continue only"]
+        );
+        let no_tags: Vec<String> = Vec::new();
+        assert_eq!(
+            run(&q("continue", "Anna", &no_tags), &mut state),
+            vec!["continue only"]
+        );
+    }
+
+    #[test]
+    fn timed_state_round_trips_in_json() {
+        let mut state = LoreState::default();
+        state.entries.insert(
+            "abc".into(),
+            crate::lorebook::EntryTiming {
+                sticky_until: 4,
+                cooldown_until: 6,
+            },
+        );
+        let v = serde_json::to_value(&state).unwrap();
+        let back: LoreState = serde_json::from_value(v).unwrap();
+        assert_eq!(back, state);
+    }
+
+    #[test]
+    fn regex_keys_with_commas_and_secondary_regex_keys_work() {
+        let b = book(json!([{
+            "keys": ["/Smith, John/i"],
+            "secondary_keys": ["/m[u]st/"],
+            "selective": true,
+            "content": "comma"
+        }]));
+        assert_eq!(texts(&b, &["smith, john must come"]), vec!["comma"]);
+        assert!(texts(&b, &["smith, john"]).is_empty());
+        let split = strings(Some(&json!(["/a,b/i", "c"])));
+        assert_eq!(split, vec!["/a,b/i", "c"]);
+    }
+
+    #[test]
+    fn only_limited_triggers_fire_for_matching_generation_types() {
+        let b = book(json!([
+            { "keys": ["x"], "content": "swipe only", "triggers": ["swipe"] },
+            { "keys": ["x"], "content": "regen only", "triggers": ["regenerate"] },
+            { "keys": ["x"], "content": "imp only", "triggers": ["impersonate"] },
+            { "keys": ["x"], "content": "normal only", "triggers": ["normal"] }
+        ]));
+        let tags: Vec<String> = Vec::new();
+        let run = |gen_type: &str| -> Vec<String> {
+            let mut state = LoreState::default();
+            let mut q = q(gen_type, "Anna", &tags);
+            q.turn = 1;
+            b.activate_with_context(&msgs(&["x"]), 3.2, 0, None, &q, &mut state)
+                .iter()
+                .map(|e| e.content.clone())
+                .collect()
+        };
+        assert_eq!(run("normal"), vec!["normal only"]);
+        assert_eq!(run("continue"), Vec::<String>::new());
+        assert!(run("regenerate").contains(&"regen only".to_string()));
+        assert!(run("regenerate").contains(&"swipe only".to_string()));
+        assert_eq!(run("impersonate"), vec!["imp only"]);
+    }
+
+    #[test]
+    fn character_filter_modes_cover_required_excluded_and_persona() {
+        let b = book(json!([
+            { "keys": ["x"], "content": "tag req",
+              "characterFilter": { "tags": [{ "name": "fantasy", "mode": "required" }] } },
+            { "keys": ["x"], "content": "not excluded",
+              "characterFilter": { "names": [{ "name": "Ben", "mode": "excluded" }] } },
+            { "keys": ["x"], "content": "persona match",
+              "characterFilter": { "personas": [{ "name": "Robin", "mode": "one_of" }] } }
+        ]));
+        let tags = vec!["Fantasy".to_string()];
+        let mut query = q("normal", "Anna", &tags);
+        query.persona_name = "robin";
+        query.turn = 1;
+        let mut state = LoreState::default();
+        let names: Vec<String> = b
+            .activate_with_context(&msgs(&["x"]), 3.2, 0, None, &query, &mut state)
+            .iter()
+            .map(|e| e.content.clone())
+            .collect();
+        assert_eq!(names, vec!["tag req", "not excluded", "persona match"]);
+        let mut query = q("normal", "Ben", &tags);
+        query.persona_name = "other";
+        query.turn = 1;
+        let mut state = LoreState::default();
+        let names: Vec<String> = b
+            .activate_with_context(&msgs(&["x"]), 3.2, 0, None, &query, &mut state)
+            .iter()
+            .map(|e| e.content.clone())
+            .collect();
+        assert_eq!(names, vec!["tag req"]);
     }
 
     #[test]

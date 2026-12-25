@@ -962,6 +962,135 @@ pub fn sc_tools_ask_custom_and_cancel() {
     s.stop();
 }
 
+pub fn sc_advanced_lorebook() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec![
+        "Lore reply one.".into(),
+        "Lore reply two.".into(),
+        "Lore reply three.".into(),
+        "Lore reply four.".into(),
+        "Lore reply five.".into(),
+    ]);
+    let setup = |cfg: &Path| {
+        std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+        let book = json!({
+            "name": "AdvancedWorld",
+            "scan_depth": 4,
+            "entries": [
+                { "keys": ["/dr[ae]gon/i"], "content": "REGEX_LORE", "comment": "regex" },
+                { "keys": ["bessie"], "content": "Bessie knows rufus.", "comment": "chain 1" },
+                { "keys": ["rufus"], "content": "RECURSION_LORE", "comment": "chain 2" },
+                { "keys": ["next"], "content": "PRIORITY_LORE", "comment": "group winner",
+                  "group": "pick", "groupOverride": true, "insertion_order": 20 },
+                { "keys": ["next"], "content": "LOSER_LORE", "comment": "group loser",
+                  "group": "pick", "insertion_order": 10 },
+                { "keys": ["stickykey"], "content": "STICKY_LORE", "comment": "sticky",
+                  "sticky": 2, "cooldown": 1 },
+                { "keys": ["cont"], "content": "CONTINUE_LORE", "comment": "continue only",
+                  "triggers": ["continue"] },
+                { "keys": ["filterkey"], "content": "FILTER_LORE", "comment": "filtered",
+                  "characterFilter": { "names": ["Tarpi"], "tags": [] } }
+            ],
+            "extensions": { "tarpi": { "enabled": true, "active": true, "characters": [] } }
+        });
+        std::fs::write(
+            cfg.join("lorebooks/advancedworld.json"),
+            serde_json::to_string_pretty(&book).unwrap(),
+        )
+        .unwrap();
+    };
+    let (s, cfg) = launch_chat(
+        "advlore",
+        Some(&mock),
+        "llamacpp",
+        Some(&setup),
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    let prompt = |mock: &Arc<MockServer>| -> String {
+        mock.last_body()
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+
+    type_line(&s, "Dragon");
+    check(
+        s.wait_for("Lore reply one", "regex lore reply"),
+        "regex-key turn lands",
+    );
+    check(
+        prompt(&mock).contains("REGEX_LORE"),
+        "regex key activated its entry",
+    );
+
+    type_line(&s, "bessie next filterkey");
+    check(
+        s.wait_for("Lore reply two", "chain lore reply"),
+        "recursion + group + filter turn lands",
+    );
+    let p = prompt(&mock);
+    check(
+        p.contains("RECURSION_LORE"),
+        "recursion activated an entry from another entry's text",
+    );
+    check(
+        p.contains("PRIORITY_LORE") && !p.contains("LOSER_LORE"),
+        "inclusion group picked its priority winner only",
+    );
+    check(
+        p.contains("FILTER_LORE"),
+        "character-filtered entry matched the active character",
+    );
+
+    type_line(&s, "stickykey");
+    check(
+        s.wait_for("Lore reply three", "sticky trigger reply"),
+        "sticky trigger turn lands",
+    );
+    check(
+        prompt(&mock).contains("STICKY_LORE"),
+        "sticky entry activates",
+    );
+
+    type_line(&s, "cont nothing");
+    check(
+        s.wait_for("Lore reply four", "sticky follow-up reply"),
+        "follow-up turn lands",
+    );
+    let p = prompt(&mock);
+    check(
+        p.contains("STICKY_LORE"),
+        "sticky entry stays active without its key",
+    );
+    check(
+        !p.contains("CONTINUE_LORE"),
+        "continue-triggered entry stays out of a normal turn",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            fixture::header(&cfg, "Tarpi", "Tarpi01")
+                .pointer("/chat_metadata/tarpi_lore_state")
+                .is_some()
+        }),
+        "timed lore state persisted in chat metadata",
+    );
+
+    type_line(&s, "/continue");
+    check(
+        s.wait_for("Lore reply five", "continue lore reply"),
+        "/continue turn lands",
+    );
+    check(
+        prompt(&mock).contains("CONTINUE_LORE"),
+        "continue trigger lets its entry activate",
+    );
+    s.stop();
+}
+
 pub fn sc_tools_unsupported_connection() {
     let mock = MockServer::start("openai", 5);
     mock.set_scripted(vec!["Should not be called.".into()]);
@@ -5368,6 +5497,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "backend_openai_nonstream",
             "backend_chat",
             "backend_tools",
+            "lore_advanced",
             "tools_ask_choices",
             "tools_ask_custom_cancel",
             "tools_unsupported_connection",
@@ -5388,6 +5518,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "send_persist",
             "backend_tools",
+            "lore_advanced",
             "tools_ask_choices",
             "tools_ask_custom_cancel",
             "swipe_flip",
@@ -5601,6 +5732,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("backend_openai_nonstream", sc_backend_openai_nonstream),
         ("backend_chat", sc_backend_chat),
         ("backend_tools", sc_backend_tools),
+        ("lore_advanced", sc_advanced_lorebook),
         ("tools_ask_choices", sc_tools_ask_choices),
         ("tools_ask_custom_cancel", sc_tools_ask_custom_and_cancel),
         (

@@ -999,6 +999,7 @@ pub(super) fn build_preset_prompt(
             view,
             hidden,
             warn: warn.or_else(|| macro_warn.clone()),
+            lore_state: a.lore_state.borrow().clone(),
         }
     };
 

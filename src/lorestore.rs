@@ -61,6 +61,22 @@ pub struct Item {
     /// 0 system, 1 user, 2 assistant (used with `DEPTH`).
     pub role: u8,
     pub content: String,
+    /// Per-entry scan depth; `None` uses the book's.
+    pub scan_depth: Option<i64>,
+    pub probability: i64,
+    pub use_probability: bool,
+    pub sticky: i64,
+    pub cooldown: i64,
+    pub delay: i64,
+    pub groups: Vec<String>,
+    pub group_override: bool,
+    pub group_weight: i64,
+    pub use_group_scoring: bool,
+    pub exclude_recursion: bool,
+    pub prevent_recursion: bool,
+    pub delay_until_recursion: bool,
+    pub triggers: Vec<String>,
+    pub character_filter: Option<Value>,
     /// The fields of the entry tarpi has no use for, kept as they were.
     raw: Map<String, Value>,
 }
@@ -77,10 +93,10 @@ fn place_of_number(n: i64) -> Option<u8> {
     }
 }
 
-/// SillyTavern entry fields tarpi does not act on. They are kept in the
-/// entry's `extensions` (under SillyTavern's own names) when a World Info
-/// file is imported, so that saving the book and `to_st` hand them back
-/// instead of losing them.
+/// SillyTavern entry fields kept in the entry's `extensions` (under
+/// SillyTavern's own names) when a World Info file is imported. Most are
+/// read and acted on by the engine; `ignoreBudget` is still carried only so
+/// that saving the book and `to_st` hand it back instead of losing it.
 const ST_KEPT: &[&str] = &[
     "scanDepth",
     "characterFilter",
@@ -117,6 +133,21 @@ impl Item {
             depth: 4,
             role: 0,
             content: String::new(),
+            scan_depth: None,
+            probability: 100,
+            use_probability: false,
+            sticky: 0,
+            cooldown: 0,
+            delay: 0,
+            groups: Vec::new(),
+            group_override: false,
+            group_weight: 100,
+            use_group_scoring: false,
+            exclude_recursion: false,
+            prevent_recursion: false,
+            delay_until_recursion: false,
+            triggers: Vec::new(),
+            character_filter: None,
             raw: Map::new(),
         }
     }
@@ -137,6 +168,38 @@ impl Item {
         if name.trim().is_empty() {
             name = jstr(e, "name");
         }
+        let num = |key: &str, default: i64| -> i64 {
+            e.get(key)
+                .and_then(Value::as_i64)
+                .or_else(|| ext.get(key).and_then(Value::as_i64))
+                .unwrap_or(default)
+        };
+        let flag = |key: &str, default: bool| -> bool {
+            e.get(key)
+                .and_then(Value::as_bool)
+                .or_else(|| ext.get(key).and_then(Value::as_bool))
+                .unwrap_or(default)
+        };
+        let list = |key: &str| -> Vec<String> { strings(e.get(key).or_else(|| ext.get(key))) };
+        let groups: Vec<String> = e
+            .get("group")
+            .or_else(|| ext.get("group"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let scan_depth = e
+            .get("scanDepth")
+            .or_else(|| ext.get("scanDepth"))
+            .and_then(Value::as_i64)
+            .filter(|n| *n >= 0);
+        let character_filter = e
+            .get("characterFilter")
+            .or_else(|| ext.get("characterFilter"))
+            .filter(|v| v.is_object())
+            .cloned();
         Item {
             name,
             enabled: jbool(e, "enabled", true),
@@ -152,6 +215,21 @@ impl Item {
             depth: ji64(ext, "depth", 4).max(0),
             role: ji64(ext, "role", 0).clamp(0, 2) as u8,
             content: jstr(e, "content"),
+            scan_depth,
+            probability: num("probability", 100).clamp(0, 100),
+            use_probability: flag("useProbability", false),
+            sticky: num("sticky", 0).max(0),
+            cooldown: num("cooldown", 0).max(0),
+            delay: num("delay", 0).max(0),
+            groups,
+            group_override: flag("groupOverride", false),
+            group_weight: num("groupWeight", 100).clamp(1, 1_000_000),
+            use_group_scoring: flag("useGroupScoring", false),
+            exclude_recursion: flag("excludeRecursion", false),
+            prevent_recursion: flag("preventRecursion", false),
+            delay_until_recursion: flag("delayUntilRecursion", false),
+            triggers: list("triggers"),
+            character_filter,
             raw: e.as_object().cloned().unwrap_or_default(),
         }
     }
@@ -186,6 +264,28 @@ impl Item {
         ext.insert("role".into(), json!(self.role));
         ext.insert("selectiveLogic".into(), json!(self.logic));
         ext.insert("matchWholeWords".into(), json!(self.whole_words));
+        ext.insert("useProbability".into(), json!(self.use_probability));
+        ext.insert("probability".into(), json!(self.probability));
+        ext.insert("sticky".into(), json!(self.sticky));
+        ext.insert("cooldown".into(), json!(self.cooldown));
+        ext.insert("delay".into(), json!(self.delay));
+        ext.insert("group".into(), json!(self.groups.join(", ")));
+        ext.insert("groupOverride".into(), json!(self.group_override));
+        ext.insert("groupWeight".into(), json!(self.group_weight));
+        ext.insert("useGroupScoring".into(), json!(self.use_group_scoring));
+        ext.insert("excludeRecursion".into(), json!(self.exclude_recursion));
+        ext.insert("preventRecursion".into(), json!(self.prevent_recursion));
+        ext.insert(
+            "delayUntilRecursion".into(),
+            json!(self.delay_until_recursion),
+        );
+        if let Some(d) = self.scan_depth {
+            ext.insert("scanDepth".into(), json!(d));
+        }
+        ext.insert("triggers".into(), json!(self.triggers));
+        if let Some(f) = &self.character_filter {
+            ext.insert("characterFilter".into(), f.clone());
+        }
         o.insert("extensions".into(), Value::Object(ext));
         Value::Object(o)
     }
@@ -250,6 +350,22 @@ impl Item {
                 _ => Place::Before,
             },
             content: self.content.clone(),
+            uid: format!("{:016x}", crate::embeddings::content_key(&self.content)),
+            scan_depth: self.scan_depth.map(|n| n.max(0) as usize),
+            probability: self.probability.clamp(0, 100) as u8,
+            use_probability: self.use_probability,
+            sticky: self.sticky.max(0) as usize,
+            cooldown: self.cooldown.max(0) as usize,
+            delay: self.delay.max(0) as usize,
+            groups: self.groups.clone(),
+            group_override: self.group_override,
+            group_weight: self.group_weight.clamp(1, 1_000_000) as u32,
+            use_group_scoring: self.use_group_scoring,
+            exclude_recursion: self.exclude_recursion,
+            prevent_recursion: self.prevent_recursion,
+            delay_until_recursion: self.delay_until_recursion,
+            triggers: self.triggers.clone(),
+            filter: crate::lorebook::CharacterFilter::from_value(self.character_filter.as_ref()),
         }
     }
 }
@@ -922,11 +1038,6 @@ pub(crate) fn repair_sources_in(d: &Path, cards: &[Card]) -> usize {
     fixed
 }
 
-/// A key written as `/regex/` (SillyTavern); tarpi reads keys as plain text.
-fn is_regex_key(k: &str) -> bool {
-    k.len() > 2 && k.starts_with('/') && k[1..].contains('/')
-}
-
 /// A SillyTavern World Info file: `entries` is an object of numbered entries.
 fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
     let mut list: Vec<&Value> = entries.values().filter(|e| e.is_object()).collect();
@@ -936,59 +1047,18 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
             ji64(e, "uid", 0),
         )
     });
-    let (mut regex, mut prob, mut slots, mut timed) = (0, 0, 0, 0);
-    // Not acted on: per-entry scan depth, whole-word matching, a character
-    // filter (the entry is then on for every character), triggers, ignoring
-    // the budget, and the recursion flags.
-    let (mut scan, mut filtered, mut trig, mut nobudget, mut recur) = (0, 0, 0, 0, 0);
+    let (mut slots, mut nobudget) = (0, 0);
     let mut items = Vec::new();
     for e in list {
         let keys = strings(e.get("key"));
         let secondary = strings(e.get("keysecondary"));
         let selective = jbool(e, "selective", false);
-        if keys.iter().chain(secondary.iter()).any(|k| is_regex_key(k)) {
-            regex += 1;
-        }
-        if jbool(e, "useProbability", false) && ji64(e, "probability", 100) < 100 {
-            prob += 1;
-        }
         let position = ji64(e, "position", 0);
         if matches!(position, 2 | 3 | 5 | 6) {
             slots += 1;
         }
-        if ji64(e, "sticky", 0) > 0
-            || ji64(e, "cooldown", 0) > 0
-            || ji64(e, "delay", 0) > 0
-            || !jstr(e, "group").trim().is_empty()
-        {
-            timed += 1;
-        }
-        if e.get("scanDepth").is_some_and(|x| x.is_number()) {
-            scan += 1;
-        }
-        if e.get("characterFilter").is_some_and(|f| {
-            ["names", "tags"].iter().any(|k| {
-                f.get(*k)
-                    .and_then(|x| x.as_array())
-                    .is_some_and(|a| !a.is_empty())
-            })
-        }) {
-            filtered += 1;
-        }
-        if e.get("triggers")
-            .and_then(|t| t.as_array())
-            .is_some_and(|a| !a.is_empty())
-        {
-            trig += 1;
-        }
         if jbool(e, "ignoreBudget", false) {
             nobudget += 1;
-        }
-        if jbool(e, "excludeRecursion", false)
-            || jbool(e, "preventRecursion", false)
-            || jbool(e, "delayUntilRecursion", false)
-        {
-            recur += 1;
         }
         let comment = jstr(e, "comment");
         let mut v = json!({
@@ -1010,8 +1080,8 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
                 "matchWholeWords": jbool(e, "matchWholeWords", false),
             },
         });
-        // What tarpi does not act on stays in the entry, in SillyTavern's own
-        // names, for the book file and `to_st` to hand back.
+        // Carry the SillyTavern-only fields in the entry, in SillyTavern's
+        // own names, so Item can read them and `to_st` can hand them back.
         for k in ST_KEPT {
             if let Some(x) = e.get(*k) {
                 v["extensions"][*k] = x.clone();
@@ -1023,52 +1093,16 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
     book.description = jstr(raw, "description");
     book.entries = items;
     let mut notes = Vec::new();
-    if regex > 0 {
-        notes.push(format!("{} with /regex/ keys (kept as plain text)", regex));
-    }
-    if prob > 0 {
-        notes.push(format!(
-            "{} with a probability (always on when a key matches)",
-            prob
-        ));
-    }
     if slots > 0 {
         notes.push(format!(
             "{} for the Author's Note / example slots (moved before / after the character)",
             slots
         ));
     }
-    if timed > 0 {
-        notes.push(format!(
-            "{} with sticky / cooldown / delay / groups (ignored)",
-            timed
-        ));
-    }
-    if scan > 0 {
-        notes.push(format!(
-            "{} with a scan depth of their own (the book's is used)",
-            scan
-        ));
-    }
-    if filtered > 0 {
-        notes.push(format!(
-            "{} limited to certain characters (now on for every character that uses the book)",
-            filtered
-        ));
-    }
-    if trig > 0 {
-        notes.push(format!("{} with triggers (ignored)", trig));
-    }
     if nobudget > 0 {
         notes.push(format!(
             "{} that ignore the token budget (counted like the others)",
             nobudget
-        ));
-    }
-    if recur > 0 {
-        notes.push(format!(
-            "{} with recursion flags (there is no recursive scanning)",
-            recur
         ));
     }
     Imported { book, notes }
@@ -1138,14 +1172,31 @@ pub fn to_st(book: &Book) -> Value {
             "role": e.role,
             "displayIndex": i,
         });
-        // The fields tarpi keeps but does not act on (see `ST_KEPT`) go back
-        // as they were read.
+        // The fields kept in extensions (see `ST_KEPT`) go back as they were
+        // read when the entry still has them.
         if let Some(ext) = e.raw.get("extensions").and_then(|x| x.as_object()) {
             for k in ST_KEPT {
                 if let Some(x) = ext.get(*k) {
                     entry[*k] = x.clone();
                 }
             }
+        }
+        entry["excludeRecursion"] = json!(e.exclude_recursion);
+        entry["preventRecursion"] = json!(e.prevent_recursion);
+        entry["delayUntilRecursion"] = json!(e.delay_until_recursion);
+        entry["probability"] = json!(e.probability);
+        entry["useProbability"] = json!(e.use_probability);
+        entry["sticky"] = json!(e.sticky);
+        entry["cooldown"] = json!(e.cooldown);
+        entry["delay"] = json!(e.delay);
+        entry["group"] = json!(e.groups.join(", "));
+        entry["groupOverride"] = json!(e.group_override);
+        entry["groupWeight"] = json!(e.group_weight);
+        entry["useGroupScoring"] = json!(e.use_group_scoring);
+        entry["scanDepth"] = e.scan_depth.map(Value::from).unwrap_or(Value::Null);
+        entry["triggers"] = json!(e.triggers);
+        if let Some(f) = &e.character_filter {
+            entry["characterFilter"] = f.clone();
         }
         entries.insert(i.to_string(), entry);
     }
@@ -1240,8 +1291,8 @@ mod tests {
         assert_eq!((dragon.depth, dragon.role, dragon.order), (2, 1, 50));
         assert!(dragon.case_sensitive);
         assert_eq!(dragon.keys, vec!["/dr.g/i", "wyrm"]);
-        // regex key, probability (selective logic is kept)
-        assert_eq!(imp.notes.len(), 2);
+        // regex keys and probability are understood now: no loss notes.
+        assert!(imp.notes.is_empty(), "{:?}", imp.notes);
         assert_eq!(king.logic, 1);
         // not on until the person says so
         assert!(!imp.book.active);
@@ -1770,13 +1821,10 @@ mod tests {
                 .iter()
                 .any(|n| n.contains(w) && n.starts_with("1 "))
         };
-        assert!(has("scan depth"));
-        assert!(has("certain characters"));
-        assert!(has("triggers"));
         assert!(has("token budget"));
-        assert!(has("recursion"));
-        // The second entry has none of it: nothing to report for it.
-        assert_eq!(imp.notes.len(), 5);
+        // Only ignoreBudget is still not acted on; the other fields are kept
+        // and now understood by the engine.
+        assert_eq!(imp.notes.len(), 1, "{:?}", imp.notes);
         // Kept in the entry and handed back on export.
         let out = to_st(&Book::from_value("x", &imp.book.to_value()));
         let e0 = &out["entries"]["0"];
@@ -1786,6 +1834,57 @@ mod tests {
         assert_eq!(e0["triggers"], json!(["continue"]));
         // An entry without them is exported with the plain defaults.
         assert_eq!(out["entries"]["1"]["probability"], json!(100));
+    }
+
+    #[test]
+    fn advanced_world_info_fields_round_trip_through_book_and_export() {
+        let st = json!({ "name": "Advanced", "entries": {
+            "0": {
+                "uid": 0, "key": ["/dr[ae]gon/i"], "content": "x",
+                "scanDepth": 6, "probability": 35, "useProbability": true,
+                "sticky": 2, "cooldown": 3, "delay": 4,
+                "group": "g1, g2", "groupOverride": true, "groupWeight": 250,
+                "useGroupScoring": true,
+                "excludeRecursion": true, "preventRecursion": true,
+                "delayUntilRecursion": true,
+                "triggers": ["continue", "impersonate"],
+                "characterFilter": { "names": ["Anna"], "tags": ["fantasy"], "personas": ["Robin"] }
+            }
+        } });
+        let imp = parse_import(&serde_json::to_vec(&st).unwrap(), "f").unwrap();
+        assert!(imp.notes.is_empty(), "{:?}", imp.notes);
+        let e = &imp.book.entries[0];
+        assert_eq!(e.scan_depth, Some(6));
+        assert_eq!((e.probability, e.use_probability), (35, true));
+        assert_eq!((e.sticky, e.cooldown, e.delay), (2, 3, 4));
+        assert_eq!(e.groups, vec!["g1", "g2"]);
+        assert!(e.group_override && e.use_group_scoring);
+        assert_eq!(e.group_weight, 250);
+        assert!(e.exclude_recursion && e.prevent_recursion && e.delay_until_recursion);
+        assert_eq!(e.triggers, vec!["continue", "impersonate"]);
+        assert!(e.character_filter.is_some());
+        let saved = Book::from_value("advanced", &imp.book.to_value());
+        assert_eq!(
+            saved.entries[0].to_value()["extensions"],
+            e.to_value()["extensions"]
+        );
+        let out = to_st(&saved);
+        let o = &out["entries"]["0"];
+        assert_eq!(o["scanDepth"], json!(6));
+        assert_eq!(o["probability"], json!(35));
+        assert_eq!(o["useProbability"], json!(true));
+        assert_eq!(o["sticky"], json!(2));
+        assert_eq!(o["cooldown"], json!(3));
+        assert_eq!(o["delay"], json!(4));
+        assert_eq!(o["group"], json!("g1, g2"));
+        assert_eq!(o["groupOverride"], json!(true));
+        assert_eq!(o["groupWeight"], json!(250));
+        assert_eq!(o["useGroupScoring"], json!(true));
+        assert_eq!(o["excludeRecursion"], json!(true));
+        assert_eq!(o["preventRecursion"], json!(true));
+        assert_eq!(o["delayUntilRecursion"], json!(true));
+        assert_eq!(o["triggers"], json!(["continue", "impersonate"]));
+        assert_eq!(o["characterFilter"]["personas"], json!(["Robin"]));
     }
 
     #[test]

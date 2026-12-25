@@ -114,6 +114,13 @@ impl App {
             }
             _ => (history_all.to_vec(), None),
         };
+        let gen_type = if continue_text.is_some() {
+            "continue"
+        } else if impersonate {
+            "impersonate"
+        } else {
+            "normal"
+        };
         textgen::PromptInputs {
             config: self.runtime.config.prompt().clone(),
             ch: self.chat_session.character.clone(),
@@ -132,6 +139,8 @@ impl App {
             local_variables: self.chat_session.chat.header().variables(),
             global_variables: self.runtime.config.global_variables().to_vec(),
             dry_run: false,
+            gen_type: gen_type.to_string(),
+            lore_state: self.chat_session.chat.header().lore_state(),
             empty_send,
             tool_schema_chars: if self.tools_enabled() {
                 crate::tools::schema_chars(&crate::tools::specs())
@@ -278,6 +287,14 @@ impl App {
                 .chat
                 .header_mut()
                 .set_variables(&tp.local_variables);
+            self.mark_dirty();
+        }
+        let current_lore_state = self.chat_session.chat.header().lore_state();
+        if tp.lore_state != current_lore_state {
+            self.chat_session
+                .chat
+                .header_mut()
+                .set_lore_state(&tp.lore_state);
             self.mark_dirty();
         }
         let current_global = self.runtime.config.global_variables().to_vec();
@@ -744,6 +761,9 @@ impl App {
             }
             let mut inputs =
                 self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
+            if replace_last && inputs.gen_type == "normal" {
+                inputs.gen_type = "regenerate".to_string();
+            }
             if !allow_tools {
                 inputs.tool_schema_chars = 0;
             }
@@ -771,6 +791,9 @@ impl App {
         let stamp = self.stamp();
         let mut inputs =
             self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
+        if replace_last && inputs.gen_type == "normal" {
+            inputs.gen_type = "regenerate".to_string();
+        }
         if !allow_tools {
             inputs.tool_schema_chars = 0;
         }
@@ -1377,6 +1400,39 @@ mod tests {
     }
 
     #[test]
+    fn prompt_preview_does_not_persist_timed_lore_state() {
+        let mut a = app();
+        let mut state = crate::lorebook::LoreState::default();
+        state.entries.insert(
+            "e1".into(),
+            crate::lorebook::EntryTiming {
+                sticky_until: 5,
+                cooldown_until: 7,
+            },
+        );
+        let tp = crate::textgen::TgPrompt {
+            prompt: String::new(),
+            messages: Vec::new(),
+            stop: Vec::new(),
+            guard: Vec::new(),
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            extra_fields: Vec::new(),
+            split: 0,
+            view: 0,
+            hidden: 0,
+            warn: None,
+            lore_state: state.clone(),
+        };
+        // `/prompt` only renders the view; timed state stays untouched.
+        a.apply_prompt_view(&tp);
+        assert!(a.chat_session.chat.header().lore_state().is_empty());
+        // A real generation applies the state after the prompt is built.
+        a.apply_prompt_variables(&tp);
+        assert_eq!(a.chat_session.chat.header().lore_state(), state);
+    }
+
+    #[test]
     fn direct_from_prompt_offers_builtin_tools_only_when_enabled_and_allowed() {
         let mut a = app();
         let mut c = crate::conn::Connection::new("chat", "t").unwrap();
@@ -1402,6 +1458,7 @@ mod tests {
             view: 0,
             hidden: 0,
             warn: None,
+            lore_state: crate::lorebook::LoreState::default(),
         };
 
         // Off by default: no tools and no schema reserve.
@@ -1527,6 +1584,7 @@ mod tests {
             view: 0,
             hidden: 0,
             warn: None,
+            lore_state: crate::lorebook::LoreState::default(),
         };
         let req = a.direct_from_prompt(&c, &tp, true).unwrap();
         assert_eq!(req.body["assistant_prefill"], "ok");

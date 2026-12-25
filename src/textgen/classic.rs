@@ -53,6 +53,12 @@ pub struct TgArgs<'a> {
     /// True for `/prompt`/token inspection: ST does not squash system
     /// messages or otherwise mutate the live request shape on a dry run.
     pub dry_run: bool,
+    /// Generation type for World Info triggers: `normal`, `continue`,
+    /// `impersonate` or `regenerate` (also serves `swipe`).
+    pub gen_type: &'a str,
+    /// Timed lorebook effects state carried into this build (mutated in
+    /// place through the returned `TgPrompt`).
+    pub lore_state: std::cell::RefCell<crate::lorebook::LoreState>,
     /// This generation needs the send-if-empty cue (an empty input box, or a
     /// regen/swipe whose earlier history still ends on the character's
     /// message): on a chat completion it becomes the final user turn.
@@ -98,6 +104,8 @@ pub struct TgPrompt {
     /// Something the prompt builder wants the user told (the preset's static
     /// blocks alone exceed the context, macro warnings). `None` normally.
     pub warn: Option<String>,
+    /// Updated timed lorebook state after activation (persisted per chat).
+    pub lore_state: crate::lorebook::LoreState,
 }
 
 /// Owned snapshot of everything [`build_prompt`] reads:
@@ -124,6 +132,8 @@ pub struct PromptInputs {
     pub local_variables: Vec<(String, String)>,
     pub global_variables: Vec<(String, String)>,
     pub dry_run: bool,
+    pub gen_type: String,
+    pub lore_state: crate::lorebook::LoreState,
     pub empty_send: bool,
     /// Characters reserved for enabled tool schemas in a chat request.
     pub tool_schema_chars: usize,
@@ -159,6 +169,8 @@ pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
         local_variables: inputs.local_variables.clone(),
         global_variables: inputs.global_variables.clone(),
         dry_run: inputs.dry_run,
+        gen_type: inputs.gen_type.as_str(),
+        lore_state: std::cell::RefCell::new(inputs.lore_state.clone()),
         empty_send: inputs.empty_send,
         tool_schema_chars: inputs.tool_schema_chars,
     };
@@ -225,9 +237,28 @@ pub(super) fn lore_raw_entries(
         let amount = a.config.api.reply_budget();
         (max_ctx.saturating_sub(amount) / 4).max(1)
     };
+    let gen_type = if !a.gen_type.trim().is_empty() {
+        a.gen_type
+    } else if a.continue_text.is_some() {
+        "continue"
+    } else if a.impersonate {
+        "impersonate"
+    } else {
+        "normal"
+    };
+    let query = crate::lorebook::LoreQuery {
+        gen_type,
+        character_name: &ch.name,
+        character_tags: &ch.tags,
+        persona_name: a.user_name,
+        turn: scanned.len() as i64,
+    };
+    let mut lore_state = a.lore_state.borrow_mut();
     for book in books {
         let shares_room = book.token_budget == 0;
-        for e in book.activate_within_semantic(&scanned, lore_cpt, room, semantic) {
+        for e in
+            book.activate_with_context(&scanned, lore_cpt, room, semantic, &query, &mut lore_state)
+        {
             if shares_room {
                 room = room
                     .saturating_sub(crate::prompt::est_tokens(&e.content, lore_cpt))
@@ -1062,6 +1093,7 @@ fn build_prompt_inner(
         view,
         hidden,
         warn: None,
+        lore_state: a.lore_state.borrow().clone(),
     }
 }
 
@@ -1150,6 +1182,8 @@ mod semantic_tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         };
@@ -1211,6 +1245,8 @@ mod semantic_tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         };

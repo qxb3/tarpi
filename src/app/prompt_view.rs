@@ -86,6 +86,7 @@ impl App {
         inputs.local_variables.hash(&mut h);
         inputs.global_variables.hash(&mut h);
         inputs.dry_run.hash(&mut h);
+        inputs.gen_type.hash(&mut h);
         inputs.empty_send.hash(&mut h);
         let root = self.runtime.services.root();
         format!("{:?}", crate::embeddings::load_config_in(&root)).hash(&mut h);

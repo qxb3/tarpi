@@ -294,9 +294,13 @@ device's own `api.yaml`.
   when tools are on instead of ignoring them. Change the loop cap, result
   cap, or hide tool rows with `tools.max_rounds`, `tools.max_result_chars`
   and `tools.hide`.
-- Lorebooks use plain-text keys and no recursion; optional embedding
-  connections (Api HTTP endpoints or Local Model2Vec `.m2v` files) can add
-  semantic matches (set up in `/embedding` or `/embed`). Vector memory picks
+- Lorebooks honor SillyTavern World Info matching: plain-text, regex and
+  secondary keys, whole-word matching, per-entry scan depth, probability,
+  sticky / cooldown / delay timing, inclusion groups, bounded recursion,
+  generation triggers, and character / tag / persona filters. Optional
+  embedding connections (Api HTTP endpoints or Local Model2Vec `.m2v` files)
+  can add semantic matches (set up in `/embedding` or `/embed`). Vector memory
+  picks
   its own connection with a `< >` selector, with offline word matching as its
   fallback.
 - RP presets use the global/default prompt order, or a matching numeric per-character `prompt_order` group for characters that carry a SillyTavern character id (`import-st` stores the server list index).

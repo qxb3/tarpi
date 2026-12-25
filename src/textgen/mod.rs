@@ -179,6 +179,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         })
@@ -219,6 +221,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -260,6 +264,8 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                gen_type: "normal".to_string(),
+                lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
                 embedding_config: None,
@@ -310,6 +316,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -331,6 +339,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal".to_string(),
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
             embedding_config: None,
@@ -485,6 +495,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         })
@@ -503,6 +515,57 @@ mod tests {
         let h: Vec<chat::Message> = vec![chat::user_message("Bob", "Tell me about the dragon")];
         let p = lore_prompt(entries, story, &h);
         assert!(p.contains("Embedded secret lore.|A baker."), "{}", p);
+    }
+
+    #[test]
+    fn timed_lore_state_uses_generation_triggers_and_does_not_mutate_inputs() {
+        let mut ch = card();
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [
+                { "keys": ["x"], "content": "STICKY_LORE", "sticky": 2, "cooldown": 1 },
+                { "keys": ["x"], "content": "CONTINUE_ONLY", "triggers": ["continue"] }
+            ] }
+        }));
+        let settings = settings("{{wiBefore}}");
+        let history = vec![
+            chat::user_message("Bob", "x"),
+            chat::assistant_message("Tarpi", "reply", "m", "t", "t"),
+        ];
+        let build = |gen_type: &str| {
+            build_prompt_owned(&PromptInputs {
+                config: PromptConfig::from_settings(&settings),
+                ch: ch.clone(),
+                user_name: "Bob".to_string(),
+                persona: String::new(),
+                persona_position: 0,
+                note: Note::default(),
+                history: history.clone(),
+                chars_per_token: 3.2,
+                continue_text: None,
+                nudge: None,
+                avatar: "Tarpi.png".to_string(),
+                preset: None,
+                impersonate: false,
+                regex_engine: None,
+                local_variables: Vec::new(),
+                global_variables: Vec::new(),
+                dry_run: true,
+                gen_type: gen_type.to_string(),
+                lore_state: crate::lorebook::LoreState::default(),
+                empty_send: false,
+                tool_schema_chars: 0,
+                embedding_config: None,
+                semantic: None,
+                semantic_memory: None,
+            })
+        };
+        let normal = build("normal");
+        assert!(normal.prompt.contains("STICKY_LORE"));
+        assert!(!normal.prompt.contains("CONTINUE_ONLY"));
+        assert!(!normal.lore_state.is_empty());
+        let cont = build("continue");
+        assert!(cont.prompt.contains("STICKY_LORE"));
+        assert!(cont.prompt.contains("CONTINUE_ONLY"));
     }
 
     #[test]
@@ -580,6 +643,8 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                gen_type: "normal",
+                lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
             })
@@ -648,6 +713,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         })
@@ -695,6 +762,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send,
             tool_schema_chars: 0,
         })
@@ -857,6 +926,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -897,6 +968,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -1259,6 +1332,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send,
             tool_schema_chars: 0,
         })
@@ -1615,6 +1690,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -1727,6 +1804,8 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                gen_type: "normal",
+                lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
             })
@@ -1781,6 +1860,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -1838,6 +1919,8 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                gen_type: "normal",
+                lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
             })
@@ -1875,6 +1958,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -1970,6 +2055,14 @@ mod tests {
             local_variables,
             global_variables,
             dry_run,
+            gen_type: if continue_text.is_some() {
+                "continue"
+            } else if impersonate {
+                "impersonate"
+            } else {
+                "normal"
+            },
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         })
@@ -2335,6 +2428,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -2668,6 +2763,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -2730,6 +2827,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -3115,6 +3214,8 @@ mod tests {
             local_variables: Vec::new(),
             global_variables: Vec::new(),
             dry_run: false,
+            gen_type: "normal",
+            lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
         });
@@ -3225,6 +3326,8 @@ mod tests {
                 local_variables: Vec::new(),
                 global_variables: Vec::new(),
                 dry_run: false,
+                gen_type: "normal",
+                lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
             })

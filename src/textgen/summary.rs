@@ -54,6 +54,7 @@ pub fn build_summary_prompt(cfg: &PromptConfig, user: &str, ch: &str, body: &str
         view: 0,
         hidden: 0,
         warn: None,
+        lore_state: crate::lorebook::LoreState::default(),
     }
 }
 
