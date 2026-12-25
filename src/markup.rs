@@ -111,21 +111,33 @@ pub fn render_document(text: &str, mode: MarkupMode) -> RenderDoc {
     }
 }
 
-/// Render `text` as plain terminal text without interpreting markup.
+/// Render `text` as plain terminal text without interpreting markup, while
+/// keeping the prose colours (`*narration*`, `"speech"`, `{{macros}}`,
+/// `` `code` ``) that are independent of HTML/Markdown rendering.
 pub fn render_raw(text: &str) -> Vec<Vec<StyledChar>> {
-    let style = Style::default();
-    if text.is_empty() {
-        return vec![Vec::new()];
-    }
-    text.split('\n')
+    let lines: Vec<String> = text
+        .split('\n')
         .map(|line| {
             line.replace('\t', "    ")
                 .chars()
                 .filter(|c| !c.is_control())
-                .map(|c| (c, style))
                 .collect()
         })
-        .collect()
+        .collect();
+    let joined = lines.join("\n");
+    let chars: Vec<char> = joined.chars().collect();
+    let styles = crate::ui::text_styles(&chars);
+    let mut out: Vec<Vec<StyledChar>> = Vec::new();
+    let mut cur: Vec<StyledChar> = Vec::new();
+    for (c, style) in chars.into_iter().zip(styles) {
+        if c == '\n' {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push((c, style));
+        }
+    }
+    out.push(cur);
+    out
 }
 
 /// Plain text of rendered markup (for contexts that draw only text, such as
@@ -1595,16 +1607,50 @@ mod tests {
             let _ = c;
             assert_eq!(st, t.macro_style());
         }
-        // Raw shows the markup literally.
+        // Raw shows the markup literally but keeps the prose colours.
+        let raw = render("*soft* \"talk\" {{char}}", MarkupMode::Raw);
+        let raw_chars = &raw[0];
+        let narration = t.prose_color(true, false, false);
+        let soft_at = "*soft*".find("soft").unwrap();
+        for &(_, st) in &raw_chars[soft_at..soft_at + 4] {
+            assert_eq!(st.fg, narration, "raw narration keeps its colour");
+        }
+        let marker = raw_chars[0].1;
+        assert_eq!(marker.fg, narration, "raw narration markers are coloured");
+        let talk_at = "*soft* \"".chars().count();
+        assert_eq!(
+            raw_chars[talk_at].1.fg,
+            t.prose_color(false, true, false),
+            "raw speech keeps its colour"
+        );
+        let macro_at = "*soft* \"talk\" ".chars().count();
+        for &(_, st) in &raw_chars[macro_at..] {
+            assert_eq!(st, t.macro_style(), "raw macro keeps its colour");
+        }
         assert_eq!(
             rows("<b>bold</b> **x** ## head", MarkupMode::Raw),
             vec!["<b>bold</b> **x** ## head"]
         );
-        // Strip keeps the words and hides markup blocks whole.
+        // Strip keeps the words and hides markup blocks whole, while the
+        // prose colours that survive stripping stay styled.
         assert_eq!(
             rows("<b>Hello</b> **x**", MarkupMode::Strip),
             vec!["Hello x"]
         );
+        let stripped = render("**x** \"talk\" {{char}}", MarkupMode::Strip);
+        let stripped_chars = &stripped[0];
+        let text: String = stripped_chars.iter().map(|(c, _)| *c).collect();
+        assert_eq!(text, "x \"talk\" {{char}}");
+        let talk_at = "x \"".chars().count();
+        assert_eq!(
+            stripped_chars[talk_at].1.fg,
+            t.prose_color(false, true, false),
+            "stripped speech keeps its colour"
+        );
+        let macro_at = "x \"talk\" ".chars().count();
+        for &(_, st) in &stripped_chars[macro_at..] {
+            assert_eq!(st, t.macro_style(), "stripped macro keeps its colour");
+        }
         assert_eq!(
             rows(
                 "before<details><summary>Hidden</summary>x</details>after",
