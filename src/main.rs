@@ -600,7 +600,10 @@ async fn run_tui(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let img_proto = charimg::detect();
     let mut img_shown = false;
-    type InlineSig = (Vec<(ratatui::layout::Rect, String)>, (u32, u32));
+    type InlineSig = (
+        Vec<(ratatui::layout::Rect, String, Option<(u16, u16)>)>,
+        (u32, u32),
+    );
     let mut inline_sent: Option<InlineSig> = None;
     // Kitty pictures uploaded to the terminal once; placements after that
     // are tiny `a=p` commands, so scrolling does not resend image data.
@@ -695,7 +698,10 @@ async fn run_tui(
                     Vec::new()
                 };
             let sig: InlineSig = (
-                placements.iter().map(|p| (p.rect, p.key.clone())).collect(),
+                placements
+                    .iter()
+                    .map(|p| (p.rect, p.key.clone(), p.crop))
+                    .collect(),
                 imgproto::cell_px_key(),
             );
             let mut cleared_now = false;
@@ -717,6 +723,7 @@ async fn run_tui(
                         }
                         // Remove old placements without freeing image data.
                         bytes.extend_from_slice(b"\x1b_Ga=d,d=a,q=2\x1b\\");
+                        let mut placed = Vec::new();
                         for (i, p) in placements.iter().enumerate() {
                             if let Some(esc) = crate::inlineimg::kitty_place_region_for(
                                 &p.key,
@@ -724,8 +731,15 @@ async fn run_tui(
                                 i as u32 + 1,
                                 p.crop,
                             ) {
-                                bytes.extend_from_slice(&esc);
+                                placed.extend_from_slice(&esc);
                             }
+                        }
+                        // Placement commands move the cursor to the picture;
+                        // restore it so the composer caret stays put.
+                        if !placed.is_empty() {
+                            bytes.extend_from_slice(b"\x1b7");
+                            bytes.extend_from_slice(&placed);
+                            bytes.extend_from_slice(b"\x1b8");
                         }
                         if !bytes.is_empty() {
                             app.runtime.effects.push(Effect::WriteBytes(bytes));
@@ -755,7 +769,11 @@ async fn run_tui(
                                 }
                             }
                             if !bytes.is_empty() {
-                                app.runtime.effects.push(Effect::WriteBytes(bytes));
+                                let mut wrapped = Vec::with_capacity(bytes.len() + 4);
+                                wrapped.extend_from_slice(b"\x1b7");
+                                wrapped.extend_from_slice(&bytes);
+                                wrapped.extend_from_slice(b"\x1b8");
+                                app.runtime.effects.push(Effect::WriteBytes(wrapped));
                                 drain_effects(app, term, inbox_tx);
                             }
                         }
@@ -782,7 +800,12 @@ async fn run_tui(
                                 bytes.extend_from_slice(charimg::KITTY_DELETE);
                                 kitty_uploaded.clear();
                             }
-                            bytes.extend(m.escape(r));
+                            let esc = m.escape(r);
+                            if !esc.is_empty() {
+                                bytes.extend_from_slice(b"\x1b7");
+                                bytes.extend_from_slice(&esc);
+                                bytes.extend_from_slice(b"\x1b8");
+                            }
                             kitty_bytes = Some(bytes);
                             m.placed = Some(r);
                             img_shown = true;
