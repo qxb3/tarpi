@@ -66,6 +66,7 @@ impl App {
         self.chat_session.tool_turn_active = false;
         self.chat_session.tool_replace_last = false;
         self.chat_session.tool_reset = false;
+        self.chat_session.tool_gen_type = None;
         self.chat_session.tool_rounds = 0;
     }
 
@@ -140,6 +141,7 @@ impl App {
             global_variables: self.runtime.config.global_variables().to_vec(),
             dry_run: false,
             gen_type: gen_type.to_string(),
+            media: std::collections::HashMap::new(),
             lore_state: self.chat_session.chat.header().lore_state(),
             empty_send,
             tool_schema_chars: if self.tools_enabled() {
@@ -243,6 +245,53 @@ impl App {
                             if embedding_error.is_none() {
                                 embedding_error = Some(e);
                             }
+                        }
+                    }
+                }
+                if let Some(preset) = inputs.preset.as_ref() {
+                    if preset.media_inlining && preset.request_images {
+                        let mut texts: Vec<String> = Vec::new();
+                        for m in &inputs.history {
+                            texts.push(chat::mes(m).to_string());
+                        }
+                        if let Some(t) = &inputs.continue_text {
+                            texts.push(t.clone());
+                        }
+                        texts.extend([
+                            inputs.ch.name.clone(),
+                            inputs.ch.description.clone(),
+                            inputs.ch.personality.clone(),
+                            inputs.ch.scenario.clone(),
+                            inputs.ch.first_mes.clone(),
+                            inputs.ch.mes_example.clone(),
+                            inputs.ch.system_prompt.clone(),
+                            inputs.ch.post_history_instructions.clone(),
+                            inputs.persona.clone(),
+                            inputs.note.text.clone(),
+                        ]);
+                        texts.extend(inputs.ch.alternate_greetings.iter().cloned());
+                        if let Some(dp) = &inputs.ch.depth_prompt {
+                            texts.push(dp.prompt.clone());
+                        }
+                        if let Some(book) = &inputs.ch.lorebook {
+                            for e in &book.entries {
+                                texts.push(e.content.clone());
+                            }
+                        }
+                        for b in &preset.prompts {
+                            texts.push(b.content.clone());
+                        }
+                        let mut sources: Vec<String> = Vec::new();
+                        for t in &texts {
+                            for im in crate::media::parse_images(t) {
+                                if crate::media::is_remote(&im.src) && !sources.contains(&im.src) {
+                                    sources.push(im.src);
+                                }
+                            }
+                        }
+                        for src in sources {
+                            let res = crate::media::fetch_remote(&services.http, &src).await;
+                            inputs.media.insert(src, res);
                         }
                     }
                 }
@@ -630,13 +679,29 @@ impl App {
         self.start_generation_mode(replace_last, false, false).await;
     }
 
+    pub(super) async fn start_generation_as(&mut self, replace_last: bool, gen_type: &'static str) {
+        self.start_generation_mode_typed(replace_last, false, false, Some(gen_type))
+            .await;
+    }
+
     pub(super) async fn start_generation_mode(
         &mut self,
         replace_last: bool,
         continue_last: bool,
         reset: bool,
     ) {
-        self.start_generation_mode_inner(replace_last, continue_last, reset, false, true)
+        self.start_generation_mode_typed(replace_last, continue_last, reset, None)
+            .await;
+    }
+
+    pub(super) async fn start_generation_mode_typed(
+        &mut self,
+        replace_last: bool,
+        continue_last: bool,
+        reset: bool,
+        gen_type: Option<&'static str>,
+    ) {
+        self.start_generation_mode_inner(replace_last, continue_last, reset, false, true, gen_type)
             .await;
     }
 
@@ -647,7 +712,7 @@ impl App {
     async fn start_tool_follow_up(&mut self, allow_tools: bool) {
         let replace_last = self.chat_session.tool_replace_last;
         let reset = self.chat_session.tool_reset;
-        self.start_generation_mode_inner(replace_last, false, reset, true, allow_tools)
+        self.start_generation_mode_inner(replace_last, false, reset, true, allow_tools, None)
             .await;
     }
 
@@ -658,6 +723,7 @@ impl App {
         mut reset: bool,
         follow_up: bool,
         follow_up_tools: bool,
+        requested_gen_type: Option<&'static str>,
     ) {
         if !follow_up {
             // A fresh turn drops any previous display trace and loop state.
@@ -666,6 +732,26 @@ impl App {
         if follow_up {
             replace_last = self.chat_session.tool_replace_last;
             reset = self.chat_session.tool_reset;
+        }
+        let gen_type = if follow_up {
+            self.chat_session.tool_gen_type.unwrap_or(if replace_last {
+                "regenerate"
+            } else {
+                "normal"
+            })
+        } else {
+            requested_gen_type.unwrap_or(if continue_last {
+                "continue"
+            } else if self.chat_session.next_impersonate {
+                "impersonate"
+            } else if replace_last {
+                "regenerate"
+            } else {
+                "normal"
+            })
+        };
+        if !follow_up {
+            self.chat_session.tool_gen_type = Some(gen_type);
         }
         // A nudge belongs to this one call, whether or not it gets to run.
         let nudge = self.chat_session.next_nudge.take();
@@ -761,9 +847,7 @@ impl App {
             }
             let mut inputs =
                 self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
-            if replace_last && inputs.gen_type == "normal" {
-                inputs.gen_type = "regenerate".to_string();
-            }
+            inputs.gen_type = gen_type.to_string();
             if !allow_tools {
                 inputs.tool_schema_chars = 0;
             }
@@ -791,9 +875,7 @@ impl App {
         let stamp = self.stamp();
         let mut inputs =
             self.prompt_inputs(history_end, continue_last, nudge, impersonate, empty_send);
-        if replace_last && inputs.gen_type == "normal" {
-            inputs.gen_type = "regenerate".to_string();
-        }
+        inputs.gen_type = gen_type.to_string();
         if !allow_tools {
             inputs.tool_schema_chars = 0;
         }
@@ -1040,6 +1122,7 @@ impl App {
         self.chat_session.tool_turn_active = false;
         self.chat_session.tool_replace_last = false;
         self.chat_session.tool_reset = false;
+        self.chat_session.tool_gen_type = None;
         self.chat_session.tool_rounds = 0;
 
         if let Some(orig) = p.continue_from.as_deref() {
@@ -1448,6 +1531,7 @@ mod tests {
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             }],
             stop: Vec::new(),
             guard: Vec::new(),
@@ -1565,6 +1649,7 @@ mod tests {
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             }],
             stop: Vec::new(),
             guard: Vec::new(),
@@ -1726,7 +1811,7 @@ mod tests {
         a.runtime
             .jobs
             .set_pending(super::super::types::Pending::streamed("busy"));
-        a.start_generation_mode_inner(false, false, false, true, true)
+        a.start_generation_mode_inner(false, false, false, true, true, None)
             .await;
         assert!(!a.chat_session.tool_turn_active);
         assert!(!a

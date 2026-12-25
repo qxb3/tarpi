@@ -254,15 +254,17 @@ enum BlockField {
     Position,
     Depth,
     Order,
+    Triggers,
 }
 
-const BLOCK_FIELDS: [BlockField; 6] = [
+const BLOCK_FIELDS: [BlockField; 7] = [
     BlockField::Name,
     BlockField::Content,
     BlockField::Role,
     BlockField::Position,
     BlockField::Depth,
     BlockField::Order,
+    BlockField::Triggers,
 ];
 
 impl BlockField {
@@ -274,6 +276,7 @@ impl BlockField {
             BlockField::Position => "Position",
             BlockField::Depth => "Depth",
             BlockField::Order => "Injection order",
+            BlockField::Triggers => "Triggers",
         }
     }
 
@@ -284,7 +287,7 @@ impl BlockField {
     fn single(self) -> bool {
         matches!(
             self,
-            BlockField::Name | BlockField::Depth | BlockField::Order
+            BlockField::Name | BlockField::Depth | BlockField::Order | BlockField::Triggers
         )
     }
 
@@ -301,6 +304,7 @@ impl BlockField {
             .to_string(),
             BlockField::Depth => b.injection_depth.max(0).to_string(),
             BlockField::Order => b.injection_order.to_string(),
+            BlockField::Triggers => b.injection_trigger.join(", "),
         }
     }
 
@@ -328,6 +332,13 @@ impl BlockField {
             }),
             BlockField::Depth => b.injection_depth.max(0).to_string(),
             BlockField::Order => b.injection_order.to_string(),
+            BlockField::Triggers => {
+                if b.injection_trigger.is_empty() {
+                    "all modes".to_string()
+                } else {
+                    b.injection_trigger.join(", ")
+                }
+            }
         }
     }
 
@@ -351,6 +362,33 @@ impl BlockField {
                         .parse()
                         .map_err(|_| format!("order is not a number: '{t}'"))?;
                     b.injection_order = n;
+                }
+            }
+            BlockField::Triggers => {
+                let trimmed = text.trim();
+                if trimmed.is_empty()
+                    || trimmed.eq_ignore_ascii_case("all")
+                    || trimmed.eq_ignore_ascii_case("any")
+                {
+                    b.injection_trigger.clear();
+                } else {
+                    let mut list: Vec<String> = Vec::new();
+                    for part in trimmed.split(',') {
+                        let t = part.trim().to_ascii_lowercase();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if !preset::INJECTION_TRIGGERS.contains(&t.as_str()) {
+                            return Err(format!(
+                                "unknown trigger '{t}' (expected {})",
+                                preset::INJECTION_TRIGGERS.join(", ")
+                            ));
+                        }
+                        if !list.contains(&t) {
+                            list.push(t);
+                        }
+                    }
+                    b.injection_trigger = list;
                 }
             }
             BlockField::Role | BlockField::Position => {
@@ -1359,6 +1397,7 @@ impl PresetsScreen {
                         .injection_depth
                         .clamp(0, preset::MAX_INJECTION_DEPTH as i64);
                     block.injection_order = be.draft.injection_order;
+                    block.injection_trigger = be.draft.injection_trigger.clone();
                     true
                 }
                 None => false,
@@ -1477,7 +1516,7 @@ impl PresetsScreen {
             return Vec::new();
         };
         let filter = screen.filter.to_lowercase();
-        let ordered = p.ordered_blocks();
+        let ordered = p.ordered_blocks_in_group(Some(screen.order_group));
         let in_order: std::collections::HashSet<&str> =
             ordered.iter().map(|(b, _)| b.identifier.as_str()).collect();
         let mut rows: Vec<&preset::PromptBlock> = ordered.iter().map(|(b, _)| *b).collect();
@@ -1579,6 +1618,28 @@ impl PresetsScreen {
                     KeyCode::PageUp => screen.sel = screen.sel.saturating_sub(page),
                     KeyCode::Home | KeyCode::Char('g') if !ctrl => screen.sel = 0,
                     KeyCode::End | KeyCode::Char('G') if !ctrl => screen.sel = usize::MAX,
+                    KeyCode::Char('[') | KeyCode::Char(']') if !ctrl && !alt => {
+                        let n = screen
+                            .preset
+                            .as_ref()
+                            .map(|p| p.prompt_order.len())
+                            .unwrap_or(0);
+                        if n > 0 {
+                            let dir = if k.code == KeyCode::Char(']') { 1 } else { -1 };
+                            screen.order_group =
+                                (screen.order_group as i64 + dir).rem_euclid(n as i64) as usize;
+                            screen.sel = 0;
+                            screen.scroll = 0;
+                            if let Some(p) = screen.preset.as_ref() {
+                                let label = p
+                                    .prompt_order
+                                    .get(screen.order_group)
+                                    .map(|g| g.label())
+                                    .unwrap_or_default();
+                                screen.note = Some((format!("order: {label}"), false));
+                            }
+                        }
+                    }
                     KeyCode::Char('/') if !ctrl && !alt => screen.filtering = true,
                     KeyCode::Char(' ') if !ctrl && !alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
@@ -1587,15 +1648,16 @@ impl PresetsScreen {
                                 .preset
                                 .as_ref()
                                 .and_then(|p| {
-                                    p.ordered_blocks()
+                                    p.ordered_blocks_in_group(Some(screen.order_group))
                                         .iter()
                                         .find(|(b, _)| b.identifier == id)
                                         .map(|(_, e)| *e)
                                 })
                                 .unwrap_or(false);
+                            let group = Some(screen.order_group);
                             match self
                                 .mutate_screen_preset(&mut screen, |p| {
-                                    p.set_block_enabled(&id, !now);
+                                    p.set_block_enabled_in_group(group, &id, !now);
                                 })
                                 .await
                             {
@@ -1618,9 +1680,10 @@ impl PresetsScreen {
                     }
                     KeyCode::Up if ctrl || alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
+                            let group = Some(screen.order_group);
                             match self
                                 .mutate_screen_preset(&mut screen, |p| {
-                                    p.move_block(&id, -1);
+                                    p.move_block_in_group(group, &id, -1);
                                 })
                                 .await
                             {
@@ -1631,9 +1694,10 @@ impl PresetsScreen {
                     }
                     KeyCode::Down if ctrl || alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
+                            let group = Some(screen.order_group);
                             match self
                                 .mutate_screen_preset(&mut screen, |p| {
-                                    p.move_block(&id, 1);
+                                    p.move_block_in_group(group, &id, 1);
                                 })
                                 .await
                             {
@@ -2077,6 +2141,38 @@ mod tests {
         assert_eq!(p.names_behavior, -1);
 
         assert!(PRESET_FIELDS.contains(&PresetField::AssistantImpersonation));
+    }
+
+    #[test]
+    fn block_trigger_row_parses_and_validates_trigger_names() {
+        let mut b = preset::PromptBlock::default();
+        assert_eq!(BlockField::Triggers.display(&b), "all modes");
+        BlockField::Triggers
+            .set(
+                &mut b,
+                "normal, continue, swipe, regenerate, impersonate, quiet",
+            )
+            .unwrap();
+        assert_eq!(
+            b.injection_trigger,
+            vec![
+                "normal",
+                "continue",
+                "swipe",
+                "regenerate",
+                "impersonate",
+                "quiet"
+            ]
+        );
+        assert_eq!(
+            BlockField::Triggers.display(&b),
+            "normal, continue, swipe, regenerate, impersonate, quiet"
+        );
+        BlockField::Triggers.set(&mut b, "all").unwrap();
+        assert!(b.injection_trigger.is_empty());
+        assert!(BlockField::Triggers.set(&mut b, "normal, bogus").is_err());
+        assert!(b.injection_trigger.is_empty());
+        assert!(BLOCK_FIELDS.contains(&BlockField::Triggers));
     }
 
     #[test]

@@ -210,10 +210,11 @@ impl App {
             // The model stopped after a tool round (e.g. the round cap):
             // continue from the recorded calls/results instead of treating
             // the synthetic turn as a swipable reply.
-            self.start_generation_mode(false, false, false).await;
+            self.start_generation_mode_typed(false, false, false, Some("regenerate"))
+                .await;
         } else if chat::is_user(last) {
             self.chat_session.next_nudge = nudge;
-            self.start_generation(false).await;
+            self.start_generation_as(false, "regenerate").await;
         } else if self.chat_session.chat.messages().len() < 2 && !chat::is_generated(last) {
             self.set_status(
                 "nothing to regenerate yet \u{2014} send a message first (Ctrl+\u{2192} cycles greetings)",
@@ -221,7 +222,8 @@ impl App {
             );
         } else {
             self.chat_session.next_nudge = nudge;
-            self.start_generation_mode(true, false, true).await;
+            self.start_generation_mode_typed(true, false, true, Some("regenerate"))
+                .await;
         }
     }
 
@@ -367,7 +369,7 @@ impl App {
             return;
         }
         self.chat_session.next_nudge = nudge;
-        self.start_generation(true).await;
+        self.start_generation_as(true, "swipe").await;
     }
 
     /// Left / Right (empty input box): browse swipes of the last reply (or, while the greeting is the only message, the alternate greetings); going past the
@@ -409,7 +411,7 @@ impl App {
             chat::set_swipe(m, cur + 1);
             self.save().await;
         } else if len >= 2 || chat::is_generated(m) {
-            self.start_generation(true).await;
+            self.start_generation_as(true, "swipe").await;
         } else if self
             .chat_session
             .chat

@@ -219,6 +219,7 @@ impl App {
                 tool_turn_active: false,
                 tool_replace_last: false,
                 tool_reset: false,
+                tool_gen_type: None,
             },
             ui: UiState {
                 theme: crate::theme::Theme::default_theme(),

@@ -55,7 +55,7 @@ fn row_text(
                     || b.name.to_lowercase().contains(&filter)
                     || b.identifier.to_lowercase().contains(&filter)
             };
-            let ordered = preset.ordered_blocks();
+            let ordered = preset.ordered_blocks_in_group(Some(screen.order_group));
             let mut rows: Vec<String> = ordered
                 .iter()
                 .filter(|(b, _)| matches(b))
@@ -134,7 +134,14 @@ pub fn draw_preset_screen(
     ];
     let right_text = match screen.kind {
         PresetScreenKind::Form => String::new(),
-        PresetScreenKind::Blocks => format!("{} blocks ", rows.len()),
+        PresetScreenKind::Blocks => {
+            let group = preset
+                .prompt_order
+                .get(screen.order_group)
+                .map(|g| g.label())
+                .unwrap_or_else(|| "default".to_string());
+            format!("{} blocks \u{b7} order: {} ", rows.len(), group)
+        }
         PresetScreenKind::Vars => format!("{} preset-text variables ", rows.len()),
         PresetScreenKind::Lint if lint_count > 0 => format!("{lint_count} lint "),
         PresetScreenKind::Lint => String::new(),
@@ -247,7 +254,7 @@ pub fn draw_preset_screen(
                 " \u{2191}\u{2193} select \u{b7} Enter edit/change \u{b7} \u{2190}\u{2192} change \u{b7} Tab page \u{b7} Ctrl+S save \u{b7} q back"
             }
             PresetScreenKind::Blocks => {
-                " \u{2191}\u{2193} move \u{b7} Space on/off \u{b7} Enter edit \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} Tab page \u{b7} Esc back"
+                " \u{2191}\u{2193} move \u{b7} Space on/off \u{b7} Enter edit \u{b7} a add \u{b7} d delete \u{b7} / filter \u{b7} [ ] order group \u{b7} Tab page \u{b7} Esc back"
             }
             PresetScreenKind::Vars => {
                 " \u{2191}\u{2193} move \u{b7} Enter/Space flip \u{b7} Tab page \u{b7} Esc back"

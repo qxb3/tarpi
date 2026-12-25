@@ -54,8 +54,12 @@ pub struct TgArgs<'a> {
     /// messages or otherwise mutate the live request shape on a dry run.
     pub dry_run: bool,
     /// Generation type for World Info triggers: `normal`, `continue`,
-    /// `impersonate` or `regenerate` (also serves `swipe`).
+    /// `impersonate`, `swipe`, `regenerate`, `quiet`.
     pub gen_type: &'a str,
+    /// Preloaded remote image bytes (keyed by source URL), filled on the
+    /// prompt worker when the preset enables `request_images`.
+    pub media:
+        Option<&'a std::collections::HashMap<String, Result<crate::media::InlineMedia, String>>>,
     /// Timed lorebook effects state carried into this build (mutated in
     /// place through the returned `TgPrompt`).
     pub lore_state: std::cell::RefCell<crate::lorebook::LoreState>,
@@ -66,6 +70,27 @@ pub struct TgArgs<'a> {
     /// Characters reserved for enabled tool schemas in a chat-completion
     /// request, subtracted from the history budget before trimming.
     pub tool_schema_chars: usize,
+}
+
+impl<'a> TgArgs<'a> {
+    /// Generation mode for triggers: prefer the explicitly threaded `gen_type`
+    /// unless it is the default `normal` while `continue_text`/`impersonate`
+    /// already say otherwise (synthetic test fixtures and classic callers).
+    pub fn effective_gen_type(&self) -> &str {
+        let g = self.gen_type.trim();
+        if g.is_empty() || g.eq_ignore_ascii_case("normal") {
+            if self.continue_text.is_some() {
+                return "continue";
+            }
+            if self.impersonate {
+                return "impersonate";
+            }
+            if g.is_empty() {
+                return "normal";
+            }
+        }
+        g
+    }
 }
 
 pub struct TgPrompt {
@@ -133,6 +158,7 @@ pub struct PromptInputs {
     pub global_variables: Vec<(String, String)>,
     pub dry_run: bool,
     pub gen_type: String,
+    pub media: std::collections::HashMap<String, Result<crate::media::InlineMedia, String>>,
     pub lore_state: crate::lorebook::LoreState,
     pub empty_send: bool,
     /// Characters reserved for enabled tool schemas in a chat request.
@@ -170,6 +196,7 @@ pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
         global_variables: inputs.global_variables.clone(),
         dry_run: inputs.dry_run,
         gen_type: inputs.gen_type.as_str(),
+        media: Some(&inputs.media),
         lore_state: std::cell::RefCell::new(inputs.lore_state.clone()),
         empty_send: inputs.empty_send,
         tool_schema_chars: inputs.tool_schema_chars,
@@ -237,15 +264,7 @@ pub(super) fn lore_raw_entries(
         let amount = a.config.api.reply_budget();
         (max_ctx.saturating_sub(amount) / 4).max(1)
     };
-    let gen_type = if !a.gen_type.trim().is_empty() {
-        a.gen_type
-    } else if a.continue_text.is_some() {
-        "continue"
-    } else if a.impersonate {
-        "impersonate"
-    } else {
-        "normal"
-    };
+    let gen_type = a.effective_gen_type();
     let query = crate::lorebook::LoreQuery {
         gen_type,
         character_name: &ch.name,
@@ -259,7 +278,7 @@ pub(super) fn lore_raw_entries(
         for e in
             book.activate_with_context(&scanned, lore_cpt, room, semantic, &query, &mut lore_state)
         {
-            if shares_room {
+            if shares_room && !e.ignore_budget {
                 room = room
                     .saturating_sub(crate::prompt::est_tokens(&e.content, lore_cpt))
                     .max(1);
@@ -541,17 +560,30 @@ fn build_prompt_inner(
 
     // ---- story string
     let persona_in_prompt = persona_position == 0;
-    let mut vars: HashMap<&str, String> = HashMap::new();
-    vars.insert("description", ctx.description.clone());
-    vars.insert("personality", ctx.personality.clone());
-    vars.insert(
-        "persona",
-        if persona_in_prompt {
-            ctx.persona.clone()
+    let template = ctx_t.story_string.clone();
+    let persona_after_char = persona_position == 1 && !ctx.persona.trim().is_empty();
+    let (description, persona_var) = if persona_after_char {
+        let mut description = ctx.description.clone();
+        let mut persona_var = String::new();
+        if template.contains("{{description}}") {
+            if description.trim().is_empty() {
+                description = ctx.persona.clone();
+            } else {
+                description = format!("{}\n{}", description.trim_end(), ctx.persona);
+            }
         } else {
-            String::new()
-        },
-    );
+            persona_var = ctx.persona.clone();
+        }
+        (description, persona_var)
+    } else if persona_in_prompt {
+        (ctx.description.clone(), ctx.persona.clone())
+    } else {
+        (ctx.description.clone(), String::new())
+    };
+    let mut vars: HashMap<&str, String> = HashMap::new();
+    vars.insert("description", description);
+    vars.insert("personality", ctx.personality.clone());
+    vars.insert("persona", persona_var);
     vars.insert("scenario", ctx.scenario.clone());
     vars.insert("system", system);
     vars.insert("char", chn.to_string());
@@ -580,7 +612,6 @@ fn build_prompt_inner(
     );
 
     let story_in_chat = ctx_t.story_in_chat();
-    let template = ctx_t.story_string.clone();
     let mut story = String::new();
     render_nodes(&parse_template(&template), &vars, &mut story);
     // A template that has no {{anchorBefore}} / {{anchorAfter}} of its own
@@ -863,7 +894,7 @@ fn build_prompt_inner(
     }
 
     // ---- the same prompt as chat messages, for a chat-completion connection
-    let (chat_messages, chat_history_start) = if chat {
+    let (mut chat_messages, chat_history_start) = if chat {
         build_chat_messages(
             &chat_story,
             &ctx.mes_examples,
@@ -881,6 +912,8 @@ fn build_prompt_inner(
     } else {
         (Vec::new(), 0)
     };
+    let media_warnings = crate::media::inline_chat_messages(&mut chat_messages, a.preset, a.media);
+    let media_warn = (!media_warnings.is_empty()).then(|| media_warnings.join("; "));
 
     let last_user_idx = msgs.iter().rposition(|m| m.is_user);
     let mut formatted: Vec<String> = Vec::with_capacity(msgs.len());
@@ -1092,7 +1125,7 @@ fn build_prompt_inner(
         split,
         view,
         hidden,
-        warn: None,
+        warn: media_warn,
         lore_state: a.lore_state.borrow().clone(),
     }
 }
@@ -1183,6 +1216,7 @@ mod semantic_tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1246,6 +1280,7 @@ mod semantic_tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,

@@ -270,10 +270,10 @@ fn put_with(
 }
 
 /// Change where a persona's description goes into the prompt, keeping every
-/// other field. `position` 0 puts it into the story string, 4 into the chat
-/// `depth` messages from the end (as `role` 0 system / 1 user / 2 assistant),
-/// 2 / 3 add it above / below the text of the chat's Author's Note (see
-/// `note`), 9 leaves it out.
+/// other field. `position` 0 puts it into the story string, 1 immediately
+/// after the character description, 4 into the chat `depth` messages from
+/// the end (as `role` 0 system / 1 user / 2 assistant), 2 / 3 add it above /
+/// below the text of the chat's Author's Note (see `note`), 9 leaves it out.
 pub fn set_injection(id: &str, position: i64, depth: i64, role: i64) -> Result<Persona> {
     let mut p = list()
         .into_iter()

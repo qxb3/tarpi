@@ -297,13 +297,17 @@ device's own `api.yaml`.
 - Lorebooks honor SillyTavern World Info matching: plain-text, regex and
   secondary keys, whole-word matching, per-entry scan depth, probability,
   sticky / cooldown / delay timing, inclusion groups, bounded recursion,
-  generation triggers, and character / tag / persona filters. Optional
-  embedding connections (Api HTTP endpoints or Local Model2Vec `.m2v` files)
-  can add semantic matches (set up in `/embedding` or `/embed`). Vector memory
-  picks
+  generation triggers, character / tag / persona filters, `ignoreBudget` and
+  `vectorized` (via tarpi's own embedding connection). Optional embedding
+  connections (Api HTTP endpoints or Local Model2Vec `.m2v` files) can add
+  semantic matches (set up in `/embedding` or `/embed`). Vector memory picks
   its own connection with a `< >` selector, with offline word matching as its
   fallback.
-- RP presets use the global/default prompt order, or a matching numeric per-character `prompt_order` group for characters that carry a SillyTavern character id (`import-st` stores the server list index).
+- RP presets support per-character `prompt_order` groups, optional media
+  inlining (`media_inlining`/`request_images`: local/data images and, when
+  enabled, remote URLs become OpenAI/Anthropic/Gemini image parts), and
+  SillyTavern block injection triggers (`normal`, `continue`, `impersonate`,
+  `swipe`, `regenerate`, `quiet`).
 - Token counts used for trimming are estimates until the backend reports
   exact numbers or a count route answers. Usage without a `total_tokens`
   field is prompt + completion (plus reasoning only where the provider

@@ -99,8 +99,9 @@ impl From<Settings> for Value {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PersonaInjection {
     pub description: String,
-    /// 0 = story string, 4 = chat at `depth`, 2 / 3 = above / below the
-    /// Author's Note, 9 = off (see [`crate::persona`]).
+    /// 0 = story string, 1 = immediately after the character description,
+    /// 4 = chat at `depth`, 2 / 3 = above / below the Author's Note,
+    /// 9 = off (see [`crate::persona`]).
     pub position: i64,
     /// Chat messages from the end when `position` is 4.
     pub depth: i64,

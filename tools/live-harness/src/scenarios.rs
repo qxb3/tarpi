@@ -1091,6 +1091,167 @@ pub fn sc_advanced_lorebook() {
     s.stop();
 }
 
+/// A small valid 1x1 PNG.
+const DOT_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3Q6wAAAABJRU5ErkJggg==";
+
+pub fn sc_preset_parity() {
+    let mock = MockServer::start("chat", 10);
+    mock.set_scripted(vec![
+        "Media reply.".into(),
+        "Continue reply.".into(),
+        "Regen reply.".into(),
+        "Swipe reply.".into(),
+    ]);
+    let setup = |cfg: &Path| {
+        // Card with a known description so persona positioning is easy to assert.
+        let card_path = cfg.join("characters/Tarpi.json");
+        let mut card: Value =
+            serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
+        card["description"] = json!("KNOWN_DESC.");
+        card["data"]["description"] = json!("KNOWN_DESC.");
+        std::fs::write(&card_path, serde_json::to_string_pretty(&card).unwrap()).unwrap();
+        // Persona after the character description.
+        std::fs::write(
+            cfg.join("persona/user.yaml"),
+            "name: User\ntitle: The cool one\ndescription: PERSONA_AFTER_CHAR\nposition: 1\ndepth: 2\nrole: 0\nlorebook: \"\"\n",
+        )
+        .unwrap();
+        let preset = json!({
+            "name": "Parity",
+            "media_inlining": true,
+            "request_images": false,
+            "prompts": [
+                {"identifier": "main", "name": "Main", "role": "system", "content": "", "system_prompt": true, "marker": true},
+                {"identifier": "charDescription", "name": "Char description", "marker": true},
+                {"identifier": "personaDescription", "name": "Persona description", "marker": true},
+                {"identifier": "only-continue", "name": "Continue block", "role": "system", "content": "CONTINUE_TRIGGER_BLOCK", "marker": false, "injection_trigger": ["continue"]},
+                {"identifier": "only-regen", "name": "Regen block", "role": "system", "content": "REGEN_TRIGGER_BLOCK", "marker": false, "injection_trigger": ["regenerate"]},
+                {"identifier": "only-swipe", "name": "Swipe block", "role": "system", "content": "SWIPE_TRIGGER_BLOCK", "marker": false, "injection_trigger": ["swipe"]},
+                {"identifier": "chatHistory", "name": "Chat history", "marker": true},
+                {"identifier": "jailbreak", "name": "Post history", "role": "system", "content": "POST_RULE", "system_prompt": true, "marker": true}
+            ],
+            "prompt_order": [{"character_id": 100001, "order": [
+                {"identifier": "main", "enabled": true},
+                {"identifier": "charDescription", "enabled": true},
+                {"identifier": "personaDescription", "enabled": true},
+                {"identifier": "only-continue", "enabled": true},
+                {"identifier": "only-regen", "enabled": true},
+                {"identifier": "only-swipe", "enabled": true},
+                {"identifier": "chatHistory", "enabled": true},
+                {"identifier": "jailbreak", "enabled": true}
+            ]}],
+            "extensions": {"regex_scripts": []}
+        });
+        std::fs::create_dir_all(cfg.join("presets")).unwrap();
+        std::fs::write(
+            cfg.join("presets/parity.json"),
+            serde_json::to_string_pretty(&preset).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(cfg.join("presets/active"), "parity\n").unwrap();
+    };
+    let (s, cfg) = launch_chat(
+        "parity",
+        Some(&mock),
+        "chat",
+        Some(&setup),
+        (110, 32),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    let last_text = |mock: &Arc<MockServer>| -> String {
+        let bodies = gen_bodies(mock, "/v1/chat/completions");
+        bodies
+            .last()
+            .map(|b| serde_json::to_string(b).unwrap_or_default())
+            .unwrap_or_default()
+    };
+    type_line(
+        &s,
+        &format!("look ![dot](data:image/png;base64,{DOT_PNG_B64})"),
+    );
+    check(
+        s.wait_for("Media reply.", "media reply lands"),
+        "media inline reply lands",
+    );
+    let body = last_text(&mock);
+    check(
+        body.contains("PERSONA_AFTER_CHAR") && body.contains("KNOWN_DESC.\\nPERSONA_AFTER_CHAR"),
+        "persona position 1 follows the character description",
+    );
+    check(
+        body.contains("image_url") && body.contains("data:image/png;base64,"),
+        "chat image was inlined as an OpenAI image_url part",
+    );
+    check(
+        !body.contains("CONTINUE_TRIGGER_BLOCK")
+            && !body.contains("REGEN_TRIGGER_BLOCK")
+            && !body.contains("SWIPE_TRIGGER_BLOCK"),
+        "mode-triggered blocks stay out of a normal turn",
+    );
+    // /prompt shows the media-aware preview (post-prompt page) and the
+    // after-character persona (pre-prompt page).
+    type_line(&s, "/prompt");
+    check(
+        s.wait_for("pre-prompt", "prompt preview opens"),
+        "/prompt opens on the pre-prompt page",
+    );
+    check(
+        s.wait_for("PERSONA_AFTER_CHAR", "prompt preview persona"),
+        "/prompt shows the after-character persona",
+    );
+    s.key("Tab");
+    check(
+        s.wait_for("[image: dot]", "prompt preview placeholder"),
+        "/prompt shows the image placeholder on the post-prompt page",
+    );
+    s.key("Enter");
+    check(s.wait_for("SEND", "prompt closes"), "Enter closes /prompt");
+    type_line(&s, "/continue");
+    check(
+        s.wait_for("Continue reply.", "continue reply lands"),
+        "/continue reply lands",
+    );
+    let body = last_text(&mock);
+    check(
+        body.contains("CONTINUE_TRIGGER_BLOCK"),
+        "continue trigger includes its block",
+    );
+    check(
+        !body.contains("REGEN_TRIGGER_BLOCK") && !body.contains("SWIPE_TRIGGER_BLOCK"),
+        "continue keeps other mode blocks out",
+    );
+    type_line(&s, "/regen");
+    check(
+        s.wait_for("Regen reply.", "regen reply lands"),
+        "/regen reply lands",
+    );
+    let body = last_text(&mock);
+    check(
+        body.contains("REGEN_TRIGGER_BLOCK") && !body.contains("SWIPE_TRIGGER_BLOCK"),
+        "regenerate trigger is distinct from swipe",
+    );
+    type_line(&s, "/swipe");
+    check(
+        s.wait_for("Swipe reply.", "swipe reply lands"),
+        "/swipe reply lands",
+    );
+    let body = last_text(&mock);
+    check(
+        body.contains("SWIPE_TRIGGER_BLOCK") && !body.contains("REGEN_TRIGGER_BLOCK"),
+        "swipe trigger is distinct from regenerate",
+    );
+    let saved = chat_msgs(&cfg, "Tarpi", "Tarpi01");
+    check(
+        saved
+            .iter()
+            .any(|m| m.get("mes").and_then(Value::as_str) == Some("Swipe reply.")),
+        "swipe reply persisted",
+    );
+    s.stop();
+}
+
 pub fn sc_tools_unsupported_connection() {
     let mock = MockServer::start("openai", 5);
     mock.set_scripted(vec!["Should not be called.".into()]);
@@ -5498,6 +5659,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "backend_chat",
             "backend_tools",
             "lore_advanced",
+            "preset_parity",
             "tools_ask_choices",
             "tools_ask_custom_cancel",
             "tools_unsupported_connection",
@@ -5519,6 +5681,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "send_persist",
             "backend_tools",
             "lore_advanced",
+            "preset_parity",
             "tools_ask_choices",
             "tools_ask_custom_cancel",
             "swipe_flip",
@@ -5733,6 +5896,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("backend_chat", sc_backend_chat),
         ("backend_tools", sc_backend_tools),
         ("lore_advanced", sc_advanced_lorebook),
+        ("preset_parity", sc_preset_parity),
         ("tools_ask_choices", sc_tools_ask_choices),
         ("tools_ask_custom_cancel", sc_tools_ask_custom_and_cancel),
         (

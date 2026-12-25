@@ -38,6 +38,7 @@ pub(super) fn chat_msg(role: &str, content: &str) -> ChatMsg {
         tool_call_id: None,
         tool_name: None,
         tool_error: false,
+        attachments: Vec::new(),
     }
 }
 
@@ -96,6 +97,7 @@ pub(super) fn history_to_chat(
             tool_call_id: m.tool_call_id.clone(),
             tool_name: m.tool_name.clone(),
             tool_error: m.tool_error,
+            attachments: Vec::new(),
         });
     }
     // Assistant tool-call rows may have empty prose but must stay in the
@@ -109,6 +111,7 @@ pub(super) fn history_to_chat(
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         };
         if names_behavior == 1 {
             let raw_name = m.name.as_deref().unwrap_or(ch);
@@ -222,6 +225,7 @@ pub(super) fn st_example_blocks(
                     tool_call_id: None,
                     tool_name: None,
                     tool_error: false,
+                    attachments: Vec::new(),
                 });
             }
             content_lines.clear();

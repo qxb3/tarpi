@@ -181,6 +181,12 @@ pub const COMMANDS: &[Cmd] = &[
         "embed",
         "embedding connections (Api or Local) for lorebooks and vector memory",
     ),
+    cmd_args(
+        SECTION_TOOLS,
+        "image",
+        "attach",
+        "attach an image to your next message: path or URL [description]",
+    ),
     cmd(
         SECTION_TOOLS,
         "tools",
@@ -353,7 +359,7 @@ mod tests {
         // merged: import_is_offered
 
         assert_eq!(names("imp"), vec!["import", "impersonate"]);
-        assert_eq!(names("i"), vec!["import", "impersonate"]);
+        assert_eq!(names("i"), vec!["import", "impersonate", "image"]);
 
         // merged: summ_finds_summarize
 
@@ -466,6 +472,7 @@ mod tests {
                 "formatting",
                 "lore",
                 "embedding",
+                "image",
                 "tools",
                 "config"
             ]

@@ -164,7 +164,7 @@ pub(crate) fn sendable_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
     for m in messages {
         let is_tool = m.role == "tool" || m.tool_call_id.is_some();
         let has_calls = !m.tool_calls.is_empty();
-        if !is_tool && !has_calls && m.content.trim().is_empty() {
+        if !is_tool && !has_calls && m.content.trim().is_empty() && m.attachments.is_empty() {
             continue;
         }
         let role = if is_tool {
@@ -193,6 +193,7 @@ pub(crate) fn sendable_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
             tool_call_id: m.tool_call_id.clone(),
             tool_name: m.tool_name.clone(),
             tool_error: m.tool_error,
+            attachments: m.attachments.clone(),
         });
     }
     if out.is_empty() {
@@ -204,6 +205,7 @@ pub(crate) fn sendable_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         });
     }
     out

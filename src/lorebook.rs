@@ -288,6 +288,11 @@ pub struct Entry {
     pub triggers: Vec<String>,
     /// Character/tag/persona filter.
     pub filter: CharacterFilter,
+    /// Ignore the token budget (SillyTavern `ignoreBudget`).
+    pub ignore_budget: bool,
+    /// Eligible for embedding matching (SillyTavern `vectorized`; absent
+    /// means yes, so tarpi's own embeddings cover ordinary entries).
+    pub vectorized: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -480,6 +485,8 @@ impl Entry {
             delay_until_recursion: flag("delayUntilRecursion", false),
             triggers,
             filter: CharacterFilter::from_value(filter_raw),
+            ignore_budget: flag("ignoreBudget", false),
+            vectorized: flag("vectorized", true),
         })
     }
 
@@ -721,7 +728,7 @@ impl Lorebook {
                     .entries
                     .iter()
                     .enumerate()
-                    .filter(|(_, e)| !e.constant)
+                    .filter(|(_, e)| !e.constant && e.vectorized)
                     .filter_map(|(i, e)| {
                         let score = *sem.scores.get(&content_key(&e.content))?;
                         score.is_finite().then_some((i, score))
@@ -802,7 +809,7 @@ impl Lorebook {
                 let depth = e.scan_depth.unwrap_or(self.scan_depth);
                 let (text, lower) = scanned_text(messages, depth, &extra, &mut depth_cache);
                 let hit = e.match_score(&text, &lower);
-                let sem = step == 0 && semantic_on[i] && hit.is_none();
+                let sem = semantic_on[i] && hit.is_none();
                 if let Some(score) = hit {
                     candidates.push((i, score));
                 } else if sem {
@@ -960,6 +967,10 @@ impl Lorebook {
             let mut used = 0usize;
             let mut kept = Vec::new();
             for e in on {
+                if e.ignore_budget {
+                    kept.push(e);
+                    continue;
+                }
                 let cost = est_tokens(&e.content, chars_per_token);
                 if used + cost > budget {
                     continue;
@@ -1629,6 +1640,62 @@ mod tests {
             .map(|e| e.content.clone())
             .collect();
         assert_eq!(names, vec!["tag req"]);
+    }
+
+    #[test]
+    fn ignore_budget_keeps_an_entry_and_vectorized_gates_semantics() {
+        let b = book(json!([
+            { "keys": ["x"], "content": "BIG".repeat(200), "ignoreBudget": true, "insertion_order": 1 },
+            { "keys": ["x"], "content": "small", "insertion_order": 2 }
+        ]));
+        let mut state = LoreState::default();
+        let query = q("normal", "Anna", &[]);
+        let ms = vec!["x".to_string()];
+        let on = b.activate_with_context(&ms, 3.2, 1, None, &query, &mut state);
+        // The normal entry is dropped by the 1-token budget; ignoreBudget survives.
+        assert_eq!(on.len(), 1);
+        assert!(on[0].content.starts_with("BIG"));
+
+        let b = book(json!([
+            { "keys": ["never"], "content": "vec true", "vectorized": true },
+            { "keys": ["never"], "content": "vec false", "vectorized": false }
+        ]));
+        let mut sem = semantic(&[("vec true", 1.0), ("vec false", 1.0)], 0.5, 5);
+        let on = b.activate_with_context(
+            &msgs(&["something"]),
+            3.2,
+            0,
+            Some(&mut sem),
+            &query,
+            &mut state,
+        );
+        let texts: Vec<&str> = on.iter().map(|e| e.content.as_str()).collect();
+        assert_eq!(texts, vec!["vec true"]);
+    }
+
+    #[test]
+    fn semantic_candidates_can_activate_in_a_recursive_pass() {
+        let b = book(json!([
+            { "keys": ["bessie"], "content": "Bessie knows rufus." },
+            { "keys": ["never"], "content": "semantic delayed", "delayUntilRecursion": true }
+        ]));
+        let sem = semantic(
+            &[("Bessie knows rufus.", 0.1), ("semantic delayed", 1.0)],
+            0.5,
+            5,
+        );
+        let mut state = LoreState::default();
+        let query = q("normal", "Anna", &[]);
+        let on = b.activate_with_context(
+            &msgs(&["Bessie mooed"]),
+            3.2,
+            0,
+            Some(&sem),
+            &query,
+            &mut state,
+        );
+        let texts: Vec<&str> = on.iter().map(|e| e.content.as_str()).collect();
+        assert_eq!(texts, vec!["Bessie knows rufus.", "semantic delayed"]);
     }
 
     #[test]

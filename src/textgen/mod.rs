@@ -180,6 +180,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -222,6 +223,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -265,6 +267,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 gen_type: "normal".to_string(),
+                media: std::collections::HashMap::new(),
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -317,6 +320,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -340,6 +344,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal".to_string(),
+            media: std::collections::HashMap::new(),
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -467,6 +472,67 @@ mod tests {
         assert!(p.contains("Hello\nBob is tall.\nBob: Go on"), "{}", p);
     }
 
+    #[test]
+    fn persona_after_character_follows_the_description_without_reordering_the_story() {
+        let story = "{{description}}|{{personality}}|{{scenario}}|{{persona}}";
+        let p = build(story, &Note::default(), "Bob is tall.", 1, &history());
+        assert!(
+            p.starts_with("A baker.\nBob is tall.|||"),
+            "persona must land right after description: {p:?}"
+        );
+        assert_eq!(p.matches("Bob is tall.").count(), 1, "{p:?}");
+        // Position 0 keeps persona in its template slot at the end.
+        let p = build(story, &Note::default(), "Bob is tall.", 0, &history());
+        assert!(p.starts_with("A baker.|||Bob is tall."), "{p:?}");
+    }
+
+    #[test]
+    fn preset_persona_after_character_lands_after_char_description_only() {
+        let mut v = mini_voyage();
+        v["prompts"].as_array_mut().unwrap().push(json!({
+            "identifier":"personaDescription","name":"Persona Description","marker":true
+        }));
+        v["prompt_order"][0]["order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"identifier":"personaDescription","enabled":true}));
+        let preset = preset_of(v);
+        let s = chat_settings("{{description}}");
+        let p = build_prompt(&TgArgs {
+            config: &PromptConfig::from_settings(&s),
+            ch: &card(),
+            user_name: "Bob",
+            persona: "Bob is tall.",
+            persona_position: 1,
+            note: &Note::default(),
+            history: &history(),
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: Vec::new(),
+            card_copied: false,
+            preset: Some(&preset),
+            impersonate: false,
+            regex_engine: None,
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            dry_run: false,
+            gen_type: "normal",
+            media: None,
+            lore_state: crate::lorebook::LoreState::default().into(),
+            empty_send: false,
+            tool_schema_chars: 0,
+        });
+        let idx = p.prompt.find("A baker.").expect("description");
+        let after = &p.prompt[idx..];
+        assert!(
+            after.starts_with("A baker.\nBob is tall."),
+            "persona must follow description: {:?}",
+            &after[..after.len().min(80)]
+        );
+        assert_eq!(p.prompt.matches("Bob is tall.").count(), 1, "{}", p.prompt);
+    }
+
     // ---- lorebook
 
     fn lore_prompt(entries: Value, story: &str, history: &[chat::Message]) -> String {
@@ -496,6 +562,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -551,6 +618,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: true,
                 gen_type: gen_type.to_string(),
+                media: std::collections::HashMap::new(),
                 lore_state: crate::lorebook::LoreState::default(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -644,6 +712,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 gen_type: "normal",
+                media: None,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -714,6 +783,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -763,6 +833,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send,
             tool_schema_chars: 0,
@@ -927,6 +998,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -969,6 +1041,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1333,6 +1406,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send,
             tool_schema_chars: 0,
@@ -1691,6 +1765,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1805,6 +1880,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 gen_type: "normal",
+                media: None,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -1861,6 +1937,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1920,6 +1997,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 gen_type: "normal",
+                media: None,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -1959,6 +2037,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2062,6 +2141,7 @@ mod tests {
             } else {
                 "normal"
             },
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2429,6 +2509,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2764,6 +2845,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2828,6 +2910,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2839,6 +2922,111 @@ mod tests {
             at("LORE") < at("NOTE") && at("NOTE") < at("A baker."),
             "{t}"
         );
+    }
+
+    #[test]
+    fn preset_block_triggers_cover_all_generation_types() {
+        let mut v = mini_voyage();
+        let mut order = v["prompt_order"][0]["order"].as_array().unwrap().clone();
+        for t in crate::preset::INJECTION_TRIGGERS {
+            let id = format!("trig-{t}");
+            v["prompts"].as_array_mut().unwrap().push(json!({
+                "identifier": id,
+                "name": format!("Trigger {t}"),
+                "role": "system",
+                "content": format!("TRIG_{}", t.to_uppercase()),
+                "marker": false,
+                "injection_trigger": [t],
+            }));
+            order.push(json!({"identifier": id, "enabled": true}));
+        }
+        v["prompt_order"][0]["order"] = json!(order);
+        let preset = preset_of(v);
+        let settings = chat_settings("{{description}}");
+        let build = |gen_type: &str| {
+            build_prompt(&TgArgs {
+                config: &PromptConfig::from_settings(&settings),
+                ch: &card(),
+                user_name: "Bob",
+                persona: "",
+                persona_position: 0,
+                note: &Note::default(),
+                history: &history(),
+                chars_per_token: 3.2,
+                continue_text: None,
+                nudge: None,
+                standalone: Vec::new(),
+                card_copied: false,
+                preset: Some(&preset),
+                impersonate: false,
+                regex_engine: None,
+                local_variables: Vec::new(),
+                global_variables: Vec::new(),
+                dry_run: false,
+                gen_type,
+                media: None,
+                lore_state: crate::lorebook::LoreState::default().into(),
+                empty_send: false,
+                tool_schema_chars: 0,
+            })
+            .prompt
+        };
+        for gen_type in crate::preset::INJECTION_TRIGGERS {
+            let p = build(gen_type);
+            for other in crate::preset::INJECTION_TRIGGERS {
+                let marker = format!("TRIG_{}", other.to_uppercase());
+                assert_eq!(
+                    p.contains(&marker),
+                    gen_type == other,
+                    "{gen_type} prompt should {} contain {marker}: {p}",
+                    if gen_type == other { "" } else { "not" }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preset_media_inlining_turns_data_images_into_attachments() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let uri = format!("data:image/png;base64,{}", crate::base64::encode(png));
+        let h = vec![
+            chat::user_message("Bob", &format!("look ![dot]({uri})")),
+            chat::assistant_message("Tarpi", "I see it.", "m", "t", "t"),
+        ];
+        let mut v = mini_voyage();
+        v["media_inlining"] = json!(true);
+        v["request_images"] = json!(false);
+        let preset = preset_of(v.clone());
+        let p = preset_build_with(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &preset,
+            None,
+            false,
+        );
+        let msg = p
+            .messages
+            .iter()
+            .find(|m| m.role == "user")
+            .expect("user message");
+        assert_eq!(msg.attachments.len(), 1, "data URI attached");
+        assert_eq!(msg.attachments[0].mime, "image/png");
+        assert!(msg.content.contains("[image: dot]"), "{}", msg.content);
+        assert!(p.prompt.contains("[image: dot]"), "{}", p.prompt);
+        // media_inlining off leaves the markdown untouched and attaches nothing.
+        v["media_inlining"] = json!(false);
+        let off = preset_build_with(
+            &chat_settings("{{description}}"),
+            &card(),
+            &h,
+            &preset_of(v),
+            None,
+            false,
+        );
+        let msg = off.messages.iter().find(|m| m.role == "user").unwrap();
+        assert!(msg.attachments.is_empty());
+        assert!(msg.content.starts_with("look ![dot]("), "{}", msg.content);
     }
 
     #[test]
@@ -3215,6 +3403,7 @@ mod tests {
             global_variables: Vec::new(),
             dry_run: false,
             gen_type: "normal",
+            media: None,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -3327,6 +3516,7 @@ mod tests {
                 global_variables: Vec::new(),
                 dry_run: false,
                 gen_type: "normal",
+                media: None,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,

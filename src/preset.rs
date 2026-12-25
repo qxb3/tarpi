@@ -155,14 +155,18 @@ fn default_prompt_order() -> Vec<OrderEntry> {
 fn sanitize_defaults(prompts: &mut Vec<PromptBlock>, prompt_order: &mut Vec<OrderGroup>) {
     let has_global = prompt_order
         .iter()
-        .any(|g| g.character_id == 100001 && !g.order.is_empty());
+        .any(|g| g.raw_character_id.is_none() && g.character_id == 100001 && !g.order.is_empty());
     if !has_global {
         let order = default_prompt_order();
-        if let Some(g) = prompt_order.iter_mut().find(|g| g.character_id == 100001) {
+        if let Some(g) = prompt_order
+            .iter_mut()
+            .find(|g| g.raw_character_id.is_none() && g.character_id == 100001)
+        {
             g.order = order;
         } else {
             prompt_order.push(OrderGroup {
                 character_id: 100001,
+                raw_character_id: None,
                 order,
             });
         }
@@ -193,6 +197,7 @@ pub fn none_preset() -> Preset {
         prompts: blocks,
         prompt_order: vec![OrderGroup {
             character_id: 100001,
+            raw_character_id: None,
             order,
         }],
         wi_format: "{0}".to_string(),
@@ -224,6 +229,7 @@ impl Preset {
             prompts: blocks,
             prompt_order: vec![OrderGroup {
                 character_id: 100001,
+                raw_character_id: None,
                 order,
             }],
             wi_format: "{0}".to_string(),
@@ -342,7 +348,23 @@ pub struct OrderEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderGroup {
     pub character_id: i64,
+    /// Original non-numeric `character_id` (kept verbatim; ignored by
+    /// matching, which only knows numeric SillyTavern ids).
+    pub raw_character_id: Option<Value>,
     pub order: Vec<OrderEntry>,
+}
+
+impl OrderGroup {
+    pub fn label(&self) -> String {
+        if let Some(raw) = &self.raw_character_id {
+            return format!("custom {}", raw);
+        }
+        match self.character_id {
+            100001 => "global (100001)".to_string(),
+            100000 => "default (100000)".to_string(),
+            n => format!("character {n}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -417,6 +439,12 @@ pub struct Preset {
     pub continue_prefill: bool,
     pub squash_system_messages: bool,
     pub stream_openai: bool,
+    /// Inline images in chat/prompt text as model-readable attachments
+    /// (SillyTavern `media_inlining`, default true).
+    pub media_inlining: bool,
+    /// Allow fetching remote http(s) image URLs for inlining
+    /// (SillyTavern `request_images`; local files and data URIs need no fetch).
+    pub request_images: bool,
     /// tarpi's own switch (not an ST field): applying this preset writes its
     /// sampler fields into the active connection (see `sampler_map`).
     pub apply_samplers: bool,
@@ -451,6 +479,8 @@ impl Default for Preset {
             continue_prefill: false,
             squash_system_messages: false,
             stream_openai: false,
+            media_inlining: true,
+            request_images: false,
             apply_samplers: true,
             regex_scripts: Vec::new(),
             extra: Map::new(),
@@ -487,6 +517,31 @@ impl crate::store::Stored for Preset {
     }
 }
 
+/// SillyTavern prompt-block injection trigger names.
+pub const INJECTION_TRIGGERS: &[&str] = &[
+    "normal",
+    "continue",
+    "impersonate",
+    "swipe",
+    "regenerate",
+    "quiet",
+];
+
+/// Whether a prompt block's triggers include this generation type (empty
+/// triggers mean every mode).
+pub fn trigger_matches(triggers: &[String], gen_type: &str) -> bool {
+    triggers.is_empty() || triggers.iter().any(|t| t.eq_ignore_ascii_case(gen_type))
+}
+
+/// Whether every trigger is one SillyTavern understands.
+pub fn triggers_known(triggers: &[String]) -> bool {
+    triggers.iter().all(|t| {
+        INJECTION_TRIGGERS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(t.trim()))
+    })
+}
+
 const KNOWN_TOP: &[&str] = &[
     "prompts",
     "prompt_order",
@@ -506,6 +561,8 @@ const KNOWN_TOP: &[&str] = &[
     "continue_prefill",
     "squash_system_messages",
     "stream_openai",
+    "media_inlining",
+    "request_images",
     "tarpi_apply_samplers",
     "name",
 ];
@@ -668,21 +725,33 @@ impl Preset {
                 groups
                     .iter()
                     .filter(|g| g.is_object())
-                    .map(|g| OrderGroup {
-                        character_id: ji64(g, "character_id", 100001),
-                        order: g
-                            .get("order")
-                            .and_then(|o| o.as_array())
-                            .map(|a| {
-                                a.iter()
-                                    .filter(|x| x.is_object())
-                                    .map(|x| OrderEntry {
-                                        identifier: jstr(x, "identifier"),
-                                        enabled: jbool(x, "enabled", true),
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
+                    .map(|g| {
+                        let raw = g.get("character_id");
+                        let numeric = raw.and_then(Value::as_i64).or_else(|| {
+                            raw.and_then(Value::as_str)
+                                .and_then(|s| s.trim().parse::<i64>().ok())
+                        });
+                        let raw_character_id = match raw {
+                            Some(v) if numeric.is_none() => Some(v.clone()),
+                            _ => None,
+                        };
+                        OrderGroup {
+                            character_id: numeric.unwrap_or(i64::MIN),
+                            raw_character_id,
+                            order: g
+                                .get("order")
+                                .and_then(|o| o.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter(|x| x.is_object())
+                                        .map(|x| OrderEntry {
+                                            identifier: jstr(x, "identifier"),
+                                            enabled: jbool(x, "enabled", true),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        }
                     })
                     .collect()
             })
@@ -733,6 +802,8 @@ impl Preset {
             continue_prefill: jbool(v, "continue_prefill", false),
             squash_system_messages: jbool(v, "squash_system_messages", false),
             stream_openai: jbool(v, "stream_openai", false),
+            media_inlining: jbool(v, "media_inlining", true),
+            request_images: jbool(v, "request_images", false),
             apply_samplers: jbool(v, "tarpi_apply_samplers", true),
             regex_scripts,
             extra,
@@ -755,7 +826,10 @@ impl Preset {
                     .iter()
                     .map(|g| {
                         json!({
-                            "character_id": g.character_id,
+                            "character_id": g
+                                .raw_character_id
+                                .clone()
+                                .unwrap_or_else(|| json!(g.character_id)),
                             "order": g.order.iter().map(|e| json!({
                                 "identifier": e.identifier,
                                 "enabled": e.enabled,
@@ -800,6 +874,8 @@ impl Preset {
             json!(self.squash_system_messages),
         );
         m.insert("stream_openai".into(), json!(self.stream_openai));
+        m.insert("media_inlining".into(), json!(self.media_inlining));
+        m.insert("request_images".into(), json!(self.request_images));
         m.insert("tarpi_apply_samplers".into(), json!(self.apply_samplers));
         Value::Object(m)
     }
@@ -813,11 +889,16 @@ impl Preset {
     /// global group (100001), else the default group (100000), else the
     /// first group in the file.
     pub fn chosen_order(&self) -> Option<&OrderGroup> {
-        self.prompt_order
-            .iter()
+        let numeric = || {
+            self.prompt_order
+                .iter()
+                .filter(|g| g.raw_character_id.is_none() && g.character_id != i64::MIN)
+        };
+        numeric()
+            .clone()
             .find(|g| g.character_id == 100001)
-            .or_else(|| self.prompt_order.iter().find(|g| g.character_id == 100000))
-            .or_else(|| self.prompt_order.first())
+            .or_else(|| numeric().find(|g| g.character_id == 100000))
+            .or_else(|| numeric().next())
     }
 
     /// The order for a specific character: an explicit group keyed by the
@@ -825,8 +906,12 @@ impl Preset {
     /// wins over the global/default order.
     pub fn chosen_order_for(&self, character_id: Option<i64>) -> Option<&OrderGroup> {
         character_id
-            .filter(|id| *id != 100000 && *id != 100001)
-            .and_then(|id| self.prompt_order.iter().find(|g| g.character_id == id))
+            .filter(|id| *id != 100000 && *id != 100001 && *id != i64::MIN)
+            .and_then(|id| {
+                self.prompt_order
+                    .iter()
+                    .find(|g| g.raw_character_id.is_none() && g.character_id == id)
+            })
             .or_else(|| self.chosen_order())
     }
 
@@ -884,6 +969,16 @@ impl Preset {
         self.ordered_blocks_in(self.chosen_order_for(character_id))
     }
 
+    /// `(block, enabled)` pairs for a specific `prompt_order` group index
+    /// (the `/presets` editor's selected group); out of range falls back to
+    /// the chosen global/default group.
+    pub fn ordered_blocks_in_group(&self, group: Option<usize>) -> Vec<(&PromptBlock, bool)> {
+        match group.and_then(|i| self.prompt_order.get(i)) {
+            Some(g) => self.ordered_blocks_in(Some(g)),
+            None => self.ordered_blocks_in(self.chosen_order()),
+        }
+    }
+
     /// A sampler field's raw value (`temperature`, `top_k`, …) from the
     /// preserved top-level fields.
     pub fn field(&self, key: &str) -> Option<&Value> {
@@ -922,24 +1017,101 @@ impl Preset {
             }
             self.prompt_order.push(OrderGroup {
                 character_id: 100001,
+                raw_character_id: None,
                 order,
             });
         }
         let idx = self
             .prompt_order
             .iter()
-            .position(|g| g.character_id == 100001)
+            .position(|g| g.raw_character_id.is_none() && g.character_id == 100001)
             .or_else(|| {
                 self.prompt_order
                     .iter()
-                    .position(|g| g.character_id == 100000)
+                    .position(|g| g.raw_character_id.is_none() && g.character_id == 100000)
             })
             .unwrap_or(0);
         &mut self.prompt_order[idx]
     }
 
+    fn ensure_group_at(&mut self, group: Option<usize>) -> &mut OrderGroup {
+        if self.prompt_order.is_empty() {
+            self.ensure_group();
+            return &mut self.prompt_order[0];
+        }
+        let idx = group
+            .unwrap_or(0)
+            .min(self.prompt_order.len().saturating_sub(1));
+        &mut self.prompt_order[idx]
+    }
+
+    /// Toggle a block in a specific `prompt_order` group (used by the
+    /// per-character order editor).
+    pub fn set_block_enabled_in_group(
+        &mut self,
+        group: Option<usize>,
+        identifier: &str,
+        enabled: bool,
+    ) {
+        let g = self.ensure_group_at(group);
+        match g.order.iter_mut().find(|e| e.identifier == identifier) {
+            Some(e) => e.enabled = enabled,
+            None => g.order.push(OrderEntry {
+                identifier: identifier.to_string(),
+                enabled,
+            }),
+        }
+    }
+
+    /// Move a block one step in a specific `prompt_order` group.
+    pub fn move_block_in_group(
+        &mut self,
+        group: Option<usize>,
+        identifier: &str,
+        delta: i64,
+    ) -> bool {
+        let g = self.ensure_group_at(group);
+        let Some(pos) = g.order.iter().position(|e| e.identifier == identifier) else {
+            return false;
+        };
+        let next = pos as i64 + delta;
+        if next < 0 || next as usize >= g.order.len() {
+            return false;
+        }
+        g.order.swap(pos, next as usize);
+        true
+    }
+
+    /// Add a copy of the chosen order as a per-character group; an existing
+    /// group with the same numeric id is returned instead.
+    #[cfg(test)]
+    pub fn add_order_group(&mut self, character_id: i64) -> usize {
+        if let Some(i) = self
+            .prompt_order
+            .iter()
+            .position(|g| g.raw_character_id.is_none() && g.character_id == character_id)
+        {
+            return i;
+        }
+        let order = self
+            .ordered_blocks()
+            .into_iter()
+            .map(|(b, on)| OrderEntry {
+                identifier: b.identifier.clone(),
+                enabled: on,
+            })
+            .collect();
+        self.prompt_order.push(OrderGroup {
+            character_id,
+            raw_character_id: None,
+            order,
+        });
+        self.prompt_order.len() - 1
+    }
+
     /// Enable or disable a block in the chosen order (inserting the entry
     /// at the end when the order lacks it). Block contents are untouched.
+    #[cfg(test)]
     pub fn set_block_enabled(&mut self, identifier: &str, enabled: bool) {
         let group = self.ensure_group();
         match group.order.iter_mut().find(|e| e.identifier == identifier) {
@@ -952,6 +1124,7 @@ impl Preset {
     }
 
     /// Move a block one step (`-1` up, `+1` down) in the chosen order.
+    #[cfg(test)]
     pub fn move_block(&mut self, identifier: &str, delta: i64) -> bool {
         let group = self.ensure_group();
         let Some(pos) = group.order.iter().position(|e| e.identifier == identifier) else {
@@ -1017,10 +1190,7 @@ impl Preset {
         let mut state = crate::prompt::MacroState::new();
         let ctx = crate::prompt::Ctx::default();
         for (block, enabled) in self.ordered_blocks() {
-            if !enabled
-                || (!block.injection_trigger.is_empty()
-                    && !block.injection_trigger.iter().any(|t| t == "normal"))
-            {
+            if !enabled {
                 continue;
             }
             let _ = crate::prompt::subst_s(&block.content, &ctx, &mut state);
@@ -1168,6 +1338,16 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
             format!("duplicate prompt identifier '{d}' (the first one wins)"),
         ));
     }
+    for g in &p.prompt_order {
+        if let Some(raw) = &g.raw_character_id {
+            out.push(mk_lint(
+                LintLevel::Warn,
+                format!(
+                    "prompt_order group has non-numeric character_id {raw} (preserved, ignored)"
+                ),
+            ));
+        }
+    }
     // Roles the builder understands.
     for b in &p.prompts {
         if !b.role.is_empty() && !matches!(b.role.as_str(), "system" | "user" | "assistant") {
@@ -1178,6 +1358,21 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
                     b.name, b.role
                 ),
             ));
+        }
+    }
+    for b in &p.prompts {
+        for t in &b.injection_trigger {
+            if !triggers_known(std::slice::from_ref(t)) {
+                out.push(mk_lint(
+                    LintLevel::Warn,
+                    format!(
+                        "block '{}' has unknown injection trigger '{}' (expected {})",
+                        b.name,
+                        t,
+                        INJECTION_TRIGGERS.join("/")
+                    ),
+                ));
+            }
         }
     }
     // Order vs prompts.
@@ -1283,8 +1478,6 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
             ));
         }
     }
-    // `media_inlining` defaults to true in ST presets (including the stock
-    // Default), so warning on it is noise; tarpi does not inline media.
     if p.field("max_context_unlocked") == Some(&json!(true)) {
         out.push(mk_lint(
             LintLevel::Note,
@@ -1298,7 +1491,6 @@ pub fn lint(p: &Preset) -> Vec<Lint> {
         ));
     }
     flag(p, &mut out, "enable_web_search", "web search");
-    flag(p, &mut out, "request_images", "image requests");
     if let Some(bias) = p.field("bias_preset_selected") {
         let named = bias.as_str().unwrap_or("").trim();
         if !named.is_empty() && named != "Default (none)" {
@@ -1366,10 +1558,7 @@ pub fn lint_full(p: &Preset, provider: Option<&dyn crate::conn::Provider>) -> Ve
     let mut state = crate::prompt::MacroState::new();
     let mut residue: Vec<String> = Vec::new();
     for (block, enabled) in p.ordered_blocks() {
-        if !enabled
-            || (!block.injection_trigger.is_empty()
-                && !block.injection_trigger.iter().any(|t| t == "normal"))
-        {
+        if !enabled {
             continue;
         }
         let text = crate::prompt::subst_s(&block.content, &ctx, &mut state);
@@ -2055,6 +2244,37 @@ mod tests {
         assert_eq!(p.regex_scripts[0].script_name, "Voyage - Header");
         assert_eq!(p.regex_scripts[0].placement, vec![2]);
         assert!(p.regex_scripts[0].markdown_only);
+    }
+
+    #[test]
+    fn non_numeric_prompt_order_groups_are_preserved_and_ignored() {
+        let v = json!({
+            "prompts": [{"identifier":"a","name":"A","content":"x"}],
+            "prompt_order": [
+                {"character_id":"custom-id","order":[{"identifier":"a","enabled":true}]},
+                {"character_id":100001,"order":[{"identifier":"a","enabled":false}]}
+            ]
+        });
+        let mut p = Preset::from_value(&v, "P");
+        assert_eq!(p.prompt_order[0].character_id, i64::MIN);
+        assert_eq!(p.prompt_order[0].raw_character_id, Some(json!("custom-id")));
+        let chosen = p.ordered_blocks_for(None);
+        assert_eq!(chosen.len(), 1);
+        assert!(!chosen[0].1, "global group is used");
+        let out = p.to_value();
+        assert_eq!(out["prompt_order"][0]["character_id"], json!("custom-id"));
+        let joined = lint(&p)
+            .iter()
+            .map(|l| l.msg.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("non-numeric character_id"), "{joined}");
+        let idx = p.add_order_group(7);
+        p.set_block_enabled_in_group(Some(idx), "a", true);
+        assert_eq!(p.ordered_blocks_for(Some(7))[0].1, true);
+        assert_eq!(p.ordered_blocks_for(None)[0].1, false);
+        assert_eq!(p.ordered_blocks_in_group(Some(idx)).len(), 1);
+        assert_eq!(p.prompt_order[idx].label(), "character 7");
     }
 
     #[test]
@@ -2777,6 +2997,56 @@ fn system_prompts_cannot_be_deleted_but_user_blocks_can() {
     assert!(!p.delete_block(&custom_sys));
     p.block_mut(&custom_sys).unwrap().system_prompt = false;
     assert!(p.delete_block(&custom_sys));
+}
+
+#[test]
+fn lint_warns_on_unknown_block_injection_triggers() {
+    let v = json!({
+        "prompts": [{"identifier":"a","name":"A","content":"x","injection_trigger":["first"]}],
+        "prompt_order": [{"character_id":100001,"order":[{"identifier":"a","enabled":true}]}]
+    });
+    let p = Preset::from_value(&v, "Bad");
+    let joined = lint(&p)
+        .iter()
+        .map(|l| l.msg.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("unknown injection trigger 'first'"),
+        "{joined}"
+    );
+}
+
+#[test]
+fn media_inlining_flags_parse_round_trip_and_stay_quiet_in_lint() {
+    let mut v = json!({
+        "prompts": [],
+        "prompt_order": [],
+        "media_inlining": false,
+        "request_images": true
+    });
+    let p = Preset::from_value(&v, "M");
+    assert!(!p.media_inlining);
+    assert!(p.request_images);
+    let out = p.to_value();
+    assert_eq!(out["media_inlining"], json!(false));
+    assert_eq!(out["request_images"], json!(true));
+    let back = Preset::from_value(&out, "M");
+    assert_eq!(back.media_inlining, false);
+    assert_eq!(back.request_images, true);
+    let joined = lint(&back)
+        .iter()
+        .map(|l| l.msg.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!joined.contains("image requests"), "{joined}");
+    // Defaults: inlining on, remote requests off.
+    let d = Preset::from_value(&json!({"prompts": [], "prompt_order": []}), "D");
+    assert!(d.media_inlining);
+    assert!(!d.request_images);
+    v["media_inlining"] = json!(true);
+    let p = Preset::from_value(&v, "M2");
+    assert!(p.media_inlining);
 }
 
 #[test]

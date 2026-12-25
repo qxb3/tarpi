@@ -414,6 +414,7 @@ mod tests {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         };
         let plain = PromptPayload {
             text: "Hello".into(),

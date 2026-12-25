@@ -106,6 +106,7 @@ impl Provider for Chat {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         }];
         self.build_chat_body(params, &messages, stop)
     }
@@ -254,6 +255,7 @@ mod tests {
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             },
             ChatMsg {
                 role: "user".into(),
@@ -263,6 +265,7 @@ mod tests {
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             },
         ]
     }
@@ -498,6 +501,7 @@ mod tests {
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             },
             ChatMsg {
                 role: "user".into(),
@@ -507,6 +511,7 @@ mod tests {
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             },
             ChatMsg {
                 role: "assistant".into(),
@@ -516,6 +521,7 @@ mod tests {
                 tool_call_id: None,
                 tool_name: None,
                 tool_error: false,
+                attachments: Vec::new(),
             },
         ];
         let b = Chat.build_chat_body(&defaults(), &bad, &[]);

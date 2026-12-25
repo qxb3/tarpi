@@ -86,6 +86,8 @@ pub struct ChatSession {
     /// the final prose replaces/swipes the old message only once committed.
     pub tool_replace_last: bool,
     pub tool_reset: bool,
+    /// Generation type of the turn whose tool follow-up is running.
+    pub tool_gen_type: Option<&'static str>,
 }
 
 /// What the screen is showing: windows, render caches and transient UI state.

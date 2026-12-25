@@ -75,6 +75,24 @@ impl App {
                     self.chat_session.input.clear();
                     self.ui.windows.set_show_help(true);
                 }
+                "image" | "attach" | "img" => {
+                    let rest = cmd
+                        .trim_start_matches(|c: char| !c.is_whitespace())
+                        .trim()
+                        .to_string();
+                    if rest.is_empty() {
+                        self.chat_session.input.clear();
+                        self.set_status("usage: /image <path-or-url> [description]", true);
+                    } else {
+                        let mut parts = rest.splitn(2, char::is_whitespace);
+                        let src = parts.next().unwrap_or("").trim();
+                        let alt = parts.next().unwrap_or("").trim();
+                        let alt = if alt.is_empty() { "image" } else { alt };
+                        let alt = alt.replace(']', ")");
+                        self.set_input_text(&format!("![{alt}]({src}) "));
+                        self.set_status("image attached to the draft", false);
+                    }
+                }
                 "quit" | "q" | "exit" => {
                     self.chat_session.input.clear();
                     self.quit().await;
@@ -409,6 +427,24 @@ mod tests {
             .services
             .set_root(crate::config::StorageRoot::for_root(dir));
         a
+    }
+
+    #[tokio::test]
+    async fn image_command_builds_an_attachment_markdown_draft() {
+        let mut a = app();
+        a.chat_session
+            .input
+            .insert_str("/image data:image/png;base64,AAAA dot");
+        a.submit().await;
+        assert_eq!(
+            a.chat_session.input.text,
+            "![dot](data:image/png;base64,AAAA) "
+        );
+        assert!(a
+            .ui
+            .status
+            .as_ref()
+            .is_some_and(|s| s.0.contains("image attached")));
     }
 
     #[tokio::test]

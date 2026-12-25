@@ -19,6 +19,7 @@ fn messages() -> Vec<ChatMsg> {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "user".into(),
@@ -28,8 +29,53 @@ fn messages() -> Vec<ChatMsg> {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
     ]
+}
+
+#[test]
+fn media_attachments_become_provider_specific_content_parts() {
+    let att = crate::media::MediaAttachment {
+        mime: "image/png".into(),
+        data: "QUJD".into(),
+        alt: "dot".into(),
+    };
+    let msgs = vec![ChatMsg {
+        role: "user".into(),
+        content: "look [image: dot]".into(),
+        name: None,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        tool_name: None,
+        tool_error: false,
+        attachments: vec![att],
+    }];
+    // OpenAI-compatible chat: image_url content part (via ChatMsg Serialize).
+    let mut c = conn("openai_cloud");
+    c.set("stream", json!(false));
+    let req = crate::conn::build_request_with_tools(&c, "", &msgs, &[], &[]).unwrap();
+    let openai = &req.body["messages"][0]["content"];
+    assert!(openai.is_array(), "{openai}");
+    assert_eq!(openai[0]["type"], "text");
+    assert_eq!(openai[1]["type"], "image_url");
+    assert_eq!(openai[1]["image_url"]["url"], "data:image/png;base64,QUJD");
+    // Anthropic: image block with base64 source.
+    let mut c = conn("anthropic");
+    c.set("stream", json!(false));
+    let req = crate::conn::build_request_with_tools(&c, "", &msgs, &[], &[]).unwrap();
+    let blocks = &req.body["messages"][0]["content"];
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["source"]["type"], "base64");
+    assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+    assert_eq!(blocks[1]["source"]["data"], "QUJD");
+    // Gemini: inlineData part.
+    let mut c = conn("gemini");
+    c.set("stream", json!(false));
+    let req = crate::conn::build_request_with_tools(&c, "", &msgs, &[], &[]).unwrap();
+    let parts = &req.body["contents"][0]["parts"];
+    assert_eq!(parts[1]["inlineData"]["mimeType"], "image/png");
+    assert_eq!(parts[1]["inlineData"]["data"], "QUJD");
 }
 
 // ------------------------------------------------------------ catalog table
@@ -1617,6 +1663,7 @@ fn stream_errors_usage_nulls_and_system_only_count_requests() {
         tool_call_id: None,
         tool_name: None,
         tool_error: false,
+        attachments: Vec::new(),
     }];
     let mut params = Map::new();
     params.insert("model".into(), json!("claude-test"));
@@ -1641,6 +1688,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "user".into(),
@@ -1650,6 +1698,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "assistant".into(),
@@ -1659,6 +1708,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "tool".into(),
@@ -1668,6 +1718,7 @@ fn tool_history() -> Vec<ChatMsg> {
             tool_call_id: Some("call_1".into()),
             tool_name: Some(crate::tools::ROLL_DICE.into()),
             tool_error: false,
+            attachments: Vec::new(),
         },
     ]
 }
@@ -2041,6 +2092,7 @@ fn malformed_tool_arguments_are_not_replayed_as_empty_objects() {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "assistant".into(),
@@ -2050,6 +2102,7 @@ fn malformed_tool_arguments_are_not_replayed_as_empty_objects() {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "tool".into(),
@@ -2059,6 +2112,7 @@ fn malformed_tool_arguments_are_not_replayed_as_empty_objects() {
             tool_call_id: Some("c1".into()),
             tool_name: Some(crate::tools::ROLL_DICE.into()),
             tool_error: true,
+            attachments: Vec::new(),
         },
     ];
     for id in ["anthropic", "gemini"] {
@@ -2099,6 +2153,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "assistant".into(),
@@ -2108,6 +2163,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
     ];
     let a = conn("anthropic");
@@ -2131,6 +2187,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "assistant".into(),
@@ -2140,6 +2197,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         },
         ChatMsg {
             role: "tool".into(),
@@ -2149,6 +2207,7 @@ fn anthropic_and_gemini_replay_signature_metadata() {
             tool_call_id: Some("call_syn".into()),
             tool_name: Some(crate::tools::GET_TIME.into()),
             tool_error: false,
+            attachments: Vec::new(),
         },
     ];
     let g = conn("gemini");

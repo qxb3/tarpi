@@ -319,6 +319,9 @@ pub struct PresetScreen {
     pub(crate) confirm_delete: Option<String>,
     /// Message shown at the bottom of the screen.
     pub(crate) note: Option<(String, bool)>,
+    /// Index of the `prompt_order` group shown/edited on the blocks page
+    /// (character-specific orders can be selected with `[` / `]`).
+    pub(crate) order_group: usize,
 }
 
 impl PresetScreen {
@@ -334,6 +337,7 @@ impl PresetScreen {
             filtering: false,
             confirm_delete: None,
             note: None,
+            order_group: 0,
         }
     }
 }

@@ -1318,6 +1318,7 @@ mod tests {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         };
         let v = serde_json::to_value(&assistant).unwrap();
         assert_eq!(v["role"], "assistant");
@@ -1332,6 +1333,7 @@ mod tests {
             tool_call_id: Some("call_1".into()),
             tool_name: Some(ROLL_DICE.into()),
             tool_error: false,
+            attachments: Vec::new(),
         };
         let v = serde_json::to_value(&result).unwrap();
         assert_eq!(v["role"], "tool");
@@ -1669,6 +1671,7 @@ She keeps a black cat."
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         };
         let wire = serde_json::to_value(&msg).unwrap();
         let c = &wire["tool_calls"][0];

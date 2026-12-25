@@ -41,6 +41,7 @@ mod lorestore;
 mod loretui;
 mod m2vpack;
 mod markup;
+mod media;
 mod memory;
 mod mirror;
 mod modelpick;

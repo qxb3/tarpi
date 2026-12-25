@@ -180,6 +180,7 @@ impl App {
                     global_variables: self.runtime.config.global_variables().to_vec(),
                     dry_run: true,
                     gen_type: "normal",
+                    media: None,
                     lore_state: crate::lorebook::LoreState::default().into(),
                     empty_send: false,
                     tool_schema_chars: 0,

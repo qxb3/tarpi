@@ -39,6 +39,8 @@ pub struct ChatMsg {
     pub tool_name: Option<String>,
     /// True when the tool result is an error (Anthropic `is_error`).
     pub tool_error: bool,
+    /// Model-readable image attachments inlined into this message.
+    pub attachments: Vec<crate::media::MediaAttachment>,
 }
 
 impl Serialize for ChatMsg {
@@ -51,8 +53,21 @@ impl Serialize for ChatMsg {
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("role", &self.role)?;
         // OpenAI expects null content on an assistant tool-call turn with no
-        // prose; ordinary messages keep their string content.
-        if self.content.is_empty() && !self.tool_calls.is_empty() {
+        // prose; ordinary messages keep their string content. With inlined
+        // media the content is an array of text + image_url parts.
+        if !self.attachments.is_empty() {
+            let mut parts: Vec<serde_json::Value> = Vec::new();
+            if !self.content.is_empty() {
+                parts.push(serde_json::json!({"type": "text", "text": self.content}));
+            }
+            for a in &self.attachments {
+                parts.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": {"url": a.data_uri()},
+                }));
+            }
+            map.serialize_entry("content", &parts)?;
+        } else if self.content.is_empty() && !self.tool_calls.is_empty() {
             map.serialize_entry("content", &serde_json::Value::Null)?;
         } else {
             map.serialize_entry("content", &self.content)?;

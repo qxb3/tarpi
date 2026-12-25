@@ -44,6 +44,18 @@ impl App {
                 self.chat_session.hist.clear_pos();
                 if self.chat_session.input.mode == Mode::Command {
                     self.chat_session.input.command_paste(&s);
+                } else if crate::media::looks_like_image_source(&s) {
+                    let src = s.trim();
+                    let alt = src
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("image")
+                        .split('?')
+                        .next()
+                        .unwrap_or("image");
+                    self.chat_session
+                        .input
+                        .paste_text(&format!("![{}]({src})", alt.replace(']', ")")));
                 } else {
                     self.chat_session.input.paste_text(&s);
                 }

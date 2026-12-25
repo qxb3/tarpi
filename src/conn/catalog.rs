@@ -1313,6 +1313,24 @@ fn build_openai_chat(
     body
 }
 
+fn anthropic_blocks(m: &ChatMsg) -> Vec<Value> {
+    let mut blocks: Vec<Value> = Vec::new();
+    if !m.content.trim().is_empty() {
+        blocks.push(json!({"type": "text", "text": m.content}));
+    }
+    for a in &m.attachments {
+        blocks.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": a.mime,
+                "data": a.data,
+            }
+        }));
+    }
+    blocks
+}
+
 fn anthropic_body(
     profile: &Profile,
     params: &Map<String, Value>,
@@ -1368,6 +1386,12 @@ fn anthropic_body(
             if !m.content.trim().is_empty() {
                 blocks.push(json!({"type": "text", "text": m.content}));
             }
+            for a in &m.attachments {
+                blocks.push(json!({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": a.mime, "data": a.data}
+                }));
+            }
             for c in &m.tool_calls {
                 blocks.push(json!({
                     "type": "tool_use",
@@ -1385,7 +1409,11 @@ fn anthropic_body(
         } else {
             "user"
         };
-        msgs.push(json!({"role": role, "content": m.content}));
+        if m.attachments.is_empty() {
+            msgs.push(json!({"role": role, "content": m.content}));
+        } else {
+            msgs.push(json!({"role": role, "content": anthropic_blocks(m)}));
+        }
         i += 1;
     }
     if msgs.is_empty() {
@@ -1445,6 +1473,25 @@ fn anthropic_body(
 
 fn gemini_parts_text(content: &str) -> Value {
     json!([{"text": content}])
+}
+
+fn gemini_parts_for(content: &str, attachments: &[crate::media::MediaAttachment]) -> Value {
+    if attachments.is_empty() {
+        return gemini_parts_text(content);
+    }
+    let mut parts: Vec<Value> = Vec::new();
+    if !content.trim().is_empty() {
+        parts.push(json!({"text": content}));
+    }
+    for a in attachments {
+        parts.push(json!({
+            "inlineData": {
+                "mimeType": a.mime,
+                "data": a.data,
+            }
+        }));
+    }
+    json!(parts)
 }
 
 fn gemini_role(role: &str) -> &'static str {
@@ -1531,7 +1578,7 @@ fn gemini_body(
         }
         contents.push(json!({
             "role": gemini_role(&m.role),
-            "parts": gemini_parts_text(&m.content),
+            "parts": gemini_parts_for(&m.content, &m.attachments),
         }));
         i += 1;
     }
@@ -2524,6 +2571,7 @@ impl Provider for CatalogProvider {
             tool_call_id: None,
             tool_name: None,
             tool_error: false,
+            attachments: Vec::new(),
         }];
         self.build_chat_body(params, &messages, stop)
     }

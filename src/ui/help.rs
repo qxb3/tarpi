@@ -271,6 +271,10 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "HTTP embedding setup for lorebooks and vector memory",
                 ),
                 entry(
+                    "/image (/attach)",
+                    "attach an image to your next message: path or URL [description]",
+                ),
+                entry(
                     "/tools",
                     "turn model tools on or off for this chat (/tools on|off|default)",
                 ),

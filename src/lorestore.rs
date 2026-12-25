@@ -77,6 +77,8 @@ pub struct Item {
     pub delay_until_recursion: bool,
     pub triggers: Vec<String>,
     pub character_filter: Option<Value>,
+    pub ignore_budget: bool,
+    pub vectorized: bool,
     /// The fields of the entry tarpi has no use for, kept as they were.
     raw: Map<String, Value>,
 }
@@ -114,6 +116,7 @@ const ST_KEPT: &[&str] = &[
     "groupOverride",
     "groupWeight",
     "useGroupScoring",
+    "vectorized",
 ];
 
 impl Item {
@@ -148,6 +151,8 @@ impl Item {
             delay_until_recursion: false,
             triggers: Vec::new(),
             character_filter: None,
+            ignore_budget: false,
+            vectorized: true,
             raw: Map::new(),
         }
     }
@@ -230,6 +235,8 @@ impl Item {
             delay_until_recursion: flag("delayUntilRecursion", false),
             triggers: list("triggers"),
             character_filter,
+            ignore_budget: flag("ignoreBudget", false),
+            vectorized: flag("vectorized", true),
             raw: e.as_object().cloned().unwrap_or_default(),
         }
     }
@@ -286,6 +293,8 @@ impl Item {
         if let Some(f) = &self.character_filter {
             ext.insert("characterFilter".into(), f.clone());
         }
+        ext.insert("ignoreBudget".into(), json!(self.ignore_budget));
+        ext.insert("vectorized".into(), json!(self.vectorized));
         o.insert("extensions".into(), Value::Object(ext));
         Value::Object(o)
     }
@@ -366,6 +375,8 @@ impl Item {
             delay_until_recursion: self.delay_until_recursion,
             triggers: self.triggers.clone(),
             filter: crate::lorebook::CharacterFilter::from_value(self.character_filter.as_ref()),
+            ignore_budget: self.ignore_budget,
+            vectorized: self.vectorized,
         }
     }
 }
@@ -1047,7 +1058,7 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
             ji64(e, "uid", 0),
         )
     });
-    let (mut slots, mut nobudget) = (0, 0);
+    let mut slots = 0;
     let mut items = Vec::new();
     for e in list {
         let keys = strings(e.get("key"));
@@ -1056,9 +1067,6 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
         let position = ji64(e, "position", 0);
         if matches!(position, 2 | 3 | 5 | 6) {
             slots += 1;
-        }
-        if jbool(e, "ignoreBudget", false) {
-            nobudget += 1;
         }
         let comment = jstr(e, "comment");
         let mut v = json!({
@@ -1097,12 +1105,6 @@ fn from_st(raw: &Value, entries: &Map<String, Value>) -> Imported {
         notes.push(format!(
             "{} for the Author's Note / example slots (moved before / after the character)",
             slots
-        ));
-    }
-    if nobudget > 0 {
-        notes.push(format!(
-            "{} that ignore the token budget (counted like the others)",
-            nobudget
         ));
     }
     Imported { book, notes }
@@ -1198,6 +1200,8 @@ pub fn to_st(book: &Book) -> Value {
         if let Some(f) = &e.character_filter {
             entry["characterFilter"] = f.clone();
         }
+        entry["ignoreBudget"] = json!(e.ignore_budget);
+        entry["vectorized"] = json!(e.vectorized);
         entries.insert(i.to_string(), entry);
     }
     json!({
@@ -1805,7 +1809,7 @@ mod tests {
     }
 
     #[test]
-    fn what_tarpi_does_not_act_on_is_reported_and_kept() {
+    fn world_info_flags_are_kept_and_exported() {
         let st = json!({ "name": "W", "entries": {
             "0": { "uid": 0, "key": ["a"], "content": "x", "scanDepth": 7,
                    "matchWholeWords": true, "ignoreBudget": true,
@@ -1816,15 +1820,9 @@ mod tests {
                    "characterFilter": { "isExclude": false, "names": [], "tags": [] } },
         } });
         let imp = parse_import(&serde_json::to_vec(&st).unwrap(), "f").unwrap();
-        let has = |w: &str| {
-            imp.notes
-                .iter()
-                .any(|n| n.contains(w) && n.starts_with("1 "))
-        };
-        assert!(has("token budget"));
-        // Only ignoreBudget is still not acted on; the other fields are kept
-        // and now understood by the engine.
-        assert_eq!(imp.notes.len(), 1, "{:?}", imp.notes);
+        // All of these fields are understood now: no import-loss notes.
+        assert!(imp.notes.is_empty(), "{:?}", imp.notes);
+        assert!(imp.book.entries[0].ignore_budget);
         // Kept in the entry and handed back on export.
         let out = to_st(&Book::from_value("x", &imp.book.to_value()));
         let e0 = &out["entries"]["0"];
@@ -1832,6 +1830,8 @@ mod tests {
         assert_eq!(e0["matchWholeWords"], json!(true));
         assert_eq!(e0["characterFilter"]["names"], json!(["Anna"]));
         assert_eq!(e0["triggers"], json!(["continue"]));
+        assert_eq!(e0["ignoreBudget"], json!(true));
+        assert_eq!(e0["vectorized"], json!(true));
         // An entry without them is exported with the plain defaults.
         assert_eq!(out["entries"]["1"]["probability"], json!(100));
     }

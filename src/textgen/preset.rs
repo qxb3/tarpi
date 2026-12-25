@@ -205,13 +205,7 @@ pub(super) fn build_preset_prompt(
     let prefer_char_jb = pu_view.prefer_character_jailbreak;
     let sys_enabled = sysp.enabled;
     let is_none_preset = preset.id == crate::preset::NONE_ID;
-    let gen_type = if a.continue_text.is_some() {
-        "continue"
-    } else if a.impersonate {
-        "impersonate"
-    } else {
-        "normal"
-    };
+    let gen_type = a.effective_gen_type();
     let claude_like = cfg.api.model.to_lowercase().contains("claude")
         || cfg.api.server_url.to_lowercase().contains("anthropic");
 
@@ -274,10 +268,13 @@ pub(super) fn build_preset_prompt(
     let mut main_abs: Option<(String, usize, i64, bool)> = None;
     let mut main_depth_pos: Option<usize> = None;
 
-    for (block, enabled) in preset.ordered_blocks_for(ch.character_id) {
+    let ordered = preset.ordered_blocks_for(ch.character_id);
+    let has_char_description = ordered
+        .iter()
+        .any(|(b, enabled)| *enabled && b.identifier == "charDescription");
+    for (block, enabled) in ordered {
         let id = block.identifier.as_str();
-        let trigger_ok = block.injection_trigger.is_empty()
-            || block.injection_trigger.iter().any(|t| t == gen_type);
+        let trigger_ok = crate::preset::trigger_matches(&block.injection_trigger, gen_type);
         if id == "main" {
             main_anchor = Some(segs.len());
         }
@@ -366,7 +363,17 @@ pub(super) fn build_preset_prompt(
                 );
             }
             "charDescription" => {
-                let text = subst_clean(&ch.description, ctx, &mut state);
+                let mut text = subst_clean(&ch.description, ctx, &mut state);
+                if a.persona_position == 1 && !a.persona.trim().is_empty() {
+                    let persona = subst_clean(a.persona, ctx, &mut state);
+                    if !persona.trim().is_empty() {
+                        text = if text.trim().is_empty() {
+                            persona
+                        } else {
+                            format!("{}\n{}", text.trim_end(), persona)
+                        };
+                    }
+                }
                 emit_block(
                     &mut segs,
                     &mut depth_blocks,
@@ -408,7 +415,7 @@ pub(super) fn build_preset_prompt(
                 }
             }
             "personaDescription" => {
-                if a.persona_position == 0 {
+                if a.persona_position == 0 || (a.persona_position == 1 && !has_char_description) {
                     let text = subst_clean(a.persona, ctx, &mut state);
                     emit_block(
                         &mut segs,
@@ -1169,7 +1176,17 @@ pub(super) fn build_preset_prompt(
                 .position(|i| *i >= anchor)
                 .unwrap_or(out_msgs.len())
         });
-        let messages: Vec<ChatMsg> = out_msgs.into_iter().map(|(m, _, _)| m).collect();
+        let mut messages: Vec<ChatMsg> = out_msgs.into_iter().map(|(m, _, _)| m).collect();
+        let media_warnings = crate::media::inline_chat_messages(&mut messages, a.preset, a.media);
+        let warn = if media_warnings.is_empty() {
+            warn
+        } else {
+            let m = media_warnings.join("; ");
+            Some(match warn {
+                Some(prev) => format!("{prev}; {m}"),
+                None => m,
+            })
+        };
         if let Some(w) = engine.poll_big_input_warning() {
             // surface once via the warn line
             let warn = Some(match warn {

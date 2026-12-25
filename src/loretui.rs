@@ -67,7 +67,7 @@ enum BF {
 }
 
 /// The settings of an entry.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum EF {
     Title,
     Enabled,
@@ -76,10 +76,28 @@ enum EF {
     Logic,
     Constant,
     Case,
+    WholeWords,
     Position,
     Depth,
     Role,
     Order,
+    ScanDepth,
+    Probability,
+    UseProbability,
+    Sticky,
+    Cooldown,
+    Delay,
+    Groups,
+    GroupOverride,
+    GroupWeight,
+    UseGroupScoring,
+    ExcludeRecursion,
+    PreventRecursion,
+    DelayUntilRecursion,
+    Triggers,
+    CharacterFilter,
+    IgnoreBudget,
+    Vectorized,
     Content,
 }
 
@@ -376,9 +394,15 @@ fn split_list(text: &str) -> Vec<String> {
 /// The windows that take a number: (is it a number window, may it be negative).
 fn numeric_target(t: Target) -> Option<bool> {
     match t {
-        Target::Book(BF::ScanDepth) | Target::Book(BF::TokenBudget) | Target::Item(EF::Depth) => {
-            Some(false)
-        }
+        Target::Book(BF::ScanDepth)
+        | Target::Book(BF::TokenBudget)
+        | Target::Item(EF::Depth)
+        | Target::Item(EF::Probability)
+        | Target::Item(EF::Sticky)
+        | Target::Item(EF::Cooldown)
+        | Target::Item(EF::Delay)
+        | Target::Item(EF::GroupWeight)
+        | Target::Item(EF::ScanDepth) => Some(false),
         Target::Item(EF::Order) => Some(true),
         _ => None,
     }
@@ -612,14 +636,34 @@ impl Tui {
             EF::Logic,
             EF::Constant,
             EF::Case,
+            EF::WholeWords,
             EF::Position,
         ];
         if place == DEPTH {
             v.push(EF::Depth);
             v.push(EF::Role);
         }
-        v.push(EF::Order);
-        v.push(EF::Content);
+        v.extend([
+            EF::Order,
+            EF::ScanDepth,
+            EF::Probability,
+            EF::UseProbability,
+            EF::Sticky,
+            EF::Cooldown,
+            EF::Delay,
+            EF::Groups,
+            EF::GroupOverride,
+            EF::GroupWeight,
+            EF::UseGroupScoring,
+            EF::ExcludeRecursion,
+            EF::PreventRecursion,
+            EF::DelayUntilRecursion,
+            EF::Triggers,
+            EF::CharacterFilter,
+            EF::IgnoreBudget,
+            EF::Vectorized,
+            EF::Content,
+        ]);
         v
     }
 
@@ -1111,14 +1155,34 @@ impl Tui {
             EF::Secondary => (join_list(&e.secondary), true),
             EF::Order => (e.order.to_string(), true),
             EF::Depth => (e.depth.to_string(), true),
+            EF::ScanDepth => (
+                e.scan_depth.map(|n| n.to_string()).unwrap_or_default(),
+                true,
+            ),
+            EF::Probability => (e.probability.to_string(), true),
+            EF::Sticky => (e.sticky.to_string(), true),
+            EF::Cooldown => (e.cooldown.to_string(), true),
+            EF::Delay => (e.delay.to_string(), true),
+            EF::Groups => (join_list(&e.groups), true),
+            EF::GroupWeight => (e.group_weight.to_string(), true),
+            EF::Triggers => (join_list(&e.triggers), true),
+            EF::CharacterFilter => (
+                e.character_filter
+                    .as_ref()
+                    .map(|v| serde_json::to_string(v).unwrap_or_default())
+                    .unwrap_or_default(),
+                true,
+            ),
             EF::Content => (e.content.replace("\r\n", "\n").replace('\r', "\n"), false),
             _ => {
                 self.adjust_item(1);
                 return;
             }
         };
-        let hint = if matches!(f, EF::Keys | EF::Secondary) {
-            "Enter accept  Esc cancel  (a key with a comma goes in \"quotes\")"
+        let hint = if matches!(f, EF::Keys | EF::Secondary | EF::Groups | EF::Triggers) {
+            "Enter accept  Esc cancel  (lists are comma-separated; quote items with commas)"
+        } else if f == EF::CharacterFilter {
+            "Enter accept  Esc cancel  (JSON object, or empty/off to clear)"
         } else if single {
             "Enter accept  Esc cancel"
         } else {
@@ -1216,6 +1280,80 @@ impl Tui {
                 let n = parse_number(text, 0, "depth")?;
                 self.change_item(|e| e.depth = n);
             }
+            EF::ScanDepth => {
+                let t = text.trim();
+                let depth = if t.is_empty()
+                    || t.eq_ignore_ascii_case("book")
+                    || t.eq_ignore_ascii_case("default")
+                    || t == "-"
+                {
+                    None
+                } else {
+                    Some(parse_number(t, 0, "scan depth")?)
+                };
+                self.change_item(|e| e.scan_depth = depth);
+            }
+            EF::Probability => {
+                let n = parse_number(text, 0, "probability")?.min(100);
+                self.change_item(|e| e.probability = n);
+            }
+            EF::Sticky => {
+                let n = parse_number(text, 0, "sticky")?;
+                self.change_item(|e| e.sticky = n);
+            }
+            EF::Cooldown => {
+                let n = parse_number(text, 0, "cooldown")?;
+                self.change_item(|e| e.cooldown = n);
+            }
+            EF::Delay => {
+                let n = parse_number(text, 0, "delay")?;
+                self.change_item(|e| e.delay = n);
+            }
+            EF::Groups => {
+                let l = split_list(text);
+                self.change_item(|e| e.groups = l);
+            }
+            EF::GroupWeight => {
+                let n = parse_number(text, 1, "group weight")?.clamp(1, 1_000_000);
+                self.change_item(|e| e.group_weight = n);
+            }
+            EF::Triggers => {
+                let mut list: Vec<String> = Vec::new();
+                for item in split_list(text) {
+                    let t = item.trim().to_ascii_lowercase();
+                    if t.is_empty() || crate::preset::triggers_known(std::slice::from_ref(&t)) {
+                        if !t.is_empty() && !list.contains(&t) {
+                            list.push(t);
+                        }
+                    } else {
+                        return Err(format!(
+                            "unknown trigger '{t}' (expected normal, continue, impersonate, swipe, regenerate, quiet)"
+                        ));
+                    }
+                }
+                self.change_item(|e| e.triggers = list);
+            }
+            EF::CharacterFilter => {
+                let t = text.trim();
+                let filter = if t.is_empty()
+                    || t.eq_ignore_ascii_case("off")
+                    || t.eq_ignore_ascii_case("none")
+                {
+                    None
+                } else {
+                    let v: serde_json::Value = serde_json::from_str(t)
+                        .map_err(|e| format!("character filter: invalid JSON ({e})"))?;
+                    if !v.is_object() && !v.is_null() {
+                        return Err("character filter: expected a JSON object".to_string());
+                    }
+                    if v.is_null() {
+                        None
+                    } else {
+                        Some(v)
+                    }
+                };
+                self.change_item(|e| e.character_filter = filter);
+            }
             EF::Content => {
                 let t = text.to_string();
                 self.change_item(|e| e.content = t);
@@ -1284,7 +1422,45 @@ impl Tui {
             }),
             EF::Depth => self.change_item(|e| e.depth = (e.depth + dir).max(0)),
             EF::Order => self.change_item(|e| e.order += dir * 10),
-            EF::Title | EF::Keys | EF::Secondary | EF::Content => {}
+            EF::WholeWords => self.change_item(|e| e.whole_words = !e.whole_words),
+            EF::ScanDepth => self.change_item(|e| {
+                e.scan_depth = match (e.scan_depth, dir.signum()) {
+                    (None, d) if d > 0 => Some(0),
+                    (None, _) => None,
+                    (Some(0), d) if d < 0 => None,
+                    (Some(n), d) => Some((n + d).max(0)),
+                }
+            }),
+            EF::Probability => {
+                self.change_item(|e| e.probability = (e.probability + dir).clamp(0, 100))
+            }
+            EF::UseProbability => self.change_item(|e| e.use_probability = !e.use_probability),
+            EF::Sticky => self.change_item(|e| e.sticky = (e.sticky + dir).max(0)),
+            EF::Cooldown => self.change_item(|e| e.cooldown = (e.cooldown + dir).max(0)),
+            EF::Delay => self.change_item(|e| e.delay = (e.delay + dir).max(0)),
+            EF::GroupOverride => self.change_item(|e| e.group_override = !e.group_override),
+            EF::GroupWeight => {
+                self.change_item(|e| e.group_weight = (e.group_weight + dir).clamp(1, 1_000_000))
+            }
+            EF::UseGroupScoring => self.change_item(|e| e.use_group_scoring = !e.use_group_scoring),
+            EF::ExcludeRecursion => {
+                self.change_item(|e| e.exclude_recursion = !e.exclude_recursion)
+            }
+            EF::PreventRecursion => {
+                self.change_item(|e| e.prevent_recursion = !e.prevent_recursion)
+            }
+            EF::DelayUntilRecursion => {
+                self.change_item(|e| e.delay_until_recursion = !e.delay_until_recursion)
+            }
+            EF::IgnoreBudget => self.change_item(|e| e.ignore_budget = !e.ignore_budget),
+            EF::Vectorized => self.change_item(|e| e.vectorized = !e.vectorized),
+            EF::Title
+            | EF::Keys
+            | EF::Secondary
+            | EF::Groups
+            | EF::Triggers
+            | EF::CharacterFilter
+            | EF::Content => {}
         }
         // Depth and Role only exist at a depth: the list may have changed.
         self.fix_selection();
@@ -1703,10 +1879,28 @@ fn ef_label(f: EF) -> &'static str {
         EF::Logic => "Secondary logic",
         EF::Constant => "Always on",
         EF::Case => "Case sensitive",
+        EF::WholeWords => "Whole words",
         EF::Position => "Position",
         EF::Depth => "Depth",
         EF::Role => "Role",
         EF::Order => "Order",
+        EF::ScanDepth => "Entry scan depth",
+        EF::Probability => "Probability %",
+        EF::UseProbability => "Use probability",
+        EF::Sticky => "Sticky",
+        EF::Cooldown => "Cooldown",
+        EF::Delay => "Delay",
+        EF::Groups => "Inclusion groups",
+        EF::GroupOverride => "Group override",
+        EF::GroupWeight => "Group weight",
+        EF::UseGroupScoring => "Group scoring",
+        EF::ExcludeRecursion => "Exclude recursion",
+        EF::PreventRecursion => "Prevent recursion",
+        EF::DelayUntilRecursion => "Delay until recursion",
+        EF::Triggers => "Triggers",
+        EF::CharacterFilter => "Character filter",
+        EF::IgnoreBudget => "Ignore budget",
+        EF::Vectorized => "Vectorized",
         EF::Content => "Text",
     }
 }
@@ -1720,10 +1914,28 @@ fn ef_help(f: EF) -> &'static str {
         EF::Logic => "How Secondary keys count once a Key matched. Off: ignored. Needs any one / every one: they must appear. Blocked if any / all appear: they stop the entry.",
         EF::Constant => "On: the entry is sent every time, whatever is said. Keys are ignored.",
         EF::Case => "Off (default): 'Dragon' and 'dragon' both match. On: capital letters must match exactly. Applies to Keys and Secondary keys.",
+        EF::WholeWords => "On: a one-word key only matches as a whole word (SillyTavern matchWholeWords).",
         EF::Position => "Where the text goes: before or after the character's description, or inside the chat history among the messages.",
         EF::Depth => "Only for 'in the chat'. How many messages from the end the text is placed. 0 = after the last message, 1 = just before it.",
         EF::Role => "Only for 'in the chat'. Who the text appears to be said by: system (a note), user, or assistant (the character).",
         EF::Order => "Decides the sequence in the prompt: the lowest number comes first. If the token budget runs out, the highest numbers are kept.",
+        EF::ScanDepth => "Per-entry scan depth; empty uses the book's scan depth. Enter a whole number or empty for the book.",
+        EF::Probability => "Percent chance (0-100) when Use probability is on, after matching keys and any inclusion group.",
+        EF::UseProbability => "On: roll Probability before the entry activates.",
+        EF::Sticky => "Once triggered, stays active for this many further messages without its key.",
+        EF::Cooldown => "Blocked for this many messages after the sticky window ends.",
+        EF::Delay => "Only eligible once the chat has at least this many messages.",
+        EF::Groups => "Inclusion group names, comma-separated: only one entry per shared group activates.",
+        EF::GroupOverride => "On: the highest Order in the group wins instead of a weighted random pick.",
+        EF::GroupWeight => "Weight (1+) for the weighted random pick when several group members match.",
+        EF::UseGroupScoring => "On: first keep only members with the most matched keys, then pick.",
+        EF::ExcludeRecursion => "On: this entry is not activated by text another lore entry added.",
+        EF::PreventRecursion => "On: this entry's text does not trigger further entries.",
+        EF::DelayUntilRecursion => "On: only activates during a recursive pass, not on the direct match.",
+        EF::Triggers => "Generation modes this entry is limited to (normal, continue, impersonate, swipe, regenerate, quiet); empty = all.",
+        EF::CharacterFilter => "SillyTavern character/tag/persona filter JSON; empty or off clears it.",
+        EF::IgnoreBudget => "On: always kept even when it pushes the book's token budget over.",
+        EF::Vectorized => "On: eligible for embedding/semantic matching (SillyTavern vectorized).",
         EF::Content => "The text that is added to the prompt when the entry is used. {{char}} and {{user}} become the names. Enter to edit.",
     }
 }
@@ -2055,10 +2267,48 @@ impl Tui {
             EF::Logic => (arrows(logic_text(e)), false),
             EF::Constant => (on_off(e.constant).to_string(), false),
             EF::Case => (on_off(e.case_sensitive).to_string(), false),
+            EF::WholeWords => (on_off(e.whole_words).to_string(), false),
             EF::Position => (arrows(&place_text(e)), false),
             EF::Depth => (arrows(&format!("{} messages from the end", e.depth)), false),
             EF::Role => (arrows(role_text(e.role)), false),
             EF::Order => (arrows(&e.order.to_string()), false),
+            EF::ScanDepth => (
+                arrows(
+                    &e.scan_depth
+                        .map(|n| format!("{n} messages"))
+                        .unwrap_or_else(|| "book default".to_string()),
+                ),
+                false,
+            ),
+            EF::Probability => (arrows(&e.probability.to_string()), false),
+            EF::UseProbability => (on_off(e.use_probability).to_string(), false),
+            EF::Sticky => (arrows(&e.sticky.to_string()), false),
+            EF::Cooldown => (arrows(&e.cooldown.to_string()), false),
+            EF::Delay => (arrows(&e.delay.to_string()), false),
+            EF::Groups => (join_list(&e.groups), e.groups.is_empty()),
+            EF::GroupOverride => (on_off(e.group_override).to_string(), false),
+            EF::GroupWeight => (arrows(&e.group_weight.to_string()), false),
+            EF::UseGroupScoring => (on_off(e.use_group_scoring).to_string(), false),
+            EF::ExcludeRecursion => (on_off(e.exclude_recursion).to_string(), false),
+            EF::PreventRecursion => (on_off(e.prevent_recursion).to_string(), false),
+            EF::DelayUntilRecursion => (on_off(e.delay_until_recursion).to_string(), false),
+            EF::Triggers => (
+                if e.triggers.is_empty() {
+                    "all modes".to_string()
+                } else {
+                    join_list(&e.triggers)
+                },
+                false,
+            ),
+            EF::CharacterFilter => (
+                e.character_filter
+                    .as_ref()
+                    .map(|v| one_line(&serde_json::to_string(v).unwrap_or_default()))
+                    .unwrap_or_else(|| "off".to_string()),
+                false,
+            ),
+            EF::IgnoreBudget => (on_off(e.ignore_budget).to_string(), false),
+            EF::Vectorized => (on_off(e.vectorized).to_string(), false),
             EF::Content => (one_line(&e.content), e.content.trim().is_empty()),
         };
         let v = if empty && v.is_empty() {
@@ -2633,6 +2883,64 @@ mod tests {
         assert!(t.cur.as_ref().unwrap().entries.is_empty());
         t.undo_last();
         assert_eq!(t.cur.as_ref().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn advanced_entry_fields_are_editable_in_the_form() {
+        let mut t = open();
+        t.change(|b| b.entries.push(Item::new()));
+        t.eidx = 0;
+        t.screen = Screen::Entry;
+        let labels = [
+            EF::ScanDepth,
+            EF::Probability,
+            EF::UseProbability,
+            EF::Sticky,
+            EF::Cooldown,
+            EF::Delay,
+            EF::Groups,
+            EF::GroupOverride,
+            EF::GroupWeight,
+            EF::UseGroupScoring,
+            EF::ExcludeRecursion,
+            EF::PreventRecursion,
+            EF::DelayUntilRecursion,
+            EF::Triggers,
+            EF::CharacterFilter,
+            EF::IgnoreBudget,
+            EF::Vectorized,
+        ];
+        let fields = t.entry_fields();
+        for f in labels {
+            assert!(fields.contains(&f), "missing {f:?}");
+        }
+        t.sels[2] = fields.iter().position(|f| *f == EF::WholeWords).unwrap();
+        t.adjust_item(1);
+        t.apply_item(EF::ScanDepth, "7").unwrap();
+        t.apply_item(EF::Probability, "35").unwrap();
+        t.apply_item(EF::Sticky, "2").unwrap();
+        t.apply_item(EF::Cooldown, "3").unwrap();
+        t.apply_item(EF::Delay, "4").unwrap();
+        t.apply_item(EF::Groups, "g1, g2").unwrap();
+        t.apply_item(EF::GroupWeight, "250").unwrap();
+        t.apply_item(EF::Triggers, "continue, swipe").unwrap();
+        t.apply_item(EF::CharacterFilter, r#"{"names":["Anna"]}"#)
+            .unwrap();
+        assert!(t.apply_item(EF::Triggers, "bogus").is_err());
+        assert!(t.apply_item(EF::CharacterFilter, "not json").is_err());
+        let e = &t.cur.as_ref().unwrap().entries[0];
+        assert!(e.whole_words);
+        assert_eq!(e.scan_depth, Some(7));
+        assert_eq!(e.probability, 35);
+        assert_eq!((e.sticky, e.cooldown, e.delay), (2, 3, 4));
+        assert_eq!(e.groups, vec!["g1", "g2"]);
+        assert_eq!(e.group_weight, 250);
+        assert_eq!(e.triggers, vec!["continue", "swipe"]);
+        assert!(e.character_filter.is_some());
+        t.apply_item(EF::ScanDepth, "").unwrap();
+        assert_eq!(t.cur.as_ref().unwrap().entries[0].scan_depth, None);
+        t.apply_item(EF::Triggers, "").unwrap();
+        assert!(t.cur.as_ref().unwrap().entries[0].triggers.is_empty());
     }
 
     #[test]

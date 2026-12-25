@@ -2,19 +2,20 @@
 //! of a persona is injected into the prompt. State lives in
 //! `App::pos_edit`, drawing in `ui::draw_pos_edit`.
 //!
-//! Three rows: *Position* (in the prompt, at the top or bottom of the Author's
-//! Note, in the chat at a depth, or not sent), and, only for the chat position,
-//! *Depth* (messages from the end, 0 is after the last one) and *Role* (system,
-//! user or assistant). A persona put into the Author's Note goes where the
-//! note itself goes (`/note`). The one position tarpi cannot use (SillyTavern's
-//! old *After the character*) is shown as it is when a persona has it, but
-//! cannot be chosen.
+//! Three rows: *Position* (in the prompt, immediately after the character
+//! description, at the top or bottom of the Author's Note, in the chat at a
+//! depth, or not sent), and, only for the chat position, *Depth* (messages
+//! from the end, 0 is after the last one) and *Role* (system, user or
+//! assistant). A persona put into the Author's Note goes where the note
+//! itself goes (`/note`).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
 /// Into the story string of the context template, with the character card.
 pub const IN_PROMPT: i64 = 0;
+/// Immediately after the character description in the story string.
+pub const AFTER_CHAR: i64 = 1;
 /// Above the text of the chat's Author's Note (see `note`).
 pub const TOP_NOTE: i64 = 2;
 /// Below the text of the chat's Author's Note.
@@ -25,18 +26,25 @@ pub const AT_DEPTH: i64 = 4;
 pub const NOT_SENT: i64 = 9;
 
 /// The positions that can be chosen, in the order the arrows go through them.
-const CHOICES: [i64; 5] = [IN_PROMPT, TOP_NOTE, BOTTOM_NOTE, AT_DEPTH, NOT_SENT];
+const CHOICES: [i64; 6] = [
+    IN_PROMPT,
+    AFTER_CHAR,
+    TOP_NOTE,
+    BOTTOM_NOTE,
+    AT_DEPTH,
+    NOT_SENT,
+];
 const MAX_DEPTH: i64 = 999;
 
 /// Name of a position for the window.
 pub fn position_name(p: i64) -> String {
     match p {
         IN_PROMPT => "In the prompt".to_string(),
+        AFTER_CHAR => "After the character".to_string(),
         TOP_NOTE => "Top of the Author's Note".to_string(),
         BOTTOM_NOTE => "Bottom of the Author's Note".to_string(),
         AT_DEPTH => "In the chat, at a depth".to_string(),
         NOT_SENT => "Not sent".to_string(),
-        1 => "After the character (not supported, not sent)".to_string(),
         n => format!("Unknown ({}) (not sent)", n),
     }
 }
@@ -54,6 +62,9 @@ pub fn role_name(r: i64) -> &'static str {
 pub fn position_note(p: i64, depth: i64, role: i64) -> String {
     match p {
         IN_PROMPT => "With the character card, in the story string.".to_string(),
+        AFTER_CHAR => {
+            "Immediately after the character description, in the story string.".to_string()
+        }
         TOP_NOTE => "Above the Author's Note text (/note), wherever it goes.".to_string(),
         BOTTOM_NOTE => "Below the Author's Note text (/note), wherever it goes.".to_string(),
         AT_DEPTH => {
@@ -279,6 +290,8 @@ mod tests {
     fn arrows_go_through_the_positions_and_wrap() {
         let mut e = edit(IN_PROMPT);
         e.handle_key(key(KeyCode::Right));
+        assert_eq!(e.position, AFTER_CHAR);
+        e.handle_key(key(KeyCode::Right));
         assert_eq!(e.position, TOP_NOTE);
         e.handle_key(key(KeyCode::Right));
         assert_eq!(e.position, BOTTOM_NOTE);
@@ -291,14 +304,14 @@ mod tests {
         e.handle_key(key(KeyCode::Left));
         assert_eq!(e.position, NOT_SENT);
 
-        // merged: a_position_that_cannot_be_chosen_leaves_on_either_side
-
-        let mut e = edit(1);
+        // An unknown value (e.g. from a newer SillyTavern): go to first/last.
+        let mut e = edit(7);
         e.handle_key(key(KeyCode::Right));
         assert_eq!(e.position, IN_PROMPT);
-        let mut e = edit(1);
+        let mut e = edit(7);
         e.handle_key(key(KeyCode::Left));
         assert_eq!(e.position, NOT_SENT);
+        assert_eq!(position_name(AFTER_CHAR), "After the character");
     }
 
     #[test]
