@@ -63,6 +63,7 @@ impl Provider for Chat {
         if let Some(i) = defs.iter().position(|d| d.key == "model") {
             defs.insert(i + 1, OpenAi::reasoning_effort_param());
         }
+        defs.push(OpenAi::vision_param());
         defs
     }
 
@@ -93,6 +94,13 @@ impl Provider for Chat {
     /// Whether a generation is sent as `messages`.
     fn uses_chat_messages(&self) -> bool {
         true
+    }
+
+    fn supports_image_input(&self, params: &Map<String, Value>) -> bool {
+        params
+            .get("vision")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
     }
 
     /// Unused: `build_chat_body` is what sends a generation. It is kept so a
@@ -341,6 +349,19 @@ mod tests {
     }
 
     #[test]
+    fn vision_capability_is_on_for_chat_connections_and_can_be_disabled() {
+        let mut c = crate::conn::Connection::new("chat", "c").unwrap();
+        assert!(c.supports_image_input());
+        assert!(Chat.supports_image_input(&c.resolved()));
+        c.set("vision", json!(false));
+        assert!(!c.supports_image_input());
+        assert!(!Chat.supports_image_input(&c.resolved()));
+        // Text-completion kinds never carry image content parts.
+        let l = crate::conn::Connection::new("llamacpp", "l").unwrap();
+        assert!(!l.supports_image_input());
+    }
+
+    #[test]
     fn model_is_just_model_with_a_server_list() {
         // The /api row is `Model` (not `Model name`), and Enter on it
         // opens the filterable picker over `GET /v1/models`.
@@ -378,7 +399,7 @@ mod tests {
         assert_eq!(Chat.textgen_type(), crate::textgen::CHAT_TYPE);
         // The settings are the OpenAI-compatible ones, plus the
         // reasoning-effort selector (Chat/OpenRouter only).
-        assert_eq!(Chat.params().len(), OpenAi.params().len() + 1);
+        assert_eq!(Chat.params().len(), OpenAi.params().len() + 2);
         assert!(Chat.params().iter().any(|d| d.key == "reasoning_effort"));
         assert!(!OpenAi.params().iter().any(|d| d.key == "reasoning_effort"));
         assert_eq!(Chat.presets().len(), OpenAi.presets().len());

@@ -87,6 +87,7 @@ impl App {
         inputs.global_variables.hash(&mut h);
         inputs.dry_run.hash(&mut h);
         inputs.gen_type.hash(&mut h);
+        inputs.vision.hash(&mut h);
         inputs.empty_send.hash(&mut h);
         let root = self.runtime.services.root();
         format!("{:?}", crate::embeddings::load_config_in(&root)).hash(&mut h);
@@ -103,7 +104,8 @@ impl App {
     /// Build the two-page `/prompt` view for `tp` without opening it.
     pub(crate) fn build_prompt_view(&self, tp: &textgen::TgPrompt) -> PromptView {
         let chars = tp.prompt.chars().count();
-        let tokens = prompt::est_tokens(&tp.prompt, self.runtime.chars_per_token);
+        let tokens = prompt::est_tokens(&tp.prompt, self.runtime.chars_per_token)
+            + crate::media::attached_tokens(&tp.messages);
         let tidy = |t: &str| -> String {
             let mut text = String::new();
             for c in t.chars() {

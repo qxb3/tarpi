@@ -78,6 +78,20 @@ fn media_attachments_become_provider_specific_content_parts() {
     assert_eq!(parts[1]["inlineData"]["data"], "QUJD");
 }
 
+#[test]
+fn catalog_vision_capability_gates_cohere_and_honours_the_vision_toggle() {
+    let mut o = conn("openai_cloud");
+    assert!(o.supports_image_input());
+    o.set("vision", json!(false));
+    assert!(!o.supports_image_input());
+    let mut a = conn("anthropic");
+    assert!(a.supports_image_input());
+    a.set("vision", json!(false));
+    assert!(!a.supports_image_input());
+    let c = conn("cohere");
+    assert!(!c.supports_image_input());
+}
+
 // ------------------------------------------------------------ catalog table
 
 #[test]

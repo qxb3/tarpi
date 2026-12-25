@@ -181,6 +181,11 @@ impl App {
                     dry_run: true,
                     gen_type: "normal",
                     media: None,
+                    vision: self
+                        .runtime
+                        .backend
+                        .connection()
+                        .is_some_and(|c| c.supports_image_input()),
                     lore_state: crate::lorebook::LoreState::default().into(),
                     empty_send: false,
                     tool_schema_chars: 0,

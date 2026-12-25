@@ -1,5 +1,6 @@
 //! `/summarize`: a summary of a long chat, written in passes and kept as a new
-//! branch next to the original.
+//! branch next to the original. This is tarpi's quiet generation path:
+//! `quiet`-triggered preset blocks are included in each summary request.
 
 use super::chat;
 use super::chatstore;
@@ -91,11 +92,14 @@ impl App {
             pass,
             passes,
         );
-        let tp = textgen::build_summary_prompt(
+        let tp = textgen::build_summary_prompt_with(
             self.runtime.config.prompt(),
             self.runtime.config.user_name(),
             &self.chat_session.character.name,
             &body,
+            self.chat_session.preset.as_ref(),
+            Some(&self.chat_session.character),
+            self.runtime.config.persona_text(),
         );
         let c = conn::for_summary(&c, summary::reply_cap(pt));
         let direct = match conn::build_request(&c, &tp.prompt, &tp.messages, &tp.stop) {

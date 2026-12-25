@@ -176,8 +176,9 @@ impl Counter {
             }
         }
         let cpt = if cpt < 1.0 { 3.2 } else { cpt };
-        let estimate = (text.chars().count() as f32 / cpt).ceil() as usize;
-        if text.is_empty() {
+        let media_tokens = crate::media::attached_tokens(messages);
+        let estimate = (text.chars().count() as f32 / cpt).ceil() as usize + media_tokens;
+        if text.is_empty() && media_tokens == 0 {
             return Totals {
                 tokens: 0,
                 exact: true,
@@ -400,6 +401,31 @@ mod tests {
                 .is_ok(),
             "the same prompt is pushed again after the retry window"
         );
+    }
+
+    #[test]
+    fn estimate_includes_image_attachment_tokens() {
+        let counter = Counter::new(std::sync::Arc::new(
+            crate::services::Services::new().unwrap(),
+        ));
+        let msg = crate::prompt::ChatMsg {
+            role: "user".into(),
+            content: "look [image: dot]".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments: vec![crate::media::MediaAttachment {
+                mime: "image/png".into(),
+                data: "QUJD".into(),
+                alt: "dot".into(),
+            }],
+        };
+        let t = counter.request(None, "look [image: dot]", &[msg], 3.2);
+        let text_est = ("look [image: dot]".chars().count() as f32 / 3.2).ceil() as usize;
+        assert_eq!(t.tokens, text_est + crate::media::IMAGE_TOKENS_ESTIMATE);
+        assert!(!t.exact);
     }
 
     #[test]

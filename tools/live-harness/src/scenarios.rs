@@ -1101,6 +1101,7 @@ pub fn sc_preset_parity() {
         "Continue reply.".into(),
         "Regen reply.".into(),
         "Swipe reply.".into(),
+        "Summary reply.".into(),
     ]);
     let setup = |cfg: &Path| {
         // Card with a known description so persona positioning is easy to assert.
@@ -1127,6 +1128,7 @@ pub fn sc_preset_parity() {
                 {"identifier": "only-continue", "name": "Continue block", "role": "system", "content": "CONTINUE_TRIGGER_BLOCK", "marker": false, "injection_trigger": ["continue"]},
                 {"identifier": "only-regen", "name": "Regen block", "role": "system", "content": "REGEN_TRIGGER_BLOCK", "marker": false, "injection_trigger": ["regenerate"]},
                 {"identifier": "only-swipe", "name": "Swipe block", "role": "system", "content": "SWIPE_TRIGGER_BLOCK", "marker": false, "injection_trigger": ["swipe"]},
+                {"identifier": "only-quiet", "name": "Quiet block", "role": "system", "content": "QUIET_TRIGGER_BLOCK", "marker": false, "injection_trigger": ["quiet"]},
                 {"identifier": "chatHistory", "name": "Chat history", "marker": true},
                 {"identifier": "jailbreak", "name": "Post history", "role": "system", "content": "POST_RULE", "system_prompt": true, "marker": true}
             ],
@@ -1137,6 +1139,7 @@ pub fn sc_preset_parity() {
                 {"identifier": "only-continue", "enabled": true},
                 {"identifier": "only-regen", "enabled": true},
                 {"identifier": "only-swipe", "enabled": true},
+                {"identifier": "only-quiet", "enabled": true},
                 {"identifier": "chatHistory", "enabled": true},
                 {"identifier": "jailbreak", "enabled": true}
             ]}],
@@ -1187,7 +1190,8 @@ pub fn sc_preset_parity() {
     check(
         !body.contains("CONTINUE_TRIGGER_BLOCK")
             && !body.contains("REGEN_TRIGGER_BLOCK")
-            && !body.contains("SWIPE_TRIGGER_BLOCK"),
+            && !body.contains("SWIPE_TRIGGER_BLOCK")
+            && !body.contains("QUIET_TRIGGER_BLOCK"),
         "mode-triggered blocks stay out of a normal turn",
     );
     // /prompt shows the media-aware preview (post-prompt page) and the
@@ -1242,12 +1246,35 @@ pub fn sc_preset_parity() {
         body.contains("SWIPE_TRIGGER_BLOCK") && !body.contains("REGEN_TRIGGER_BLOCK"),
         "swipe trigger is distinct from regenerate",
     );
-    let saved = chat_msgs(&cfg, "Tarpi", "Tarpi01");
     check(
-        saved
-            .iter()
-            .any(|m| m.get("mes").and_then(Value::as_str) == Some("Swipe reply.")),
+        wait_until(Duration::from_secs(5), || {
+            chat_msgs(&cfg, "Tarpi", "Tarpi01")
+                .iter()
+                .any(|m| m.get("mes").and_then(Value::as_str) == Some("Swipe reply."))
+        }),
         "swipe reply persisted",
+    );
+    // /summarize is the quiet generation path: only quiet-triggered blocks
+    // are included, and the summary branch is saved.
+    type_line(&s, "/summarize");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            last_text(&mock).contains("QUIET_TRIGGER_BLOCK")
+        }),
+        "quiet summary request includes the quiet-triggered block",
+    );
+    check(
+        !last_text(&mock).contains("CONTINUE_TRIGGER_BLOCK")
+            && !last_text(&mock).contains("SWIPE_TRIGGER_BLOCK"),
+        "quiet summary leaves other mode blocks out",
+    );
+    check(
+        wait_until(Duration::from_secs(10), || {
+            std::fs::read_to_string(cfg.join("chats/Tarpi/Tarpi01.jsonl"))
+                .unwrap_or_default()
+                .contains("Summary reply.")
+        }),
+        "quiet summary branch persisted",
     );
     s.stop();
 }

@@ -491,6 +491,11 @@ pub trait Provider: Send + Sync {
     fn uses_chat_messages(&self) -> bool {
         false
     }
+    /// Whether this connection can carry multimodal image input for these
+    /// settings (the preset's media inlining only attaches images when true).
+    fn supports_image_input(&self, _params: &Map<String, Value>) -> bool {
+        false
+    }
     /// Whether this kind accepts tool definitions/history. Explicitly false
     /// for text-completion and unsupported native chats so enabling tools is
     /// reported before sending instead of being silently ignored.
@@ -1135,6 +1140,12 @@ impl Connection {
 
     pub fn set(&mut self, key: &str, v: Value) {
         self.params.insert(key.to_string(), v);
+    }
+
+    /// Whether this connection accepts multimodal image content parts.
+    pub fn supports_image_input(&self) -> bool {
+        self.provider()
+            .is_some_and(|p| p.supports_image_input(&self.resolved()))
     }
 
     /// Every setting with its current value.

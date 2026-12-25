@@ -1177,7 +1177,8 @@ pub(super) fn build_preset_prompt(
                 .unwrap_or(out_msgs.len())
         });
         let mut messages: Vec<ChatMsg> = out_msgs.into_iter().map(|(m, _, _)| m).collect();
-        let media_warnings = crate::media::inline_chat_messages(&mut messages, a.preset, a.media);
+        let media_warnings =
+            crate::media::inline_chat_messages(&mut messages, a.preset, a.media, a.vision);
         let warn = if media_warnings.is_empty() {
             warn
         } else {

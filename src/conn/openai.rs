@@ -30,6 +30,19 @@ impl OpenAi {
     /// model is known to take, `off` among them only when the model
     /// declares it. Enter types a custom level when the fetched list
     /// declares none.
+    /// Image-input toggle for chat-completion providers that accept
+    /// multimodal content parts (OpenAI `image_url`, Anthropic `image`,
+    /// Gemini `inlineData`).
+    pub(crate) fn vision_param() -> ParamDef {
+        ParamDef {
+            key: "vision",
+            label: "Image input (vision)",
+            group: G_ADV,
+            help: "Send inlined images as multimodal content parts. On by default for chat-completion connections; turn it off for text-only models so images stay as markdown text.",
+            kind: ParamKind::Toggle { default: true },
+        }
+    }
+
     pub(crate) fn reasoning_effort_param() -> ParamDef {
         Self::reasoning_effort_param_with_help(
             "How much thinking the model may do. \u{2190}/\u{2192} (or Home/End) steps through the levels the current model itself declares; `off` appears only when the model offers it, and sends `off`. Unset sends nothing, so the model's own default applies. Enter types a custom level.",

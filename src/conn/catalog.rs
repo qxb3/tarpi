@@ -2420,6 +2420,9 @@ impl Provider for CatalogProvider {
                 _ => d,
             })
             .collect();
+        if self.p().protocol != Cohere {
+            defs.push(OpenAi::vision_param());
+        }
         if self.p().reasoning != RNone {
             if let Some(i) = defs.iter().position(|d| d.key == "model") {
                 let help = match self.p().reasoning {
@@ -2534,6 +2537,16 @@ impl Provider for CatalogProvider {
 
     fn uses_chat_messages(&self) -> bool {
         true
+    }
+
+    fn supports_image_input(&self, params: &Map<String, Value>) -> bool {
+        if self.p().protocol == Cohere {
+            return false;
+        }
+        params
+            .get("vision")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
     }
 
     fn supports_tools(&self) -> bool {

@@ -2,7 +2,9 @@ use super::chat_format::*;
 use super::classic::*;
 use super::instruct::*;
 use super::template::*;
-use crate::prompt::{subst, ChatMsg, Ctx};
+use crate::character::Character;
+use crate::preset::Preset;
+use crate::prompt::{strip_unknown_macros, subst, subst_s, ChatMsg, Ctx, MacroState};
 use crate::settings::PromptConfig;
 /// The prompt of `/summarize`: `body` (the instructions and the text to
 /// digest) as one turn from the user, answered from the character's side of
@@ -11,7 +13,65 @@ use crate::settings::PromptConfig;
 /// role-play and take room from the chat that is being summarized. A
 /// chat-completion connection is sent the same text as a single user message
 /// (the server writes the chat template itself).
+#[cfg(test)]
 pub fn build_summary_prompt(cfg: &PromptConfig, user: &str, ch: &str, body: &str) -> TgPrompt {
+    build_summary_prompt_with(cfg, user, ch, body, None, None, "")
+}
+
+/// Like [`build_summary_prompt`], plus the active preset's `quiet`-triggered
+/// prompt blocks. `/summarize` is tarpi's quiet generation path: blocks whose
+/// `injection_trigger` matches `quiet` are evaluated and sent as system
+/// context (chat connections) or prepended text (text completions) without
+/// pulling in the card/persona roleplay prompt.
+pub fn build_summary_prompt_with(
+    cfg: &PromptConfig,
+    user: &str,
+    ch: &str,
+    body: &str,
+    preset: Option<&Preset>,
+    character: Option<&Character>,
+    persona: &str,
+) -> TgPrompt {
+    let mut quiet_blocks: Vec<String> = Vec::new();
+    if let Some(preset) = preset {
+        let mut ctx = Ctx {
+            user: user.to_string(),
+            char_name: ch.to_string(),
+            persona: persona.to_string(),
+            ..Ctx::default()
+        };
+        if let Some(c) = character {
+            ctx.description = c.description.clone();
+            ctx.personality = c.personality.clone();
+            ctx.scenario = c.scenario.clone();
+            ctx.mes_examples = c.mes_example.clone();
+            ctx.char_prompt = c.system_prompt.clone();
+            ctx.char_instruction = c.post_history_instructions.clone();
+            ctx.char_depth_prompt = c
+                .depth_prompt
+                .as_ref()
+                .map(|d| d.prompt.clone())
+                .unwrap_or_default();
+            ctx.first_message = c.first_mes.clone();
+            ctx.alternate_greetings = c.alternate_greetings.clone();
+        }
+        let mut state = MacroState::new();
+        for (block, enabled) in preset.ordered_blocks_for(character.and_then(|c| c.character_id)) {
+            if !enabled || !crate::preset::trigger_matches(&block.injection_trigger, "quiet") {
+                continue;
+            }
+            let text = subst_s(&block.content, &ctx, &mut state);
+            let text = strip_unknown_macros(&text).trim().to_string();
+            if !text.is_empty() {
+                quiet_blocks.push(text);
+            }
+        }
+    }
+    let text_body = if quiet_blocks.is_empty() {
+        body.to_string()
+    } else {
+        format!("{}\n\n{}", quiet_blocks.join("\n\n"), body)
+    };
     let ctx_t = &cfg.context;
     let ins = Instruct::from_template(&cfg.instruct);
     let chat = cfg.api.is_chat_completion();
@@ -20,9 +80,13 @@ pub fn build_summary_prompt(cfg: &PromptConfig, user: &str, ch: &str, body: &str
     let mut messages: Vec<ChatMsg> = Vec::new();
     if chat {
         prompt.push_str(body);
+        for q in &quiet_blocks {
+            messages.push(chat_msg("system", q));
+        }
         messages.push(chat_msg("user", body));
     } else if ins.enabled {
-        let mut turn = format_instruct_chat(&ins, user, ch, "", body, true, false, Force::Last);
+        let mut turn =
+            format_instruct_chat(&ins, user, ch, "", &text_body, true, false, Force::Last);
         // The cue below starts with a line break of its own.
         if ins.wrap {
             chop_one_newline(&mut turn);
@@ -31,7 +95,7 @@ pub fn build_summary_prompt(cfg: &PromptConfig, user: &str, ch: &str, body: &str
         prompt.push_str(&format_instruct_prompt(&ins, user, ch));
         stop = instruct_stop_strings(&ins, ctx_t, user, ch);
     } else {
-        prompt.push_str(body);
+        prompt.push_str(&text_body);
         prompt.push_str("\n\nSUMMARY:\n");
         stop.push(format!("\n{}:", user));
         stop.push(format!("\n{}:", ch));

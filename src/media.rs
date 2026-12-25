@@ -23,6 +23,20 @@ pub const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 /// Most inline images per request.
 pub const MAX_IMAGES: usize = 8;
 
+/// Conservative estimate of prompt tokens added by one inlined image (OpenAI
+/// low-detail images are ~85 tokens; this covers typical vision attachments
+/// while remaining below the high-detail 765+ token range).
+pub const IMAGE_TOKENS_ESTIMATE: usize = 256;
+
+/// Estimated prompt tokens taken by all image attachments on `messages`.
+pub fn attached_tokens(messages: &[ChatMsg]) -> usize {
+    messages
+        .iter()
+        .map(|m| m.attachments.len())
+        .sum::<usize>()
+        .saturating_mul(IMAGE_TOKENS_ESTIMATE)
+}
+
 /// One image attachment attached to a chat message.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaAttachment {
@@ -356,12 +370,25 @@ pub fn inline_chat_messages(
     messages: &mut [ChatMsg],
     preset: Option<&Preset>,
     cache: Option<&HashMap<String, Result<InlineMedia, String>>>,
+    vision: bool,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     let Some(preset) = preset else {
         return warnings;
     };
     if !preset.media_inlining {
+        return warnings;
+    }
+    if !vision {
+        let has_image = messages
+            .iter()
+            .any(|m| !parse_images(&m.content).is_empty());
+        if has_image {
+            warnings.push(
+                "image input is off for this connection; media was left as markdown text"
+                    .to_string(),
+            );
+        }
         return warnings;
     }
     let mut count = 0usize;
@@ -469,6 +496,32 @@ mod tests {
     }
 
     #[test]
+    fn image_attachments_have_explicit_token_accounting() {
+        let m = ChatMsg {
+            role: "user".into(),
+            content: "[image]".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments: vec![
+                MediaAttachment {
+                    mime: "image/png".into(),
+                    data: "QUJD".into(),
+                    alt: "a".into(),
+                },
+                MediaAttachment {
+                    mime: "image/png".into(),
+                    data: "QUJD".into(),
+                    alt: "b".into(),
+                },
+            ],
+        };
+        assert_eq!(attached_tokens(&[m]), 2 * IMAGE_TOKENS_ESTIMATE);
+    }
+
+    #[test]
     fn chat_msg_serializes_attachments_as_openai_image_parts() {
         let m = ChatMsg {
             role: "user".into(),
@@ -531,7 +584,7 @@ mod tests {
             tool_error: false,
             attachments: Vec::new(),
         }];
-        let warns = inline_chat_messages(&mut msgs, Some(&preset), Some(&cache));
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), Some(&cache), true);
         assert!(warns.is_empty(), "{warns:?}");
         assert_eq!(msgs[0].attachments.len(), 1);
         assert!(msgs[0].content.contains("[image: remote]"));
@@ -553,11 +606,22 @@ mod tests {
             attachments: Vec::new(),
         }];
         // Defaults: media_inlining true, request_images false.
-        let warns = inline_chat_messages(&mut msgs, Some(&preset), None);
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), None, true);
         assert_eq!(msgs[0].attachments.len(), 1);
         assert!(msgs[0].content.contains("[image: x]"));
         assert!(msgs[0].content.contains("![remote]"));
         assert!(warns.is_empty(), "{warns:?}");
+        // vision off on the connection leaves markdown untouched with a warning.
+        let mut msgs = vec![ChatMsg {
+            role: "user".into(),
+            content: format!("look ![x]({uri})"),
+            attachments: Vec::new(),
+            ..msgs[0].clone()
+        }];
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), None, false);
+        assert!(msgs[0].attachments.is_empty());
+        assert!(msgs[0].content.starts_with("look ![x]("));
+        assert!(warns.iter().any(|w| w.contains("image input is off")));
         // media_inlining off leaves everything untouched.
         preset.media_inlining = false;
         let mut msgs = vec![ChatMsg {
@@ -566,7 +630,7 @@ mod tests {
             attachments: Vec::new(),
             ..msgs[0].clone()
         }];
-        inline_chat_messages(&mut msgs, Some(&preset), None);
+        inline_chat_messages(&mut msgs, Some(&preset), None, true);
         assert!(msgs[0].attachments.is_empty());
         assert!(msgs[0].content.starts_with("![x]"));
     }

@@ -23,7 +23,9 @@ pub use self::classic::{
     build_prompt, build_prompt_owned, trim_to_end_sentence, PromptInputs, TgArgs, TgPrompt,
     POST_MESSAGES,
 };
+#[cfg(test)]
 pub use self::summary::build_summary_prompt;
+pub use self::summary::build_summary_prompt_with;
 pub use self::template::{check_template, replace_ci};
 
 #[cfg(test)]
@@ -181,6 +183,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -224,6 +227,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -268,6 +272,7 @@ mod tests {
                 dry_run: false,
                 gen_type: "normal".to_string(),
                 media: std::collections::HashMap::new(),
+                vision: true,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -321,6 +326,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -345,6 +351,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal".to_string(),
             media: std::collections::HashMap::new(),
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -519,6 +526,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -563,6 +571,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -619,6 +628,7 @@ mod tests {
                 dry_run: true,
                 gen_type: gen_type.to_string(),
                 media: std::collections::HashMap::new(),
+                vision: true,
                 lore_state: crate::lorebook::LoreState::default(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -713,6 +723,7 @@ mod tests {
                 dry_run: false,
                 gen_type: "normal",
                 media: None,
+                vision: true,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -784,6 +795,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -834,6 +846,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send,
             tool_schema_chars: 0,
@@ -999,6 +1012,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1042,6 +1056,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1336,6 +1351,49 @@ mod tests {
     }
 
     #[test]
+    fn summary_quiet_mode_includes_only_quiet_triggered_preset_blocks() {
+        let v = json!({
+            "prompts": [
+                {"identifier":"main","name":"Main","role":"system","content":"","marker":true},
+                {"identifier":"quiet-rule","name":"Quiet rule","role":"system","content":"QUIET_SUMMARY_RULE {{user}}","marker":false,"injection_trigger":["quiet"]},
+                {"identifier":"normal-rule","name":"Normal rule","role":"system","content":"NORMAL_ONLY_RULE","marker":false,"injection_trigger":["normal"]}
+            ],
+            "prompt_order": [{"character_id":100001,"order":[
+                {"identifier":"main","enabled":true},
+                {"identifier":"quiet-rule","enabled":true},
+                {"identifier":"normal-rule","enabled":true}
+            ]}]
+        });
+        let preset = crate::preset::Preset::from_value(&v, "Q");
+        let ch = Character {
+            name: "Tarpi".into(),
+            ..Character::default()
+        };
+        let s = chat_settings("{{description}}");
+        let p = build_summary_prompt_with(
+            &PromptConfig::from_settings(&s),
+            "Bob",
+            "Tarpi",
+            "Digest this chat.",
+            Some(&preset),
+            Some(&ch),
+            "A tester",
+        );
+        let got = roles(&p);
+        assert_eq!(got[0], ("system", "QUIET_SUMMARY_RULE Bob"), "{got:?}");
+        assert_eq!(got[1], ("user", "Digest this chat."), "{got:?}");
+        assert!(!got.iter().any(|(_, c)| c.contains("NORMAL_ONLY_RULE")));
+        // Without a quiet-triggered block the summary stays a single user turn.
+        let plain = build_summary_prompt(
+            &PromptConfig::from_settings(&s),
+            "Bob",
+            "Tarpi",
+            "Digest this chat.",
+        );
+        assert_eq!(roles(&plain), vec![("user", "Digest this chat.")]);
+    }
+
+    #[test]
     fn a_summary_for_a_chat_connection_is_one_user_message() {
         let s = chat_settings("{{description}}");
         let p = build_summary_prompt(
@@ -1407,6 +1465,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send,
             tool_schema_chars: 0,
@@ -1766,6 +1825,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1881,6 +1941,7 @@ mod tests {
                 dry_run: false,
                 gen_type: "normal",
                 media: None,
+                vision: true,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -1938,6 +1999,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1998,6 +2060,7 @@ mod tests {
                 dry_run: false,
                 gen_type: "normal",
                 media: None,
+                vision: true,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -2038,6 +2101,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2142,6 +2206,7 @@ mod tests {
                 "normal"
             },
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2510,6 +2575,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2846,6 +2912,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2911,6 +2978,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -2965,6 +3033,7 @@ mod tests {
                 dry_run: false,
                 gen_type,
                 media: None,
+                vision: true,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,
@@ -3404,6 +3473,7 @@ mod tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -3517,6 +3587,7 @@ mod tests {
                 dry_run: false,
                 gen_type: "normal",
                 media: None,
+                vision: true,
                 lore_state: crate::lorebook::LoreState::default().into(),
                 empty_send: false,
                 tool_schema_chars: 0,

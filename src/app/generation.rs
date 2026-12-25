@@ -142,6 +142,11 @@ impl App {
             dry_run: false,
             gen_type: gen_type.to_string(),
             media: std::collections::HashMap::new(),
+            vision: self
+                .runtime
+                .backend
+                .connection()
+                .is_some_and(|c| c.supports_image_input()),
             lore_state: self.chat_session.chat.header().lore_state(),
             empty_send,
             tool_schema_chars: if self.tools_enabled() {

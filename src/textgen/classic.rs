@@ -60,6 +60,9 @@ pub struct TgArgs<'a> {
     /// prompt worker when the preset enables `request_images`.
     pub media:
         Option<&'a std::collections::HashMap<String, Result<crate::media::InlineMedia, String>>>,
+    /// Whether the connection can accept multimodal image parts (from the
+    /// connection's `vision` setting / chat-completion capability).
+    pub vision: bool,
     /// Timed lorebook effects state carried into this build (mutated in
     /// place through the returned `TgPrompt`).
     pub lore_state: std::cell::RefCell<crate::lorebook::LoreState>,
@@ -159,6 +162,7 @@ pub struct PromptInputs {
     pub dry_run: bool,
     pub gen_type: String,
     pub media: std::collections::HashMap<String, Result<crate::media::InlineMedia, String>>,
+    pub vision: bool,
     pub lore_state: crate::lorebook::LoreState,
     pub empty_send: bool,
     /// Characters reserved for enabled tool schemas in a chat request.
@@ -197,6 +201,7 @@ pub fn build_prompt_owned(inputs: &PromptInputs) -> TgPrompt {
         dry_run: inputs.dry_run,
         gen_type: inputs.gen_type.as_str(),
         media: Some(&inputs.media),
+        vision: inputs.vision,
         lore_state: std::cell::RefCell::new(inputs.lore_state.clone()),
         empty_send: inputs.empty_send,
         tool_schema_chars: inputs.tool_schema_chars,
@@ -912,7 +917,8 @@ fn build_prompt_inner(
     } else {
         (Vec::new(), 0)
     };
-    let media_warnings = crate::media::inline_chat_messages(&mut chat_messages, a.preset, a.media);
+    let media_warnings =
+        crate::media::inline_chat_messages(&mut chat_messages, a.preset, a.media, a.vision);
     let media_warn = (!media_warnings.is_empty()).then(|| media_warnings.join("; "));
 
     let last_user_idx = msgs.iter().rposition(|m| m.is_user);
@@ -1217,6 +1223,7 @@ mod semantic_tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
@@ -1281,6 +1288,7 @@ mod semantic_tests {
             dry_run: false,
             gen_type: "normal",
             media: None,
+            vision: true,
             lore_state: crate::lorebook::LoreState::default().into(),
             empty_send: false,
             tool_schema_chars: 0,
