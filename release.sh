@@ -216,7 +216,7 @@ if git diff --quiet -- AUR/PKGBUILD AUR/.SRCINFO AUR-BIN/PKGBUILD AUR-BIN/.SRCIN
     exit 0
 fi
 git add AUR/PKGBUILD AUR/.SRCINFO AUR-BIN/PKGBUILD AUR-BIN/.SRCINFO
-git commit -m "chore: update AUR packages for ${TAG}"
+git commit -m "chore(aur): update AUR packages for ${TAG}"
 log "pushing AUR package update"
 git push origin "$BRANCH"
 

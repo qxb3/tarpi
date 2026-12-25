@@ -157,7 +157,7 @@ jobs:
           # range since it resolve in the body step below.
           fetch-depth: 0
           persist-credentials: false
-      # The release body lists every (non-merge) commit since the
+      # The release body lists every non-AUR, non-merge commit since the
       # previous tag — not just the tagged commit.
       - name: Release body (commits since the previous tag)
         env:
@@ -166,19 +166,12 @@ jobs:
           prev=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
           if [ -n "$prev" ]; then
             range="${prev}..${TAG}"
-            heading="Commits since ${prev}"
           else
             range="$TAG"
-            heading="Commits"
           fi
-          count=$(git rev-list --count --no-merges "$range")
-          {
-            echo "## $TAG"
-            echo
-            echo "$heading ($count):"
-            echo
-            git log --no-merges --format='- %s (%h)' "$range"
-          } > release-body.md
+          git log --no-merges --format='- %s (%h) - by @%an' "$range" \
+            | grep -vE '^- chore(\(aur\))?: update AUR packages for v' \
+            > release-body.md || true
           cat release-body.md
       - uses: actions/download-artifact@v4
         with:
