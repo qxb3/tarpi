@@ -36,7 +36,7 @@ pub const MAX_IMAGE_ROWS: u32 = 20;
 
 /// Bounds that keep a chat full of pictures lightweight.
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 const MAX_SOURCE_DIM: u32 = 8192;
 const MAX_STORED_DIM: u32 = 640;
 const MAX_CACHE_IMAGES: usize = 32;
@@ -723,6 +723,16 @@ pub fn decode_bytes(key: String, bytes: &[u8]) -> Result<LoadedImage, String> {
     decode_image(key, bytes.to_vec())
 }
 
+/// Whether a source picture fits the decode bounds: a picture larger than
+/// this is refused before allocating its pixels.
+fn dimensions_allowed(w: u32, h: u32) -> bool {
+    w > 0
+        && h > 0
+        && w <= MAX_SOURCE_DIM
+        && h <= MAX_SOURCE_DIM
+        && w as u64 * h as u64 <= MAX_IMAGE_PIXELS
+}
+
 fn decode_image(key: String, bytes: Vec<u8>) -> Result<LoadedImage, String> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err("image too large".to_string());
@@ -733,29 +743,34 @@ fn decode_image(key: String, bytes: Vec<u8>) -> Result<LoadedImage, String> {
     let (w, h) = reader
         .into_dimensions()
         .map_err(|e| format!("image dimensions: {e}"))?;
-    if w == 0
-        || h == 0
-        || w > MAX_SOURCE_DIM
-        || h > MAX_SOURCE_DIM
-        || w as u64 * h as u64 > MAX_IMAGE_PIXELS
-    {
+    if !dimensions_allowed(w, h) {
         return Err("image dimensions too large".to_string());
     }
     let decoded = image::load_from_memory(&bytes).map_err(|e| format!("image decode: {e}"))?;
-    let rgba = decoded.to_rgba8();
-    let mut rgb = RgbImage::new(w, h);
-    for (x, y, p) in rgba.enumerate_pixels() {
-        let a = p[3] as u32;
-        let c = |v: u8| ((v as u32 * a) / 255) as u8;
-        rgb.put_pixel(x, y, image::Rgb([c(p[0]), c(p[1]), c(p[2])]));
-    }
-    let downscaled = w > MAX_STORED_DIM || h > MAX_STORED_DIM;
-    if downscaled {
+    // Composite transparency onto black only when the picture has an alpha
+    // channel; opaque PNG / JPEG / WebP decode straight to RGB.
+    let mut rgb = if decoded.color().has_alpha() {
+        let rgba = decoded.into_rgba8();
+        let (dw, dh) = rgba.dimensions();
+        let mut out = RgbImage::new(dw, dh);
+        for (x, y, p) in rgba.enumerate_pixels() {
+            let a = p[3] as u32;
+            let c = |v: u8| ((v as u32 * a) / 255) as u8;
+            out.put_pixel(x, y, image::Rgb([c(p[0]), c(p[1]), c(p[2])]));
+        }
+        out
+    } else {
+        decoded.into_rgb8()
+    };
+    rgb = if w > MAX_STORED_DIM || h > MAX_STORED_DIM {
         let scale = (MAX_STORED_DIM as f32 / w as f32).min(MAX_STORED_DIM as f32 / h as f32);
         let nw = ((w as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
         let nh = ((h as f32 * scale).round() as u32).clamp(1, MAX_STORED_DIM);
-        rgb = image::imageops::resize(&rgb, nw, nh, FilterType::Triangle);
-    }
+        image::imageops::resize(&rgb, nw, nh, FilterType::Triangle)
+    } else {
+        rgb
+    };
+    let downscaled = w > MAX_STORED_DIM || h > MAX_STORED_DIM;
     let png = if bytes.starts_with(b"\x89PNG") && !downscaled {
         bytes
     } else {
@@ -900,6 +915,19 @@ mod tests {
                 _ => panic!("expected pixel block"),
             }
         }
+    }
+
+    #[test]
+    fn high_resolution_art_passes_the_pixel_bounds() {
+        // Large generated art (e.g. 3456x6144 WebP from chat) must be
+        // accepted and downscaled rather than silently falling back to
+        // "[image]".
+        assert!(dimensions_allowed(3456, 6144));
+        assert!(dimensions_allowed(4096, 4096));
+        assert!(!dimensions_allowed(MAX_SOURCE_DIM, MAX_SOURCE_DIM));
+        assert!(!dimensions_allowed(8193, 100));
+        assert!(!dimensions_allowed(0, 100));
+        assert!(!dimensions_allowed(u32::MAX, u32::MAX));
     }
 
     #[test]
