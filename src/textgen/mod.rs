@@ -1399,6 +1399,36 @@ mod tests {
     }
 
     #[test]
+    fn preset_per_character_order_selects_matching_character_group() {
+        let mut v = mini_voyage();
+        v["prompts"].as_array_mut().unwrap().push(json!({
+            "identifier":"char-order","name":"Char order","role":"system",
+            "content":"CHARACTER_ORDER_MARKER","marker":false
+        }));
+        v["prompt_order"].as_array_mut().unwrap().push(json!({
+            "character_id": 7,
+            "order": [
+                {"identifier":"char-order","enabled":true},
+                {"identifier":"main","enabled":true},
+                {"identifier":"charDescription","enabled":true},
+                {"identifier":"chatHistory","enabled":true}
+            ]
+        }));
+        let preset = preset_of(v);
+        let h = vec![chat::user_message("Bob", "Hi")];
+        let s = settings("{{description}}");
+        let mut ch = card();
+        ch.character_id = Some(7);
+        let p = preset_build(&s, &ch, &h, &preset, None);
+        assert!(p.prompt.contains("CHARACTER_ORDER_MARKER"), "{}", p.prompt);
+        assert!(!p.prompt.contains("POST_RULE"), "{}", p.prompt);
+        ch.character_id = Some(8);
+        let p = preset_build(&s, &ch, &h, &preset, None);
+        assert!(!p.prompt.contains("CHARACTER_ORDER_MARKER"), "{}", p.prompt);
+        assert!(p.prompt.contains("POST_RULE"), "{}", p.prompt);
+    }
+
+    #[test]
     fn preset_depth_block_and_trigger_skip() {
         let s = settings("{{description}}");
         let mut v = mini_voyage();

@@ -274,7 +274,7 @@ pub(super) fn build_preset_prompt(
     let mut main_abs: Option<(String, usize, i64, bool)> = None;
     let mut main_depth_pos: Option<usize> = None;
 
-    for (block, enabled) in preset.ordered_blocks() {
+    for (block, enabled) in preset.ordered_blocks_for(ch.character_id) {
         let id = block.identifier.as_str();
         let trigger_ok = block.injection_trigger.is_empty()
             || block.injection_trigger.iter().any(|t| t == gen_type);

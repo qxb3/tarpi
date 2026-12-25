@@ -299,7 +299,7 @@ device's own `api.yaml`.
   semantic matches (set up in `/embedding` or `/embed`). Vector memory picks
   its own connection with a `< >` selector, with offline word matching as its
   fallback.
-- RP presets use the global prompt order only.
+- RP presets use the global/default prompt order, or a matching numeric per-character `prompt_order` group for characters that carry a SillyTavern character id (`import-st` stores the server list index).
 - Token counts used for trimming are estimates until the backend reports
   exact numbers or a count route answers. Usage without a `total_tokens`
   field is prompt + completion (plus reasoning only where the provider

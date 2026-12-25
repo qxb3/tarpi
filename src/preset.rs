@@ -809,8 +809,9 @@ impl Preset {
         serde_json::to_string(&self.to_value()).unwrap_or_default()
     }
 
-    /// The order the builder uses: the global group (100001), else the
-    /// default group (100000), else the first group in the file.
+    /// The order the builder uses when no per-character group matches: the
+    /// global group (100001), else the default group (100000), else the
+    /// first group in the file.
     pub fn chosen_order(&self) -> Option<&OrderGroup> {
         self.prompt_order
             .iter()
@@ -819,15 +820,22 @@ impl Preset {
             .or_else(|| self.prompt_order.first())
     }
 
+    /// The order for a specific character: an explicit group keyed by the
+    /// character's numeric id (SillyTavern's per-character `prompt_order`)
+    /// wins over the global/default order.
+    pub fn chosen_order_for(&self, character_id: Option<i64>) -> Option<&OrderGroup> {
+        character_id
+            .filter(|id| *id != 100000 && *id != 100001)
+            .and_then(|id| self.prompt_order.iter().find(|g| g.character_id == id))
+            .or_else(|| self.chosen_order())
+    }
+
     pub fn block(&self, identifier: &str) -> Option<&PromptBlock> {
         self.prompts.iter().find(|b| b.identifier == identifier)
     }
 
-    /// `(block, enabled)` pairs in chosen-order sequence. Order entries with
-    /// no matching prompt are skipped (lint reports them); prompts not in
-    /// the order are inactive and do not appear.
-    pub fn ordered_blocks(&self) -> Vec<(&PromptBlock, bool)> {
-        let Some(group) = self.chosen_order() else {
+    fn ordered_blocks_in(&self, group: Option<&OrderGroup>) -> Vec<(&PromptBlock, bool)> {
+        let Some(group) = group else {
             // ST's sanitizeServiceSettings fills the missing global order with
             // its default order (and adds the missing default prompts).
             let fallback = default_prompt_order();
@@ -861,6 +869,19 @@ impl Preset {
             }
         }
         out
+    }
+
+    /// `(block, enabled)` pairs in chosen-order sequence. Order entries with
+    /// no matching prompt are skipped (lint reports them); prompts not in
+    /// the order are inactive and do not appear.
+    pub fn ordered_blocks(&self) -> Vec<(&PromptBlock, bool)> {
+        self.ordered_blocks_in(self.chosen_order())
+    }
+
+    /// `(block, enabled)` pairs using the active character's per-character
+    /// `prompt_order` group when one exists, else the global/default order.
+    pub fn ordered_blocks_for(&self, character_id: Option<i64>) -> Vec<(&PromptBlock, bool)> {
+        self.ordered_blocks_in(self.chosen_order_for(character_id))
     }
 
     /// A sampler field's raw value (`temperature`, `top_k`, …) from the
@@ -2034,6 +2055,52 @@ mod tests {
         assert_eq!(p.regex_scripts[0].script_name, "Voyage - Header");
         assert_eq!(p.regex_scripts[0].placement, vec![2]);
         assert!(p.regex_scripts[0].markdown_only);
+    }
+
+    #[test]
+    fn per_character_prompt_order_group_wins_over_global() {
+        let mut v = voyage_like();
+        v["prompts"].as_array_mut().unwrap().push(json!({
+            "identifier": "char-only", "name": "Char only", "role": "system",
+            "content": "For character 7.", "system_prompt": false, "marker": false
+        }));
+        v["prompt_order"].as_array_mut().unwrap().push(json!({
+            "character_id": 7,
+            "order": [
+                {"identifier": "char-only", "enabled": true},
+                {"identifier": "main", "enabled": true}
+            ]
+        }));
+        let p = Preset::from_value(&v, "Voyage");
+        // Without a matching character, the global 100001 order is used.
+        let global: Vec<&str> = p
+            .ordered_blocks()
+            .iter()
+            .map(|(b, _)| b.identifier.as_str())
+            .collect();
+        assert_eq!(&global[..3], ["rule-a", "rule-b", "main"]);
+        assert!(!global.contains(&"char-only"));
+        // The matching character gets its own order.
+        let blocks = p.ordered_blocks_for(Some(7));
+        let names: Vec<&str> = blocks.iter().map(|(b, _)| b.identifier.as_str()).collect();
+        assert_eq!(names, ["char-only", "main"]);
+        // Non-matching characters and dummy ids fall back to the global order.
+        for id in [Some(8), Some(100000), Some(100001), None] {
+            let names: Vec<&str> = p
+                .ordered_blocks_for(id)
+                .iter()
+                .map(|(b, _)| b.identifier.as_str())
+                .collect();
+            assert_eq!(names, global, "{id:?}");
+        }
+        // The per-character group survives a round trip.
+        let again = Preset::from_value(&p.to_value(), "Voyage");
+        let names: Vec<&str> = again
+            .ordered_blocks_for(Some(7))
+            .iter()
+            .map(|(b, _)| b.identifier.as_str())
+            .collect();
+        assert_eq!(names, ["char-only", "main"]);
     }
 
     #[test]

@@ -515,7 +515,7 @@ In `/presets`, Enter activates the chosen preset; `d` deletes it (not `none`). `
 
 Tab / Shift+Tab and ←/→ (`h` / `l`) switch pages (on the blocks / variables / lint pages, `1`–`4` also switch; on the form page in NORMAL mode digits switch, in INSERT they type). Showing a blocks / variables / lint page activates the preset being edited first; unsaved form edits are kept. Esc goes back to the form page; Esc again leaves (with the discard guard).
 
-**How a preset builds the prompt.** Blocks run in the preset's `prompt_order` (the global order; per-character orders are not supported). Stock markers are filled from your data:
+**How a preset builds the prompt.** Blocks run in the preset's `prompt_order` (the global order; when the active character carries a numeric SillyTavern character id — `import-st` stores its server list index in the card's `data.extensions.tarpi_character_id` — a matching per-character `prompt_order` group is used for that character). Stock markers are filled from your data:
 
 - `main` and `jailbreak` from the preset's own text, falling back to your `/system` prompt and then the card's own system prompt / post-history instructions only when the preset's block is empty.
 - `charDescription`, `charPersonality`, `scenario`, `personaDescription` from the card and persona.
@@ -535,7 +535,7 @@ The story string and `/formatting`'s context template are not used while a prese
 
 **Regex scripts.** A preset's `regex_scripts` run locally. Display scripts (the usual kind — Voyage's tracker cards and dialogue colour) transform what you *see*, never the stored chat: `<details>` cards render as dimmed blocks, `<font color>` dialogue is coloured, `<style>` is dropped. `promptOnly` scripts transform history / lore text before it is sent. Everything is capped (pattern/input/replacement sizes, a time budget for lookaround/backreference patterns, quantifier bounds — a `[\s\S]{0,30000}`-style span is refused up front). A script that can't compile is turned off with a lint note; one that keeps missing its time budget is switched off for the session. **Preset display** in `/formatting` (Display) switches between `native` (rendered) and `raw` (the model's text as-is).
 
-**Limits.** No group chats, media inlining or per-character prompt orders (those preset fields are kept in the file and lint-noted as ignored). A preset's `function_calling` flag is noted but tarpi runs its own built-in tools on chat-completion connections (`config.yaml` `tools:`); web search stays off. Injection *triggers* on blocks are not supported (such blocks are skipped and lint-noted).
+**Limits.** No group chats, media inlining or prompt-manager per-character orders beyond the global/default and numeric per-character `prompt_order` groups (those preset fields are kept in the file and lint-noted as ignored). A preset's `function_calling` flag is noted but tarpi runs its own built-in tools on chat-completion connections (`config.yaml` `tools:`); web search stays off. Injection *triggers* on blocks are not supported (such blocks are skipped and lint-noted).
 
 ---
 
@@ -1216,7 +1216,7 @@ Each keybind is named after what it does. Keys are resolved by context when acti
     max_result_chars: 8000
     hide: false
   ```
-- **RP presets** use the global prompt order only: no per-character orders, no group chats, no media inlining; block injection triggers are skipped. Applying a preset's samplers touches only the active connection.
+- **RP presets** use the selected numeric per-character `prompt_order` group when a character carries a SillyTavern character id (`import-st` records the server list index in `data.extensions.tarpi_character_id`), otherwise the global/default order: no group chats, no media inlining; block injection triggers are skipped. Applying a preset's samplers touches only the active connection.
 - **Token counts** used to trim history are an estimate (`chars_per_token`). The totals in the status row are exact once the connection's tokenizer has answered; without a tokenizer route (OpenRouter, Ollama, OpenAI) they are the `usage` reported with each reply, exact until the chat changes.
 - **Unfinished prose** is closed while streaming: an open `*narration`, `**bold` or `"speech` is shown with its closing marker added, and the model's own closer takes its place. Nothing is added for a trailing `*`, `2 * 3`, bullets, a `*` inside a word, or past a blank line. When a reply ends with markers still open, they are closed in the saved text too (Ctrl+K takes them off before continuing).
 - **Markdown** is minimal: `*narration*` bold grey, `**bold**` bold, `"quoted speech"` yellow, `` `code` `` a slightly lighter background, and images (`![alt](src)` / `<img>`) render as pictures where the terminal protocol allows or as half-block cells. Styles end at a blank line; a `*` with no partner (`2 * 3`, a `* ` bullet, an unclosed one) is a plain asterisk.

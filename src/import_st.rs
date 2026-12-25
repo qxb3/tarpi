@@ -27,6 +27,7 @@ use crate::persona::{self, Imported};
 use crate::sysprompt;
 use anyhow::{Context, Result};
 use clap::Parser;
+use serde_json::{json, Value};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -231,7 +232,7 @@ pub async fn run() -> Result<()> {
     }
     let (mut c_added, mut c_updated, mut c_skipped, mut c_failed) = (0, 0, 0, 0);
     let (mut chats_added, mut chats_skipped, mut chats_failed) = (0, 0, 0);
-    for c in &list {
+    for (i, c) in list.iter().enumerate() {
         let avatar = jstr(c, "avatar");
         let name = {
             let n = jstr(c, "name");
@@ -252,6 +253,16 @@ pub async fn run() -> Result<()> {
             }
             let bytes = api.character_image(&avatar).await?;
             charstore::save(&bytes, &avatar, Some(&stem), cli.overwrite)?;
+            // SillyTavern's per-character `prompt_order` groups key on the
+            // character's index in the server's list. Keep that id in the
+            // card extension so the matching group can be used later.
+            let character_id = c.get("id").and_then(Value::as_i64).unwrap_or(i as i64);
+            charstore::set_field_in(
+                &config::storage_root(),
+                &avatar,
+                "tarpi_character_id",
+                &json!(character_id),
+            )?;
             Ok(if existed { "updated" } else { "added" })
         }
         .await;

@@ -1605,6 +1605,82 @@ fn sc_apimodel() {
     s.stop();
 }
 
+fn seed_character_order(cfg: &Path) {
+    let card_path = cfg.join("characters/Tarpi.json");
+    let mut card = read_json(&card_path);
+    card["data"]["extensions"]["tarpi_character_id"] = json!(7);
+    std::fs::write(&card_path, serde_json::to_string_pretty(&card).unwrap()).unwrap();
+    let preset = json!({
+        "name": "CharOrder",
+        "prompts": [
+            {"identifier": "main", "name": "Main", "role": "system", "content": "", "system_prompt": true, "marker": true},
+            {"identifier": "worldInfoBefore", "name": "WI before", "marker": true},
+            {"identifier": "charDescription", "name": "Char description", "marker": true},
+            {"identifier": "global-rule", "name": "Global rule", "role": "system", "content": "GLOBAL_ORDER_ONLY", "marker": false},
+            {"identifier": "char-rule", "name": "Char rule", "role": "system", "content": "CHARACTER_ORDER_ONLY", "marker": false},
+            {"identifier": "chatHistory", "name": "History", "marker": true},
+            {"identifier": "jailbreak", "name": "Post history", "role": "system", "content": "POST_RULE", "marker": true}
+        ],
+        "prompt_order": [
+            {"character_id": 100001, "order": [
+                {"identifier": "main", "enabled": true},
+                {"identifier": "worldInfoBefore", "enabled": true},
+                {"identifier": "charDescription", "enabled": true},
+                {"identifier": "global-rule", "enabled": true},
+                {"identifier": "chatHistory", "enabled": true},
+                {"identifier": "jailbreak", "enabled": true}
+            ]},
+            {"character_id": 7, "order": [
+                {"identifier": "main", "enabled": true},
+                {"identifier": "worldInfoBefore", "enabled": true},
+                {"identifier": "charDescription", "enabled": true},
+                {"identifier": "char-rule", "enabled": true},
+                {"identifier": "chatHistory", "enabled": true},
+                {"identifier": "jailbreak", "enabled": true}
+            ]}
+        ],
+        "extensions": {"regex_scripts": []}
+    });
+    std::fs::create_dir_all(cfg.join("presets")).unwrap();
+    std::fs::write(
+        cfg.join("presets/charorder.json"),
+        serde_json::to_string_pretty(&preset).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(cfg.join("presets/active"), "charorder\n").unwrap();
+}
+
+fn sc_character_order() {
+    let mock = MockServer::start("preset-llamacpp", 10);
+    mock.set_scripted(vec!["Character order reply.".into()]);
+    let (s, _cfg) = launch(
+        "charorder",
+        "llamacpp",
+        mock.port(),
+        Some(seed_character_order),
+        (100, 30),
+    );
+    type_line(&s, "hello per character order");
+    check(
+        wait_for(&s, "Character order reply", "character order reply"),
+        "reply lands with per-character prompt order",
+    );
+    let prompt = last_body_prompt(&mock);
+    check(
+        prompt.contains("CHARACTER_ORDER_ONLY"),
+        "the character's prompt_order group supplies its block",
+    );
+    check(
+        !prompt.contains("GLOBAL_ORDER_ONLY"),
+        "the global group's block is replaced by the character group",
+    );
+    check(
+        prompt.contains("POST_RULE") && prompt.contains("late-night noodle stall"),
+        "shared blocks and card fields stay in the selected order",
+    );
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("preset:apimodel", sc_apimodel),
@@ -1613,6 +1689,7 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("preset:vars", sc_vars),
         ("preset:blocks", sc_blocks),
         ("preset:chat", sc_chat),
+        ("preset:character_order", sc_character_order),
         ("preset:empty_send", sc_empty_send),
         ("preset:think", sc_think),
         ("preset:importst", sc_importst),

@@ -16,6 +16,10 @@ pub struct DepthPrompt {
 pub struct Character {
     pub avatar: String,
     pub name: String,
+    /// Numeric character id used to pick a per-character preset `prompt_order`
+    /// group. Imported cards carry SillyTavern's index as
+    /// `data.extensions.tarpi_character_id`.
+    pub character_id: Option<i64>,
     pub description: String,
     pub personality: String,
     pub scenario: String,
@@ -296,6 +300,11 @@ impl Card {
                 extensions_extra.insert(k.clone(), val.clone());
             }
         }
+        let character_id = extensions
+            .get("tarpi_character_id")
+            .and_then(Value::as_i64)
+            .or_else(|| extensions.get("character_id").and_then(Value::as_i64))
+            .or_else(|| v.get("character_id").and_then(Value::as_i64));
         let fav =
             is_true(raw.get("fav")) || is_true(data.get("extensions").and_then(|e| e.get("fav")));
         Card {
@@ -306,6 +315,7 @@ impl Card {
             character: Character {
                 avatar: String::new(),
                 name,
+                character_id,
                 description: pick("description"),
                 personality: pick("personality"),
                 scenario: pick("scenario"),
@@ -365,6 +375,9 @@ impl Card {
         );
         data.insert("alternate_greetings".into(), json!(ch.alternate_greetings));
         let mut ext = self.extensions_extra.clone();
+        if let Some(id) = ch.character_id {
+            ext.insert("tarpi_character_id".into(), json!(id));
+        }
         if let Some(dp) = &ch.depth_prompt {
             ext.insert(
                 "depth_prompt".into(),
@@ -471,6 +484,20 @@ impl Card {
                         })
                     });
             }
+            "character_id" | "tarpi_character_id" => {
+                let id = value.as_i64();
+                self.character.character_id = id;
+                self.extensions_extra.remove("character_id");
+                match id {
+                    Some(n) => {
+                        self.extensions_extra
+                            .insert("tarpi_character_id".into(), json!(n));
+                    }
+                    None => {
+                        self.extensions_extra.remove("tarpi_character_id");
+                    }
+                }
+            }
             "fav" => self.fav = is_true(Some(value)),
             other => {
                 self.data_extra.insert(other.to_string(), value.clone());
@@ -534,6 +561,30 @@ mod tests {
         assert_eq!(again.character().alternate_greetings, vec!["One", "Two"]);
         assert_eq!(again.character_book(), card.character_book());
         assert_eq!(again.to_value(), out);
+    }
+
+    #[test]
+    fn character_id_extension_round_trips_and_parses() {
+        let raw = json!({
+            "name": "Tarpi",
+            "data": {"name": "Tarpi", "extensions": {"tarpi_character_id": 7}}
+        });
+        let mut card = Card::from_raw(&raw, "Tarpi.png");
+        assert_eq!(card.character.character_id, Some(7));
+        let ch = card.clone().into_character();
+        assert_eq!(ch.character_id, Some(7));
+        card.set_field("tarpi_character_id", &json!(12));
+        assert_eq!(card.character.character_id, Some(12));
+        let out = card.to_value();
+        assert_eq!(out["data"]["extensions"]["tarpi_character_id"], json!(12));
+        let again = Card::from_raw(&out, "Tarpi.png");
+        assert_eq!(again.character.character_id, Some(12));
+        card.set_field("character_id", &Value::Null);
+        assert_eq!(card.character.character_id, None);
+        let out = card.to_value();
+        assert!(out["data"]["extensions"]
+            .get("tarpi_character_id")
+            .is_none());
     }
 
     #[test]
