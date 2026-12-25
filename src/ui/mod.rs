@@ -912,6 +912,70 @@ mod tests {
     }
 
     #[test]
+    fn image_loading_keeps_the_viewport_still() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let mut app = sample_app();
+        // Enough transcript for a scroll window above the image message.
+        for i in 0..8 {
+            app.chat_session.chat.push_message(chat::assistant_message(
+                "Tarpi",
+                &format!("old line {i}\nsecond line\nthird line"),
+                "m",
+                "t",
+                "t",
+            ));
+        }
+        let mut img = image::RgbImage::new(4, 8);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb([(x * 50) as u8, (y * 25) as u8, 180]);
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let src = format!(
+            "data:image/png;name=scrolltest;base64,{}",
+            crate::base64::encode(&png)
+        );
+        let msg = format!("before image\n\n![pic]({src})\n\nafter image");
+        app.chat_session
+            .chat
+            .push_message(chat::assistant_message("Tarpi", &msg, "m", "t", "t"));
+
+        let mut render = RenderState::default();
+        let draw_once = |app: &mut App, render: &mut RenderState| {
+            let backend = TestBackend::new(80, 24);
+            let mut term = Terminal::new(backend).unwrap();
+            let mut frame = FrameLayout::default();
+            let theme = app.ui.theme;
+            term.draw(|f| {
+                frame = crate::theme::scoped(theme, || draw(f, app, render));
+            })
+            .unwrap();
+            app.apply_frame(&frame);
+        };
+        // First frame: the image is still loading, shown as a one-line label.
+        draw_once(&mut app, &mut render);
+        let start_before = app.ui.layout.view_start;
+        assert_eq!(app.chat_session.scroll, 0, "starts at the bottom");
+
+        // Finish the image load (as the background loader would), making the
+        // image occupy many more rows.
+        let req = crate::inlineimg::take_requests()
+            .into_iter()
+            .find(|r| r.key == src)
+            .expect("image request queued");
+        let loaded = crate::inlineimg::load_request_sync(req).unwrap();
+        crate::inlineimg::complete(&src, Ok(loaded));
+
+        draw_once(&mut app, &mut render);
+        assert_eq!(
+            app.ui.layout.view_start, start_before,
+            "rendering the image must not scroll the chat"
+        );
+    }
+
+    #[test]
     fn lines_below_indicator_records_its_place() {
         let _guard = THEME_LOCK.lock().unwrap();
         let mut app = sample_app();

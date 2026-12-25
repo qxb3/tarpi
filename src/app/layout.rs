@@ -44,6 +44,9 @@ pub struct Layout {
     /// Chat lines at the last draw, to keep the view in place as text is
     /// added below it.
     pub last_total: usize,
+    /// Inline-image load generation at the last draw. A change means an
+    /// image just rendered, so its height change must not scroll the view.
+    pub last_image_gen: u64,
     /// First visible line of the help window (the renderer keeps it in range).
     pub help_scroll: usize,
     /// Text rows the help window shows (PgUp / PgDn).
@@ -84,6 +87,7 @@ impl Default for Layout {
             line_map: Vec::new(),
             viewport_h: 20,
             last_total: 0,
+            last_image_gen: 0,
             help_scroll: 0,
             help_page: 10,
             input_rows: (0, 0),

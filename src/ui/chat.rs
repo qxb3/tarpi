@@ -127,6 +127,27 @@ fn follow_first_row(
     first.min(max_first)
 }
 
+/// Map a previous first-visible line to its new line after image heights
+/// changed, keeping the same message and offset within it.
+fn anchored_start(
+    old_map: &[(usize, usize, usize)],
+    new_map: &[(usize, usize, usize)],
+    old_start: usize,
+) -> Option<usize> {
+    let &(idx, old_s, old_e) = old_map
+        .iter()
+        .find(|&&(_, s, e)| old_start >= s && old_start < e)
+        .or_else(|| old_map.iter().rev().find(|&&(_, s, _)| s <= old_start))?;
+    let &(_, new_s, new_e) = new_map.iter().find(|&&(i, _, _)| i == idx)?;
+    let old_height = old_e.saturating_sub(old_s);
+    let new_height = new_e.saturating_sub(new_s);
+    let offset = old_start
+        .saturating_sub(old_s)
+        .min(old_height.saturating_sub(1))
+        .min(new_height.saturating_sub(1));
+    Some(new_s.saturating_add(offset))
+}
+
 /// The transcript scroll (lines up from the bottom) that reveals lines
 /// `s..e`, keeping `scroll_off` lines of context around them where the
 /// transcript allows; a message taller than the viewport gets its top
@@ -179,21 +200,35 @@ impl MessageView<'_> {
         // The whole transcript band (including the centering gutter) is a
         // click target; only the text itself is centered to the measure.
         let hit_area = Rect::new(area.x, area.y + pad, area.width, msg_h);
+        let prev_total = self.layout.last_total;
+        let prev_start = self.layout.view_start;
+        let prev_gen = self.layout.last_image_gen;
+        let mut anchored: Option<usize> = None;
         let lines = if self.app.ui.startup_pick {
             crate::app::FrameLines::default()
         } else {
             let (lines, map) = self
                 .app
                 .build_lines_with(self.render, msg_area.width as usize);
+            anchored = anchored_start(&self.layout.line_map, &map, prev_start);
             self.layout.line_map = map;
             lines
         };
         let h = msg_area.height as usize;
         self.layout.viewport_h = h;
         let total = lines.len();
-        if *self.scroll > 0 && self.layout.last_total > 0 && total != self.layout.last_total {
-            *self.scroll = (*self.scroll as i64 + total as i64 - self.layout.last_total as i64)
-                .max(0) as usize;
+        let image_gen = crate::inlineimg::generation();
+        let image_rendered = image_gen != prev_gen;
+        self.layout.last_image_gen = image_gen;
+        if image_rendered && prev_total > 0 && total != prev_total && anchored.is_some() {
+            // An image just resolved and changed the transcript height:
+            // keep the viewport on the content it was showing instead of
+            // following the bottom (or jumping to the newly sized picture).
+            if let Some(anchor) = anchored {
+                *self.scroll = total.saturating_sub(anchor.saturating_add(h));
+            }
+        } else if *self.scroll > 0 && prev_total > 0 && total != prev_total {
+            *self.scroll = (*self.scroll as i64 + total as i64 - prev_total as i64).max(0) as usize;
         }
         self.layout.last_total = total;
         let max_scroll = total.saturating_sub(h);
