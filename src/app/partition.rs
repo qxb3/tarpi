@@ -77,6 +77,8 @@ pub struct ChatSession {
     pub tools: crate::config::ToolsConfig,
     /// Completed tool -> model follow-up rounds in the current user turn.
     pub tool_rounds: usize,
+    /// An interactive `ask` tool call waiting for the user's answer.
+    pub pending_ask: Option<crate::toolask::PendingAsk>,
     /// True while the current generation is part of a tool loop (its trace
     /// rows are live context); cleared when the turn commits or aborts.
     pub tool_turn_active: bool,

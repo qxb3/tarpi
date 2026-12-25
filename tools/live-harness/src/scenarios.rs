@@ -164,6 +164,20 @@ fn jbool(v: &Value, key: &str) -> bool {
     v.get(key).and_then(|x| x.as_bool()).unwrap_or(false)
 }
 
+/// The parsed JSON content of the latest `tool` message in any recorded
+/// chat-completion request body.
+fn last_tool_result(bodies: &[Value]) -> Option<Value> {
+    bodies.iter().rev().find_map(|b| {
+        b.get("messages")?
+            .as_array()?
+            .iter()
+            .rev()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+            .and_then(|m| m.get("content").and_then(Value::as_str))
+            .and_then(|c| serde_json::from_str::<Value>(c).ok())
+    })
+}
+
 pub fn sc_cli_help_version() {
     let (xdg, _) = make_xdg("clihelp", 2, None::<fn(&Path)>);
     let (rc, out, err) = run_cli(&["--help"], &xdg);
@@ -752,6 +766,199 @@ pub fn sc_backend_tools() {
         "no tool trace persisted after the whole session",
     );
     s.capture("chat-tools");
+    s.stop();
+}
+
+pub fn sc_tools_ask_choices() {
+    let mock = MockServer::start("chat-tools", 5);
+    mock.set_scripted(vec!["Ask choice reply.".into(), "Ask mouse reply.".into()]);
+    let (s, cfg) = launch_chat_simple("askchoices", Some(&mock), "chat");
+
+    type_line(&s, "/tools on");
+    type_line(&s, "ask pick");
+    check(
+        s.wait_for("Pick a path", "ask title shown"),
+        "ask replaces the input box with its title",
+    );
+    check(
+        s.wait_for("Which way?", "ask question shown"),
+        "ask shows its question",
+    );
+    check(
+        s.wait_for("1. Left", "ask choices shown"),
+        "ask shows its choices",
+    );
+    check(
+        !s.text().contains("Custom answer"),
+        "custom answer row is off unless allow_custom is true",
+    );
+    check(
+        !s.text().contains("INSERT") && !s.text().contains("SEND"),
+        "the composer is replaced while ask waits",
+    );
+
+    // Keyboard: Down picks the second choice, Enter submits it.
+    s.key("Down");
+    s.key("Enter");
+    check(
+        s.wait_for("Ask choice reply", "ask choice follow-up reply"),
+        "answering ask resumes the tool loop",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Ask choice reply."
+        }),
+        "final prose after ask is persisted",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    check(
+        bodies.iter().any(|b| {
+            b.get("tools").and_then(Value::as_array).is_some_and(|ts| {
+                ts.iter()
+                    .any(|t| t.pointer("/function/name").and_then(Value::as_str) == Some("ask"))
+            })
+        }),
+        "ask schema is offered with tools on",
+    );
+    let answer = last_tool_result(&bodies).expect("ask tool result sent back");
+    check(
+        answer["answer"] == "Right" && answer["custom"] == false,
+        &format!("keyboard answer recorded: {answer}"),
+    );
+
+    // Mouse: a click on a visible choice answers it directly.
+    type_line(&s, "ask pick");
+    check(
+        s.wait_for("Pick a path", "second ask shown"),
+        "ask can be called again",
+    );
+    check(
+        s.wait_for("1. Left", "left choice drawn"),
+        "choices are visible for the click",
+    );
+    let text = s.text();
+    let (row, col) = text
+        .lines()
+        .enumerate()
+        .find_map(|(i, line)| {
+            line.find("1. Left")
+                .map(|b| (i as u16 + 1, line[..b].chars().count() as u16 + 1))
+        })
+        .expect("Left choice row on screen");
+    s.click(col, row);
+    check(
+        s.wait_for("Ask mouse reply", "mouse answer follow-up reply"),
+        "clicking a choice answers ask",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Ask mouse reply."
+        }),
+        "final prose after mouse answer is persisted",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let answer = last_tool_result(&bodies).expect("mouse ask tool result sent back");
+    check(
+        answer["answer"] == "Left" && answer["custom"] == false,
+        &format!("mouse answer recorded: {answer}"),
+    );
+
+    let saved = chat_msgs(&cfg, "Tarpi", "Tarpi01");
+    check(
+        saved.iter().all(|m| {
+            m.get("tool_calls").is_none()
+                && m.get("tool_call_id").is_none()
+                && m.get("role").and_then(Value::as_str) != Some("tool")
+        }),
+        "ask call/result rows are never persisted",
+    );
+    s.capture("tools-ask-choices");
+    s.stop();
+}
+
+pub fn sc_tools_ask_custom_and_cancel() {
+    let mock = MockServer::start("chat-tools", 5);
+    mock.set_scripted(vec![
+        "Ask custom reply.".into(),
+        "After cancel reply.".into(),
+    ]);
+    let (s, cfg) = launch_chat_simple("askcustom", Some(&mock), "chat");
+
+    type_line(&s, "/tools on");
+    type_line(&s, "ask custom");
+    check(
+        s.wait_for("Choose a drink", "custom ask title"),
+        "custom-enabled ask shows its title",
+    );
+    check(
+        s.wait_for("Custom answer", "custom answer row shown"),
+        "allow_custom adds the custom answer row",
+    );
+
+    // End moves to the custom row; Enter opens it, then typing submits.
+    s.key("End");
+    s.key("Enter");
+    check(
+        s.wait_for("type your answer", "custom field active"),
+        "custom row becomes a text field",
+    );
+    type_line(&s, "Juice please");
+    check(
+        s.wait_for("Ask custom reply", "custom ask follow-up reply"),
+        "typed custom answer resumes the tool loop",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            jstr(&last_assistant(&cfg, "Tarpi", "Tarpi01"), "mes") == "Ask custom reply."
+        }),
+        "final prose after custom answer is persisted",
+    );
+    let bodies = gen_bodies(&mock, "/v1/chat/completions");
+    let answer = last_tool_result(&bodies).expect("custom ask tool result sent back");
+    check(
+        answer["answer"] == "Juice please" && answer["custom"] == true,
+        &format!("custom answer recorded: {answer}"),
+    );
+
+    // Esc cancels a waiting ask without sending a follow-up request.
+    type_line(&s, "ask pick");
+    check(
+        s.wait_for("Pick a path", "cancel ask shown"),
+        "ask shown before cancelling",
+    );
+    check(
+        s.wait_for("2. Right", "cancel ask choices"),
+        "choices visible before cancelling",
+    );
+    let before_cancel = gen_bodies(&mock, "/v1/chat/completions").len();
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "composer back after cancelling ask"),
+        "Esc closes ask and restores the input box",
+    );
+    check(
+        wait_until(Duration::from_millis(400), || {
+            gen_bodies(&mock, "/v1/chat/completions").len() == before_cancel
+        }),
+        "cancelling ask sends no follow-up request",
+    );
+
+    // The input box still works after a cancelled ask.
+    type_line(&s, "after cancel");
+    check(
+        s.wait_for("After cancel reply", "normal reply after cancellation"),
+        "a normal turn works after cancelling ask",
+    );
+    let saved = chat_msgs(&cfg, "Tarpi", "Tarpi01");
+    check(
+        saved.iter().all(|m| {
+            m.get("tool_calls").is_none()
+                && m.get("tool_call_id").is_none()
+                && m.get("role").and_then(Value::as_str) != Some("tool")
+        }),
+        "cancelled/completed ask traces are never persisted",
+    );
+    s.capture("tools-ask-custom-cancel");
     s.stop();
 }
 
@@ -5161,6 +5368,8 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "backend_openai_nonstream",
             "backend_chat",
             "backend_tools",
+            "tools_ask_choices",
+            "tools_ask_custom_cancel",
             "tools_unsupported_connection",
             "backend_openrouter",
             "backend_ollama",
@@ -5179,6 +5388,8 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "send_persist",
             "backend_tools",
+            "tools_ask_choices",
+            "tools_ask_custom_cancel",
             "swipe_flip",
             "regen_continue",
             "undo",
@@ -5390,6 +5601,8 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("backend_openai_nonstream", sc_backend_openai_nonstream),
         ("backend_chat", sc_backend_chat),
         ("backend_tools", sc_backend_tools),
+        ("tools_ask_choices", sc_tools_ask_choices),
+        ("tools_ask_custom_cancel", sc_tools_ask_custom_and_cancel),
         (
             "tools_unsupported_connection",
             sc_tools_unsupported_connection,

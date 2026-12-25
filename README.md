@@ -281,11 +281,13 @@ device's own `api.yaml`.
   model's chat template, so tarpi's instruct template is unused (the
   context template still applies).
 - Tool calling is limited to Chat completions connections (generic Chat,
-  OpenAI Chat, Anthropic, Gemini) and tarpi's built-in read-only tools
+  OpenAI Chat, Anthropic, Gemini) and tarpi's built-in tools
   (`roll_dice`, `random_choice`, `tarot_draw`, `search_chat`,
-  `search_lorebook`, `character_info`, `get_time`).
+  `search_lorebook`, `character_info`, `get_time`, `ask`).
   `search_lorebook` covers the card's lorebook and active `/lore` books
-  and skips disabled books/entries. Tools are **off by default**; select
+  and skips disabled books/entries. `ask` replaces the input box with the
+  model's question and choices (plus an optional custom answer) and waits
+  for you; Esc cancels it. Tools are **off by default**; select
   them per chat with `/tools on` (or set `tools.enabled: true` in
   `config.yaml`). Calls/results are turn-local: only the final prose is
   saved and replayed. Text completions and Cohere report an explicit error

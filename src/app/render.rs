@@ -787,6 +787,9 @@ impl App {
             self.ui.reveal = None;
         }
         self.ui.layout = frame.layout.clone();
+        if let Some(ask) = self.chat_session.pending_ask.as_mut() {
+            ask.rows = frame.ask.rows.clone();
+        }
         use crate::ui::ModalRender;
         match &frame.modal {
             ModalRender::None => {}

@@ -630,13 +630,43 @@ impl MockServer {
             .and_then(|m| m.get("content"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        if offers_tools && !has_tool_result && last_user.contains("roll") {
+        let tool_call = if offers_tools && !has_tool_result {
+            if last_user.contains("ask custom") {
+                Some((
+                    "call_ask_live",
+                    "ask",
+                    json!({
+                        "title": "Choose a drink",
+                        "question": "Tea or coffee?",
+                        "choices": ["Tea", "Coffee"],
+                        "allow_custom": true
+                    }),
+                ))
+            } else if last_user.contains("ask") {
+                Some((
+                    "call_ask_live",
+                    "ask",
+                    json!({
+                        "title": "Pick a path",
+                        "question": "Which way?",
+                        "choices": ["Left", "Right"]
+                    }),
+                ))
+            } else if last_user.contains("roll") {
+                Some(("call_live", "roll_dice", json!({"formula": "2d6+1"})))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((id, name, args)) = tool_call {
             let lines = vec![
                 json!({"choices": [{"delta": {"role": "assistant", "content": "", "tool_calls": [{
                     "index": 0,
-                    "id": "call_live",
+                    "id": id,
                     "type": "function",
-                    "function": {"name": "roll_dice", "arguments": "{\"formula\":\"2d6+1\"}"}
+                    "function": {"name": name, "arguments": args.to_string()}
                 }]}, "finish_reason": null}]})
                 .to_string(),
                 json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string(),

@@ -34,7 +34,7 @@ impl App {
         };
         match self.ui.windows.active_modal() {
             None => {
-                if self.ui.startup_pick {
+                if self.ui.startup_pick || self.chat_session.pending_ask.is_some() {
                     return None;
                 }
                 if let Some(k) = spell_row() {
@@ -130,6 +130,10 @@ impl App {
         self.ui.pointer.set_hover(Some((m.column, m.row)));
         if let Some(modal) = self.ui.windows.active_modal() {
             self.on_modal_mouse(modal, m).await;
+            return;
+        }
+        if self.chat_session.pending_ask.is_some() {
+            self.on_ask_mouse(m).await;
             return;
         }
         match m.kind {

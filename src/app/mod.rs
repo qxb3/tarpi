@@ -82,6 +82,7 @@ mod state;
 mod status;
 mod summarize;
 mod sysprompt_ui;
+mod toolask;
 mod types;
 mod windows;
 

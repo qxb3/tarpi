@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
+use super::ask::AskBox;
 use super::editor::{input_row_styled, layout_input};
 use super::frame::FrameLayout;
 use super::text::{cols_of, fit_cols, group_digits, text_styles};
@@ -743,8 +744,15 @@ pub fn draw_chat(
     let narrow = area.width < 60;
     let short = area.height < 16;
 
-    let mut input = InputBox::new(app, area.width, area.height, narrow, short);
-    let input_h = input.height();
+    let ask_box = app
+        .chat_session
+        .pending_ask
+        .as_ref()
+        .map(|ask| AskBox::new(ask, area.width, area.height));
+    let input_h = match &ask_box {
+        Some(b) => b.height(),
+        None => InputBox::new(app, area.width, area.height, narrow, short).height(),
+    };
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -767,12 +775,19 @@ pub fn draw_chat(
     messages.render(f, chunks[1]);
     frame.scroll = scroll;
     frame.reveal_consumed = reveal_consumed;
-    {
-        let layout = &mut frame.layout;
-        layout.input_w = input.inner_w;
-        input.render(f, chunks[2], layout);
-    }
-    let input_cursor = input.cursor(&frame.layout);
+    let input_cursor = if let Some(mut ask) = ask_box {
+        let (cursor, render) = ask.render(f, chunks[2], &mut frame.layout);
+        frame.ask = render;
+        cursor
+    } else {
+        let mut input = InputBox::new(app, area.width, area.height, narrow, short);
+        {
+            let layout = &mut frame.layout;
+            layout.input_w = input.inner_w;
+            input.render(f, chunks[2], layout);
+        }
+        input.cursor(&frame.layout)
+    };
     let input_area = frame.layout.input_area;
     let mut status = StatusBar { app };
     let cmd_cursor = status.render(f, chunks[3], &mut frame.layout);

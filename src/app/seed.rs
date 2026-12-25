@@ -215,6 +215,7 @@ impl App {
                 msg_sep: Some('\u{254C}'),
                 tools: crate::config::ToolsConfig::default(),
                 tool_rounds: 0,
+                pending_ask: None,
                 tool_turn_active: false,
                 tool_replace_last: false,
                 tool_reset: false,

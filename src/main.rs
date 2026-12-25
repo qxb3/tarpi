@@ -66,6 +66,7 @@ mod termcolors;
 mod textgen;
 mod theme;
 mod tokens;
+mod toolask;
 mod tools;
 mod tui;
 mod ui;

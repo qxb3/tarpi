@@ -20,6 +20,7 @@
 //! [`layout_input`], the mouse uses [`message_lines`] and the counter zones)
 //! are re-exported below, so their paths did not change with the split.
 
+mod ask;
 mod card;
 mod chat;
 mod editor;
@@ -74,6 +75,7 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         scroll: app.chat_session.scroll,
         reveal_consumed: false,
         modal: ModalRender::None,
+        ask: AskBoxRender::default(),
     };
     // Title + one message row + a 3-row input box + status row.
     if area.width < 10 || area.height < 6 {
@@ -93,14 +95,24 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
     }
 
     let areas = draw_chat(f, app, render, &mut frame);
-    // The `/command` menu and, after `/import `, the path menu.
-    CommandMenu {
-        app,
-        layout: &mut frame.layout,
-        input_area: areas.input_area,
-        top: areas.menu_top,
+    // The inline `ask` prompt owns the composer; completion and spelling
+    // menus stay out of its way until it is answered.
+    if app.chat_session.pending_ask.is_none() {
+        // The `/command` menu and, after `/import `, the path menu.
+        CommandMenu {
+            app,
+            layout: &mut frame.layout,
+            input_area: areas.input_area,
+            top: areas.menu_top,
+        }
+        .render(f, area);
+    } else {
+        frame.layout.comp_area = ratatui::layout::Rect::default();
+        frame.layout.spell_area = ratatui::layout::Rect::default();
+        frame.layout.comp_rows.clear();
+        frame.layout.path_rows.clear();
+        frame.layout.spell_rows.clear();
     }
-    .render(f, area);
 
     // ---- windows: one dispatch, same priority as key and mouse handling
     let modal = areas.modal;
@@ -221,15 +233,17 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         ModalRender::Card(c) => c.cursor_xy,
         _ => None,
     };
-    SpellMenuView {
-        app,
-        layout: &mut frame.layout,
-        input_area: areas.input_area,
-        top: areas.menu_top,
-        input_cursor: areas.input_cursor,
-        card_cursor,
+    if app.chat_session.pending_ask.is_none() {
+        SpellMenuView {
+            app,
+            layout: &mut frame.layout,
+            input_area: areas.input_area,
+            top: areas.menu_top,
+            input_cursor: areas.input_cursor,
+            card_cursor,
+        }
+        .render(f, area);
     }
-    .render(f, area);
     frame
 }
 

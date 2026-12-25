@@ -690,9 +690,11 @@ const TEMPLATE: &str = "\
 
 # Model tool calling (chat-completion connections): offer the built-in tools
 # (roll_dice, random_choice, tarot_draw, search_chat, search_lorebook,
-# character_info, get_time), run the model's tool
+# character_info, get_time, ask), run the model's tool
 # calls locally and let it continue with the results. Off by default; turn it
 # on per chat with /tools on (or set enabled: true here).
+# ask pauses the reply and shows choices (plus an optional custom answer) in
+# place of the input box until you answer or press Esc.
 # Tool calls/results are turn-local: only the final prose is saved and replayed.
 # max_rounds bounds tool -> model follow-up rounds per turn (1-16).
 # max_result_chars caps the size of one tool result (256-100000).

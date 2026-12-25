@@ -60,8 +60,9 @@ impl App {
 
     /// Drop the live turn-local tool trace and reset loop state (a finished
     /// turn's display trace is kept until the next turn starts).
-    fn reset_tool_turn(&mut self) {
+    pub(super) fn reset_tool_turn(&mut self) {
         self.chat_session.chat.remove_tool_traces();
+        self.chat_session.pending_ask = None;
         self.chat_session.tool_turn_active = false;
         self.chat_session.tool_replace_last = false;
         self.chat_session.tool_reset = false;
@@ -1191,7 +1192,69 @@ impl App {
             }
         }
         self.transfer_thinking_flip(thinking_flipped);
+        self.continue_tool_calls(calls).await;
+    }
 
+    /// Run the calls of the current tool round in order. Ordinary calls run
+    /// as a batch on the Tool lane; an `ask` call stops the batch and shows
+    /// its question in place of the input box until the user answers (or
+    /// stops the turn). `remaining` calls continue after that answer.
+    pub(super) async fn continue_tool_calls(&mut self, mut calls: Vec<crate::tools::ToolCall>) {
+        loop {
+            if calls.is_empty() {
+                break;
+            }
+            let ask_idx = calls.iter().position(|call| call.name == crate::tools::ASK);
+            let take = ask_idx.unwrap_or(calls.len());
+            if take > 0 {
+                let batch: Vec<crate::tools::ToolCall> = calls.drain(..take).collect();
+                let results = self.execute_tool_batch(&batch).await;
+                for r in results {
+                    self.chat_session
+                        .chat
+                        .push_message(chat::tool_result_message(
+                            &r.tool_call_id,
+                            &r.name,
+                            &r.content,
+                            r.is_error,
+                        ));
+                }
+            }
+            let Some(call) = calls.first().cloned() else {
+                break;
+            };
+            match crate::tools::parse_ask_request(&call) {
+                Ok(request) => {
+                    let remaining = calls[1..].to_vec();
+                    self.chat_session.pending_ask =
+                        Some(crate::toolask::PendingAsk::new(call, request, remaining));
+                    self.chat_session.comp = super::Comp::default();
+                    self.ui.pointer.clear_input_scroll();
+                    self.chat_session.scroll = 0;
+                    return;
+                }
+                Err(e) => {
+                    calls.remove(0);
+                    self.chat_session
+                        .chat
+                        .push_message(chat::tool_result_message(&call.id, &call.name, &e, true));
+                }
+            }
+        }
+        self.chat_session.tool_rounds += 1;
+        let max_rounds = self.chat_session.tools.max_rounds.max(1);
+        self.save().await;
+        // Up to `max_rounds` tool batches, then one final request without
+        // tools so the model has to answer from the collected results.
+        let more_tools = self.chat_session.tool_rounds < max_rounds;
+        self.start_tool_follow_up(more_tools).await;
+    }
+
+    /// Execute one batch of non-interactive tool calls on the Tool lane.
+    async fn execute_tool_batch(
+        &mut self,
+        calls: &[crate::tools::ToolCall],
+    ) -> Vec<crate::tools::ToolResult> {
         let wants_lore = calls
             .iter()
             .any(|call| call.name == crate::tools::SEARCH_LOREBOOK);
@@ -1218,59 +1281,79 @@ impl App {
         };
         let history = self.chat_session.chat.messages().to_vec();
         let max_result_chars = self.chat_session.tools.max_result_chars;
-        let calls_for_exec = calls.clone();
-        let results: Vec<crate::tools::ToolResult> = {
-            let _permit = self
-                .runtime
-                .services
-                .lanes
-                .acquire(crate::services::Lane::Tool, &self.runtime.services.stats)
-                .await;
-            let joined = tokio::task::spawn_blocking(move || {
-                let mut books: Vec<&crate::lorebook::Lorebook> = Vec::new();
-                if let Some(book) = &card_book {
-                    books.push(book);
-                }
-                books.extend(active_books.iter());
-                let ctx = crate::tools::ToolContext::with_books(&user_name, &ch, &history, books)
-                    .with_max_result_chars(max_result_chars);
-                calls_for_exec
-                    .iter()
-                    .map(|call| crate::tools::execute(call, &ctx))
-                    .collect::<Vec<_>>()
-            })
+        let calls_for_exec = calls.to_vec();
+        let _permit = self
+            .runtime
+            .services
+            .lanes
+            .acquire(crate::services::Lane::Tool, &self.runtime.services.stats)
             .await;
-            joined.unwrap_or_else(|e| {
-                let reason = format!("error: tool execution failed ({})", e);
-                calls
-                    .iter()
-                    .map(|call| crate::tools::ToolResult {
-                        tool_call_id: call.id.clone(),
-                        name: call.name.clone(),
-                        content: reason.clone(),
-                        is_error: true,
-                    })
-                    .collect()
-            })
-        };
-        for r in results {
-            self.chat_session
-                .chat
-                .push_message(chat::tool_result_message(
-                    &r.tool_call_id,
-                    &r.name,
-                    &r.content,
-                    r.is_error,
-                ));
-        }
+        let joined = tokio::task::spawn_blocking(move || {
+            let mut books: Vec<&crate::lorebook::Lorebook> = Vec::new();
+            if let Some(book) = &card_book {
+                books.push(book);
+            }
+            books.extend(active_books.iter());
+            let ctx = crate::tools::ToolContext::with_books(&user_name, &ch, &history, books)
+                .with_max_result_chars(max_result_chars);
+            calls_for_exec
+                .iter()
+                .map(|call| crate::tools::execute(call, &ctx))
+                .collect::<Vec<_>>()
+        })
+        .await;
+        joined.unwrap_or_else(|e| {
+            let reason = format!("error: tool execution failed ({})", e);
+            calls
+                .iter()
+                .map(|call| crate::tools::ToolResult {
+                    tool_call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    content: reason.clone(),
+                    is_error: true,
+                })
+                .collect()
+        })
+    }
 
-        self.chat_session.tool_rounds += 1;
-        let max_rounds = self.chat_session.tools.max_rounds.max(1);
-        self.save().await;
-        // Up to `max_rounds` tool batches, then one final request without
-        // tools so the model has to answer from the collected results.
-        let more_tools = self.chat_session.tool_rounds < max_rounds;
-        self.start_tool_follow_up(more_tools).await;
+    /// `ask` was answered: record its result and continue the tool batch.
+    pub(super) async fn answer_ask(&mut self, answer: String, custom: bool) {
+        let Some(ask) = self.chat_session.pending_ask.take() else {
+            return;
+        };
+        let mut content = serde_json::json!({
+            "answer": answer,
+            "custom": custom,
+        })
+        .to_string();
+        crate::tools::cap_result(&mut content, self.chat_session.tools.max_result_chars);
+        self.chat_session
+            .chat
+            .push_message(chat::tool_result_message(
+                &ask.call.id,
+                &ask.call.name,
+                &content,
+                false,
+            ));
+        self.continue_tool_calls(ask.remaining).await;
+    }
+
+    /// Esc while an `ask` prompt is up: stop the tool turn.
+    pub(super) fn cancel_ask(&mut self) {
+        if self.chat_session.pending_ask.is_none() {
+            return;
+        }
+        if self.chat_session.chat.is_one_shot() {
+            self.set_status(
+                "one-shot chat: answer the question to finish the reply",
+                false,
+            );
+            return;
+        }
+        self.chat_session.pending_ask = None;
+        self.chat_session.tool_rounds = 0;
+        self.reset_tool_turn();
+        self.set_status("stopped", false);
     }
 }
 
@@ -1346,7 +1429,8 @@ mod tests {
                 "search_chat",
                 "search_lorebook",
                 "character_info",
-                "get_time"
+                "get_time",
+                "ask"
             ]
         );
 
@@ -1630,5 +1714,145 @@ mod tests {
             .any(chat::is_tool_trace));
         let status = &a.ui.status.as_ref().expect("status").0;
         assert!(status.contains("round limit"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn an_ask_tool_call_pauses_for_the_user_and_records_the_answer() {
+        let mut a = app_with(Vec::new());
+        let ask = |id: &str| {
+            crate::tools::ToolCall::new(
+                id,
+                crate::tools::ASK,
+                r#"{"title":"Pick","question":"Which way?","choices":["Left","Right"],"allow_custom":true}"#,
+            )
+        };
+        a.chat_session.tool_turn_active = true;
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("Bob", "Ask me something"));
+        a.chat_session
+            .chat
+            .push_message(chat::assistant_tool_call_message(
+                "Tarpi",
+                "",
+                &[ask("a1"), ask("a2")],
+                "m",
+                "t",
+                "t",
+            ));
+        a.continue_tool_calls(vec![ask("a1"), ask("a2")]).await;
+        let pending = a.chat_session.pending_ask.as_ref().expect("ask is shown");
+        assert_eq!(pending.call.id, "a1");
+        assert_eq!(pending.request.choices, ["Left", "Right"]);
+        assert!(pending.request.allow_custom);
+
+        // Answering the first ask records its tool result and shows the next
+        // ask from the same batch; the trace is still turn-local.
+        a.answer_ask("Left".into(), false).await;
+        let pending = a.chat_session.pending_ask.as_ref().expect("second ask");
+        assert_eq!(pending.call.id, "a2");
+        let result = a
+            .chat_session
+            .chat
+            .messages()
+            .iter()
+            .find(|m| chat::is_tool_result(m))
+            .expect("first answer stored");
+        let v: serde_json::Value = serde_json::from_str(chat::mes(result)).unwrap();
+        assert_eq!(v["answer"], "Left");
+        assert_eq!(v["custom"], false);
+
+        // Esc stops the rest of the tool turn and drops the trace.
+        a.cancel_ask();
+        assert!(a.chat_session.pending_ask.is_none());
+        assert!(!a.chat_session.tool_turn_active);
+        assert_eq!(a.chat_session.tool_rounds, 0);
+        let msgs = a.chat_session.chat.messages();
+        assert_eq!(msgs.len(), 1, "only the user message remains");
+        assert!(chat::is_user(&msgs[0]));
+    }
+
+    #[tokio::test]
+    async fn ask_answers_are_capped_like_other_tool_results() {
+        let mut a = app_with(Vec::new());
+        a.chat_session.tools.max_result_chars = 128;
+        let ask = |id: &str| {
+            crate::tools::ToolCall::new(
+                id,
+                crate::tools::ASK,
+                r#"{"title":"Pick","question":"Which?","choices":["Yes"],"allow_custom":true}"#,
+            )
+        };
+        a.chat_session.tool_turn_active = true;
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("Bob", "Ask"));
+        a.chat_session
+            .chat
+            .push_message(chat::assistant_tool_call_message(
+                "Tarpi",
+                "",
+                &[ask("a1"), ask("a2")],
+                "m",
+                "t",
+                "t",
+            ));
+        a.continue_tool_calls(vec![ask("a1"), ask("a2")]).await;
+        a.answer_ask("x".repeat(500), true).await;
+        let result = a
+            .chat_session
+            .chat
+            .messages()
+            .iter()
+            .find(|m| chat::is_tool_result(m))
+            .expect("answer result stored");
+        assert!(
+            chat::mes(result).chars().count() <= 128,
+            "{} chars",
+            chat::mes(result).chars().count()
+        );
+        let v: serde_json::Value = serde_json::from_str(chat::mes(result)).unwrap();
+        assert_eq!(v["truncated"], true);
+        assert!(a.chat_session.pending_ask.is_some(), "second ask still up");
+        a.cancel_ask();
+    }
+
+    #[tokio::test]
+    async fn one_shot_chat_keeps_an_ask_open_instead_of_cancelling() {
+        let mut a = app_with(Vec::new());
+        a.chat_session.chat.set_one_shot();
+        let ask = crate::tools::ToolCall::new(
+            "a1",
+            crate::tools::ASK,
+            r#"{"title":"Pick","question":"Which?","choices":["Yes"]}"#,
+        );
+        a.chat_session.tool_turn_active = true;
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("Bob", "Ask"));
+        a.chat_session
+            .chat
+            .push_message(chat::assistant_tool_call_message(
+                "Tarpi",
+                "",
+                &[ask.clone()],
+                "m",
+                "t",
+                "t",
+            ));
+        a.continue_tool_calls(vec![ask]).await;
+        a.cancel_ask();
+        assert!(
+            a.chat_session.pending_ask.is_some(),
+            "one-shot keeps the question open"
+        );
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(status.contains("one-shot"), "{status}");
+        assert!(a
+            .chat_session
+            .chat
+            .messages()
+            .iter()
+            .any(chat::is_tool_trace));
     }
 }

@@ -1,6 +1,6 @@
 //! Tool calling for chat-completion connections.
 //!
-//! The model is given a small set of read-only/utility tools with JSON-Schema
+//! The model is given a small set of built-in tools with JSON-Schema
 //! parameter definitions. A provider returns one or more tool calls; the app
 //! executes them locally off the UI task, records the calls and results as
 //! turn-local rows (standard assistant `tool_calls` / `tool` shapes) for the
@@ -8,8 +8,8 @@
 //! Tool traces are never written to the chat file and never replayed on a
 //! later turn; the old reply stays intact until final prose is committed.
 //! Loops are bounded by `tools.max_rounds` in `config.yaml` and results by
-//! `tools.max_result_chars`. All built-in tools are read-only, so the chosen
-//! design needs no approval modals or provider-specific story/general planes.
+//! `tools.max_result_chars`. All built-in tools but `ask` are read-only;
+//! `ask` is answered by the user in the chat UI before its result is sent.
 
 use crate::character::Character;
 use crate::chat;
@@ -212,6 +212,19 @@ pub const SEARCH_CHAT: &str = "search_chat";
 pub const SEARCH_LOREBOOK: &str = "search_lorebook";
 pub const CHARACTER_INFO: &str = "character_info";
 pub const GET_TIME: &str = "get_time";
+pub const ASK: &str = "ask";
+pub const ASK_MAX_CHOICES: usize = 50;
+
+/// A validated `ask` tool call: the question to show in the composer and the
+/// answer options. The UI collects one answer before the tool result is sent
+/// back to the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskRequest {
+    pub title: String,
+    pub question: String,
+    pub choices: Vec<String>,
+    pub allow_custom: bool,
+}
 
 /// Major Arcana; the minor cards are generated from ranks and suits below.
 const TAROT_MAJOR: [&str; 22] = [
@@ -362,7 +375,83 @@ pub fn specs() -> Vec<ToolSpec> {
                 "properties": {}
             }),
         },
+        ToolSpec {
+            name: ASK,
+            description: "Ask the user to choose an answer in the chat input box. Pauses the reply until they pick one of the choices, or type their own answer when allow_custom is true. Returns their answer.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Short heading for the question."
+                    },
+                    "question": {
+                        "type": "string",
+                        "description": "The question to ask the user."
+                    },
+                    "choices": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Non-empty choices for the user to choose from (1-50 strings)."
+                    },
+                    "allow_custom": {
+                        "type": "boolean",
+                        "description": "Let the user type a custom answer instead of picking a choice (default false)."
+                    }
+                },
+                "required": ["title", "question", "choices"]
+            }),
+        },
     ]
+}
+
+/// Parse and validate the arguments of an `ask` tool call.
+pub fn parse_ask_request(call: &ToolCall) -> Result<AskRequest, String> {
+    let args = call.parsed_arguments().map_err(|e| format!("error: {e}"))?;
+    let title = text_arg(&args, "title")
+        .map_err(|e| format!("error: {e}"))?
+        .to_string();
+    let question = text_arg(&args, "question")
+        .map_err(|e| format!("error: {e}"))?
+        .to_string();
+    let list = match args.get("choices").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() && list.len() <= ASK_MAX_CHOICES => list,
+        Some(list) if list.is_empty() => {
+            return Err("error: choices must contain at least one option".to_string())
+        }
+        Some(_) => {
+            return Err(format!(
+                "error: choices must contain at most {ASK_MAX_CHOICES} options"
+            ))
+        }
+        None => return Err("error: choices must be a non-empty array of strings".to_string()),
+    };
+    let mut choices = Vec::with_capacity(list.len());
+    for v in list {
+        let Some(s) = v.as_str() else {
+            return Err("error: every choice must be a string".to_string());
+        };
+        let t = s.trim();
+        if t.is_empty() {
+            return Err("error: choices must not be empty strings".to_string());
+        }
+        choices.push(t.to_string());
+    }
+    let allow_custom = match args
+        .get("allow_custom")
+        .or_else(|| args.get("custom_answer"))
+        .or_else(|| args.get("custom"))
+    {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("error: allow_custom must be a boolean".to_string()),
+    };
+    Ok(AskRequest {
+        title,
+        question,
+        choices,
+        allow_custom,
+    })
 }
 
 /// What a tool execution may read. Kept read-only: none of the built-in
@@ -518,7 +607,7 @@ pub fn execute(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
 /// Cap a serialized result at `max_chars`, keeping valid JSON: an oversized
 /// result becomes `{"truncated": true, "original_chars": N, "preview": "..."}`
 /// whose serialized form still fits the cap.
-fn cap_result(content: &mut String, max_chars: usize) {
+pub(crate) fn cap_result(content: &mut String, max_chars: usize) {
     let max_chars = max_chars.max(64);
     let total = content.chars().count();
     if total <= max_chars {
@@ -805,6 +894,16 @@ fn execute_inner(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
                 }),
             )
         }
+        ASK => match parse_ask_request(call) {
+            Ok(req) => ToolResult::err(
+                call,
+                format!(
+                    "error: ask '{}' must be answered by the user in the chat UI",
+                    req.title
+                ),
+            ),
+            Err(e) => ToolResult::err(call, e),
+        },
         other => {
             let names: Vec<&str> = specs().iter().map(|t| t.name).collect();
             ToolResult::err(
@@ -1110,7 +1209,8 @@ mod tests {
                 SEARCH_CHAT,
                 SEARCH_LOREBOOK,
                 CHARACTER_INFO,
-                GET_TIME
+                GET_TIME,
+                ASK
             ]
         );
         for t in &s {
@@ -1455,6 +1555,45 @@ She keeps a black cat."
         );
         let v: Value = serde_json::from_str(&r.content).unwrap();
         assert_eq!(v["field"], "first_mes");
+    }
+
+    #[test]
+    fn ask_tool_parses_arguments_and_validates_choices() {
+        let call = ToolCall::new(
+            "a1",
+            ASK,
+            r#"{"title":"Pick a path","question":"Where do we go?","choices":["Left","Right"],"allow_custom":true}"#,
+        );
+        let req = parse_ask_request(&call).expect("valid ask");
+        assert_eq!(req.title, "Pick a path");
+        assert_eq!(req.question, "Where do we go?");
+        assert_eq!(req.choices, ["Left", "Right"]);
+        assert!(req.allow_custom);
+        // Custom answers are off by default.
+        let plain = ToolCall::new(
+            "a2",
+            ASK,
+            r#"{"title":"Pick","question":"Which?","choices":["Yes"]}"#,
+        );
+        assert!(!parse_ask_request(&plain).unwrap().allow_custom);
+
+        for bad in [
+            r#"{"title":"T","question":"Q","choices":[]}"#,
+            r#"{"title":"T","question":"Q","choices":[""]}"#,
+            r#"{"title":"T","question":"Q","choices":"Yes"}"#,
+            r#"{"title":"T","question":"Q","choices":["Yes"],"allow_custom":"yes"}"#,
+            r#"{"title":"","question":"Q","choices":["Yes"]}"#,
+            r#"{"title":"T","choices":["Yes"]}"#,
+        ] {
+            assert!(
+                parse_ask_request(&ToolCall::new("bad", ASK, bad)).is_err(),
+                "{bad}"
+            );
+        }
+        let ch = Character::default();
+        let c = ctx(&ch, &[], "Bob");
+        let r = execute(&call, &c);
+        assert!(r.is_error);
     }
 
     #[test]

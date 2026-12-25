@@ -33,6 +33,10 @@ impl App {
                         PasteRoute::Input => {}
                     }
                 }
+                if self.chat_session.pending_ask.is_some() {
+                    self.on_ask_paste(&s);
+                    return;
+                }
                 if self.impersonating() {
                     return;
                 }
@@ -67,6 +71,10 @@ impl App {
         }
         if let Some(modal) = self.ui.windows.active_modal() {
             self.on_modal_key(modal, k).await;
+            return;
+        }
+        if self.chat_session.pending_ask.is_some() {
+            self.on_ask_key(k).await;
             return;
         }
         // While an impersonation streams into the box, the box is the

@@ -14,6 +14,8 @@ pub struct FrameLayout {
     pub scroll: usize,
     pub reveal_consumed: bool,
     pub modal: ModalRender,
+    /// Click targets of the inline `ask` prompt, when one replaced the box.
+    pub ask: AskBoxRender,
 }
 
 impl Default for FrameLayout {
@@ -23,8 +25,15 @@ impl Default for FrameLayout {
             scroll: 0,
             reveal_consumed: false,
             modal: ModalRender::None,
+            ask: AskBoxRender::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AskBoxRender {
+    /// `(screen rect, item index)` of each visible choice / custom row.
+    pub rows: Vec<(Rect, usize)>,
 }
 
 /// Render-only measurements for the window on top.
