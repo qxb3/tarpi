@@ -94,26 +94,17 @@ pub fn cell_px_key() -> (u32, u32) {
 /// Escape code that removes every Kitty picture.
 pub const KITTY_DELETE: &[u8] = b"\x1b_Ga=d,d=A,q=2\x1b\\";
 
+/// Kitty z-index for inline chat pictures: below text and explicit cell
+/// backgrounds, so menus, dialogs and other UI always render above them.
+pub const KITTY_Z_UNDER_TEXT: i32 = -1_073_741_825;
+
 /// Protocol payload without the cursor-positioning prefix, so the same
 /// picture/size can be cached and placed anywhere.
 ///
 /// `kitty_ids` is `(image id, placement id)` for inline images; `None` keeps
-/// the plain single-image form used by the picture window.
-pub fn payload(
-    proto: Proto,
-    png: &[u8],
-    rgb: &RgbImage,
-    cols: u16,
-    rows: u16,
-    cell: (f32, f32),
-    kitty_ids: Option<(u32, u32)>,
-) -> Vec<u8> {
-    payload_region(proto, png, rgb, cols, rows, cell, kitty_ids, None)
-}
-
-/// Like [`payload`], with an optional Kitty source rectangle (for pictures
-/// clipped by the viewport). Other protocols receive an already-cropped
-/// `png` / `rgb` instead.
+/// the plain single-image form used by the picture window. `kitty_source`
+/// carries an optional source rectangle for pictures clipped by the viewport;
+/// other protocols receive an already-cropped `png` / `rgb` instead.
 pub fn payload_region(
     proto: Proto,
     png: &[u8],
@@ -204,11 +195,6 @@ pub fn kitty_transmit(png: &[u8], id: u32) -> Vec<u8> {
     out
 }
 
-/// Tiny Kitty placement command for an already-transmitted image.
-pub fn kitty_place(cols: u16, rows: u16, id: u32, placement: u32) -> Vec<u8> {
-    kitty_place_region(cols, rows, id, placement, None)
-}
-
 /// Kitty placement for a source rectangle of the transmitted image (used
 /// while the picture is clipped by the viewport).
 pub fn kitty_place_region(
@@ -222,7 +208,7 @@ pub fn kitty_place_region(
         .map(|s| format!("x={},y={},w={},h={},", s.x, s.y, s.w, s.h))
         .unwrap_or_default();
     format!(
-        "\x1b_Ga=p,i={id},p={placement},{source_keys}c={},r={},C=1,q=2\x1b\\",
+        "\x1b_Ga=p,i={id},p={placement},{source_keys}c={},r={},C=1,q=2,z={KITTY_Z_UNDER_TEXT}\x1b\\",
         cols.max(1),
         rows.max(1)
     )
@@ -380,8 +366,15 @@ mod tests {
         assert!(text.contains("\x1b_Ga=t,f=100,i=42,q=2,m=1;"), "{text}");
         assert!(text.contains("\x1b_Gm=0;"), "last chunk ends the upload");
         assert_eq!(text.matches("\x1b_G").count(), 3);
-        let place = String::from_utf8_lossy(&kitty_place(4, 2, 42, 7)).to_string();
-        assert_eq!(place, "\x1b_Ga=p,i=42,p=7,c=4,r=2,C=1,q=2\x1b\\");
+        let place = String::from_utf8_lossy(&kitty_place_region(4, 2, 42, 7, None)).to_string();
+        assert_eq!(
+            place,
+            format!("\x1b_Ga=p,i=42,p=7,c=4,r=2,C=1,q=2,z={KITTY_Z_UNDER_TEXT}\x1b\\")
+        );
+        assert!(
+            KITTY_Z_UNDER_TEXT < i32::MIN / 2,
+            "drawn under cell backgrounds"
+        );
     }
 
     #[test]
@@ -395,14 +388,14 @@ mod tests {
             v
         };
         let cell = (8.0, 16.0);
-        let kitty = payload(Proto::Kitty, &png, &img, 4, 2, cell, None);
+        let kitty = payload_region(Proto::Kitty, &png, &img, 4, 2, cell, None, None);
         assert!(kitty.starts_with(b"\x1b_Ga=T,f=100,c=4,r=2"));
         assert!(kitty.ends_with(b"\x1b\\"));
-        let iterm = payload(Proto::Iterm, &png, &img, 4, 2, cell, None);
+        let iterm = payload_region(Proto::Iterm, &png, &img, 4, 2, cell, None, None);
         assert!(iterm.starts_with(b"\x1b]1337;File=inline=1;size="));
         assert!(iterm.windows(16).any(|w| w == b"width=4;height=2"));
-        let six = payload(Proto::Sixel, &png, &img, 4, 2, cell, None);
+        let six = payload_region(Proto::Sixel, &png, &img, 4, 2, cell, None, None);
         assert!(six.starts_with(b"\x1bPq"));
-        assert!(payload(Proto::Blocks, &png, &img, 4, 2, cell, None).is_empty());
+        assert!(payload_region(Proto::Blocks, &png, &img, 4, 2, cell, None, None).is_empty());
     }
 }

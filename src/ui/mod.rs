@@ -244,6 +244,18 @@ pub fn draw(f: &mut Frame, app: &App, render: &mut RenderState) -> FrameLayout {
         }
         .render(f, area);
     }
+    // Terminal graphics live above text cells, so an inline picture under the
+    // command/spelling menu would paint over it. Trim pictures (and their
+    // click targets) to the rows the menus do not cover.
+    let obstacles = [frame.layout.comp_area, frame.layout.spell_area];
+    if obstacles.iter().any(|r| r.width > 0 && r.height > 0) {
+        frame.layout.inline_images = crate::inlineimg::clip_placements(
+            std::mem::take(&mut frame.layout.inline_images),
+            &obstacles,
+        );
+        frame.layout.image_hits =
+            crate::inlineimg::clip_hits(std::mem::take(&mut frame.layout.image_hits), &obstacles);
+    }
     frame
 }
 
@@ -335,6 +347,118 @@ mod tests {
             .layout
             .msg_area
             .contains(ratatui::layout::Position::new(hit.rect.x, hit.rect.y)));
+    }
+
+    #[test]
+    fn chat_pictures_stay_under_command_and_spelling_menus() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        // Force the graphics path so the layout emits terminal placements.
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("TARPI_IMAGE", v),
+                    None => std::env::remove_var("TARPI_IMAGE"),
+                }
+            }
+        }
+        let _env = EnvGuard(std::env::var_os("TARPI_IMAGE"));
+        std::env::set_var("TARPI_IMAGE", "kitty");
+
+        let mut img = image::RgbImage::new(24, 24);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb([(x * 10) as u8, 140, 220]);
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let src = format!(
+            "data:image/png;name=menucover;base64,{}",
+            crate::base64::encode(&png)
+        );
+        let _ = crate::inlineimg::resolve(&src);
+        let loaded = crate::inlineimg::decode_bytes(src.clone(), &png).unwrap();
+        crate::inlineimg::complete(&src, Ok(loaded));
+
+        let mut app = sample_app();
+        let body = format!(
+            "{}\n\n![bowl]({src})",
+            vec!["a line of chat prose"; 24].join("\n")
+        );
+        app.chat_session.chat.message_mut(0).unwrap()["mes"] = serde_json::json!(body);
+        let _ = screen(&mut app, 80, 24);
+        let _ = screen(&mut app, 80, 24);
+        assert!(
+            !app.ui.layout.inline_images.is_empty(),
+            "graphics picture placement exists"
+        );
+
+        let overlaps = |a: ratatui::layout::Rect, b: ratatui::layout::Rect| {
+            a.width > 0
+                && a.height > 0
+                && b.width > 0
+                && b.height > 0
+                && a.x < b.x + b.width
+                && b.x < a.x + a.width
+                && a.y < b.y + b.height
+                && b.y < a.y + a.height
+        };
+
+        // The command menu opens over the bottom of the transcript.
+        app.chat_session.input.text = "/".to_string();
+        app.chat_session.input.cursor = 1;
+        let _ = screen(&mut app, 80, 24);
+        let comp = app.ui.layout.comp_area;
+        assert!(comp.width > 0 && comp.height > 0, "command menu is open");
+        assert!(
+            app.ui
+                .layout
+                .inline_images
+                .iter()
+                .all(|p| !overlaps(p.rect, comp)),
+            "no picture placement paints over the command menu: {:?}",
+            app.ui.layout.inline_images
+        );
+        assert!(
+            app.ui
+                .layout
+                .image_hits
+                .iter()
+                .all(|h| !overlaps(h.rect, comp)),
+            "click targets stay out of the command menu"
+        );
+
+        // The spelling menu opens above the composer too.
+        app.chat_session.input.text = "hello teh world".to_string();
+        app.chat_session.input.cursor = 9;
+        let _ = screen(&mut app, 80, 24);
+        app.set_spell_menu(crate::app::SpellMenu {
+            range: (6, 9),
+            word: "teh".to_string(),
+            sugg: vec!["the".to_string(), "tech".to_string()],
+            sel: 0,
+        });
+        let _ = screen(&mut app, 80, 24);
+        let spell = app.ui.layout.spell_area;
+        assert!(spell.width > 0 && spell.height > 0, "spelling menu is open");
+        assert!(
+            app.ui
+                .layout
+                .inline_images
+                .iter()
+                .all(|p| !overlaps(p.rect, spell)),
+            "no picture placement paints over the spelling menu: {:?}",
+            app.ui.layout.inline_images
+        );
+        assert!(
+            app.ui
+                .layout
+                .image_hits
+                .iter()
+                .all(|h| !overlaps(h.rect, spell)),
+            "click targets stay out of the spelling menu"
+        );
     }
 
     #[test]

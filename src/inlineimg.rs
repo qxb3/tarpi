@@ -98,6 +98,114 @@ pub struct ImageHit {
     pub title: String,
 }
 
+/// Row spans of `rect` not covered by any obstacle that overlaps it
+/// horizontally. Obstacles come from higher UI layers (menus): a row they
+/// overlap is hidden for the whole picture so the terminal's graphics layer
+/// never paints over an overlay.
+fn visible_row_spans(rect: Rect, obstacles: &[Rect]) -> Vec<(u16, u16)> {
+    if rect.width == 0 || rect.height == 0 {
+        return Vec::new();
+    }
+    let rect_bottom = rect.y.saturating_add(rect.height);
+    let rect_right = rect.x.saturating_add(rect.width);
+    let mut blocked: Vec<(u16, u16)> = obstacles
+        .iter()
+        .filter_map(|o| {
+            if o.width == 0 || o.height == 0 {
+                return None;
+            }
+            let overlaps_x = o.x < rect_right && rect.x < o.x.saturating_add(o.width);
+            if !overlaps_x {
+                return None;
+            }
+            let y0 = rect.y.max(o.y);
+            let y1 = rect_bottom.min(o.y.saturating_add(o.height));
+            (y0 < y1).then_some((y0, y1))
+        })
+        .collect();
+    if blocked.is_empty() {
+        return vec![(rect.y, rect_bottom)];
+    }
+    blocked.sort_unstable();
+    let mut merged: Vec<(u16, u16)> = Vec::new();
+    for (a, b) in blocked {
+        if let Some(last) = merged.last_mut() {
+            if a <= last.1 {
+                last.1 = last.1.max(b);
+                continue;
+            }
+        }
+        merged.push((a, b));
+    }
+    let mut spans = Vec::new();
+    let mut cursor = rect.y;
+    for (a, b) in merged {
+        if cursor < a {
+            spans.push((cursor, a));
+        }
+        cursor = cursor.max(b);
+    }
+    if cursor < rect_bottom {
+        spans.push((cursor, rect_bottom));
+    }
+    spans
+}
+
+/// Trim inline graphics placements against higher-layer rectangles (the
+/// command and spelling menus), splitting or cropping pictures that would
+/// otherwise be drawn by the terminal above them.
+pub fn clip_placements(placements: Vec<ImagePlacement>, obstacles: &[Rect]) -> Vec<ImagePlacement> {
+    if obstacles.iter().all(|r| r.width == 0 || r.height == 0) {
+        return placements;
+    }
+    let mut out = Vec::with_capacity(placements.len());
+    for p in placements {
+        let full = p.rect.y + p.rect.height;
+        for (y0, y1) in visible_row_spans(p.rect, obstacles) {
+            let h = y1 - y0;
+            if y0 == p.rect.y && y1 == full {
+                out.push(p.clone());
+                continue;
+            }
+            let (base_top, total) = match p.crop {
+                Some((top, total)) => (top, total),
+                None => (0, p.rect.height),
+            };
+            let top = base_top + (y0 - p.rect.y);
+            let crop = if top == 0 && h == total {
+                None
+            } else {
+                Some((top, total))
+            };
+            out.push(ImagePlacement {
+                rect: Rect::new(p.rect.x, y0, p.rect.width, h),
+                key: p.key.clone(),
+                crop,
+            });
+        }
+    }
+    out
+}
+
+/// Trim image click targets the same way placements are trimmed, so a click
+/// on a menu row never falls through to a hidden picture.
+pub fn clip_hits(hits: Vec<ImageHit>, obstacles: &[Rect]) -> Vec<ImageHit> {
+    if obstacles.iter().all(|r| r.width == 0 || r.height == 0) {
+        return hits;
+    }
+    let mut out = Vec::with_capacity(hits.len());
+    for hit in hits {
+        for (y0, y1) in visible_row_spans(hit.rect, obstacles) {
+            out.push(ImageHit {
+                rect: Rect::new(hit.rect.x, y0, hit.rect.width, y1 - y0),
+                key: hit.key.clone(),
+                title: hit.title.clone(),
+            });
+        }
+    }
+    out
+}
+
 /// What the chat layout should put in place of one `<img>`.
 pub enum BlockRender {
     /// Pending / failed image: keep the alt text.
@@ -672,11 +780,6 @@ pub fn kitty_transmit_for(key: &str) -> Option<Arc<Vec<u8>>> {
     }
 }
 
-/// Tiny Kitty placement command for an already-uploaded picture.
-pub fn kitty_place_for(key: &str, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
-    kitty_place_region_for(key, rect, placement_id, None)
-}
-
 /// Kitty placement for the visible slice of an uploaded picture.
 pub fn kitty_place_region_for(
     key: &str,
@@ -705,13 +808,9 @@ pub fn kitty_place_region_for(
     Some(out)
 }
 
-/// Escape bytes that place a ready picture at `rect` (cursor move included).
-/// `placement_id` keeps repeated copies of one picture apart under Kitty.
-pub fn escape_for(key: &str, proto: Proto, rect: Rect, placement_id: u32) -> Option<Vec<u8>> {
-    escape_region_for(key, proto, rect, placement_id, None)
-}
-
-/// Like [`escape_for`], drawing only the visible slice when clipped.
+/// Escape bytes that place a ready picture at `rect` (cursor move included),
+/// drawing only the visible slice when clipped. `placement_id` keeps repeated
+/// copies of one picture apart under Kitty.
 pub fn escape_region_for(
     key: &str,
     proto: Proto,
@@ -1085,17 +1184,20 @@ mod tests {
         let src = png_data_uri("escapes");
         load_now(&src);
         let rect = Rect::new(5, 4, 4, 3);
-        let kitty = escape_for(&src, Proto::Kitty, rect, 2).unwrap();
+        let kitty = escape_region_for(&src, Proto::Kitty, rect, 2, None).unwrap();
         assert!(kitty.starts_with(b"\x1b[5;6H\x1b_Ga=T,f=100,i="));
         assert!(String::from_utf8_lossy(&kitty).contains(",c=4,r=3,"));
         assert!(kitty.ends_with(b"\x1b\\"));
-        let iterm = escape_for(&src, Proto::Iterm, rect, 2).unwrap();
+        let iterm = escape_region_for(&src, Proto::Iterm, rect, 2, None).unwrap();
         assert!(iterm.starts_with(b"\x1b[5;6H\x1b]1337;File=inline=1;"));
-        let sixel = escape_for(&src, Proto::Sixel, rect, 2).unwrap();
+        let sixel = escape_region_for(&src, Proto::Sixel, rect, 2, None).unwrap();
         assert!(sixel.starts_with(b"\x1b[5;6H\x1bPq"));
-        assert!(escape_for(&src, Proto::Blocks, rect, 2).is_none());
+        assert!(escape_region_for(&src, Proto::Blocks, rect, 2, None).is_none());
         // Unknown keys never panic.
-        assert!(escape_for("data:image/png;base64,unknown", Proto::Kitty, rect, 1).is_none());
+        assert!(
+            escape_region_for("data:image/png;base64,unknown", Proto::Kitty, rect, 1, None)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1130,10 +1232,53 @@ mod tests {
         let text = String::from_utf8_lossy(&a);
         assert!(text.contains("\x1b_Ga=t,f=100,i="));
         let rect = Rect::new(1, 2, 6, 4);
-        let place = String::from_utf8_lossy(&kitty_place_for(&src, rect, 3).unwrap()).to_string();
+        let place = String::from_utf8_lossy(&kitty_place_region_for(&src, rect, 3, None).unwrap())
+            .to_string();
         assert!(place.starts_with("\x1b[3;2H\x1b_Ga=p,i="));
-        assert!(place.ends_with(",p=3,c=6,r=4,C=1,q=2\x1b\\"));
+        assert!(place.ends_with(&format!(
+            ",p=3,c=6,r=4,C=1,q=2,z={}\x1b\\",
+            crate::imgproto::KITTY_Z_UNDER_TEXT
+        )));
         assert!(kitty_transmit_for("data:image/png;base64,unknown").is_none());
+    }
+
+    #[test]
+    fn placements_and_hits_are_trimmed_around_overlay_rectangles() {
+        let p = ImagePlacement {
+            rect: Rect::new(5, 2, 10, 6),
+            key: "pic".to_string(),
+            crop: Some((3, 12)),
+        };
+        // A menu over the bottom two rows trims the picture and keeps the
+        // source crop length (the total row count).
+        let bottom = clip_placements(vec![p.clone()], &[Rect::new(0, 6, 8, 4)]);
+        assert_eq!(bottom.len(), 1);
+        assert_eq!(bottom[0].rect, Rect::new(5, 2, 10, 4));
+        assert_eq!(bottom[0].crop, Some((3, 12)));
+        // A rectangle only to the right does not touch the picture.
+        assert_eq!(
+            clip_placements(vec![p.clone()], &[Rect::new(20, 2, 5, 6)]),
+            vec![p.clone()]
+        );
+        // A middle obstacle splits it into two placements with adjusted
+        // source offsets.
+        let split = clip_placements(vec![p.clone()], &[Rect::new(5, 4, 10, 1)]);
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0].rect, Rect::new(5, 2, 10, 2));
+        assert_eq!(split[0].crop, Some((3, 12)));
+        assert_eq!(split[1].rect, Rect::new(5, 5, 10, 3));
+        assert_eq!(split[1].crop, Some((6, 12)));
+        // A full-screen overlay hides the picture completely.
+        assert!(clip_placements(vec![p.clone()], &[Rect::new(0, 0, 80, 24)]).is_empty());
+        // Click targets are trimmed the same way.
+        let hit = ImageHit {
+            rect: p.rect,
+            key: p.key.clone(),
+            title: "pic".to_string(),
+        };
+        let hits = clip_hits(vec![hit], &[Rect::new(0, 6, 8, 4)]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rect, Rect::new(5, 2, 10, 4));
     }
 
     #[test]

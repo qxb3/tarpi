@@ -620,8 +620,11 @@ async fn run_tui(
     let mut screen_token: Option<tokio_util::sync::CancellationToken> = None;
     let mut screen_mouse_was_on = true;
     loop {
-        // The picture window closed: take a terminal-drawn picture off the screen.
-        if img_shown && app.ui.windows.image_modal().is_none() {
+        // The picture window closed or another modal covers it: take the
+        // terminal-drawn picture off the screen.
+        let image_modal_active = matches!(screen, Screen::Chat)
+            && app.ui.windows.active_modal() == Some(crate::app::ActiveModal::ImageModal);
+        if img_shown && !image_modal_active {
             if img_proto == charimg::Proto::Kitty {
                 app.runtime
                     .effects
@@ -631,6 +634,10 @@ async fn run_tui(
             if drain_effects(app, term, inbox_tx) {
                 inline_sent = None;
                 kitty_uploaded.clear();
+            }
+            if let Some(m) = app.ui.windows.image_modal_mut() {
+                m.placed = None;
+                let _ = m.want.take();
             }
             img_shown = false;
             dirty = true;
@@ -707,6 +714,7 @@ async fn run_tui(
             let mut cleared_now = false;
             if inline_sent.as_ref() != Some(&sig) {
                 let had_inline = inline_sent.as_ref().is_some_and(|s| !s.0.is_empty());
+                let mut resend_after_redraw = false;
                 match img_proto {
                     charimg::Proto::Blocks => {}
                     charimg::Proto::Kitty => {
@@ -747,14 +755,16 @@ async fn run_tui(
                         }
                     }
                     _ => {
-                        if placements.is_empty() && had_inline {
+                        if had_inline {
                             // Sixel/iTerm2 have no delete-all sequence:
-                            // clear and redraw without the old picture.
+                            // clear and redraw before placing the new set, so
+                            // stale pictures cannot show over menus or modals.
                             app.runtime.effects.push(Effect::ClearScreen);
                             drain_effects(app, term, inbox_tx);
                             dirty = true;
                             bypass = true;
                             cleared_now = true;
+                            resend_after_redraw = true;
                         } else if !placements.is_empty() {
                             let mut bytes = Vec::new();
                             for (i, p) in placements.iter().enumerate() {
@@ -779,7 +789,7 @@ async fn run_tui(
                         }
                     }
                 }
-                inline_sent = Some(sig);
+                inline_sent = if resend_after_redraw { None } else { Some(sig) };
             }
             // Terminal graphics for the /char-img window are sent after the
             // frame, over the blank cells. Skip this pass after a clear: the
