@@ -44,6 +44,10 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "continue the last reply (/continue, /c)",
                 ),
                 entry(
+                    "/next [nudge] (/n)",
+                    "ask the character to reply without a message (like an empty send)",
+                ),
+                entry(
                     kb.compact(Action::Regenerate),
                     "regenerate the last reply (replaces it and its swipes)",
                 ),
@@ -163,6 +167,10 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                 entry(
                     "/swipe [nudge]",
                     "write a new swipe of the last reply, keeping the old ones",
+                ),
+                entry(
+                    "/next [nudge] (/n)",
+                    "ask the character to reply without a message, optionally steered",
                 ),
                 entry("/undo [n] (/u)", "delete the last message, or the last n"),
                 entry("/new", "start a new chat with this character"),

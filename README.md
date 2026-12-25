@@ -102,6 +102,7 @@ Type `/` in the box for a menu. `/help` (or F1) lists every command and key.
 | `/char`, `/char-img` | view/edit this card, show its picture |
 | `/regen [nudge]` | rewrite the last reply, optionally steered |
 | `/swipe [nudge]` | new swipe of the last reply |
+| `/next [nudge]` (`/n`) | ask the character to reply without a message, optionally steered (like an empty send) |
 | `/continue` | keep writing the last reply |
 | `/undo [n]` | delete the last message, or the last n |
 | `/summarize` | summary of the chat as a new branch |

@@ -103,6 +103,7 @@ Type these in the message box. Type `/` to open a menu of them.
 | `/del-greeting` or `/dg` | Delete the greeting that is showing (asks first). |
 | `/regen [nudge]` | Rewrite the last reply, optionally steered (see [Regeneration and nudges](#regeneration-and-nudges)). |
 | `/swipe [nudge]` | Write a new swipe of the last reply, keeping its existing swipes, optionally steered. |
+| `/next [nudge]` or `/n` | Ask the character to reply without sending a message, like an empty send, optionally steered. |
 | `/continue` or `/c` | Keep writing the last reply. |
 | `/undo [n]` or `/u [n]` | Delete the last message, or the last `n`. Stops at the first message of a branched chat. |
 | `/summarize` or `/summ` | Write a summary of the chat as a new branch (see [Summarizing a long chat](#summarizing-a-long-chat)). |
@@ -125,7 +126,7 @@ Typing `/` opens a menu of commands above the box. It narrows as you type (`/ch`
 | Click / tap | Fills in the command; no-argument commands run at once. |
 | Esc or Ctrl+C | Hide the menu; the box keeps what is in it. |
 
-Only `/import`, `/regen` and `/undo` take arguments. The menu lists short forms (`/summ`, `/nc`, `/db`, `/c`, `/u`, `/q`, `/h`); longer spellings (`/characters`, `/character`, `/summarise`, `/switch`) still run when typed in full.
+Only `/import`, `/regen`, `/swipe`, `/next` and `/undo` take arguments. The menu lists short forms (`/summ`, `/nc`, `/db`, `/n`, `/c`, `/u`, `/q`, `/h`); longer spellings (`/characters`, `/character`, `/summarise`, `/switch`) still run when typed in full.
 
 Esc or Ctrl+C while the command menu, path menu or spelling menu is showing only hides that menu: it does not quit, stop a reply, cancel an edit or leave a mode. With no menu showing, Esc does what it normally does (see [Keys](#keys)).
 
@@ -528,7 +529,7 @@ The story string and `/formatting`'s context template are not used while a prese
 
 **Samplers.** Activating a preset also writes its sampler fields (`temperature`, `top_p`, `top_k`, `top_a`, `min_p`, `typical_p`, repetition / frequency / presence penalties, `seed`, `openai_max_context`, `openai_max_tokens`, `stream_openai`) into the *active* connection (`/api`), snapped to that kind's ranges; the status line says how many were set, clamped or dropped (full notes in the lint tab). Turn it off with **Apply samplers on activation** in the preset's form. Fields with no home on a kind (`n`, a named logit-bias preset, `verbosity` with no extras bucket) are reported as dropped, never silently sent. On Chat completions and OpenRouter connections, a preset's `reasoning_effort` (when not `auto`) sets that connection's *Reasoning effort*; elsewhere `reasoning_effort` / `verbosity` (when not `auto`) and an embedded `logit_bias` are merged into *Extra request fields*. The `/api` heading shows `· samplers by preset <name>` until you change a sampler by hand. Switching the preset off does not undo sampler values.
 
-**Continue, empty sends, impersonate.** With a preset, `/continue` follows its `continue_prefill` / `continue_nudge_prompt` / `continue_postfix`; an actual empty send when the last message is the character's uses `send_if_empty` when set (on chat completions, a blank `send_if_empty` falls back to a short continuation cue so the request ends with a user turn). Regenerating or swiping a reply whose earlier kept history still ends on the character's message (for example the reply to an empty send) uses the same cue, including with a nudge. `/prompt` previews do not add that synthetic empty-send cue, and when it is sent it comes last after depth-based lore/notes, which stay placed against the real chat history; a chat with no history yet gets `new_chat_prompt`. `/impersonate` streams your next message into the input box (nothing is saved to the chat; a failure puts your previous draft back). The active preset's impersonation prompt is used when it has one, else a built-in default.
+**Continue, empty sends, impersonate.** With a preset, `/continue` follows its `continue_prefill` / `continue_nudge_prompt` / `continue_postfix`; an actual empty send or `/next` when the last message is the character's uses `send_if_empty` when set (on chat completions, a blank `send_if_empty` falls back to a short continuation cue so the request ends with a user turn). Regenerating or swiping a reply whose earlier kept history still ends on the character's message (for example the reply to an empty send) uses the same cue, including with a nudge. `/prompt` previews do not add that synthetic empty-send cue, and when it is sent it comes last after depth-based lore/notes, which stay placed against the real chat history; a chat with no history yet gets `new_chat_prompt`. `/impersonate` streams your next message into the input box (nothing is saved to the chat; a failure puts your previous draft back). The active preset's impersonation prompt is used when it has one, else a built-in default.
 
 **Reasoning / thoughts.** Under a preset, reasoning is separated from the reply: chat backends' reasoning deltas and `...` spans on text backends are stored on the message. **Thinking blocks** in `/formatting` (Display): `hidden`, `collapsed` (default: a `▸ thinking…` header) or `expanded` (dimmed above the reply). Click a header to fold it. Reasoning never becomes part of the sent history. Without a preset, ` thinking` text stays ordinary reply text.
 
@@ -750,7 +751,7 @@ Saving refuses to overwrite a file another terminal changed in the meantime (`ch
 
 ### Regeneration and nudges
 
-`/regen <text>` rewrites the last reply with a direction for the model, e.g. `/regen she hesitates, then refuses` or `/regen shorter, more dialogue`. `/swipe <text>` takes a nudge the same way, for a new swipe instead of a replacement.
+`/regen <text>` rewrites the last reply with a direction for the model, e.g. `/regen she hesitates, then refuses` or `/regen shorter, more dialogue`. `/swipe <text>` takes a nudge the same way, for a new swipe instead of a replacement. `/next <text>` (`/n <text>`) asks the character for another reply without adding a message, like an empty send, with the same optional nudge.
 
 - The nudge is added to that one prompt as the very last system message, right before the character's turn: `[Direction for <char>'s next reply: <text>]`. Macros like `{{user}}` work.
 - It is **never saved** to the chat.

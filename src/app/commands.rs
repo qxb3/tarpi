@@ -261,6 +261,23 @@ impl App {
                     self.swipe_command(if nudge.is_empty() { None } else { Some(nudge) })
                         .await;
                 }
+                "next" | "n" => {
+                    // An empty send as a command: ask for the next reply
+                    // without adding a message. Anything after it steers that
+                    // reply like a `/regen` nudge.
+                    let nudge = cmd
+                        .trim_start_matches(|c: char| !c.is_whitespace())
+                        .trim()
+                        .to_string();
+                    if self.still_generating() {
+                        return;
+                    }
+                    self.chat_session.input.clear();
+                    self.chat_session.next_nudge =
+                        if nudge.is_empty() { None } else { Some(nudge) };
+                    self.chat_session.next_empty_send = true;
+                    self.start_generation(false).await;
+                }
                 "continue" | "cont" | "c" => {
                     if self.still_generating() {
                         return;
@@ -357,5 +374,70 @@ impl App {
         self.chat_session.scroll = 0;
         self.save().await;
         self.start_generation(false).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::App;
+    use crate::character::Character;
+    use crate::chat::{self, ChatState};
+    use serde_json::json;
+
+    fn app() -> App {
+        let state = ChatState::from_parts(
+            "Tarpi.png",
+            "Tarpi",
+            "Tarpi01",
+            chat::ChatMetadata::from(json!({})),
+            vec![chat::greeting_message("Tarpi", &["Hello there.".into()])],
+        );
+        let a = App::for_test(
+            json!({}),
+            Character {
+                name: "Tarpi".into(),
+                ..Character::default()
+            },
+            state,
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-commands-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        a.runtime
+            .services
+            .set_root(crate::config::StorageRoot::for_root(dir));
+        a
+    }
+
+    #[tokio::test]
+    async fn next_command_asks_for_a_reply_without_adding_a_message() {
+        for cmd in ["/next softer", "/n"] {
+            let mut a = app();
+            let before = a.chat_session.chat.messages().len();
+            a.chat_session.input.insert_str(cmd);
+            a.submit().await;
+            assert_eq!(
+                a.chat_session.chat.messages().len(),
+                before,
+                "{cmd} added a message"
+            );
+            assert!(
+                a.chat_session.input.text.is_empty(),
+                "{cmd} left the box full"
+            );
+            let status =
+                a.ui.status
+                    .as_ref()
+                    .map(|s| s.0.clone())
+                    .unwrap_or_default();
+            assert!(
+                status.contains("no API connection"),
+                "{cmd} did not ask for a reply: {status}"
+            );
+            assert!(a.chat_session.next_nudge.is_none(), "{cmd} kept a nudge");
+            assert!(!a.chat_session.next_empty_send, "{cmd} kept empty_send");
+        }
     }
 }

@@ -43,8 +43,8 @@ pub struct ChatSession {
     pub next_nudge: Option<String>,
     /// `/impersonate`: the next generation writes the user's message.
     pub next_impersonate: bool,
-    /// This generation came from sending an empty input box (so a chat
-    /// completion gets its send-if-empty continuation cue).
+    /// This generation came from an empty send (`/next` counts) so a chat
+    /// completion gets its send-if-empty continuation cue.
     pub next_empty_send: bool,
     /// A message being edited in the input box.
     pub editing: Option<Editing>,

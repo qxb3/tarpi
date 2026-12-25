@@ -141,6 +141,7 @@ enum Arrival {
         "  /del-greeting   delete the greeting that is showing, asks first (/dg)\n",
         "  /regen [nudge]  regenerate the last reply, optionally steered\n",
         "  /swipe [nudge]  new swipe of the last reply, optionally steered\n",
+        "  /next [nudge]   ask the character to reply, optionally steered (/n)\n",
         "  /continue       continue the last reply (/c)\n",
         "  /undo [n]       delete the last message, or the last n (/u)\n",
         "  /search [text]  find text in this chat; Enter jumps to a message\n",

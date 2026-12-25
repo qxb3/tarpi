@@ -218,6 +218,12 @@ pub const COMMANDS: &[Cmd] = &[
         "",
         "write a new swipe of the last reply [nudge]",
     ),
+    cmd_args(
+        SECTION_CHAT,
+        "next",
+        "n",
+        "ask the character to reply [nudge]",
+    ),
     cmd(SECTION_CHAT, "continue", "c", "continue the last reply"),
     cmd_args(SECTION_CHAT, "undo", "u", "delete the last message [n]"),
     cmd(
@@ -353,6 +359,10 @@ mod tests {
 
         assert_eq!(names("summ"), vec!["summarize", "summarize-prompt"]);
         assert_eq!(names("SUM"), vec!["summarize", "summarize-prompt"]);
+        // `/next` is offered by name and as `/n`.
+        assert_eq!(names("next"), vec!["next"]);
+        assert!(names("n").contains(&"next"));
+        assert_eq!(matches("next")[0].alias, "n");
         // The shorthand finds the prompt editor, and only it.
         assert_eq!(names("summ-prompt"), vec!["summarize-prompt"]);
         assert_eq!(names("summarize-prompt"), vec!["summarize-prompt"]);
@@ -398,6 +408,7 @@ mod tests {
         assert_eq!(fill("import"), "/import ");
         assert_eq!(fill("regen"), "/regen ");
         assert_eq!(fill("swipe"), "/swipe ");
+        assert_eq!(fill("next"), "/next ");
         assert_eq!(fill("undo"), "/undo ");
         assert_eq!(fill("chats"), "/chats");
         assert_eq!(fill("config"), "/config");
