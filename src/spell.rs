@@ -90,13 +90,20 @@ pub(crate) fn listed(data: &str, word: &str) -> bool {
             .iter()
             .rposition(|&b| b == b'\n')
             .map_or(0, |p| p + 1);
-        let end = d[mid..]
+        let line_end = d[mid..]
             .iter()
             .position(|&b| b == b'\n')
             .map_or(d.len(), |p| mid + p);
+        // Checkouts on Windows may turn the embedded dictionary's LF into
+        // CRLF; compare the word without the carriage return.
+        let end = if line_end > start && d[line_end - 1] == b'\r' {
+            line_end - 1
+        } else {
+            line_end
+        };
         match Ord::cmp(&d[start..end], w) {
             Ordering::Equal => return true,
-            Ordering::Less => lo = end + 1,
+            Ordering::Less => lo = line_end + 1,
             Ordering::Greater => hi = start,
         }
     }
@@ -630,6 +637,8 @@ mod tests {
         assert!(listed("a\nb\nc\n", "a"));
         assert!(listed("a\nb\nc\n", "c"));
         assert!(!listed("a\nb\nc\n", "d"));
+        assert!(listed("a\r\nb\r\nc\r\n", "b"));
+        assert!(!listed("a\r\nb\r\nc\r\n", "a\r"));
     }
 
     #[test]

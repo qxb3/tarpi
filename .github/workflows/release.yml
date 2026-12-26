@@ -65,12 +65,13 @@ jobs:
             apt: gcc-arm-linux-gnueabihf
             linker: arm-linux-gnueabihf-gcc
             arm_arch: ""
-          # Windows build. The hosted runner already has the MSVC toolchain
-          # and the Rust target installed/cached.
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
+          # Windows build cross-compiled with MinGW on Ubuntu: the resulting
+          # executable depends only on DLLs built into Windows 10/11 (no
+          # Visual C++ Redistributable required).
+          - target: x86_64-pc-windows-gnu
+            os: ubuntu-latest
             kind: windows
-            apt: ""
+            apt: gcc-mingw-w64-x86-64
             linker: ""
             arm_arch: ""
           # Android (Termux) builds, through the repo's own `arm_build.sh`

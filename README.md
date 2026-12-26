@@ -64,12 +64,12 @@ Options go after `sh -s --`:
 
 On Arch Linux, `yay -S tarpi-bin` installs the prebuilt binary and `yay -S tarpi` builds from source. The two packages conflict, so installing one replaces the other.
 
-On Windows, download `tarpi-x86_64-pc-windows-msvc.exe` and its `.sha256` checksum from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in a folder on your `PATH`. With PowerShell:
+On Windows, download `tarpi-x86_64-pc-windows-gnu.exe` and its `.sha256` checksum from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in a folder on your `PATH`. With PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
-Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-msvc.exe" -OutFile "$HOME\bin\tarpi.exe"
-Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-msvc.exe.sha256" -OutFile "$HOME\bin\tarpi.exe.sha256"
+Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-gnu.exe" -OutFile "$HOME\bin\tarpi.exe"
+Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-gnu.exe.sha256" -OutFile "$HOME\bin\tarpi.exe.sha256"
 (Get-FileHash "$HOME\bin\tarpi.exe" -Algorithm SHA256).Hash.ToLower()
 Get-Content "$HOME\bin\tarpi.exe.sha256"
 ```
