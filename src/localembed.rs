@@ -229,6 +229,13 @@ pub fn expand_path(raw: &str) -> PathBuf {
             return home.join(rest);
         }
     }
+    if cfg!(windows) {
+        if let Some(rest) = trimmed.strip_prefix("~\\") {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest);
+            }
+        }
+    }
     PathBuf::from(trimmed)
 }
 
@@ -674,7 +681,14 @@ mod tests {
         assert_eq!(h2.embed_vecs(&["hello world"])[0].len(), 256);
 
         // Replacing the file invalidates validation and the cached handle, and
-        // changes the embedding-cache-scope version.
+        // changes the embedding-cache-scope version. Windows cannot overwrite
+        // a currently memory-mapped file, so release the old maps first there.
+        #[cfg(windows)]
+        {
+            drop(h2);
+            drop(h1);
+            cache_lock().clear();
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
         write_m2v(&path, 384);
         assert_eq!(validate(raw).unwrap().dims, 384);
@@ -717,6 +731,9 @@ mod tests {
         let path = dir.join("m.m2v");
         write_m2v(&path, 256);
         let a = embed_texts(path.to_str().unwrap(), &["hello"]).unwrap();
+        // Windows cannot overwrite a currently memory-mapped file.
+        #[cfg(windows)]
+        cache_lock().clear();
         std::thread::sleep(std::time::Duration::from_millis(10));
         write_m2v(&path, 256);
         let b = embed_texts(path.to_str().unwrap(), &["hello"]).unwrap();

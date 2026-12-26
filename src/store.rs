@@ -92,7 +92,26 @@ pub fn write_atomic_suffixed(
             let _ = f.set_modified(UNIX_EPOCH + Duration::from_millis(ms));
         }
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+    // On Windows a rename over an existing file can briefly fail with
+    // access-denied / sharing-violation while another thread or a scanner
+    // still has the destination open; retry for a short while.
+    let mut attempts = 0;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => break,
+            Err(e)
+                if cfg!(windows)
+                    && attempts < 40
+                    && matches!(e.raw_os_error(), Some(5 | 32)) =>
+            {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("writing {}", path.display()));
+            }
+        }
+    }
     Ok(())
 }
 

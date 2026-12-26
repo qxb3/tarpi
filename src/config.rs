@@ -887,6 +887,14 @@ keybinds:
 /// `~/.config/tarpi`: where the settings that belong to this machine live
 /// (`config.yaml`, `command_history`, `dictionary.txt`) and, normally, the data.
 fn dir() -> Option<PathBuf> {
+    // POSIX-style tooling (and the live harness) sets XDG_CONFIG_HOME; on
+    // Windows that overrides the usual %APPDATA% location when present.
+    #[cfg(windows)]
+    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+        if !x.is_empty() {
+            return Some(PathBuf::from(x).join("tarpi"));
+        }
+    }
     dirs::config_dir().map(|d| d.join("tarpi"))
 }
 

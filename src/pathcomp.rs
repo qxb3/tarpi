@@ -80,14 +80,32 @@ pub fn typed_arg(text: &str) -> Option<&str> {
 struct Parsed {
     /// The quote the path was opened with, if any.
     quote: Option<char>,
-    /// Everything up to and including the last `/`, as typed.
+    /// Everything up to and including the last separator, as typed.
     dir_text: String,
+    /// The separator the user typed (`/` unless a Windows path used `\`).
+    sep: char,
     /// What has been typed of the name (unescaped).
     prefix: String,
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("\\ ", " ")
+    // On Windows `\` is the path separator, so `\ ` is not an escape.
+    if cfg!(windows) {
+        s.to_string()
+    } else {
+        s.replace("\\ ", " ")
+    }
+}
+
+/// The last path separator in `s`: `/` everywhere, plus `\` on Windows.
+fn last_sep(s: &str) -> Option<(usize, char)> {
+    if cfg!(windows) {
+        s.char_indices()
+            .filter(|(_, c)| *c == '/' || *c == '\\')
+            .last()
+    } else {
+        s.rfind('/').map(|i| (i, '/'))
+    }
 }
 
 fn parse(arg: &str) -> Option<Parsed> {
@@ -101,14 +119,19 @@ fn parse(arg: &str) -> Option<Parsed> {
             return None;
         }
     }
-    let (dir_text, name_part): (String, String) = if quote.is_none() && body == "~" {
-        ("~/".to_string(), String::new())
-    } else {
-        match body.rfind('/') {
-            Some(i) => (body[..=i].to_string(), body[i + 1..].to_string()),
-            None => (String::new(), body.to_string()),
-        }
-    };
+    let (dir_text, sep, name_part): (String, char, String) =
+        if quote.is_none() && body == "~" {
+            ("~/".to_string(), '/', String::new())
+        } else {
+            match last_sep(body) {
+                Some((i, c)) => (
+                    body[..=i].to_string(),
+                    c,
+                    body[i + c.len_utf8()..].to_string(),
+                ),
+                None => (String::new(), '/', body.to_string()),
+            }
+        };
     let prefix = if quote.is_some() {
         name_part
     } else {
@@ -117,6 +140,7 @@ fn parse(arg: &str) -> Option<Parsed> {
     Some(Parsed {
         quote,
         dir_text,
+        sep,
         prefix,
     })
 }
@@ -136,6 +160,13 @@ fn dir_path(p: &Parsed) -> PathBuf {
             return home.join(rest.trim_start_matches('/'));
         }
     }
+    if cfg!(windows) {
+        if let Some(rest) = raw.strip_prefix("~\\") {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest.trim_start_matches(['/', '\\']));
+            }
+        }
+    }
     PathBuf::from(raw)
 }
 
@@ -151,15 +182,19 @@ fn insert_text(p: &Parsed, name: &str, is_dir: bool) -> String {
         s.push_str(&p.dir_text);
         s.push_str(name);
         if is_dir {
-            s.push('/');
+            s.push(p.sep);
         } else {
             s.push(q);
         }
     } else {
         s.push_str(&p.dir_text);
-        s.push_str(&name.replace(' ', "\\ "));
+        if cfg!(windows) {
+            s.push_str(name);
+        } else {
+            s.push_str(&name.replace(' ', "\\ "));
+        }
         if is_dir {
-            s.push('/');
+            s.push(p.sep);
         }
     }
     s
@@ -354,9 +389,28 @@ mod tests {
         let s = Scratch::new();
         let list = entries(&s.arg(""));
         assert_eq!(list[0].insert, s.arg("cards/"));
-        assert_eq!(list[1].insert, s.arg("my\\ card.json"));
-        // An escaped space in what was typed is understood.
-        assert_eq!(names(&entries(&s.arg("my\\ c"))), vec!["my card.json"]);
+        if cfg!(windows) {
+            // Backslash is the separator here, so spaces are inserted raw.
+            assert_eq!(list[1].insert, s.arg("my card.json"));
+            assert_eq!(names(&entries(&s.arg("my c"))), vec!["my card.json"]);
+        } else {
+            assert_eq!(list[1].insert, s.arg("my\\ card.json"));
+            // An escaped space in what was typed is understood.
+            assert_eq!(names(&entries(&s.arg("my\\ c"))), vec!["my card.json"]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backslash_paths_complete() {
+        let s = Scratch::new();
+        let arg = format!("{}\\my", s.0.display());
+        let list = entries(&arg);
+        assert_eq!(names(&list), vec!["my card.json"], "{list:?}");
+        assert_eq!(list[0].insert, format!("{}\\my card.json", s.0.display()));
+        let dirs = entries(&format!("{}\\ca", s.0.display()));
+        assert_eq!(names(&dirs), vec!["cards"]);
+        assert_eq!(dirs[0].insert, format!("{}\\cards\\", s.0.display()));
     }
 
     #[test]

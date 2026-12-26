@@ -369,7 +369,14 @@ fn auth_env(gc: &GitSyncConfig, cache_dir: &Path) -> Result<Vec<(String, String)
                 let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700));
             }
             env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
-            env.push(("GIT_ASKPASS".into(), script.display().to_string()));
+            // Git for Windows runs GIT_ASKPASS through its bundled POSIX
+            // shell, which wants forward slashes in the script path.
+            let script_path = if cfg!(windows) {
+                script.display().to_string().replace('\\', "/")
+            } else {
+                script.display().to_string()
+            };
+            env.push(("GIT_ASKPASS".into(), script_path));
             env.push(("TARPI_GIT_TOKEN".into(), token));
         }
         other => bail!("sync.git.auth: expected auto, ssh, token or helper, got `{other}`"),
@@ -747,7 +754,11 @@ impl GitClient {
 
     fn command(&self, args: &[&str], cwd: &Path, extra_env: &[(&str, &str)]) -> Command {
         let mut c = Command::new("git");
-        c.arg("-c").arg("core.hooksPath=/dev/null");
+        // Point hooks at a folder that is never created: works on every
+        // platform (unlike /dev/null, which does not exist on Windows).
+        let no_hooks = self.cache_dir.join("hooks-disabled");
+        c.arg("-c")
+            .arg(format!("core.hooksPath={}", no_hooks.display()));
         if self.token_auth {
             // An empty helper value resets the helper list from system,
             // global and repository config, so the token askpass helper is

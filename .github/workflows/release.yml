@@ -1,11 +1,11 @@
 name: Release
 
 # Every version tag bump (`v0.10.2`, …) builds prebuilt tarpi binaries for
-# the major Linux architectures (x86_64, aarch64, armv7) and the Android
-# (Termux) ones via `arm_build.sh`, and attaches them all to a GitHub
-# Release for that tag. All six targets build in parallel in one matrix
-# (the Android architectures used to build serially in a single job,
-# which dominated the whole release time).
+# the major Linux architectures (x86_64, aarch64, armv7), Windows (x86_64)
+# and the Android (Termux) ones via `arm_build.sh`, and attaches them all
+# to a GitHub Release for that tag. All seven targets build in parallel in
+# one matrix (the Android architectures used to build serially in a single
+# job, which dominated the whole release time).
 #
 # The workflow can also be run by hand (Actions → Release → Run workflow)
 # with an existing tag name to (re)build the assets and create/update
@@ -41,41 +41,55 @@ concurrency:
 jobs:
   build:
     name: build ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
             kind: linux
             apt: ""
             linker: ""
             arm_arch: ""
           - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
             kind: linux
             apt: gcc-aarch64-linux-gnu
             linker: aarch64-linux-gnu-gcc
             arm_arch: ""
           - target: armv7-unknown-linux-gnueabihf
+            os: ubuntu-latest
             kind: linux
             apt: gcc-arm-linux-gnueabihf
             linker: arm-linux-gnueabihf-gcc
+            arm_arch: ""
+          # Windows build. The hosted runner already has the MSVC toolchain
+          # and the Rust target installed/cached.
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            kind: windows
+            apt: ""
+            linker: ""
             arm_arch: ""
           # Android (Termux) builds, through the repo's own `arm_build.sh`
           # and the NDK r30 it defaults to — one matrix job per
           # architecture instead of all three serially in one job.
           - target: aarch64-linux-android
+            os: ubuntu-latest
             kind: android
             apt: ""
             linker: ""
             arm_arch: aarch64
           - target: armv7-linux-androideabi
+            os: ubuntu-latest
             kind: android
             apt: ""
             linker: ""
             arm_arch: armv7
           - target: x86_64-linux-android
+            os: ubuntu-latest
             kind: android
             apt: ""
             linker: ""
@@ -119,21 +133,30 @@ jobs:
             eval "export CARGO_TARGET_${U}_LINKER=$LINKER"
           fi
           cargo build --release --locked --target "$TARGET"
+      - name: Build (Windows)
+        if: matrix.kind == 'windows'
+        run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Build (Android via arm_build.sh)
         if: matrix.kind == 'android'
         run: ./arm_build.sh ${{ matrix.arm_arch }}
       - name: Stage the binary
+        shell: bash
         env:
           TARGET: ${{ matrix.target }}
           KIND: ${{ matrix.kind }}
         run: |
           mkdir -p dist
-          cp "target/$TARGET/release/tarpi" "dist/tarpi-$TARGET"
-          # Linux assets carry a per-file checksum; the Android ones
-          # share the single SHA256SUMS-android, aggregated in the
-          # release job once every architecture has landed.
-          if [ "$KIND" = linux ]; then
-            (cd dist && sha256sum "tarpi-$TARGET" > "tarpi-$TARGET.sha256")
+          if [ "$KIND" = windows ]; then
+            cp "target/$TARGET/release/tarpi.exe" "dist/tarpi-$TARGET.exe"
+            (cd dist && sha256sum "tarpi-$TARGET.exe" > "tarpi-$TARGET.exe.sha256")
+          else
+            cp "target/$TARGET/release/tarpi" "dist/tarpi-$TARGET"
+            # Linux assets carry a per-file checksum; the Android ones
+            # share the single SHA256SUMS-android, aggregated in the
+            # release job once every architecture has landed.
+            if [ "$KIND" = linux ]; then
+              (cd dist && sha256sum "tarpi-$TARGET" > "tarpi-$TARGET.sha256")
+            fi
           fi
       - uses: actions/upload-artifact@v4
         with:

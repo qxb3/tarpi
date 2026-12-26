@@ -55,6 +55,7 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/store.rs", "std::fs", "shared atomic write + directory store primitives, called from the sync store bodies"),
     ("src/cache.rs", "std::fs", "metadata-only fingerprint walks in sync store bodies"),
     ("src/store.rs", "std::sync::Mutex", "write_atomic path lock (one short blocking section, never across await)"),
+    ("src/store.rs", "std::thread", "bounded Windows rename-retry sleep inside the sync write_atomic blocking section"),
     ("src/cache.rs", "std::sync::Mutex", "short-held cache slots in store sync bodies (never across await)"),
     ("src/preset.rs", "std::fs", "sync bodies via writer/lane facades"),
     ("src/sysprompt.rs", "std::fs", "sync bodies on the sysprompt store worker"),

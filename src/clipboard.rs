@@ -35,7 +35,7 @@ fn tools() -> Vec<(&'static str, &'static [&'static str])> {
     if cfg!(target_os = "macos") {
         v.push(("pbcopy", &[]));
     }
-    if std::env::var_os("WSL_DISTRO_NAME").is_some() {
+    if cfg!(windows) || std::env::var_os("WSL_DISTRO_NAME").is_some() {
         v.push(("clip.exe", &[]));
     }
     v

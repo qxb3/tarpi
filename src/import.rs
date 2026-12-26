@@ -301,12 +301,14 @@ pub(crate) fn expand_path(t: &str) -> PathBuf {
     }
     if let Some(rest) = s.strip_prefix("file://") {
         s = percent_decode(rest);
-    } else {
+    } else if !cfg!(windows) {
+        // `\ ` is how terminals escape a dragged path's spaces; on Windows
+        // backslash is the separator, so it is not an escape.
         s = s.replace("\\ ", " ");
     }
-    if s == "~" || s.starts_with("~/") {
+    if s == "~" || s.starts_with("~/") || (cfg!(windows) && s.starts_with("~\\")) {
         if let Some(home) = dirs::home_dir() {
-            return home.join(s[1..].trim_start_matches('/'));
+            return home.join(s[1..].trim_start_matches(['/', '\\']));
         }
     }
     PathBuf::from(s)
@@ -857,7 +859,12 @@ mod tests {
             expand_path("\"/tmp/a b.png\""),
             PathBuf::from("/tmp/a b.png")
         );
-        assert_eq!(expand_path("/tmp/a\\ b.png"), PathBuf::from("/tmp/a b.png"));
+        let escaped = if cfg!(windows) {
+            "/tmp/a\\ b.png"
+        } else {
+            "/tmp/a b.png"
+        };
+        assert_eq!(expand_path("/tmp/a\\ b.png"), PathBuf::from(escaped));
         assert_eq!(
             expand_path("file:///tmp/a%20b.png"),
             PathBuf::from("/tmp/a b.png")

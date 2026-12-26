@@ -29,7 +29,7 @@ Tarpi/Tarpi01                                              ●
 
 tarpi is a terminal chat client for character cards: the PNG and JSON files you download from sites like chub.ai. It builds the prompt itself and sends it straight to your model. You bring the model: llama.cpp, Ollama, LM Studio, OpenRouter, or any OpenAI-compatible server, local or hosted.
 
-Everything tarpi needs is a plain file under `~/.config/tarpi/`. Copy that folder to back up your characters, chats and settings.
+Everything tarpi needs is a plain file under its config folder: `~/.config/tarpi/` on Linux, macOS and Termux, and `%APPDATA%\tarpi\` on Windows (or `$XDG_CONFIG_HOME/tarpi` when `XDG_CONFIG_HOME` is set). Copy that folder to back up your characters, chats and settings.
 
 ## Contents
 
@@ -52,7 +52,7 @@ Everything tarpi needs is a plain file under `~/.config/tarpi/`. Copy that folde
 curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 ```
 
-The script downloads the release binary for your system, checks its checksum, and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Supported platforms are Linux on x86_64, aarch64 and armv7, and Termux.
+The script downloads the release binary for your system, checks its checksum, and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, Termux, and Windows on x86_64.
 
 Options go after `sh -s --`:
 
@@ -64,11 +64,30 @@ Options go after `sh -s --`:
 
 On Arch Linux, `yay -S tarpi-bin` installs the prebuilt binary and `yay -S tarpi` builds from source. The two packages conflict, so installing one replaces the other.
 
-To build from source, install a Rust toolchain from [rustup.rs](https://rustup.rs), then run:
+On Windows, download `tarpi-x86_64-pc-windows-msvc.exe` and its `.sha256` checksum from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in a folder on your `PATH`. With PowerShell:
 
+```powershell
+New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
+Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-msvc.exe" -OutFile "$HOME\bin\tarpi.exe"
+Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-msvc.exe.sha256" -OutFile "$HOME\bin\tarpi.exe.sha256"
+(Get-FileHash "$HOME\bin\tarpi.exe" -Algorithm SHA256).Hash.ToLower()
+Get-Content "$HOME\bin\tarpi.exe.sha256"
 ```
+
+Add `$HOME\bin` to your `PATH` if it is not there already.
+
+To build from source, install a Rust toolchain from [rustup.rs](https://rustup.rs) (on Windows, the MSVC toolchain), then run:
+
+```sh
+# Linux, macOS and Termux
 cargo build --release
 cp target/release/tarpi ~/.local/bin/
+```
+
+```powershell
+# Windows
+cargo build --release
+Copy-Item target\release\tarpi.exe "$HOME\bin\tarpi.exe"
 ```
 
 ## Quick start
@@ -164,7 +183,7 @@ The catalog covers hosted providers such as OpenAI, Anthropic, Gemini, Mistral, 
 
 ## Your data
 
-Everything lives in `~/.config/tarpi/`:
+Everything lives in `~/.config/tarpi/` (`%APPDATA%\tarpi\` on Windows, or `$XDG_CONFIG_HOME/tarpi` when `XDG_CONFIG_HOME` is set):
 
 ```
 config.yaml            settings (/config)
@@ -216,7 +235,7 @@ tarpi has no group chats. Tool calling works only on chat-completion connections
 
 ## Development
 
-- `cargo test --locked` runs the test suite. CI also runs `cargo build --release --locked`.
+- `cargo test --locked` runs the test suite. CI runs it and `cargo build --release --locked` on Linux and Windows, and tagged releases publish prebuilt Windows (x86_64) binaries alongside the Linux ones.
 - [`tools/live-harness/`](tools/live-harness/README.md) drives the real binary in a pseudo-terminal against mock backends and checks the screen, the requests it sends and the files it writes.
 - [`docs/LIVE_PROBES.md`](docs/LIVE_PROBES.md) describes optional probes that test each provider catalog profile against its real network endpoint.
 - [`TOOL_CALL_PLAN.md`](TOOL_CALL_PLAN.md) is a design proposal for roleplay and general tool calling. It is not implemented yet.

@@ -629,19 +629,13 @@ impl SyncLock {
             .write(true)
             .open(lock_path)
             .with_context(|| format!("opening sync lock {}", lock_path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            loop {
-                let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-                if rc == 0 {
-                    break;
+        loop {
+            match file.lock() {
+                Ok(()) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| format!("locking {}", lock_path.display()))
                 }
-                let err = std::io::Error::last_os_error();
-                if err.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err).with_context(|| format!("locking {}", lock_path.display()));
             }
         }
         Ok(SyncLock { file })
@@ -650,14 +644,7 @@ impl SyncLock {
 
 impl Drop for SyncLock {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            unsafe {
-                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-            }
-        }
-        let _ = &self.file;
+        let _ = self.file.unlock();
     }
 }
 
