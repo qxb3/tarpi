@@ -1,6 +1,6 @@
 pkgbase = tarpi-tract-onnx
 	pkgdesc = Roleplay from the command line. (Tract + ONNX Runtime LocalOnnx runtimes)
-	pkgver = 0.24.7
+	pkgver = 0.25.0
 	pkgrel = 1
 	url = https://github.com/qxb3/tarpi
 	arch = x86_64
@@ -18,7 +18,7 @@ pkgbase = tarpi-tract-onnx
 	conflicts = tarpi-bin-tract
 	conflicts = tarpi-bin-onnx
 	conflicts = tarpi-bin-tract-onnx
-	source = tarpi-0.24.7.tar.gz::https://github.com/qxb3/tarpi/archive/refs/tags/v0.24.7.tar.gz
-	sha256sums = d263c552d4a9094e0147bf73c2af627c5aa039630dce8beafc03c1bfcd414002
+	source = tarpi-0.25.0.tar.gz::https://github.com/qxb3/tarpi/archive/refs/tags/v0.25.0.tar.gz
+	sha256sums = 9c645c7a64750e1566cd12c1a295213438e61a2940d0cee0565adf225967b262
 
 pkgname = tarpi-tract-onnx

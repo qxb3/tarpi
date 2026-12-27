@@ -1,6 +1,6 @@
 # Maintainer: qxb3 <qxbthree@gmail.com>
 pkgname=tarpi-tract
-pkgver=0.24.7
+pkgver=0.25.0
 pkgrel=1
 pkgdesc="Roleplay from the command line. (Tract LocalOnnx runtime)"
 arch=('x86_64' 'aarch64' 'armv7h')
@@ -11,7 +11,7 @@ makedepends=('cargo')
 conflicts=('tarpi' 'tarpi-onnx' 'tarpi-tract-onnx' 'tarpi-bin' 'tarpi-bin-tract' 'tarpi-bin-onnx' 'tarpi-bin-tract-onnx')
 provides=('tarpi')
 source=("tarpi-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('d263c552d4a9094e0147bf73c2af627c5aa039630dce8beafc03c1bfcd414002')
+sha256sums=('9c645c7a64750e1566cd12c1a295213438e61a2940d0cee0565adf225967b262')
 
 build() {
   cd "tarpi-$pkgver"
