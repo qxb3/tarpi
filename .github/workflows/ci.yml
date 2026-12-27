@@ -46,20 +46,31 @@ jobs:
           cargo build --release "${args[@]}"
 
   windows:
-    name: windows build
+    name: windows build (${{ matrix.features || 'default' }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "tract", "onnx", "tract,onnx"]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.features || 'default' }}
       - name: Tests
+        if: matrix.features == ''
         run: cargo test --locked
-      - name: Release builds
+      - name: Release build
+        shell: bash
+        env:
+          FEATURES: ${{ matrix.features }}
         run: |
-          cargo build --release --locked
-          cargo build --release --locked --features tract
-          cargo build --release --locked --features onnx
-          cargo build --release --locked --features tract,onnx
+          args=(--locked)
+          if [ -n "$FEATURES" ]; then
+            args+=(--features "$FEATURES")
+          fi
+          cargo build --release "${args[@]}"
