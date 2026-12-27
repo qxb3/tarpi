@@ -53,7 +53,7 @@ jobs:
           - triple: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             kind: linux
-            apt: gcc-aarch64-linux-gnu
+            apt: "gcc-aarch64-linux-gnu g++-aarch64-linux-gnu"
             linker: aarch64-linux-gnu-gcc
             arm_arch: ""
           - triple: armv7-unknown-linux-gnueabihf
@@ -124,7 +124,8 @@ jobs:
           sudo apt-get update -qq
           # No --no-install-recommends: the cross libc headers ring's
           # C build needs (bits/libc-header-start.h) only arrive via
-          # the recommended libc6-dev-*-cross packages.
+          # the recommended libc6-dev-*-cross packages. The g++ cross
+          # package supplies libstdc++ for the ONNX Runtime prebuilt.
           sudo apt-get install -y -qq ${{ matrix.target.apt }}
       - name: Android NDK r30 (what arm_build.sh defaults to)
         if: matrix.target.kind == 'android'
