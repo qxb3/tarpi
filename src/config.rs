@@ -257,10 +257,11 @@ pub struct SyncConfig {
     pub clean_api_keys: bool,
     /// `items:`: what `tarpi serve` shares with connecting devices —
     /// `chat` (chats, characters, lorebooks and personas together), `api`,
-    /// `formatting`, `system` and `config`. Only the serving machine's list
-    /// counts: a connecting device syncs what the server offers and cannot
-    /// choose more. `None` (the key left out): the server shares `chat`,
-    /// `api` and `system`, as it always has. Validated by `load`.
+    /// `formatting`, `system`, `config`, `preset` and `command_hist`. Only
+    /// the serving machine's list counts: a connecting device syncs what the
+    /// server offers and cannot choose more. `None` (the key left out): the
+    /// server shares `chat`, `api` and `system`, as it always has. Validated
+    /// by `load`.
     pub items: Option<Vec<String>>,
     /// Git-backed storage provider settings (`sync.git:`).
     pub git: GitSyncConfig,
@@ -746,8 +747,10 @@ sync:
     # personas together), api (api.yaml), formatting (formatting.yaml),
     # system (system-prompt.jsonl, vector-memory.yaml and embeddings.yaml), config
     # (config.yaml), preset (presets/*.json; which preset is active stays
-    # per machine). Left out, a server shares chat, api and system, as it
-    # always has; formatting.yaml and config.yaml then stay on each machine.
+    # per machine) and command_hist (command_history: recent commands and
+    # messages; off unless listed). Left out, a server shares chat, api and
+    # system, as it always has; formatting.yaml, config.yaml and
+    # command_history then stay on each machine.
     # (On the serving machine the section may also be written as a plain
     # list: `sync: [chat, api, system]`.)
     # items: [chat, api, system]
@@ -909,6 +912,7 @@ pub struct StorageRoot {
     api_local: bool,
     formatting_shared: bool,
     config_shared: bool,
+    command_hist_shared: bool,
 }
 
 impl StorageRoot {
@@ -920,6 +924,7 @@ impl StorageRoot {
             api_local: false,
             formatting_shared: false,
             config_shared: false,
+            command_hist_shared: false,
         }
     }
 
@@ -931,6 +936,7 @@ impl StorageRoot {
             api_local: API_LOCAL.load(Ordering::Relaxed),
             formatting_shared: FORMATTING_SHARED.load(Ordering::Relaxed),
             config_shared: CONFIG_SHARED.load(Ordering::Relaxed),
+            command_hist_shared: COMMAND_HIST_SHARED.load(Ordering::Relaxed),
         }
     }
 
@@ -949,9 +955,14 @@ impl StorageRoot {
         self
     }
 
+    pub fn with_command_hist_shared(mut self, shared: bool) -> StorageRoot {
+        self.command_hist_shared = shared;
+        self
+    }
+
     pub fn key(&self, name: &str) -> String {
         format!(
-            "{name}|{}|{}|{}|{}|{}",
+            "{name}|{}|{}|{}|{}|{}|{}",
             self.local
                 .as_ref()
                 .map(|p| p.display().to_string())
@@ -962,7 +973,8 @@ impl StorageRoot {
                 .unwrap_or_default(),
             self.api_local,
             self.formatting_shared,
-            self.config_shared
+            self.config_shared,
+            self.command_hist_shared
         )
     }
 
@@ -992,7 +1004,12 @@ impl StorageRoot {
     }
 
     pub fn history_path(&self) -> Option<PathBuf> {
-        self.local.as_ref().map(|d| d.join("command_history"))
+        let base = if self.command_hist_shared {
+            &self.data
+        } else {
+            &self.local
+        };
+        base.as_ref().map(|d| d.join("command_history"))
     }
 
     pub fn message_history_path(&self) -> Option<PathBuf> {
@@ -1171,6 +1188,16 @@ static CONFIG_SHARED: AtomicBool = AtomicBool::new(false);
 /// `config.yaml`.
 pub fn set_config_shared(shared: bool) {
     CONFIG_SHARED.store(shared, Ordering::Relaxed);
+}
+
+/// Set by `tarpi connect` when the server offers `command_hist` in its
+/// `sync: items:`: `command_history` comes from the shared copy.
+static COMMAND_HIST_SHARED: AtomicBool = AtomicBool::new(false);
+
+/// `tarpi connect`, server offers `command_hist`: use the shared copy's
+/// `command_history`.
+pub fn set_command_hist_shared(shared: bool) {
+    COMMAND_HIST_SHARED.store(shared, Ordering::Relaxed);
 }
 
 /// `~/.config/tarpi` itself, whatever `set_data_dir` says.
@@ -2116,7 +2143,7 @@ mod tests {
     fn sync_items_are_the_serving_machines_choice() {
         // The map form, under `items:`.
         let cfg = parse_text(
-            "sync:\n  serve_url: 10.0.0.2:9000\n  items: [chat, api, formatting, system, config, preset]\n",
+            "sync:\n  serve_url: 10.0.0.2:9000\n  items: [chat, api, formatting, system, config, preset, command_hist]\n",
         )
         .unwrap();
         let s = cfg.sync();
@@ -2147,10 +2174,16 @@ mod tests {
             .to_string();
         assert!(err.contains("unknown sync item 'chats'"), "{}", err);
         assert!(
-            err.contains("valid: chat, api, formatting, system, config, preset"),
+            err.contains("valid: chat, api, formatting, system, config, preset, command_hist"),
             "{}",
             err
         );
+        // `command_hist` is its own opt-in item.
+        let cfg = parse_text("sync: [command_hist]\n").unwrap();
+        let offer = cfg.sync().offer();
+        assert_eq!(offer.names(), ["command_hist"]);
+        assert!(offer.includes("command_history"));
+        assert!(!crate::mirror::Scope::LEGACY.includes("command_history"));
     }
 
     #[test]
@@ -2368,6 +2401,7 @@ mod tests {
             api_local: false,
             formatting_shared: false,
             config_shared: true,
+            command_hist_shared: false,
         };
         let cfg = load_in(&shared).unwrap();
         let s = cfg.sync();
@@ -2403,6 +2437,7 @@ mod tests {
             api_local: false,
             formatting_shared: false,
             config_shared: true,
+            command_hist_shared: false,
         };
         let cfg = load_in(&root).unwrap();
         assert_eq!(
@@ -2436,6 +2471,42 @@ mod tests {
             .with_formatting_shared(true);
         assert_eq!(shared.api_path(), Some(PathBuf::from("/tmp/a/api.yaml")));
         assert_ne!(root.key("persona"), shared.key("persona"));
+    }
+
+    #[test]
+    fn command_hist_path_follows_the_shared_flag() {
+        let base =
+            std::env::temp_dir().join(format!("tarpi-cfg-hist-{}", uuid::Uuid::new_v4().simple()));
+        let local = base.join("local");
+        let data = base.join("data");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let root = StorageRoot {
+            local: Some(local.clone()),
+            data: Some(data.clone()),
+            api_local: false,
+            formatting_shared: false,
+            config_shared: false,
+            command_hist_shared: false,
+        };
+        assert_eq!(
+            root.history_path(),
+            Some(local.join("command_history")),
+            "default: history stays this device's own"
+        );
+        let shared = root.clone().with_command_hist_shared(true);
+        assert_eq!(
+            shared.history_path(),
+            Some(data.join("command_history")),
+            "command_hist: history reads/writes the shared copy"
+        );
+        assert_eq!(
+            shared.message_history_path(),
+            Some(local.join("message_history")),
+            "the legacy per-device file stays local"
+        );
+        assert_ne!(root.key("history"), shared.key("history"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -61,7 +61,7 @@ use tokio::net::{TcpListener, TcpStream};
     after_help = concat!(
         "EXAMPLES:\n",
         "  tarpi serve                 share on the network, port 7878\n",
-        "  (sync: items: [chat, api, formatting, system, config] in config.yaml chooses what is shared)\n",
+        "  (sync: items: [chat, api, formatting, system, config, preset, command_hist] in config.yaml chooses what is shared)\n",
         "  tarpi serve --local         this machine only (e.g. behind an SSH tunnel)\n",
         "  tarpi serve -p 9000         another port\n",
         "  tarpi serve --new-token     replace the token (connected devices must be given the new one)"
@@ -724,6 +724,8 @@ mod tests {
         let system = mirror::Scope::parse(&["system".into()]).unwrap();
         assert!(shared_path(&at("embeddings.yaml"), system).is_ok());
         assert!(shared_path(&at("command_history"), offer).is_err());
+        let hist = mirror::Scope::parse(&["command_hist".into()]).unwrap();
+        assert!(shared_path(&at("command_history"), hist).is_ok());
         assert!(shared_path(&at("../etc/passwd"), offer).is_err());
     }
 

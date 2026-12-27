@@ -4479,11 +4479,20 @@ fn serve_setup(tag: &str, mock: &Arc<MockServer>) -> ServeSetup {
 }
 
 fn serve_setup_clean(tag: &str, mock: &Arc<MockServer>, clean_api_keys: bool) -> ServeSetup {
+    serve_setup_with_items(tag, mock, clean_api_keys, "chat, api")
+}
+
+fn serve_setup_with_items(
+    tag: &str,
+    mock: &Arc<MockServer>,
+    clean_api_keys: bool,
+    items: &str,
+) -> ServeSetup {
     let (server_xdg, scfg) = make_xdg(tag, 6, None::<fn(&Path)>);
     std::fs::write(
         scfg.join("config.yaml"),
         format!(
-            "sync:\n  items: [chat, api]\n  serve_trust_all: true\n  encrypted: false\n{}",
+            "sync:\n  items: [{items}]\n  serve_trust_all: true\n  encrypted: false\n{}",
             if clean_api_keys {
                 ""
             } else {
@@ -4664,6 +4673,78 @@ pub fn sc_sync_live_connect() {
             .unwrap_or(false)
     });
     check(ok, "client edit synced back to the server copy");
+    s.stop();
+    stop_proc(&mut srv.proc);
+}
+
+/// `command_hist` over the server provider: the client gets the server's
+/// command history and its new entries are synced back.
+pub fn sc_sync_command_history() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["History reply.".into()]);
+    let mut srv = serve_setup_with_items("synchist", &mock, true, "chat, api, command_hist");
+    std::fs::write(
+        srv.scfg.join("command_history"),
+        "/help\nserver-history-entry\n",
+    )
+    .unwrap();
+    let client_xdg = fixture::root()
+        .join("target/live-harness")
+        .join("full-synchist-client");
+    let _ = std::fs::remove_dir_all(&client_xdg);
+    std::fs::create_dir_all(client_xdg.join("tarpi")).unwrap();
+    std::fs::write(
+        client_xdg.join("tarpi/config.yaml"),
+        format!(
+            "sync:\n  serve_url: 127.0.0.1:{}\n  serve_trust_all: true\n  encrypted: false\n",
+            srv.port
+        ),
+    )
+    .unwrap();
+    let s = Sess::start(&client_xdg, &["connect"], (100, 30));
+    let hit = s.wait_for_any_timeout(
+        &["Tarpi", "SEND"],
+        Duration::from_secs(25),
+        "connected chat",
+    );
+    check(hit.is_some(), "connect opens the synced character picker");
+    s.key("Enter");
+    check(
+        s.wait_for("SEND", "synced chat ready"),
+        "synced chat reaches the Send state",
+    );
+    let other_copy = client_xdg
+        .join("tarpi/remote")
+        .join(format!("127.0.0.1-{}", srv.port))
+        .join("command_history");
+    let got_server_hist = wait_until(Duration::from_secs(10), || {
+        std::fs::read_to_string(&other_copy)
+            .map(|t| t.contains("server-history-entry"))
+            .unwrap_or(false)
+    });
+    check(
+        got_server_hist,
+        "client copy received the server's command history",
+    );
+    type_line(&s, "history-from-client");
+    check(
+        s.wait_for("History reply.", "history chat reply"),
+        "chat works with command_hist enabled",
+    );
+    let server_got_client = wait_until(Duration::from_secs(15), || {
+        std::fs::read_to_string(srv.scfg.join("command_history"))
+            .map(|t| t.contains("history-from-client") && t.contains("server-history-entry"))
+            .unwrap_or(false)
+    });
+    check(
+        server_got_client,
+        "server's command_history received the client's entry",
+    );
+    type_line(&s, "/quit");
+    check(
+        s.wait_exit(Duration::from_secs(8)) == Some(0),
+        "connect client quits cleanly",
+    );
     s.stop();
     stop_proc(&mut srv.proc);
 }
@@ -5731,8 +5812,10 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
         &[
             "sync_migrate_conflict",
             "sync_live",
+            "sync_command_history",
             "sync_server_clean_api_keys",
             "git_sync_cli_storage",
+            "git_sync_command_history",
             "git_sync_conflicts_and_api_optin",
             "git_connect_use_selector",
             "git_sync_live_chat",
@@ -5983,6 +6066,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("no_connection", sc_no_connection),
         ("sync_migrate_conflict", sc_sync_migrate_conflict),
         ("sync_live", sc_sync_live_connect),
+        ("sync_command_history", sc_sync_command_history),
         ("sync_server_clean_api_keys", sc_sync_server_clean_api_keys),
         ("quit_mid_generation", sc_quit_mid_generation),
         ("audit", sc_audit),

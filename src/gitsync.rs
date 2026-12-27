@@ -2507,6 +2507,54 @@ mod tests {
     }
 
     #[test]
+    fn command_history_syncs_only_when_the_command_hist_item_is_listed() {
+        let (base, remote) = make_remote("commandhist");
+        let root_a = base.join("a/tarpi");
+        let root_b = base.join("b/tarpi");
+        write_root_file(&root_a, "characters/Tarpi.json", "{}", 1_000);
+        write_root_file(&root_a, "command_history", "/help\nhello\n", 1_000);
+
+        // The legacy default (chat, api, system) leaves command_history local.
+        let g = gc("unused");
+        let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
+        let s1 = a.cycle().unwrap();
+        assert_eq!(s1.pushed, 1, "{s1:?}");
+        let tree = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(tree.contains("characters/Tarpi.json"), "{tree}");
+        assert!(!tree.contains("command_history"), "{tree}");
+
+        // Listing command_hist syncs the history file like any other item.
+        let mut g2 = g.clone();
+        g2.items = Some(vec!["chat".into(), "command_hist".into()]);
+        let mut a2 = open_client(&base.join("a"), &root_a, &remote, &g2);
+        let s2 = a2.cycle().unwrap();
+        assert_eq!(s2.pushed, 1, "{s2:?}");
+        let tree = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(tree.contains("command_history"), "{tree}");
+        assert_eq!(
+            git_plain(&["show", "refs/heads/main:command_history"], &remote),
+            "/help\nhello"
+        );
+
+        // Another device with command_hist pulls the same history.
+        std::fs::create_dir_all(&root_b).unwrap();
+        let mut b = open_client(&base.join("b"), &root_b, &remote, &g2);
+        let s3 = b.cycle().unwrap();
+        assert!(s3.pulled >= 1, "{s3:?}");
+        assert_eq!(
+            std::fs::read_to_string(root_b.join("command_history")).unwrap(),
+            "/help\nhello\n"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn first_push_cleans_api_keys_and_second_round_is_noop() {
         let (base, remote) = make_remote("basic");
         let root_a = base.join("a/tarpi");

@@ -8,12 +8,12 @@
 //! `lorebooks/`), `api` (`api.yaml`), `formatting` (`formatting.yaml`),
 //! `system` (`system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`,
 //! `summarize-prompt.yaml`),
-//! `config` (`config.yaml`) and `preset` (`presets/*.json`; the `presets/active`
-//! pointer stays on each machine). Only the serving machine's list counts:
-//! device syncs what the server offers and cannot ask for more. Left out
-//! (the default), a server shares `chat`, `api` and `system` as it always
-//! has. `command_history`, `dictionary.txt` and `serve-token` belong to the
-//! machine and are never shared.
+//! `config` (`config.yaml`), `preset` (`presets/*.json`; the `presets/active`
+//! pointer stays on each machine) and `command_hist` (`command_history`).
+//! Only the serving machine's list counts: a device syncs what the server
+//! offers and cannot ask for more. Left out (the default), a server shares
+//! `chat`, `api` and `system` as it always has. `dictionary.txt` and
+//! `serve-token` belong to the machine and are never shared.
 //!
 //! Files are identified by a path relative to that folder, always written with
 //! `/`, and compared by a content hash (FNV-1a, 64 bit: this finds changes, it
@@ -43,6 +43,7 @@ const FILES: &[&str] = &[
     "api.yaml",
     "formatting.yaml",
     "config.yaml",
+    "command_history",
 ];
 /// What a shared path belongs to: one of the `sync: items:` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,7 @@ enum Category {
     System,
     Config,
     Preset,
+    CommandHist,
 }
 
 fn category_of(path: &str) -> Option<Category> {
@@ -67,15 +69,16 @@ fn category_of(path: &str) -> Option<Category> {
         | "summarize-prompt.yaml" => Some(Category::System),
         "config.yaml" => Some(Category::Config),
         "presets" => Some(Category::Preset),
+        "command_history" => Some(Category::CommandHist),
         _ => None,
     }
 }
 
-/// Which of the six kinds of shared files are being shared: the serving
+/// Which of the seven kinds of shared files are being shared: the serving
 /// machine's `sync: items:` list (`tarpi serve` offers these, `tarpi connect`
 /// syncs exactly these). The names, in the order they are written and
 /// announced: `chat` (chats, characters, lorebooks and personas together),
-/// `api`, `formatting`, `system`, `config` and `preset`.
+/// `api`, `formatting`, `system`, `config`, `preset` and `command_hist`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     pub chat: bool,
@@ -84,6 +87,7 @@ pub struct Scope {
     pub system: bool,
     pub config: bool,
     pub preset: bool,
+    pub command_hist: bool,
 }
 
 impl Scope {
@@ -95,6 +99,7 @@ impl Scope {
         system: true,
         config: false,
         preset: false,
+        command_hist: false,
     };
     /// Every category (test helper: production builds pick explicit scopes).
     #[cfg(test)]
@@ -105,6 +110,7 @@ impl Scope {
         system: true,
         config: true,
         preset: true,
+        command_hist: true,
     };
 
     /// The scope named by `items` (case-insensitive; repeats are harmless).
@@ -120,9 +126,10 @@ impl Scope {
                 "system" => s.system = true,
                 "config" => s.config = true,
                 "preset" => s.preset = true,
+                "command_hist" => s.command_hist = true,
                 other => {
                     return Err(format!(
-                    "unknown sync item '{}' (valid: chat, api, formatting, system, config, preset)",
+                    "unknown sync item '{}' (valid: chat, api, formatting, system, config, preset, command_hist)",
                     other
                 ))
                 }
@@ -152,6 +159,9 @@ impl Scope {
         if self.preset {
             out.push("preset");
         }
+        if self.command_hist {
+            out.push("command_hist");
+        }
         out
     }
 
@@ -165,6 +175,7 @@ impl Scope {
             Some(Category::System) => self.system,
             Some(Category::Config) => self.config,
             Some(Category::Preset) => self.preset,
+            Some(Category::CommandHist) => self.command_hist,
             None => false,
         }
     }
@@ -260,6 +271,7 @@ pub fn describe(path: &str) -> String {
         ["api.yaml"] => "the API connections".to_string(),
         ["formatting.yaml"] => "the formatting".to_string(),
         ["config.yaml"] => "the configuration".to_string(),
+        ["command_history"] => "the command history".to_string(),
         ["presets", file] => format!("rp preset {}", stem(file)),
         _ => path.to_string(),
     }
@@ -1086,7 +1098,8 @@ mod tests {
         assert!(valid_path("config.yaml"));
         assert_eq!(describe("config.yaml"), "the configuration");
         assert!(!valid_path("serve-token"));
-        assert!(!valid_path("command_history"));
+        assert!(valid_path("command_history"));
+        assert_eq!(describe("command_history"), "the command history");
         assert!(!valid_path("chats"));
         assert!(!valid_path("../etc/passwd"));
         assert!(!valid_path("chats/../../x"));
@@ -1121,12 +1134,21 @@ mod tests {
             "system".into(),
             "config".into(),
             "preset".into(),
+            "command_hist".into(),
         ])
         .unwrap();
         assert_eq!(all, Scope::ALL);
         assert_eq!(
             all.names(),
-            ["chat", "api", "formatting", "system", "config", "preset"]
+            [
+                "chat",
+                "api",
+                "formatting",
+                "system",
+                "config",
+                "preset",
+                "command_hist"
+            ]
         );
         assert!(all.includes("presets/voyage.json"));
         assert!(!Scope::LEGACY.includes("presets/voyage.json"));
@@ -1135,7 +1157,9 @@ mod tests {
         assert!(all.includes("config.yaml"));
         assert!(all.includes("vector-memory.yaml"));
         assert!(all.includes("embeddings.yaml"));
+        assert!(all.includes("command_history"));
         assert!(Scope::LEGACY.includes("embeddings.yaml"));
+        assert!(!Scope::LEGACY.includes("command_history"));
         // Unreadable folders are named by their prefix.
         assert!(all.includes("chats/Tarpi/"));
 
@@ -1143,6 +1167,11 @@ mod tests {
         assert_eq!(Scope::LEGACY.names(), ["chat", "api", "system"]);
         assert!(!Scope::LEGACY.includes("formatting.yaml"));
         assert!(!Scope::LEGACY.includes("config.yaml"));
+        assert!(!Scope::LEGACY.includes("command_history"));
+        let hist = Scope::parse(&["command_hist".into()]).unwrap();
+        assert_eq!(hist.names(), ["command_hist"]);
+        assert!(hist.includes("command_history"));
+        assert!(!hist.includes("api.yaml"));
 
         // Case and repeats do not matter; an empty list offers nothing.
         assert_eq!(
@@ -1349,6 +1378,24 @@ mod tests {
         assert_eq!(found, ["embeddings.yaml"]);
         let mut sc = Scanner::new(root.clone(), Scope::parse(&["chat".into()]).unwrap());
         assert!(sc.scan().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn command_history_syncs_only_with_command_hist() {
+        let root = temp_root("commandhist");
+        std::fs::write(root.join("command_history"), b"/help\nhello\n").unwrap();
+        let mut sc = Scanner::new(
+            root.clone(),
+            Scope::parse(&["chat".into(), "api".into(), "system".into()]).unwrap(),
+        );
+        assert!(sc.scan().is_empty());
+        let mut sc = Scanner::new(
+            root.clone(),
+            Scope::parse(&["command_hist".into()]).unwrap(),
+        );
+        let found: Vec<String> = sc.scan().into_iter().map(|e| e.path).collect();
+        assert_eq!(found, ["command_history"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -236,7 +236,7 @@ A folder is filled in as `folder/`, and spaces as `\ `, so the box always holds 
 
 ### Command history
 
-tarpi remembers every command it understood, with its arguments, and every message you sent. These are stored newest last in `~/.config/tarpi/command_history`, the last 200 entries, one per line. The history survives quitting, switching chats or characters, and is shared between terminals. Delete the file to clear it. Unknown commands are not stored.
+tarpi remembers every command it understood, with its arguments, and every message you sent. These are stored newest last in `~/.config/tarpi/command_history`, the last 200 entries, one per line. The history survives quitting, switching chats or characters, and is shared between terminals. Delete the file to clear it. Unknown commands are not stored. With `command_hist` in `sync: items:`, the file is also shared between synced devices (`tarpi connect` uses the shared copy).
 
 - **Up** in INSERT mode puts the newest entry in the box, whether the box is empty, holds a one-line draft, or holds only `/`. Press Up again to go further back. **Down** moves forward, and past the newest entry it brings back your draft.
 - A half-typed `/word` belongs to the command menu, so Up and Down cycle through matching commands while the menu is open.
@@ -880,7 +880,7 @@ sync:
   #   remote: git@github.com:you/tarpi-data.git
   #   branch: main
   #   path: tarpi
-  #   items: [chat, api, formatting, system, config, preset]
+  #   items: [chat, api, formatting, system, config, preset, command_hist]
   #   clean_api_keys: true
   #   auth: auto                 # auto | ssh | token | helper
   #   # auto accepts any remote; ssh needs user@host:path or ssh://;
@@ -922,8 +922,9 @@ tarpi connect --migrate      # one-way: download what the provider offers, then 
 | `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`, `summarize-prompt.yaml` | System prompts, vector memory, embedding connections, and the summary prompt. Local `.m2v` files stay on each device. |
 | `config` | `config.yaml` | The device reads the shared settings once connected. Its own `sync:` block still comes from its own file. |
 | `preset` | `presets/*.json` | RP preset files. The active preset is per device and is never shared. |
+| `command_hist` | `command_history` | Recent commands and messages (the command history). Off unless listed. |
 
-`command_history`, `dictionary.txt` and the token are never shared. Removing an item from the list stops syncing it, and adding it back resumes syncing.
+`dictionary.txt` and the token are never shared. Removing an item from the list stops syncing it, and adding it back resumes syncing. A synced `command_history` is a whole file like any other: if both devices change it, the newer version wins and the older one is kept as a conflict copy.
 
 **How `serve` works.** It does not open the chat screen. It prints the address and token, then answers requests until you press Ctrl+C. It listens on every network interface by default, and `--local` limits it to `127.0.0.1`. The token is created on the first run and stored in `~/.config/tarpi/serve-token`. You can still use tarpi on that machine as normal. For each connected device, `serve` prints a timestamped line when it connects, syncs, opens or switches a chat, adds or updates a file, and disconnects, along with the device's address. Nothing is written to a file or to the screen of the device.
 
@@ -1153,7 +1154,7 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 | `summarize-prompt.yaml` | The instructions `/summarize` sends. Deleting it restores the default. |
 | `presets/` | RP presets as JSON, plus `active`. Edit with `/presets`. |
 | `chats/<Name>/*.jsonl` | One folder per character, with its chats |
-| `command_history` | Recent commands and messages. Delete it to clear the history. |
+| `command_history` | Recent commands and messages. Delete it to clear the history. Shared only when `sync: items:` includes `command_hist`. |
 | `dictionary.txt` | Extra words for the spell checker |
 | `serve-token` | The token for `tarpi serve`. Not shared. |
 | `remote/` | Local copies made by `connect`, with their own `sync.log` |

@@ -300,6 +300,85 @@ pub fn sc_git_sync_cli_storage() {
     );
 }
 
+/// `command_hist` sync item: command_history travels through Git only when
+/// listed, and both devices see each other's entries.
+pub fn sc_git_sync_command_history() {
+    let remote = make_remote("githist");
+    let (xa, ca) = fixture::make_xdg("githist-a", 2, None::<fn(&Path)>);
+    std::fs::write(ca.join("command_history"), "/help\nfrom-device-a\n").unwrap();
+    append_config(
+        &ca,
+        &git_config("git", &remote, "command_hist", "    clean_api_keys: true\n"),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(
+        rc == 0 && out.contains("uploaded"),
+        &format!(
+            "device A pushes command_history with command_hist item ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        git_names(&remote).contains("command_history"),
+        "remote tree contains command_history",
+    );
+    check(
+        git_show(&remote, "command_history").contains("from-device-a"),
+        "remote command_history carries A's entry",
+    );
+    let (rc, out, _err) = run_cli(&["git-sync", "--status"], &xa);
+    check(
+        rc == 0 && out.contains("items: command_hist"),
+        &format!("status lists command_hist ({out:?})"),
+    );
+
+    let (xb, cb) = fixture::make_xdg("githist-b", 2, None::<fn(&Path)>);
+    append_config(
+        &cb,
+        &git_config("git", &remote, "command_hist", "    clean_api_keys: true\n"),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xb);
+    check(
+        rc == 0 && out.contains("downloaded"),
+        &format!(
+            "device B pulls command_history ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    let b_hist = std::fs::read_to_string(cb.join("command_history")).unwrap_or_default();
+    check(
+        b_hist.contains("from-device-a"),
+        &format!("device B got A's command history ({b_hist:?})"),
+    );
+
+    std::fs::write(
+        cb.join("command_history"),
+        "/help\nfrom-device-a\nfrom-device-b\n",
+    )
+    .unwrap();
+    let (rc, out, err) = run_cli(&["git-sync", "--push"], &xb);
+    check(
+        rc == 0 && out.contains("uploaded"),
+        &format!(
+            "device B pushes its history entry ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--pull"], &xa);
+    check(
+        rc == 0 && out.contains("downloaded"),
+        &format!(
+            "device A pulls B's history entry ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    let a_hist = std::fs::read_to_string(ca.join("command_history")).unwrap_or_default();
+    check(
+        a_hist.contains("from-device-b"),
+        &format!("device A sees B's command history ({a_hist:?})"),
+    );
+}
+
 pub fn sc_git_sync_conflicts_and_api_optin() {
     let remote = make_remote("gitconflict");
     let (xa, ca) = fixture::make_xdg("gitconf-a", 4, None::<fn(&Path)>);
@@ -778,6 +857,7 @@ pub fn sc_git_deferred_startup() {
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("git_sync_cli_storage", sc_git_sync_cli_storage),
+        ("git_sync_command_history", sc_git_sync_command_history),
         (
             "git_sync_conflicts_and_api_optin",
             sc_git_sync_conflicts_and_api_optin,

@@ -75,7 +75,7 @@ use tokio::sync::oneshot;
                   in ~/.config/tarpi/config.yaml) and use its characters, chats, personas, \
                   lorebooks, system prompts, vector memory settings, embedding settings and API connection from this device. \
                   What is shared is the serving machine's choice (`sync: items:` in ITS config.yaml: \
-                  chat, api, formatting, system, config; left out, chat, api and system): this device \
+                  chat, api, formatting, system, config, preset, command_hist; left out, chat, api and system): this device \
                   syncs what the server offers and cannot choose more. A copy of \
                   them is kept in ~/.config/tarpi/remote/ and brought up to date before the \
                   chat opens, every few seconds while it is open, and when you quit. Then \
@@ -1087,6 +1087,7 @@ async fn open(
         config::set_api_local(!scope.api);
         config::set_formatting_shared(scope.formatting);
         config::set_config_shared(scope.config);
+        config::set_command_hist_shared(scope.command_hist);
     }
     services.set_root(config::storage_root());
     let wants_token = hello
@@ -1255,6 +1256,7 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         config::set_api_local(!scope.api);
         config::set_formatting_shared(scope.formatting);
         config::set_config_shared(scope.config);
+        config::set_command_hist_shared(scope.command_hist);
         services.set_root(config::storage_root());
         let session =
             crate::gitsync::start_session(services.clone(), &cfg, true, true, Some(local)).await?;
@@ -1435,11 +1437,14 @@ mod tests {
     fn the_scope_is_what_the_server_offers() {
         // An older server says nothing: the legacy set, as always.
         assert_eq!(effective_scope(None, false), Scope::LEGACY);
-        // The server's list is taken as it is, formatting and config included.
-        let offered = Scope::parse(&["chat".into(), "config".into()]).unwrap();
+        // The server's list is taken as it is, formatting, config and
+        // command_hist included.
+        let offered =
+            Scope::parse(&["chat".into(), "config".into(), "command_hist".into()]).unwrap();
         assert_eq!(effective_scope(Some(offered), false), offered);
+        assert!(effective_scope(Some(offered), false).command_hist);
         assert_eq!(
-            offered_scope(&json!({ "sync": ["chat", "config"] })),
+            offered_scope(&json!({ "sync": ["chat", "config", "command_hist"] })),
             Some(offered)
         );
         assert_eq!(offered_scope(&json!({ "proto": PROTO })), None);
