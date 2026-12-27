@@ -1211,7 +1211,7 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 
 ### Building
 
-The installer downloads a release binary for Linux on x86_64, aarch64 or armv7, or for Termux. It installs to `~/.local/bin`, or to `$PREFIX/bin` on Termux. Where no binary exists, it builds from source. Options go after `sh -s --`: `--method binary|source|aur`, `--version vX.Y.Z`, and `--prefix DIR`.
+The installer downloads a release binary for Linux on x86_64, aarch64 or armv7, or for Termux. It installs to `~/.local/bin`, or to `$PREFIX/bin` on Termux. Where no binary exists, it builds from source. Options go after `sh -s --`: `--method binary|source|aur`, `--variant default|tract|onnx|tract-onnx` (default is the no-LocalOnnx build), `--version vX.Y.Z`, and `--prefix DIR`.
 
 On Arch Linux, use `yay -S tarpi-bin` for the prebuilt default package or `yay -S tarpi` to build the default from source. The LocalOnnx variants are `tarpi-bin-tract`, `tarpi-bin-onnx`, `tarpi-bin-tract-onnx`, plus the source packages `tarpi-tract`, `tarpi-onnx` and `tarpi-tract-onnx`; all conflict with each other.
 

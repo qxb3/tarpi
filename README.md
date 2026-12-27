@@ -59,6 +59,7 @@ Options go after `sh -s --`:
 | Option | Meaning |
 | --- | --- |
 | `--method binary\|source\|aur` | Choose the install method instead of detecting it |
+| `--variant default\|tract\|onnx\|tract-onnx` | Pick the LocalOnnx runtime: none (default), Tract, ONNX Runtime, or both |
 | `--version vX.Y.Z` | Install a specific release |
 | `--prefix DIR` | Install into a different directory |
 

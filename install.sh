@@ -9,12 +9,16 @@
 #   --method binary|source|aur   install method (default: binary when a
 #                                prebuilt asset exists for this system,
 #                                otherwise source)
+#   --variant default|tract|onnx|tract-onnx
+#                                LocalOnnx runtime variant to install
+#                                (default: default, no LocalOnnx runtime)
 #   --version vX.Y.Z             release to install (default: latest)
 #   --prefix DIR                 directory to install the binary into
 #                                (default: ~/.local/bin, or $PREFIX/bin
 #                                on Android/Termux)
 #
-# Environment equivalents: TARPI_VERSION, TARPI_METHOD, TARPI_PREFIX.
+# Environment equivalents: TARPI_VERSION, TARPI_METHOD, TARPI_VARIANT,
+# TARPI_PREFIX.
 # (The generic PREFIX env var is NOT used as the install dir: Termux sets
 # it to its own usr/ root, which put the binary in usr/ instead of usr/bin/.)
 set -eu
@@ -22,6 +26,7 @@ set -eu
 REPO="qxb3/tarpi"
 BIN_DIR="${TARPI_PREFIX:-}"
 METHOD="${TARPI_METHOD:-auto}"
+VARIANT="${TARPI_VARIANT:-default}"
 VERSION="${TARPI_VERSION:-}"
 WORK=""
 
@@ -29,12 +34,17 @@ usage() {
     cat <<'EOF'
 tarpi installer
 
-usage: install.sh [--method binary|source|aur] [--version vX.Y.Z] [--prefix DIR]
+usage: install.sh [--method binary|source|aur] [--variant default|tract|onnx|tract-onnx] [--version vX.Y.Z] [--prefix DIR]
 
   --method binary   download the prebuilt release binary for this system
                     (default when one exists)
   --method source   download the release tarball and build it with cargo
   --method aur      install tarpi-bin from the AUR with yay or paru
+  --variant NAME    LocalOnnx runtime variant (default: default)
+                    default     no LocalOnnx runtime
+                    tract       LocalOnnx with Tract
+                    onnx        LocalOnnx with ONNX Runtime
+                    tract-onnx  LocalOnnx with Tract and ONNX Runtime
   --version vX.Y.Z  install that release instead of the latest
   --prefix DIR      directory to install the binary into
                     (default ~/.local/bin; on Android/Termux, $PREFIX/bin)
@@ -43,11 +53,23 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --method) METHOD=$2; shift 2 ;;
+        --method|--variant|--version|--prefix)
+            if [ $# -lt 2 ]; then
+                echo "install.sh: option $1 requires a value" >&2
+                usage >&2
+                exit 2
+            fi
+            case "$1" in
+                --method) METHOD=$2 ;;
+                --variant) VARIANT=$2 ;;
+                --version) VERSION=$2 ;;
+                --prefix) BIN_DIR=$2 ;;
+            esac
+            shift 2
+            ;;
         --method=*) METHOD=${1#--method=}; shift ;;
-        --version) VERSION=$2; shift 2 ;;
+        --variant=*) VARIANT=${1#--variant=}; shift ;;
         --version=*) VERSION=${1#--version=}; shift ;;
-        --prefix) BIN_DIR=$2; shift 2 ;;
         --prefix=*) BIN_DIR=${1#--prefix=}; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "install.sh: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -58,6 +80,34 @@ case "$METHOD" in
     auto|binary|source|aur) ;;
     *) echo "install.sh: unknown method: $METHOD (binary, source or aur)" >&2; exit 2 ;;
 esac
+
+case "$VARIANT" in
+    default|none) VARIANT=default ;;
+    tract) ;;
+    onnx) ;;
+    tract-onnx|tract_onnx|both) VARIANT=tract-onnx ;;
+    *) echo "install.sh: unknown variant: $VARIANT (default, tract, onnx or tract-onnx)" >&2; exit 2 ;;
+esac
+
+case "$VARIANT" in
+    default)
+        VARIANT_SLUG=""
+        VARIANT_FEATURES=""
+        ;;
+    tract)
+        VARIANT_SLUG="-tract"
+        VARIANT_FEATURES="tract"
+        ;;
+    onnx)
+        VARIANT_SLUG="-onnx"
+        VARIANT_FEATURES="onnx"
+        ;;
+    tract-onnx)
+        VARIANT_SLUG="-tract-onnx"
+        VARIANT_FEATURES="tract,onnx"
+        ;;
+esac
+AUR_PACKAGE="tarpi-bin$VARIANT_SLUG"
 
 cleanup() {
     [ -n "$WORK" ] && rm -rf "$WORK"
@@ -185,11 +235,13 @@ install_binary() {
         return 1
     fi
     install_binary_dest "$WORK/tarpi"
-    if [ "$1" = "x86_64-unknown-linux-gnu" ]; then
-        if download "https://github.com/$REPO/releases/download/$VERSION/libwebgpu_dawn.so" "$WORK/libwebgpu_dawn.so" 2>/dev/null; then
-            cp "$WORK/libwebgpu_dawn.so" "$BIN_DIR/libwebgpu_dawn.so"
-        fi
-    fi
+    case "$1" in
+        tarpi-x86_64-unknown-linux-gnu-onnx|tarpi-x86_64-unknown-linux-gnu-tract-onnx)
+            if download "https://github.com/$REPO/releases/download/$VERSION/libwebgpu_dawn.so" "$WORK/libwebgpu_dawn.so" 2>/dev/null; then
+                cp "$WORK/libwebgpu_dawn.so" "$BIN_DIR/libwebgpu_dawn.so"
+            fi
+            ;;
+    esac
 }
 
 install_source() {
@@ -208,18 +260,26 @@ install_source() {
     fi
     resolve_version
     mkwork
-    echo "building tarpi $VERSION from source (this takes a few minutes)..."
+    if [ -n "$VARIANT_FEATURES" ]; then
+        echo "building tarpi $VERSION from source with features $VARIANT_FEATURES (this takes a few minutes)..."
+    else
+        echo "building tarpi $VERSION from source (this takes a few minutes)..."
+    fi
     download "https://github.com/$REPO/archive/refs/tags/$VERSION.tar.gz" "$WORK/tarpi.tar.gz"
     tar -xzf "$WORK/tarpi.tar.gz" -C "$WORK"
-    (cd "$WORK/tarpi-${VERSION#v}" && cargo build --release --locked)
+    if [ -n "$VARIANT_FEATURES" ]; then
+        (cd "$WORK/tarpi-${VERSION#v}" && cargo build --release --locked --features "$VARIANT_FEATURES")
+    else
+        (cd "$WORK/tarpi-${VERSION#v}" && cargo build --release --locked)
+    fi
     install_binary_dest "$WORK/tarpi-${VERSION#v}/target/release/tarpi"
 }
 
 install_aur() {
     if command -v yay >/dev/null 2>&1; then
-        yay -S --noconfirm tarpi-bin
+        yay -S --noconfirm "$AUR_PACKAGE"
     elif command -v paru >/dev/null 2>&1; then
-        paru -S --noconfirm tarpi-bin
+        paru -S --noconfirm "$AUR_PACKAGE"
     else
         echo "install.sh: no AUR helper (yay/paru) found." >&2
         echo "             Install one, or use --method binary / --method source." >&2
@@ -253,11 +313,11 @@ case "$METHOD" in
             echo "install.sh: no prebuilt binary for this system (use --method source)" >&2
             exit 1
         fi
-        install_binary "$asset"
+        install_binary "${asset}${VARIANT_SLUG}"
         ;;
     auto)
         asset=$(detect_asset)
-        if [ -n "$asset" ] && install_binary "$asset"; then
+        if [ -n "$asset" ] && install_binary "${asset}${VARIANT_SLUG}"; then
             :
         else
             echo "no usable prebuilt binary here; building from source instead..." >&2
