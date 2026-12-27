@@ -121,6 +121,7 @@ impl Sess {
             .env("XDG_CONFIG_HOME", xdg)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
+            .env_remove("NO_COLOR")
             .env("LANG", "C.UTF-8")
             .env("TARPI_IMAGE", "blocks")
             .env_remove("KITTY_WINDOW_ID")

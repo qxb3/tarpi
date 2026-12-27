@@ -13,7 +13,8 @@
 //! or failing.
 
 use crate::embeddings::{
-    self, ConnectionKind, EmbeddingConfig, EmbeddingConnection, EmbeddingProbe,
+    self, ConnectionKind, EmbeddingConfig, EmbeddingConnection, EmbeddingProbe, OnnxDevice,
+    OnnxRuntime,
 };
 use crate::fmttui::{
     draw_multi, multi_edit_key, multi_edit_mouse, multi_edit_tap_text, EditEnd, MultiEdit,
@@ -58,6 +59,8 @@ enum Field {
     ApiKey,
     Model,
     ModelPath,
+    Runtime,
+    Device,
     ModelStatus,
     Enabled,
     LoreConn,
@@ -93,7 +96,36 @@ enum Modal {
     EditConnection { sel: usize },
 }
 
-const KINDS: [ConnectionKind; 2] = [ConnectionKind::Api, ConnectionKind::Local];
+#[cfg(any(feature = "tract", feature = "onnx"))]
+const KINDS: &[ConnectionKind] = &[
+    ConnectionKind::Api,
+    ConnectionKind::LocalM2v,
+    ConnectionKind::LocalOnnx,
+];
+#[cfg(not(any(feature = "tract", feature = "onnx")))]
+const KINDS: &[ConnectionKind] = &[ConnectionKind::Api, ConnectionKind::LocalM2v];
+
+fn onnx_available() -> bool {
+    cfg!(any(feature = "tract", feature = "onnx"))
+}
+
+fn runtime_choices() -> Vec<OnnxRuntime> {
+    let mut choices = Vec::new();
+    if OnnxRuntime::Tract.supported() {
+        choices.push(OnnxRuntime::Tract);
+    }
+    if OnnxRuntime::Ort.supported() {
+        choices.push(OnnxRuntime::Ort);
+    }
+    choices
+}
+
+/// Normalized status shown for either local backend in the connection editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LocalModelInfo {
+    dims: usize,
+    size: u64,
+}
 
 struct Tui {
     cfg: Input,
@@ -127,7 +159,7 @@ struct Tui {
     edit: Option<(Box<MultiEdit>, Field)>,
     modal: Modal,
     status: Option<(String, bool)>,
-    local_status: Option<Result<crate::localembed::ModelInfo, String>>,
+    local_status: Option<Result<LocalModelInfo, String>>,
     test_req: u64,
     testing: Option<u64>,
     pending_test: Option<(u64, EmbeddingConfig)>,
@@ -196,9 +228,16 @@ impl Tui {
 
     fn refresh_local_status(&mut self) {
         self.local_status = match self.selected_conn() {
-            Some(c) if c.kind == ConnectionKind::Local => {
-                Some(crate::localembed::validate(&c.model_path))
-            }
+            Some(c) if c.kind == ConnectionKind::LocalM2v => Some(
+                crate::localm2v::validate(&c.model_path).map(|i| LocalModelInfo {
+                    dims: i.dims,
+                    size: i.size,
+                }),
+            ),
+            Some(c) if c.kind == ConnectionKind::LocalOnnx => Some(
+                embeddings::validate_onnx_model(&c.model_path, c.onnx_device, c.runtime)
+                    .map(|(dims, size)| LocalModelInfo { dims, size }),
+            ),
             _ => None,
         };
     }
@@ -250,8 +289,13 @@ impl Tui {
             "Match, Results, Skip, Depth, Role and Template stay in /memory.".to_string(),
         ));
         rows.push(Row::Note(
-            "Local models are user-supplied .m2v files; make one with: tarpi m2v convert <model-dir> <out.m2v>".to_string(),
+            "LocalM2v models are user-supplied .m2v files; make one with: tarpi m2v convert <model-dir> <out.m2v>".to_string(),
         ));
+        if onnx_available() {
+            rows.push(Row::Note(
+                "LocalOnnx models are user-supplied ONNX directories/files (.onnx, tokenizer.json, optional config.json / 1_Pooling/config.json).".to_string(),
+            ));
+        }
         self.rows = rows;
         if self.sel >= self.rows.len() || !is_selectable(&self.rows[self.sel]) {
             self.sel = self.fallback_row();
@@ -506,12 +550,14 @@ impl Tui {
     fn add_connection(&mut self, kind: ConnectionKind) {
         let base = match kind {
             ConnectionKind::Api => "API",
-            ConnectionKind::Local => "Local",
+            ConnectionKind::LocalM2v => "LocalM2v",
+            ConnectionKind::LocalOnnx => "LocalOnnx",
         };
         let c = EmbeddingConnection {
             id: EmbeddingConnection::new_id(),
             name: self.unique_name(base),
             kind,
+            runtime: OnnxRuntime::default(),
             ..EmbeddingConnection::default()
         };
         let id = c.id.clone();
@@ -595,8 +641,17 @@ impl Tui {
     fn conn_fields(c: &EmbeddingConnection) -> Vec<Field> {
         match c.kind {
             ConnectionKind::Api => vec![Field::Name, Field::Url, Field::ApiKey, Field::Model],
-            ConnectionKind::Local => {
+            ConnectionKind::LocalM2v => {
                 vec![Field::Name, Field::ModelPath, Field::ModelStatus]
+            }
+            ConnectionKind::LocalOnnx => {
+                vec![
+                    Field::Name,
+                    Field::ModelPath,
+                    Field::Runtime,
+                    Field::Device,
+                    Field::ModelStatus,
+                ]
             }
         }
     }
@@ -608,6 +663,8 @@ impl Tui {
             Field::ApiKey => "API key",
             Field::Model => "Model",
             Field::ModelPath => "Model file",
+            Field::Runtime => "Runtime",
+            Field::Device => "Device",
             Field::ModelStatus => "Status",
             Field::Enabled => "Enabled",
             Field::LoreConn => "Connection",
@@ -632,22 +689,24 @@ impl Tui {
             Field::Url => "Base URL of an OpenAI-compatible embeddings server (e.g. http://127.0.0.1:8081/v1), or a full /v1/embeddings endpoint. Enter edits it.",
             Field::ApiKey => "Optional bearer token for a hosted embeddings endpoint. Leave empty for local servers. Enter edits it.",
             Field::Model => "The embedding model name sent to the endpoint, for example nomic-embed-text, intfloat/e5-large-v2 or qwen/qwen3-embedding-8b. Enter edits it.",
-            Field::ModelPath => "Path to a user-supplied .m2v Model2Vec model file (~ is expanded). tarpi does not download models; convert a Model2Vec model with: tarpi m2v convert <model-dir> <out.m2v>. Enter edits it.",
-            Field::ModelStatus => "Local model file check: ready shows dimensions and size (header check); the full layout/checksum is verified when the model is loaded or tested with t.",
+            Field::ModelPath => "Path to a user-supplied .m2v Model2Vec file (LocalM2v) or an ONNX model file/directory (LocalOnnx; tokenizer.json and optional config.json / 1_Pooling/config.json are found beside it). ~ is expanded. tarpi does not download models. Enter edits it.",
+            Field::Runtime => "Inference runtime for LocalOnnx: Tract is pure Rust (CPU via tract, GPU via tract-wgpu). ONNX Runtime uses the official ONNX Runtime library with a mature CPU path and, on supported desktop targets, the WebGPU GPU provider. Not every target ships ONNX Runtime; unsupported choices report a clear error. Left / Right switches it.",
+            Field::Device => "Compute device for LocalOnnx: CPU uses CPU kernels; GPU uses WebGPU (Vulkan, Metal or Direct3D 12) via the selected Runtime (tract-wgpu or ONNX Runtime WebGPU). GPU requires a compatible device/driver; the ONNX Runtime GPU path is the more reliable one. Left / Right switches it.",
+            Field::ModelStatus => "Local model check: ready shows dimensions and size from the header/metadata; the full model is loaded and verified on first use or when tested with t.",
             Field::Enabled => "On: match lorebook entries by meaning through the selected connection, alongside their normal keys. Off: keyword matching only. Left / Right switches it.",
             Field::LoreConn => "Connection used for Lorebooks. Left / Right cycles through the added connections (no manual input).",
             Field::Query => "Latest message: embed the latest chat message (continue uses the assistant message being continued; empty send uses the last character message). Recent window: use the older scan-depth window fallback. Left / Right switches it.",
-            Field::Prefixes => "Auto: apply known model-family query/document prefixes for Api connections (E5, Nomic, Qwen3; none for BGE-M3/OpenAI/Local). Off: none. Custom: use the two prefix rows. Left / Right switches it.",
+            Field::Prefixes => "Auto: apply known model-family query/document prefixes for Api connections (E5, Nomic, Qwen3; none for BGE-M3/OpenAI/LocalM2v/LocalOnnx). Off: none. Custom: use the two prefix rows. Left / Right switches it.",
             Field::QueryPrefix => "Text prepended to the query before embedding when Prefixes is Custom. Editing it switches Prefixes to Custom. In Auto it shows the detected prefix.",
             Field::EntryPrefix => "Text prepended to every entry/chunk before embedding when Prefixes is Custom. Editing it switches Prefixes to Custom. In Auto it shows the detected prefix.",
-            Field::InputType => "Auto: send input_type on OpenRouter for models that use it (search_query/search_document for Cohere, Gemini and Voyage; query/document for Perplexity v2). On: always send it. Off: never send it. Not used by Local connections. Left / Right switches it.",
+            Field::InputType => "Auto: send input_type on OpenRouter for models that use it (search_query/search_document for Cohere, Gemini and Voyage; query/document for Perplexity v2). On: always send it. Off: never send it. Not used by LocalM2v/LocalOnnx connections. Left / Right switches it.",
             Field::MinScore => "Absolute cosine-similarity cutoff in percent (0-100) used when Relative margin is 0. Default 35. 0 disables absolute threshold matching. Left / Right steps by 5, Enter types a number.",
             Field::Margin => "Relative margin in percentage points. 0: use Min score as an absolute cutoff. Above 0: anchor on the best entry and accept entries within this many points of it (Min score is ignored). Left / Right steps by 5, Enter types a number.",
             Field::Results => "At most this many semantic-only lorebook entries a book may add to one prompt. Entries that match by key are still always included. Left / Right steps by 1, Enter types a number.",
-            Field::TimeoutMs => "How long one embeddings request may take, in milliseconds (100 to 120000). On timeout or error tarpi falls back to keyword matching. Not used by Local connections.",
+            Field::TimeoutMs => "How long one embeddings request may take, in milliseconds (100 to 120000). On timeout or error tarpi falls back to keyword matching. Not used by LocalM2v/LocalOnnx connections.",
             Field::MemEnabled => "On: vector memory recall compares messages by meaning through the selected connection, independently of Lorebooks Enabled. Embeddings replace word matching; they are never combined. Off, or on error/timeout, it falls back to offline word matching. Results, Skip, Match, Depth, Role and Template stay in /memory. Left / Right switches it.",
             Field::MemConn => "Connection used for Vector memory. Left / Right cycles through the added connections (no manual input).",
-            Field::MemTimeoutMs => "How long one vector memory embeddings request may take, in milliseconds (100 to 120000). Always independent of the Lorebooks timeout. Not used by Local connections.",
+            Field::MemTimeoutMs => "How long one vector memory embeddings request may take, in milliseconds (100 to 120000). Always independent of the Lorebooks timeout. Not used by LocalM2v/LocalOnnx connections.",
         }
     }
 
@@ -681,10 +740,10 @@ impl Tui {
             Field::ModelStatus => true,
             Field::InputType | Field::TimeoutMs => self
                 .scope_connection(Scope::Lorebooks)
-                .is_some_and(|c| c.kind == ConnectionKind::Local),
+                .is_some_and(|c| c.kind.is_local()),
             Field::MemTimeoutMs => self
                 .scope_connection(Scope::Memory)
-                .is_some_and(|c| c.kind == ConnectionKind::Local),
+                .is_some_and(|c| c.kind.is_local()),
             _ => false,
         }
     }
@@ -707,7 +766,7 @@ impl Tui {
         let model = conn.map(|c| c.model.as_str()).unwrap_or("");
         match self.emb.lorebooks.prefix_mode {
             embeddings::PrefixMode::Auto => {
-                if conn.is_some_and(|c| c.kind == ConnectionKind::Local) {
+                if conn.is_some_and(|c| c.kind.is_local()) {
                     (String::new(), String::new())
                 } else {
                     let (q, e) = embeddings::auto_prefixes(model);
@@ -765,11 +824,31 @@ impl Tui {
                     }
                 })
                 .unwrap_or_else(|| ("(not set)".to_string(), true)),
+            Field::Runtime => conn
+                .map(|c| {
+                    let label = if c.runtime.supported() {
+                        c.runtime.label().to_string()
+                    } else {
+                        format!("{} (unavailable)", c.runtime.label())
+                    };
+                    (arrows(&label), false)
+                })
+                .unwrap_or_else(|| ("(none)".to_string(), true)),
+            Field::Device => conn
+                .map(|c| {
+                    let label = if c.onnx_device == OnnxDevice::Gpu && !c.runtime.gpu_supported() {
+                        "GPU (unavailable)".to_string()
+                    } else {
+                        c.onnx_device.label().to_string()
+                    };
+                    (arrows(&label), false)
+                })
+                .unwrap_or_else(|| ("(none)".to_string(), true)),
             Field::ModelStatus => {
                 let Some(c) = conn else {
                     return ("(none)".to_string(), true);
                 };
-                if c.kind != ConnectionKind::Local {
+                if !c.kind.is_local() {
                     return ("(Api connection)".to_string(), true);
                 }
                 if c.model_path.trim().is_empty() {
@@ -777,11 +856,18 @@ impl Tui {
                 }
                 match &self.local_status {
                     Some(Ok(info)) => (
-                        format!(
-                            "ready · {} dims · {:.1} MiB",
-                            info.dims,
-                            info.size as f64 / (1024.0 * 1024.0)
-                        ),
+                        if info.dims == 0 {
+                            format!(
+                                "ready · dims unknown · {:.1} MiB",
+                                info.size as f64 / (1024.0 * 1024.0)
+                            )
+                        } else {
+                            format!(
+                                "ready · {} dims · {:.1} MiB",
+                                info.dims,
+                                info.size as f64 / (1024.0 * 1024.0)
+                            )
+                        },
                         false,
                     ),
                     Some(Err(e)) => (format!("invalid: {e}"), true),
@@ -816,9 +902,9 @@ impl Tui {
                         if self
                             .emb
                             .lore_connection()
-                            .is_some_and(|c| c.kind == ConnectionKind::Local)
+                            .is_some_and(|c| c.kind.is_local())
                         {
-                            ("auto: (none for Local)".to_string(), true)
+                            ("auto: (none for LocalM2v/LocalOnnx)".to_string(), true)
                         } else {
                             (format!("auto: {shown}"), false)
                         }
@@ -827,7 +913,7 @@ impl Tui {
             }
             Field::InputType => {
                 if self.field_locked(f) {
-                    ("Auto (not used by Local)".to_string(), true)
+                    ("Auto (not used by LocalM2v/LocalOnnx)".to_string(), true)
                 } else {
                     (arrows(input_type_label(emb.lorebooks.input_type)), false)
                 }
@@ -840,14 +926,14 @@ impl Tui {
             ),
             Field::TimeoutMs => {
                 if self.field_locked(f) {
-                    ("not used by Local".to_string(), true)
+                    ("not used by LocalM2v/LocalOnnx".to_string(), true)
                 } else {
                     (arrows(&format!("{} ms", emb.lorebooks.timeout_ms)), false)
                 }
             }
             Field::MemTimeoutMs => {
                 if self.field_locked(f) {
-                    ("not used by Local".to_string(), true)
+                    ("not used by LocalM2v/LocalOnnx".to_string(), true)
                 } else {
                     (arrows(&format!("{} ms", emb.memory.timeout_ms)), false)
                 }
@@ -926,6 +1012,17 @@ impl Tui {
                     )
                 }
             }
+            Field::Runtime => {
+                let choices = runtime_choices();
+                if let (Some(c), false) = (next.connections.get_mut(self.cur), choices.is_empty()) {
+                    c.runtime = cycle(&choices, c.runtime, dir);
+                }
+            }
+            Field::Device => {
+                if let Some(c) = next.connections.get_mut(self.cur) {
+                    c.onnx_device = cycle(&[OnnxDevice::Cpu, OnnxDevice::Gpu], c.onnx_device, dir);
+                }
+            }
             Field::MinScore => {
                 next.lorebooks.min_score =
                     (next.lorebooks.min_score as i64 + dir.signum() * 5).clamp(0, 100) as usize
@@ -988,6 +1085,8 @@ impl Tui {
             | Field::Query
             | Field::Prefixes
             | Field::InputType
+            | Field::Runtime
+            | Field::Device
             | Field::MinScore
             | Field::Margin
             | Field::Results
@@ -1047,7 +1146,9 @@ impl Tui {
             Field::Results => self.emb.lorebooks.results.to_string(),
             Field::TimeoutMs => self.emb.lorebooks.timeout_ms.to_string(),
             Field::MemTimeoutMs => self.emb.memory.timeout_ms.to_string(),
-            Field::ModelStatus
+            Field::Runtime
+            | Field::Device
+            | Field::ModelStatus
             | Field::Enabled
             | Field::LoreConn
             | Field::Query
@@ -1163,7 +1264,9 @@ impl Tui {
                 }
                 next.memory.timeout_ms = n as u64;
             }
-            Field::ModelStatus
+            Field::Runtime
+            | Field::Device
+            | Field::ModelStatus
             | Field::Enabled
             | Field::LoreConn
             | Field::Query
@@ -1246,7 +1349,7 @@ impl Tui {
                     return;
                 }
             }
-            ConnectionKind::Local => {
+            ConnectionKind::LocalM2v | ConnectionKind::LocalOnnx => {
                 if conn.model_path.trim().is_empty() {
                     self.say("test needs model file set", true);
                     return;
@@ -1423,6 +1526,26 @@ impl Tui {
         }
     }
 
+    fn adjust_modal_selector(&mut self, field: Field, dir: i64) {
+        let mut next = self.emb.clone();
+        if let Some(c) = next.connections.get_mut(self.cur) {
+            match field {
+                Field::Runtime => {
+                    let choices = runtime_choices();
+                    if !choices.is_empty() {
+                        c.runtime = cycle(&choices, c.runtime, dir);
+                    }
+                }
+                Field::Device => {
+                    c.onnx_device = cycle(&[OnnxDevice::Cpu, OnnxDevice::Gpu], c.onnx_device, dir);
+                }
+                _ => return,
+            }
+        }
+        self.apply(next);
+        self.refresh_local_status();
+    }
+
     fn modal_key(&mut self, k: KeyEvent) {
         match self.modal {
             Modal::None => {}
@@ -1437,6 +1560,7 @@ impl Tui {
                     }
                     KeyCode::Char('1') => self.modal = Modal::PickKind(0),
                     KeyCode::Char('2') => self.modal = Modal::PickKind(1),
+                    KeyCode::Char('3') if KINDS.len() > 2 => self.modal = Modal::PickKind(2),
                     KeyCode::Enter => {
                         let kind = KINDS[sel];
                         self.modal = Modal::None;
@@ -1466,9 +1590,25 @@ impl Tui {
                     }
                     KeyCode::Home => self.modal = Modal::EditConnection { sel: 0 },
                     KeyCode::End => self.modal = Modal::EditConnection { sel: n - 1 },
+                    KeyCode::Left | KeyCode::Char('h') => {
+                        if let Some(f) = fields.get(sel).copied() {
+                            if matches!(f, Field::Runtime | Field::Device) {
+                                self.adjust_modal_selector(f, -1);
+                            }
+                        }
+                    }
+                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                        if let Some(f) = fields.get(sel).copied() {
+                            if matches!(f, Field::Runtime | Field::Device) {
+                                self.adjust_modal_selector(f, 1);
+                            }
+                        }
+                    }
                     KeyCode::Enter => {
                         if let Some(f) = fields.get(sel).copied() {
-                            if f != Field::ModelStatus {
+                            if matches!(f, Field::Runtime | Field::Device) {
+                                self.adjust_modal_selector(f, 1);
+                            } else if f != Field::ModelStatus {
                                 self.begin_edit_field(f);
                             }
                         }
@@ -1660,7 +1800,11 @@ impl Tui {
         }
         match self.rows.get(self.sel) {
             Some(Row::NewConnection) => {
-                "Add a new embedding connection (Api or Local). Enter or n opens the kind picker.".to_string()
+                if onnx_available() {
+                    "Add a new embedding connection (Api, LocalM2v or LocalOnnx). Enter or n opens the kind picker.".to_string()
+                } else {
+                    "Add a new embedding connection (Api or LocalM2v). Enter or n opens the kind picker.".to_string()
+                }
             }
             Some(Row::Connection(_)) => {
                 "e edit this connection · d delete · t test · use the < > selectors below to pick it for a scope".to_string()
@@ -2427,11 +2571,15 @@ mod tests {
             } else {
                 String::new()
             },
-            model_path: if kind == ConnectionKind::Local {
+            model_path: if kind == ConnectionKind::LocalM2v {
                 "/tmp/model.m2v".to_string()
+            } else if kind == ConnectionKind::LocalOnnx {
+                "/tmp/onnx-model".to_string()
             } else {
                 String::new()
             },
+            onnx_device: OnnxDevice::Cpu,
+            runtime: OnnxRuntime::default(),
         }
     }
 
@@ -2526,9 +2674,20 @@ mod tests {
         assert!(!text.contains("1 Lorebooks"), "{text}");
         assert!(!text.contains("2 Vector memory"), "{text}");
         assert!(
-            text.contains("Local models are user-supplied .m2v"),
+            text.contains("LocalM2v models are user-supplied .m2v"),
             "{text}"
         );
+        if onnx_available() {
+            assert!(
+                text.contains("LocalOnnx models are user-supplied ONNX"),
+                "{text}"
+            );
+        } else {
+            assert!(
+                !text.contains("LocalOnnx models are user-supplied"),
+                "{text}"
+            );
+        }
         let lines: Vec<&str> = text.lines().collect();
         let row = |needle: &str| {
             lines
@@ -2562,7 +2721,7 @@ mod tests {
     fn narrow_terminal_stacks_connections_bar_above_the_form() {
         let mut t = open_with(vec![
             conn("c1", "API", ConnectionKind::Api),
-            conn("c2", "LocalOne", ConnectionKind::Local),
+            conn("c2", "LocalOne", ConnectionKind::LocalM2v),
         ]);
         let text = screen_text_size(&mut t, 44, 18);
         assert!(text.contains("Connections"), "{text}");
@@ -2596,7 +2755,7 @@ mod tests {
     fn wide_terminal_left_column_click_selects_connection() {
         let mut t = open_with(vec![
             conn("c1", "Alpha", ConnectionKind::Api),
-            conn("c2", "Beta", ConnectionKind::Local),
+            conn("c2", "Beta", ConnectionKind::LocalM2v),
         ]);
         let _ = screen_text_size(&mut t, 120, 40);
         assert!(t.conn_rect.width > 0, "wide connections column drawn");
@@ -2616,7 +2775,7 @@ mod tests {
     fn wide_layout_selector_row_still_adjusts() {
         let mut t = open_with(vec![
             conn("c1", "Mock API", ConnectionKind::Api),
-            conn("c2", "Local", ConnectionKind::Local),
+            conn("c2", "Local", ConnectionKind::LocalM2v),
         ]);
         let _ = screen_text_size(&mut t, 100, 30);
         // Tab into the form, then walk to the Lorebooks selector.
@@ -2636,7 +2795,7 @@ mod tests {
     fn tab_switches_between_connections_and_form() {
         let mut t = open_with(vec![
             conn("c1", "Mock API", ConnectionKind::Api),
-            conn("c2", "Local", ConnectionKind::Local),
+            conn("c2", "Local", ConnectionKind::LocalM2v),
         ]);
         let _ = screen_text_size(&mut t, 120, 40);
         // The connections list has focus by default (selection starts
@@ -2834,7 +2993,7 @@ mod tests {
     fn selector_cycles_only_added_connections_without_text_edit() {
         let mut t = open_with(vec![
             conn("c1", "API", ConnectionKind::Api),
-            conn("c2", "Local", ConnectionKind::Local),
+            conn("c2", "Local", ConnectionKind::LocalM2v),
         ]);
         // Tab into the form, then down to the Lorebooks selector.
         t.on_key(key(KeyCode::Tab));
@@ -2864,7 +3023,7 @@ mod tests {
     fn vector_memory_has_its_own_selector() {
         let mut t = open_with(vec![
             conn("c1", "API", ConnectionKind::Api),
-            conn("c2", "Local", ConnectionKind::Local),
+            conn("c2", "Local", ConnectionKind::LocalM2v),
         ]);
         t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::MemConn) {
@@ -2878,7 +3037,7 @@ mod tests {
     }
 
     #[test]
-    fn new_connection_modal_picks_api_or_local_and_autoselects_first() {
+    fn new_connection_modal_picks_api_or_localm2v_and_autoselects_first() {
         let mut emb = EmbeddingConfig::default();
         emb.connections.clear();
         let mut t = Tui::with_config(&Input::default(), emb);
@@ -2887,7 +3046,12 @@ mod tests {
         let text = screen_text(&mut t);
         assert!(text.contains("New connection: kind"), "{text}");
         assert!(text.contains("  Api"), "{text}");
-        assert!(text.contains("  Local"), "{text}");
+        assert!(text.contains("  LocalM2v"), "{text}");
+        if onnx_available() {
+            assert!(text.contains("  LocalOnnx"), "{text}");
+        } else {
+            assert!(!text.contains("LocalOnnx"), "{text}");
+        }
         assert!(!text.contains("Type:"), "{text}");
         assert!(!text.contains("1 Api"), "{text}");
         assert!(!text.contains("OpenAI-compatible"), "{text}");
@@ -2899,10 +3063,10 @@ mod tests {
         t.on_key(key(KeyCode::Enter));
         assert_eq!(t.modal, Modal::EditConnection { sel: 0 });
         let text = screen_text(&mut t);
-        assert!(text.contains("Edit connection · Local"), "{text}");
+        assert!(text.contains("Edit connection · LocalM2v"), "{text}");
         assert_eq!(t.emb.connections.len(), 1);
-        assert_eq!(t.emb.connections[0].kind, ConnectionKind::Local);
-        assert_eq!(t.emb.connections[0].name, "Local");
+        assert_eq!(t.emb.connections[0].kind, ConnectionKind::LocalM2v);
+        assert_eq!(t.emb.connections[0].name, "LocalM2v");
         assert_eq!(
             t.emb.lorebooks.connection, t.emb.connections[0].id,
             "first connection selected for lorebooks"
@@ -2915,7 +3079,7 @@ mod tests {
     fn connections_group_add_delete_and_remap_referenced_scopes() {
         let mut t = open_with(vec![
             conn("c1", "API", ConnectionKind::Api),
-            conn("c2", "Local", ConnectionKind::Local),
+            conn("c2", "Local", ConnectionKind::LocalM2v),
         ]);
         assert_eq!(t.emb.memory.connection, "c1");
         t.on_key(key(KeyCode::Char('d')));
@@ -2938,7 +3102,7 @@ mod tests {
     fn connection_rows_edit_with_e_and_hide_the_hint_elsewhere() {
         let mut t = open_with(vec![
             conn("c1", "API", ConnectionKind::Api),
-            conn("c2", "Local", ConnectionKind::Local),
+            conn("c2", "Local", ConnectionKind::LocalM2v),
         ]);
         // Initial selection is the first connection row, with the edit hint.
         assert!(matches!(t.rows.get(t.sel), Some(Row::Connection(0))));
@@ -2979,7 +3143,7 @@ mod tests {
 
     #[test]
     fn local_connection_shows_path_status_and_locks_network_fields() {
-        let mut t = open_with(vec![conn("c1", "Local", ConnectionKind::Local)]);
+        let mut t = open_with(vec![conn("c1", "Local", ConnectionKind::LocalM2v)]);
         let text = screen_text(&mut t);
         assert!(
             !text.contains("Model file"),
@@ -2996,7 +3160,7 @@ mod tests {
         );
         t.on_key(key(KeyCode::Esc));
         // Tab into the form and jump to Input type: locked shows
-        // "not used by Local" and ignores Right.
+        // "not used by LocalM2v/LocalOnnx" and ignores Right.
         t.on_key(key(KeyCode::Tab));
         while t.field() != Some(Field::InputType) {
             t.on_key(key(KeyCode::Down));
@@ -3104,7 +3268,7 @@ mod tests {
         buf[..64].copy_from_slice(&hdr);
         std::fs::write(&p, buf).unwrap();
 
-        let mut c = conn("c1", "Local", ConnectionKind::Local);
+        let mut c = conn("c1", "Local", ConnectionKind::LocalM2v);
         c.model_path = p.to_string_lossy().to_string();
         let mut t = open_with(vec![c]);
         t.on_key(key(KeyCode::Char('e')));
@@ -3170,7 +3334,7 @@ mod tests {
     fn t_tests_connection_for_focused_group_and_shows_calibration() {
         let mut t = open_with(vec![
             conn("c1", "API", ConnectionKind::Api),
-            conn("c2", "Local", ConnectionKind::Local),
+            conn("c2", "Local", ConnectionKind::LocalM2v),
         ]);
         // Focus Name (connection group) -> selected sidebar connection c1.
         t.on_key(key(KeyCode::Char('t')));
@@ -3209,7 +3373,7 @@ mod tests {
         let mut bad = open_with(vec![EmbeddingConnection {
             id: "c1".into(),
             name: "Local".into(),
-            kind: ConnectionKind::Local,
+            kind: ConnectionKind::LocalM2v,
             ..EmbeddingConnection::default()
         }]);
         bad.on_key(key(KeyCode::Char('t')));
@@ -3269,5 +3433,144 @@ mod tests {
         ]);
         assert!(t.updated(Field::Name, "API").is_err());
         let _ = t.unique_name("Local");
+    }
+
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    fn write_onnx_ui_fixture() -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tarpi-embedtui-onnx-{}", uuid::Uuid::new_v4()));
+        let files: [(&str, &[u8]); 4] = [
+            (
+                "onnx/model.onnx",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/onnx/model.onnx"
+                )),
+            ),
+            (
+                "tokenizer.json",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/tokenizer.json"
+                )),
+            ),
+            (
+                "config.json",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/config.json"
+                )),
+            ),
+            (
+                "1_Pooling/config.json",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/1_Pooling/config.json"
+                )),
+            ),
+        ];
+        for (rel, bytes) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        dir
+    }
+
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    #[test]
+    fn local_onnx_connection_shows_status_and_is_selectable_from_kind_picker() {
+        let dir = write_onnx_ui_fixture();
+        let path = dir.to_string_lossy().into_owned();
+        let mut c = conn("c1", "ONNX", ConnectionKind::LocalOnnx);
+        c.model_path = path.clone();
+        let mut t = open_with(vec![c]);
+        t.on_key(key(KeyCode::Char('e')));
+        let text = screen_text(&mut t);
+        assert!(text.contains("Edit connection · ONNX"), "{text}");
+        assert!(text.contains("ready · 8 dims"), "{text}");
+        // Modal fields: Name, Model file, Runtime, Device, Status.
+        t.on_key(key(KeyCode::Down));
+        t.on_key(key(KeyCode::Down));
+        assert_eq!(t.modal, Modal::EditConnection { sel: 2 });
+        let text = screen_text(&mut t);
+        let initial_runtime = OnnxRuntime::default();
+        assert!(
+            text.contains("Runtime") && text.contains(initial_runtime.label()),
+            "{text}"
+        );
+        if cfg!(all(feature = "tract", feature = "onnx")) {
+            t.on_key(key(KeyCode::Right));
+            assert_eq!(t.emb.connections[0].runtime, OnnxRuntime::Ort);
+            let text = screen_text(&mut t);
+            assert!(text.contains("‹ ONNX Runtime ›"), "{text}");
+            t.on_key(key(KeyCode::Enter));
+            assert_eq!(t.emb.connections[0].runtime, OnnxRuntime::Tract);
+        } else {
+            t.on_key(key(KeyCode::Right));
+            assert_eq!(t.emb.connections[0].runtime, initial_runtime);
+        }
+        t.on_key(key(KeyCode::Down));
+        assert_eq!(t.modal, Modal::EditConnection { sel: 3 });
+        let text = screen_text(&mut t);
+        assert!(
+            text.contains("Device") && text.contains("‹ CPU ›"),
+            "{text}"
+        );
+        t.on_key(key(KeyCode::Right));
+        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Gpu);
+        let text = screen_text(&mut t);
+        assert!(text.contains("‹ GPU ›"), "{text}");
+        t.on_key(key(KeyCode::Enter));
+        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Cpu);
+        t.on_key(key(KeyCode::Left));
+        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Gpu);
+        t.on_key(key(KeyCode::Left));
+        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Cpu);
+        t.on_key(key(KeyCode::Esc));
+        t.on_key(key(KeyCode::Tab));
+        while t.field() != Some(Field::InputType) {
+            t.on_key(key(KeyCode::Down));
+        }
+        assert!(t.field_locked(Field::InputType));
+        assert!(t.field_locked(Field::TimeoutMs));
+
+        // '3' picks LocalOnnx directly from the new-connection modal.
+        t.focus_list = true;
+        t.sel = t.first_selectable();
+        t.on_key(key(KeyCode::Char('n')));
+        assert_eq!(t.modal, Modal::PickKind(0));
+        t.on_key(key(KeyCode::Char('3')));
+        assert_eq!(t.modal, Modal::PickKind(2));
+        t.on_key(key(KeyCode::Enter));
+        let text = screen_text(&mut t);
+        assert!(text.contains("Edit connection · LocalOnnx"), "{text}");
+        assert_eq!(
+            t.emb.connections.last().unwrap().kind,
+            ConnectionKind::LocalOnnx
+        );
+        assert_eq!(t.emb.connections.last().unwrap().name, "LocalOnnx");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(any(feature = "tract", feature = "onnx")))]
+    #[test]
+    fn default_build_hides_local_onnx_from_kind_picker() {
+        let mut emb = EmbeddingConfig::default();
+        emb.connections.clear();
+        let mut t = Tui::with_config(&Input::default(), emb);
+        t.on_key(key(KeyCode::Char('n')));
+        assert_eq!(t.modal, Modal::PickKind(0));
+        let text = screen_text(&mut t);
+        assert!(text.contains("  Api"), "{text}");
+        assert!(text.contains("  LocalM2v"), "{text}");
+        assert!(!text.contains("LocalOnnx"), "{text}");
+        // Key 3 cannot select the absent third kind; the picker stays on 0.
+        t.on_key(key(KeyCode::Char('3')));
+        assert_eq!(t.modal, Modal::PickKind(0));
+        t.on_key(key(KeyCode::Down));
+        t.on_key(key(KeyCode::Enter));
+        assert_eq!(t.emb.connections[0].kind, ConnectionKind::LocalM2v);
+        assert_eq!(t.emb.connections[0].name, "LocalM2v");
     }
 }

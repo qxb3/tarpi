@@ -1,6 +1,6 @@
 //! `tarpi m2v convert <model-dir> <output.m2v>`: convert a local Model2Vec
 //! safetensors model (`model.safetensors` + `tokenizer.json`) into an `.m2v`
-//! v1 packed static-embedding model for the Local embedding connection.
+//! v1 packed static-embedding model for the LocalM2v embedding connection.
 //!
 //! No network access happens here: the user downloads the source model files
 //! and asks tarpi to pack them.
@@ -527,7 +527,20 @@ fn load_embeddings(path: &Path) -> Result<SourceModel> {
             .or_else(|_| st.tensor("0"))
             .or_else(|_| st.tensor("embedding.weight"))
             .map_err(|_| {
-                anyhow!("embeddings tensor not found (tried embeddings, 0, embedding.weight)")
+                let transformer_like = names.iter().any(|n| {
+                    n.starts_with("embeddings.word_embeddings")
+                        || n.starts_with("encoder.layer.")
+                        || n.starts_with("bert.encoder.")
+                        || n.starts_with("model.encoder.")
+                });
+                let hint = if transformer_like {
+                    "; this looks like a full transformer model, not a static Model2Vec model — export it to ONNX and use a LocalOnnx connection instead"
+                } else {
+                    ""
+                };
+                anyhow!(
+                    "embeddings tensor not found (tried embeddings, 0, embedding.weight){hint}"
+                )
             })?;
         let shape = tensor.shape();
         if shape.len() != 2 {
@@ -613,7 +626,7 @@ fn pack(source: &SourceModel, tok: &TokenizerInfo) -> Result<(Vec<u8>, u32)> {
     }
     let dims_u32 =
         u32::try_from(dims).map_err(|_| anyhow!("unsupported embedding dimensions {dims}"))?;
-    if !crate::localembed::SUPPORTED_DIMS.contains(&dims_u32) {
+    if !crate::localm2v::SUPPORTED_DIMS.contains(&dims_u32) {
         bail!("unsupported embedding dimensions {dims} (supported: 256, 384, 512)");
     }
     let table_cap = vocab_size
@@ -759,7 +772,7 @@ fn prepare_pack(model_dir: &Path, split_camel: bool) -> Result<PreparedPack> {
     let source = load_embeddings(&model_file)?;
     if !u32::try_from(source.cols)
         .ok()
-        .is_some_and(|dims| crate::localembed::SUPPORTED_DIMS.contains(&dims))
+        .is_some_and(|dims| crate::localm2v::SUPPORTED_DIMS.contains(&dims))
     {
         bail!(
             "unsupported embedding dimensions {} (supported: 256, 384, 512)",
@@ -893,7 +906,7 @@ fn verify_one_file<const D: usize>(
         path,
         m2v::OpenOptions {
             verify_checksum: true,
-            max_tokens: crate::localembed::MAX_TOKENS,
+            max_tokens: crate::localm2v::MAX_TOKENS,
         },
     )
     .map_err(|e| anyhow!("verify open failed: {e}"))?;
@@ -1028,7 +1041,7 @@ mod tests {
         let (samples, min) = verify_parity_file(&out, &prep.source, &prep.tok).unwrap();
         assert!(samples >= 3, "samples checked: {samples}");
         assert!(min > 0.99, "parity {min}");
-        let info = crate::localembed::validate(out.to_str().unwrap()).unwrap();
+        let info = crate::localm2v::validate(out.to_str().unwrap()).unwrap();
         assert_eq!(info.dims, 256);
         // Without --force a second write must refuse and keep the file.
         let err = write_output_atomic(&out, &prep.bytes, false).unwrap_err();
@@ -1233,6 +1246,38 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("unsupported embedding dimensions 128"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transformer_safetensors_gets_localonnx_hint() {
+        let dir = fixture_dir();
+        let emb_len = 4 * 768 * 4;
+        let raw = vec![0u8; emb_len + 4];
+        let header = serde_json::json!({
+            "embeddings.word_embeddings.weight": {
+                "dtype": "F32",
+                "shape": [4, 768],
+                "data_offsets": [0, emb_len]
+            },
+            "encoder.layer.0.attention.qkv_proj.weight": {
+                "dtype": "F32",
+                "shape": [1],
+                "data_offsets": [emb_len, raw.len()]
+            }
+        });
+        let hb = serde_json::to_vec(&header).unwrap();
+        let pad = (8 - (hb.len() % 8)) % 8;
+        let mut file = Vec::new();
+        file.extend_from_slice(&((hb.len() + pad) as u64).to_le_bytes());
+        file.extend_from_slice(&hb);
+        file.extend_from_slice(&vec![b' '; pad]);
+        file.extend_from_slice(&raw);
+        let model = dir.join("transformer.safetensors");
+        std::fs::write(&model, file).unwrap();
+        let err = load_embeddings(&model).unwrap_err().to_string();
+        assert!(err.contains("embeddings tensor not found"), "{err}");
+        assert!(err.contains("LocalOnnx"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

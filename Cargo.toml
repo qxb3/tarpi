@@ -18,6 +18,11 @@ half = "2"
 m2v = "0.10"
 memmap2 = "0.9"
 safetensors = "0.5"
+tokenizers = { version = "1.0.1", default-features = false, features = ["wordpiece", "normalizers", "convert", "regex"], optional = true }
+tract-onnx = { version = "0.23.12", default-features = false, optional = true }
+tract-linalg = { version = "0.23.12", features = ["multithread-mm"], optional = true }
+tract-wgpu = { version = "0.23.12", optional = true }
+ndarray = { version = "0.17", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = { version = "0.28", features = ["event-stream"] }
@@ -42,6 +47,29 @@ ego-tree = "0.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Bundled ONNX Runtime prebuilt WebGPU/CoreML builds on supported desktop
+# targets; other targets use load-dynamic (system ONNX Runtime). All are
+# optional and only built with the `onnx` feature.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31", "webgpu"] }
+
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31", "webgpu"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "download-binaries", "tls-native", "copy-dylibs", "api-31", "coreml", "webgpu"] }
+
+[target.'cfg(not(any(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"), all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"), all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"), all(target_os = "macos", target_arch = "aarch64"))))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = ["std", "ndarray", "load-dynamic", "api-31"] }
+
+[features]
+default = []
+tract = ["dep:tokenizers", "dep:tract-onnx", "dep:tract-linalg", "dep:tract-wgpu"]
+onnx = ["dep:tokenizers", "dep:ort", "dep:ndarray"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

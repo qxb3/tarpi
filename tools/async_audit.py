@@ -68,12 +68,14 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/pathcomp.rs", "std::fs", "completion directory probes (stat-sized, measured cheap)"),
     ("src/main.rs", "std::fs", "formatting-save job backup copy (spawn_blocking section)"),
     ("src/embeddings.rs", "std::fs", "tiny embeddings.yaml config read for /embedding settings"),
-    ("src/localembed.rs", "std::fs", "local .m2v header/stat checks for UI status + blocking-worker model load (small bounded files)"),
+    ("src/localm2v.rs", "std::fs", "local .m2v header/stat checks for UI status + blocking-worker model load (small bounded files)"),
+    ("src/onnxembed.rs", "std::fs", "onnx metadata/config/stat checks for UI status + blocking-worker model/tokenizer load (small bounded files)"),
     ("src/m2vpack.rs", "std::fs", "m2v convert CLI subcommand runs synchronously before any chat loop"),
     # std::thread: the bounded worker pools themselves.
     ("src/services.rs", "std::thread", "StoreWorker threads (one per store)"),
     ("src/services/worker.rs", "std::thread", "StoreWorker threads (one per store)"),
     ("src/regexscript.rs", "std::thread", "fancy-regex pool threads (2)"),
+    ("src/onnxembed.rs", "std::thread", "available_parallelism CPU count probe only (tract/rayon builds its own bounded pool)"),
     # std::sync::Mutex: short-held shared state, never across .await.
     ("src/connect.rs", "std::sync::Mutex", "pending-request map (D10, insert/remove only) + JoinSet registry"),
     ("src/chatstore.rs", "std::sync::Mutex", "SEEN hash map (short sections)"),
@@ -86,7 +88,8 @@ ALLOW: list[tuple[str, str, str]] = [
     ("src/preset.rs", "std::sync::Mutex", "preset list metadata-fingerprint cache (lock dropped before reload)"),
     ("src/sysprompt.rs", "std::sync::Mutex", "load_all (size, mtime) cache (lock dropped before reload)"),
     ("src/embeddings.rs", "std::sync::Mutex", "embedding vector cache (short sections, never across await)"),
-    ("src/localembed.rs", "std::sync::Mutex", "local model/validation metadata caches (short sections, lock dropped before model open/IO)"),
+    ("src/localm2v.rs", "std::sync::Mutex", "local model/validation metadata caches (short sections, lock dropped before model open/IO)"),
+    ("src/onnxembed.rs", "std::sync::Mutex", "onnx model metadata cache (short sections, lock dropped before model/tokenizer IO)"),
     # std::sync::mpsc: the two bounded worker pools' queues, plus the
     # bounded pipe drains of the blocking git exec.
     ("src/services.rs", "std::sync::mpsc", "StoreWorker job queues"),

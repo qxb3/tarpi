@@ -1,4 +1,4 @@
-//! Embedding connections (Api HTTP endpoints or Local Model2Vec `.m2v` files)
+//! Embedding connections (Api HTTP endpoints, LocalM2v `.m2v` files, or LocalOnnx ONNX models)
 //! for semantic lorebook matching and vector memory.
 //!
 //! Connections are independent of the chat connection: lorebook entries keep their
@@ -101,14 +101,86 @@ pub enum ConnectionKind {
     #[default]
     Api,
     /// A local Model2Vec `.m2v` file supplied by the user.
-    Local,
+    #[serde(rename = "local_m2v", alias = "local")]
+    LocalM2v,
+    /// A local ONNX transformer model supplied by the user.
+    #[serde(rename = "local_onnx")]
+    LocalOnnx,
 }
 
 impl ConnectionKind {
     pub fn label(self) -> &'static str {
         match self {
             ConnectionKind::Api => "Api",
-            ConnectionKind::Local => "Local",
+            ConnectionKind::LocalM2v => "LocalM2v",
+            ConnectionKind::LocalOnnx => "LocalOnnx",
+        }
+    }
+
+    /// True for either local file-backed backend (no HTTP request).
+    pub fn is_local(self) -> bool {
+        matches!(self, ConnectionKind::LocalM2v | ConnectionKind::LocalOnnx)
+    }
+}
+
+/// Compute device for a LocalOnnx connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnnxDevice {
+    /// CPU kernels.
+    #[default]
+    Cpu,
+    /// WebGPU (Vulkan / Metal / Direct3D 12).
+    Gpu,
+}
+
+impl OnnxDevice {
+    pub fn label(self) -> &'static str {
+        match self {
+            OnnxDevice::Cpu => "CPU",
+            OnnxDevice::Gpu => "GPU",
+        }
+    }
+}
+
+/// Inference engine for a LocalOnnx connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnnxRuntime {
+    Tract,
+    #[serde(rename = "ort")]
+    Ort,
+}
+
+impl Default for OnnxRuntime {
+    fn default() -> Self {
+        if cfg!(feature = "tract") || !cfg!(feature = "onnx") {
+            OnnxRuntime::Tract
+        } else {
+            OnnxRuntime::Ort
+        }
+    }
+}
+
+impl OnnxRuntime {
+    pub fn label(self) -> &'static str {
+        match self {
+            OnnxRuntime::Tract => "Tract",
+            OnnxRuntime::Ort => "ONNX Runtime",
+        }
+    }
+
+    pub fn supported(self) -> bool {
+        match self {
+            OnnxRuntime::Tract => cfg!(feature = "tract"),
+            OnnxRuntime::Ort => cfg!(feature = "onnx"),
+        }
+    }
+
+    pub fn gpu_supported(self) -> bool {
+        match self {
+            OnnxRuntime::Tract => cfg!(feature = "tract"),
+            OnnxRuntime::Ort => cfg!(feature = "onnx") && cfg!(ort_webgpu),
         }
     }
 }
@@ -131,8 +203,15 @@ pub struct EmbeddingConnection {
     pub api_key: String,
     /// Model name sent to the server (Api).
     pub model: String,
-    /// Path to a user-supplied `.m2v` model file (Local).
+    /// Path to a user-supplied `.m2v` file (LocalM2v) or ONNX model
+    /// file/directory (LocalOnnx).
     pub model_path: String,
+    /// Compute device for LocalOnnx connections (CPU or GPU).
+    #[serde(default)]
+    pub onnx_device: OnnxDevice,
+    /// Inference runtime for LocalOnnx connections (tract or ONNX Runtime).
+    #[serde(default)]
+    pub runtime: OnnxRuntime,
 }
 
 impl Default for EmbeddingConnection {
@@ -145,6 +224,8 @@ impl Default for EmbeddingConnection {
             api_key: String::new(),
             model: String::new(),
             model_path: String::new(),
+            onnx_device: OnnxDevice::Cpu,
+            runtime: OnnxRuntime::Tract,
         }
     }
 }
@@ -157,7 +238,9 @@ impl EmbeddingConnection {
     pub fn configured(&self) -> bool {
         match self.kind {
             ConnectionKind::Api => !self.url.trim().is_empty() && !self.model.trim().is_empty(),
-            ConnectionKind::Local => !self.model_path.trim().is_empty(),
+            ConnectionKind::LocalM2v | ConnectionKind::LocalOnnx => {
+                !self.model_path.trim().is_empty()
+            }
         }
     }
 }
@@ -309,7 +392,8 @@ impl EmbeddingConfig {
         format!(
             "# Embedding connections and setup. Managed by the /embedding window (/embed).\n\
              # Api connections talk to an OpenAI-compatible /v1/embeddings server;\n\
-             # Local connections use a user-supplied Model2Vec .m2v file.\n{body}"
+             # LocalM2v connections use a user-supplied Model2Vec .m2v file;\n\
+             # LocalOnnx connections use a user-supplied ONNX model directory.\n{body}"
         )
     }
 }
@@ -377,6 +461,8 @@ impl LegacyEmbeddingConfig {
                 api_key: self.api_key.clone(),
                 model: self.model.clone(),
                 model_path: String::new(),
+                onnx_device: OnnxDevice::Cpu,
+                runtime: OnnxRuntime::Tract,
             });
         }
         let lore_id = connections
@@ -402,6 +488,8 @@ impl LegacyEmbeddingConfig {
                         api_key: self.memory_api_key,
                         model: self.memory_model,
                         model_path: String::new(),
+                        onnx_device: OnnxDevice::Cpu,
+                        runtime: OnnxRuntime::Tract,
                     });
                     memory_id = "c2".to_string();
                 }
@@ -599,7 +687,7 @@ fn role_prefix_for(
 ) -> String {
     match cfg.lorebooks.prefix_mode {
         PrefixMode::Auto => {
-            if kind == ConnectionKind::Local {
+            if kind.is_local() {
                 return String::new();
             }
             let (q, e) = auto_prefixes(model);
@@ -623,7 +711,7 @@ fn role_input_type_for(
     model: &str,
     role: EmbedRole,
 ) -> Option<&'static str> {
-    if conn.is_some_and(|c| c.kind == ConnectionKind::Local) {
+    if conn.is_some_and(|c| c.kind.is_local()) {
         return None;
     }
     if cfg.lorebooks.input_type == InputTypeMode::Off {
@@ -686,6 +774,32 @@ struct CacheKey {
     text: u64,
 }
 
+/// A resolved local embedding model handle, either Model2Vec `.m2v` or ONNX.
+#[derive(Clone)]
+enum LocalHandle {
+    M2v(crate::localm2v::ModelHandle),
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    Onnx(crate::onnxembed::ModelHandle),
+}
+
+impl LocalHandle {
+    fn version(&self) -> u64 {
+        match self {
+            LocalHandle::M2v(h) => h.version(),
+            #[cfg(any(feature = "tract", feature = "onnx"))]
+            LocalHandle::Onnx(h) => h.version(),
+        }
+    }
+
+    fn canonical_path(&self) -> &std::path::Path {
+        match self {
+            LocalHandle::M2v(h) => h.canonical_path(),
+            #[cfg(any(feature = "tract", feature = "onnx"))]
+            LocalHandle::Onnx(h) => h.canonical_path(),
+        }
+    }
+}
+
 /// Precomputed endpoint/prefix/input-type/cache scope for one embedding role.
 /// Building this once per batch avoids parsing the URL and allocating prefix
 /// and endpoint strings for every entry chunk.
@@ -698,7 +812,7 @@ struct RoleSpec {
     prefix: String,
     input_type: Option<&'static str>,
     scope: CacheKey,
-    local_handle: Option<crate::localembed::ModelHandle>,
+    local_handle: Option<LocalHandle>,
 }
 
 impl RoleSpec {
@@ -711,7 +825,7 @@ impl RoleSpec {
         cfg: &EmbeddingConfig,
         target: EmbedTarget,
         role: EmbedRole,
-        local: Option<&crate::localembed::ModelHandle>,
+        local: Option<&LocalHandle>,
     ) -> RoleSpec {
         let conn = cfg.scope_connection(target);
         let kind = conn.map(|c| c.kind).unwrap_or(ConnectionKind::Api);
@@ -726,9 +840,17 @@ impl RoleSpec {
             .unwrap_or("");
         let model = conn.map(|c| c.model.as_str()).unwrap_or("");
         let model_path = conn
-            .filter(|c| c.kind == ConnectionKind::Local)
+            .filter(|c| c.kind.is_local())
             .map(|c| c.model_path.clone())
             .unwrap_or_default();
+        let device_label = conn
+            .filter(|c| c.kind == ConnectionKind::LocalOnnx)
+            .map(|c| c.onnx_device.label())
+            .unwrap_or("");
+        let runtime_label = conn
+            .filter(|c| c.kind == ConnectionKind::LocalOnnx)
+            .map(|c| c.runtime.label())
+            .unwrap_or("");
         let timeout_ms = match target {
             EmbedTarget::Lorebooks => cfg.lorebooks.timeout_ms,
             EmbedTarget::Memory => cfg.memory.timeout_ms,
@@ -745,7 +867,7 @@ impl RoleSpec {
         let canonical_path = local
             .map(|h| h.canonical_path().to_string_lossy().into_owned())
             .unwrap_or_default();
-        let endpoint_or_path = if kind == ConnectionKind::Local {
+        let endpoint_or_path = if kind.is_local() {
             if canonical_path.is_empty() {
                 model_path.as_str()
             } else {
@@ -764,6 +886,8 @@ impl RoleSpec {
             input_type.unwrap_or(""),
             prefix.as_str(),
             local_version.as_str(),
+            device_label,
+            runtime_label,
         ];
         let scope = CacheKey {
             scope: hash_parts(&parts, FNV_OFFSET),
@@ -791,15 +915,60 @@ impl RoleSpec {
     }
 }
 
+#[cfg(any(feature = "tract", feature = "onnx"))]
+async fn resolve_local_handle(c: &EmbeddingConnection) -> Result<LocalHandle, String> {
+    match c.kind {
+        ConnectionKind::LocalM2v => Ok(LocalHandle::M2v(
+            crate::localm2v::resolve(&c.model_path).await?,
+        )),
+        ConnectionKind::LocalOnnx => Ok(LocalHandle::Onnx(
+            crate::onnxembed::resolve(&c.model_path, c.onnx_device, c.runtime).await?,
+        )),
+        ConnectionKind::Api => Err("not a local embedding connection".to_string()),
+    }
+}
+
+#[cfg(not(any(feature = "tract", feature = "onnx")))]
+async fn resolve_local_handle(c: &EmbeddingConnection) -> Result<LocalHandle, String> {
+    match c.kind {
+        ConnectionKind::LocalM2v => Ok(LocalHandle::M2v(
+            crate::localm2v::resolve(&c.model_path).await?,
+        )),
+        ConnectionKind::LocalOnnx => Err(
+            "LocalOnnx is not available in this build (rebuild with --features tract or --features onnx)"
+                .to_string(),
+        ),
+        ConnectionKind::Api => Err("not a local embedding connection".to_string()),
+    }
+}
+
+/// Metadata-only validation for LocalOnnx, used by the `/embedding` UI.
+pub fn validate_onnx_model(
+    path: &str,
+    device: OnnxDevice,
+    runtime: OnnxRuntime,
+) -> Result<(usize, u64), String> {
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    {
+        crate::onnxembed::validate(path, device, runtime).map(|i| (i.dims, i.size))
+    }
+    #[cfg(not(any(feature = "tract", feature = "onnx")))]
+    {
+        let _ = (path, device, runtime);
+        Err(
+            "LocalOnnx is not available in this build (rebuild with --features tract or --features onnx)"
+                .to_string(),
+        )
+    }
+}
+
 async fn role_spec(
     cfg: &EmbeddingConfig,
     target: EmbedTarget,
     role: EmbedRole,
 ) -> Result<RoleSpec, String> {
     let local = match cfg.scope_connection(target) {
-        Some(c) if c.kind == ConnectionKind::Local => {
-            Some(crate::localembed::resolve(&c.model_path).await?)
-        }
+        Some(c) if c.kind.is_local() => Some(resolve_local_handle(c).await?),
         _ => None,
     };
     Ok(RoleSpec::build(cfg, target, role, local.as_ref()))
@@ -1283,7 +1452,7 @@ pub async fn calibrate(
                 return Err("set model first".to_string());
             }
         }
-        ConnectionKind::Local => {
+        ConnectionKind::LocalM2v | ConnectionKind::LocalOnnx => {
             if conn.model_path.trim().is_empty() {
                 return Err("set model file first".to_string());
             }
@@ -1788,21 +1957,22 @@ async fn embed_cached(
         }
     }
     if !miss_texts.is_empty() {
-        let vectors: Vec<Arc<[f32]>> = if spec.kind == ConnectionKind::Local {
+        let vectors: Vec<Arc<[f32]>> = if spec.kind.is_local() {
             let handle = spec
                 .local_handle
                 .clone()
                 .ok_or_else(|| "local model not resolved".to_string())?;
-            if spec.prefix.is_empty() {
-                handle.embed_arcs(&miss_texts)
-            } else {
-                let prepared: Vec<Cow<'_, str>> = miss_texts
-                    .iter()
-                    .map(|text| Cow::Owned(format!("{}{}", spec.prefix, text)))
-                    .collect();
-                let refs: Vec<&str> = prepared.iter().map(Cow::as_ref).collect();
-                handle.embed_arcs(&refs)
-            }
+            let prepared: Vec<String> = miss_texts
+                .iter()
+                .map(|text| {
+                    if spec.prefix.is_empty() {
+                        (*text).to_string()
+                    } else {
+                        format!("{}{}", spec.prefix, text)
+                    }
+                })
+                .collect();
+            local_embed_arcs(handle, prepared).await?
         } else {
             let got = embed_texts_spec(http, &spec, &miss_texts).await?;
             got.into_iter()
@@ -1829,6 +1999,38 @@ async fn embed_cached(
         .collect::<Result<Vec<_>, _>>()
 }
 
+async fn local_embed_arcs(
+    handle: LocalHandle,
+    texts: Vec<String>,
+) -> Result<Vec<Arc<[f32]>>, String> {
+    tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        match handle {
+            LocalHandle::M2v(h) => Ok(h.embed_arcs(&refs)),
+            #[cfg(any(feature = "tract", feature = "onnx"))]
+            LocalHandle::Onnx(h) => h.embed_arcs(&refs),
+        }
+    })
+    .await
+    .map_err(|e| format!("local embedding task: {e}"))?
+}
+
+async fn local_embed_vecs(
+    handle: LocalHandle,
+    texts: Vec<String>,
+) -> Result<Vec<Vec<f32>>, String> {
+    tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        match handle {
+            LocalHandle::M2v(h) => Ok(h.embed_vecs(&refs)),
+            #[cfg(any(feature = "tract", feature = "onnx"))]
+            LocalHandle::Onnx(h) => h.embed_vecs(&refs),
+        }
+    })
+    .await
+    .map_err(|e| format!("local embedding task: {e}"))?
+}
+
 /// Send texts to the configured endpoint using a precomputed role spec: apply
 /// the role prefix and optional `input_type`, then parse the returned vectors.
 async fn embed_texts_spec(
@@ -1849,13 +2051,13 @@ async fn embed_texts_spec(
             }
         })
         .collect();
-    if spec.kind == ConnectionKind::Local {
+    if spec.kind.is_local() {
         let handle = spec
             .local_handle
             .clone()
             .ok_or_else(|| "local model not resolved".to_string())?;
-        let refs: Vec<&str> = prepared.iter().map(Cow::as_ref).collect();
-        return Ok(handle.embed_vecs(&refs));
+        let texts: Vec<String> = prepared.iter().map(|s| s.as_ref().to_string()).collect();
+        return local_embed_vecs(handle, texts).await;
     }
     let timeout = Duration::from_millis(spec.timeout_ms.clamp(100, 120_000));
     let mut out = Vec::with_capacity(prepared.len());
@@ -2019,6 +2221,8 @@ mod tests {
             api_key: key.to_string(),
             model: model.to_string(),
             model_path: String::new(),
+            onnx_device: OnnxDevice::Cpu,
+            runtime: OnnxRuntime::Tract,
         }
     }
 
@@ -2026,12 +2230,69 @@ mod tests {
         EmbeddingConnection {
             id: id.to_string(),
             name: name.to_string(),
-            kind: ConnectionKind::Local,
+            kind: ConnectionKind::LocalM2v,
             url: String::new(),
             api_key: String::new(),
             model: String::new(),
             model_path: path.to_string(),
+            onnx_device: OnnxDevice::Cpu,
+            runtime: OnnxRuntime::Tract,
         }
+    }
+
+    fn onnx_conn(id: &str, name: &str, path: &str) -> EmbeddingConnection {
+        EmbeddingConnection {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: ConnectionKind::LocalOnnx,
+            url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            model_path: path.to_string(),
+            onnx_device: OnnxDevice::Cpu,
+            runtime: OnnxRuntime::Tract,
+        }
+    }
+
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    fn write_onnx_fixture() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tarpi-embed-onnx-{}", uuid::Uuid::new_v4()));
+        let files: [(&str, &[u8]); 4] = [
+            (
+                "onnx/model.onnx",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/onnx/model.onnx"
+                )),
+            ),
+            (
+                "tokenizer.json",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/tokenizer.json"
+                )),
+            ),
+            (
+                "config.json",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/config.json"
+                )),
+            ),
+            (
+                "1_Pooling/config.json",
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/onnx-tiny/1_Pooling/config.json"
+                )),
+            ),
+        ];
+        for (rel, bytes) in files {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        dir
     }
 
     fn api_config(url: &str, model: &str) -> EmbeddingConfig {
@@ -3157,7 +3418,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_connection_calibrates_and_embeds_without_network() {
-        use crate::localembed::write_test_model;
+        use crate::localm2v::write_test_model;
         let dir = std::env::temp_dir().join(format!("tarpi-embed-local-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tiny.m2v");
@@ -3195,14 +3456,16 @@ mod tests {
         assert_ne!(spec_a.scope, spec_b.scope);
         // Two path spellings of the same model file share one cache scope.
         let alias = dir.join(".").join("tiny.m2v");
-        let h1 = crate::localembed::resolve(path.to_str().unwrap())
+        let h1 = crate::localm2v::resolve(path.to_str().unwrap())
             .await
             .unwrap();
-        let h2 = crate::localembed::resolve(alias.to_str().unwrap())
+        let h2 = crate::localm2v::resolve(alias.to_str().unwrap())
             .await
             .unwrap();
         let mut alias_cfg = cfg.clone();
         alias_cfg.connections[0].model_path = alias.to_string_lossy().into_owned();
+        let h1 = LocalHandle::M2v(h1);
+        let h2 = LocalHandle::M2v(h2);
         let base = RoleSpec::build(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query, Some(&h1));
         let aliased = RoleSpec::build(
             &alias_cfg,
@@ -3271,10 +3534,171 @@ mod tests {
         assert_eq!(lore.input_type, Some("search_query"));
         assert_eq!(lore.endpoint, "https://openrouter.ai/api/v1/embeddings");
         let mem = RoleSpec::new(&cfg, EmbedTarget::Memory, EmbedRole::Query);
-        assert_eq!(mem.kind, ConnectionKind::Local);
+        assert_eq!(mem.kind, ConnectionKind::LocalM2v);
         assert_eq!(mem.input_type, None);
         assert_eq!(mem.endpoint, "");
         assert_eq!(mem.prefix, "");
         assert_ne!(lore.scope, mem.scope);
+    }
+
+    #[test]
+    fn connection_kind_serialization_keeps_old_local_alias_and_names_new_kinds() {
+        let old: EmbeddingConnection =
+            serde_yaml::from_str("id: c1\nname: Old\nkind: local\nmodel_path: /tmp/m.m2v\n")
+                .unwrap();
+        assert_eq!(old.kind, ConnectionKind::LocalM2v);
+        assert_eq!(old.onnx_device, OnnxDevice::Cpu);
+
+        let mut cfg = EmbeddingConfig::default();
+        let mut onnx = onnx_conn("c2", "ONNX", "/tmp/onnx-model");
+        onnx.onnx_device = OnnxDevice::Gpu;
+        onnx.runtime = OnnxRuntime::Ort;
+        cfg.connections = vec![local_conn("c1", "M2V", "/tmp/m.m2v"), onnx];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.memory.connection = "c2".into();
+        let yaml = serde_yaml::to_string(&cfg).unwrap();
+        assert!(yaml.contains("kind: local_m2v"), "{yaml}");
+        assert!(yaml.contains("kind: local_onnx"), "{yaml}");
+        assert!(yaml.contains("onnx_device: gpu"), "{yaml}");
+        assert!(yaml.contains("runtime: ort"), "{yaml}");
+        let round: EmbeddingConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(round, cfg);
+        assert_eq!(ConnectionKind::LocalM2v.label(), "LocalM2v");
+        assert_eq!(ConnectionKind::LocalOnnx.label(), "LocalOnnx");
+        assert!(ConnectionKind::LocalM2v.is_local());
+        assert!(ConnectionKind::LocalOnnx.is_local());
+        assert!(!ConnectionKind::Api.is_local());
+    }
+
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    #[tokio::test]
+    async fn local_onnx_connection_embeds_without_http_and_uses_auto_no_prefix() {
+        let dir = write_onnx_fixture();
+        let model_path = dir.to_string_lossy().into_owned();
+        let mut cfg = EmbeddingConfig::default();
+        let mut conn = onnx_conn("c1", "ONNX", &model_path);
+        conn.runtime = test_onnx_runtime();
+        cfg.connections = vec![conn];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.memory.connection = "c1".into();
+        cfg.lorebooks.enabled = true;
+        cfg.lorebooks.prefix_mode = PrefixMode::Auto;
+        cfg.lorebooks.input_type = InputTypeMode::Auto;
+        assert!(cfg.ready());
+        assert!(cfg.memory_ready());
+
+        let spec = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
+        assert_eq!(spec.kind, ConnectionKind::LocalOnnx);
+        assert_eq!(spec.prefix, "");
+        assert_eq!(spec.input_type, None);
+        assert_eq!(spec.endpoint, "");
+
+        let http = reqwest::Client::new();
+        let cache = EmbeddingCache::default();
+        let vecs = embed_cached(
+            &http,
+            &cache,
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            &["dragon".to_string(), "dragon silver accordion".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(vecs.len(), 2);
+        assert_eq!(vecs[0].len(), 8);
+        let dot: f32 = vecs[0].iter().zip(vecs[1].iter()).map(|(a, b)| a * b).sum();
+        assert!(dot > 0.5, "semantic cosine {dot}");
+        let norm: f32 = vecs[0].iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-4, "norm {norm}");
+
+        // A second call is served by the in-memory cache.
+        let again = embed_cached(
+            &http,
+            &cache,
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            &["dragon".to_string()],
+        )
+        .await
+        .unwrap();
+        assert!(Arc::ptr_eq(&vecs[0], &again[0]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    #[tokio::test]
+    async fn local_onnx_missing_path_errors_with_onnx_message() {
+        let mut cfg = EmbeddingConfig::default();
+        let mut conn = onnx_conn("c1", "ONNX", "/definitely/missing/onnx-model");
+        conn.runtime = test_onnx_runtime();
+        cfg.connections = vec![conn];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.lorebooks.enabled = true;
+        assert!(cfg.ready());
+        let err = embed_cached(
+            &reqwest::Client::new(),
+            &EmbeddingCache::default(),
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            &["hello".to_string()],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("onnx embedding model"), "{err}");
+        cfg.connections[0].model_path.clear();
+        assert!(!cfg.ready());
+        assert!(!cfg.memory_ready());
+    }
+
+    #[test]
+    fn onnx_device_and_runtime_change_role_cache_scope() {
+        let mut cpu = EmbeddingConfig::default();
+        cpu.connections = vec![onnx_conn("c1", "ONNX", "/tmp/onnx-model")];
+        cpu.lorebooks.connection = "c1".into();
+        let mut gpu = cpu.clone();
+        gpu.connections[0].onnx_device = OnnxDevice::Gpu;
+        let mut ort = cpu.clone();
+        ort.connections[0].runtime = OnnxRuntime::Ort;
+        let cpu_spec = RoleSpec::new(&cpu, EmbedTarget::Lorebooks, EmbedRole::Query);
+        let gpu_spec = RoleSpec::new(&gpu, EmbedTarget::Lorebooks, EmbedRole::Query);
+        let ort_spec = RoleSpec::new(&ort, EmbedTarget::Lorebooks, EmbedRole::Query);
+        assert_ne!(cpu_spec.scope, gpu_spec.scope);
+        assert_ne!(cpu_spec.scope, ort_spec.scope);
+        assert_eq!(cpu_spec.prefix, "");
+        assert_eq!(gpu_spec.prefix, "");
+        assert_eq!(ort_spec.prefix, "");
+    }
+
+    #[cfg(any(feature = "tract", feature = "onnx"))]
+    fn test_onnx_runtime() -> OnnxRuntime {
+        if cfg!(feature = "tract") {
+            OnnxRuntime::Tract
+        } else {
+            OnnxRuntime::Ort
+        }
+    }
+
+    #[cfg(not(any(feature = "tract", feature = "onnx")))]
+    #[tokio::test]
+    async fn local_onnx_is_unavailable_without_runtime_features() {
+        let mut cfg = EmbeddingConfig::default();
+        cfg.connections = vec![onnx_conn("c1", "ONNX", "/tmp/onnx-model")];
+        cfg.lorebooks.connection = "c1".into();
+        cfg.lorebooks.enabled = true;
+        let err = embed_cached(
+            &reqwest::Client::new(),
+            &EmbeddingCache::default(),
+            &cfg,
+            EmbedTarget::Lorebooks,
+            EmbedRole::Query,
+            &["hello".to_string()],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("not available in this build"), "{err}");
     }
 }

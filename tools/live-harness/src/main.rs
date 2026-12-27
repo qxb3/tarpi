@@ -327,8 +327,15 @@ fn main() {
     }
     println!("running {} scenario(s): {}", names.len(), names.join(", "));
     if !cli.no_build {
-        let status = std::process::Command::new("cargo")
-            .args(["build"])
+        let mut build = std::process::Command::new("cargo");
+        build.arg("build");
+        if let Ok(features) = std::env::var("TARPI_LIVE_FEATURES") {
+            let features = features.trim();
+            if !features.is_empty() {
+                build.args(["--features", features]);
+            }
+        }
+        let status = build
             .current_dir(fixture::root())
             .status()
             .expect("cargo build");

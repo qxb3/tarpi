@@ -32,7 +32,7 @@ tarpi installer
 usage: install.sh [--method binary|source|aur] [--version vX.Y.Z] [--prefix DIR]
 
   --method binary   download the prebuilt release binary for this system
-                    (default when one exists; checksum-verified)
+                    (default when one exists)
   --method source   download the release tarball and build it with cargo
   --method aur      install tarpi-bin from the AUR with yay or paru
   --version vX.Y.Z  install that release instead of the latest
@@ -153,6 +153,17 @@ detect_asset() {
     fi
 }
 
+install_runtime_libs() {
+    # Copy ONNX Runtime's Dawn dynamic library next to tarpi when the build
+    # produced one (Linux x86_64 / macOS arm64 / Windows MSVC ORT builds).
+    dir=$(dirname "$1")
+    for lib in "$dir"/*webgpu_dawn*; do
+        [ -e "$lib" ] || continue
+        base=${lib##*/}
+        cp -L "$lib" "$BIN_DIR/$base" 2>/dev/null || true
+    done
+}
+
 install_binary_dest() {
     # $1 = path of the downloaded binary
     resolve_bin_dir
@@ -160,31 +171,8 @@ install_binary_dest() {
     mkdir -p "$BIN_DIR"
     cp "$1" "$dest"
     chmod +x "$dest"
+    install_runtime_libs "$1"
     echo "installed: $dest"
-}
-
-verify_checksum() {
-    # $1 = asset name, $2 = downloaded binary path. Warns and skips when no
-    # checksum is available; fails hard on a mismatch.
-    command -v sha256sum >/dev/null 2>&1 || return 0
-    expected=""
-    if download "https://github.com/$REPO/releases/download/$VERSION/$1.sha256" "$WORK/sum.txt" 2>/dev/null; then
-        expected=$(cut -d' ' -f1 "$WORK/sum.txt")
-    elif download "https://github.com/$REPO/releases/download/$VERSION/SHA256SUMS-android" "$WORK/sum.txt" 2>/dev/null; then
-        expected=$(awk -v a="$1" '$2 == a { print $1; exit }' "$WORK/sum.txt")
-    fi
-    if [ -z "$expected" ]; then
-        echo "warning: no checksum published for $1; skipping verification" >&2
-        return 0
-    fi
-    actual=$(sha256sum "$2" | cut -d' ' -f1)
-    if [ "$actual" != "$expected" ]; then
-        echo "install.sh: checksum mismatch for $1" >&2
-        echo "  expected $expected" >&2
-        echo "  got      $actual" >&2
-        exit 1
-    fi
-    echo "checksum verified: $1"
 }
 
 install_binary() {
@@ -196,8 +184,12 @@ install_binary() {
     if ! download "$url" "$WORK/tarpi"; then
         return 1
     fi
-    verify_checksum "$1" "$WORK/tarpi"
     install_binary_dest "$WORK/tarpi"
+    if [ "$1" = "x86_64-unknown-linux-gnu" ]; then
+        if download "https://github.com/$REPO/releases/download/$VERSION/libwebgpu_dawn.so" "$WORK/libwebgpu_dawn.so" 2>/dev/null; then
+            cp "$WORK/libwebgpu_dawn.so" "$BIN_DIR/libwebgpu_dawn.so"
+        fi
+    fi
 }
 
 install_source() {

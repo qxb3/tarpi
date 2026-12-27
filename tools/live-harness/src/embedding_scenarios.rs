@@ -137,6 +137,22 @@ fn read_file(cfg: &Path, name: &str) -> String {
     std::fs::read_to_string(cfg.join(name)).unwrap_or_default()
 }
 
+fn live_features() -> String {
+    std::env::var("TARPI_LIVE_FEATURES")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn feature_enabled(name: &str) -> bool {
+    live_features()
+        .split([',', ' ', '+'])
+        .any(|f| f.trim() == name)
+}
+
+fn onnx_kind_enabled() -> bool {
+    feature_enabled("tract") || feature_enabled("onnx")
+}
+
 /// Write a tiny valid 256-d `.m2v` fixture. Topic words are on separate axes:
 /// "dragon", "silver", "accordion" on axis 0; "noodle", "rain" on axis 1;
 /// "sister" on axis 2.
@@ -341,7 +357,7 @@ fn embedding_yaml(
     if let Some(path) = local_path {
         let id = if server.is_some() { "c2" } else { "c1" };
         yaml.push_str(&format!(
-            "  - id: {id}\n    name: Local\n    kind: local\n    model_path: \"{}\"\n",
+            "  - id: {id}\n    name: LocalM2v\n    kind: local_m2v\n    model_path: \"{}\"\n",
             path.display()
         ));
     }
@@ -408,6 +424,106 @@ fn seed_local_semantic(cfg: &Path, local_only: bool, with_server: Option<u16>) {
         "mes": "dragon",
         "extra": {},
     }));
+    std::fs::write(
+        &p,
+        format!(
+            "{}\n",
+            lines
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    )
+    .unwrap();
+}
+
+/// Write the tiny deterministic ONNX embedding fixture used by live tests.
+/// Layout mirrors a Hugging Face export: model/onnx/model.onnx plus tokenizer,
+/// config and 1_Pooling/config.json one level up.
+fn write_onnx_tiny_model(dir: &Path) {
+    let files: [(&str, &[u8]); 4] = [
+        (
+            "onnx/model.onnx",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/onnx-tiny/onnx/model.onnx"
+            )),
+        ),
+        (
+            "tokenizer.json",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/onnx-tiny/tokenizer.json"
+            )),
+        ),
+        (
+            "config.json",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/onnx-tiny/config.json"
+            )),
+        ),
+        (
+            "1_Pooling/config.json",
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/onnx-tiny/1_Pooling/config.json"
+            )),
+        ),
+    ];
+    for (rel, bytes) in files {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+}
+
+fn seed_local_onnx(cfg: &Path) {
+    let model_dir = cfg.join("models/tiny-onnx");
+    write_onnx_tiny_model(&model_dir);
+    let book = json!({
+        "name": "Onnx Semantic Lore",
+        "entries": [{
+            "comment": "Onnx rain lore", "enabled": true, "keys": [],
+            "content": "SEMANTIC-ONNX-42: silver accordion dragon at the noodle stall.",
+            "insertion_order": 10, "position": "before_char",
+            "extensions": {"position": 0, "depth": 4, "role": 0},
+        }],
+        "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}},
+    });
+    std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+    std::fs::write(
+        cfg.join("lorebooks/onnx.json"),
+        serde_json::to_string(&book).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        cfg.join("embeddings.yaml"),
+        format!(
+            "connections:\n  - id: c1\n    name: TinyONNX\n    kind: local_onnx\n    model_path: \"{}\"\nlorebooks:\n  enabled: true\n  connection: c1\n  query_mode: latest\n  prefix_mode: auto\n  input_type: auto\n  min_score: 10\n  margin: 0\n  results: 1\n  timeout_ms: 5000\nmemory:\n  enabled: true\n  connection: c1\n  timeout_ms: 5000\n",
+            model_dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        cfg.join("vector-memory.yaml"),
+        "enabled: true\nresults: 1\nrecent: 2\nmin_score: 30\ndepth: 4\nrole: system\ntemplate: \"EMBED-MEMORY {{result}}\"\n",
+    )
+    .unwrap();
+    let p = cfg.join("chats/Tarpi/Tarpi01.jsonl");
+    let mut lines: Vec<Value> = std::fs::read_to_string(&p)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    if lines.len() >= 5 {
+        lines[1]["mes"] = json!("Hello there.");
+        lines[2]["mes"] = json!("Good evening.");
+        lines[3]["mes"] = json!("The silver accordion dragon danced at dawn over the harbour.");
+        lines[4]["mes"] = json!("Nice weather.");
+    }
     std::fs::write(
         &p,
         format!(
@@ -579,19 +695,25 @@ pub fn sc_embedding_connections_ui() {
         s.wait_for("New connection: kind", "new connection modal"),
         "n opens the Api/Local kind picker",
     );
+    let kind_list = if onnx_kind_enabled() {
+        "Api/LocalM2v/LocalOnnx"
+    } else {
+        "Api/LocalM2v"
+    };
     check(
         wait_until(Duration::from_secs(3), || {
             let t = s.text();
             t.contains("New connection: kind")
                 && t.contains("  Api")
-                && t.contains("  Local")
+                && t.contains("  LocalM2v")
+                && (t.contains("  LocalOnnx") == onnx_kind_enabled())
                 && !t.contains("Type:")
                 && !t.contains("OpenAI-compatible")
                 && !t.contains("Model2Vec")
                 && !t.contains("Enter add")
                 && !t.contains("Esc cancel")
         }),
-        "kind picker is a plain highlighted Api/Local list like /api",
+        &format!("kind picker is a plain highlighted {kind_list} list like /api"),
     );
     check(
         selected_line(&s).is_some_and(|l| l.contains("Api")),
@@ -600,31 +722,31 @@ pub fn sc_embedding_connections_ui() {
     s.key("Down");
     check(
         wait_until(Duration::from_secs(3), || {
-            selected_line(&s).is_some_and(|l| l.contains("Local"))
+            selected_line(&s).is_some_and(|l| l.contains("LocalM2v"))
         }),
-        "Down highlights the Local row",
+        "Down highlights the LocalM2v row",
     );
     s.key("Enter");
     check(
         wait_until(Duration::from_secs(5), || {
             let t = s.text();
-            t.contains("Edit connection · Local")
+            t.contains("Edit connection · LocalM2v")
                 && t.contains("Model file")
                 && t.contains("Status")
                 && t.contains("missing: set model file")
                 && !t.contains("Settings ·")
                 && !t.contains("e edit")
         }),
-        "choosing Local adds it and opens the settings modal immediately",
+        "choosing LocalM2v adds it and opens the settings modal immediately",
     );
     check(
         selected_line(&s).is_some_and(|l| l.contains("Name")),
         "edit modal highlights its first field",
     );
     check(
-        wait_file(&cfg, "embeddings.yaml", "kind: local")
-            && wait_file(&cfg, "embeddings.yaml", "name: Local"),
-        "Local connection persisted to embeddings.yaml",
+        wait_file(&cfg, "embeddings.yaml", "kind: local_m2v")
+            && wait_file(&cfg, "embeddings.yaml", "name: LocalM2v"),
+        "LocalM2v connection persisted to embeddings.yaml",
     );
     // Local fields order: Name, Model file, Status.
     s.key("Down");
@@ -654,9 +776,9 @@ pub fn sc_embedding_connections_ui() {
         wait_until(Duration::from_secs(3), || {
             !s.text().contains("Edit connection")
                 && !s.text().contains("Model file")
-                && has_connection_row(&s, "Local")
+                && has_connection_row(&s, "LocalM2v")
                 && has_connection_row(&s, "Mock API")
-                && !s.text().contains("Local (Local)")
+                && !s.text().contains("LocalM2v (LocalM2v)")
                 && !s.text().contains("Mock API (Api)\n")
         }),
         "Esc closes the editor; Connections lists Api/Local names without kind tags",
@@ -668,8 +790,8 @@ pub fn sc_embedding_connections_ui() {
     // Reopening an existing connection with e works too.
     s.key("e");
     check(
-        s.wait_for("Edit connection · Local", "reopened edit modal"),
-        "e on the Local row reopens the edit modal",
+        s.wait_for("Edit connection · LocalM2v", "reopened edit modal"),
+        "e on the LocalM2v row reopens the edit modal",
     );
     s.key("Esc");
     check(
@@ -702,9 +824,9 @@ pub fn sc_embedding_connections_ui() {
     s.key("Right");
     check(
         wait_until(Duration::from_secs(5), || {
-            selected_line(&s).is_some_and(|l| l.contains("Connection") && l.contains("Local"))
+            selected_line(&s).is_some_and(|l| l.contains("Connection") && l.contains("LocalM2v"))
         }),
-        "Right cycles Lorebooks selector from Api to Local",
+        "Right cycles Lorebooks selector from Api to LocalM2v",
     );
     let yaml_after_lore = read_file(&cfg, "embeddings.yaml");
     check(
@@ -740,9 +862,9 @@ pub fn sc_embedding_connections_ui() {
     s.key("Left");
     check(
         wait_until(Duration::from_secs(5), || {
-            selected_line(&s).is_some_and(|l| l.contains("Connection") && l.contains("Local"))
+            selected_line(&s).is_some_and(|l| l.contains("Connection") && l.contains("LocalM2v"))
         }),
-        "Left returns Lorebooks selector from off to Local",
+        "Left returns Lorebooks selector from off to LocalM2v",
     );
 
     // Local locks Input type and Timeout rows.
@@ -790,9 +912,9 @@ pub fn sc_embedding_connections_ui() {
     s.key("Right");
     check(
         wait_until(Duration::from_secs(5), || {
-            selected_line(&s).is_some_and(|l| l.contains("Connection") && l.contains("Local"))
+            selected_line(&s).is_some_and(|l| l.contains("Connection") && l.contains("LocalM2v"))
         }),
-        "Vector memory selector independently switches to Local",
+        "Vector memory selector independently switches to LocalM2v",
     );
     check(
         read_file(&cfg, "embeddings.yaml")
@@ -878,16 +1000,16 @@ pub fn sc_embedding_connections_ui() {
 
     // Delete confirmation and reference remap from the Connections group.
     check(
-        select_connection_row(&s, "Local"),
-        "Local connection row selected in the Connections group",
+        select_connection_row(&s, "LocalM2v"),
+        "LocalM2v connection row selected in the Connections group",
     );
     s.key("d");
     check(
         wait_until(Duration::from_secs(3), || {
             let t = s.text();
-            t.contains("Delete connection") && t.contains("Delete 'Local'?")
+            t.contains("Delete connection") && t.contains("Delete 'LocalM2v'?")
         }),
-        "d asks before deleting the Local connection",
+        "d asks before deleting the LocalM2v connection",
     );
     s.key("Esc");
     check(
@@ -897,13 +1019,13 @@ pub fn sc_embedding_connections_ui() {
         "Esc cancels deletion",
     );
     check(
-        read_file(&cfg, "embeddings.yaml").contains("kind: local"),
-        "cancelled deletion kept the Local connection",
+        read_file(&cfg, "embeddings.yaml").contains("kind: local_m2v"),
+        "cancelled deletion kept the LocalM2v connection",
     );
     s.key("d");
     check(
         wait_until(Duration::from_secs(3), || {
-            s.text().contains("Delete 'Local'?")
+            s.text().contains("Delete 'LocalM2v'?")
         }),
         "d asks again for deletion",
     );
@@ -911,7 +1033,7 @@ pub fn sc_embedding_connections_ui() {
     check(
         wait_until(Duration::from_secs(5), || {
             let y = read_file(&cfg, "embeddings.yaml");
-            !y.contains("kind: local")
+            !y.contains("kind: local_m2v")
                 && y.contains("name: Mock API")
                 && y.matches("connection: c1").count() == 2
                 && !y.contains("connection: c-")
@@ -921,7 +1043,7 @@ pub fn sc_embedding_connections_ui() {
     check(
         wait_until(Duration::from_secs(5), || {
             let t = s.text();
-            !has_connection_row(&s, "Local")
+            !has_connection_row(&s, "LocalM2v")
                 && has_connection_row(&s, "Mock API")
                 && t.matches("‹ Mock API ›").count() >= 2
         }),
@@ -1029,12 +1151,235 @@ pub fn sc_embedding_local_chat() {
     check(
         wait_until(Duration::from_secs(5), || {
             let t = s.text();
-            t.contains("embeddings on") && t.contains("Recall: embeddings via Local (Local)")
+            t.contains("embeddings on") && t.contains("Recall: embeddings via LocalM2v (LocalM2v)")
         }),
-        "/memory window shows Local (Local) connection",
+        "/memory window shows LocalM2v connection",
     );
     s.key("Esc");
     check(s.wait_for("SEND", "back from memory"), "Esc leaves /memory");
+    s.stop();
+}
+
+pub fn sc_embedding_local_onnx_chat() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Onnx embedding reply.".into()]);
+    let (s, cfg) = launch_chat(
+        "embedonnxchat",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_local_onnx(cfg)),
+        (120, 42),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    // Inspect the LocalOnnx connection in /embed: metadata status and the
+    // local calibration test must both work without an embeddings HTTP call.
+    type_line(&s, "/embed");
+    check(
+        s.wait_for("Connections", "embedding manager opens for LocalOnnx"),
+        "/embed opens with a LocalOnnx connection",
+    );
+    if !onnx_kind_enabled() {
+        // Default build has neither runtime feature: LocalOnnx must not be
+        // offered when creating a new connection.
+        s.key("n");
+        check(
+            s.wait_for("New connection: kind", "default build kind picker"),
+            "default build opens the new connection picker",
+        );
+        check(
+            wait_until(Duration::from_secs(3), || {
+                let t = s.text();
+                t.contains("  Api") && t.contains("  LocalM2v") && !t.contains("  LocalOnnx")
+            }),
+            "default build kind picker has Api/LocalM2v and no LocalOnnx",
+        );
+        s.key("Esc");
+        check(
+            wait_until(Duration::from_secs(3), || {
+                !s.text().contains("New connection: kind")
+            }),
+            "Esc closes the kind picker",
+        );
+        s.key("q");
+        check(
+            s.wait_for("SEND", "back after default kind check"),
+            "q leaves the embedding manager",
+        );
+        s.stop();
+        return;
+    }
+    check(
+        wait_until(Duration::from_secs(5), || {
+            has_connection_row(&s, "TinyONNX") && s.text().contains("‹ TinyONNX ›")
+        }),
+        "LocalOnnx connection is listed and selected",
+    );
+    s.key("e");
+    check(
+        s.wait_for("Edit connection · TinyONNX", "onnx edit modal"),
+        "e opens the LocalOnnx connection editor",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            line_containing(&s, "ready · 8 dims").is_some()
+        }),
+        "LocalOnnx status reports ready with 8 dims from metadata",
+    );
+    // Fields: Name, Model file, Runtime, Device, Status. Cycle Runtime
+    // within the compiled choices; with both features enabled leave it on
+    // ONNX Runtime so calibration/chat below exercise the ORT backend.
+    s.key("Down");
+    s.key("Down");
+    let expect_tract = feature_enabled("tract");
+    let expect_ort = feature_enabled("onnx");
+    let initial_runtime_label = if expect_tract {
+        "Tract"
+    } else {
+        "ONNX Runtime"
+    };
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s)
+                .is_some_and(|l| l.contains("Runtime") && l.contains(initial_runtime_label))
+        }),
+        &format!("Runtime row is selected and shows {initial_runtime_label}"),
+    );
+    s.key("Right");
+    if expect_tract && expect_ort {
+        check(
+            wait_file(&cfg, "embeddings.yaml", "runtime: ort"),
+            "Right cycles the LocalOnnx Runtime selector to ONNX Runtime and persists",
+        );
+        check(
+            wait_until(Duration::from_secs(3), || {
+                selected_line(&s).is_some_and(|l| l.contains("ONNX Runtime"))
+            }),
+            "Runtime row shows ONNX Runtime after cycling",
+        );
+    } else if expect_ort {
+        check(
+            wait_until(Duration::from_secs(3), || {
+                selected_line(&s)
+                    .is_some_and(|l| l.contains("Runtime") && l.contains("ONNX Runtime"))
+            }),
+            "Runtime row stays ONNX Runtime (only runtime compiled)",
+        );
+    } else {
+        check(
+            wait_until(Duration::from_secs(3), || {
+                selected_line(&s).is_some_and(|l| l.contains("Runtime") && l.contains("Tract"))
+            }),
+            "Runtime row stays Tract (only runtime compiled)",
+        );
+    }
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("Device") && l.contains("CPU"))
+        }),
+        "Device row is selected and shows CPU",
+    );
+    s.key("Right");
+    check(
+        wait_file(&cfg, "embeddings.yaml", "onnx_device: gpu"),
+        "Right cycles the LocalOnnx Device selector to GPU and persists",
+    );
+    s.key("Right");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            read_file(&cfg, "embeddings.yaml").contains("onnx_device: cpu")
+                && selected_line(&s).is_some_and(|l| l.contains("Device") && l.contains("CPU"))
+        }),
+        "Right cycles the LocalOnnx Device selector back to CPU and persists",
+    );
+    s.key("Esc");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Edit connection") && has_connection_row(&s, "TinyONNX")
+        }),
+        "Esc closes the LocalOnnx editor",
+    );
+    let emb_before = mock.gen_bodies("/v1/embeddings").len();
+    s.key("t");
+    check(
+        wait_until(Duration::from_secs(20), || {
+            let t = s.text();
+            t.contains("Embedding test") && t.contains("8 dimensions")
+        }),
+        "t on the LocalOnnx connection calibrates and reports 8 dimensions",
+    );
+    check(
+        mock.gen_bodies("/v1/embeddings").len() == emb_before,
+        "LocalOnnx calibration made no HTTP embeddings request",
+    );
+    s.key("Esc");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Embedding test")
+        }),
+        "Esc closes the LocalOnnx calibration report",
+    );
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back from onnx embedding manager"),
+        "q leaves the embedding manager",
+    );
+
+    type_line(&s, "dragon");
+    check(
+        s.wait_for("Onnx embedding reply.", "onnx embedding reply"),
+        "reply arrives with LocalOnnx lorebook + vector memory embeddings",
+    );
+    check(
+        mock.gen_bodies("/v1/embeddings").len() == emb_before,
+        "LocalOnnx chat sent no HTTP embeddings requests",
+    );
+    let prompt = mock
+        .gen_bodies("/completion")
+        .last()
+        .map(|b| {
+            b.get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        })
+        .unwrap_or_default();
+    check(
+        prompt.contains("SEMANTIC-ONNX-42"),
+        "LocalOnnx lorebook semantic entry reached the chat prompt",
+    );
+    check(
+        prompt.contains("EMBED-MEMORY")
+            && prompt.contains("The silver accordion dragon danced at dawn over the harbour."),
+        "LocalOnnx vector-memory recall reached the chat prompt",
+    );
+    type_line(&s, "/memory");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let t = s.text();
+            t.contains("embeddings on") && t.contains("Recall: embeddings via TinyONNX (LocalOnnx)")
+        }),
+        "/memory window shows the LocalOnnx connection",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "back from onnx memory"),
+        "Esc leaves /memory",
+    );
+    let expected_runtime = if expect_tract && !expect_ort {
+        "tract"
+    } else if expect_ort {
+        "ort"
+    } else {
+        "tract"
+    };
+    check(
+        read_file(&cfg, "embeddings.yaml").contains("kind: local_onnx")
+            && read_file(&cfg, "embeddings.yaml").contains(&format!("runtime: {expected_runtime}")),
+        &format!("embeddings.yaml keeps kind: local_onnx and runtime: {expected_runtime}"),
+    );
     s.stop();
 }
 
@@ -1107,7 +1452,7 @@ pub fn sc_embedding_mixed_backends() {
         "Api vector-memory recall reached the prompt alongside Local lore",
     );
     check(
-        read_file(&cfg, "embeddings.yaml").contains("kind: local")
+        read_file(&cfg, "embeddings.yaml").contains("kind: local_m2v")
             && read_file(&cfg, "embeddings.yaml").contains("kind: api"),
         "embeddings.yaml keeps both Local and Api connections",
     );
@@ -1140,7 +1485,7 @@ pub fn sc_embedding_local_fallback() {
             .unwrap();
             std::fs::write(
                 cfg.join("embeddings.yaml"),
-                "connections:\n  - id: c1\n    name: Missing Local\n    kind: local\n    model_path: \"/definitely/missing/model.m2v\"\nlorebooks:\n  enabled: true\n  connection: c1\n  min_score: 10\n  margin: 0\n  results: 1\n  timeout_ms: 5000\nmemory:\n  enabled: false\n  connection: c1\n  timeout_ms: 5000\n",
+                "connections:\n  - id: c1\n    name: Missing Local\n    kind: local_m2v\n    model_path: \"/definitely/missing/model.m2v\"\nlorebooks:\n  enabled: true\n  connection: c1\n  min_score: 10\n  margin: 0\n  results: 1\n  timeout_ms: 5000\nmemory:\n  enabled: false\n  connection: c1\n  timeout_ms: 5000\n",
             )
             .unwrap();
         }),
@@ -1449,6 +1794,7 @@ pub fn sc_embedding_empty_selectors() {
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("embedding_local_chat", sc_embedding_local_chat),
+        ("embedding_local_onnx_chat", sc_embedding_local_onnx_chat),
         ("embedding_mixed_backends", sc_embedding_mixed_backends),
         ("embedding_local_fallback", sc_embedding_local_fallback),
         ("embedding_legacy_migration", sc_embedding_legacy_migration),

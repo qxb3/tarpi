@@ -52,7 +52,7 @@ Everything tarpi needs is a plain file under its config folder: `~/.config/tarpi
 curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 ```
 
-The script downloads the release binary for your system, checks its checksum, and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, Termux, and Windows on x86_64.
+The script downloads the release binary for your system and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, Termux, and Windows on x86_64. Every target ships four variants: the default build (no local ONNX runtime, so LocalOnnx is unavailable), `-tract`, `-onnx`, and `-tract-onnx`. On Linux x86_64, the `-onnx` and `-tract-onnx` binaries also need `libwebgpu_dawn.so` from the same release beside the binary or in the library path.
 
 Options go after `sh -s --`:
 
@@ -62,16 +62,13 @@ Options go after `sh -s --`:
 | `--version vX.Y.Z` | Install a specific release |
 | `--prefix DIR` | Install into a different directory |
 
-On Arch Linux, `yay -S tarpi-bin` installs the prebuilt binary and `yay -S tarpi` builds from source. The two packages conflict, so installing one replaces the other.
+On Arch Linux, `yay -S tarpi-bin` installs the prebuilt default binary and `yay -S tarpi` builds the default from source. The LocalOnnx variants are available as `tarpi-bin-tract`, `tarpi-bin-onnx`, `tarpi-bin-tract-onnx` and their source counterparts `tarpi-tract`, `tarpi-onnx`, `tarpi-tract-onnx`. All eight packages conflict, so installing one replaces another.
 
-On Windows, download `tarpi-x86_64-pc-windows-gnu.exe` and its `.sha256` checksum from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in a folder on your `PATH`. With PowerShell:
+On Windows, download `tarpi-x86_64-pc-windows-gnu.exe` (or a `-tract`, `-onnx`, `-tract-onnx` variant) from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in a folder on your `PATH`. With PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
 Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-gnu.exe" -OutFile "$HOME\bin\tarpi.exe"
-Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-gnu.exe.sha256" -OutFile "$HOME\bin\tarpi.exe.sha256"
-(Get-FileHash "$HOME\bin\tarpi.exe" -Algorithm SHA256).Hash.ToLower()
-Get-Content "$HOME\bin\tarpi.exe.sha256"
 ```
 
 Add `$HOME\bin` to your `PATH` if it is not there already.
@@ -89,6 +86,8 @@ cp target/release/tarpi ~/.local/bin/
 cargo build --release
 Copy-Item target\release\tarpi.exe "$HOME\bin\tarpi.exe"
 ```
+
+Cargo features select the LocalOnnx runtimes: `--features tract`, `--features onnx`, or `--features tract,onnx`. With no features (the default), LocalOnnx is not offered when creating an embedding connection and no ONNX/tract dependencies are compiled.
 
 ## Quick start
 
@@ -164,7 +163,7 @@ tarpi import-st <url>    # copy characters, personas, prompts and presets from S
 tarpi serve              # share your data with other devices (short: s)
 tarpi connect [token]    # use another machine's data (short: c)
 tarpi git-sync           # sync with a Git repository
-tarpi m2v convert <dir> <out.m2v>   # pack a Model2Vec model for local embeddings
+tarpi m2v convert <dir> <out.m2v>   # pack a Model2Vec model for LocalM2v embeddings
 ```
 
 Each command is explained in the [starting tarpi](docs/REFERENCE.md#starting-tarpi) and [syncing](docs/REFERENCE.md#sync) sections of the manual.
@@ -235,7 +234,7 @@ tarpi has no group chats. Tool calling works only on chat-completion connections
 
 ## Development
 
-- `cargo test --locked` runs the test suite. CI runs it and `cargo build --release --locked` on Linux and Windows, and tagged releases publish prebuilt Windows (x86_64) binaries alongside the Linux ones.
+- `cargo test --locked` runs the test suite. CI runs it and `cargo build --release --locked` for the default, `tract`, `onnx` and `tract,onnx` feature sets on Linux and Windows, and tagged releases publish those four variants for every prebuilt target.
 - [`tools/live-harness/`](tools/live-harness/README.md) drives the real binary in a pseudo-terminal against mock backends and checks the screen, the requests it sends and the files it writes.
 - [`docs/LIVE_PROBES.md`](docs/LIVE_PROBES.md) describes optional probes that test each provider catalog profile against its real network endpoint.
 - `release.sh` bumps the version, tags the release, waits for the release workflow, and updates the AUR packages.

@@ -12,6 +12,12 @@ only tarpi):
     cargo run -p live-harness --release -- [args]
     cargo run -p live-harness                 # debug tarpi is built too, unless --no-build
 
+Set `TARPI_LIVE_FEATURES` (for example `tract`, `onnx`, or `tract,onnx`)
+to build tarpi with those Cargo features and run the matching feature-aware
+scenarios. Leave it unset for the default build: `embedding_local_onnx_chat`
+then checks that LocalOnnx is absent from the new-connection kind picker, while
+feature builds exercise the LocalOnnx runtime/device selectors and chat path.
+
 Args mirror the Python harness: positional scenario names (exact or
 fuzzy), `--component NAME` (repeatable), `--match SUBSTR`,
 `--suite core|presets|all`, `--list`, `--no-build`, `--jobs N`

@@ -1,0 +1,7 @@
+{
+  "architectures": [
+    "TinyOnnxEmbed"
+  ],
+  "hidden_size": 8,
+  "model_type": "bert"
+}

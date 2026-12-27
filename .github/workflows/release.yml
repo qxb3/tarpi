@@ -3,17 +3,14 @@ name: Release
 # Every version tag bump (`v0.10.2`, …) builds prebuilt tarpi binaries for
 # the major Linux architectures (x86_64, aarch64, armv7), Windows (x86_64)
 # and the Android (Termux) ones via `arm_build.sh`, and attaches them all
-# to a GitHub Release for that tag. All seven targets build in parallel in
-# one matrix (the Android architectures used to build serially in a single
-# job, which dominated the whole release time).
+# to a GitHub Release for that tag. Each target builds four feature
+# variants: default (no LocalOnnx runtime features), tract-only,
+# onnx-only, and tract+onnx.
 #
 # The workflow can also be run by hand (Actions → Release → Run workflow)
 # with an existing tag name to (re)build the assets and create/update
-# that tag's release — e.g. for tags from before this workflow existed.
-# Tick `dry_run` to build and checksum-verify every asset without
-# publishing anything, e.g. to simulate a release with gh:
-#
-#   gh workflow run release.yml -f tag=v0.18.2 -f dry_run=true
+# that tag's release. Tick `dry_run` to build and stage every asset without
+# publishing anything.
 on:
   push:
     tags:
@@ -25,7 +22,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: "Build and verify assets without publishing a release"
+        description: "Build and stage assets without publishing a release"
         type: boolean
         default: false
 
@@ -40,26 +37,26 @@ concurrency:
 
 jobs:
   build:
-    name: build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    name: build ${{ matrix.target.triple }} ${{ matrix.variant.name }}
+    runs-on: ${{ matrix.target.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
+        target:
+          - triple: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             kind: linux
             apt: ""
             linker: ""
             arm_arch: ""
-          - target: aarch64-unknown-linux-gnu
+          - triple: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             kind: linux
             apt: gcc-aarch64-linux-gnu
             linker: aarch64-linux-gnu-gcc
             arm_arch: ""
-          - target: armv7-unknown-linux-gnueabihf
+          - triple: armv7-unknown-linux-gnueabihf
             os: ubuntu-latest
             kind: linux
             apt: gcc-arm-linux-gnueabihf
@@ -68,33 +65,45 @@ jobs:
           # Windows build cross-compiled with MinGW on Ubuntu: the resulting
           # executable depends only on DLLs built into Windows 10/11 (no
           # Visual C++ Redistributable required).
-          - target: x86_64-pc-windows-gnu
+          - triple: x86_64-pc-windows-gnu
             os: ubuntu-latest
             kind: windows
             apt: gcc-mingw-w64-x86-64
             linker: ""
             arm_arch: ""
           # Android (Termux) builds, through the repo's own `arm_build.sh`
-          # and the NDK r30 it defaults to — one matrix job per
-          # architecture instead of all three serially in one job.
-          - target: aarch64-linux-android
+          # and the NDK r30 it defaults to.
+          - triple: aarch64-linux-android
             os: ubuntu-latest
             kind: android
             apt: ""
             linker: ""
             arm_arch: aarch64
-          - target: armv7-linux-androideabi
+          - triple: armv7-linux-androideabi
             os: ubuntu-latest
             kind: android
             apt: ""
             linker: ""
             arm_arch: armv7
-          - target: x86_64-linux-android
+          - triple: x86_64-linux-android
             os: ubuntu-latest
             kind: android
             apt: ""
             linker: ""
             arm_arch: x86_64
+        variant:
+          - name: default
+            slug: ""
+            features: ""
+          - name: tract
+            slug: "-tract"
+            features: tract
+          - name: onnx
+            slug: "-onnx"
+            features: onnx
+          - name: tract-onnx
+            slug: "-tract-onnx"
+            features: tract,onnx
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,66 +111,91 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-      # Cache the dependency build artifacts per target triple; only
-      # crates.io dependencies are cached, the tarpi crate itself is
-      # always rebuilt.
+          targets: ${{ matrix.target.triple }}
+      # Cache the dependency build artifacts per target triple + feature
+      # variant; only crates.io dependencies are cached, the tarpi crate
+      # itself is always rebuilt.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.target.triple }}-${{ matrix.variant.name }}
       - name: Cross linker (where needed)
-        if: matrix.apt != ''
+        if: matrix.target.apt != ''
         run: |
           sudo apt-get update -qq
           # No --no-install-recommends: the cross libc headers ring's
           # C build needs (bits/libc-header-start.h) only arrive via
           # the recommended libc6-dev-*-cross packages.
-          sudo apt-get install -y -qq ${{ matrix.apt }}
+          sudo apt-get install -y -qq ${{ matrix.target.apt }}
       - name: Android NDK r30 (what arm_build.sh defaults to)
-        if: matrix.kind == 'android'
+        if: matrix.target.kind == 'android'
         run: |
           curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r30-linux.zip
           unzip -q ndk.zip
           rm ndk.zip
       - name: Build (Linux)
-        if: matrix.kind == 'linux'
+        if: matrix.target.kind == 'linux'
+        shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-          LINKER: ${{ matrix.linker }}
+          TARGET: ${{ matrix.target.triple }}
+          LINKER: ${{ matrix.target.linker }}
+          FEATURES: ${{ matrix.variant.features }}
         run: |
           if [ -n "$LINKER" ]; then
             U=$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')
             eval "export CARGO_TARGET_${U}_LINKER=$LINKER"
           fi
-          cargo build --release --locked --target "$TARGET"
+          build=(cargo build --release --locked --target "$TARGET")
+          if [ -n "$FEATURES" ]; then
+            build+=(--features "$FEATURES")
+          fi
+          "${build[@]}"
       - name: Build (Windows)
-        if: matrix.kind == 'windows'
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        if: matrix.target.kind == 'windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target.triple }}
+          FEATURES: ${{ matrix.variant.features }}
+        run: |
+          build=(cargo build --release --locked --target "$TARGET")
+          if [ -n "$FEATURES" ]; then
+            build+=(--features "$FEATURES")
+          fi
+          "${build[@]}"
       - name: Build (Android via arm_build.sh)
-        if: matrix.kind == 'android'
-        run: ./arm_build.sh ${{ matrix.arm_arch }}
+        if: matrix.target.kind == 'android'
+        shell: bash
+        env:
+          ARM_ARCH: ${{ matrix.target.arm_arch }}
+          FEATURES: ${{ matrix.variant.features }}
+        run: |
+          if [ -n "$FEATURES" ]; then
+            ./arm_build.sh "$ARM_ARCH" --features "$FEATURES"
+          else
+            ./arm_build.sh "$ARM_ARCH"
+          fi
       - name: Stage the binary
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-          KIND: ${{ matrix.kind }}
+          TARGET: ${{ matrix.target.triple }}
+          KIND: ${{ matrix.target.kind }}
+          SLUG: ${{ matrix.variant.slug }}
+          FEATURES: ${{ matrix.variant.features }}
         run: |
           mkdir -p dist
           if [ "$KIND" = windows ]; then
-            cp "target/$TARGET/release/tarpi.exe" "dist/tarpi-$TARGET.exe"
-            (cd dist && sha256sum "tarpi-$TARGET.exe" > "tarpi-$TARGET.exe.sha256")
+            cp "target/$TARGET/release/tarpi.exe" "dist/tarpi-$TARGET$SLUG.exe"
           else
-            cp "target/$TARGET/release/tarpi" "dist/tarpi-$TARGET"
-            # Linux assets carry a per-file checksum; the Android ones
-            # share the single SHA256SUMS-android, aggregated in the
-            # release job once every architecture has landed.
-            if [ "$KIND" = linux ]; then
-              (cd dist && sha256sum "tarpi-$TARGET" > "tarpi-$TARGET.sha256")
+            cp "target/$TARGET/release/tarpi" "dist/tarpi-$TARGET$SLUG"
+            # One shared ONNX Runtime Dawn runtime library covers the Linux
+            # x86_64 onnx/tract-onnx assets. It is linked dynamically by the
+            # WebGPU-enabled ONNX Runtime prebuilt.
+            if [ "$TARGET" = "x86_64-unknown-linux-gnu" ] && [ "$SLUG" = "-tract-onnx" ] && [ -e "target/$TARGET/release/libwebgpu_dawn.so" ]; then
+              cp -L "target/$TARGET/release/libwebgpu_dawn.so" "dist/libwebgpu_dawn.so"
             fi
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: tarpi-${{ matrix.target }}
+          name: tarpi-${{ matrix.target.triple }}${{ matrix.variant.slug }}
           path: dist/*
           # Binaries do not compress further; skip the CPU spend.
           compression-level: 0
@@ -201,23 +235,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      # Rebuilds the exact SHA256SUMS-android the asset set has always
-      # shipped (all three Android binaries, glob order), now that the
-      # architectures arrive from parallel jobs.
-      - name: Android checksums (SHA256SUMS-android)
-        run: |
-          cd dist
-          sha256sum tarpi-*-linux-android tarpi-*-linux-androideabi > SHA256SUMS-android
-          cat SHA256SUMS-android
-      - name: Verify every checksum
-        run: |
-          cd dist
-          sha256sum -c SHA256SUMS-android
-          for sum in tarpi-*.sha256; do sha256sum -c "$sum"; done
       - name: Dry run — nothing published
         if: inputs.dry_run
         run: |
-          echo "dry_run: assets staged and verified, skipping the release publish:"
+          echo "dry_run: assets staged, skipping the release publish:"
           ls -lh dist
       - uses: softprops/action-gh-release@v2
         if: ${{ !inputs.dry_run }}

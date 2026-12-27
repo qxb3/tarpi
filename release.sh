@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # release.sh — bump the Cargo version, tag and push, wait for the GitHub
-# Release workflow to finish, then update the AUR and AUR-BIN package files.
+# Release workflow to finish, then update the `aur/` package files.
 #
 # Usage: ./release.sh <major|minor|patch>
 set -euo pipefail
@@ -10,9 +10,10 @@ usage() {
 Usage: ./release.sh <major|minor|patch>
 
 Bumps the Cargo version, commits and tags vX.Y.Z, pushes main and the tag,
-waits for the GitHub Actions Release workflow to succeed, then updates
-AUR/PKGBUILD + AUR/.SRCINFO and AUR-BIN/PKGBUILD + AUR-BIN/.SRCINFO with the
-new tarball/binary checksums and pushes that commit.
+waits for the GitHub Actions Release workflow to succeed, then updates all
+PKGBUILD/.SRCINFO pairs under aur/ (source and binary packages for the
+default, tract, onnx and tract-onnx builds) with the new versions, release
+asset checksums and pushes that commit.
 USAGE
 }
 
@@ -155,67 +156,169 @@ LICENSE_SHA="$(sha256_file "$TMP/LICENSE")"
 valid_sha "$SOURCE_SHA" || die "invalid source tarball checksum"
 valid_sha "$LICENSE_SHA" || die "invalid LICENSE checksum"
 
-log "downloading release asset checksums"
+log "downloading release binaries and computing checksums"
 mkdir -p "$TMP/assets"
 gh release download "$TAG" --dir "$TMP/assets" --clobber \
-    -p "tarpi-x86_64-unknown-linux-gnu.sha256" \
-    -p "tarpi-aarch64-unknown-linux-gnu.sha256" \
-    -p "tarpi-armv7-unknown-linux-gnueabihf.sha256"
-X86_SHA="$(awk 'NR==1 {print $1}' "$TMP/assets/tarpi-x86_64-unknown-linux-gnu.sha256")"
-AARCH64_SHA="$(awk 'NR==1 {print $1}' "$TMP/assets/tarpi-aarch64-unknown-linux-gnu.sha256")"
-ARMV7_SHA="$(awk 'NR==1 {print $1}' "$TMP/assets/tarpi-armv7-unknown-linux-gnueabihf.sha256")"
-for sum in "$X86_SHA" "$AARCH64_SHA" "$ARMV7_SHA"; do
-    valid_sha "$sum" || die "invalid release asset checksum '$sum'"
+    -p "tarpi-x86_64-unknown-linux-gnu*" \
+    -p "tarpi-aarch64-unknown-linux-gnu*" \
+    -p "tarpi-armv7-unknown-linux-gnueabihf*" \
+    -p "libwebgpu_dawn.so"
+LIB_SHA="$(sha256_file "$TMP/assets/libwebgpu_dawn.so")"
+valid_sha "$LIB_SHA" || die "invalid libwebgpu_dawn.so checksum"
+
+declare -A TARGET_FOR=(
+    [x86_64]=x86_64-unknown-linux-gnu
+    [aarch64]=aarch64-unknown-linux-gnu
+    [armv7h]=armv7-unknown-linux-gnueabihf
+)
+declare -A SHA_X86=() SHA_AARCH64=() SHA_ARMV7=()
+for suffix in "" "-tract" "-onnx" "-tract-onnx"; do
+    case "$suffix" in
+        "") key=default ;;
+        -tract) key=tract ;;
+        -onnx) key=onnx ;;
+        -tract-onnx) key=tract_onnx ;;
+    esac
+    for arch in x86_64 aarch64 armv7h; do
+        target="${TARGET_FOR[$arch]}"
+        asset="$TMP/assets/tarpi-${target}${suffix}"
+        [ -f "$asset" ] || die "missing release asset: tarpi-${target}${suffix}"
+        hash="$(sha256_file "$asset")"
+        valid_sha "$hash" || die "invalid checksum for $asset"
+        case "$arch" in
+            x86_64) SHA_X86["$key"]="$hash" ;;
+            aarch64) SHA_AARCH64["$key"]="$hash" ;;
+            armv7h) SHA_ARMV7["$key"]="$hash" ;;
+        esac
+    done
 done
 
-log "updating AUR and AUR-BIN package files"
-sed -i -E "s|^pkgver=.*|pkgver=${NEW_VERSION}|" AUR/PKGBUILD
-sed -i -E "s|^sha256sums=\(.*|sha256sums=('${SOURCE_SHA}')|" AUR/PKGBUILD
-sed -i -E "s|^pkgver=.*|pkgver=${NEW_VERSION}|" AUR-BIN/PKGBUILD
-sed -i -E "s|^sha256sums=\(.*|sha256sums=('${LICENSE_SHA}')|" AUR-BIN/PKGBUILD
-sed -i -E "s|^sha256sums_x86_64=\(.*|sha256sums_x86_64=('${X86_SHA}')|" AUR-BIN/PKGBUILD
-sed -i -E "s|^sha256sums_aarch64=\(.*|sha256sums_aarch64=('${AARCH64_SHA}')|" AUR-BIN/PKGBUILD
-sed -i -E "s|^sha256sums_armv7h=\(.*|sha256sums_armv7h=('${ARMV7_SHA}')|" AUR-BIN/PKGBUILD
+log "updating aur/ package files"
 
-update_srcinfo_fallback() {
-    local dir="$1"
-    if [ "$dir" = "AUR" ]; then
-        sed -i -E "s|^pkgver = .*|pkgver = ${NEW_VERSION}|" "$dir/.SRCINFO"
-        sed -i -E "s|^source = .*|source = tarpi-${NEW_VERSION}.tar.gz::https://github.com/${REPO}/archive/refs/tags/${TAG}.tar.gz|" "$dir/.SRCINFO"
-        sed -i -E "s|^sha256sums = .*|sha256sums = ${SOURCE_SHA}|" "$dir/.SRCINFO"
+# --- source packages: tarpi, tarpi-tract, tarpi-onnx, tarpi-tract-onnx ---
+for dir in aur/aur aur/aur-tract aur/aur-onnx aur/aur-tract-onnx; do
+    [ -f "$dir/PKGBUILD" ] || die "missing $dir/PKGBUILD"
+    sed -i -E "s|^pkgver=.*|pkgver=${NEW_VERSION}|" "$dir/PKGBUILD"
+    sed -i -E "s|^sha256sums=\(.*|sha256sums=('${SOURCE_SHA}')|" "$dir/PKGBUILD"
+done
+
+# --- binary packages ---
+update_bin_pkgbuild() {
+    local dir="$1" key="$2" suffix="$3" onnx="$4"
+    [ -f "$dir/PKGBUILD" ] || die "missing $dir/PKGBUILD"
+    sed -i -E "s|^pkgver=.*|pkgver=${NEW_VERSION}|" "$dir/PKGBUILD"
+    sed -i -E "s|^sha256sums=\(.*|sha256sums=('${LICENSE_SHA}')|" "$dir/PKGBUILD"
+    if [ "$onnx" = 1 ]; then
+        sed -i -E "s|^sha256sums_x86_64=\(.*|sha256sums_x86_64=('${SHA_X86[$key]}' '${LIB_SHA}')|" "$dir/PKGBUILD"
     else
-        sed -i -E "s|^pkgver = .*|pkgver = ${NEW_VERSION}|" "$dir/.SRCINFO"
-        sed -i -E "s|^source = .*|source = LICENSE::https://github.com/${REPO}/raw/${TAG}/LICENSE|" "$dir/.SRCINFO"
-        sed -i -E "s|^sha256sums = .*|sha256sums = ${LICENSE_SHA}|" "$dir/.SRCINFO"
-        sed -i -E "s|^source_x86_64 = .*|source_x86_64 = tarpi-${NEW_VERSION}-x86_64::https://github.com/${REPO}/releases/download/${TAG}/tarpi-x86_64-unknown-linux-gnu|" "$dir/.SRCINFO"
-        sed -i -E "s|^sha256sums_x86_64 = .*|sha256sums_x86_64 = ${X86_SHA}|" "$dir/.SRCINFO"
-        sed -i -E "s|^source_aarch64 = .*|source_aarch64 = tarpi-${NEW_VERSION}-aarch64::https://github.com/${REPO}/releases/download/${TAG}/tarpi-aarch64-unknown-linux-gnu|" "$dir/.SRCINFO"
-        sed -i -E "s|^sha256sums_aarch64 = .*|sha256sums_aarch64 = ${AARCH64_SHA}|" "$dir/.SRCINFO"
-        sed -i -E "s|^source_armv7h = .*|source_armv7h = tarpi-${NEW_VERSION}-armv7h::https://github.com/${REPO}/releases/download/${TAG}/tarpi-armv7-unknown-linux-gnueabihf|" "$dir/.SRCINFO"
-        sed -i -E "s|^sha256sums_armv7h = .*|sha256sums_armv7h = ${ARMV7_SHA}|" "$dir/.SRCINFO"
+        sed -i -E "s|^sha256sums_x86_64=\(.*|sha256sums_x86_64=('${SHA_X86[$key]}')|" "$dir/PKGBUILD"
     fi
+    sed -i -E "s|^sha256sums_aarch64=\(.*|sha256sums_aarch64=('${SHA_AARCH64[$key]}')|" "$dir/PKGBUILD"
+    sed -i -E "s|^sha256sums_armv7h=\(.*|sha256sums_armv7h=('${SHA_ARMV7[$key]}')|" "$dir/PKGBUILD"
 }
 
-for dir in AUR AUR-BIN; do
+update_bin_pkgbuild aur/aur-bin default "" 0
+update_bin_pkgbuild aur/aur-bin-tract tract "-tract" 0
+update_bin_pkgbuild aur/aur-bin-onnx onnx "-onnx" 1
+update_bin_pkgbuild aur/aur-bin-tract-onnx tract_onnx "-tract-onnx" 1
+
+replace_srcinfo_array() {
+    local file="$1" key="$2"
+    shift 2
+    awk -v key="$key" -v vals="$*" '
+        BEGIN { n = split(vals, a, " "); done = 0 }
+        $1 == key && $2 == "=" {
+            if (!done) {
+                for (i = 1; i <= n; i++) print "\t" key " = " a[i]
+                done = 1
+            }
+            next
+        }
+        { print }
+    ' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+}
+
+update_srcinfo_fallback() {
+    local dir="$1" pkgname="$2"
+    local file="$dir/.SRCINFO"
+    [ -f "$file" ] || return 0
+    sed -i -E \
+        -e "s|^pkgver = .*|pkgver = ${NEW_VERSION}|" \
+        -e "s|tarpi-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz|tarpi-${NEW_VERSION}.tar.gz|g" \
+        -e "s|tarpi-[0-9]+\.[0-9]+\.[0-9]+-|tarpi-${NEW_VERSION}-|g" \
+        -e "s|/archive/refs/tags/v[0-9]+\.[0-9]+\.[0-9]+|/archive/refs/tags/${TAG}|g" \
+        -e "s|/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/|/releases/download/${TAG}/|g" \
+        -e "s|/raw/v[0-9]+\.[0-9]+\.[0-9]+/LICENSE|/raw/${TAG}/LICENSE|g" \
+        "$file"
+    case "$pkgname" in
+        tarpi|tarpi-tract|tarpi-onnx|tarpi-tract-onnx)
+            replace_srcinfo_array "$file" sha256sums "$SOURCE_SHA"
+            ;;
+        *)
+            local key=default suffix="" onnx=0
+            case "$pkgname" in
+                tarpi-bin) key=default ;;
+                tarpi-bin-tract) key=tract; suffix="-tract" ;;
+                tarpi-bin-onnx) key=onnx; suffix="-onnx"; onnx=1 ;;
+                tarpi-bin-tract-onnx) key=tract_onnx; suffix="-tract-onnx"; onnx=1 ;;
+            esac
+            replace_srcinfo_array "$file" sha256sums "$LICENSE_SHA"
+            if [ "$onnx" = 1 ]; then
+                replace_srcinfo_array "$file" sha256sums_x86_64 "${SHA_X86[$key]} $LIB_SHA"
+            else
+                replace_srcinfo_array "$file" sha256sums_x86_64 "${SHA_X86[$key]}"
+            fi
+            replace_srcinfo_array "$file" sha256sums_aarch64 "${SHA_AARCH64[$key]}"
+            replace_srcinfo_array "$file" sha256sums_armv7h "${SHA_ARMV7[$key]}"
+            ;;
+    esac
+}
+
+pkgname_of() {
+    case "$1" in
+        aur/aur) echo tarpi ;;
+        aur/aur-tract) echo tarpi-tract ;;
+        aur/aur-onnx) echo tarpi-onnx ;;
+        aur/aur-tract-onnx) echo tarpi-tract-onnx ;;
+        aur/aur-bin) echo tarpi-bin ;;
+        aur/aur-bin-tract) echo tarpi-bin-tract ;;
+        aur/aur-bin-onnx) echo tarpi-bin-onnx ;;
+        aur/aur-bin-tract-onnx) echo tarpi-bin-tract-onnx ;;
+    esac
+}
+
+AUR_DIRS=(aur/aur aur/aur-tract aur/aur-onnx aur/aur-tract-onnx \
+          aur/aur-bin aur/aur-bin-tract aur/aur-bin-onnx aur/aur-bin-tract-onnx)
+
+for dir in "${AUR_DIRS[@]}"; do
+    pkg="$(pkgname_of "$dir")"
     if command -v makepkg >/dev/null 2>&1 &&
         (cd "$dir" && makepkg --printsrcinfo > .SRCINFO.tmp) &&
         [ -s "$dir/.SRCINFO.tmp" ]; then
         mv "$dir/.SRCINFO.tmp" "$dir/.SRCINFO"
     else
         rm -f "$dir/.SRCINFO.tmp"
-        update_srcinfo_fallback "$dir"
+        update_srcinfo_fallback "$dir" "$pkg"
     fi
 done
 
-grep -q "^pkgver=${NEW_VERSION}$" AUR/PKGBUILD AUR-BIN/PKGBUILD || die "failed to update pkgver"
-grep -q "${SOURCE_SHA}" AUR/.SRCINFO || die "failed to update AUR/.SRCINFO"
-grep -q "${X86_SHA}" AUR-BIN/.SRCINFO || die "failed to update AUR-BIN/.SRCINFO"
+for dir in "${AUR_DIRS[@]}"; do
+    pkg="$(pkgname_of "$dir")"
+    grep -q "^pkgver=${NEW_VERSION}$" "$dir/PKGBUILD" || die "failed to update $dir/PKGBUILD pkgver"
+    grep -q "pkgver = ${NEW_VERSION}" "$dir/.SRCINFO" || die "failed to update $dir/.SRCINFO pkgver"
+done
+grep -q "${SOURCE_SHA}" aur/aur/.SRCINFO || die "failed to update aur/aur/.SRCINFO checksum"
+grep -q "${SHA_X86[default]}" aur/aur-bin/.SRCINFO || die "failed to update aur/aur-bin/.SRCINFO checksum"
+grep -q "${SHA_X86[onnx]}" aur/aur-bin-onnx/.SRCINFO || die "failed to update aur/aur-bin-onnx/.SRCINFO checksum"
+grep -q "${LIB_SHA}" aur/aur-bin-onnx/.SRCINFO || die "failed to update aur/aur-bin-onnx/.SRCINFO lib checksum"
 
-if git diff --quiet -- AUR/PKGBUILD AUR/.SRCINFO AUR-BIN/PKGBUILD AUR-BIN/.SRCINFO; then
+if git diff --quiet -- "${AUR_DIRS[@]}"; then
     log "AUR files were already up to date"
     exit 0
 fi
-git add AUR/PKGBUILD AUR/.SRCINFO AUR-BIN/PKGBUILD AUR-BIN/.SRCINFO
+for dir in "${AUR_DIRS[@]}"; do
+    git add "$dir/PKGBUILD" "$dir/.SRCINFO"
+done
 git commit -m "chore(aur): update AUR packages for ${TAG}"
 log "pushing AUR package update"
 git push origin "$BRANCH"

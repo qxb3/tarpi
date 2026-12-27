@@ -10,9 +10,11 @@
 #   ./arm_build.sh all                      # Build all architectures
 #   ./arm_build.sh --debug aarch64          # Build debug profile
 #   ./arm_build.sh --debug all              # Build all in debug profile
+#   ./arm_build.sh --features tract,onnx aarch64   # Enable Cargo features
 #   ./arm_build.sh --list                   # Show supported architectures
 #
 # NDK=/path/to/android-ndk-rXX and API=24 can be set in the environment.
+# TARPI_FEATURES=tract,onnx may also be set instead of --features.
 
 set -u
 
@@ -22,23 +24,35 @@ BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 DEBUG=0
 PROFILE="release"
-BUILD_FLAG="--release"
+FEATURES="${TARPI_FEATURES:-}"
 
 # ---- Parse global flags
 
 args=()
 
-for arg in "$@"; do
+while [ $# -gt 0 ]; do
+  arg="$1"
   case "$arg" in
     --debug)
       DEBUG=1
       PROFILE="debug"
-      BUILD_FLAG=""
+      ;;
+    --features)
+      shift
+      if [ $# -eq 0 ]; then
+        echo "error: --features requires a comma-separated list" >&2
+        exit 2
+      fi
+      FEATURES="$1"
+      ;;
+    --features=*)
+      FEATURES="${arg#--features=}"
       ;;
     *)
       args+=("$arg")
       ;;
   esac
+  shift
 done
 
 set -- "${args[@]}"
@@ -105,7 +119,7 @@ build() {
   local tl="${target//-/_}"
   local tu="${tl^^}"
 
-  echo "==> $name ($target, API $API, $PROFILE)"
+  echo "==> $name ($target, API $API, $PROFILE${FEATURES:+, features $FEATURES})"
 
   (
     export "CC_$tl=$cc"
@@ -116,11 +130,14 @@ build() {
     export "CARGO_TARGET_${tu}_LINKER=$cc"
     export "CARGO_TARGET_${tu}_AR=$BIN/llvm-ar"
 
-    if [ "$DEBUG" -eq 1 ]; then
-      cargo build --target "$target" -vv
-    else
-      cargo build --release --target "$target" -vv
+    build_args=(--locked --target "$target")
+    if [ "$DEBUG" -eq 0 ]; then
+      build_args+=(--release)
     fi
+    if [ -n "$FEATURES" ]; then
+      build_args+=(--features "$FEATURES")
+    fi
+    cargo build "${build_args[@]}" -vv
   )
 }
 

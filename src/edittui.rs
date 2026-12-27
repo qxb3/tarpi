@@ -3567,6 +3567,8 @@ mod tests {
             api_key: String::new(),
             model: "embed".into(),
             model_path: String::new(),
+            onnx_device: crate::embeddings::OnnxDevice::Cpu,
+            runtime: crate::embeddings::OnnxRuntime::Tract,
         }];
         emb.lorebooks.connection = "c1".into();
         emb.memory.connection = "c1".into();
@@ -3577,17 +3579,19 @@ mod tests {
         emb.connections.push(EmbeddingConnection {
             id: "c2".into(),
             name: "MemLocal".into(),
-            kind: ConnectionKind::Local,
+            kind: ConnectionKind::LocalM2v,
             url: String::new(),
             api_key: String::new(),
             model: String::new(),
             model_path: "/tmp/m.m2v".into(),
+            onnx_device: crate::embeddings::OnnxDevice::Cpu,
+            runtime: crate::embeddings::OnnxRuntime::Tract,
         });
         emb.memory.connection = "c2".into();
         let (status, info) = memory_ui(&emb, true);
         assert_eq!(status, "embeddings on ");
         assert!(
-            info[0].contains("embeddings via MemLocal (Local)"),
+            info[0].contains("embeddings via MemLocal (LocalM2v)"),
             "{info:?}"
         );
 

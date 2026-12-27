@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn validates_and_embeds_all_supported_dims() {
-        let dir = std::env::temp_dir().join(format!("tarpi-localembed-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tarpi-localm2v-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         for dims in [256usize, 384, 512] {
             let path = dir.join(format!("m{dims}.m2v"));
@@ -645,8 +645,7 @@ mod tests {
         assert!(validate("/definitely/not/here.m2v")
             .unwrap_err()
             .contains("local embedding"));
-        let dir =
-            std::env::temp_dir().join(format!("tarpi-localembed-bad-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tarpi-localm2v-bad-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let bad = dir.join("bad.m2v");
         std::fs::write(&bad, b"not a model").unwrap();
@@ -664,7 +663,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_handle_embeds_inline_and_reloads_on_change() {
         let dir =
-            std::env::temp_dir().join(format!("tarpi-localembed-resolve-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("tarpi-localm2v-resolve-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.m2v");
         write_m2v(&path, 256);
@@ -701,7 +700,7 @@ mod tests {
     #[tokio::test]
     async fn corrupt_payload_fails_once_on_load_and_reports_in_validate() {
         let dir =
-            std::env::temp_dir().join(format!("tarpi-localembed-corrupt-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("tarpi-localm2v-corrupt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.m2v");
         write_m2v(&path, 256);
@@ -726,7 +725,7 @@ mod tests {
     #[test]
     fn cache_reloads_when_path_file_changes() {
         let dir =
-            std::env::temp_dir().join(format!("tarpi-localembed-cache-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("tarpi-localm2v-cache-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.m2v");
         write_m2v(&path, 256);

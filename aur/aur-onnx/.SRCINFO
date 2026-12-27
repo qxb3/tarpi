@@ -1,5 +1,5 @@
-pkgbase = tarpi
-	pkgdesc = Roleplay from the command line.
+pkgbase = tarpi-onnx
+	pkgdesc = Roleplay from the command line. (ONNX Runtime LocalOnnx runtime)
 	pkgver = 0.24.7
 	pkgrel = 1
 	url = https://github.com/qxb3/tarpi
@@ -10,8 +10,15 @@ pkgbase = tarpi
 	makedepends = cargo
 	depends = glibc
 	depends = gcc-libs
+	provides = tarpi
+	conflicts = tarpi
+	conflicts = tarpi-tract
+	conflicts = tarpi-tract-onnx
 	conflicts = tarpi-bin
+	conflicts = tarpi-bin-tract
+	conflicts = tarpi-bin-onnx
+	conflicts = tarpi-bin-tract-onnx
 	source = tarpi-0.24.7.tar.gz::https://github.com/qxb3/tarpi/archive/refs/tags/v0.24.7.tar.gz
 	sha256sums = d263c552d4a9094e0147bf73c2af627c5aa039630dce8beafc03c1bfcd414002
 
-pkgname = tarpi
+pkgname = tarpi-onnx

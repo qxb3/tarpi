@@ -55,7 +55,7 @@ tarpi import-st <url>    # copy characters, personas, prompts and presets from S
 tarpi serve              # share your data with other devices (short: s)
 tarpi connect [token]    # sync with the provider chosen by `sync: use:` (short: c)
 tarpi git-sync           # sync local data with the Git repository set under `sync.git:`
-tarpi m2v convert <dir> <out.m2v>   # pack a Model2Vec model for local embeddings
+tarpi m2v convert <dir> <out.m2v>   # pack a Model2Vec model for LocalM2v embeddings
 ```
 
 Character names match the card name or file name, ignoring case. A unique part of the name is enough. Chats are numbered per character (`Tarpi01`, `Tarpi02`, ...), and you can give a number, an exact name, or part of a name.
@@ -690,10 +690,14 @@ Changes save immediately to `~/.config/tarpi/embeddings.yaml`, which `serve` and
 | **Api** | URL | An OpenAI-compatible base URL, such as `http://127.0.0.1:8081/v1`, which resolves to `/v1/embeddings`. A full `/embeddings` endpoint also works. |
 | | API key | Optional. Sent as a bearer token. |
 | | Model | The model name sent with each request. |
-| **Local** | Model file | The path to a Model2Vec `.m2v` file that you supply. `~` expands to your home folder. tarpi never downloads models. |
+| **LocalM2v** | Model file | The path to a Model2Vec `.m2v` file that you supply. `~` expands to your home folder. tarpi never downloads models. |
 | | Status | Shows `ready · <dims> dims · <size> MiB`, or a clear error about the path or header. |
+| **LocalOnnx** | Model file | The path to an ONNX model file or directory containing `onnx/model.onnx` (or another `*.onnx`), plus `tokenizer.json` and optional `config.json` / `1_Pooling/config.json`. `~` expands to your home folder. tarpi never downloads models. |
+| | Runtime | `Tract` and/or `ONNX Runtime`, depending on the Cargo features compiled in (`tract`, `onnx`, or both). Default is `Tract` when `tract` is compiled (or when neither feature is set), otherwise `ONNX Runtime`; a feature-gated `onnx` build defaults to `ONNX Runtime`. Tract is pure Rust (CPU and experimental tract-wgpu GPU). ONNX Runtime uses the official ONNX Runtime library with a mature CPU path and a WebGPU GPU provider on supported desktop targets. With no runtime feature compiled, LocalOnnx is not offered for new connections and saved LocalOnnx connections report unavailable. |
+| | Device | `CPU` (default) or `GPU`. GPU uses WebGPU (Vulkan, Metal or Direct3D 12) through the selected Runtime. A GPU choice requires a compatible device and driver; CPU always works. |
+| | Status | Shows `ready · <dims> dims · <size> MiB` from metadata, or a clear error about missing model/tokenizer/config files. |
 
-A Local connection needs no URL, key or model name. Press `e` on a connection to edit it in the **Edit connection** modal. Press `d` to delete one after confirming. The scopes that used a deleted connection move to the first remaining one.
+A LocalM2v or LocalOnnx connection needs no URL, key or model name. Press `e` on a connection to edit it in the **Edit connection** modal. Press `d` to delete one after confirming. The scopes that used a deleted connection move to the first remaining one.
 
 **The `< >` selectors.** Lorebooks and Vector memory each have a selector that cycles through the added connections. When at least one connection exists, the selector also offers `off`. Each cache entry is tied to its connection and model, so changing a selector never mixes up vectors.
 
@@ -705,11 +709,11 @@ A Local connection needs no URL, key or model name. Press `e` on a connection to
 | *Connection* | The connection to use. |
 | *Query* | **Latest message** (the default) embeds the latest chat message. **Recent window** embeds the previous scan-depth window. |
 | *Prefixes* | Auto-detects the prefixes that known model families expect. You can turn them *Off*, or choose *Custom* and enter the *Query prefix* and *Entry prefix* yourself. |
-| *Input type* | Sends the provider's query or document type on OpenRouter, Cohere, Gemini, Voyage and Perplexity. *On* and *Off* force it. Not used for Local. |
+| *Input type* | Sends the provider's query or document type on OpenRouter, Cohere, Gemini, Voyage and Perplexity. *On* and *Off* force it. Not used for LocalM2v/LocalOnnx. |
 | *Min score (%)* | The minimum cosine similarity. `0` disables absolute matching. |
 | *Relative margin (%)* | When above 0, accepts entries within this many points of each book's best entry, and ignores *Min score*. |
 | *Max extra entries* | The maximum number of entries per book that can be added by meaning alone. |
-| *Timeout (ms)* | Caps one request. Not used for Local. |
+| *Timeout (ms)* | Caps one request. Not used for LocalM2v/LocalOnnx. |
 
 **Vector memory settings** (the Vector memory group) are *Use embeddings*, which is on by default and selects embedding recall over word matching. Its own *Connection* selector can be the same as Lorebooks or a different one. *Timeout (ms)* is separate from the Lorebooks timeout. The settings for *Results*, *Skip*, *Match*, *Depth*, *Role* and *Template* stay in `/memory`.
 
@@ -723,7 +727,11 @@ If the endpoint is offline, times out, is missing a model, or returns bad data, 
 
 ### Local embeddings
 
-A Local connection runs a Model2Vec `.m2v` file in pure Rust. It needs no Python, no separate service and no ONNX Runtime, and it runs on x86_64, aarch64, and 32-bit ARMv7 Linux and Termux. The dimensions supported are 256, 384 and 512. The runtime uses AVX2 and FMA on x86_64, NEON on aarch64, and a portable scalar path on 32-bit ARMv7. Each file is loaded once and reloaded only when its metadata changes.
+tarpi has two local embedding backends with no Python or separate service. LocalM2v and the Tract runtime of LocalOnnx are pure Rust and run on x86_64, aarch64, and 32-bit ARMv7 Linux and Termux. LocalOnnx can also select ONNX Runtime on supported desktop targets. Each model is loaded once and reloaded only when its metadata changes.
+
+#### LocalM2v (Model2Vec `.m2v`)
+
+A LocalM2v connection runs a Model2Vec `.m2v` file. The dimensions supported are 256, 384 and 512. The runtime uses AVX2 and FMA on x86_64, NEON on aarch64, and a portable scalar path on 32-bit ARMv7.
 
 **Converting a model.** You download a Model2Vec model directory yourself. It must contain `model.safetensors`, `tokenizer.json` and, optionally, `config.json`. tarpi never touches the network to convert it.
 
@@ -743,7 +751,7 @@ If you cloned a Hugging Face repository with plain `git clone`, `model.safetenso
 curl -L -o blink-8M/model.safetensors https://huggingface.co/minishlab/blink-8M/resolve/main/model.safetensors
 ```
 
-Then, in `/embedding`, press `n` and choose **Local**, set **Model file** to the `.m2v` path, and select the connection for Lorebooks and Vector memory. Model files are local to each device and are not synced.
+Then, in `/embedding`, press `n` and choose **LocalM2v**, set **Model file** to the `.m2v` path, and select the connection for Lorebooks and Vector memory. Model files are local to each device and are not synced.
 
 **Recommended models.** Check each model card's licence on the linked page. tarpi does not fetch these models.
 
@@ -757,6 +765,29 @@ Then, in `/embedding`, press `n` and choose **Local**, set **Model file** to the
 | | `blink-code-16m-256.m2v` | Next smallest pre-packed option at 17.9 MB. |
 
 For 512-dimension models, which are about 124 MB as f32 source, convert on a computer and copy the `.m2v` file to the phone.
+
+#### LocalOnnx (ONNX transformer models)
+
+A LocalOnnx connection runs a user-supplied ONNX embedding model through a selectable Runtime. The default **Tract** runtime is pure Rust and cross-compiles to x86_64, aarch64, and ARMv7 like the rest of tarpi. **ONNX Runtime** is also available on supported desktop targets for a mature CPU path and reliable WebGPU GPU acceleration. LocalOnnx is heavier and slower than LocalM2v, but supports full transformer embedding models such as GTE, E5, BGE and MiniLM.
+
+**Model layout.** Point **Model file** at either a model directory or an `.onnx` file. For a directory, tarpi picks the fastest available variant for the selected Runtime/Device: Tract CPU prefers `model.onnx` (f32), then `model_fp16.onnx`, then the quantized variants; Tract GPU prefers `model_fp16.onnx`, then `model.onnx`; ONNX Runtime CPU prefers `model_int8.onnx`, then the other quantized variants, then f32/f16; ONNX Runtime GPU prefers `model_fp16.onnx`, then `model.onnx`, then quantized variants. It searches `onnx/` and the directory itself. An explicit file path is always used as-is, so a memory-constrained device can point directly at a smaller quantized file. It looks for `tokenizer.json`, `config.json`, and `1_Pooling/config.json` beside the model or one directory up (the Hugging Face layout: `model/onnx/model.onnx` with `model/tokenizer.json`).
+
+For example, download the ONNX files from a Hugging Face repository such as `Alibaba-NLP/gte-base-en-v1.5` into `~/models/gte-base-en-v1.5/`, then choose **LocalOnnx** in `/embedding` and set **Model file** to that directory. tarpi reads `tokenizer.json`, pools `last_hidden_state` with the configured pooling mode (CLS, mean, max, mean-sqrt-len, or last token), L2-normalizes the result, and accepts any output dimension; only tokenizer configs accepted by the Hugging Face tokenizer library and ONNX operators supported by the selected runtime can be loaded. A model that outputs a pooled rank-2 embedding directly is also supported.
+
+**Runtime and Device selectors.** LocalOnnx connections have **Runtime** and **Device** rows in the edit modal.
+
+- **Runtime = Tract**: pure Rust. CPU uses tract's multi-threaded CPU matrix kernels (up to 8 threads); GPU uses tract-wgpu (experimental, WebGPU/Vulkan/Metal/Direct3D 12) and may fail or produce non-finite outputs for unsupported model operators; tarpi detects unsafe output and reports it.
+- **Runtime = ONNX Runtime**: uses the official ONNX Runtime library. CPU is mature and fast (especially with quantized `int8` models). GPU uses the ONNX Runtime WebGPU provider on supported desktop targets (x86_64 Linux, x86_64 Windows MSVC, Apple Silicon macOS) and is the recommended GPU path. On targets without a bundled ONNX Runtime build (ARMv7/Termux, Android, etc.) selecting ONNX Runtime returns a clear unavailable error; Tract remains available. The GPU choice needs a compatible driver/device and reports a clear error when unavailable.
+
+Inputs are truncated to 512 tokens. The first use or `t` test loads and validates the full ONNX model; the connection status itself only reads the JSON metadata. The reason for the runtime-specific model preference is measured speed: tract's CPU kernels are much faster on f32 than on int8/f16, while ONNX Runtime CPU runs int8 fastest and its WebGPU provider runs f16 fastest. Model files are local to each device and are not synced.
+
+```
+gte-base-en-v1.5/
+  onnx/model.onnx
+  tokenizer.json
+  config.json
+  1_Pooling/config.json
+```
 
 ### Vector memory
 
@@ -919,7 +950,7 @@ tarpi connect --migrate      # one-way: download what the provider offers, then 
 | `chat` | `chats/`, `characters/`, `lorebooks/`, `persona/` | Chats and everything they use, together |
 | `api` | `api.yaml` | A device can keep its own with `--local-api`. API keys are cleaned by default. |
 | `formatting` | `formatting.yaml` | The device then reads and writes the shared copy |
-| `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`, `summarize-prompt.yaml` | System prompts, vector memory, embedding connections, and the summary prompt. Local `.m2v` files stay on each device. |
+| `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`, `summarize-prompt.yaml` | System prompts, vector memory, embedding connections, and the summary prompt. Local `.m2v` and ONNX model files stay on each device. |
 | `config` | `config.yaml` | The device reads the shared settings once connected. Its own `sync:` block still comes from its own file. |
 | `preset` | `presets/*.json` | RP preset files. The active preset is per device and is never shared. |
 | `command_hist` | `command_history` | Recent commands and messages (the command history). Off unless listed. |
@@ -1180,11 +1211,11 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 
 ### Building
 
-The installer downloads a release binary for Linux on x86_64, aarch64 or armv7, or for Termux. It checks the checksum and installs to `~/.local/bin`, or to `$PREFIX/bin` on Termux. Where no binary exists, it builds from source. Options go after `sh -s --`: `--method binary|source|aur`, `--version vX.Y.Z`, and `--prefix DIR`.
+The installer downloads a release binary for Linux on x86_64, aarch64 or armv7, or for Termux. It installs to `~/.local/bin`, or to `$PREFIX/bin` on Termux. Where no binary exists, it builds from source. Options go after `sh -s --`: `--method binary|source|aur`, `--version vX.Y.Z`, and `--prefix DIR`.
 
-On Arch Linux, use `yay -S tarpi-bin` for the prebuilt package or `yay -S tarpi` to build from source.
+On Arch Linux, use `yay -S tarpi-bin` for the prebuilt default package or `yay -S tarpi` to build the default from source. The LocalOnnx variants are `tarpi-bin-tract`, `tarpi-bin-onnx`, `tarpi-bin-tract-onnx`, plus the source packages `tarpi-tract`, `tarpi-onnx` and `tarpi-tract-onnx`; all conflict with each other.
 
-To build by hand, install a Rust toolchain from [rustup.rs](https://rustup.rs). The first build takes a few minutes.
+To build by hand, install a Rust toolchain from [rustup.rs](https://rustup.rs). The first build takes a few minutes. Cargo features select the LocalOnnx runtimes: `tract`, `onnx`, or both (`--features tract,onnx`). The default build has no runtime features, compiles neither backend, and hides LocalOnnx from the new-connection kind picker.
 
 ```
 cargo build --release

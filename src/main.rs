@@ -34,7 +34,7 @@ mod input;
 mod jv;
 mod keybinds;
 mod leakguard;
-mod localembed;
+mod localm2v;
 mod loreask;
 mod lorebook;
 mod lorestore;
@@ -46,6 +46,8 @@ mod memory;
 mod mirror;
 mod modelpick;
 mod note;
+#[cfg(any(feature = "tract", feature = "onnx"))]
+mod onnxembed;
 mod pathcomp;
 mod persona;
 mod picker;
@@ -131,7 +133,7 @@ enum Arrival {
         "  /models         switch the active connection's model (a window; saved at once)\n",
         "  /formatting     context and instruct templates (story string, prefixes, suffixes)\n",
         "  /lore           lorebooks: write, import, edit and switch them on (a window)\n",
-        "  /embedding      embedding connections (Api or Local) for lorebooks and vector memory (/embed)\n",
+        "  /embedding      embedding connections (Api, LocalM2v or LocalOnnx) for lorebooks and vector memory (/embed)\n",
         "  /config         edit config.yaml in a window; applied as soon as you save\n",
         "  /char           view and edit this character's card\n",
         "  /char-img       show the card's picture in a square window\n",
@@ -153,7 +155,7 @@ enum Arrival {
         "  tarpi connect (c) [token]   sync with the provider chosen by `sync: use:` (server or git)\n",
         "  tarpi connect --use server | --use git   pick a provider for this run only\n",
         "  tarpi git-sync [--once|--pull|--push|--status|--migrate]   Git repository storage sync\n",
-        "  tarpi m2v convert <dir> <out.m2v>   pack a local Model2Vec model for Local embeddings\n",
+        "  tarpi m2v convert <dir> <out.m2v>   pack a local Model2Vec model for LocalM2v embeddings\n",
         "\nTyping / opens a command menu above the input box; the top entry is picked\n(Tab, Shift+Tab, Up, Down to change it, Enter to choose it).\nAfter /import, Tab opens a menu of the folders and card files of the path being\ntyped (Tab or Enter fills one in, a folder opens, a file is imported).\nWith only a / in the box, Up brings back the commands you ran before."
     )
 )]
