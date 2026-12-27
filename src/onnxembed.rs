@@ -519,13 +519,127 @@ struct LoadedModel {
 fn ort_environment() -> Result<&'static ort::environment::Environment, String> {
     static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
     match ENV.get_or_init(|| {
-        ort::init()
-            .with_name("tarpi-onnx")
-            .build()
-            .map_err(|e| format!("onnx runtime environment: {e}"))
+        build_ort_environment().map_err(|e| format!("onnx runtime environment: {e}"))
     }) {
         Ok(env) => Ok(env),
         Err(e) => Err(e.clone()),
+    }
+}
+
+#[cfg(all(feature = "onnx", not(ort_dynamic)))]
+fn build_ort_environment() -> Result<ort::environment::Environment, String> {
+    ort::init()
+        .with_name("tarpi-onnx")
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Shared-library name ort loads dynamically (`libonnxruntime.so`,
+/// `onnxruntime.dll`, ...).
+#[cfg(all(feature = "onnx", ort_dynamic))]
+fn ort_dylib_name() -> String {
+    format!(
+        "{}onnxruntime{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    )
+}
+
+/// Candidate ONNX Runtime libraries for dynamic builds, most specific first.
+/// Termux does not put `$PREFIX/lib` on the loader path, so `dlopen` by bare
+/// name fails even when `pkg install onnxruntime` succeeded; look where tarpi
+/// and Termux keep the library before falling back to the system loader.
+#[cfg(all(feature = "onnx", ort_dynamic))]
+fn ort_dylib_candidates() -> Vec<PathBuf> {
+    if let Some(raw) = std::env::var_os("ORT_DYLIB_PATH") {
+        if !raw.is_empty() {
+            return vec![PathBuf::from(raw)];
+        }
+    }
+    let mut out = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    let name = ort_dylib_name();
+    if let Some(prefix) = std::env::var_os("PREFIX") {
+        if !prefix.is_empty() {
+            let p = PathBuf::from(prefix).join("lib").join(&name);
+            if p.is_file() {
+                push(p);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin) = exe.parent() {
+            if let Some(prefix) = bin.parent() {
+                let p = prefix.join("lib").join(&name);
+                if p.is_file() {
+                    push(p);
+                }
+            }
+            let p = bin.join(&name);
+            if p.is_file() {
+                push(p);
+            }
+        }
+    }
+    // Let the OS loader search its standard paths / LD_LIBRARY_PATH.
+    push(PathBuf::from(name));
+    out
+}
+
+/// libloading's Display hides the dynamic loader's message ("library
+/// \"libpython3.14.so\" not found ...") behind just "dlopen failed"; surface
+/// the source error when there is one.
+#[cfg(all(feature = "onnx", ort_dynamic))]
+fn describe_ort_load_error(e: &ort::LoadDynamicError) -> String {
+    use std::error::Error as _;
+    let mut msg = e.to_string();
+    if let ort::LoadDynamicError::Dlopen { error, .. } = e {
+        if let Some(source) = error.source() {
+            let detail = source.to_string();
+            if msg.ends_with("dlopen failed") {
+                if let Some(rest) = detail.strip_prefix("dlopen failed") {
+                    msg.push_str(rest);
+                } else {
+                    msg.push_str(": ");
+                    msg.push_str(&detail);
+                }
+            } else {
+                msg.push_str(": ");
+                msg.push_str(&detail);
+            }
+        }
+    }
+    msg
+}
+
+#[cfg(all(feature = "onnx", ort_dynamic))]
+fn build_ort_environment() -> Result<ort::environment::Environment, String> {
+    let mut failures = Vec::new();
+    for path in ort_dylib_candidates() {
+        if path.is_absolute() && !path.is_file() {
+            continue;
+        }
+        match ort::init_from(&path) {
+            Ok(builder) => match builder.with_name("tarpi-onnx").build() {
+                Ok(env) => return Ok(env),
+                Err(e) => failures.push(format!("{}: {e}", path.display())),
+            },
+            Err(e) => failures.push(format!(
+                "{}: {}",
+                path.display(),
+                describe_ort_load_error(&e)
+            )),
+        }
+    }
+    if failures.is_empty() {
+        Err("ONNX Runtime library not found; install onnxruntime or set ORT_DYLIB_PATH"
+            .to_string())
+    } else {
+        Err(failures.join("; "))
     }
 }
 
