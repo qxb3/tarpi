@@ -855,6 +855,18 @@ impl CardModal {
         }
     }
 
+    /// Whether a click on screen row `y` lands in an editable text field
+    /// (not a choice/number pick row): used for the phone keyboard handoff.
+    pub fn click_opens_keyboard(&self, y: u16) -> bool {
+        if self.input.mode == Mode::Command {
+            return false;
+        }
+        let Some(hit) = self.hits.iter().find(|h| h.y == y) else {
+            return false;
+        };
+        self.fields.get(hit.field).is_some_and(|f| f.editable) && self.pick_of(hit.field).is_none()
+    }
+
     /// A click on screen row `y`, column `x`: focus that field and put the
     /// cursor there.
     pub fn click(&mut self, x: u16, y: u16) {
@@ -1261,5 +1273,29 @@ mod tests {
         let t = at(&m, "depth_prompt");
         m.fields[t].text = "Keep it tense.".into();
         assert!(m.changes().is_empty());
+    }
+    #[test]
+    fn click_opens_keyboard_only_on_editable_text_rows() {
+        let mut m = card_form(None);
+        let d = at(&m, "description");
+        m.hits = vec![Hit {
+            y: 10,
+            field: d,
+            row: Some(0),
+        }];
+        assert!(m.click_opens_keyboard(10));
+        assert!(!m.click_opens_keyboard(9));
+        // A pick row (arrow-key choices) is not a text field.
+        let mut n = char_note_form(None);
+        let depth = at(&n, "cn_depth");
+        n.hits = vec![Hit {
+            y: 10,
+            field: depth,
+            row: Some(0),
+        }];
+        assert!(!n.click_opens_keyboard(10));
+        // Command mode leaves the form text alone.
+        m.input.mode = Mode::Command;
+        assert!(!m.click_opens_keyboard(10));
     }
 }

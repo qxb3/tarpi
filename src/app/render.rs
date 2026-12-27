@@ -847,6 +847,7 @@ impl App {
                     s.first = r.first;
                     s.page = r.page;
                     s.sel = r.sel;
+                    s.query_area = r.query_area;
                 }
             }
             ModalRender::ImportAsk(r) => {

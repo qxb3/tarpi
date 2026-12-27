@@ -90,6 +90,7 @@ pub struct PresetRender {
     pub sel: usize,
     pub scroll: usize,
     pub rows_rect: Rect,
+    pub filter_rect: Rect,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -104,6 +105,7 @@ pub struct SearchRender {
     pub first: usize,
     pub page: usize,
     pub sel: usize,
+    pub query_area: Rect,
 }
 
 #[derive(Debug, Clone, Default)]

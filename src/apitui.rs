@@ -7,7 +7,8 @@
 
 use crate::conn::{self, Connection, Info, ModelEntry, ModelListKey, ParamDef, ParamKind, Store};
 use crate::fmttui::{
-    draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit, NumericKind,
+    draw_multi, multi_edit_key, multi_edit_mouse, multi_edit_tap_text, EditEnd, MultiEdit,
+    NumericKind,
 };
 use crate::input::{Input, Mode};
 use crate::modelpick::{ModelOutcome, ModelPicker, ModelUpdate, ModelsMsg};
@@ -260,6 +261,8 @@ struct Tui {
     /// Where the catalog picker's visible rows were drawn (for click picks)
     /// and the index of the first visible row.
     kind_rows: Rect,
+    /// The catalog picker's filter line at the last draw.
+    kind_filter_rect: Rect,
     kind_start: usize,
     kind_visible: usize,
     /// Template for the modal text editor's vim settings (copied into
@@ -329,6 +332,7 @@ impl Tui {
             services,
             hover: None,
             kind_rows: Rect::default(),
+            kind_filter_rect: Rect::default(),
             kind_start: 0,
             kind_visible: PICK_KIND_VISIBLE,
             edit_cfg: default_edit_cfg(),
@@ -2029,6 +2033,7 @@ fn draw_kind_picker(f: &mut Frame, area: Rect, t: &mut Tui) {
 
     // Filter line is always visible and clear; the real terminal cursor
     // sits after the typed text, like the model picker's filter.
+    t.kind_filter_rect = chunks[1];
     let head = " Filter: ";
     f.render_widget(
         Paragraph::new(Line::from(vec![
@@ -2575,6 +2580,8 @@ pub(crate) struct ApiScreen {
     t: Tui,
     rx: Option<Receiver<ProbeMsg>>,
     mrx: Option<Receiver<ModelsMsg>>,
+    /// A mouse press landed on a text input (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl ApiScreen {
@@ -2616,6 +2623,7 @@ impl ApiScreen {
             t: tui,
             rx: Some(rx),
             mrx: Some(mrx),
+            tap_keyboard: false,
         })
     }
 
@@ -2646,6 +2654,24 @@ impl ApiScreen {
     }
 
     pub fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            let tap = match &self.t.modal {
+                Modal::Edit { edit, .. } => multi_edit_tap_text(edit, m),
+                Modal::PickModel => self.t.picker.tap_filter(m),
+                Modal::PickKind { .. } => {
+                    matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                        && self
+                            .t
+                            .kind_filter_rect
+                            .contains(Position::new(m.column, m.row))
+                }
+                _ => false,
+            };
+            if tap {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
             Event::Mouse(m) => self.t.on_mouse(m),
@@ -2655,6 +2681,11 @@ impl ApiScreen {
             }
             _ => None,
         }
+    }
+
+    /// Whether a mouse press landed on a text input since the last check.
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     pub fn on_probe(&mut self, req: u64, res: Probe) {
@@ -3751,5 +3782,62 @@ mod tests {
             "window scrolled past the first:\n{text}"
         );
         assert_eq!(t.list_start, 8);
+    }
+    #[test]
+    fn api_screen_reports_taps_on_its_text_inputs() {
+        let down = |x, y| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+
+        // Text editor modal.
+        let mut t = api_tui_with_conns(&["local"], "local");
+        t.modal = Modal::Edit {
+            title: "Name".into(),
+            edit: Box::new(MultiEdit::open(&Input::default(), "local".into(), true)),
+        };
+        let _ = draw_api(&mut t, 80, 20);
+        let rect = match &t.modal {
+            Modal::Edit { edit, .. } => edit.text_rect,
+            _ => panic!("edit modal expected"),
+        };
+        let mut screen = ApiScreen {
+            t,
+            rx: None,
+            mrx: None,
+            tap_keyboard: false,
+        };
+        let _ = screen.on_event(down(rect.x + 1, rect.y));
+        assert!(screen.take_tap_keyboard(), "text editor tap is reported");
+        let _ = screen.on_event(down(0, 0));
+        assert!(!screen.take_tap_keyboard());
+
+        // Kind picker filter line.
+        let mut t = api_tui_with_conns(&["local"], "local");
+        t.modal = Modal::PickKind {
+            sel: 0,
+            scroll: 0,
+            filter: String::new(),
+        };
+        let _ = draw_api(&mut t, 80, 20);
+        let r = t.kind_filter_rect;
+        assert!(r.width > 0);
+        let mut screen = ApiScreen {
+            t,
+            rx: None,
+            mrx: None,
+            tap_keyboard: false,
+        };
+        let _ = screen.on_event(down(r.x + 2, r.y));
+        assert!(screen.take_tap_keyboard(), "kind filter tap is reported");
+        let _ = screen.on_event(down(r.x + 2, r.y + 1));
+        assert!(
+            !screen.take_tap_keyboard(),
+            "click below the filter is not a text tap"
+        );
     }
 }

@@ -483,12 +483,19 @@ impl App {
                     self.cancel_card_modal().await;
                 } else if save {
                     self.save_card_modal(false).await;
-                } else if let Some(c) = self.ui.windows.card_modal_mut() {
-                    // A press anywhere in the window ends the previous
-                    // selection; `click` then records a fresh press point
-                    // when it lands in a text field.
-                    c.input.clear_mouse_selection();
-                    c.click(m.column, m.row);
+                } else {
+                    let mut tap_text = false;
+                    if let Some(c) = self.ui.windows.card_modal_mut() {
+                        // A press anywhere in the window ends the previous
+                        // selection; `click` then records a fresh press point
+                        // when it lands in a text field.
+                        tap_text = c.click_opens_keyboard(m.row);
+                        c.input.clear_mouse_selection();
+                        c.click(m.column, m.row);
+                    }
+                    if tap_text {
+                        self.open_keyboard_on_tap();
+                    }
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {

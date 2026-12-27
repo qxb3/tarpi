@@ -5,9 +5,7 @@ use super::chat;
 use super::ui;
 use super::ActiveModal;
 use super::App;
-use super::Duration;
 use super::Effect;
-use super::Instant;
 use super::MouseButton;
 use super::MouseEvent;
 use super::MouseEventKind;
@@ -244,13 +242,14 @@ impl App {
                 } else if self.ui.layout.msg_area.contains(pos) {
                     // Not a click yet: it may become a swipe. Decided on release.
                     self.ui.pointer.set_press(Some((m.column, m.row)));
-                } else if self.ui.layout.input_text_area.width > 0
-                    && self.ui.layout.input_text_area.height > 0
-                    && self.ui.layout.input_text_area.contains(pos)
+                } else if self.ui.layout.input_area.width > 0
+                    && self.ui.layout.input_area.height > 0
+                    && self.ui.layout.input_area.contains(pos)
                 {
-                    // Click inside the input box (normal or editing): move the cursor there.
+                    // Click inside the composer (normal or editing): move the
+                    // cursor there when the press lands on the text rows.
                     let inner = self.ui.layout.input_text_area;
-                    if inner.contains(pos) {
+                    if inner.width > 0 && inner.height > 0 && inner.contains(pos) {
                         // Engaging the composer goes straight back to the
                         // newest message, like typing does.
                         self.scroll_to_bottom();
@@ -270,20 +269,11 @@ impl App {
                             self.chat_session.input.cancel_pending();
                             self.chat_session.input.clamp_normal();
                         }
-                        if self.ui.terminal.touch()
-                            && self.chat_session.tap_open_keyboard
-                            && self.ui.terminal.mouse()
-                            && !self.ui.terminal.keyboard_up()
-                        {
-                            // With mouse reporting off a tap opens the phone
-                            // keyboard. It comes back on by itself when the
-                            // keyboard is up (see `on_resize`).
-                            self.set_mouse(false);
-                            self.ui
-                                .terminal
-                                .set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
-                        }
                     }
+                    // The whole composer box is a tap target for the phone
+                    // keyboard, including its border lines, not only the
+                    // text rows inside it.
+                    self.open_keyboard_on_tap();
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -333,13 +323,20 @@ impl App {
                 }
             }
             ActiveModal::GreetEdit => {
+                let mut tap_text = false;
                 if let Some(g) = self.ui.windows.greet_edit_mut() {
+                    if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+                        tap_text = g.click_opens_keyboard(m.column, m.row);
+                    }
                     let act = g.on_mouse(m);
                     let clip = g.edit.clipboard.take();
                     self.greet_edit_action(act).await;
                     if let Some(text) = clip {
                         self.runtime.effects.push(Effect::CopyClipboard(text));
                     }
+                }
+                if tap_text {
+                    self.open_keyboard_on_tap();
                 }
             }
             ActiveModal::ImageModal => {
@@ -375,6 +372,15 @@ impl App {
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
                         let pos = Position::new(m.column, m.row);
+                        if self
+                            .ui
+                            .windows
+                            .search()
+                            .is_some_and(|s| s.query_area.contains(pos))
+                        {
+                            self.open_keyboard_on_tap();
+                            return;
+                        }
                         let jump = self.ui.windows.search().and_then(|s| {
                             if !s.rows.contains(pos) {
                                 return None;
@@ -418,9 +424,14 @@ impl App {
                         self.ui.layout.help_scroll = self.ui.layout.help_scroll.saturating_add(3)
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
-                        self.ui.windows.set_show_help(false);
-                        self.ui.windows.help_clear();
-                        self.ui.layout.help_scroll = 0;
+                        let pos = Position::new(m.column, m.row);
+                        if self.ui.layout.help_query_area.contains(pos) {
+                            self.open_keyboard_on_tap();
+                        } else {
+                            self.ui.windows.set_show_help(false);
+                            self.ui.windows.help_clear();
+                            self.ui.layout.help_scroll = 0;
+                        }
                     }
                     _ => {}
                 }

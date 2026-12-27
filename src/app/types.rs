@@ -311,6 +311,8 @@ pub struct PresetScreen {
     pub(crate) scroll: usize,
     /// Text rows the screen shows (set by the draw).
     pub(crate) page: usize,
+    /// The block filter line at the last draw (empty when not filtering).
+    pub(crate) filter_rect: ratatui::layout::Rect,
     /// Block-name filter text (empty = no filter).
     pub(crate) filter: String,
     /// Typing into the filter right now (`/` toggles).
@@ -337,6 +339,7 @@ impl PresetScreen {
             sel: 0,
             scroll: 0,
             page: 10,
+            filter_rect: ratatui::layout::Rect::default(),
             filter: String::new(),
             filtering: false,
             confirm_delete: None,

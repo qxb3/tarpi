@@ -8,7 +8,9 @@
 use crate::app::{PresetScreen, PresetScreenKind};
 use crate::cardedit::{NAMES_BEHAVIOR, ON_OFF};
 use crate::conn::Provider;
-use crate::fmttui::{draw_multi, multi_edit_key, EditEnd, MultiEdit, NumericKind};
+use crate::fmttui::{
+    draw_multi, multi_edit_key, multi_edit_tap_text, EditEnd, MultiEdit, NumericKind,
+};
 use crate::input::{Input, Mode};
 use crate::preset;
 use crate::services::Services;
@@ -591,6 +593,8 @@ impl Tui {
 /// flowing behind it.
 pub(crate) struct PresetsScreen {
     t: Tui,
+    /// A mouse press landed in a text input (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl PresetsScreen {
@@ -628,7 +632,10 @@ impl PresetsScreen {
         };
         t.rebuild_list();
         t.select_current();
-        PresetsScreen { t }
+        PresetsScreen {
+            t,
+            tap_keyboard: false,
+        }
     }
 
     pub fn exit(&self) -> PresetExit {
@@ -643,6 +650,11 @@ impl PresetsScreen {
         self.t.quit
     }
 
+    /// Whether a mouse press hit a text input since the last check.
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
+    }
+
     pub fn draw(&mut self, f: &mut Frame) {
         draw(f, &mut self.t);
     }
@@ -650,6 +662,21 @@ impl PresetsScreen {
     /// Handle one terminal event; returns text the loop should copy to the
     /// clipboard (from vim yanks in an editor).
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            let tap = if let Some(tb) = &self.t.text_edit {
+                multi_edit_tap_text(&tb.m, m)
+            } else if let Some(screen) = &self.t.edit {
+                screen.filtering
+                    && matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                    && screen.filter_rect.contains(Position::new(m.column, m.row))
+            } else {
+                false
+            };
+            if tap {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Mouse(m) => self.on_mouse(m).await,
@@ -1884,6 +1911,7 @@ fn draw(f: &mut Frame, t: &mut Tui) {
             edit.page = r.page;
             edit.sel = r.sel;
             edit.scroll = r.scroll;
+            edit.filter_rect = r.filter_rect;
             t.edit_rows_rect = r.rows_rect;
         }
         if let Some(tb) = t.text_edit.as_mut() {

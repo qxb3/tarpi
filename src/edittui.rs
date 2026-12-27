@@ -8,7 +8,8 @@ use crate::character::Character;
 use crate::config::{self, FileConfig, VectorMemoryConfig};
 use crate::embeddings::EmbeddingConfig;
 use crate::fmttui::{
-    draw_multi, draw_multi_full, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit,
+    draw_multi, draw_multi_full, multi_edit_key, multi_edit_mouse, multi_edit_tap_text, EditEnd,
+    MultiEdit,
 };
 use crate::input::{Input, Mode};
 use crate::note::{self, Note};
@@ -100,6 +101,13 @@ impl Form {
 
     fn text_active(&self) -> bool {
         self.text.is_some()
+    }
+
+    /// Whether a mouse press lands in the open text window.
+    fn tap_text(&self, m: &MouseEvent) -> bool {
+        self.text
+            .as_ref()
+            .is_some_and(|tb| multi_edit_tap_text(&tb.m, m))
     }
 
     fn move_sel(&mut self, d: isize) {
@@ -542,6 +550,8 @@ pub struct CharScreen {
     quit: bool,
     discarded: bool,
     note: Option<(String, bool)>,
+    /// A mouse press landed in the open text window (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 fn default_char_note() -> crate::character::DepthPrompt {
@@ -581,11 +591,16 @@ impl CharScreen {
             quit: false,
             discarded: false,
             note: None,
+            tap_keyboard: false,
         }
     }
 
     pub fn is_done(&self) -> bool {
         self.quit
+    }
+
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     pub fn exit(&self) -> CharExit {
@@ -612,6 +627,16 @@ impl CharScreen {
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            let tap = match &self.note_form {
+                Some(nf) => nf.tap_text(m),
+                None => self.form.tap_text(m),
+            };
+            if tap {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Mouse(m) => {
@@ -911,6 +936,8 @@ pub struct PickScreen {
     status: Option<(String, bool)>,
     /// The pointer position from the last mouse event, for hover highlights.
     hover: Option<Position>,
+    /// A mouse press landed in the open text window (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl PickScreen {
@@ -935,6 +962,7 @@ impl PickScreen {
             discarded: false,
             status: None,
             hover: None,
+            tap_keyboard: false,
         };
         s.reload().await;
         s.select_current();
@@ -943,6 +971,10 @@ impl PickScreen {
 
     pub fn is_done(&self) -> bool {
         self.quit
+    }
+
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     pub fn scope(&self) -> PickScope {
@@ -1197,6 +1229,14 @@ impl PickScreen {
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if let Some(PickMode::Form { form, .. }) = &self.mode {
+                if form.tap_text(m) {
+                    self.tap_keyboard = true;
+                }
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Mouse(m) => self.on_mouse(m).await,
@@ -1802,6 +1842,8 @@ pub struct NoteScreen {
     quit: bool,
     discarded: bool,
     note: Option<(String, bool)>,
+    /// A mouse press landed in the open text window (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl NoteScreen {
@@ -1813,11 +1855,16 @@ impl NoteScreen {
             quit: false,
             discarded: false,
             note: None,
+            tap_keyboard: false,
         }
     }
 
     pub fn is_done(&self) -> bool {
         self.quit
+    }
+
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     pub fn exit(&self) -> NoteExit {
@@ -1834,6 +1881,12 @@ impl NoteScreen {
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if self.form.tap_text(m) {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
             Event::Mouse(m) => self.form.on_mouse(m),
@@ -1983,6 +2036,8 @@ pub struct MemoryScreen {
     quit: bool,
     discarded: bool,
     note: Option<(String, bool)>,
+    /// A mouse press landed in the open text window (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl MemoryScreen {
@@ -1998,11 +2053,16 @@ impl MemoryScreen {
             quit: false,
             discarded: false,
             note: None,
+            tap_keyboard: false,
         }
     }
 
     pub fn is_done(&self) -> bool {
         self.quit
+    }
+
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     pub fn exit(&self) -> MemoryExit {
@@ -2021,6 +2081,12 @@ impl MemoryScreen {
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if self.form.tap_text(m) {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
             Event::Mouse(m) => self.form.on_mouse(m),
@@ -2150,6 +2216,8 @@ pub struct SummarizePromptScreen {
     discarded: bool,
     status: Option<(String, bool)>,
     body_rect: Rect,
+    /// A mouse press landed in the editor (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl SummarizePromptScreen {
@@ -2182,11 +2250,16 @@ impl SummarizePromptScreen {
             discarded: false,
             status: None,
             body_rect: Rect::default(),
+            tap_keyboard: false,
         }
     }
 
     pub fn is_done(&self) -> bool {
         self.quit
+    }
+
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     pub fn exit(&self) -> SummarizePromptExit {
@@ -2436,6 +2509,14 @@ impl SummarizePromptScreen {
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                && self.body_rect.contains(Position::new(m.column, m.row))
+            {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k),
             Event::Mouse(m) => self.on_mouse(m),
@@ -2751,6 +2832,8 @@ pub struct ConfigScreen {
     cfg: Option<FileConfig>,
     status: Option<(String, bool)>,
     body_rect: Rect,
+    /// A mouse press landed in the editor (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 /// The indentation one level in a YAML text, as the text itself uses it:
@@ -2873,11 +2956,16 @@ impl ConfigScreen {
             cfg: None,
             status: None,
             body_rect: Rect::default(),
+            tap_keyboard: false,
         }
     }
 
     pub fn is_done(&self) -> bool {
         self.quit
+    }
+
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     pub fn exit(&self) -> ConfigExit {
@@ -3127,6 +3215,14 @@ impl ConfigScreen {
     }
 
     pub async fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+                && self.body_rect.contains(Position::new(m.column, m.row))
+            {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k).await,
             Event::Mouse(m) => self.on_mouse(m),
@@ -3752,5 +3848,49 @@ mod tests {
         s.on_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)))
             .await;
         assert_eq!(s.input.text, "a:\n    b: 1    ");
+    }
+    #[tokio::test]
+    async fn full_screen_text_editors_signal_a_text_tap() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-text-tap-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let services = Arc::new(Services::new().expect("services"));
+        services.set_root(crate::config::StorageRoot::for_root(dir.clone()));
+        let click = |x, y| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+
+        let mut cfg = ConfigScreen::new(
+            services.clone(),
+            "chars_per_token: 3.2\n",
+            &Input::default(),
+        );
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        term.draw(|f| cfg.draw(f)).unwrap();
+        let body = cfg.body_rect;
+        cfg.on_event(click(body.x + 2, body.y + 1)).await;
+        assert!(cfg.take_tap_keyboard(), "config editor tap is reported");
+        assert!(!cfg.take_tap_keyboard(), "reported once");
+        cfg.on_event(click(0, 0)).await;
+        assert!(
+            !cfg.take_tap_keyboard(),
+            "a tap outside the editor is ignored"
+        );
+
+        let mut sum = SummarizePromptScreen::new(services.clone(), &Input::default());
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        term.draw(|f| sum.draw(f)).unwrap();
+        let body = sum.body_rect;
+        sum.on_event(click(body.x + 2, body.y + 1)).await;
+        assert!(sum.take_tap_keyboard(), "summarize prompt tap is reported");
+        sum.on_event(click(0, 0)).await;
+        assert!(!sum.take_tap_keyboard());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

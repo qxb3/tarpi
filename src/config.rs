@@ -284,9 +284,10 @@ impl SyncConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct MouseConfig {
-    /// Phones (Termux): tapping the input box opens the on-screen keyboard.
-    /// Mouse reporting is switched off for a moment so the terminal sees the
-    /// tap itself. Has no effect on desktop terminals.
+    /// Phones (Termux): tapping a text input (the chat box, text windows,
+    /// full-screen editors, search/help/filter lines) opens the on-screen
+    /// keyboard. Mouse reporting is switched off for a moment so the terminal
+    /// sees the tap itself. Has no effect on desktop terminals.
     pub open_keyboard_on_tap: bool,
     /// Clicking / tapping inside the input box moves the text cursor there.
     pub tap_to_move_cursor: bool,
@@ -774,9 +775,10 @@ sync:
   #   interval_secs: 60
 
 mouse:
-  # Phones (Termux): tapping the input box opens the on-screen keyboard.
-  # (tarpi turns mouse reporting off for a moment so the tap reaches the
-  # terminal.) Does nothing on desktop terminals.
+  # Phones (Termux): tapping a text input opens the on-screen keyboard
+  # (chat box, text windows, full-screen editors, search/help/filter lines).
+  # tarpi turns mouse reporting off for a moment so the tap reaches the
+  # terminal. Does nothing on desktop terminals.
   open_keyboard_on_tap: true
   # Clicking / tapping in the input box moves the text cursor to that spot.
   tap_to_move_cursor: true

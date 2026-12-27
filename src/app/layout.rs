@@ -51,6 +51,8 @@ pub struct Layout {
     pub help_scroll: usize,
     /// Text rows the help window shows (PgUp / PgDn).
     pub help_page: usize,
+    /// The help search line at the last draw, for mouse taps.
+    pub help_query_area: Rect,
     /// `(total text rows, visible text rows)` of the input box.
     pub input_rows: (usize, usize),
     /// First text row the input box shows.
@@ -90,6 +92,7 @@ impl Default for Layout {
             last_image_gen: 0,
             help_scroll: 0,
             help_page: 10,
+            help_query_area: Rect::default(),
             input_rows: (0, 0),
             input_first_row: 0,
             input_w: 60,

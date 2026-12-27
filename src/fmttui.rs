@@ -142,7 +142,7 @@ pub(crate) struct MultiEdit {
     total: usize,
     /// Screen rectangle of the visible text rows (inside the border), for
     /// clicks and taps that move the cursor.
-    text_rect: Rect,
+    pub(crate) text_rect: Rect,
     /// Esc was pressed with unaccepted changes; Esc again drops them.
     armed: bool,
     pub(crate) note: Option<(String, bool)>,
@@ -806,6 +806,14 @@ fn multi_edit_click(m: &mut MultiEdit, x: u16, y: u16) -> bool {
     m.input.clamp_normal();
     m.follow = true;
     true
+}
+
+/// Whether a mouse press lands inside the text area of an open `MultiEdit`
+/// window (used by the phone keyboard handoff; it ignores
+/// `mouse.tap_to_move_cursor`).
+pub(crate) fn multi_edit_tap_text(m: &MultiEdit, ev: &MouseEvent) -> bool {
+    matches!(ev.kind, MouseEventKind::Down(MouseButton::Left))
+        && m.text_rect.contains(Position::new(ev.column, ev.row))
 }
 
 /// Mouse scrolling, click/tap-to-move-cursor and drag text selection for a
@@ -1763,6 +1771,8 @@ pub(crate) struct FmtAction {
 /// ticks keep flowing behind it.
 pub(crate) struct FmtScreen {
     t: Tui,
+    /// A mouse press landed in the open text window (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl FmtScreen {
@@ -1789,12 +1799,23 @@ impl FmtScreen {
                 false,
             );
         }
-        FmtScreen { t }
+        FmtScreen {
+            t,
+            tap_keyboard: false,
+        }
     }
 
     /// Handles one terminal event; returns what the loop must run as
     /// jobs (clipboard yank, formatting save).
     pub fn on_event(&mut self, ev: Event) -> FmtAction {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if let Modal::Multi(edit) = &self.t.modal {
+                if multi_edit_tap_text(edit, m) {
+                    self.tap_keyboard = true;
+                }
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
             Event::Mouse(m) => self.t.on_mouse(m),
@@ -1837,6 +1858,11 @@ impl FmtScreen {
 
     pub fn is_done(&self) -> bool {
         self.t.quit
+    }
+
+    /// Whether a mouse press hit the open text window since the last check.
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 }
 
@@ -2819,5 +2845,71 @@ mod tests {
         assert_eq!(t.row, first);
         t.jump_section(-1); // wraps to the last section
         assert!(t.row > first);
+    }
+    #[test]
+    fn multi_edit_tap_text_uses_the_last_drawn_text_area() {
+        let mut m = MultiEdit::open(&Input::default(), "hello world".to_string(), false);
+        let backend = ratatui::backend::TestBackend::new(60, 12);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_multi(f, f.area(), "test", &mut m);
+        })
+        .unwrap();
+        let r = m.text_rect;
+        assert!(r.width > 0 && r.height > 0);
+        let ev = |kind, x, y| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(multi_edit_tap_text(
+            &m,
+            &ev(MouseEventKind::Down(MouseButton::Left), r.x + 1, r.y)
+        ));
+        assert!(!multi_edit_tap_text(
+            &m,
+            &ev(MouseEventKind::Down(MouseButton::Left), r.x + r.width, r.y)
+        ));
+        assert!(!multi_edit_tap_text(
+            &m,
+            &ev(MouseEventKind::Up(MouseButton::Left), r.x + 1, r.y)
+        ));
+    }
+
+    #[test]
+    fn fmt_screen_reports_taps_in_the_open_text_window() {
+        let m = MultiEdit::open(&Input::default(), "hello".to_string(), false);
+        let mut t = Tui::new(Formatting::default());
+        t.modal = Modal::Multi(Box::new(m));
+        let mut screen = FmtScreen {
+            t,
+            tap_keyboard: false,
+        };
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let r = match &screen.t.modal {
+            Modal::Multi(edit) => edit.text_rect,
+            _ => panic!("modal should stay open"),
+        };
+        let down = |x, y| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        screen.on_event(down(r.x + 1, r.y));
+        assert!(
+            screen.take_tap_keyboard(),
+            "tap inside the text window is reported"
+        );
+        assert!(!screen.take_tap_keyboard(), "reported once");
+        screen.on_event(down(0, 0));
+        assert!(
+            !screen.take_tap_keyboard(),
+            "a click outside is not a text tap"
+        );
     }
 }

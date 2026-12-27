@@ -78,6 +78,13 @@ impl GreetEdit {
         &self.edit.input.text
     }
 
+    /// Whether a click at `(x, y)` lands inside the editable text area (used
+    /// for the phone keyboard handoff; command mode leaves the text alone).
+    pub fn click_opens_keyboard(&self, x: u16, y: u16) -> bool {
+        self.edit.input.mode != crate::input::Mode::Command
+            && self.text_area().contains(Position::new(x, y))
+    }
+
     pub fn handle_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -289,5 +296,17 @@ mod tests {
         assert_eq!(e.on_mouse(click(3, 9)), Action::Cancel);
         assert_eq!(e.on_mouse(click(31, 9)), Action::Save);
         assert_eq!(e.on_mouse(click(20, 4)), Action::None);
+    }
+    #[test]
+    fn click_opens_keyboard_only_inside_the_text_area() {
+        let mut e = edit();
+        e.window = Rect::new(10, 5, 60, 12);
+        e.edit.input.text = "one\ntwo".to_string();
+        let area = e.text_area();
+        assert!(e.click_opens_keyboard(area.x, area.y));
+        assert!(e.click_opens_keyboard(area.x + 1, area.y + 1));
+        assert!(!e.click_opens_keyboard(area.x.saturating_sub(1), area.y));
+        e.edit.input.mode = crate::input::Mode::Command;
+        assert!(!e.click_opens_keyboard(area.x, area.y));
     }
 }

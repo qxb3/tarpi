@@ -190,6 +190,21 @@ impl PendingAsk {
         Action::None
     }
 
+    /// Whether a press lands on the custom-answer text row (visible rows
+    /// only). Used for the phone keyboard handoff.
+    pub fn tap_custom_text(&self, m: &MouseEvent) -> bool {
+        if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return false;
+        }
+        let Some(idx) = self.custom_index() else {
+            return false;
+        };
+        let pos = Position::new(m.column, m.row);
+        self.rows
+            .iter()
+            .any(|(rect, item)| *item == idx && rect.contains(pos))
+    }
+
     pub fn paste(&mut self, text: &str) {
         if !self.custom_active {
             return;
@@ -283,5 +298,24 @@ mod tests {
             Action::None
         ));
         assert!(matches!(a.handle_key(key(KeyCode::Enter)), Action::None));
+    }
+    #[test]
+    fn tap_custom_text_checks_the_visible_custom_row() {
+        let mut a = ask(true);
+        a.rows = vec![(Rect::new(0, 5, 30, 1), 0), (Rect::new(0, 6, 30, 1), 2)];
+        let down = |x, y| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(a.tap_custom_text(&down(2, 6)));
+        assert!(!a.tap_custom_text(&down(2, 5)));
+        assert!(!a.tap_custom_text(&MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 2,
+            row: 6,
+            modifiers: KeyModifiers::NONE,
+        }));
     }
 }

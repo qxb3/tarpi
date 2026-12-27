@@ -28,11 +28,19 @@ impl App {
                 self.chat_session.scroll = self.chat_session.scroll.saturating_sub(3);
             }
             MouseEventKind::Down(MouseButton::Left) => {
+                let tap_text = self
+                    .chat_session
+                    .pending_ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.tap_custom_text(&m));
                 let action = match self.chat_session.pending_ask.as_mut() {
                     Some(ask) => ask.on_mouse(m),
                     None => Action::None,
                 };
                 self.ask_action(action).await;
+                if tap_text {
+                    self.open_keyboard_on_tap();
+                }
             }
             _ => {}
         }

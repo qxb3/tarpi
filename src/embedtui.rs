@@ -16,7 +16,8 @@ use crate::embeddings::{
     self, ConnectionKind, EmbeddingConfig, EmbeddingConnection, EmbeddingProbe,
 };
 use crate::fmttui::{
-    draw_multi, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit, NumericKind,
+    draw_multi, multi_edit_key, multi_edit_mouse, multi_edit_tap_text, EditEnd, MultiEdit,
+    NumericKind,
 };
 use crate::input::{Input, Mode};
 use crate::theme;
@@ -2327,6 +2328,8 @@ pub(crate) struct EmbeddingScreen {
     services: Arc<crate::services::Services>,
     inbox: tokio::sync::mpsc::Sender<crate::services::UiMsg>,
     probe: Option<EmbeddingProbe>,
+    /// A mouse press landed in the open text window (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl EmbeddingScreen {
@@ -2342,6 +2345,7 @@ impl EmbeddingScreen {
             services,
             inbox,
             probe: Some(probe),
+            tap_keyboard: false,
         }
     }
 
@@ -2358,6 +2362,14 @@ impl EmbeddingScreen {
     }
 
     pub fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if let Some((edit, _)) = &self.t.edit {
+                if multi_edit_tap_text(edit, m) {
+                    self.tap_keyboard = true;
+                }
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 self.t.on_key(k);
@@ -2387,6 +2399,11 @@ impl EmbeddingScreen {
 
     pub fn is_done(&self) -> bool {
         self.t.quit
+    }
+
+    /// Whether a mouse press hit the open text window since the last check.
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 }
 

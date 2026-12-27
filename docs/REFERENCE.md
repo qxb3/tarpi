@@ -1062,9 +1062,9 @@ tarpi fits terminals as small as about 10 columns by 6 rows. Below that, it show
 
 - **Tap a message** to edit it, the same as clicking on desktop.
 - **Tap the `‹2/3›` counter** in the last reply's header to change swipes. Tapping the left half goes to the previous swipe, and the right half goes to the next one.
-- **Tap the input box** to open the keyboard. tarpi turns mouse reporting off for that moment, then back on. If the keyboard does not appear on the first tap, tap again.
+- **Tap a text input** — the chat box, a text window, `/config`, `/summarize-prompt`, the `/search` or `/help` query line, the model picker filter, a card/form field or an `ask` answer — to open the keyboard. tarpi turns mouse reporting off for that moment, then back on. If the keyboard does not appear on the first tap, tap again.
 - Enter sends. For a new line, use Termux's extra-keys row: ALT then Enter, or CTRL then J. ESC on that row leaves INSERT mode, and so does typing the NORMAL-mode keys quickly.
-- Set `mouse.open_keyboard_on_tap: false` to stop tarpi turning off mouse reporting when you tap the box.
+- Set `mouse.open_keyboard_on_tap: false` to stop tarpi turning off mouse reporting when you tap a text input.
 
 ---
 
@@ -1083,7 +1083,7 @@ The main settings are:
 | `chars_per_token` | estimated | Characters per token, used to decide how much history fits when there is no exact count |
 | `command_menu` | `true` | Show the `/` command menu above the box. `false` turns it off. Enter then runs what you typed, and command history still works. |
 | `sync` | see [Sync](#sync) | `use`, `server` and `git` settings |
-| `mouse.open_keyboard_on_tap` | `true` | On a phone, tapping the box opens the keyboard |
+| `mouse.open_keyboard_on_tap` | `true` | On a phone, tapping a text input opens the keyboard |
 | `mouse.tap_to_move_cursor` | `true` | Tapping or clicking the box moves the cursor |
 | `editor.autopair` | `true` | Closes quotes, asterisks, backticks and brackets as you type. Typing a closer steps over it. Pasted text is never changed. |
 | `editor.spellcheck` | `false` | Offline spell checking in the chat box and the other text windows. Misspelled words are underlined in red. Extra words go in `~/.config/tarpi/dictionary.txt`, one per line. Character and persona names are always accepted. Tab on a marked word offers up to six suggestions. |

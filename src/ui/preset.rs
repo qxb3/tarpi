@@ -104,6 +104,7 @@ pub fn draw_preset_screen(
             sel: screen.sel,
             scroll: screen.scroll,
             rows_rect: Rect::default(),
+            filter_rect: Rect::default(),
         };
     };
     let theme = theme::current();
@@ -113,6 +114,7 @@ pub fn draw_preset_screen(
             sel: screen.sel,
             scroll: screen.scroll,
             rows_rect: Rect::default(),
+            filter_rect: Rect::default(),
         };
     }
     let rows = row_text(screen, preset, provider, form_rows);
@@ -278,5 +280,10 @@ pub fn draw_preset_screen(
         sel,
         scroll,
         rows_rect: content_area,
+        filter_rect: if screen.filtering {
+            footer
+        } else {
+            Rect::default()
+        },
     }
 }

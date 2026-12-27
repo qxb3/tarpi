@@ -867,16 +867,19 @@ async fn run_tui(
                     Some(UiMsg::Term(ev)) => {
                         let mut needs_draw = true;
                         let mut closed: Option<Closed> = None;
+                        if let Event::Resize(_, rows) = &ev {
+                            if matches!(screen, Screen::Chat) {
+                                if let Some(m) = app.ui.windows.image_modal_mut() {
+                                    m.placed = None;
+                                }
+                                inline_sent = None;
+                                kitty_uploaded.clear();
+                            }
+                            app.on_resize(*rows);
+                        }
                         match &mut screen {
                             Screen::Chat => match ev {
-                                Event::Resize(_, rows) => {
-                                    if let Some(m) = app.ui.windows.image_modal_mut() {
-                                        m.placed = None;
-                                    }
-                                    inline_sent = None;
-                                    kitty_uploaded.clear();
-                                    app.on_resize(rows);
-                                }
+                                Event::Resize(..) => {}
                                 Event::Mouse(m)
                                     if matches!(
                                         m.kind,
@@ -893,12 +896,18 @@ async fn run_tui(
                                 if let Some(text) = s.on_event(ev) {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Api);
                                 }
                             }
                             Screen::Formatting(s) => {
                                 let act = s.on_event(ev);
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if let Some(text) = act.clipboard {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
@@ -942,6 +951,9 @@ async fn run_tui(
                                 if let Some(text) = s.on_event(ev) {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Lore);
                                 }
@@ -949,6 +961,9 @@ async fn run_tui(
                             Screen::Embedding(s) => {
                                 if let Some(text) = s.on_event(ev) {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
                                 }
                                 if s.is_done() {
                                     closed = Some(Closed::Embedding);
@@ -958,6 +973,9 @@ async fn run_tui(
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Presets(s.exit()));
                                 }
@@ -966,6 +984,9 @@ async fn run_tui(
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Char(s.exit()));
                                 }
@@ -973,6 +994,9 @@ async fn run_tui(
                             Screen::Pick(s) => {
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
                                 }
                                 if s.is_done() {
                                     let scope = s.scope();
@@ -983,6 +1007,9 @@ async fn run_tui(
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Note(s.exit()));
                                 }
@@ -990,6 +1017,9 @@ async fn run_tui(
                             Screen::Memory(s) => {
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
+                                }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
                                 }
                                 if s.is_done() {
                                     closed = Some(Closed::Memory(s.exit()));
@@ -999,6 +1029,9 @@ async fn run_tui(
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::SummarizePrompt(s.exit()));
                                 }
@@ -1007,12 +1040,18 @@ async fn run_tui(
                                 if let Some(text) = s.on_event(ev).await {
                                     app.runtime.effects.push(Effect::CopyClipboard(text));
                                 }
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Config(s.exit()));
                                 }
                             }
                             Screen::Models(s) => {
                                 s.on_event(ev);
+                                if s.take_tap_keyboard() {
+                                    app.open_keyboard_on_tap();
+                                }
                                 if s.is_done() {
                                     closed = Some(Closed::Models(s.exit()));
                                 }

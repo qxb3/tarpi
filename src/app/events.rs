@@ -1512,4 +1512,121 @@ mod tests {
         assert!(!chat::is_tool_result(&msgs[1]));
         assert_eq!(a.chat_session.tool_rounds, 0);
     }
+    #[tokio::test]
+    async fn tapping_text_inputs_starts_the_phone_keyboard_handoff() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let down = |x, y| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // The composer (existing behaviour, through the shared helper).
+        let mut a = app();
+        a.set_touch(true);
+        a.chat_session.tap_open_keyboard = true;
+        a.ui.layout.input_area = ratatui::layout::Rect::new(0, 0, 20, 4);
+        a.ui.layout.input_text_area = ratatui::layout::Rect::new(1, 1, 18, 2);
+        a.on_mouse(down(2, 1)).await;
+        assert!(!a.mouse_reporting(), "mouse reporting off for the keyboard");
+        assert!(a
+            .runtime
+            .effects
+            .iter()
+            .any(|e| matches!(e, crate::services::Effect::SetMouse(false))));
+        assert!(a.ui.terminal.mouse_back_at().is_some());
+        // Keyboard opening (terminal shrinks) restores tap reporting at once.
+        a.on_resize(40);
+        a.on_resize(24);
+        assert!(a.ui.terminal.keyboard_up());
+        assert!(a.mouse_reporting());
+        assert!(a.ui.terminal.mouse_back_at().is_none());
+
+        // The composer border lines also count as the input box.
+        let mut border = app();
+        border.set_touch(true);
+        border.chat_session.tap_open_keyboard = true;
+        border.ui.layout.input_area = ratatui::layout::Rect::new(0, 0, 20, 4);
+        border.ui.layout.input_text_area = ratatui::layout::Rect::new(1, 1, 18, 2);
+        border.on_mouse(down(0, 0)).await;
+        assert!(
+            !border.mouse_reporting(),
+            "tapping the composer border opens the keyboard too"
+        );
+        assert_eq!(
+            border.chat_session.input.cursor, 0,
+            "border tap leaves the cursor alone"
+        );
+
+        // The setting turns the handoff off.
+        let mut off = app();
+        off.set_touch(true);
+        off.chat_session.tap_open_keyboard = false;
+        off.ui.layout.input_area = ratatui::layout::Rect::new(0, 0, 20, 4);
+        off.ui.layout.input_text_area = ratatui::layout::Rect::new(1, 1, 18, 2);
+        off.on_mouse(down(2, 1)).await;
+        assert!(
+            off.mouse_reporting(),
+            "open_keyboard_on_tap: false leaves mouse reporting on"
+        );
+
+        // /search query line.
+        let mut a = app();
+        a.set_touch(true);
+        a.chat_session.tap_open_keyboard = true;
+        a.open_search("hello".to_string());
+        if let Some(s) = a.ui.windows.search_mut() {
+            s.query_area = ratatui::layout::Rect::new(0, 1, 60, 1);
+        }
+        a.on_mouse(down(2, 1)).await;
+        assert!(!a.mouse_reporting(), "search query tap opens the keyboard");
+        assert!(a.ui.windows.search().is_some(), "search stays open");
+
+        // /help query line: a tap there hands off; a tap elsewhere closes.
+        let mut a = app();
+        a.set_touch(true);
+        a.chat_session.tap_open_keyboard = true;
+        a.ui.windows.set_show_help(true);
+        a.ui.layout.help_query_area = ratatui::layout::Rect::new(0, 1, 60, 1);
+        a.on_mouse(down(2, 1)).await;
+        assert!(!a.mouse_reporting(), "help query tap opens the keyboard");
+        assert!(a.ui.windows.show_help(), "help stays open on a query tap");
+        let mut a = app();
+        a.set_touch(true);
+        a.ui.windows.set_show_help(true);
+        a.ui.layout.help_query_area = ratatui::layout::Rect::new(0, 1, 60, 1);
+        a.on_mouse(down(2, 10)).await;
+        assert!(
+            !a.ui.windows.show_help(),
+            "a tap outside the query closes help"
+        );
+
+        // Tool `ask` custom-answer row.
+        let mut a = app();
+        a.set_touch(true);
+        a.chat_session.tap_open_keyboard = true;
+        let mut ask = crate::toolask::PendingAsk::new(
+            crate::tools::ToolCall::new("c1", crate::tools::ASK, "{}"),
+            crate::tools::AskRequest {
+                title: "Pick".into(),
+                question: "Which?".into(),
+                choices: vec!["Left".into()],
+                allow_custom: true,
+            },
+            Vec::new(),
+        );
+        ask.rows = vec![
+            (ratatui::layout::Rect::new(0, 5, 30, 1), 0),
+            (ratatui::layout::Rect::new(0, 6, 30, 1), 1),
+        ];
+        a.chat_session.pending_ask = Some(ask);
+        a.on_mouse(down(2, 6)).await;
+        assert!(!a.mouse_reporting(), "custom answer tap opens the keyboard");
+        assert!(a
+            .chat_session
+            .pending_ask
+            .as_ref()
+            .is_some_and(|ask| ask.custom_active));
+    }
 }

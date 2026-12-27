@@ -19,8 +19,8 @@
 
 use crate::app::SpellMenu;
 use crate::fmttui::{
-    draw_multi, draw_multi_marked, multi_edit_key, multi_edit_mouse, EditEnd, MultiEdit,
-    NumericKind,
+    draw_multi, draw_multi_marked, multi_edit_key, multi_edit_mouse, multi_edit_tap_text, EditEnd,
+    MultiEdit, NumericKind,
 };
 use crate::input::{Input, Mode};
 use crate::lorestore::{self, Book, Item, AFTER, BEFORE, DEPTH};
@@ -2780,6 +2780,8 @@ fn draw(f: &mut Frame, t: &mut Tui) {
 /// on the loop's tick (see `on_tick`).
 pub(crate) struct LoreScreen {
     t: Tui,
+    /// A mouse press landed in the open text window (phone keyboard handoff).
+    tap_keyboard: bool,
 }
 
 impl LoreScreen {
@@ -2796,10 +2798,21 @@ impl LoreScreen {
                 false,
             );
         }
-        LoreScreen { t }
+        LoreScreen {
+            t,
+            tap_keyboard: false,
+        }
     }
 
     pub fn on_event(&mut self, ev: Event) -> Option<String> {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if let Modal::Edit(edit, _) = &self.t.modal {
+                if multi_edit_tap_text(edit, m) {
+                    self.tap_keyboard = true;
+                }
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.t.on_key(k),
             Event::Mouse(m) => self.t.on_mouse(m),
@@ -2817,6 +2830,11 @@ impl LoreScreen {
     /// The loop tick while this screen is open: draw refreshes the
     /// spell-check underline (the old modal loop timed out per-word).
     pub fn on_tick(&mut self) {}
+
+    /// Whether a mouse press hit the open text window since the last check.
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
+    }
 
     pub fn draw(&mut self, f: &mut Frame) {
         draw(f, &mut self.t);

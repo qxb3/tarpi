@@ -56,6 +56,8 @@ pub struct ModelPicker {
     current_key: Option<ModelListKey>,
     current: String,
     rect: Rect,
+    /// The filter line at the last draw (for the phone keyboard handoff).
+    filter_rect: Rect,
     mtx: Sender<ModelsMsg>,
     services: Arc<Services>,
     conn_rev: u64,
@@ -75,6 +77,7 @@ impl ModelPicker {
             current_key: None,
             current: String::new(),
             rect: Rect::default(),
+            filter_rect: Rect::default(),
             mtx,
             services,
             conn_rev,
@@ -306,6 +309,12 @@ impl ModelPicker {
         self.sel = 0;
     }
 
+    /// Whether a mouse press lands on the visible filter input line.
+    pub(crate) fn tap_filter(&self, m: &MouseEvent) -> bool {
+        matches!(m.kind, MouseEventKind::Down(MouseButton::Left))
+            && self.filter_rect.contains(Position::new(m.column, m.row))
+    }
+
     pub fn mouse(&mut self, m: &MouseEvent) -> ModelOutcome {
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -332,6 +341,7 @@ impl ModelPicker {
 
     /// Draw the full-screen picker over `area`.
     pub fn draw(&mut self, f: &mut Frame, area: Rect, conn: &Connection, hover: Option<Position>) {
+        self.filter_rect = Rect::default();
         if area.width < 30 || area.height < 8 {
             f.render_widget(Paragraph::new("too small"), area);
             return;
@@ -361,6 +371,7 @@ impl ModelPicker {
         ];
         crate::ui::render_line(f, chunks[0], title, Vec::new());
 
+        self.filter_rect = chunks[1];
         let filter_s: String = self.filter.iter().collect();
         let head = " Filter: ";
         f.render_widget(
@@ -637,6 +648,8 @@ pub struct ModelsScreen {
     done: bool,
     exit: Option<ModelsExit>,
     hover: Option<Position>,
+    /// A mouse press landed on the filter input (phone keyboard handoff).
+    tap_keyboard: bool,
     /// The reasoning-level modal, open between a pick and the exit.
     reasoning_ask: Option<ReasoningAsk>,
 }
@@ -668,6 +681,7 @@ impl ModelsScreen {
             done: false,
             exit: None,
             hover: None,
+            tap_keyboard: false,
             reasoning_ask: None,
         })
     }
@@ -688,6 +702,12 @@ impl ModelsScreen {
     }
 
     pub fn on_event(&mut self, ev: Event) {
+        self.tap_keyboard = false;
+        if let Event::Mouse(m) = &ev {
+            if self.reasoning_ask.is_none() && self.picker.tap_filter(m) {
+                self.tap_keyboard = true;
+            }
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 if self.reasoning_ask.is_some() {
@@ -714,6 +734,11 @@ impl ModelsScreen {
             }
             _ => {}
         }
+    }
+
+    /// Whether a mouse press hit the filter input since the last check.
+    pub fn take_tap_keyboard(&mut self) -> bool {
+        std::mem::take(&mut self.tap_keyboard)
     }
 
     fn apply_outcome(&mut self, out: ModelOutcome) {
@@ -1582,5 +1607,28 @@ mod tests {
         assert!(text.contains("alpha") && text.contains("beta"), "{text}");
         assert!(text.contains("Filter:"), "{text}");
         assert!(text.contains("in use"), "{text}");
+    }
+    #[test]
+    fn tap_filter_checks_the_drawn_filter_line() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let conn = chat_conn("alpha");
+        let mut p = picker_with(&conn, vec![entry("alpha", "Alpha")]);
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| p.draw(f, f.area(), &conn, None)).unwrap();
+        let r = p.filter_rect;
+        assert!(r.width > 0);
+        let ev = |kind, x, y| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(p.tap_filter(&ev(MouseEventKind::Down(MouseButton::Left), r.x + 1, r.y)));
+        assert!(!p.tap_filter(&ev(MouseEventKind::Up(MouseButton::Left), r.x + 1, r.y)));
+        assert!(!p.tap_filter(&ev(
+            MouseEventKind::Down(MouseButton::Left),
+            r.x + 1,
+            r.y + 1
+        )));
     }
 }

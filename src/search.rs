@@ -85,6 +85,8 @@ pub struct ChatSearch {
     pub page: usize,
     /// The result list area at the last draw, for mouse clicks.
     pub rows: Rect,
+    /// The query line at the last draw, for mouse taps (keyboard handoff).
+    pub query_area: Rect,
 }
 
 impl ChatSearch {
@@ -96,6 +98,7 @@ impl ChatSearch {
             first: 0,
             page: 10,
             rows: Rect::default(),
+            query_area: Rect::default(),
         }
     }
 

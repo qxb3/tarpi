@@ -463,6 +463,7 @@ impl HelpOverlay<'_> {
     pub fn render(&mut self, f: &mut Frame, _area: Rect) {
         let theme = theme::current();
         let area = self.area;
+        self.layout.help_query_area = Rect::default();
         if area.width < 12 || area.height < 5 {
             return;
         }
@@ -539,6 +540,7 @@ impl HelpOverlay<'_> {
         render_status_line(f, header, vec![title], Some(hint));
 
         let search_area = Rect::new(area.x, area.y + 1, area.width, 1);
+        self.layout.help_query_area = search_area;
         let mut search_spans = vec![Span::styled(
             " Search  ",
             Style::default()
@@ -689,6 +691,7 @@ pub fn draw_search(
         first: s.first,
         page: s.page.max(1),
         sel: s.sel,
+        query_area: Rect::default(),
     };
     if area.width < 12 || area.height < 5 {
         return out;
@@ -716,6 +719,7 @@ pub fn draw_search(
     // The live query line, with the cursor at the end. Long queries keep
     // their tail visible.
     let search_area = Rect::new(area.x, area.y + 1, area.width, 1);
+    out.query_area = search_area;
     let label = " Search  ";
     let room = (area.width as usize).saturating_sub(cols_of(label) + 1);
     let qchars: Vec<char> = s.query.chars().collect();

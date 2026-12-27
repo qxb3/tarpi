@@ -68,6 +68,23 @@ impl App {
         }
     }
 
+    /// Phone keyboard handoff: with mouse reporting on a tap is captured by
+    /// tarpi instead of reaching the terminal. Turn reporting off for a moment
+    /// so a tap on a text input brings up the on-screen keyboard; the next
+    /// keyboard resize (`on_resize`) or the 3 s tick puts mouse reporting back.
+    pub(crate) fn open_keyboard_on_tap(&mut self) {
+        if self.ui.terminal.touch()
+            && self.chat_session.tap_open_keyboard
+            && self.ui.terminal.mouse()
+            && !self.ui.terminal.keyboard_up()
+        {
+            self.set_mouse(false);
+            self.ui
+                .terminal
+                .set_mouse_back_at(Some(Instant::now() + Duration::from_secs(3)));
+        }
+    }
+
     /// Turn the terminal's mouse reporting on or off.
     pub(super) fn set_mouse(&mut self, on: bool) {
         self.ui.terminal.set_mouse(on);
