@@ -238,7 +238,6 @@ tarpi has no group chats. Tool calling works only on chat-completion connections
 - `cargo test --locked` runs the test suite. CI runs it and `cargo build --release --locked` on Linux and Windows, and tagged releases publish prebuilt Windows (x86_64) binaries alongside the Linux ones.
 - [`tools/live-harness/`](tools/live-harness/README.md) drives the real binary in a pseudo-terminal against mock backends and checks the screen, the requests it sends and the files it writes.
 - [`docs/LIVE_PROBES.md`](docs/LIVE_PROBES.md) describes optional probes that test each provider catalog profile against its real network endpoint.
-- [`TOOL_CALL_PLAN.md`](TOOL_CALL_PLAN.md) is a design proposal for roleplay and general tool calling. It is not implemented yet.
 - `release.sh` bumps the version, tags the release, waits for the release workflow, and updates the AUR packages.
 - `dict/` holds the spell-checker word list, built by `tools/gen_dict.py`. `tools/async_audit.py` checks production code against the approved list of blocking calls.
 
