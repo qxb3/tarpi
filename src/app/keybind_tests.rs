@@ -18,6 +18,7 @@ keybinds:
   delete_or_quit: f6
   continue: f7
   regenerate: f8
+  cycle_reply_mode: alt+t
   edit_last: f9
   edit_user: f10
   save_card: f11
@@ -216,6 +217,24 @@ async fn configured_chat_actions_take_effect() {
         status.contains("no API connection"),
         "F8 triggered regenerate: {status}"
     );
+
+    // Cycle reply command: remapped to Alt+T, so the old Ctrl+T does nothing.
+    let mut a = app();
+    a.chat_session.input.insert_str("/n some nudge");
+    press(&mut a, "ctrl+t").await;
+    assert_eq!(
+        a.chat_session.input.text, "/n some nudge",
+        "Ctrl+T no longer cycles after remapping"
+    );
+    press(&mut a, "alt+t").await;
+    assert_eq!(
+        a.chat_session.input.text, "/regen some nudge",
+        "Alt+T cycles the reply command"
+    );
+    press(&mut a, "alt+t").await;
+    assert_eq!(a.chat_session.input.text, "/swipe some nudge");
+    press(&mut a, "alt+t").await;
+    assert_eq!(a.chat_session.input.text, "/next some nudge");
 
     // Edit last reply: F9 loads the last assistant message; F4 cancels it.
     let mut a = app();

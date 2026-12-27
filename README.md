@@ -148,7 +148,7 @@ These are the commands you will use most:
 
 The [chat commands](docs/REFERENCE.md#chat-commands) section lists all of them, with their short forms and arguments.
 
-The everyday keys are Enter to send, Shift+Enter for a new line (this needs a terminal that supports the kitty keyboard protocol), Esc to stop a reply or close a menu, Ctrl+R to regenerate, and Ctrl+K to continue. With the box empty, Left and Right step through swipes. Every chat shortcut can be remapped under `keybinds:` in `/config`.
+The everyday keys are Enter to send, Shift+Enter for a new line (this needs a terminal that supports the kitty keyboard protocol), Esc to stop a reply or close a menu, Ctrl+R to regenerate, Ctrl+T to cycle a typed `/regen`, `/swipe` or `/next` in the box, and Ctrl+K to continue. With the box empty, Left and Right step through swipes. Every chat shortcut can be remapped under `keybinds:` in `/config`.
 
 Vim modes are on by default. Type `qq` in INSERT mode to reach NORMAL mode. To turn them off, set `editor: {vim: {enabled: false}}` in `/config`.
 

@@ -2381,6 +2381,7 @@ keybinds:
   delete_or_quit: f6
   continue: f7
   regenerate: f8
+  cycle_reply_mode: alt+t
   edit_last: f9
   edit_user: f10
   save_card: f11
@@ -2505,7 +2506,7 @@ fn seed_swipe_branch_chat(cfg: &Path) {
 }
 
 fn seed_keybind_fixture(cfg: &Path) {
-    // All 36 actions are remapped to keys that differ from their defaults.
+    // All 37 actions are remapped to keys that differ from their defaults.
     let mut conf = std::fs::read_to_string(cfg.join("config.yaml")).unwrap_or_default();
     conf.push_str(KEYBINDS_YAML);
     std::fs::write(cfg.join("config.yaml"), conf).unwrap();
@@ -2731,6 +2732,51 @@ pub fn sc_keybinds_all() {
             chat_last(&cfg, None) == "Regenerated answer."
         }),
         "regenerated reply persisted",
+    );
+
+    // cycle_reply_mode (Alt+T): Ctrl+T is branch_next here, so only Alt+T cycles
+    send(&s, "/n some nudge", 0.06);
+    s.key("Ctrl+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            input_box_text(&s.text()).contains("/n some nudge")
+        }),
+        "Ctrl+T no longer cycles after cycle_reply_mode is remapped",
+    );
+    s.key("Alt+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/regen some nudge")
+        }),
+        "Alt+T (cycle_reply_mode) cycles /n to /regen keeping the nudge",
+    );
+    s.key("Alt+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/swipe some nudge")
+        }),
+        "Alt+T cycles /regen to /swipe keeping the nudge",
+    );
+    s.key("Alt+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/next some nudge")
+        }),
+        "Alt+T cycles /swipe to /next keeping the nudge",
+    );
+    s.key("Alt+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/regen some nudge")
+        }),
+        "Alt+T cycles /next back to /regen keeping the nudge",
+    );
+    s.key("F5");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
+        "F5 (quit_or_clear) clears the cycled command draft",
     );
 
     // edit_last
@@ -3219,6 +3265,56 @@ pub fn sc_default_keybinds() {
         }),
         "regenerated reply persisted",
     );
+
+    // cycle_reply_mode (Ctrl+T): /n -> /regen -> /swipe -> /next -> /regen,
+    // keeping the nudge as written
+    send(&s, "/n some nudge", 0.06);
+    s.key("Ctrl+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/regen some nudge")
+        }),
+        "Ctrl+T (cycle_reply_mode) cycles /n to /regen keeping the nudge",
+    );
+    s.key("Ctrl+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/swipe some nudge")
+        }),
+        "Ctrl+T cycles /regen to /swipe keeping the nudge",
+    );
+    s.key("Ctrl+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/next some nudge")
+        }),
+        "Ctrl+T cycles /swipe to /next keeping the nudge",
+    );
+    s.key("Ctrl+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("/regen some nudge")
+        }),
+        "Ctrl+T cycles /next back to /regen keeping the nudge",
+    );
+    s.key("Ctrl+U");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).is_empty()
+        }),
+        "Ctrl+U clears the cycled command draft",
+    );
+
+    // non-command drafts are left alone by cycle_reply_mode
+    send(&s, "plain draft", 0.06);
+    s.key("Ctrl+T");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            input_box_text(&s.text()).contains("plain draft")
+        }),
+        "Ctrl+T leaves a non-command draft untouched",
+    );
+    s.key("Ctrl+U");
 
     // edit_last (Ctrl+P) and edit_user (Ctrl+O)
     s.key("Ctrl+P");

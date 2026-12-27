@@ -337,6 +337,46 @@ pub fn is_legacy_alias(word: &str) -> bool {
     )
 }
 
+/// Reply-writing commands in the order Ctrl+T cycles through them.
+const REPLY_COMMANDS: [&str; 3] = ["regen", "swipe", "next"];
+
+/// When `text` begins with one of the reply commands (`/regen`, `/swipe`,
+/// `/next`, or an accepted alias such as `/n`), replace just that command
+/// with the next one in the cycle, keep everything after it (the nudge) as
+/// written, and map `cursor` (a char index) into the new text. Returns `None`
+/// when the input is not one of these commands.
+pub fn cycle_reply_mode(text: &str, cursor: usize) -> Option<(String, usize)> {
+    let start = text.len() - text.trim_start().len();
+    let rest = &text[start..];
+    let tok_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let token = &rest[..tok_end];
+    let word = token.strip_prefix('/')?;
+    let idx = match word.to_ascii_lowercase().as_str() {
+        "regen" | "regenerate" | "reroll" => 0,
+        "swipe" => 1,
+        "next" | "n" => 2,
+        _ => return None,
+    };
+    let next = REPLY_COMMANDS[(idx + 1) % REPLY_COMMANDS.len()];
+    let new_token = format!("/{next}");
+    let token_start = text[..start].chars().count();
+    let old_len = token.chars().count();
+    let new_len = new_token.chars().count();
+    let new_cursor = if cursor <= token_start {
+        cursor
+    } else if cursor <= token_start + old_len {
+        token_start + (cursor - token_start).min(new_len)
+    } else {
+        ((cursor as isize) + new_len as isize - old_len as isize).max(0) as usize
+    };
+    let mut out = String::with_capacity(text.len() + new_len);
+    out.push_str(&text[..start]);
+    out.push_str(&new_token);
+    out.push_str(&rest[tok_end..]);
+    let max = out.chars().count();
+    Some((out, new_cursor.min(max)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +531,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn reply_commands_cycle_and_keep_the_nudge() {
+        let cycle = |text: &str| cycle_reply_mode(text, text.chars().count()).map(|(t, _)| t);
+        assert_eq!(cycle("/regen").as_deref(), Some("/swipe"));
+        assert_eq!(cycle("/swipe").as_deref(), Some("/next"));
+        assert_eq!(cycle("/next").as_deref(), Some("/regen"));
+        assert_eq!(cycle("/n").as_deref(), Some("/regen"));
+        assert_eq!(cycle("/n some nudge").as_deref(), Some("/regen some nudge"));
+        assert_eq!(
+            cycle("/regen some nudge").as_deref(),
+            Some("/swipe some nudge")
+        );
+        assert_eq!(
+            cycle("/swipe some nudge").as_deref(),
+            Some("/next some nudge")
+        );
+        // Case is ignored; the replacement uses the canonical name.
+        assert_eq!(cycle("/N Some").as_deref(), Some("/regen Some"));
+        // Earlier spellings that still run as these commands cycle too.
+        assert_eq!(cycle("/regenerate x").as_deref(), Some("/swipe x"));
+        assert_eq!(cycle("/reroll x").as_deref(), Some("/swipe x"));
+        // Surrounding whitespace and multi-line nudges are kept as written.
+        assert_eq!(cycle("  /n  hi  ").as_deref(), Some("  /regen  hi  "));
+        assert_eq!(cycle("/swipe\nline").as_deref(), Some("/next\nline"));
+        assert_eq!(cycle("/regen ").as_deref(), Some("/swipe "));
+        // Anything else is left alone.
+        for other in ["", "/", "/regens", "/regenx y", "hello /regen", "/undo 2"] {
+            assert_eq!(cycle(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn reply_command_cycle_moves_the_cursor_with_the_command() {
+        // Cursor after the nudge shifts by the command length diff (`/n` -> `/regen`, +4).
+        let (text, cursor) = cycle_reply_mode("/n some nudge", 12).unwrap();
+        assert_eq!(text, "/regen some nudge");
+        assert_eq!(cursor, 16);
+        // Cursor at the end stays at the new end.
+        let (_, cursor) = cycle_reply_mode("/swipe x", 8).unwrap();
+        assert_eq!(cursor, 7);
+        // Cursor inside the command stays inside the replacement.
+        let (_, cursor) = cycle_reply_mode("/regen x", 3).unwrap();
+        assert_eq!(cursor, 3);
+        // Cursor before a leading-space command is unchanged.
+        let (_, cursor) = cycle_reply_mode("  /n x", 1).unwrap();
+        assert_eq!(cursor, 1);
     }
 
     #[test]

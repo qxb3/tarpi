@@ -851,6 +851,7 @@ keybinds:
   delete_or_quit: ctrl+d      # delete at cursor; quit when empty
   continue: ctrl+k            # continue the last reply
   regenerate: ctrl+r          # regenerate the last reply
+  cycle_reply_mode: ctrl+t # cycle /regen, /swipe, /next in the composer
   edit_last: ctrl+p           # edit the character's last reply
   edit_user: ctrl+o           # edit your own last message
   save_card: ctrl+s           # save an edited greeting to the card

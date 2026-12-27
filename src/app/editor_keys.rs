@@ -1,6 +1,6 @@
 //! Keyboard handling for the chat input and editor when no modal is on top.
 
-use super::{ui, App, Comp, Effect, KeyCode, KeyEvent, KeyModifiers, Mode};
+use super::{cmds, ui, App, Comp, Effect, KeyCode, KeyEvent, KeyModifiers, Mode};
 use crate::keybinds::Action;
 
 impl App {
@@ -177,6 +177,12 @@ impl App {
             self.regenerate(None).await;
             return;
         }
+        if self.is_key(Action::CycleReplyMode, &k) {
+            if self.chat_session.editing.is_none() {
+                self.cycle_reply_mode();
+            }
+            return;
+        }
         if self.is_key(Action::EditLast, &k) {
             self.edit_last(false);
             return;
@@ -335,5 +341,20 @@ impl App {
             }
         }
         self.chat_session.input.clamp_normal();
+    }
+
+    /// Ctrl+T: when the box holds `/regen`, `/swipe` or `/next` (or a
+    /// shorthand such as `/n`), replace the command with the next one in the
+    /// cycle, keeping its nudge and placing the cursor over the same text.
+    fn cycle_reply_mode(&mut self) {
+        let cursor = self.chat_session.input.cursor;
+        let Some((text, cursor)) = cmds::cycle_reply_mode(&self.chat_session.input.text, cursor)
+        else {
+            return;
+        };
+        self.chat_session.hist.clear_pos();
+        self.chat_session.comp = Comp::default();
+        self.set_input_text(&text);
+        self.chat_session.input.cursor = cursor;
     }
 }

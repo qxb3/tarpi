@@ -33,6 +33,13 @@ fn key_bytes(name: &str) -> String {
             return "\0".to_string();
         }
     }
+    if let Some(rest) = name.strip_prefix("Alt+") {
+        if rest.chars().count() == 1 {
+            let cp = rest.chars().next().unwrap() as u32;
+            // CSI-u with ALTERED_KEY: modifiers = 1 + alt bit (2).
+            return format!("\x1b[{cp};3u");
+        }
+    }
     match name {
         "Enter" => "\r",
         "Shift+Enter" => "\x1b[13;2u",
@@ -612,6 +619,8 @@ mod tests {
     fn key_bytes_maps_named_keys_and_rejects_unknown_names() {
         assert_eq!(key_bytes("Enter"), "\r");
         assert_eq!(key_bytes("Ctrl+U"), "\x15");
+        assert_eq!(key_bytes("Alt+t"), "\x1b[116;3u");
+        assert_eq!(key_bytes("Alt+Left"), "\x1b[1;3D");
         assert_eq!(key_bytes("Delete"), "\x1b[3~");
         assert_eq!(key_bytes("q"), "q");
     }

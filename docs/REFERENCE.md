@@ -266,6 +266,7 @@ These are the default keys. Each one can be changed under `keybinds:`, and `?` o
 | Esc | Hide an open menu. Otherwise stop generating (the partial reply is kept) or cancel an edit. |
 | Ctrl+K, `/continue` | Continue the last reply. |
 | Ctrl+R | Regenerate the last reply. The new reply replaces it and removes its swipes. |
+| Ctrl+T | Cycle the input box between `/regen`, `/swipe` and `/next`, keeping any nudge and the cursor position. |
 | Ctrl+P | Edit the character's last reply. |
 | Ctrl+O | Edit your last message. |
 | Ctrl+E (while editing) | Jump to the end of the line. |
@@ -799,6 +800,7 @@ A nudge is a short direction for the model. `/regen <text>` rewrites the last re
 - The nudge is **never saved** to the chat.
 - `/regen` replaces the old reply and its swipes. `/swipe` keeps them. A nudged swipe applies only to that swipe.
 - A plain `/regen` or Ctrl+R uses no nudge, and neither does a plain `/swipe`.
+- While the box holds `/regen`, `/swipe` or `/next` (including `/n`), Ctrl+T cycles between the three commands and keeps the nudge as written.
 
 ### Summaries and branches
 
@@ -1113,6 +1115,7 @@ Some keys are resolved by context. For example, `send` also accepts a highlighte
 | `delete_or_quit` | `ctrl+d` | Delete at the cursor. Quit when the box is empty. |
 | `continue` | `ctrl+k` | Continue the last reply |
 | `regenerate` | `ctrl+r` | Regenerate the last reply |
+| `cycle_reply_mode` | `ctrl+t` | Cycle `/regen`, `/swipe` and `/next` in the input box, keeping the nudge |
 | `edit_last` | `ctrl+p` | Edit the character's last reply |
 | `edit_user` | `ctrl+o` | Edit your last message |
 | `save_card` | `ctrl+s` | Save an edited greeting to the card |

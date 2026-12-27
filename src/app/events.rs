@@ -1126,6 +1126,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ctrl_t_cycles_reply_commands_in_the_composer() {
+        let mut a = app();
+        a.chat_session.input.insert_str("/n some nudge");
+        let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+        a.on_key(ctrl_t).await;
+        assert_eq!(a.chat_session.input.text, "/regen some nudge");
+        a.on_key(ctrl_t).await;
+        assert_eq!(a.chat_session.input.text, "/swipe some nudge");
+        a.on_key(ctrl_t).await;
+        assert_eq!(a.chat_session.input.text, "/next some nudge");
+        a.on_key(ctrl_t).await;
+        assert_eq!(a.chat_session.input.text, "/regen some nudge");
+
+        // Ordinary input, other commands, and messages that merely mention
+        // one are left untouched.
+        for text in ["hello", "/api", "/undo 2", "say /regen now"] {
+            let mut a = app();
+            a.chat_session.input.insert_str(text);
+            a.on_key(ctrl_t).await;
+            assert_eq!(a.chat_session.input.text, text, "{text:?}");
+        }
+
+        // While editing an existing message the same text is not a command.
+        let mut a = app();
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("User", "/n nudge"));
+        let last = a.chat_session.chat.messages().len() - 1;
+        a.begin_edit(last);
+        a.on_key(ctrl_t).await;
+        assert_eq!(a.chat_session.input.text, "/n nudge");
+    }
+
+    #[tokio::test]
     async fn a_finished_stream_with_nothing_queued_finishes_at_once() {
         let mut a = app();
         a.runtime

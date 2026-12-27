@@ -265,6 +265,7 @@ pub enum Action {
     DeleteOrQuit,
     Continue,
     Regenerate,
+    CycleReplyMode,
     EditLast,
     EditUser,
     SaveCard,
@@ -346,6 +347,12 @@ pub const ACTIONS: &[ActionDef] = &[
         name: "regenerate",
         desc: "regenerate the last reply",
         defaults: &["ctrl+r"],
+    },
+    ActionDef {
+        action: Action::CycleReplyMode,
+        name: "cycle_reply_mode",
+        desc: "cycle /regen, /swipe and /next in the composer",
+        defaults: &["ctrl+t"],
     },
     ActionDef {
         action: Action::EditLast,
@@ -815,6 +822,7 @@ mod tests {
         assert_eq!(kb.compact(Action::Newline), "Shift+Enter");
         assert_eq!(kb.compact(Action::Continue), "Ctrl+K");
         assert_eq!(kb.compact(Action::Regenerate), "Ctrl+R");
+        assert_eq!(kb.compact(Action::CycleReplyMode), "Ctrl+T");
         assert_eq!(kb.compact(Action::EditLast), "Ctrl+P");
         assert_eq!(kb.compact(Action::EditUser), "Ctrl+O");
         assert_eq!(kb.compact(Action::SaveCard), "Ctrl+S");

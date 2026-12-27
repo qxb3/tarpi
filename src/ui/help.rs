@@ -52,6 +52,10 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
                     "regenerate the last reply (replaces it and its swipes)",
                 ),
                 entry(
+                    kb.compact(Action::CycleReplyMode),
+                    "cycle /regen, /swipe and /next in the composer, nudge kept",
+                ),
+                entry(
                     kb.compact(Action::EditLast),
                     "edit the character's last reply",
                 ),
