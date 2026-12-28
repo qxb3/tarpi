@@ -907,6 +907,7 @@ impl PresetsScreen {
         screen.preset_id = Some(id.to_string());
         screen.character_id = self.t.character.as_ref().map(|(id, _)| *id);
         screen.character_name = self.t.character.as_ref().map(|(_, name)| name.clone());
+        screen.order_group = p.chosen_order_index_for(screen.character_id).unwrap_or(0);
         screen.preset = Some(p.clone());
         self.t.saved_preset = Some(p);
         self.t.preset_discard_armed = false;
@@ -924,6 +925,7 @@ impl PresetsScreen {
         screen.preset_id = None;
         screen.character_id = self.t.character.as_ref().map(|(id, _)| *id);
         screen.character_name = self.t.character.as_ref().map(|(_, name)| name.clone());
+        screen.order_group = p.chosen_order_index_for(screen.character_id).unwrap_or(0);
         screen.preset = Some(p.clone());
         self.t.saved_preset = Some(p);
         self.t.preset_discard_armed = false;

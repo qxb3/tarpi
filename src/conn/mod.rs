@@ -2037,8 +2037,10 @@ async fn run_inner(
 
     // The usage report comes in a chunk of its own after the one that ends
     // the text (and before `[DONE]`), when the request asked for it.
-    let wants_usage =
-        !retried_without_stream_options && p.stream_usage_expected(&params, &req.body);
+    // A retried request asked for usage with stream_options originally; a
+    // gateway may still send the trailing usage report even without the field,
+    // so keep listening for it (and for [DONE]).
+    let wants_usage = p.stream_usage_expected(&params, &req.body) || retried_without_stream_options;
     let mut buf: Vec<u8> = Vec::new();
     let mut guard = LeakGuard::new(&req.stop, &req.guard);
     let mut splitter = ThinkSplitter::new();

@@ -4,7 +4,7 @@
 use crate::ctx::check;
 use crate::fixture;
 use crate::mock::MockServer;
-use crate::scenarios::{launch_chat, make_xdg, type_line, wait_for_state};
+use crate::scenarios::{launch_chat, make_xdg, type_line, wait_for_state, wait_until};
 use crate::sess::Sess;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -428,7 +428,7 @@ pub fn sc_ui_lore() {
     s.key("Esc");
     check(
         wait_for_state(&s, Duration::from_secs(3), || {
-            !s.text().contains("Ctrl+S accept") && s.text().contains("Keys")
+            !s.text().contains("Ctrl+S accept") && s.text().contains("Enter edit")
         }),
         "entry content editor closes",
     );
@@ -916,6 +916,850 @@ pub fn sc_ui_startup_many_characters() {
     s.stop();
 }
 
+fn ui_send(s: &Sess, text: &str, ms: u64) {
+    s.send_settle(text, Duration::from_millis(ms));
+}
+
+fn ui_wait(s: &Sess, needle: &str, label: &str) -> bool {
+    s.wait_for_timeout(needle, Duration::from_secs(10), label, true)
+}
+
+fn ui_line(s: &Sess, label: &str) -> Option<String> {
+    s.text()
+        .lines()
+        .find(|l| l.contains(label))
+        .map(|l| l.trim_end().to_string())
+}
+
+fn ui_wait_row(s: &Sess, label: &str, needle: &str) -> bool {
+    wait_until(Duration::from_secs(5), || {
+        s.text()
+            .lines()
+            .any(|l| l.contains(label) && l.contains(needle))
+    })
+}
+
+fn ui_selected(s: &Sess, label: &str) -> bool {
+    s.reversed_rows().iter().any(|(_, t)| t.contains(label))
+}
+
+pub fn sc_ui_api_catalog_picker() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat(
+        "uiapicatalog",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/api");
+    check(
+        ui_wait(&s, "Connections", "api opens"),
+        "/api opens the connection manager",
+    );
+    s.key("n");
+    check(
+        ui_wait(&s, "New connection: kind", "kind picker"),
+        "n opens the provider catalog picker",
+    );
+    check(
+        s.text().contains("provider catalog") && s.text().contains("Filter:"),
+        "the kind picker shows its title, catalog hint and filter line",
+    );
+    check(
+        s.text().contains("56 of 56 providers"),
+        "the picker reports all 56 providers",
+    );
+    check(
+        s.text().contains("Generic text completion")
+            || s.text().contains("Generic chat completion")
+            || s.text().contains("OpenAI"),
+        "the grouped provider list is visible",
+    );
+    s.capture("api-kind-picker");
+    // Filter to a provider that does not exist.
+    ui_send(&s, "zzzz", 60);
+    check(
+        ui_wait(&s, "0 of 56 providers", "empty filter"),
+        "a filter with no matches reports 0 of 56 providers",
+    );
+    check(
+        s.text().contains("Filter: zzzz"),
+        "the typed filter appears on the filter line",
+    );
+    s.capture("api-kind-picker-empty");
+    // Enter with no matches adds nothing; it closes the picker with the
+    // existing connections intact.
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.text().contains("Connections") && !s.text().contains("New connection: kind")
+        }),
+        "Enter with no matches closes the picker without adding a connection",
+    );
+    check(
+        !s.text().contains("BeaverNet") && s.text().contains("local"),
+        "the existing connection list is unchanged after the empty pick",
+    );
+    // Reopen: the filter is empty again.
+    s.key("n");
+    check(
+        ui_wait(&s, "56 of 56 providers", "picker reopened"),
+        "reopening the kind picker starts with an empty filter",
+    );
+    // Multi-word filter narrows by category and label.
+    ui_send(&s, "beaver", 60);
+    check(
+        ui_wait(&s, "BeaverNet", "beaver filter"),
+        "typing beaver finds the BeaverNet profile",
+    );
+    check(
+        s.text().contains("1 of 56 providers"),
+        "the count narrows to one provider",
+    );
+    s.capture("api-kind-picker-filtered");
+    s.key("Enter");
+    check(
+        ui_wait(&s, "new connection", "kind chosen"),
+        "Enter adds the BeaverNet connection",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.text()
+                .contains("new connection: set its API key and model")
+        }),
+        "the new catalog connection explains its address is fixed",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.text().contains("beavernet") && s.text().contains("https://net.beaverai.org/v1")
+        }),
+        "the new connection shows its catalog name and fixed address",
+    );
+    check(
+        ui_line(&s, "Address").is_some_and(|l| l.contains("net.beaverai.org")),
+        "the Address row shows the provider URL",
+    );
+    check(
+        ui_line(&s, "API key").is_some_and(|l| l.contains("(not set)")),
+        "the API key row starts unset",
+    );
+    // The hosted catalog address is locked: Enter opens no editor.
+    s.key("Home");
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || ui_selected(&s, "Address")),
+        "Down selects the Address row",
+    );
+    s.key("Enter");
+    ui_send(&s, "x", 80);
+    check(
+        !s.text().contains("Enter accept") && ui_wait(&s, "Address", "address locked"),
+        "Enter on a hosted catalog Address opens no editor",
+    );
+    // Edit the API key; the raw key is masked in the list and saved only in api.yaml.
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || ui_selected(&s, "API key")),
+        "Down selects the API key row",
+    );
+    s.key("Enter");
+    check(
+        ui_wait(&s, "Enter accept", "api key editor"),
+        "Enter opens the API key editor",
+    );
+    ui_send(&s, "sk-beaver-ui", 50);
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            ui_line(&s, "API key")
+                .map(|l| l.contains("*") && !l.contains("sk-beaver-ui"))
+                .unwrap_or(false)
+        }),
+        "the typed API key is masked in the API screen",
+    );
+    check(
+        ui_wait(&s, "API key", "api key row"),
+        "the API key row remains visible",
+    );
+    s.capture("api-catalog-connection");
+    s.key("s");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let y = std::fs::read_to_string(cfg.join("api.yaml")).unwrap_or_default();
+            y.contains("kind: beavernet")
+                && y.contains("name: beavernet")
+                && y.contains("https://net.beaverai.org/v1")
+                && y.contains("sk-beaver-ui")
+        }),
+        "s saves the catalog connection, URL and key to api.yaml",
+    );
+    // Name validation: empty or duplicate names stay in the editor with a note.
+    check(
+        wait_until(Duration::from_secs(3), || ui_selected(&s, "API key")),
+        "API key row remains selected before renaming",
+    );
+    s.key("Home");
+    check(
+        wait_until(Duration::from_secs(3), || ui_selected(&s, "Name")),
+        "Home returns to the Name row",
+    );
+    s.key("Enter");
+    check(
+        ui_wait(&s, "Enter accept", "name editor"),
+        "Enter opens the Name editor",
+    );
+    s.key("Ctrl+U");
+    s.key("Enter");
+    check(
+        ui_wait(&s, "name cannot be empty", "empty name error"),
+        "an empty connection name is refused inside the modal",
+    );
+    check(
+        s.text().contains("Name") && s.text().contains("name cannot be empty"),
+        "the Name editor stays open after the validation error",
+    );
+    ui_send(&s, "BeaverTwo", 50);
+    s.key("Enter");
+    check(
+        ui_wait_row(&s, "Name", "BeaverTwo"),
+        "a new name is accepted after the error",
+    );
+    s.key("s");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(cfg.join("api.yaml"))
+                .map(|y| y.contains("name: BeaverTwo") && !y.contains("name: beavernet"))
+                .unwrap_or(false)
+        }),
+        "the renamed connection is saved to api.yaml",
+    );
+    s.key("q");
+    check(
+        ui_wait(&s, "Send", "back to chat"),
+        "q returns to chat after saving",
+    );
+    s.stop();
+}
+
+pub fn sc_ui_help_search_and_scroll() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, _cfg) = launch_chat(
+        "uihelpsearch",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    ui_send(&s, "draft-keep-me", 50);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.text().contains("draft-keep-me")
+        }),
+        "a draft is typed before opening help",
+    );
+    s.key("F1");
+    check(
+        ui_wait(&s, "type to search", "help opens"),
+        "F1 opens the searchable help overlay",
+    );
+    check(
+        s.text().contains("Search") && s.text().contains("Chat"),
+        "help shows its Search line and grouped Chat section",
+    );
+    check(
+        s.text().contains("continue the last reply"),
+        "help lists actual key and command entries",
+    );
+    s.capture("help-search-full");
+    // Filter to swipe-related entries.
+    ui_send(&s, "swipe", 60);
+    check(
+        ui_wait(&s, "previous / next swipe", "help filter swipe"),
+        "typing filters the help reference to swipe entries",
+    );
+    check(
+        s.text().contains("write a new swipe"),
+        "the /swipe command entry is included in the filtered results",
+    );
+    check(
+        !s.text().contains("clear a non-empty box"),
+        "unrelated help entries are hidden by the filter",
+    );
+    s.capture("help-search-filtered");
+    // Esc with a query clears the search instead of closing help.
+    s.key("Esc");
+    check(
+        ui_wait(&s, "continue the last reply", "esc clears query"),
+        "the first Esc with a query clears the search and keeps help open",
+    );
+    check(
+        s.text().contains("Search") && !s.text().contains("Filter: swipe"),
+        "help is still open with an empty search",
+    );
+    // A query with no matches explains how to recover.
+    ui_send(&s, "zzzznotfound", 40);
+    check(
+        ui_wait(
+            &s,
+            "no matches: press Backspace or Esc to clear the search",
+            "help no matches",
+        ),
+        "a query with no matches shows the recovery hint",
+    );
+    s.capture("help-search-no-matches");
+    for _ in 0..12 {
+        s.key("Backspace");
+    }
+    check(
+        ui_wait(&s, "continue the last reply", "backspace clears filter"),
+        "Backspacing away the query restores the help entries",
+    );
+    check(
+        s.text().contains("type to search") && s.text().contains("Search"),
+        "help remains open after Backspace empties the query",
+    );
+    // Scroll: PgDn changes the view, End goes to the bottom, Home returns.
+    let top = s.text();
+    s.key("PageDown");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            let now = s.text();
+            now != top && now.contains("scroll")
+        }),
+        "PageDown scrolls the help reference",
+    );
+    let paged = s.text();
+    s.key("End");
+    check(
+        wait_until(Duration::from_secs(3), || s.text() != paged),
+        "End jumps to the bottom of the help reference",
+    );
+    check(
+        s.text().contains("this searchable reference")
+            || s.text().contains("vector memory")
+            || s.text().contains("Esc close"),
+        "the bottom of help shows later sections",
+    );
+    s.capture("help-search-end");
+    s.key("Home");
+    check(
+        ui_wait(&s, "continue the last reply", "home returns top"),
+        "Home returns to the top of help",
+    );
+    let before_wheel = s.text();
+    s.wheel(true, 50, 12, 3);
+    check(
+        wait_until(Duration::from_secs(3), || s.text() != before_wheel),
+        "mouse wheel scrolls the help overlay",
+    );
+    // Ctrl+U with a non-empty query clears; Esc then closes.
+    ui_send(&s, "vector", 40);
+    check(
+        ui_wait(&s, "vector memory", "help vector filter"),
+        "a second search narrows to vector memory entries",
+    );
+    s.key("Ctrl+U");
+    check(
+        ui_wait(&s, "continue the last reply", "ctrl+u clears help"),
+        "Ctrl+U clears the help search",
+    );
+    s.key("Esc");
+    check(
+        ui_wait(&s, "draft-keep-me", "help closed"),
+        "Esc with an empty search closes help and preserves the draft",
+    );
+    check(
+        s.text().contains("draft-keep-me") && !s.text().contains("type to search"),
+        "the chat composer still holds the draft after help",
+    );
+    // Clicking the content closes help too; clicking the Search line does not.
+    s.key("F1");
+    check(
+        ui_wait(&s, "type to search", "help reopens"),
+        "F1 opens help again",
+    );
+    s.click(50, 3);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.text().contains("type to search")
+        }),
+        "clicking the Search line keeps help open",
+    );
+    s.click(50, 12);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("type to search") && s.text().contains("draft-keep-me")
+        }),
+        "clicking outside the Search line closes help",
+    );
+    s.stop();
+}
+
+pub fn sc_ui_small_terminal_screens() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, _cfg) = launch_chat(
+        "uismallmatrix",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (48, 16),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    check(
+        ui_wait(&s, "Send", "small chat opens"),
+        "the chat screen is usable at 48x16",
+    );
+    check(
+        !s.text().contains("too small"),
+        "the chat itself is above its minimum size",
+    );
+    // A tiny size makes the chat report too small and resizing back recovers.
+    s.resize(10, 4);
+    check(
+        wait_until(Duration::from_secs(3), || s.text().contains("too small")),
+        "the chat reports too small below its minimum size",
+    );
+    s.resize(48, 16);
+    check(
+        ui_wait(&s, "Send", "chat recovers"),
+        "resizing the chat back restores the screen",
+    );
+    s.capture("small-chat-48x16");
+
+    // Each manager opens at 48x16, shows its content, degrades to too small
+    // at 10x4, and recovers when resized back.
+    let open_and_close = |command: &str, markers: &[&str], tag: &str| {
+        type_line(&s, command);
+        let shown = s.wait_for_any_timeout(markers, Duration::from_secs(10), tag);
+        check(shown.is_some(), &format!("{tag} opens at 48x16"));
+        check(
+            !s.text().contains("too small"),
+            &format!("{tag} fits at 48x16"),
+        );
+        s.capture(&format!("small-{tag}-48x16"));
+        s.resize(10, 4);
+        check(
+            wait_until(Duration::from_secs(3), || s.text().contains("too small")),
+            &format!("{tag} reports too small at 10x4"),
+        );
+        s.resize(48, 16);
+        let back = s.wait_for_any_timeout(markers, Duration::from_secs(10), tag);
+        check(
+            back.is_some(),
+            &format!("{tag} recovers when resized back to 48x16"),
+        );
+    };
+
+    open_and_close("/api", &["Connections", "Name"], "api");
+    s.key("q");
+    check(
+        ui_wait(&s, "Send", "after api"),
+        "q leaves the small API manager",
+    );
+
+    open_and_close("/formatting", &["Story string"], "formatting");
+    s.key("q");
+    check(
+        ui_wait(&s, "Send", "after formatting"),
+        "q leaves the small formatting manager",
+    );
+
+    open_and_close("/presets", &["+ new preset"], "presets");
+    s.key("Esc");
+    check(
+        ui_wait(&s, "Send", "after presets"),
+        "Esc leaves the small preset picker",
+    );
+
+    open_and_close("/lore", &["Lorebooks", "No lorebooks yet"], "lore");
+    s.key("q");
+    check(
+        ui_wait(&s, "Send", "after lore"),
+        "q leaves the small lore manager",
+    );
+
+    open_and_close("/note", &["Position", "Author's note"], "note");
+    s.key("Esc");
+    check(
+        ui_wait(&s, "Send", "after note"),
+        "Esc leaves the small note form",
+    );
+
+    open_and_close("/memory", &["Vector memory", "Results"], "memory");
+    s.key("Esc");
+    check(
+        ui_wait(&s, "Send", "after memory"),
+        "Esc leaves the small memory form",
+    );
+
+    open_and_close("/embedding", &["Connections", "Lorebooks"], "embedding");
+    s.key("q");
+    check(
+        ui_wait(&s, "Send", "after embedding"),
+        "q leaves the small embedding manager",
+    );
+
+    // /config is the full-screen config editor; it also handles tiny sizes.
+    type_line(&s, "/config");
+    check(
+        ui_wait(&s, "config.yaml", "small config"),
+        "/config opens its editor at 48x16",
+    );
+    s.capture("small-config-48x16");
+    s.resize(10, 4);
+    check(
+        wait_until(Duration::from_secs(3), || s.text().contains("too small")),
+        "the config editor reports too small at 10x4",
+    );
+    s.resize(48, 16);
+    check(
+        ui_wait(&s, "config.yaml", "small config recovers"),
+        "the config editor recovers at 48x16",
+    );
+    s.key("Esc");
+    check(
+        ui_wait(&s, "Send", "after small config"),
+        "Esc leaves the unchanged config editor",
+    );
+    // The small terminal still accepts normal chat input.
+    type_line(&s, "still works small");
+    check(
+        s.alive(),
+        "the app stays alive after cycling every screen at small sizes",
+    );
+    s.stop();
+}
+
+pub fn sc_ui_note_persona_interval() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Note reply one.".into(), "Note reply two.".into()]);
+    let (s, cfg) = launch_chat(
+        "uinotepersona",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            write(
+                &cfg.join("persona/user.yaml"),
+                "name: User\ntitle: Tester\ndescription: PERSONA_TOP_MARKER\nposition: 2\ndepth: 2\nrole: 0\nlorebook: \"\"\n",
+            );
+        }),
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/note");
+    check(
+        ui_wait(&s, "Author's note", "note opens"),
+        "/note opens the author's note form",
+    );
+    check(
+        ui_wait_row(&s, "Position", "In the chat"),
+        "Position starts In the chat",
+    );
+    // Type the note text in the editor.
+    s.key("Enter");
+    check(
+        ui_wait(&s, "Ctrl+S accept", "note text editor"),
+        "Enter opens the note text editor",
+    );
+    ui_send(&s, "i", 40);
+    ui_send(&s, "NOTE_ALPHA keep steady", 30);
+    s.key("Ctrl+S");
+    s.capture("note-persona-typed");
+    check(
+        ui_wait_row(&s, "Author's note", "NOTE_ALPHA"),
+        "the typed note text appears in the form",
+    );
+    // Set Position to After the card.
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || ui_selected(&s, "Position")),
+        "Down selects Position",
+    );
+    s.key("Right");
+    check(
+        ui_wait_row(&s, "Position", "After the card"),
+        "Right steps Position to After the card",
+    );
+    s.key("s");
+    check(
+        ui_wait(&s, "author's note saved", "note saved"),
+        "s saves the note settings",
+    );
+    s.capture("note-persona-after-card");
+    s.key("Esc");
+    check(
+        ui_wait(&s, "Send", "back after note"),
+        "Esc returns to chat after saving",
+    );
+    let header = fixture::header(&cfg, "Tarpi", "Tarpi01");
+    let meta = header.get("chat_metadata").cloned().unwrap_or(Value::Null);
+    check(
+        meta.get("note_prompt").and_then(|v| v.as_str()) == Some("NOTE_ALPHA keep steady"),
+        "the note text is stored in chat metadata",
+    );
+    check(
+        meta.get("note_position").and_then(|v| v.as_i64()) == Some(0),
+        "note_position 0 (After the card) is stored",
+    );
+    check(
+        meta.get("note_interval").and_then(|v| v.as_i64()) == Some(1),
+        "note_interval defaults to 1 (every message)",
+    );
+    type_line(&s, "first note turn");
+    check(
+        ui_wait(&s, "Note reply one.", "first note reply"),
+        "the first reply lands",
+    );
+    let p1 = mock
+        .last_body()
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    check(
+        p1.contains("PERSONA_TOP_MARKER"),
+        "the persona placed at the top of the note reaches the prompt",
+    );
+    check(
+        p1.contains("NOTE_ALPHA keep steady"),
+        "the saved note text reaches the prompt",
+    );
+    let pos_persona = p1.find("PERSONA_TOP_MARKER").unwrap_or(usize::MAX);
+    let pos_note = p1.find("NOTE_ALPHA keep steady").unwrap_or(usize::MAX);
+    check(
+        pos_persona < pos_note,
+        "a persona at the top of the note is placed above the note text",
+    );
+    // Reopen /note, set Interval to 0 (never), save.
+    type_line(&s, "/note");
+    check(
+        ui_wait(&s, "Author's note", "note reopens"),
+        "/note reopens with saved settings",
+    );
+    check(
+        ui_wait_row(&s, "Position", "After the card")
+            && ui_wait_row(&s, "Author's note", "NOTE_ALPHA"),
+        "the reopened form shows the saved Position and note text",
+    );
+    for _ in 0..4 {
+        s.key("Down");
+    }
+    check(
+        wait_until(Duration::from_secs(3), || ui_selected(&s, "Interval")),
+        "Down four times selects Interval",
+    );
+    ui_send(&s, "0", 80);
+    check(
+        ui_wait_row(&s, "Interval", "never"),
+        "typing 0 makes the Interval never",
+    );
+    s.key("s");
+    check(
+        ui_wait(&s, "interval: never", "interval saved"),
+        "saving reports that the interval is never",
+    );
+    s.key("Esc");
+    check(
+        ui_wait(&s, "Send", "back after interval"),
+        "Esc returns to chat after the interval edit",
+    );
+    let header = fixture::header(&cfg, "Tarpi", "Tarpi01");
+    check(
+        header
+            .pointer("/chat_metadata/note_interval")
+            .and_then(|v| v.as_i64())
+            == Some(0),
+        "note_interval 0 is stored in chat metadata",
+    );
+    type_line(&s, "second note turn");
+    check(
+        ui_wait(&s, "Note reply two.", "second note reply"),
+        "the second reply lands",
+    );
+    let p2 = mock
+        .last_body()
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    check(
+        p2.contains("PERSONA_TOP_MARKER"),
+        "the top-of-note persona is still sent when the interval skips the note",
+    );
+    check(
+        !p2.contains("NOTE_ALPHA keep steady"),
+        "the note text is omitted when interval is never",
+    );
+    check(
+        p2.contains("second note turn"),
+        "the second user message is in the prompt",
+    );
+    // The saved note text was not lost by setting the interval to 0.
+    let stored = std::fs::read_to_string(cfg.join("chats/Tarpi/Tarpi01.jsonl")).unwrap_or_default();
+    check(
+        stored.contains("NOTE_ALPHA"),
+        "the note text remains in the chat metadata after interval 0",
+    );
+    s.stop();
+}
+
+pub fn sc_ui_formatting_template_validation() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat(
+        "uifmtvalidate",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/formatting");
+    check(
+        ui_wait(&s, "Story string", "formatting opens"),
+        "/formatting opens",
+    );
+    check(
+        ui_wait(&s, "Context template", "formatting layout"),
+        "the formatting screen renders its layout",
+    );
+    check(
+        s.text().contains("Instruct template"),
+        "the Context, Instruct and Display sections are shown",
+    );
+    // Append an unclosed if on an unknown placeholder to the story string.
+    s.key("Enter");
+    check(
+        ui_wait(&s, "Ctrl+S accept", "story editor"),
+        "Enter opens the story string editor",
+    );
+    ui_send(&s, "Go", 80);
+    ui_send(&s, "{{#if mystery}}oops", 40);
+    s.key("Ctrl+S");
+    check(
+        ui_wait(&s, "saved as typed, but:", "template warning"),
+        "an odd template is accepted with a warning",
+    );
+    check(
+        s.text().contains("mystery") && s.text().contains("never filled in"),
+        "the warning names the placeholder that is never filled in",
+    );
+    check(
+        s.text().contains("1 {{#if}} is never"),
+        "the warning reports the unclosed conditional",
+    );
+    s.capture("formatting-template-warning");
+    s.key("s");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(cfg.join("formatting.yaml"))
+                .map(|t| t.contains("{{#if mystery}}oops"))
+                .unwrap_or(false)
+        }),
+        "s saves the template as typed despite the warning",
+    );
+    // Undo restores the previous valid story string.
+    s.key("u");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("never closed") && !s.text().contains("saved as typed")
+        }),
+        "u removes the warning status by undoing the template edit",
+    );
+    check(
+        ui_wait(&s, "Story string", "story row after undo"),
+        "the formatting list remains usable after undo",
+    );
+    // Story string depth rejects values outside 0..=9999 and keeps the editor.
+    s.key("Down");
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            ui_selected(&s, "Story string depth")
+        }),
+        "Down twice selects Story string depth",
+    );
+    s.key("Enter");
+    check(
+        ui_wait(&s, "Enter accept", "depth editor"),
+        "Enter opens the Story string depth editor",
+    );
+    s.key("x");
+    s.key("i");
+    ui_send(&s, "10000", 40);
+    s.key("Enter");
+    check(
+        ui_wait(&s, "whole number from 0 to 9999", "depth validation"),
+        "an out-of-range depth is refused inside the editor",
+    );
+    check(
+        s.text().contains("Story string depth") && s.text().contains("whole number from 0 to 9999"),
+        "the depth editor stays open after the invalid value",
+    );
+    s.capture("formatting-depth-invalid");
+    s.key("Esc");
+    ui_send(&s, "0d$", 80);
+    s.key("i");
+    ui_send(&s, "5", 40);
+    s.key("Enter");
+    check(
+        ui_wait_row(&s, "Story string depth", "5"),
+        "a valid depth 5 is accepted after the error",
+    );
+    s.key("s");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let y = std::fs::read_to_string(cfg.join("formatting.yaml")).unwrap_or_default();
+            y.contains("story_string_depth: '5'") || y.contains("story_string_depth: 5")
+        }),
+        "s saves the valid depth to formatting.yaml",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(cfg.join("formatting.yaml"))
+                .map(|y| !y.contains("{{#if mystery}}"))
+                .unwrap_or(false)
+        }),
+        "the saved file no longer holds the undone broken template",
+    );
+    // Reset this row with r and verify it goes back to its default in the UI.
+    s.key("r");
+    check(
+        ui_wait_row(&s, "Story string depth", "1"),
+        "r resets Story string depth back to 1",
+    );
+    s.capture("formatting-depth-reset");
+    s.key("s");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(cfg.join("formatting.yaml"))
+                .map(|y| {
+                    y.contains("story_string_depth: '1'") || y.contains("story_string_depth: 1")
+                })
+                .unwrap_or(false)
+        }),
+        "s saves the reset depth back to 1",
+    );
+    s.key("q");
+    check(
+        ui_wait(&s, "Send", "back after formatting"),
+        "q leaves formatting",
+    );
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("ui_forms", sc_ui_forms),
@@ -924,5 +1768,13 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("ui_managers", sc_ui_managers),
         ("ui_startup_guide", sc_ui_startup_guide),
         ("ui_startup_many_characters", sc_ui_startup_many_characters),
+        ("ui_api_catalog_picker", sc_ui_api_catalog_picker),
+        ("ui_help_search_scroll", sc_ui_help_search_and_scroll),
+        ("ui_small_terminal_screens", sc_ui_small_terminal_screens),
+        ("ui_note_persona_interval", sc_ui_note_persona_interval),
+        (
+            "ui_formatting_template_validation",
+            sc_ui_formatting_template_validation,
+        ),
     ]
 }

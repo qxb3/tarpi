@@ -1086,12 +1086,7 @@ impl Tui {
             | Field::Prefixes
             | Field::InputType
             | Field::Runtime
-            | Field::Device
-            | Field::MinScore
-            | Field::Margin
-            | Field::Results
-            | Field::TimeoutMs
-            | Field::MemTimeoutMs => {
+            | Field::Device => {
                 if !self.field_locked(f) || matches!(f, Field::LoreConn | Field::MemConn) {
                     self.adjust(1);
                 }

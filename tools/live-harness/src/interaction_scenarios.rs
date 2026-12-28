@@ -64,9 +64,9 @@ fn select_label(s: &Sess, label: &str, down: bool) -> bool {
 
 fn wait_row(s: &Sess, label: &str, needle: &str) -> bool {
     wait_until(Duration::from_secs(5), || {
-        line_containing(s, label)
-            .map(|l| l.contains(needle))
-            .unwrap_or(false)
+        s.text()
+            .lines()
+            .any(|l| l.contains(label) && l.contains(needle))
     })
 }
 
@@ -504,6 +504,20 @@ pub fn sc_formatting_controls() {
     );
     s.key("Down");
     check(
+        has_selected(&s, "Image rendering"),
+        "Down selects Image rendering",
+    );
+    check(
+        line_containing(&s, "Image rendering").is_some_and(|l| l.contains("render")),
+        "Image rendering starts at render",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Image rendering", "text"),
+        "Right steps Image rendering to text",
+    );
+    s.key("Down");
+    check(
         has_selected(&s, "Streaming speed"),
         "Down selects Streaming speed",
     );
@@ -544,6 +558,7 @@ pub fn sc_formatting_controls() {
         let t = read_file(&cfg, "formatting.yaml");
         t.contains("thinking_display: expanded")
             && t.contains("markup_render: raw")
+            && t.contains("image_render: text")
             && t.contains("preset_display: raw")
             && t.contains("always include")
             && t.contains("streaming_speed: '12'")
@@ -890,6 +905,11 @@ pub fn sc_persona_card_forms() {
     check(
         line_containing(&s, "Position").is_some_and(|l| l.contains("In the prompt")),
         "Position starts at In the prompt",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Position", "After the character"),
+        "Right steps Position to After the character",
     );
     s.key("Right");
     check(
@@ -3871,6 +3891,1527 @@ pub fn sc_embedding_controls() {
     crate::embedding_scenarios::sc_embedding_connections_ui();
 }
 
+pub fn sc_api_connection_crud() {
+    let mock = MockServer::start("chat", 10);
+    let other = MockServer::start("chat", 10);
+    let (s, cfg) = launch_chat(
+        "interactapicrud",
+        Some(&mock),
+        "chat",
+        None,
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/api");
+    check(
+        s.wait_for("Connections", "api opens"),
+        "/api opens the connection manager",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || has_selected(&s, "Name"))
+            && line_containing(&s, "Name").is_some_and(|l| l.contains("mock")),
+        "the configured connection is selected on its Name row",
+    );
+    // Add a second generic chat connection.
+    s.key("n");
+    check(
+        s.wait_for("New connection: kind", "kind picker"),
+        "n opens the kind picker",
+    );
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s)
+                .map(|l| l.contains("Generic chat completion"))
+                .unwrap_or(false)
+        }),
+        "Down selects Generic chat completion in the kind picker",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("new connection: set its address", "new connection created"),
+        "choosing a kind adds and selects the new connection",
+    );
+    // Rename it.
+    check(
+        wait_until(Duration::from_secs(3), || has_selected(&s, "Name")),
+        "the new connection starts on its Name row",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("Enter accept", "name editor"),
+        "Enter opens the new connection's Name editor",
+    );
+    s.key("Ctrl+U");
+    send(&s, "second", 0.05);
+    s.key("Enter");
+    check(wait_row(&s, "Name", "second"), "typed name second is shown");
+    // Point it at the other mock server.
+    check(select_label(&s, "Address", true), "Address row selected");
+    s.key("Enter");
+    check(
+        s.wait_for("Enter accept", "address editor"),
+        "Enter opens the Address editor",
+    );
+    s.key("Ctrl+U");
+    send(&s, &format!("http://127.0.0.1:{}", other.port()), 0.05);
+    s.key("Enter");
+    check(
+        wait_row(&s, "Address", &format!("127.0.0.1:{}", other.port())),
+        "typed address is shown",
+    );
+    send(&s, "s", 0.15);
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let y = read_file(&cfg, "api.yaml");
+            y.contains("name: second")
+                && y.contains("name: mock")
+                && y.contains(&format!("127.0.0.1:{}", other.port()))
+        }),
+        "both connections are saved to api.yaml",
+    );
+    // Make the new connection active.
+    s.key("a");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("will be used")
+        }),
+        "a marks the selected connection as the one for chats",
+    );
+    send(&s, "s", 0.15);
+    check(
+        wait_until(Duration::from_secs(5), || {
+            read_file(&cfg, "api.yaml").contains("active: second")
+        }),
+        "the active flag is saved",
+    );
+    // Delete confirmation can be cancelled, then confirmed.
+    s.key("d");
+    check(
+        s.wait_for("Delete 'second'?", "delete confirm"),
+        "d asks before deleting the selected connection",
+    );
+    s.key("n");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Delete 'second'?")
+        }),
+        "n cancels deletion",
+    );
+    check(
+        read_file(&cfg, "api.yaml").contains("name: second"),
+        "cancelled deletion keeps the connection on disk",
+    );
+    s.key("d");
+    check(
+        s.wait_for("Delete 'second'?", "delete confirm again"),
+        "d asks again",
+    );
+    s.key("y");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Delete 'second'?") && s.text().contains("mock")
+        }),
+        "y deletes the connection from the list",
+    );
+    send(&s, "s", 0.15);
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let y = read_file(&cfg, "api.yaml");
+            !y.contains("name: second") && y.contains("name: mock")
+        }),
+        "deleting the active connection is saved and falls back",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            read_file(&cfg, "api.yaml").contains("active: mock")
+                || !read_file(&cfg, "api.yaml").contains("active: second")
+        }),
+        "active no longer names the deleted connection",
+    );
+    s.key("q");
+    check(s.wait_for("SEND", "back to chat"), "q returns to chat");
+    s.stop();
+}
+
+pub fn sc_api_presets_reset() {
+    let mock = MockServer::start("chat", 10);
+    let (s, cfg) = launch_chat(
+        "interactapipreset",
+        Some(&mock),
+        "chat",
+        None,
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/api");
+    check(s.wait_for("Connections", "api opens"), "/api opens");
+    check(
+        select_label(&s, "Temperature", true),
+        "Temperature row is selected",
+    );
+    check(
+        wait_row(&s, "Temperature", "0.80"),
+        "Temperature starts at 0.80",
+    );
+    s.key("p");
+    check(
+        s.wait_for("Presets (sampler settings)", "preset picker"),
+        "p opens the sampler-preset picker",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            let t = s.text();
+            t.contains("Normal") && t.contains("Creative") && t.contains("Crazy")
+        }),
+        "the picker lists Normal, Creative and Crazy",
+    );
+    // Key 2 highlights Creative, Enter applies it.
+    send(&s, "2", 0.05);
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("preset 'Creative' applied")
+        }),
+        "key 2 + Enter applies Creative",
+    );
+    check(
+        wait_row(&s, "Temperature", "1.15"),
+        "Creative sets Temperature to 1.15",
+    );
+    check(wait_row(&s, "Top P", "0.98"), "Creative sets Top P to 0.98");
+    send(&s, "s", 0.15);
+    check(
+        wait_file(&cfg, "api.yaml", "temperature: 1.15"),
+        "Creative temperature is saved to api.yaml",
+    );
+    check(
+        wait_file(&cfg, "api.yaml", "top_p: 0.98"),
+        "Creative top_p is saved to api.yaml",
+    );
+    // Crazy: key 3 and Enter.
+    s.key("p");
+    check(
+        s.wait_for("Presets (sampler settings)", "preset picker again"),
+        "p opens the picker again",
+    );
+    send(&s, "3", 0.05);
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("preset 'Crazy' applied")
+        }),
+        "key 3 + Enter applies Crazy",
+    );
+    check(
+        wait_row(&s, "Temperature", "1.80"),
+        "Crazy sets Temperature to 1.80",
+    );
+    send(&s, "s", 0.15);
+    check(
+        wait_file(&cfg, "api.yaml", "temperature: 1.8"),
+        "Crazy temperature is saved",
+    );
+    // Reset all: cancel first, then confirm.
+    s.key("R");
+    check(
+        s.wait_for_any(&["Reset every setting", "Reset"], "reset confirm")
+            .is_some(),
+        "R asks before resetting all settings",
+    );
+    s.key("n");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Reset every setting")
+        }),
+        "n cancels reset-all",
+    );
+    check(
+        wait_row(&s, "Temperature", "1.80"),
+        "cancelled reset leaves Crazy's values",
+    );
+    s.key("R");
+    check(
+        s.wait_for_any(&["Reset every setting", "Reset"], "reset confirm again")
+            .is_some(),
+        "R opens the confirm again",
+    );
+    s.key("y");
+    check(
+        wait_row(&s, "Temperature", "0.80"),
+        "confirming resets Temperature to 0.80",
+    );
+    send(&s, "s", 0.15);
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let y = read_file(&cfg, "api.yaml");
+            !y.contains("temperature:") && !y.contains("top_p:")
+        }),
+        "saving after reset removes sampler overrides from api.yaml",
+    );
+    // Normal sets the balanced min_p and top_p values.
+    s.key("p");
+    s.wait_for("Presets (sampler settings)", "preset picker third");
+    send(&s, "1", 0.05);
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("preset 'Normal' applied")
+        }),
+        "key 1 + Enter applies Normal",
+    );
+    check(
+        wait_row(&s, "Temperature", "0.80"),
+        "Normal sets Temperature to the 0.80 default",
+    );
+    check(wait_row(&s, "Min P", "0.05"), "Normal sets Min P to 0.05");
+    send(&s, "s", 0.15);
+    check(
+        wait_file(&cfg, "api.yaml", "min_p: 0.05"),
+        "Normal min_p is saved",
+    );
+    s.key("q");
+    check(s.wait_for("SEND", "back to chat"), "q returns to chat");
+    s.stop();
+}
+
+pub fn sc_formatting_presets_tabs_undo() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat(
+        "interactfmtpreset",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/formatting");
+    check(
+        s.wait_for("Story string", "formatting opens"),
+        "/formatting opens",
+    );
+    check(
+        has_selected(&s, "Story string"),
+        "Story string starts selected",
+    );
+    // Context template presets.
+    s.key("p");
+    check(
+        s.wait_for("Context template presets", "context preset picker"),
+        "p opens the Context template preset picker",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            let t = s.text();
+            t.contains("Default")
+                && t.contains("Short")
+                && t.contains("Labeled")
+                && t.contains("Pygmalion")
+        }),
+        "context presets are listed",
+    );
+    s.key("Down");
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("Short") && s.text().contains("unsaved")
+        }),
+        "applying Short marks the screen unsaved",
+    );
+    s.key("u");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Short") || !s.text().contains("unsaved")
+        }),
+        "u undoes the context preset",
+    );
+    // Tab to Instruct, apply ChatML.
+    s.key("Tab");
+    check(
+        wait_until(Duration::from_secs(3), || has_selected(&s, "Instruct mode")),
+        "Tab selects the Instruct section's first field",
+    );
+    s.key("p");
+    check(
+        s.wait_for("Instruct template presets", "instruct preset picker"),
+        "p opens the Instruct template preset picker",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || s.text().contains("ChatML")),
+        "ChatML is offered in the instruct presets",
+    );
+    s.key("Down");
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("preset 'ChatML' applied")
+        }),
+        "ChatML preset is applied",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            line_containing(&s, "Instruct mode").is_some_and(|l| l.contains("[x] on"))
+        }),
+        "ChatML turns Instruct mode on",
+    );
+    // Undo the preset, then reapply and save.
+    send(&s, "u", 0.1);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            line_containing(&s, "Instruct mode").is_some_and(|l| l.contains("[ ] off"))
+        }),
+        "u restores Instruct mode off",
+    );
+    s.key("p");
+    check(
+        s.wait_for("Instruct template presets", "instruct preset picker again"),
+        "p reopens the instruct preset picker",
+    );
+    s.key("Down");
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            line_containing(&s, "Instruct mode").is_some_and(|l| l.contains("[x] on"))
+        }),
+        "reapplying ChatML turns Instruct mode on again",
+    );
+    // Tab through Reply to Display and back with Shift+Tab.
+    s.key("Tab");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Trim unfinished")
+        }),
+        "Tab jumps to the Reply section's first field",
+    );
+    s.key("p");
+    check(
+        s.wait_for("this part has no presets", "reply presets note"),
+        "the Reply section reports that it has no presets",
+    );
+    s.key("Tab");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Preset display")
+        }),
+        "Tab jumps to the Display section's first field",
+    );
+    s.key("BackTab");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Trim unfinished")
+        }),
+        "Shift+Tab returns to the Reply section",
+    );
+    // Save and check both the Context undo and the Instruct preset.
+    send(&s, "s", 0.15);
+    check(
+        wait_file(&cfg, "formatting.yaml", "<|im_start|>user"),
+        "saving writes the ChatML sequences to formatting.yaml",
+    );
+    let yaml = read_file(&cfg, "formatting.yaml");
+    check(
+        yaml.contains("enabled: true")
+            && yaml.contains("<|im_start|>assistant")
+            && yaml.contains("<|im_end|>"),
+        "saved instruct template has ChatML prefixes and stops",
+    );
+    check(
+        !yaml.contains("Short") && yaml.contains("story_string"),
+        "the context template was left at its undone default, not saved as Short",
+    );
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back to chat"),
+        "q closes formatting after saving",
+    );
+    s.stop();
+}
+
+pub fn sc_persona_crud_flow() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat(
+        "interactpersonacrud",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/persona");
+    check(
+        s.wait_for("+ new persona", "persona picker"),
+        "/persona opens the persona picker",
+    );
+    check(
+        s.wait_for("User", "seed persona"),
+        "the default User persona is listed",
+    );
+    s.key("Home");
+    s.key("Enter");
+    check(
+        s.wait_for("Ctrl+S save", "new persona form"),
+        "Enter on + new persona opens the persona form",
+    );
+    check(has_selected(&s, "Name"), "the form starts on Name");
+    // Name (single-line field opens an INSERT text window when empty).
+    s.key("Enter");
+    check(
+        s.wait_for("Enter accept", "name editor"),
+        "Enter opens the Name text window",
+    );
+    send(&s, "Nova", 0.05);
+    s.key("Enter");
+    check(wait_row(&s, "Name", "Nova"), "typed persona name appears");
+    // Title.
+    s.key("Down");
+    check(has_selected(&s, "Title"), "Down selects Title");
+    s.key("Enter");
+    check(
+        s.wait_for("Enter accept", "title editor"),
+        "Enter opens Title",
+    );
+    send(&s, "Explorer", 0.05);
+    s.key("Enter");
+    check(wait_row(&s, "Title", "Explorer"), "typed title appears");
+    // Description (multi-line editor: i enters INSERT, Ctrl+S accepts).
+    s.key("Down");
+    check(has_selected(&s, "Description"), "Down selects Description");
+    s.key("Enter");
+    check(
+        s.wait_for("Ctrl+S accept", "description editor"),
+        "Enter opens the Description editor",
+    );
+    send(&s, "i", 0.05);
+    send(&s, "Nova explores ruins.", 0.05);
+    s.key("Ctrl+S");
+    check(
+        wait_row(&s, "Description", "Nova explores ruins."),
+        "typed Description appears in the form",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("created persona Nova")
+        }),
+        "accepting the last field creates the persona",
+    );
+    s.key("Ctrl+S");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("saved persona Nova")
+        }),
+        "Ctrl+S saves the same persona",
+    );
+    let saved = wait_until(Duration::from_secs(5), || {
+        std::fs::read_to_string(cfg.join("persona/nova.yaml"))
+            .map(|t| {
+                t.contains("name: Nova")
+                    && t.contains("title: Explorer")
+                    && t.contains("Nova explores ruins.")
+            })
+            .unwrap_or(false)
+    });
+    check(saved, "persona/nova.yaml stores all three fields");
+    // Saving again updates the created persona instead of duplicating it.
+    s.key("Ctrl+S");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("saved persona Nova")
+        }),
+        "a second Ctrl+S saves the same persona",
+    );
+    let count = std::fs::read_dir(cfg.join("persona"))
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "yaml"))
+                .count()
+        })
+        .unwrap_or(0);
+    check(count == 2, "no duplicate persona file is created");
+    // Leave the form back to the picker; the new persona is selected.
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("+ new persona") && s.text().contains("Nova (Explorer)")
+        }),
+        "leaving the form returns to the picker with Nova listed",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            has_selected(&s, "Nova (Explorer)")
+        }),
+        "the newly saved persona is selected in the list",
+    );
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(cfg.join("persona/active"))
+                .map(|t| t.trim() == "nova")
+                .unwrap_or(false)
+        }),
+        "selecting Nova makes it the active persona",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("now chatting as Nova (Explorer)")
+        }),
+        "the status line reports the active persona",
+    );
+    // The active persona cannot be deleted.
+    type_line(&s, "/persona");
+    check(
+        s.wait_for("+ new persona", "persona picker again"),
+        "/persona reopens with Nova current",
+    );
+    s.key("d");
+    check(
+        s.wait_for("Delete 'Nova (Explorer)'", "delete ask"),
+        "d asks before deleting the active persona",
+    );
+    s.key("y");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || s.text().contains("in use")),
+        "deleting the active persona is refused with a note",
+    );
+    check(
+        cfg.join("persona/nova.yaml").exists(),
+        "refused deletion keeps nova.yaml",
+    );
+    // Switch back to User, then delete Nova.
+    s.key("Down");
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(cfg.join("persona/active"))
+                .map(|t| t.trim() == "user")
+                .unwrap_or(false)
+        }),
+        "selecting User switches the active persona back",
+    );
+    type_line(&s, "/persona");
+    s.wait_for("+ new persona", "persona picker third");
+    s.key("Up");
+    s.key("d");
+    s.wait_for("Delete 'Nova (Explorer)'", "delete ask again");
+    s.key("y");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            !cfg.join("persona/nova.yaml").exists()
+        }),
+        "deleting an unused persona removes its file",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("deleted the persona")
+        }),
+        "the picker reports the deletion",
+    );
+    check(
+        !s.text().contains("Nova (Explorer)"),
+        "the deleted persona disappears from the picker",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "back to chat"),
+        "Esc closes the persona picker",
+    );
+    s.stop();
+}
+
+pub fn sc_system_prompt_crud_flow() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Pirate reply.".into()]);
+    let (s, cfg) = launch_chat(
+        "interactsyscrud",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/system");
+    check(
+        s.wait_for("+ new system prompt", "system picker"),
+        "/system opens the system prompt picker",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.text().contains("System prompts") && s.text().contains("Esc close")
+        }),
+        "the picker shows its title and close hint",
+    );
+    s.key("Home");
+    s.key("Enter");
+    check(
+        s.wait_for("Ctrl+S save", "new system form"),
+        "Enter on + new opens the system prompt form",
+    );
+    check(has_selected(&s, "Name"), "the form starts on Name");
+    s.key("Enter");
+    check(
+        s.wait_for("Enter accept", "name editor"),
+        "Enter opens the Name window",
+    );
+    send(&s, "Pirate", 0.05);
+    s.key("Enter");
+    check(wait_row(&s, "Name", "Pirate"), "typed prompt name appears");
+    s.key("Down");
+    check(
+        has_selected(&s, "System prompt"),
+        "Down selects System prompt",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("Ctrl+S accept", "content editor"),
+        "Enter opens the System prompt editor",
+    );
+    send(&s, "i", 0.05);
+    send(&s, "Talk like a pirate.", 0.05);
+    s.key("Ctrl+S");
+    check(
+        wait_row(&s, "System prompt", "Talk like a pirate."),
+        "typed system prompt appears in the form",
+    );
+    s.key("Down");
+    check(
+        has_selected(&s, "Post-history instructions"),
+        "Down selects Post-history instructions",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("Ctrl+S accept", "post history editor"),
+        "Enter opens the Post-history instructions editor",
+    );
+    send(&s, "i", 0.05);
+    send(&s, "Arr, answer directly.", 0.05);
+    s.key("Ctrl+S");
+    check(
+        wait_row(&s, "Post-history instructions", "Arr, answer directly."),
+        "typed post-history text appears in the form",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("saved system prompt Pirate")
+        }),
+        "accepting the post-history editor saves the system prompt",
+    );
+    s.key("Ctrl+S");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("saved system prompt Pirate")
+        }),
+        "Ctrl+S saves the same system prompt",
+    );
+    let saved = wait_until(Duration::from_secs(5), || {
+        std::fs::read_to_string(cfg.join("system-prompt.jsonl"))
+            .map(|t| {
+                t.contains("\"name\":\"Pirate\"")
+                    && t.contains("Talk like a pirate.")
+                    && t.contains("Arr, answer directly.")
+            })
+            .unwrap_or(false)
+    });
+    check(saved, "system-prompt.jsonl stores the new prompt");
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("+ new system prompt") && s.text().contains("Pirate")
+        }),
+        "leaving the form returns to the picker with Pirate listed",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || has_selected(&s, "Pirate")),
+        "the new prompt is selected in the picker",
+    );
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let line = read_file(&cfg, "system-prompt.jsonl");
+            line.lines()
+                .any(|l| l.contains("\"name\":\"Pirate\"") && l.contains("\"active\":true"))
+        }),
+        "selecting Pirate makes it active on disk",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("system prompt: Pirate")
+        }),
+        "the status line reports Pirate active",
+    );
+    type_line(&s, "ahoy");
+    check(
+        s.wait_for("Pirate reply.", "reply with system prompt"),
+        "a reply arrives with the new system prompt",
+    );
+    let bodies = mock.gen_bodies("/completion");
+    let p = bodies
+        .last()
+        .map(|b| b.get("prompt").and_then(|v| v.as_str()).unwrap_or(""))
+        .unwrap_or("");
+    check(
+        p.contains("Talk like a pirate.") && p.contains("Arr, answer directly."),
+        "both system and post-history text reach the wire prompt",
+    );
+    // Create a second prompt and switch to it, then delete Pirate.
+    type_line(&s, "/system");
+    s.wait_for("+ new system prompt", "system picker again");
+    s.key("Home");
+    s.key("Enter");
+    check(
+        s.wait_for("Ctrl+S save", "second system form"),
+        "the second system prompt form opens",
+    );
+    s.key("Enter");
+    s.wait_for("Enter accept", "second name editor");
+    send(&s, "Plain", 0.05);
+    s.key("Enter");
+    s.key("Down");
+    s.key("Enter");
+    s.wait_for("Ctrl+S accept", "second content editor");
+    send(&s, "i", 0.05);
+    send(&s, "Be plain.", 0.05);
+    s.key("Ctrl+S");
+    check(
+        wait_row(&s, "System prompt", "Be plain."),
+        "second prompt content appears in the form",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("created system prompt Plain")
+        }),
+        "a second system prompt is created",
+    );
+    s.key("Ctrl+S");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("saved system prompt Plain")
+        }),
+        "the second system prompt saves",
+    );
+    s.key("Esc");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Plain") && s.text().contains("Pirate")
+        }),
+        "both system prompts are listed",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || has_selected(&s, "Plain")),
+        "the new Plain prompt is selected",
+    );
+    s.key("Enter");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let t = read_file(&cfg, "system-prompt.jsonl");
+            t.lines()
+                .any(|l| l.contains("\"name\":\"Plain\"") && l.contains("\"active\":true"))
+                && t.lines()
+                    .any(|l| l.contains("\"name\":\"Pirate\"") && !l.contains("\"active\":true"))
+        }),
+        "switching to Plain moves the active flag",
+    );
+    type_line(&s, "/system");
+    s.wait_for("+ new system prompt", "system picker third");
+    // Current Plain; Up selects Pirate.
+    s.key("Up");
+    s.key("d");
+    check(
+        s.wait_for("Delete 'Pirate'", "delete pirate ask"),
+        "d asks before deleting Pirate",
+    );
+    s.key("y");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            !read_file(&cfg, "system-prompt.jsonl").contains("Pirate")
+        }),
+        "deleting the inactive Pirate prompt updates the file",
+    );
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("deleted the system prompt")
+        }),
+        "the picker reports the deletion",
+    );
+    // The active Plain prompt still cannot be deleted.
+    s.key("d");
+    check(
+        s.wait_for("Delete 'Plain'", "delete plain ask"),
+        "d asks before deleting the active Plain prompt",
+    );
+    s.key("y");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || s.text().contains("in use")),
+        "the active Plain prompt cannot be deleted",
+    );
+    check(
+        read_file(&cfg, "system-prompt.jsonl").contains("Plain"),
+        "refused deletion keeps Plain",
+    );
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "back to chat"),
+        "Esc closes the system picker",
+    );
+    s.stop();
+}
+
+pub fn sc_lore_advanced_fields() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat(
+        "interactloreadv",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            let book = json!({
+                "name": "Advanced Edit",
+                "entries": [{
+                    "comment": "Old Entry", "enabled": true, "keys": ["alpha"],
+                    "content": "OLD CONTENT", "insertion_order": 10,
+                    "position": "before_char",
+                    "extensions": {"position": 0, "depth": 4, "role": 0,
+                                   "probability": 25, "groupWeight": 100,
+                                   "vectorized": false}
+                }],
+                "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}}
+            });
+            std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+            std::fs::write(
+                cfg.join("lorebooks/advanced-edit.json"),
+                serde_json::to_string(&book).unwrap(),
+            )
+            .unwrap();
+        }),
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/lore");
+    check(
+        s.wait_for("Advanced Edit", "lore list"),
+        "/lore lists the fixture book",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("Scan depth", "book screen"),
+        "Enter opens the book",
+    );
+    check(
+        select_label(&s, "Old Entry", true),
+        "the seeded entry row is selected",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("Secondary logic", "entry screen"),
+        "Enter opens the entry screen",
+    );
+    let replace = |label: &str, text: &str, expected: &str, label_name: &str| {
+        check(
+            select_label(&s, label, true),
+            &format!("{label_name} row selected"),
+        );
+        s.key("Enter");
+        check(
+            s.wait_for_any(&["Enter accept", "Ctrl+S accept"], label_name)
+                .is_some(),
+            &format!("{label_name} editor opens"),
+        );
+        send(&s, "0d$", 0.08);
+        send(&s, "i", 0.05);
+        send(&s, text, 0.08);
+        s.key("Enter");
+        check(
+            wait_row(&s, label, expected),
+            &format!("{label_name} accepts {expected}"),
+        );
+    };
+    replace("Keys", "\"Smith, John\", dragon", "dragon", "Keys");
+    replace("Secondary keys", "crown, throne", "crown", "Secondary keys");
+    // Secondary logic cycles from off to needs any one.
+    check(
+        select_label(&s, "Secondary logic", true),
+        "logic row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Secondary logic", "needs any"),
+        "Right turns Secondary logic on to needs any one",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Secondary logic", "needs every"),
+        "Right steps Secondary logic to needs every one",
+    );
+    // Probability and timing numbers.
+    check(
+        select_label(&s, "Probability %", true),
+        "probability row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Probability %", "26"),
+        "Right steps probability to 26",
+    );
+    check(
+        select_label(&s, "Use probability", true),
+        "use probability row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Use probability", "[x] on"),
+        "Right switches Use probability on",
+    );
+    check(select_label(&s, "Sticky", true), "Sticky row selected");
+    s.key("Right");
+    check(wait_row(&s, "Sticky", "1"), "Right steps Sticky to 1");
+    check(select_label(&s, "Cooldown", true), "Cooldown row selected");
+    s.key("Right");
+    check(wait_row(&s, "Cooldown", "1"), "Right steps Cooldown to 1");
+    check(select_label(&s, "Delay", true), "Delay row selected");
+    s.key("Right");
+    check(wait_row(&s, "Delay", "1"), "Right steps Delay to 1");
+    // Inclusion group and weighting.
+    replace("Inclusion groups", "pack", "pack", "Inclusion groups");
+    check(
+        select_label(&s, "Group override", true),
+        "group override row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Group override", "[x] on"),
+        "Right turns Group override on",
+    );
+    check(
+        select_label(&s, "Group weight", true),
+        "group weight row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Group weight", "101"),
+        "Right steps Group weight to 101",
+    );
+    check(
+        select_label(&s, "Group scoring", true),
+        "group scoring row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Group scoring", "[x] on"),
+        "Right turns Group scoring on",
+    );
+    // Recursion toggles, triggers, character filter and budget options.
+    check(
+        select_label(&s, "Exclude recursion", true),
+        "exclude recursion row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Exclude recursion", "[x] on"),
+        "Right turns Exclude recursion on",
+    );
+    replace("Triggers", "normal, continue", "normal", "Triggers");
+    // Character filter rejects invalid JSON in the editor, then accepts valid JSON.
+    check(
+        select_label(&s, "Character filter", true),
+        "character filter row selected",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "filter editor")
+            .is_some(),
+        "Enter opens the Character filter editor",
+    );
+    send(&s, "i", 0.05);
+    send(&s, "not-json", 0.08);
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("invalid JSON")
+        }),
+        "invalid Character filter JSON is refused in the editor",
+    );
+    s.key("Esc");
+    send(&s, "0d$", 0.08);
+    send(&s, "i", 0.05);
+    send(&s, "{\"names\":[\"Tarpi\"]}", 0.08);
+    s.key("Enter");
+    check(
+        wait_row(&s, "Character filter", "Tarpi"),
+        "valid Character filter JSON is accepted",
+    );
+    check(
+        select_label(&s, "Ignore budget", true),
+        "ignore budget row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Ignore budget", "[x] on"),
+        "Right turns Ignore budget on",
+    );
+    check(
+        select_label(&s, "Vectorized", true),
+        "vectorized row selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Vectorized", "[x] on"),
+        "Right turns Vectorized on",
+    );
+    s.key("s");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("saved: chats use it")
+        }),
+        "s saves the edited lorebook",
+    );
+    let data: Value = serde_json::from_str(&read_file(&cfg, "lorebooks/advanced-edit.json"))
+        .unwrap_or(Value::Null);
+    let e = data
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    check(
+        e.get("keys").and_then(|v| v.as_array()).is_some_and(|a| {
+            a.len() == 2 && a[0].as_str() == Some("Smith, John") && a[1].as_str() == Some("dragon")
+        }),
+        "quoted comma key and second key are saved as separate keys",
+    );
+    check(
+        e.get("secondary_keys")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| a.len() == 2),
+        "Secondary keys are saved as a two-item list",
+    );
+    check(
+        e.get("selective").and_then(|v| v.as_bool()) == Some(true)
+            && e.pointer("/extensions/selectiveLogic")
+                .and_then(|v| v.as_i64())
+                == Some(3),
+        "Secondary logic is saved as selective every-one",
+    );
+    check(
+        e.pointer("/extensions/probability")
+            .and_then(|v| v.as_i64())
+            == Some(26)
+            && e.pointer("/extensions/useProbability")
+                .and_then(|v| v.as_bool())
+                == Some(true),
+        "Probability 26 and Use probability are saved",
+    );
+    check(
+        e.pointer("/extensions/sticky").and_then(|v| v.as_i64()) == Some(1)
+            && e.pointer("/extensions/cooldown").and_then(|v| v.as_i64()) == Some(1)
+            && e.pointer("/extensions/delay").and_then(|v| v.as_i64()) == Some(1),
+        "Sticky, Cooldown and Delay are saved",
+    );
+    check(
+        e.pointer("/extensions/group").and_then(|v| v.as_str()) == Some("pack"),
+        "Inclusion group pack is saved",
+    );
+    check(
+        e.pointer("/extensions/groupOverride")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+            && e.pointer("/extensions/groupWeight")
+                .and_then(|v| v.as_i64())
+                == Some(101)
+            && e.pointer("/extensions/useGroupScoring")
+                .and_then(|v| v.as_bool())
+                == Some(true),
+        "group override, weight 101 and scoring are saved",
+    );
+    check(
+        e.pointer("/extensions/triggers")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| {
+                a.len() == 2 && a[0].as_str() == Some("normal") && a[1].as_str() == Some("continue")
+            }),
+        "Triggers normal and continue are saved",
+    );
+    check(
+        e.pointer("/extensions/characterFilter")
+            .and_then(|v| v.get("names"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| a.iter().any(|x| x.as_str() == Some("Tarpi"))),
+        "Character filter JSON is saved",
+    );
+    check(
+        e.pointer("/extensions/excludeRecursion")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+            && e.pointer("/extensions/ignoreBudget")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            && e.pointer("/extensions/vectorized")
+                .and_then(|v| v.as_bool())
+                == Some(true),
+        "recursion exclusion, ignore budget and vectorized are saved",
+    );
+    s.key("q");
+    s.key("q");
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back to chat"),
+        "leaving /lore returns to chat",
+    );
+    s.stop();
+}
+
+pub fn sc_lore_book_management() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat(
+        "interactlorebooks",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            let book = json!({
+                "name": "Stall Lore",
+                "entries": [{
+                    "comment": "Broth", "enabled": true, "keys": ["noodle"],
+                    "content": "BROTH-LORE", "insertion_order": 10
+                }],
+                "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}}
+            });
+            std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+            std::fs::write(
+                cfg.join("lorebooks/stall.json"),
+                serde_json::to_string(&book).unwrap(),
+            )
+            .unwrap();
+            let mut card = fixture::card_json();
+            card["name"] = json!("Guest");
+            card["data"]["name"] = json!("Guest");
+            card["data"]["first_mes"] = json!("Guest waves.");
+            card["data"]["character_book"] = json!({
+                "name": "Guest Lore",
+                "entries": [{
+                    "keys": ["guest"], "content": "GUEST-LORE-CONTENT",
+                    "enabled": true, "insertion_order": 10
+                }]
+            });
+            std::fs::write(
+                cfg.join("characters/Guest.json"),
+                serde_json::to_string(&card).unwrap(),
+            )
+            .unwrap();
+        }),
+        (100, 30),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/lore");
+    check(
+        s.wait_for("Stall Lore", "lore list"),
+        "/lore lists the seeded book",
+    );
+    // New book form opens in INSERT; Enter creates it and opens the book.
+    s.key("n");
+    check(
+        s.wait_for("New lorebook: name", "new book window"),
+        "n opens the new lorebook name window",
+    );
+    send(&s, "Fresh Book", 0.08);
+    s.key("Enter");
+    let find_fresh = || -> Option<std::path::PathBuf> {
+        std::fs::read_dir(cfg.join("lorebooks"))
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                    .as_deref()
+                    == Some("Fresh Book")
+            })
+    };
+    check(
+        wait_until(Duration::from_secs(5), || find_fresh().is_some()),
+        "the new lorebook file is written",
+    );
+    let fresh_path = find_fresh();
+    check(
+        s.wait_for("Fresh Book", "fresh book screen"),
+        "the new book opens after creation",
+    );
+    s.key("q");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            s.text().contains("Stall Lore")
+        }),
+        "q returns to the lorebook list",
+    );
+    // Select Fresh Book in the list (if not already).
+    check(
+        select_label(&s, "Fresh Book", false),
+        "Fresh Book selected in list",
+    );
+    s.key("Space");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            fresh_path.as_ref().is_some_and(|p| {
+                std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|v| {
+                        v.pointer("/extensions/tarpi/enabled")
+                            .and_then(|b| b.as_bool())
+                    })
+                    == Some(false)
+            })
+        }),
+        "Space switches the book off on disk",
+    );
+    s.key("Space");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            fresh_path.as_ref().is_some_and(|p| {
+                std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|v| {
+                        v.pointer("/extensions/tarpi/enabled")
+                            .and_then(|b| b.as_bool())
+                    })
+                    == Some(true)
+            })
+        }),
+        "Space switches the book back on",
+    );
+    let _ = &fresh_path;
+    // Duplicate book D.
+    s.key("D");
+    check(
+        s.wait_for("Fresh Book copy", "copy listed"),
+        "D creates Fresh Book copy",
+    );
+    let find_copy = || -> Option<std::path::PathBuf> {
+        std::fs::read_dir(cfg.join("lorebooks"))
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                    .as_deref()
+                    == Some("Fresh Book copy")
+            })
+    };
+    check(
+        wait_until(Duration::from_secs(5), || find_copy().is_some()),
+        "the duplicated lorebook file exists",
+    );
+    let copy = find_copy();
+    if let Some(p) = &copy {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap_or_default())
+            .unwrap_or(Value::Null);
+        check(
+            v.pointer("/extensions/tarpi/active")
+                .and_then(|b| b.as_bool())
+                == Some(false)
+                && v.get("entries").and_then(|e| e.as_array()).is_some(),
+            "the duplicate starts inactive and keeps the entries",
+        );
+    }
+    // Delete cancel then confirm.
+    s.key("d");
+    check(
+        s.wait_for("Delete 'Fresh Book copy'", "delete confirm"),
+        "d asks before deleting the copied book",
+    );
+    s.key("n");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            !s.text().contains("Delete 'Fresh Book copy'")
+        }),
+        "n cancels the book deletion",
+    );
+    check(
+        copy.as_ref().is_some_and(|p| p.exists()),
+        "cancel keeps the copy file",
+    );
+    s.key("d");
+    s.wait_for("Delete 'Fresh Book copy'", "delete confirm again");
+    s.key("y");
+    check(
+        wait_until(Duration::from_secs(5), || {
+            copy.as_ref().is_none_or(|p| !p.exists())
+        }),
+        "confirming deletes the copied book file",
+    );
+    check(
+        fresh_path.as_ref().is_some_and(|p| p.exists())
+            && cfg.join("lorebooks/stall.json").exists(),
+        "other books remain after deleting the copy",
+    );
+    // Copy a character's card lorebook.
+    s.key("c");
+    check(
+        s.wait_for("Guest", "character lorebook picker"),
+        "c opens the character lorebook picker",
+    );
+    s.key("Enter");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("Guest Lore")
+        }),
+        "choosing Guest copies its character book into the lorebooks list",
+    );
+    let copied = wait_until(Duration::from_secs(5), || {
+        std::fs::read_dir(cfg.join("lorebooks"))
+            .map(|d| {
+                d.flatten().any(|e| {
+                    std::fs::read_to_string(e.path())
+                        .map(|t| t.contains("GUEST-LORE-CONTENT"))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    });
+    check(copied, "copied character lorebook file stores its entries");
+    s.stop();
+}
+
+pub fn sc_prompt_window_navigation() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, _cfg) = launch_chat(
+        "interactpromptnav",
+        Some(&mock),
+        "llamacpp",
+        None,
+        (100, 30),
+        60,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/prompt");
+    check(
+        s.wait_for("pre-prompt", "prompt opens"),
+        "/prompt opens on the pre-prompt page",
+    );
+    check(
+        s.wait_for("noodle stall", "pre content"),
+        "the pre-prompt page shows the card description",
+    );
+    // Switch to post-prompt with key 2.
+    s.key("2");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("post-prompt") && s.text().contains("Eat")
+        }),
+        "key 2 switches to the post-prompt page with recent history",
+    );
+    let post_top = s.text();
+    // PgDn scrolls, PgUp scrolls back.
+    s.key("PageDown");
+    check(
+        wait_until(Duration::from_secs(5), || s.text() != post_top),
+        "PageDown scrolls the post-prompt page",
+    );
+    let scrolled = s.text();
+    s.key("PageUp");
+    check(
+        wait_until(Duration::from_secs(5), || s.text() != scrolled),
+        "PageUp scrolls back",
+    );
+    // Ctrl+D then Ctrl+U half-page moves change the view too.
+    let before_half = s.text();
+    s.key("Ctrl+D");
+    check(
+        wait_until(Duration::from_secs(5), || s.text() != before_half),
+        "Ctrl+D scrolls half a page down",
+    );
+    let half_down = s.text();
+    s.key("Ctrl+U");
+    check(
+        wait_until(Duration::from_secs(5), || s.text() != half_down),
+        "Ctrl+U scrolls half a page up",
+    );
+    // End and Home jump to the ends.
+    let before_end = s.text();
+    s.key("End");
+    check(
+        wait_until(Duration::from_secs(5), || s.text() != before_end),
+        "End jumps to the bottom",
+    );
+    let bottom = s.text();
+    s.key("Home");
+    check(
+        wait_until(Duration::from_secs(5), || s.text() != bottom),
+        "Home jumps to the top",
+    );
+    // Mouse wheel scrolls a text window too.
+    let before_wheel = s.text();
+    s.wheel(true, 50, 12, 3);
+    check(
+        wait_until(Duration::from_secs(5), || s.text() != before_wheel),
+        "mouse wheel scrolls the prompt window",
+    );
+    // Page switches with Left and Right.
+    s.key("Left");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("pre-prompt") && s.text().contains("noodle stall")
+        }),
+        "Left switches to the pre-prompt page",
+    );
+    s.key("Right");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("post-prompt")
+        }),
+        "Right switches back to the post-prompt page",
+    );
+    // Tab toggles page as well.
+    s.key("Tab");
+    check(
+        wait_for_state(&s, Duration::from_secs(5), || {
+            s.text().contains("pre-prompt")
+        }),
+        "Tab switches pages in the prompt window",
+    );
+    // Close with Enter; reopen and close with Esc; reopen and close with a click.
+    s.key("Enter");
+    check(
+        s.wait_for("SEND", "closed by Enter"),
+        "Enter closes the prompt window",
+    );
+    type_line(&s, "/prompt");
+    s.wait_for("pre-prompt", "prompt reopens");
+    s.key("Esc");
+    check(
+        s.wait_for("SEND", "closed by Esc"),
+        "Esc closes the prompt window",
+    );
+    type_line(&s, "/prompt");
+    s.wait_for("pre-prompt", "prompt reopens second time");
+    s.click(50, 15);
+    check(
+        s.wait_for("SEND", "closed by click"),
+        "a click closes the prompt window",
+    );
+    check(
+        !mock.paths().contains(&"/completion".to_string()),
+        "viewing the prompt sends no generation request",
+    );
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("interact_api_controls", sc_api_controls),
@@ -3898,6 +5439,23 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         (
             "interact_keybind_conflict_config",
             sc_keybind_conflict_config,
+        ),
+        ("interact_api_connection_crud", sc_api_connection_crud),
+        ("interact_api_presets_reset", sc_api_presets_reset),
+        (
+            "interact_formatting_presets_tabs_undo",
+            sc_formatting_presets_tabs_undo,
+        ),
+        ("interact_persona_crud_flow", sc_persona_crud_flow),
+        (
+            "interact_system_prompt_crud_flow",
+            sc_system_prompt_crud_flow,
+        ),
+        ("interact_lore_advanced_fields", sc_lore_advanced_fields),
+        ("interact_lore_book_management", sc_lore_book_management),
+        (
+            "interact_prompt_window_navigation",
+            sc_prompt_window_navigation,
         ),
     ]
 }

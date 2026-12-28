@@ -7,6 +7,7 @@ use crate::fixture;
 use crate::mock::MockServer;
 use crate::scenarios::{run_cli, type_line, wait_until};
 use crate::sess::Sess;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -85,6 +86,25 @@ fn remove_chat_data(cfg: &Path) {
     for dir in ["characters", "chats", "lorebooks", "persona"] {
         let _ = std::fs::remove_dir_all(cfg.join(dir));
     }
+}
+
+/// The data copy `tarpi connect --use git` works in (`remote/git-<hash>`,
+/// distinct from the bare cache repo that holds `repo.git`).
+fn git_data_copy(cfg: &Path) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(cfg.join("remote"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("git-"))
+                && !p.join("repo.git").exists()
+        })
+        .collect();
+    dirs.sort();
+    dirs.into_iter().next()
 }
 
 fn touch_future(path: &Path) {
@@ -579,9 +599,16 @@ pub fn sc_git_connect_use_selector() {
         s.wait_for("Tarpi", "connect uses git picker"),
         "plain `tarpi connect` followed sync.use: git and pulled characters",
     );
+    let copy_b = git_data_copy(&cb);
     check(
-        cb.join("characters/Tarpi.json").exists(),
-        "connect --use git pulled data into local config before opening",
+        copy_b
+            .as_ref()
+            .is_some_and(|r| r.join("characters/Tarpi.json").exists()),
+        "connect --use git pulled the repository into its own data copy",
+    );
+    check(
+        !cb.join("characters/Tarpi.json").exists(),
+        "connect --use git leaves the device's local data untouched",
     );
     s.key("Enter");
     check(
@@ -617,8 +644,12 @@ pub fn sc_git_connect_use_selector() {
     );
     s.stop();
     check(
-        cc.join("characters/Tarpi.json").exists(),
-        "--use git override pulled the repository data",
+        git_data_copy(&cc).is_some_and(|r| r.join("characters/Tarpi.json").exists()),
+        "--use git override pulled the repository into its data copy",
+    );
+    check(
+        !cc.join("characters/Tarpi.json").exists(),
+        "--use git override leaves local characters untouched",
     );
 
     // --use server still tries the TCP server provider (refused here).
@@ -656,23 +687,39 @@ pub fn sc_git_sync_live_chat() {
         &cb,
         &git_config("git", &remote, "chat, system", "    clean_api_keys: true\n"),
     );
-    let s = Sess::start(&xb, &["Tarpi", "Tarpi01"], (100, 30));
+    let s = Sess::start(&xb, &["connect", "--use", "git"], (100, 30));
     check(
-        s.wait_for("She ladles broth", "auto git startup pull"),
-        "plain tarpi session syncs at startup and opens the pulled chat",
+        s.wait_for("Tarpi", "git live picker"),
+        "connect --use git pulls and opens the character picker",
     );
+    let copy_b = git_data_copy(&cb);
     check(
-        cb.join("characters/Tarpi.json").exists(),
-        "startup git sync pulled characters into local data",
+        copy_b
+            .as_ref()
+            .is_some_and(|r| r.join("characters/Tarpi.json").exists()),
+        "connect copy holds the pulled character before the chat opens",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("She ladles broth", "git live startup pull"),
+        "connected session opens the pulled chat from its copy",
     );
     type_line(&s, "hello git live");
     check(
         s.wait_for("Git live reply.", "git live reply"),
         "chat works while the git background session is active",
     );
-    // A local file change while the chat is open is picked up by the background session.
+    // The background session pushes the updated chat while it runs.
+    check(
+        wait_until(Duration::from_secs(15), || {
+            git_show(&remote, "chats/Tarpi/Tarpi01.jsonl").contains("hello git live")
+        }),
+        "background git session pushes the updated chat while running",
+    );
+    // A change written into the connect copy is picked up by the background session.
+    let copy_b = copy_b.expect("git data copy");
     std::fs::write(
-        cb.join("characters/Background.json"),
+        copy_b.join("characters/Background.json"),
         "{\"name\":\"Background\"}",
     )
     .unwrap();
@@ -680,7 +727,11 @@ pub fn sc_git_sync_live_chat() {
         wait_until(Duration::from_secs(15), || {
             git_names(&remote).contains("characters/Background.json")
         }),
-        "background git session pushes a local file change while the chat runs",
+        "background git session pushes a copy change while the chat runs",
+    );
+    check(
+        !cb.join("characters/Background.json").exists(),
+        "connected-session edits stay in the Git copy, not local data",
     );
     type_line(&s, "/quit");
     check(
@@ -689,10 +740,8 @@ pub fn sc_git_sync_live_chat() {
     );
     s.stop();
     check(
-        wait_until(Duration::from_secs(15), || {
-            git_show(&remote, "chats/Tarpi/Tarpi01.jsonl").contains("hello git live")
-        }),
-        "quit-time git sync pushed the updated chat to the repository",
+        git_show(&remote, "chats/Tarpi/Tarpi01.jsonl").contains("hello git live"),
+        "the pushed chat stays in the repository after quit (no final round needed)",
     );
 }
 
@@ -775,9 +824,9 @@ pub fn sc_git_sync_alongside_server() {
     let _ = server.wait();
 }
 
-/// A previously-synced device defers its first round to the background
-/// (startup opens on the local copy, the pull still lands), a fresh device
-/// still pulls before opening, and `tarpi -l` exits without syncing at all.
+/// Plain sessions never start Git sync, `tarpi -l` creates no cache, and
+/// `connect --use git` works in its own copy, pulling the repository before
+/// the picker opens each time.
 pub fn sc_git_deferred_startup() {
     let remote = make_remote("gitdefer");
     let (xa, ca) = fixture::make_xdg("gitdefer-a", 4, None::<fn(&Path)>);
@@ -787,9 +836,15 @@ pub fn sc_git_deferred_startup() {
     );
     let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xa);
     check(rc == 0, &format!("A pushes seed data ({err:?})"));
+    std::fs::write(
+        ca.join("characters/Background.json"),
+        "{\"name\":\"Background\"}",
+    )
+    .unwrap();
+    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(rc == 0, &format!("A pushes a new character ({err:?})"));
 
-    // `tarpi -l` on a fresh device: lists without starting git sync at all
-    // (no cache repo is created).
+    // `tarpi -l` on a fresh device: lists without starting git sync at all.
     let (xc, cc) = fixture::make_xdg("gitdefer-c", 4, None::<fn(&Path)>);
     write_config(
         &cc,
@@ -801,57 +856,634 @@ pub fn sc_git_deferred_startup() {
         &format!("-l lists characters ({})", output_text(rc, &out, &err)),
     );
     check(
-        !cc.join("remote/git").exists(),
-        "-l does not start git sync (no cache created)",
+        !cc.join("remote").exists(),
+        "-l does not start git sync (no cache or copy created)",
     );
 
-    // B's first launch is a fresh device: it must pull before opening.
+    // Plain `tarpi` with git configured never starts a sync session: it opens
+    // the local fixture, creates no git copy/cache, and neither pulls nor pushes.
     let mock = MockServer::start("llamacpp", 10);
     let (xb, cb) = fixture::make_xdg("gitdefer-b", 4, None::<fn(&Path)>);
     fixture::write_api(&cb, "llamacpp", mock.port(), "", None, "");
+    write_config(
+        &cb,
+        &git_config("git", &remote, "chat, system", "    clean_api_keys: true\n"),
+    );
+    std::fs::write(
+        cb.join("characters/PlainOnly.json"),
+        "{\"name\":\"PlainOnly\"}",
+    )
+    .unwrap();
+    let s = Sess::start(&xb, &["Tarpi", "Tarpi01"], (100, 30));
+    check(
+        s.wait_for("She ladles broth", "plain local chat"),
+        "plain tarpi session opens its local chat",
+    );
+    check(
+        !cb.join("remote").exists(),
+        "plain tarpi starts no git cache or connect copy",
+    );
+    type_line(&s, "/quit");
+    check(
+        s.wait_exit(Duration::from_secs(8)) == Some(0),
+        "plain session quits cleanly",
+    );
+    s.stop();
+    check(
+        !cb.join("characters/Background.json").exists(),
+        "plain session does not pull repository files into local data",
+    );
+    check(
+        !git_names(&remote).contains("characters/PlainOnly.json"),
+        "plain session does not push local files to the repository",
+    );
+
+    // `connect --use git` on the fresh device works in its own copy and pulls
+    // the repository before opening the picker.
+    let s = Sess::start(&xb, &["connect", "--use", "git"], (100, 30));
+    check(
+        s.wait_for("Tarpi", "fresh connect picker"),
+        "fresh connect --use git opens the picker from the repository",
+    );
+    let copy_b = git_data_copy(&cb);
+    check(
+        copy_b
+            .as_ref()
+            .is_some_and(|r| r.join("characters/Background.json").exists()),
+        "fresh connect copy pulled the repository character before opening",
+    );
+    check(
+        copy_b
+            .as_ref()
+            .is_some_and(|r| r.join("chats/Tarpi/Tarpi01.jsonl").exists()),
+        "fresh connect copy pulled the repository chat before opening",
+    );
+    // The copy also holds Background (sorted before Tarpi); move past it.
+    s.send_settle("\x1b[B", Duration::from_millis(50));
+    s.key("Enter");
+    check(
+        s.wait_for("She ladles broth", "connect pulled chat"),
+        "picking Tarpi opens the repository chat in the connect copy",
+    );
+    type_line(&s, "/quit");
+    check(
+        s.wait_exit(Duration::from_secs(8)) == Some(0),
+        "connect session quits cleanly",
+    );
+    s.stop();
+    check(
+        !cb.join("characters/Background.json").exists(),
+        "connect copy stays separate from the device's local characters",
+    );
+
+    // A pushes another character; the next connect --use git pulls it before
+    // the picker opens (strict initial round for connect sessions).
+    std::fs::write(ca.join("characters/Later.json"), "{\"name\":\"Later\"}").unwrap();
+    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(rc == 0, &format!("A pushes Later.json ({err:?})"));
+    let s = Sess::start(&xb, &["connect", "--use", "git"], (100, 30));
+    check(
+        s.wait_for("Tarpi", "reconnect picker"),
+        "later connect --use git opens the picker",
+    );
+    check(
+        git_data_copy(&cb).is_some_and(|r| r.join("characters/Later.json").exists()),
+        "later connect pulls the new repository file before opening",
+    );
+    s.key("Esc");
+    check(
+        s.wait_exit(Duration::from_secs(5)) == Some(0),
+        "Esc exits the reconnect picker cleanly",
+    );
+    s.stop();
+}
+
+fn git_show_branch(remote: &Path, branch: &str, path: &str) -> String {
+    git_out(remote, &["show", &format!("refs/heads/{branch}:{path}")])
+}
+
+fn git_branches(remote: &Path) -> String {
+    git_out(
+        remote,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+}
+
+pub fn sc_git_path_prefix_and_branch() {
+    let remote = make_remote("gitprefix");
+    let (xa, ca) = fixture::make_xdg("gitprefix-a", 4, None::<fn(&Path)>);
+    write_config(
+        &ca,
+        &format!(
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/sub\n    items: [chat]\n    clean_api_keys: true\n",
+            remote_url(&remote)
+        ),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(
+        rc == 0 && out.contains("uploaded"),
+        &format!(
+            "first push to dev under tarpi/sub succeeds ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        git_branches(&remote) == "dev",
+        &format!(
+            "the configured branch dev is created and main is absent ({:?})",
+            git_branches(&remote)
+        ),
+    );
+    let dev_names = git_out(&remote, &["ls-tree", "-r", "--name-only", "refs/heads/dev"]);
+    check(
+        dev_names.contains("tarpi/sub/characters/Tarpi.json"),
+        "characters are stored under the configured path prefix",
+    );
+    check(
+        dev_names.contains("tarpi/sub/chats/Tarpi/Tarpi01.jsonl"),
+        "chats are stored under the configured path prefix",
+    );
+    check(
+        !dev_names.lines().any(|l| l.starts_with("characters/")),
+        "no file is written at the repository root",
+    );
+    check(
+        !dev_names.contains("api.yaml"),
+        "items [chat] excludes api.yaml even under a prefix",
+    );
+    // --status reports the configured provider scope.
+    let (rc, sout, serr) = run_cli(&["git-sync", "--status"], &xa);
+    check(
+        rc == 0
+            && sout.contains("branch: dev")
+            && sout.contains("path: tarpi/sub")
+            && sout.contains("items: chat")
+            && sout.contains("api keys: cleaned"),
+        &format!(
+            "--status reports branch, path, items and key cleaning ({})",
+            output_text(rc, &sout, &serr)
+        ),
+    );
+    check(
+        sout.contains("last commit:") && !sout.contains("last commit: none"),
+        "--status reports the last pushed commit",
+    );
+    // A second device with the same path/branch pulls into its own data.
+    let (xb, cb) = fixture::make_xdg("gitprefix-b", 4, None::<fn(&Path)>);
+    remove_chat_data(&cb);
+    write_config(
+        &cb,
+        &format!(
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/sub\n    items: [chat]\n    clean_api_keys: true\n",
+            remote_url(&remote)
+        ),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--pull"], &xb);
+    check(
+        rc == 0 && out.contains("downloaded"),
+        &format!(
+            "second device pulls the prefixed branch ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        cb.join("characters/Tarpi.json").exists() && cb.join("chats/Tarpi/Tarpi01.jsonl").exists(),
+        "pulled files land in the device's own root, not under a prefix",
+    );
+    // Changing path re-uploads from the new prefix and keeps the old files.
+    std::fs::write(ca.join("characters/Extra.json"), "{\"name\":\"Extra\"}").unwrap();
+    write_config(
+        &ca,
+        &format!(
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/other\n    items: [chat]\n    clean_api_keys: true\n",
+            remote_url(&remote)
+        ),
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(
+        rc == 0,
+        &format!(
+            "switching path pushes successfully ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    let both = git_out(&remote, &["ls-tree", "-r", "--name-only", "refs/heads/dev"]);
+    check(
+        both.contains("tarpi/other/characters/Extra.json"),
+        "the new path prefix stores the new file",
+    );
+    check(
+        both.contains("tarpi/sub/characters/Tarpi.json"),
+        "files under the old path prefix are not deleted",
+    );
+    check(
+        !both.lines().any(|l| l.starts_with("characters/")),
+        "the path change still writes nothing at the repository root",
+    );
+    // The old path can still be read directly from the branch.
+    check(
+        git_show_branch(&remote, "dev", "tarpi/sub/chats/Tarpi/Tarpi01.jsonl")
+            .contains("She ladles broth")
+            || git_show_branch(&remote, "dev", "tarpi/sub/chats/Tarpi/Tarpi01.jsonl")
+                .contains("Tarpi"),
+        "old prefixed chat content is intact on the branch",
+    );
+}
+
+fn run_tarpi_env(args: &[&str], xdg: &Path, env: &[(&str, Option<&str>)]) -> (i32, String, String) {
+    let mut cmd = Command::new(fixture::binary());
+    cmd.args(args)
+        .current_dir(fixture::root())
+        .env("XDG_CONFIG_HOME", xdg);
+    for (k, v) in env {
+        match v {
+            Some(v) => {
+                cmd.env(k, v);
+            }
+            None => {
+                cmd.env_remove(k);
+            }
+        }
+    }
+    let out = cmd.output().expect("run tarpi");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+pub fn sc_git_auth_and_validation_errors() {
+    let (xdg, cfg) = fixture::make_xdg("giterrors", 4, None::<fn(&Path)>);
+    let (rc, out, _err) = run_cli(&["git-sync", "--status"], &xdg);
+    check(
+        rc == 0 && out.contains("configured: no"),
+        &format!("status without a configured remote explains what is missing: {out}"),
+    );
+    let check_err = |label: &str,
+                     yaml: &str,
+                     expected: &[&str],
+                     args: &[&str],
+                     env: &[(&str, Option<&str>)]| {
+        write_config(&cfg, yaml);
+        let (rc, out, err) = if env.is_empty() {
+            run_cli(args, &xdg)
+        } else {
+            run_tarpi_env(args, &xdg, env)
+        };
+        let text = format!("{out}\n{err}");
+        check(
+            rc != 0 && expected.iter().all(|e| text.contains(e)),
+            &format!(
+                "{label}: expected {:?} in failure ({})",
+                expected,
+                output_text(rc, &out, &err)
+            ),
+        );
+    };
+    check_err(
+        "unknown auth mode",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    auth: bogus\n",
+        &["sync.git.auth: expected auto, ssh, token or helper, got `bogus`"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "token auth on an SSH remote",
+        "sync:\n  git:\n    remote: git@example.com:me/data.git\n    auth: token\n",
+        &["`token` requires an http(s) remote URL", "SSH"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "helper auth on a file remote",
+        "sync:\n  git:\n    remote: file:///tmp/repo.git\n    auth: helper\n",
+        &["`helper` requires an http(s) remote URL", "file://"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "ssh auth on an HTTPS remote",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    auth: ssh\n",
+        &["`ssh` requires an SSH remote", "HTTP(S)"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "invalid branch name",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    branch: \"bad branch\"\n",
+        &["sync.git.branch: invalid branch name `bad branch`"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "invalid branch with double dots",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    branch: bad..name\n",
+        &["sync.git.branch: invalid branch name `bad..name`"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "double-slash repository path",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    path: a//b\n",
+        &["sync.git.path: invalid repository path `a//b`"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "traversal path",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    path: \"a/../b\"\n",
+        &["sync.git.path: invalid repository path `a/../b`"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "embedded remote credentials",
+        "sync:\n  git:\n    remote: https://user:secret@example.com/r.git\n",
+        &["sync.git.remote must not embed credentials in an http(s) URL"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check_err(
+        "invalid token_env name",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    auth: token\n    token_env: \"BAD NAME\"\n",
+        &["sync.git.token_env: invalid environment variable name"],
+        &["git-sync", "--status"],
+        &[],
+    );
+    check(
+        !cfg.join("remote/git/repo.git").exists(),
+        "invalid configurations fail before creating a Git cache repository",
+    );
+    // A valid token configuration still fails clearly when the env var is missing.
+    check_err(
+        "missing token environment variable",
+        "sync:\n  git:\n    remote: https://example.com/r.git\n    auth: token\n    token_env: TARPI_GIT_MISSING_HARNESS_TOKEN\n",
+        &[
+            "sync.git.auth: token needs environment variable TARPI_GIT_MISSING_HARNESS_TOKEN to be set",
+        ],
+        &["git-sync", "--once"],
+        &[("TARPI_GIT_MISSING_HARNESS_TOKEN", None)],
+    );
+}
+
+pub fn sc_git_conflict_delete_rules() {
+    let remote = make_remote("gitdelconf");
+    let (xa, ca) = fixture::make_xdg("gitdelconf-a", 4, None::<fn(&Path)>);
+    write_config(
+        &ca,
+        &git_config("git", &remote, "chat, system", "    clean_api_keys: true\n"),
+    );
+    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xa);
+    check(rc == 0, &format!("A pushes seed data ({err:?})"));
+    let (xb, cb) = fixture::make_xdg("gitdelconf-b", 4, None::<fn(&Path)>);
     remove_chat_data(&cb);
     write_config(
         &cb,
         &git_config("git", &remote, "chat, system", "    clean_api_keys: true\n"),
     );
-    let s = Sess::start(&xb, &["Tarpi", "Tarpi01"], (100, 30));
+    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xb);
+    check(rc == 0, &format!("B pulls seed data ({err:?})"));
     check(
-        s.wait_for("She ladles broth", "first launch pull"),
-        "fresh device pulls before opening its chat",
+        cb.join("characters/Tarpi.json").exists() && cb.join("persona/user.yaml").exists(),
+        "both devices start with the character and persona files",
     );
-    type_line(&s, "/quit");
+    // 1. Remote modification beats a local deletion (file is restored).
+    let card_path_a = ca.join("characters/Tarpi.json");
+    let card_path_b = cb.join("characters/Tarpi.json");
+    let mut card: Value =
+        serde_json::from_str(&std::fs::read_to_string(&card_path_a).unwrap_or_default())
+            .unwrap_or(Value::Null);
+    card["description"] = serde_json::json!("REMOTE-MODIFIED-CARD");
+    std::fs::write(&card_path_a, serde_json::to_string_pretty(&card).unwrap()).unwrap();
+    let (rc, out, err) = run_cli(&["git-sync", "--push"], &xa);
     check(
-        s.wait_exit(Duration::from_secs(8)) == Some(0),
-        "first launch quits cleanly",
+        rc == 0 && out.contains("uploaded"),
+        &format!(
+            "A pushes the modified card ({})",
+            output_text(rc, &out, &err)
+        ),
     );
-    s.stop();
-
-    // A pushes a new character; B's next launch opens on its local copy
-    // and the background first round pulls the new file in.
+    std::fs::remove_file(&card_path_b).unwrap();
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xb);
+    check(
+        rc == 0,
+        &format!(
+            "B modifies-vs-delete round succeeds ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        std::fs::read_to_string(&card_path_b)
+            .unwrap_or_default()
+            .contains("REMOTE-MODIFIED-CARD"),
+        "the remote modification pulls back over B's deletion",
+    );
+    check(
+        git_show(&remote, "characters/Tarpi.json").contains("REMOTE-MODIFIED-CARD"),
+        "the remote keeps the modified card",
+    );
+    // 2. Local modification beats a remote deletion (it is pushed back).
+    let persona_path_a = ca.join("persona/user.yaml");
+    let persona_path_b = cb.join("persona/user.yaml");
+    std::fs::remove_file(&persona_path_a).unwrap();
+    let (rc, out, err) = run_cli(&["git-sync", "--push"], &xa);
+    check(
+        rc == 0 && out.contains("deleted"),
+        &format!(
+            "A deletes persona/user.yaml in the repository ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        !git_names(&remote).contains("persona/user.yaml"),
+        "the remote deletion is visible before B syncs",
+    );
     std::fs::write(
-        ca.join("characters/Background.json"),
-        "{\"name\":\"Background\"}",
+        &persona_path_b,
+        "name: User\ntitle: Modified Locally\ndescription: LOCAL-MODIFIED-PERSONA\nposition: 0\ndepth: 2\nrole: 0\nlorebook: \"\"\n",
     )
     .unwrap();
-    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xa);
-    check(rc == 0, &format!("A pushes the new character ({err:?})"));
-    let s = Sess::start(&xb, &["Tarpi", "Tarpi01"], (100, 30));
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xb);
     check(
-        s.wait_for("She ladles broth", "deferred startup opens"),
-        "previously-synced device opens on its local copy",
+        rc == 0,
+        &format!(
+            "B delete-vs-modify round succeeds ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        std::fs::read_to_string(&persona_path_b)
+            .unwrap_or_default()
+            .contains("LOCAL-MODIFIED-PERSONA"),
+        "B's local modification survives the remote deletion",
+    );
+    check(
+        git_names(&remote).contains("persona/user.yaml")
+            && git_show(&remote, "persona/user.yaml").contains("LOCAL-MODIFIED-PERSONA"),
+        "the modified file is pushed back to the repository",
+    );
+    // 3. An unchanged deletion is propagated normally.
+    let chat_a = ca.join("chats/Tarpi/Tarpi01.jsonl");
+    let chat_b = cb.join("chats/Tarpi/Tarpi01.jsonl");
+    check(
+        chat_a.exists() && chat_b.exists(),
+        "both devices have the chat before deleting",
+    );
+    std::fs::remove_file(&chat_a).unwrap();
+    let (rc, out, err) = run_cli(&["git-sync", "--push"], &xa);
+    check(
+        rc == 0 && out.contains("deleted"),
+        &format!(
+            "A pushes the chat deletion ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(
+        !git_names(&remote).contains("chats/Tarpi/Tarpi01.jsonl"),
+        "the chat is gone from the repository",
+    );
+    let (rc, out, err) = run_cli(&["git-sync", "--once"], &xb);
+    check(
+        rc == 0 && out.contains("deleted"),
+        &format!(
+            "B applies the unchanged remote deletion ({})",
+            output_text(rc, &out, &err)
+        ),
+    );
+    check(!chat_b.exists(), "the unchanged local chat is removed on B");
+    // A modification wins in the other direction too: B modifies while A deletes.
+    let b_persona = cb.join("persona/user.yaml");
+    let a_persona = ca.join("persona/user.yaml");
+    // Restore persona on A by pulling B's pushed modification first.
+    let (rc, _out, err) = run_cli(&["git-sync", "--pull"], &xa);
+    check(
+        rc == 0 && a_persona.exists(),
+        &format!("A pulls the restored persona ({err:?})"),
+    );
+    std::fs::remove_file(&a_persona).unwrap();
+    let (rc, out, err) = run_cli(&["git-sync", "--push"], &xa);
+    check(
+        rc == 0 && out.contains("deleted"),
+        &format!("A deletes persona again ({})", output_text(rc, &out, &err)),
+    );
+    std::fs::write(
+        &b_persona,
+        "name: User\ntitle: Still Local\ndescription: STILL-LOCAL\nposition: 0\ndepth: 2\nrole: 0\nlorebook: \"\"\n",
+    )
+    .unwrap();
+    let (rc, _out, err) = run_cli(&["git-sync", "--once"], &xb);
+    check(
+        rc == 0,
+        &format!("B keeps its newer persona edit ({err:?})"),
+    );
+    check(
+        std::fs::read_to_string(&b_persona)
+            .unwrap_or_default()
+            .contains("STILL-LOCAL")
+            && git_show(&remote, "persona/user.yaml").contains("STILL-LOCAL"),
+        "the newer local modification beats the deletion and is uploaded",
+    );
+}
+
+pub fn sc_git_connect_seeds_empty_repo() {
+    let remote = make_remote("gitseed");
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Seeded git reply.".into()]);
+    let (xa, ca) = fixture::make_xdg("gitseed-a", 4, None::<fn(&Path)>);
+    fixture::write_api(&ca, "llamacpp", mock.port(), "", None, "");
+    write_config(
+        &ca,
+        &format!(
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: main\n    items: [chat, system]\n    interval_secs: 1\n    clean_api_keys: true\n",
+            remote_url(&remote)
+        ),
+    );
+    check(
+        git_branches(&remote).is_empty(),
+        "the repository starts with no branches or files",
+    );
+    let s = Sess::start(&xa, &["connect", "--use", "git"], (100, 30));
+    check(
+        s.wait_for("Tarpi", "empty repo connect picker"),
+        "connect --use git on an empty repository opens the picker",
+    );
+    let copy = git_data_copy(&ca);
+    check(
+        copy.as_ref()
+            .is_some_and(|r| r.join("characters/Tarpi.json").exists()),
+        "the fresh connect copy is seeded from local characters",
+    );
+    check(
+        copy.as_ref()
+            .is_some_and(|r| r.join("chats/Tarpi/Tarpi01.jsonl").exists()),
+        "the fresh connect copy is seeded from the local chat",
     );
     check(
         wait_until(Duration::from_secs(15), || {
-            cb.join("characters/Background.json").exists()
+            git_names(&remote).contains("characters/Tarpi.json")
+                && git_names(&remote).contains("chats/Tarpi/Tarpi01.jsonl")
         }),
-        "background first round pulled the new character",
+        "the seeded copy is pushed to the previously empty repository",
+    );
+    let copy = copy.expect("connect copy");
+    check(
+        copy.join("characters/Tarpi.json").exists() && ca.join("characters/Tarpi.json").exists(),
+        "both the connect copy and the local data hold the character",
+    );
+    check(
+        !git_names(&remote).contains("api.yaml"),
+        "items [chat, system] does not upload api.yaml",
+    );
+    check(
+        !copy.join("api.yaml").exists(),
+        "the seeded connect copy does not include api.yaml",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for("She ladles broth", "seeded connect chat"),
+        "choosing Tarpi opens the seeded chat in the connect copy",
+    );
+    type_line(&s, "hello empty seed");
+    check(
+        s.wait_for("Seeded git reply.", "seed reply"),
+        "the seeded connect session chats through the local API connection",
+    );
+    check(
+        wait_until(Duration::from_secs(15), || {
+            git_show(&remote, "chats/Tarpi/Tarpi01.jsonl").contains("hello empty seed")
+        }),
+        "new messages from the seeded session sync to the repository",
+    );
+    check(
+        wait_until(Duration::from_secs(15), || {
+            git_show(&remote, "chats/Tarpi/Tarpi01.jsonl").contains("Seeded git reply.")
+        }),
+        "the assistant reply also reaches the repository",
+    );
+    check(
+        std::fs::read_to_string(ca.join("chats/Tarpi/Tarpi01.jsonl"))
+            .unwrap_or_default()
+            .contains("She ladles broth")
+            && !std::fs::read_to_string(ca.join("chats/Tarpi/Tarpi01.jsonl"))
+                .unwrap_or_default()
+                .contains("hello empty seed"),
+        "the connected session writes only to its copy, never the local chat",
     );
     type_line(&s, "/quit");
     check(
         s.wait_exit(Duration::from_secs(8)) == Some(0),
-        "deferred-session quit exits cleanly and promptly",
+        "the seeded connect session quits cleanly",
     );
     s.stop();
+    check(
+        ca.join("remote").is_dir() && git_data_copy(&ca).is_some(),
+        "the git cache and separate data copy live under the remote directory",
+    );
+    check(
+        git_show(&remote, "characters/Tarpi.json").contains("Tarpi"),
+        "the repository ends with the seeded character card",
+    );
 }
 
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
@@ -866,5 +1498,15 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("git_sync_live_chat", sc_git_sync_live_chat),
         ("git_deferred_startup", sc_git_deferred_startup),
         ("git_sync_alongside_server", sc_git_sync_alongside_server),
+        ("git_path_prefix_branch", sc_git_path_prefix_and_branch),
+        (
+            "git_auth_validation_errors",
+            sc_git_auth_and_validation_errors,
+        ),
+        ("git_conflict_delete_rules", sc_git_conflict_delete_rules),
+        (
+            "git_connect_empty_repo_seed",
+            sc_git_connect_seeds_empty_repo,
+        ),
     ]
 }

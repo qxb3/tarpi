@@ -1390,7 +1390,8 @@ impl Tui {
                     match self.commit_edit(&text) {
                         Ok(()) => self.status = None,
                         Err(m) => {
-                            self.say(m, true);
+                            self.say(m.clone(), true);
+                            edit.note = Some((m, true));
                             self.modal = Modal::Edit { title, edit };
                         }
                     }

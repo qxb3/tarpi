@@ -929,6 +929,15 @@ impl Preset {
             .or_else(|| self.chosen_order())
     }
 
+    /// Index in `prompt_order` of the group `chosen_order_for` selects for
+    /// `character_id` (the group the `/presets` blocks page opens on).
+    pub fn chosen_order_index_for(&self, character_id: Option<i64>) -> Option<usize> {
+        let chosen = self.chosen_order_for(character_id)?;
+        self.prompt_order
+            .iter()
+            .position(|g| std::ptr::eq(g, chosen))
+    }
+
     pub fn block(&self, identifier: &str) -> Option<&PromptBlock> {
         self.prompts.iter().find(|b| b.identifier == identifier)
     }

@@ -1516,16 +1516,28 @@ fn sc_apimodel() {
         None::<fn(&Path)>,
         (100, 30),
     );
-    fn goto_model_row(s: &Sess) {
-        send(s, "\x1b[6~\x1b[6~\x1b[6~", 0.5);
-        send(s, "\x1b[A\x1b[A\x1b[A", 0.4);
+    fn select_model_row(s: &Sess) {
+        // Walk to the end of the settings list so the Advanced group's Model
+        // row is on screen, then click it (its row index moves when settings
+        // are added around it).
+        send(s, "\x1b[6~", 0.25);
+        send(s, "\x1b[6~", 0.25);
+        send(s, "\x1b[6~", 0.4);
+        let row = s
+            .text()
+            .lines()
+            .position(|l| l.split_whitespace().next() == Some("Model"));
+        if let Some(y) = row {
+            // The settings pane is the right two-thirds of a 100-column screen.
+            s.click(60, y as u16 + 1);
+        }
     }
     type_line(&s, "/api");
     check(
         wait_for(&s, "Connections", "api screen"),
         "api screen opens",
     );
-    goto_model_row(&s);
+    select_model_row(&s);
     send(&s, "\r", 0.8);
     check(
         wait_for(&s, "alpha-7b", "model list"),
@@ -1582,7 +1594,7 @@ fn sc_apimodel() {
         y.contains("reasoning_effort") && y.contains("low")
     });
     check(saved_yaml, "effort saved to api.yaml");
-    goto_model_row(&s);
+    select_model_row(&s);
     send(&s, "\r", 0.8);
     check(
         wait_for(&s, "alpha-7b", "model list again"),
@@ -1681,9 +1693,1341 @@ fn sc_character_order() {
     s.stop();
 }
 
+fn write_named_preset(cfg: &Path, id: &str, preset: &Value, active: bool) {
+    std::fs::create_dir_all(cfg.join("presets")).unwrap();
+    std::fs::write(
+        cfg.join(format!("presets/{id}.json")),
+        serde_json::to_string_pretty(preset).unwrap(),
+    )
+    .unwrap();
+    if active {
+        std::fs::write(cfg.join("presets/active"), format!("{id}\n")).unwrap();
+    }
+}
+
+fn block_field(preset: &Value, identifier: &str) -> Value {
+    preset
+        .get("prompts")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .find(|b| b.get("identifier").and_then(|v| v.as_str()) == Some(identifier))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn open_preset_blocks(s: &Sess, tag: &str) {
+    type_line(s, "/presets");
+    check(
+        wait_for(s, "+ new preset", "preset picker"),
+        &format!("{tag}: preset picker opens"),
+    );
+    send(s, "e", 0.5);
+    check(
+        wait_for(s, "Apply samplers on activation", "preset form"),
+        &format!("{tag}: edit opens the preset form"),
+    );
+    send(s, "\t", 0.5);
+    check(
+        wait_for(s, "1 preset", "block tab"),
+        &format!("{tag}: Tab opens the blocks page"),
+    );
+}
+
+pub fn sc_block_form_fields() {
+    let mock = MockServer::start("preset-llamacpp", 10);
+    let (s, cfg) = launch(
+        "blkfields",
+        "llamacpp",
+        mock.port(),
+        Some(|cfg: &Path| {
+            let preset = json!({
+                "name": "Rule Book",
+                "prompts": [
+                    {"identifier": "main", "name": "Main", "role": "system",
+                     "content": "", "system_prompt": true, "marker": true},
+                    {"identifier": "rule-a", "name": "Rule A", "role": "system",
+                     "content": "CONTENT_A", "marker": false, "system_prompt": false,
+                     "injection_position": 0, "injection_depth": 4,
+                     "injection_order": 0, "injection_trigger": []},
+                    {"identifier": "chatHistory", "name": "Chat History", "marker": true}
+                ],
+                "prompt_order": [{"character_id": 100001, "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "rule-a", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true}
+                ]}],
+                "extensions": {"regex_scripts": []}
+            });
+            write_named_preset(cfg, "rulebook", &preset, true);
+        }),
+        (100, 30),
+    );
+    open_preset_blocks(&s, "block fields");
+    check(
+        wait_for(&s, "3 blocks", "block count"),
+        "the blocks page shows all three blocks",
+    );
+    check(
+        wait_for(&s, "order: global (100001)", "group label"),
+        "the global prompt_order group is selected by default",
+    );
+    // Filter to the editable block and open its form.
+    send(&s, "/", 0.2);
+    send(&s, "Rule A", 0.15);
+    check(
+        wait_for(&s, "filter: Rule A", "filter line"),
+        "the blocks filter accepts typed text",
+    );
+    send(&s, "\r", 0.2);
+    check(
+        wait_for(&s, "[x] Rule A  system", "filtered row"),
+        "the filtered row labels the block and its role",
+    );
+    send(&s, "\r", 0.35);
+    check(
+        wait_for(&s, "preset block", "block form"),
+        "Enter opens the block form",
+    );
+    check(
+        wait_for(&s, "Name", "name row"),
+        "the block form lists Name first",
+    );
+    check(
+        screen_text(&s).contains("CONTENT_A") && screen_text(&s).contains("1 lines"),
+        "the block form shows content size and preview",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("Role") && l.contains("system")),
+        "Role starts at system",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("Position") && l.contains("In order")),
+        "Position starts at In order",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("Depth") && l.contains("4")),
+        "Depth starts at 4",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("Injection order") && l.contains("0")),
+        "Injection order starts at 0",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("Triggers") && l.contains("all modes")),
+        "Triggers starts at all modes",
+    );
+
+    // Role pick: system -> user -> assistant -> user.
+    s.key("Down");
+    s.key("Down");
+    s.key("Right");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Role") && l.contains("user"))
+        }),
+        "Right steps Role to user",
+    );
+    s.key("Right");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Role") && l.contains("assistant"))
+        }),
+        "Right steps Role to assistant",
+    );
+    s.key("Left");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Role") && l.contains("user"))
+        }),
+        "Left steps Role back to user",
+    );
+    // Position pick.
+    s.key("Down");
+    s.key("Right");
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Position") && l.contains("At depth"))
+        }),
+        "Right changes Position to At depth",
+    );
+    // Depth is a single-line numeric editor.
+    s.key("Down");
+    s.key("Enter");
+    check(
+        wait_for(&s, "Enter accept", "depth editor"),
+        "Enter opens the Depth numeric editor",
+    );
+    send(&s, "0d$", 0.1);
+    send(&s, "i", 0.05);
+    send(&s, "7", 0.1);
+    send(&s, "\r", 0.15);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Depth") && l.contains(" 7"))
+        }),
+        "typed depth 7 appears in the form",
+    );
+    // Injection order accepts a negative signed number.
+    s.key("Down");
+    s.key("Enter");
+    check(
+        wait_for(&s, "Enter accept", "order editor"),
+        "Enter opens the Injection order editor",
+    );
+    send(&s, "0d$", 0.1);
+    send(&s, "i", 0.05);
+    send(&s, "-3", 0.1);
+    send(&s, "\r", 0.15);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Injection order") && l.contains("-3"))
+        }),
+        "typed injection order -3 appears in the form",
+    );
+    // Triggers validation: an unknown trigger keeps the editor open with a note.
+    s.key("Down");
+    s.key("Enter");
+    check(
+        wait_for(&s, "Enter accept", "triggers editor"),
+        "Enter opens the Triggers editor",
+    );
+    // The editor opens in INSERT on the empty triggers field.
+    send(&s, "normal, bogus", 0.15);
+    send(&s, "\r", 0.15);
+    check(
+        wait_for(&s, "unknown trigger", "trigger validation"),
+        "an unknown trigger is rejected with a clear message",
+    );
+    check(
+        screen_text(&s).contains("normal, bogus")
+            && screen_text(&s).lines().any(|l| l.contains("Triggers")),
+        "the Triggers editor stays open after validation failure",
+    );
+    send(&s, "\x1b", 0.1);
+    send(&s, "0d$", 0.1);
+    send(&s, "i", 0.05);
+    send(&s, "normal, swipe", 0.15);
+    send(&s, "\r", 0.15);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Triggers") && l.contains("normal, swipe"))
+        }),
+        "valid triggers normal, swipe are accepted",
+    );
+    // Save the block and verify the file.
+    send(&s, "s", 0.4);
+    check(
+        wait_for(&s, "saved block", "block saved"),
+        "s saves the block",
+    );
+    let data = read_json(&cfg.join("presets/rulebook.json"));
+    let b = block_field(&data, "rule-a");
+    check(
+        b.get("role").and_then(|v| v.as_str()) == Some("user"),
+        "Role user is saved to the preset file",
+    );
+    check(
+        b.get("injection_position").and_then(|v| v.as_i64()) == Some(1),
+        "injection_position 1 is saved",
+    );
+    check(
+        b.get("injection_depth").and_then(|v| v.as_i64()) == Some(7),
+        "injection_depth 7 is saved",
+    );
+    check(
+        b.get("injection_order").and_then(|v| v.as_i64()) == Some(-3),
+        "negative injection_order -3 is saved",
+    );
+    check(
+        b.get("injection_trigger")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| {
+                a.len() == 2 && a[0].as_str() == Some("normal") && a[1].as_str() == Some("swipe")
+            }),
+        "triggers normal and swipe are saved",
+    );
+    // Back to blocks: the row now carries the depth badge and role.
+    send(&s, "\x1b", 0.3);
+    check(
+        wait_for(&s, "Rule A (depth)  user", "depth badge"),
+        "the blocks list marks the depth-injected block with its role",
+    );
+    // Clearing the filter and escaping returns to the form.
+    send(&s, "\x1b", 0.3);
+    check(
+        wait_for(&s, "Apply samplers on activation", "back to form"),
+        "Esc on blocks returns to the preset form",
+    );
+    send(&s, "\x1b", 0.3);
+    send(&s, "\x1b", 0.3);
+    s.stop();
+}
+
+pub fn sc_block_reorder_and_delete() {
+    let mock = MockServer::start("preset-llamacpp", 10);
+    let (s, cfg) = launch(
+        "blkorder",
+        "llamacpp",
+        mock.port(),
+        Some(|cfg: &Path| {
+            let preset = json!({
+                "name": "Order Book",
+                "prompts": [
+                    {"identifier": "main", "name": "Main", "role": "system",
+                     "content": "", "system_prompt": true, "marker": true},
+                    {"identifier": "rule-a", "name": "Rule A", "role": "system",
+                     "content": "A", "marker": false, "system_prompt": false},
+                    {"identifier": "rule-b", "name": "Rule B", "role": "system",
+                     "content": "B", "marker": false, "system_prompt": false},
+                    {"identifier": "chatHistory", "name": "Chat History", "marker": true}
+                ],
+                "prompt_order": [{"character_id": 100001, "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "rule-a", "enabled": true},
+                    {"identifier": "rule-b", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true}
+                ]}],
+                "extensions": {"regex_scripts": []}
+            });
+            write_named_preset(cfg, "orderbook", &preset, true);
+        }),
+        (100, 30),
+    );
+    open_preset_blocks(&s, "block reorder");
+    check(
+        wait_for(&s, "4 blocks", "four blocks"),
+        "all four blocks are listed",
+    );
+    let order_ids = |cfg: &Path| -> Vec<String> {
+        read_json(&cfg.join("presets/orderbook.json"))
+            .pointer("/prompt_order/0/order")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| {
+                        e.get("identifier")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // The system marker cannot be deleted or edited from the blocks list.
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s).contains("[x] Main")
+        }),
+        "the first block row is selected",
+    );
+    send(&s, "d", 0.3);
+    check(
+        wait_for(&s, "system prompts cannot be deleted", "delete refused"),
+        "d on a system prompt is refused with a note",
+    );
+    check(
+        order_ids(&cfg).first().map(String::as_str) == Some("main"),
+        "refused deletion keeps the system prompt in order",
+    );
+    send(&s, "\x1b[B", 0.15);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s).lines().any(|l| l.contains("[x] Rule A"))
+        }),
+        "Down selects Rule A",
+    );
+    // Ctrl+Down moves Rule A after Rule B.
+    send(&s, "\x1b[1;5B", 0.4);
+    check(
+        wait_until(Duration::from_secs(5), || {
+            order_ids(&cfg) == ["main", "rule-b", "rule-a", "chatHistory"]
+        }),
+        "Ctrl+Down swaps Rule A below Rule B and saves",
+    );
+    // Ctrl+Up moves it back.
+    send(&s, "\x1b[1;5A", 0.4);
+    check(
+        wait_until(Duration::from_secs(5), || {
+            order_ids(&cfg) == ["main", "rule-a", "rule-b", "chatHistory"]
+        }),
+        "Ctrl+Up restores Rule A above Rule B",
+    );
+    // Filter to Rule B alone, cancel deletion, then confirm deletion.
+    send(&s, "/", 0.2);
+    send(&s, "Rule", 0.2);
+    check(
+        wait_for(&s, "filter: Rule", "rule filter"),
+        "filter narrows to the Rule blocks",
+    );
+    check(
+        screen_text(&s).contains("[x] Rule B") && !screen_text(&s).contains("Chat History"),
+        "filter hides non-matching blocks",
+    );
+    send(&s, " B", 0.15);
+    send(&s, "\r", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s).contains("filter: Rule B") == false
+                && screen_text(&s).contains("[x] Rule B")
+                && !screen_text(&s).contains("[x] Rule A")
+        }),
+        "the filter narrows to Rule B alone",
+    );
+    send(&s, "d", 0.3);
+    check(
+        wait_for(&s, "delete block rule-b? press y", "delete confirm"),
+        "d on a regular block asks for confirmation",
+    );
+    send(&s, "n", 0.3);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !screen_text(&s).contains("delete block rule-b?")
+        }),
+        "any key other than y cancels the deletion",
+    );
+    check(
+        order_ids(&cfg).contains(&"rule-b".to_string()),
+        "cancelled deletion keeps Rule B",
+    );
+    send(&s, "d", 0.3);
+    check(
+        wait_for(&s, "delete block rule-b? press y", "delete confirm again"),
+        "d asks again",
+    );
+    send(&s, "y", 0.4);
+    check(
+        wait_for(&s, "block deleted", "delete done"),
+        "y confirms the deletion",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !screen_text(&s).contains("Rule B")
+        }),
+        "the deleted block leaves the filtered list",
+    );
+    let data = read_json(&cfg.join("presets/orderbook.json"));
+    check(
+        !data
+            .get("prompts")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| {
+                a.iter()
+                    .any(|b| b.get("identifier").and_then(|v| v.as_str()) == Some("rule-b"))
+            }),
+        "the deleted block is removed from the preset file",
+    );
+    check(
+        order_ids(&cfg) == ["main", "rule-a", "chatHistory"],
+        "the deleted block is removed from every order entry",
+    );
+    // Markers cannot be opened for editing either.
+    send(&s, "/", 0.2);
+    for _ in 0..8 {
+        send(&s, "\x7f", 0.06);
+    }
+    send(&s, "Main", 0.2);
+    send(&s, "\r", 0.2);
+    send(&s, "\r", 0.3);
+    check(
+        wait_for(&s, "a marker: filled from the card", "marker edit refused"),
+        "Enter on a marker explains why it cannot be edited",
+    );
+    check(
+        !screen_text(&s).contains("preset block"),
+        "the marker does not open the block form",
+    );
+    s.stop();
+}
+
+pub fn sc_form_fields_and_tabs() {
+    let mock = MockServer::start("preset-llamacpp", 10);
+    let (s, cfg) = launch(
+        "formfields",
+        "llamacpp",
+        mock.port(),
+        Some(|cfg: &Path| write_mini_preset(cfg, true)),
+        (100, 30),
+    );
+    type_line(&s, "/presets");
+    check(
+        wait_for(&s, "+ new preset", "preset picker"),
+        "preset picker opens",
+    );
+    send(&s, "e", 0.5);
+    check(
+        wait_for(&s, "Apply samplers on activation", "preset form"),
+        "edit opens the preset form",
+    );
+    // Name is selected first; row text includes the current value.
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Name") && l.contains("MiniVoyage"))
+        }),
+        "the form shows the preset name",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("Apply samplers on activation") && l.to_lowercase().contains("on")),
+        "Apply samplers starts on",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("World-info format") && l.contains("{0}")),
+        "World-info format starts at {0}",
+    );
+    // Toggle Apply samplers off and back on.
+    send(&s, "\x1b[B", 0.15);
+    send(&s, "\x1b[C", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Apply samplers on activation") && l.contains("Off"))
+        }),
+        "Right flips Apply samplers off",
+    );
+    send(&s, "\x1b[D", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Apply samplers on activation") && l.contains("On"))
+        }),
+        "Left flips Apply samplers back on",
+    );
+    // Edit World-info format through the text window.
+    send(&s, "\x1b[B", 0.15);
+    send(&s, "\r", 0.3);
+    check(
+        wait_for(&s, "Ctrl+S accept", "wi format editor"),
+        "Enter opens the World-info format text window",
+    );
+    send(&s, "0d$", 0.1);
+    send(&s, "i", 0.05);
+    send(&s, "[WI]{{0}}", 0.1);
+    send(&s, &key_bytes("Ctrl+S"), 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("World-info format") && l.contains("[WI]"))
+        }),
+        "the edited World-info format appears in the form",
+    );
+    // Scenario format another text field.
+    send(&s, "\x1b[B", 0.15);
+    send(&s, "\r", 0.3);
+    check(
+        wait_for(&s, "Ctrl+S accept", "scenario format editor"),
+        "Enter opens the Scenario format text window",
+    );
+    send(&s, "0d$", 0.1);
+    send(&s, "i", 0.05);
+    send(&s, "SCEN:{{scenario}}", 0.1);
+    send(&s, &key_bytes("Ctrl+S"), 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Scenario format") && l.contains("SCEN:"))
+        }),
+        "the edited Scenario format appears in the form",
+    );
+    // Jump to the tail fields and flip picks.
+    send(&s, "\x1b[F", 0.2); // End -> Assistant impersonation
+    send(&s, "\x1b[A", 0.15); // Continue prefill
+    send(&s, "\x1b[A", 0.15); // Squash system messages
+    send(&s, "\x1b[A", 0.15); // Names in chat messages
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Names in chat messages") && l.contains("Default"))
+        }),
+        "Names in chat messages starts at Default",
+    );
+    send(&s, "\x1b[C", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Names in chat messages") && l.contains("Name field"))
+        }),
+        "Right steps Names to Name field",
+    );
+    send(&s, "\x1b[C", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Names in chat messages") && l.contains("Prefix names"))
+        }),
+        "Right steps Names to Prefix names",
+    );
+    send(&s, "\x1b[D", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Names in chat messages") && l.contains("Name field"))
+        }),
+        "Left steps Names back to Name field",
+    );
+    send(&s, "\x1b[B", 0.15);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Squash system messages") && l.contains("Off"))
+        }),
+        "Squash system messages starts Off",
+    );
+    send(&s, "\x1b[C", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Squash system messages") && l.contains("On"))
+        }),
+        "Right turns Squash system messages On",
+    );
+    send(&s, "\x1b[B", 0.15);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Continue prefill") && l.contains("Off"))
+        }),
+        "Continue prefill starts Off",
+    );
+    send(&s, "\x1b[C", 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s)
+                .lines()
+                .any(|l| l.contains("Continue prefill") && l.contains("On"))
+        }),
+        "Right turns Continue prefill On",
+    );
+    send(&s, "\x1b[B", 0.15);
+    send(&s, "\r", 0.3);
+    check(
+        wait_for(&s, "Ctrl+S accept", "assistant impersonation editor"),
+        "Enter opens the Assistant impersonation editor",
+    );
+    send(&s, "0d$", 0.1);
+    send(&s, "i", 0.05);
+    send(&s, "ALT_IMPERSONATE", 0.1);
+    send(&s, &key_bytes("Ctrl+S"), 0.2);
+    check(
+        wait_for_state(&s, Duration::from_secs(3), || {
+            screen_text(&s).contains("ALT_IMPERSONATE")
+        }),
+        "the edited Assistant impersonation appears in the form",
+    );
+    // Unsaved guard works before saving.
+    send(&s, "\x1b[27u", 0.3);
+    check(
+        wait_for(
+            &s,
+            "unsaved changes: Esc again discards, Ctrl+S saves",
+            "dirty guard",
+        ),
+        "Esc on a dirty form warns before discarding",
+    );
+    // Save with Ctrl+S.
+    send(&s, &key_bytes("Ctrl+S"), 0.5);
+    let saved = wait_until(Duration::from_secs(5), || {
+        let d = read_json(&cfg.join("presets/mini.json"));
+        d.get("tarpi_apply_samplers").and_then(|v| v.as_bool()) == Some(true)
+            && d.get("wi_format").and_then(|v| v.as_str()) == Some("[WI]{{0}}")
+            && d.get("scenario_format").and_then(|v| v.as_str()) == Some("SCEN:{{scenario}}")
+            && d.get("names_behavior").and_then(|v| v.as_i64()) == Some(1)
+            && d.get("squash_system_messages").and_then(|v| v.as_bool()) == Some(true)
+            && d.get("continue_prefill").and_then(|v| v.as_bool()) == Some(true)
+            && d.get("assistant_impersonation").and_then(|v| v.as_str()) == Some("ALT_IMPERSONATE")
+    });
+    check(saved, "Ctrl+S persists every edited preset form field");
+    // Switch through the remaining tabs and back.
+    send(&s, "\t", 0.4);
+    check(
+        wait_for(&s, "2 blocks", "blocks tab"),
+        "Tab opens the blocks page",
+    );
+    send(&s, "3", 0.3);
+    check(
+        wait_for(&s, "preset-text variables", "vars tab"),
+        "key 3 opens the preset vars page and evaluates settings",
+    );
+    check(
+        screen_text(&s).contains("setting_scene = 0"),
+        "the vars page lists the assigned preset variable",
+    );
+    send(&s, "4", 0.3);
+    check(
+        wait_for(&s, "4 lint", "lint tab"),
+        "key 4 opens the lint page",
+    );
+    send(&s, "1", 0.3);
+    check(
+        wait_for(&s, "Apply samplers on activation", "back on form"),
+        "key 1 returns to the form",
+    );
+    check(
+        screen_text(&s)
+            .lines()
+            .any(|l| l.contains("Names in chat messages") && l.contains("1"))
+            || wait_until(Duration::from_secs(3), || {
+                screen_text(&s)
+                    .lines()
+                    .any(|l| l.contains("Names in chat messages") && l.contains("Name field"))
+            }),
+        "the saved values remain after tabbing back",
+    );
+    send(&s, "\x1b", 0.3);
+    send(&s, "\x1b", 0.3);
+    s.stop();
+}
+
+pub fn sc_injection_depth_wire() {
+    let mock = MockServer::start("preset-chat", 10);
+    mock.set_scripted(vec!["Depth reply.".into()]);
+    let (s, _cfg) = launch(
+        "depthwire",
+        "chat",
+        mock.port(),
+        Some(|cfg: &Path| {
+            let preset = json!({
+                "name": "Depth Wire",
+                "prompts": [
+                    {"identifier": "main", "name": "Main", "role": "system",
+                     "content": "MAIN_RULE_TOKEN", "marker": false, "system_prompt": true},
+                    {"identifier": "depth-rule", "name": "Depth Rule", "role": "user",
+                     "content": "DEPTH_RULE_TOKEN", "marker": false,
+                     "injection_position": 1, "injection_depth": 1,
+                     "injection_order": 50, "injection_trigger": []},
+                    {"identifier": "chatHistory", "name": "Chat History", "marker": true},
+                    {"identifier": "after-rule", "name": "After Rule", "role": "assistant",
+                     "content": "AFTER_RULE_TOKEN", "marker": false},
+                    {"identifier": "jailbreak", "name": "Post History", "role": "system",
+                     "content": "POST_RULE_TOKEN", "marker": false, "system_prompt": true}
+                ],
+                "prompt_order": [{"character_id": 100001, "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "depth-rule", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true},
+                    {"identifier": "after-rule", "enabled": true},
+                    {"identifier": "jailbreak", "enabled": true}
+                ]}],
+                "extensions": {"regex_scripts": []}
+            });
+            write_named_preset(cfg, "depthwire", &preset, true);
+        }),
+        (100, 30),
+    );
+    type_line(&s, "hello depth");
+    check(
+        wait_for(&s, "Depth reply.", "depth reply"),
+        "a reply arrives through the chat-completion preset",
+    );
+    let bodies = mock.gen_bodies("/v1/chat/completions");
+    check(
+        bodies.len() == 1,
+        &format!("one chat request sent ({})", bodies.len()),
+    );
+    let body = bodies.last().cloned().unwrap_or(Value::Null);
+    let msgs = body
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let find = |needle: &str| -> Option<usize> {
+        msgs.iter().position(|m| {
+            m.get("content")
+                .and_then(|v| v.as_str())
+                .is_some_and(|c| c.contains(needle))
+        })
+    };
+    let role_at = |i: usize| -> String {
+        msgs.get(i)
+            .and_then(|m| m.get("role"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let main_i = find("MAIN_RULE_TOKEN");
+    let depth_i = find("DEPTH_RULE_TOKEN");
+    let hello_i = find("hello depth");
+    let after_i = find("AFTER_RULE_TOKEN");
+    let post_i = find("POST_RULE_TOKEN");
+    check(main_i.is_some(), "the main block reaches the wire");
+    check(depth_i.is_some(), "the depth block reaches the wire");
+    check(
+        hello_i.is_some(),
+        "the latest user message reaches the wire",
+    );
+    check(
+        after_i.is_some(),
+        "the after-history block reaches the wire",
+    );
+    check(post_i.is_some(), "the jailbreak block reaches the wire");
+    let (Some(d), Some(h), Some(a), Some(p), Some(m)) = (depth_i, hello_i, after_i, post_i, main_i)
+    else {
+        s.stop();
+        return;
+    };
+    check(
+        role_at(d) == "user",
+        "the depth block keeps its user role as its own message",
+    );
+    check(
+        d + 1 == h,
+        &format!("depth 1 injects immediately before the newest message ({d} -> {h})"),
+    );
+    check(
+        m < d,
+        "the main prompt stays before the injected depth block",
+    );
+    check(
+        a > h && p > a,
+        "blocks after chatHistory and jailbreak stay after the history",
+    );
+    check(
+        msgs.len() >= 9,
+        &format!(
+            "fixture history plus depth and tail blocks are present ({} messages)",
+            msgs.len()
+        ),
+    );
+    // The next normal reply still has the same placement.
+    mock.set_scripted(vec!["Depth reply two.".into()]);
+    type_line(&s, "second depth turn");
+    check(
+        wait_for(&s, "Depth reply two.", "second depth reply"),
+        "a second turn also completes",
+    );
+    let body2 = mock.last_body();
+    let msgs2 = body2
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let depth2 = msgs2.iter().position(|m| {
+        m.get("content")
+            .and_then(|v| v.as_str())
+            .is_some_and(|c| c.contains("DEPTH_RULE_TOKEN"))
+    });
+    let hello2 = msgs2.iter().position(|m| {
+        m.get("content")
+            .and_then(|v| v.as_str())
+            .is_some_and(|c| c.contains("second depth turn"))
+    });
+    check(
+        depth2.is_some() && hello2.is_some_and(|h2| depth2.unwrap() + 1 == h2),
+        "depth 1 stays immediately before the newest message on the next turn",
+    );
+    s.stop();
+}
+
+pub fn sc_regex_display_prompt_only() {
+    let mock = MockServer::start("preset-chat", 10);
+    mock.set_scripted(vec!["Regex reply.".into()]);
+    let (s, cfg) = launch(
+        "regexdisplay",
+        "chat",
+        mock.port(),
+        Some(|cfg: &Path| {
+            let card_path = cfg.join("characters/Tarpi.json");
+            let mut card: Value = read_json(&card_path);
+            card["first_mes"] = json!("Hello banana");
+            card["data"]["first_mes"] = json!("Hello banana");
+            std::fs::write(&card_path, serde_json::to_string_pretty(&card).unwrap()).unwrap();
+            let chat = cfg.join("chats/Tarpi/Tarpi01.jsonl");
+            let lines: Vec<String> = std::fs::read_to_string(&chat)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let mut vals: Vec<Value> = lines
+                .iter()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            vals.truncate(2);
+            if let Some(first) = vals.get_mut(1) {
+                first["mes"] = json!("Hello banana");
+                if let Some(sw) = first.get_mut("swipes").and_then(|v| v.as_array_mut()) {
+                    *sw = vec![json!("Hello banana")];
+                }
+            }
+            std::fs::write(
+                &chat,
+                format!(
+                    "{}\n",
+                    vals.iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            )
+            .unwrap();
+            let preset = json!({
+                "name": "Regex Display",
+                "prompts": [
+                    {"identifier": "main", "name": "Main", "role": "system",
+                     "content": "MAIN", "marker": false, "system_prompt": true},
+                    {"identifier": "chatHistory", "name": "Chat History", "marker": true}
+                ],
+                "prompt_order": [{"character_id": 100001, "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true}
+                ]}],
+                "extensions": {"regex_scripts": [
+                    {"id": "disp", "scriptName": "Display Banana",
+                     "findRegex": "/Hello banana/g", "replaceString": "Howdy FRUIT",
+                     "placement": [2], "disabled": false, "markdownOnly": true,
+                     "promptOnly": false},
+                    {"id": "send", "scriptName": "Prompt Banana",
+                     "findRegex": "/Hello banana/g", "replaceString": "Hello PLANTAIN",
+                     "placement": [1, 2], "disabled": false, "markdownOnly": false,
+                     "promptOnly": true},
+                    {"id": "off", "scriptName": "Disabled Script",
+                     "findRegex": "/Hello banana/g", "replaceString": "DISABLED",
+                     "placement": [1, 2], "disabled": true, "markdownOnly": false,
+                     "promptOnly": false}
+                ]}
+            });
+            write_named_preset(cfg, "regexdisplay", &preset, true);
+        }),
+        (110, 32),
+    );
+    check(
+        wait_for(&s, "Howdy FRUIT", "display regex"),
+        "the display regex rewrites the greeting on screen",
+    );
+    check(
+        !screen_text(&s).contains("Hello banana") && !screen_text(&s).contains("DISABLED"),
+        "the stored and disabled variants are not shown",
+    );
+    type_line(&s, "what fruit is this");
+    check(
+        wait_for(&s, "Regex reply.", "regex reply"),
+        "the reply lands",
+    );
+    let body = mock.last_body();
+    let serialized = serde_json::to_string(&body).unwrap_or_default();
+    check(
+        serialized.contains("Hello PLANTAIN"),
+        "the promptOnly script rewrites the history sent to the model",
+    );
+    check(
+        !serialized.contains("Hello banana"),
+        "the original text is not sent raw",
+    );
+    check(
+        !serialized.contains("Howdy FRUIT"),
+        "the display-only text is never sent to the model as the message body",
+    );
+    check(
+        !serialized.contains("DISABLED"),
+        "a disabled script changes neither direction",
+    );
+    let stored = std::fs::read_to_string(cfg.join("chats/Tarpi/Tarpi01.jsonl")).unwrap_or_default();
+    check(
+        stored.contains("Hello banana"),
+        "the stored chat keeps the original greeting",
+    );
+    check(
+        !stored.contains("Hello PLANTAIN") && !stored.contains("Howdy FRUIT"),
+        "neither regex transform is persisted into the chat file",
+    );
+    type_line(&s, "/prompt");
+    check(
+        wait_for(&s, "pre-prompt", "prompt preview"),
+        "/prompt opens",
+    );
+    send(&s, "2", 0.3);
+    check(
+        wait_for(&s, "post-prompt", "prompt post page"),
+        "key 2 opens the post-prompt page",
+    );
+    check(
+        wait_for(&s, "Hello PLANTAIN", "prompt shows prompt-only"),
+        "the prompt preview shows the promptOnly result",
+    );
+    check(
+        !screen_text(&s).contains("Howdy FRUIT"),
+        "the prompt preview does not include the display-only replacement",
+    );
+    s.key("Esc");
+    check(
+        wait_for(&s, "SEND", "back to chat"),
+        "Esc closes the prompt preview",
+    );
+    s.stop();
+}
+
+pub fn sc_lint_character_aware() {
+    let mock = MockServer::start("preset-llamacpp", 10);
+    let (s, _cfg) = launch(
+        "lintchar",
+        "llamacpp",
+        mock.port(),
+        Some(|cfg: &Path| {
+            let card_path = cfg.join("characters/Tarpi.json");
+            let mut card = read_json(&card_path);
+            card["data"]["extensions"]["tarpi_character_id"] = json!(7);
+            std::fs::write(&card_path, serde_json::to_string_pretty(&card).unwrap()).unwrap();
+            let preset = json!({
+                "name": "Linty",
+                "function_calling": true,
+                "enable_web_search": true,
+                "prompts": [
+                    {"identifier": "main", "name": "Main", "role": "system",
+                     "content": "MAIN", "marker": false, "system_prompt": true},
+                    {"identifier": "dupe", "name": "Dupe One", "role": "system",
+                     "content": "ONE", "marker": false},
+                    {"identifier": "dupe", "name": "Dupe Two", "role": "system",
+                     "content": "TWO", "marker": false},
+                    {"identifier": "bad-role", "name": "Bad Role", "role": "wizard",
+                     "content": "ROLE", "marker": false},
+                    {"identifier": "bad-trigger", "name": "Bad Trigger", "role": "system",
+                     "content": "TRIG", "marker": false,
+                     "injection_trigger": ["weird"]},
+                    {"identifier": "orphan", "name": "Orphan", "role": "system",
+                     "content": "ORPHAN", "marker": false},
+                    {"identifier": "residue", "name": "Residue", "role": "system",
+                     "content": "Hello {{UNKNOWN_MACRO}}", "marker": false},
+                    {"identifier": "chatHistory", "name": "Chat History", "marker": true}
+                ],
+                "prompt_order": [
+                    {"character_id": 100001, "order": [
+                        {"identifier": "main", "enabled": true},
+                        {"identifier": "global-missing", "enabled": true}
+                    ]},
+                    {"character_id": 7, "order": [
+                        {"identifier": "main", "enabled": true},
+                        {"identifier": "dupe", "enabled": true},
+                        {"identifier": "dupe", "enabled": true},
+                        {"identifier": "bad-role", "enabled": true},
+                        {"identifier": "bad-trigger", "enabled": true},
+                        {"identifier": "residue", "enabled": true},
+                        {"identifier": "char-missing", "enabled": true},
+                        {"identifier": "chatHistory", "enabled": true}
+                    ]},
+                    {"character_id": "custom-id", "order": [
+                        {"identifier": "main", "enabled": true}
+                    ]}
+                ],
+                "extensions": {"regex_scripts": [
+                    {"id": "bad", "scriptName": "Broken Regex",
+                     "findRegex": "/(/", "replaceString": "x",
+                     "placement": [2], "disabled": false,
+                     "markdownOnly": true, "promptOnly": false}
+                ]}
+            });
+            write_named_preset(cfg, "linty", &preset, true);
+        }),
+        (110, 34),
+    );
+    type_line(&s, "/presets");
+    check(
+        wait_for(&s, "+ new preset", "preset picker"),
+        "preset picker opens",
+    );
+    check(
+        wait_for(&s, "1 lint error(s)", "picker lint count"),
+        "the picker row reports the lint error count",
+    );
+    send(&s, "e", 0.5);
+    check(
+        wait_for(&s, "Apply samplers on activation", "preset form"),
+        "edit opens the preset form",
+    );
+    send(&s, "4", 0.4);
+    check(
+        wait_for(&s, "lint", "lint tab"),
+        "key 4 opens the lint page",
+    );
+    check(
+        wait_for(&s, "duplicate prompt identifier 'dupe'", "duplicate lint"),
+        "duplicate identifiers are reported as errors",
+    );
+    check(
+        wait_for(&s, "unknown role 'wizard'", "role lint"),
+        "unknown block roles are reported",
+    );
+    check(
+        screen_text(&s).contains("unknown injection trigger 'weird'"),
+        "unknown injection triggers are reported",
+    );
+    check(
+        screen_text(&s).contains("order entry 'char-missing' has no prompt block"),
+        "the active character's order is linted",
+    );
+    check(
+        !screen_text(&s).contains("global-missing"),
+        "the unused global group's missing entry is not reported",
+    );
+    check(
+        screen_text(&s).contains("prompt order lists 'dupe' more than once"),
+        "duplicate order entries are reported",
+    );
+    check(
+        screen_text(&s).contains("Orphan") && screen_text(&s).contains("stay inactive"),
+        "blocks left out of the order are noted by name",
+    );
+    check(
+        screen_text(&s).contains("non-numeric character_id"),
+        "non-numeric prompt_order groups are reported as ignored",
+    );
+    check(
+        screen_text(&s).contains("enable_web_search"),
+        "unsupported web search is noted",
+    );
+    check(
+        screen_text(&s).contains("function_calling"),
+        "function_calling is explained rather than silently applied",
+    );
+    check(
+        screen_text(&s).contains("Broken Regex"),
+        "a regex script that fails to compile is reported by name",
+    );
+    let full = screen_text(&s);
+    check(
+        full.contains("unknown macros") && full.contains("Residue"),
+        "unknown macros left in block text are reported",
+    );
+    check(
+        full.contains("warn:") && full.contains("error:") && full.contains("note:"),
+        "the lint page labels error, warning and note levels",
+    );
+    send(&s, "\x1b", 0.3);
+    check(
+        wait_for(&s, "Apply samplers on activation", "back to form"),
+        "Esc returns from lint to the form",
+    );
+    send(&s, "\x1b", 0.3);
+    check(
+        wait_for(&s, "+ new preset", "back to picker"),
+        "Esc returns from the form to the picker",
+    );
+    send(&s, "\x1b", 0.3);
+    s.stop();
+}
+
+pub fn sc_vars_and_character_order_ui() {
+    let mock = MockServer::start("preset-llamacpp", 10);
+    let (s, cfg) = launch(
+        "varsorder",
+        "llamacpp",
+        mock.port(),
+        Some(|cfg: &Path| {
+            let card_path = cfg.join("characters/Tarpi.json");
+            let mut card = read_json(&card_path);
+            card["data"]["extensions"]["tarpi_character_id"] = json!(7);
+            std::fs::write(&card_path, serde_json::to_string_pretty(&card).unwrap()).unwrap();
+            let preset = json!({
+                "name": "Vars Order",
+                "prompts": [
+                    {"identifier": "main", "name": "Main", "role": "system",
+                     "content": "MAIN", "marker": false, "system_prompt": true},
+                    {"identifier": "vars", "name": "Variables", "role": "system",
+                     "content": "{{ .mood = 0 }}", "marker": false},
+                    {"identifier": "rule", "name": "Rule", "role": "system",
+                     "content": "RULE_BODY", "marker": false},
+                    {"identifier": "chatHistory", "name": "Chat History", "marker": true}
+                ],
+                "prompt_order": [{"character_id": 100001, "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "vars", "enabled": true},
+                    {"identifier": "rule", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true}
+                ]}],
+                "extensions": {"regex_scripts": []}
+            });
+            write_named_preset(cfg, "varsorder", &preset, true);
+        }),
+        (100, 30),
+    );
+    open_preset_blocks(&s, "character order");
+    check(
+        wait_for(&s, "order: global (100001)", "global order label"),
+        "the global order group is active before a character copy exists",
+    );
+    // Make a per-character copy for the active character.
+    send(&s, "c", 0.4);
+    check(
+        wait_for(&s, "order: character Tarpi (7)", "char copy"),
+        "c creates and selects the active character's order group",
+    );
+    let groups = |cfg: &Path| -> Vec<Value> {
+        read_json(&cfg.join("presets/varsorder.json"))
+            .get("prompt_order")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let g = groups(&cfg);
+            g.len() == 2
+                && g[1].get("character_id").and_then(|v| v.as_i64()) == Some(7)
+                && g[1]
+                    .get("order")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.len() == 4)
+        }),
+        "the copied character group keeps the global order and is saved",
+    );
+    // Toggle Rule off in the character group; global stays on.
+    send(&s, "\x1b[B", 0.15);
+    send(&s, "\x1b[B", 0.15);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.reversed_rows()
+                .iter()
+                .any(|(_, t)| t.contains("[x] Rule"))
+        }),
+        "the Rule row is selected in the character group",
+    );
+    send(&s, " ", 0.4);
+    check(
+        wait_for(&s, "block off", "block off note"),
+        "Space switches the block off in the character group",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            let g = groups(&cfg);
+            let char_on = g[1].pointer("/order/2/enabled").and_then(|v| v.as_bool());
+            let global_on = g[0].pointer("/order/2/enabled").and_then(|v| v.as_bool());
+            char_on == Some(false) && global_on == Some(true)
+        }),
+        "only the character group's entry is off on disk",
+    );
+    check(
+        screen_text(&s).lines().any(|l| l.contains("[ ] Rule")),
+        "the Rule row shows unchecked in the character group",
+    );
+    // Cycle to the global group: Rule is still on there.
+    send(&s, "]", 0.4);
+    check(
+        wait_for(&s, "order: global (100001)", "global selected"),
+        "] cycles to the global order group",
+    );
+    check(
+        wait_until(Duration::from_secs(3), || {
+            screen_text(&s).lines().any(|l| l.contains("[x] Rule"))
+        }),
+        "the global group still has Rule checked",
+    );
+    // Cycle back to the character group.
+    send(&s, "[", 0.4);
+    check(
+        wait_for(&s, "order: character 7", "char selected"),
+        "[ cycles back to the character group header",
+    );
+    // Variables page reads and flips the selected order's variables.
+    send(&s, "3", 0.4);
+    check(
+        wait_for(&s, "1 preset-text variables", "vars count"),
+        "key 3 opens the preset vars page",
+    );
+    check(
+        wait_for(&s, "mood = 0", "mood var"),
+        "the dry run lists mood = 0",
+    );
+    send(&s, " ", 0.4);
+    check(
+        wait_for(&s, "mood = 1", "mood flipped"),
+        "Space flips the variable to 1",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            block_field(&read_json(&cfg.join("presets/varsorder.json")), "vars")
+                .get("content")
+                .and_then(|v| v.as_str())
+                .is_some_and(|c| c.contains(".mood = 1"))
+        }),
+        "the flipped variable writes an assignment into the preset file",
+    );
+    send(&s, " ", 0.4);
+    check(
+        wait_for(&s, "mood = 0", "mood back"),
+        "Space flips the variable back to 0",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            block_field(&read_json(&cfg.join("presets/varsorder.json")), "vars")
+                .get("content")
+                .and_then(|v| v.as_str())
+                .is_some_and(|c| c.contains(".mood = 0"))
+        }),
+        "flipping back updates the file again",
+    );
+    // Switch back to blocks: both conditionals survive the vars edits.
+    send(&s, "2", 0.4);
+    check(
+        wait_for(&s, "4 blocks", "blocks after vars"),
+        "key 2 returns to the blocks page",
+    );
+    check(
+        wait_for(&s, "order: character 7", "char order retained"),
+        "the blocks page stays on the character group",
+    );
+    check(
+        screen_text(&s).lines().any(|l| l.contains("[ ] Rule")),
+        "the character group's off state is retained",
+    );
+    send(&s, "\x1b", 0.3);
+    send(&s, "\x1b", 0.3);
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("preset:apimodel", sc_apimodel),
+        ("preset:block_form_fields", sc_block_form_fields),
+        ("preset:block_reorder_delete", sc_block_reorder_and_delete),
+        ("preset:form_fields_tabs", sc_form_fields_and_tabs),
+        ("preset:injection_depth_wire", sc_injection_depth_wire),
+        (
+            "preset:regex_display_prompt_only",
+            sc_regex_display_prompt_only,
+        ),
+        ("preset:lint_character_aware", sc_lint_character_aware),
+        (
+            "preset:vars_character_order_ui",
+            sc_vars_and_character_order_ui,
+        ),
         ("preset:import", sc_import),
         ("preset:picker", sc_picker),
         ("preset:vars", sc_vars),

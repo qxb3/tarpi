@@ -7,12 +7,16 @@ use crate::mock::MockServer;
 use crate::scenarios::{launch_chat, run_cli, type_line, wait_until};
 use crate::sess::Sess;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn send(s: &Sess, text: &str, settle: f64) {
     let ms = (settle * 1000.0).max(10.0) as u64;
     s.send_settle(text, Duration::from_millis(ms));
+}
+
+fn wait_for(s: &Sess, needle: &str, label: &str) -> bool {
+    s.wait_for_timeout(needle, Duration::from_secs(10), label, true)
 }
 
 fn line_containing(s: &Sess, needle: &str) -> Option<String> {
@@ -1791,6 +1795,944 @@ pub fn sc_embedding_empty_selectors() {
     s.stop();
 }
 
+fn clone_model_source(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for name in ["model.safetensors", "tokenizer.json", "config.json"] {
+        let src = from.join(name);
+        if src.exists() {
+            std::fs::copy(&src, to.join(name)).unwrap();
+        }
+    }
+}
+
+fn write_safetensors_header(dir: &Path, header: Value, raw: &[u8]) {
+    let header_bytes = serde_json::to_vec(&header).unwrap();
+    let pad = (8 - (header_bytes.len() % 8)) % 8;
+    let mut file = Vec::new();
+    file.extend_from_slice(&((header_bytes.len() + pad) as u64).to_le_bytes());
+    file.extend_from_slice(&header_bytes);
+    file.extend_from_slice(&vec![b' '; pad]);
+    file.extend_from_slice(raw);
+    std::fs::write(dir.join("model.safetensors"), file).unwrap();
+}
+
+fn write_model_with_tokenizer(tokens: &[&str], tokenizer_model: &str) -> Value {
+    let vocab: serde_json::Map<String, Value> = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.to_string(), Value::from(i)))
+        .collect();
+    json!({
+        "normalizer": {"type": "BertNormalizer", "lowercase": true},
+        "pre_tokenizer": {"type": "BertPreTokenizer"},
+        "model": {"type": tokenizer_model, "vocab": vocab, "unk_token": "[UNK]"}
+    })
+}
+
+fn write_custom_embeddings(
+    dir: &Path,
+    tokens: &[&str],
+    cols: usize,
+    dtype: &str,
+    raw: Vec<u8>,
+    extra: Option<(&str, &str, Vec<usize>, Vec<u8>)>,
+) {
+    std::fs::create_dir_all(dir).unwrap();
+    let tok = write_model_with_tokenizer(tokens, "WordPiece");
+    std::fs::write(dir.join("tokenizer.json"), tok.to_string()).unwrap();
+    let rows = tokens.len();
+    let mut tensors = serde_json::Map::new();
+    let mut all = raw.clone();
+    tensors.insert(
+        "embeddings".to_string(),
+        json!({
+            "dtype": dtype,
+            "shape": [rows, cols],
+            "data_offsets": [0, raw.len()]
+        }),
+    );
+    if let Some((name, edtype, eshape, eraw)) = extra {
+        let start = all.len();
+        all.extend_from_slice(&eraw);
+        tensors.insert(
+            name.to_string(),
+            json!({
+                "dtype": edtype,
+                "shape": eshape,
+                "data_offsets": [start, start + eraw.len()]
+            }),
+        );
+    }
+    write_safetensors_header(dir, Value::Object(tensors), &all);
+}
+
+pub fn sc_m2v_convert_bad_inputs() {
+    let base = std::env::temp_dir().join(format!(
+        "tarpi-live-m2v-bad-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let xdg = base.join("xdg");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let good = base.join("good");
+    write_model_source(&good, "WordPiece");
+    let run = |args: &[&str]| -> (i32, String, String) {
+        let (code, out, err) = run_cli(args, &xdg);
+        (code, out, err)
+    };
+    let (code, out, _) = run(&["m2v", "convert", "--help"]);
+    check(
+        code == 0
+            && out.contains("--split-camel")
+            && out.contains("--verify")
+            && out.contains("--force"),
+        "m2v convert --help lists the conversion options",
+    );
+    let (code, _out, err) = run(&["m2v", "convert"]);
+    check(
+        code != 0 && err.contains("Usage"),
+        "m2v convert with missing arguments prints usage and fails",
+    );
+    let convert_err = |label: &str, src: &Path, expected: &[&str]| {
+        let out_path = base.join(format!("out-{label}.m2v"));
+        let (code, out, err) = run(&[
+            "m2v",
+            "convert",
+            src.to_string_lossy().as_ref(),
+            out_path.to_string_lossy().as_ref(),
+        ]);
+        let combined = format!("{out}{err}");
+        check(
+            code != 0 && expected.iter().all(|e| combined.contains(e)),
+            &format!(
+                "{label}: expected {:?} in conversion failure, got: {}",
+                expected, combined
+            ),
+        );
+        check(
+            !out_path.exists(),
+            &format!("{label}: failed conversion leaves no output file"),
+        );
+    };
+    // Missing files.
+    let no_model = base.join("no-model");
+    clone_model_source(&good, &no_model);
+    std::fs::remove_file(no_model.join("model.safetensors")).unwrap();
+    convert_err(
+        "missing-model",
+        &no_model,
+        &["model.safetensors not found in"],
+    );
+    let no_tok = base.join("no-tok");
+    clone_model_source(&good, &no_tok);
+    std::fs::remove_file(no_tok.join("tokenizer.json")).unwrap();
+    convert_err(
+        "missing-tokenizer",
+        &no_tok,
+        &["tokenizer.json not found in"],
+    );
+    // LFS pointer and empty safetensors.
+    let lfs = base.join("lfs");
+    clone_model_source(&good, &lfs);
+    std::fs::write(
+        lfs.join("model.safetensors"),
+        "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12345\n",
+    )
+    .unwrap();
+    convert_err("lfs-pointer", &lfs, &["Git LFS pointer", "git lfs pull"]);
+    let empty = base.join("empty");
+    clone_model_source(&good, &empty);
+    std::fs::write(empty.join("model.safetensors"), b"").unwrap();
+    convert_err("empty-model", &empty, &["model.safetensors is empty"]);
+    // Tokenizer validation cases.
+    let mutate_tok = |label: &str, f: &dyn Fn(&mut Value)| -> PathBuf {
+        let d = base.join(label);
+        clone_model_source(&good, &d);
+        let mut v: Value =
+            serde_json::from_str(&std::fs::read_to_string(d.join("tokenizer.json")).unwrap())
+                .unwrap();
+        f(&mut v);
+        std::fs::write(d.join("tokenizer.json"), v.to_string()).unwrap();
+        d
+    };
+    let bad_json = base.join("tok-json");
+    clone_model_source(&good, &bad_json);
+    std::fs::write(bad_json.join("tokenizer.json"), "{not json").unwrap();
+    convert_err("tok-json", &bad_json, &["parsing", "tokenizer.json"]);
+    let no_model_section = mutate_tok("tok-nomodel", &|v| {
+        v.as_object_mut().unwrap().remove("model");
+    });
+    convert_err(
+        "tok-nomodel",
+        &no_model_section,
+        &["tokenizer.json has no model section"],
+    );
+    let empty_vocab = mutate_tok("tok-emptyvocab", &|v| {
+        v["model"]["vocab"] = json!({});
+    });
+    convert_err(
+        "tok-emptyvocab",
+        &empty_vocab,
+        &["tokenizer vocab is empty"],
+    );
+    let gap = mutate_tok("tok-gap", &|v| {
+        v["model"]["vocab"] = json!({"a": 0, "b": 2});
+    });
+    convert_err("tok-gap", &gap, &["not contiguous (missing id 1)"]);
+    let prefix = mutate_tok("tok-prefix", &|v| {
+        v["model"]["continuing_subword_prefix"] = json!("@@");
+    });
+    convert_err(
+        "tok-prefix",
+        &prefix,
+        &["unsupported WordPiece continuing_subword_prefix '@@'"],
+    );
+    let accents = mutate_tok("tok-accents", &|v| {
+        v["normalizer"]["strip_accents"] = json!(true);
+    });
+    convert_err(
+        "tok-accents",
+        &accents,
+        &["strip_accents=true is not supported"],
+    );
+    let normalizer = mutate_tok("tok-normalizer", &|v| {
+        v["normalizer"]["type"] = json!("NFC");
+    });
+    convert_err(
+        "tok-normalizer",
+        &normalizer,
+        &["unsupported tokenizer normalizer 'NFC'"],
+    );
+    let pretok = mutate_tok("tok-pretok", &|v| {
+        v["pre_tokenizer"]["type"] = json!("Whitespace");
+    });
+    convert_err(
+        "tok-pretok",
+        &pretok,
+        &["unsupported tokenizer pre_tokenizer 'Whitespace'"],
+    );
+    let normalizer_shape = mutate_tok("tok-normshape", &|v| {
+        v["normalizer"] = json!("lowercase");
+    });
+    convert_err(
+        "tok-normshape",
+        &normalizer_shape,
+        &["unsupported tokenizer normalizer: expected an object"],
+    );
+    // Model dtype / shape / size cases.
+    let tokens = [
+        "dragon",
+        "silver",
+        "accordion",
+        "noodle",
+        "rain",
+        "sister",
+        "tarpi",
+        "user",
+        "hello",
+        "world",
+        "memory",
+    ];
+    let f64_dir = base.join("dtype-f64");
+    write_custom_embeddings(
+        &f64_dir,
+        &tokens,
+        256,
+        "F64",
+        vec![0u8; tokens.len() * 256 * 8],
+        None,
+    );
+    convert_err(
+        "dtype-f64",
+        &f64_dir,
+        &["unsupported embeddings dtype F64 (supported: F32, F16)"],
+    );
+    let i8_dir = base.join("dtype-i8");
+    write_custom_embeddings(
+        &i8_dir,
+        &tokens,
+        256,
+        "I8",
+        vec![0u8; tokens.len() * 256],
+        None,
+    );
+    convert_err(
+        "dtype-i8",
+        &i8_dir,
+        &["I8 safetensors embeddings are not supported"],
+    );
+    let mismatch = base.join("rows-mismatch");
+    write_custom_embeddings(
+        &mismatch,
+        &tokens,
+        256,
+        "F32",
+        vec![0u8; tokens.len() * 256 * 4],
+        None,
+    );
+    // Rewrite the header with one fewer row (10) while keeping an 11-row body.
+    let mut sparse: Value =
+        serde_json::from_str(&std::fs::read_to_string(mismatch.join("tokenizer.json")).unwrap())
+            .unwrap();
+    let _ = &mut sparse;
+    {
+        let raw = vec![0u8; 10 * 256 * 4];
+        let header = json!({
+            "embeddings": {"dtype": "F32", "shape": [10, 256], "data_offsets": [0, raw.len()]}
+        });
+        write_safetensors_header(&mismatch, header, &raw);
+    }
+    convert_err(
+        "rows-mismatch",
+        &mismatch,
+        &["embeddings rows (10) do not match tokenizer vocab size (11)"],
+    );
+    let dims = base.join("bad-dims");
+    write_custom_embeddings(
+        &dims,
+        &tokens,
+        128,
+        "F32",
+        vec![0u8; tokens.len() * 128 * 4],
+        None,
+    );
+    convert_err(
+        "bad-dims",
+        &dims,
+        &["unsupported embedding dimensions 128 (supported: 256, 384, 512)"],
+    );
+    let extra = base.join("extra-tensor");
+    write_custom_embeddings(
+        &extra,
+        &tokens,
+        256,
+        "F32",
+        vec![0u8; tokens.len() * 256 * 4],
+        Some(("weights", "I8", vec![1], vec![0])),
+    );
+    convert_err(
+        "extra-tensor",
+        &extra,
+        &["tensor 'weights' is not representable in .m2v v1"],
+    );
+    let no_emb = base.join("no-embeddings");
+    clone_model_source(&good, &no_emb);
+    {
+        let header = json!({
+            "foo": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}
+        });
+        write_safetensors_header(&no_emb, header, &[0u8; 4]);
+    }
+    convert_err("no-embeddings", &no_emb, &["embeddings tensor not found"]);
+    let nonfinite = base.join("nonfinite");
+    write_custom_embeddings(
+        &nonfinite,
+        &tokens,
+        256,
+        "F32",
+        {
+            let mut raw = vec![0u8; tokens.len() * 256 * 4];
+            raw[0..4].copy_from_slice(&f32::NAN.to_le_bytes());
+            raw
+        },
+        None,
+    );
+    convert_err(
+        "nonfinite",
+        &nonfinite,
+        &["embeddings tensor contains a non-finite value"],
+    );
+    // config.json mismatches.
+    let cfg_dim = base.join("cfg-dim");
+    clone_model_source(&good, &cfg_dim);
+    std::fs::write(cfg_dim.join("config.json"), "{\"hidden_dim\": 512}").unwrap();
+    convert_err(
+        "cfg-dim",
+        &cfg_dim,
+        &["config.json hidden_dim (512) does not match embeddings columns (256)"],
+    );
+    let cfg_norm = base.join("cfg-norm");
+    clone_model_source(&good, &cfg_norm);
+    std::fs::write(cfg_norm.join("config.json"), "{\"normalize\": false}").unwrap();
+    convert_err(
+        "cfg-norm",
+        &cfg_norm,
+        &["config.json normalize: false is not supported"],
+    );
+    // Nested 0_StaticEmbedding layout works and config.json hidden_dim 256 is accepted.
+    let nested = base.join("nested");
+    let inner = nested.join("0_StaticEmbedding");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::copy(
+        good.join("model.safetensors"),
+        inner.join("model.safetensors"),
+    )
+    .unwrap();
+    std::fs::copy(good.join("tokenizer.json"), inner.join("tokenizer.json")).unwrap();
+    std::fs::write(
+        inner.join("config.json"),
+        "{\"hidden_dim\": 256, \"normalize\": true}",
+    )
+    .unwrap();
+    let out_nested = base.join("nested-out/deep/model.m2v");
+    let (code, out, err) = run(&[
+        "m2v",
+        "convert",
+        nested.to_string_lossy().as_ref(),
+        out_nested.to_string_lossy().as_ref(),
+        "--verify",
+    ]);
+    check(
+        code == 0 && out.contains("wrote") && out.contains("verified:"),
+        &format!("nested 0_StaticEmbedding layout converts and verifies ({out}{err})"),
+    );
+    check(
+        out_nested.exists()
+            && std::fs::read(out_nested)
+                .unwrap_or_default()
+                .starts_with(b"M2V_DATA"),
+        "nested conversion creates the output directory and writes the .m2v header",
+    );
+    // A long max_input_chars_per_word only warns but still converts.
+    let warn_src = mutate_tok("tok-warn", &|v| {
+        v["model"]["max_input_chars_per_word"] = json!(200);
+    });
+    let out_warn = base.join("warn.m2v");
+    let (code, out, err) = run(&[
+        "m2v",
+        "convert",
+        warn_src.to_string_lossy().as_ref(),
+        out_warn.to_string_lossy().as_ref(),
+    ]);
+    check(
+        code == 0
+            && out.contains("wrote")
+            && err.contains("warning:")
+            && err.contains("max_input_chars_per_word is 200"),
+        &format!("long words warning is printed without failing ({out}{err})"),
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+pub fn sc_embedding_test_report_and_settings() {
+    let mock = MockServer::start("llamacpp", 10);
+    let port = mock.port();
+    let (s, cfg) = launch_chat(
+        "embedreport",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_connections_ui(cfg, port)),
+        (120, 42),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/embed");
+    check(
+        s.wait_for("Connections", "embedding manager"),
+        "/embed opens the embedding manager",
+    );
+    check(
+        select_label(&s, "Enabled", true),
+        "Lorebooks Enabled row is selected",
+    );
+    let before_requests = mock.gen_bodies("/v1/embeddings").len();
+    s.key("t");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            let t = s.text();
+            t.contains("Embedding test") && t.contains("8 dimensions")
+        }),
+        "t opens a successful embedding report with vector dimensions",
+    );
+    s.capture("embedding-test-report");
+    let text = s.text();
+    check(
+        text.contains("Query: noodle"),
+        "the report shows the query text embedded from the latest message",
+    );
+    check(
+        text.contains("Threshold: Min score 10%"),
+        "the report shows the absolute min-score threshold",
+    );
+    check(
+        text.contains("Top matches:") && text.contains("Rain lore"),
+        "the report lists the top lorebook entries by title",
+    );
+    check(
+        text.contains("70.7%") && text.contains("* 1."),
+        "a matching entry is marked with * and its percentage score",
+    );
+    check(
+        text.contains("Best: 70.7% · cutoff: 10.0%"),
+        "the report shows best score and cutoff",
+    );
+    let bodies = mock.gen_bodies("/v1/embeddings");
+    check(
+        bodies.len() > before_requests,
+        "the test sent an embedding HTTP request to the configured endpoint",
+    );
+    let body = bodies.last().cloned().unwrap_or(Value::Null);
+    check(
+        body.get("model").and_then(|v| v.as_str()) == Some("mock-embed"),
+        "the test request uses the connection's model",
+    );
+    check(
+        serde_json::to_string(&body)
+            .unwrap_or_default()
+            .contains("noodle"),
+        "the test request embeds the query text",
+    );
+    s.key("Esc");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Embedding test")
+        }),
+        "Esc closes the calibration report",
+    );
+    // A failing endpoint reports an error instead of opening a fake report.
+    mock.set_embedding_error(true);
+    s.key("t");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            let t = s.text();
+            t.contains("test failed:")
+        }),
+        "t on a failing endpoint reports test failed",
+    );
+    let failed_text = s.text();
+    check(
+        failed_text.contains("500") || failed_text.contains("mock embedding failure"),
+        "the failure message includes the endpoint error detail",
+    );
+    check(
+        !failed_text.contains("Embedding test"),
+        "a failed test does not open the calibration modal",
+    );
+    mock.set_embedding_error(false);
+    // Query mode toggles and saves.
+    check(
+        select_label(&s, "Query", true),
+        "Lorebooks Query row is selected",
+    );
+    check(
+        line_containing(&s, "Query").is_some_and(|l| l.contains("Latest message")),
+        "Query starts on Latest message",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Query", "Recent window"),
+        "Right switches Query to Recent window",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "query_mode: recent"),
+        "Query mode change is saved immediately",
+    );
+    // Prefixes cycle Auto -> Off -> Custom, revealing the two prefix rows.
+    check(
+        select_label(&s, "Prefixes", true),
+        "Prefixes row is selected",
+    );
+    check(
+        line_containing(&s, "Prefixes").is_some_and(|l| l.contains("Auto")),
+        "Prefixes starts on Auto",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Prefixes", "Off"),
+        "Right switches Prefixes to Off",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "prefix_mode: off"),
+        "Prefixes off is saved",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Prefixes", "Custom"),
+        "Right switches Prefixes to Custom",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "prefix_mode: custom"),
+        "Prefixes custom is saved",
+    );
+    check(
+        wait_for(&s, "Query prefix", "query prefix row"),
+        "Custom prefix mode reveals the Query prefix row",
+    );
+    check(
+        wait_for(&s, "Entry prefix", "entry prefix row"),
+        "Custom prefix mode reveals the Entry prefix row",
+    );
+    // Input type cycles Auto -> On -> Off.
+    check(
+        select_label(&s, "Input type", true),
+        "Input type row is selected",
+    );
+    check(
+        line_containing(&s, "Input type").is_some_and(|l| l.contains("Auto")),
+        "Input type starts on Auto",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Input type", "On"),
+        "Right switches Input type to On",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "input_type: on"),
+        "Input type on is saved",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Input type", "Off"),
+        "Right switches Input type to Off",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "input_type: off"),
+        "Input type off is saved",
+    );
+    // Min score can be stepped and typed exactly.
+    check(
+        select_label(&s, "Min score (%)", true),
+        "Min score row is selected",
+    );
+    check(
+        line_containing(&s, "Min score (%)").is_some_and(|l| l.contains("10%")),
+        "Min score starts at 10% from the seed",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Min score (%)", "15%"),
+        "Right steps Min score by 5 to 15%",
+    );
+    s.key("Enter");
+    check(
+        wait_for(&s, "Enter accept", "min score editor"),
+        "Enter opens the exact Min score number editor",
+    );
+    send(&s, "0d$", 60.0);
+    send(&s, "i", 40.0);
+    send(&s, "42", 60.0);
+    send(&s, "\r", 60.0);
+    check(
+        wait_row(&s, "Min score (%)", "42%"),
+        "typed Min score 42% appears",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "min_score: 42"),
+        "typed min_score is saved",
+    );
+    // Relative margin and max extra entries.
+    check(
+        select_label(&s, "Relative margin (%)", true),
+        "Relative margin row is selected",
+    );
+    check(
+        line_containing(&s, "Relative margin (%)").is_some_and(|l| l.contains("0%")),
+        "Relative margin starts at 0%",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Relative margin (%)", "5%"),
+        "Right steps Relative margin to 5%",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "margin: 5"),
+        "margin 5 is saved",
+    );
+    check(
+        select_label(&s, "Max extra entries", true),
+        "Max extra entries row is selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Max extra entries", "2"),
+        "Right steps Max extra entries from 1 to 2",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "results: 2"),
+        "results 2 is saved",
+    );
+    // Timeouts step by 500 for both scopes independently.
+    check(
+        select_label(&s, "Timeout (ms)", true),
+        "Lorebooks Timeout row is selected",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Timeout (ms)", "5500"),
+        "Right steps Lorebooks Timeout to 5500 ms",
+    );
+    check(
+        wait_file(&cfg, "embeddings.yaml", "timeout_ms: 5500"),
+        "Lorebooks timeout_ms 5500 is saved",
+    );
+    // Vector memory has its own toggle and timeout.
+    check(
+        select_label(&s, "Use embeddings", true),
+        "Vector memory Use embeddings row is selected",
+    );
+    check(
+        line_containing(&s, "Use embeddings").is_some_and(|l| l.to_lowercase().contains("on")),
+        "Use embeddings starts on",
+    );
+    s.key("Right");
+    check(
+        wait_row(&s, "Use embeddings", "[ ] off"),
+        "Right switches Use embeddings off",
+    );
+    let yaml = read_file(&cfg, "embeddings.yaml");
+    check(
+        yaml.contains("memory:") && yaml.contains("enabled: false"),
+        "Vector memory Use embeddings false is saved under memory",
+    );
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back from embedding"),
+        "q closes the embedding manager",
+    );
+    s.stop();
+}
+
+pub fn sc_embedding_small_terminal() {
+    let mock = MockServer::start("llamacpp", 10);
+    let port = mock.port();
+    let (s, cfg) = launch_chat(
+        "embedsmall",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| seed_connections_ui(cfg, port)),
+        (56, 18),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/embed");
+    check(
+        s.wait_for("Connections", "small embedding opens"),
+        "the embedding manager opens at 56x18",
+    );
+    check(
+        !s.text().contains("too small"),
+        "56x18 is above the embedding screen's minimum size",
+    );
+    check(
+        s.text().contains("Mock API"),
+        "the narrow layout shows the Mock API connection row",
+    );
+    check(
+        s.text().contains("Lorebooks"),
+        "the Lorebooks section is reachable in the small layout",
+    );
+    // In the stacked narrow bar, arrows move between connection segments.
+    s.key("Tab");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("Enabled"))
+        }),
+        "Tab moves focus into the form at Enabled",
+    );
+    s.key("Tab");
+    check(
+        wait_until(Duration::from_secs(3), || has_selected(&s, "Mock API")),
+        "Tab returns to the stacked connection bar",
+    );
+    // Open the edit modal in the small terminal and check it remains usable.
+    s.key("e");
+    check(
+        s.wait_for("Edit connection · Mock API", "small edit modal"),
+        "e opens the connection editor in the small layout",
+    );
+    check(
+        s.text().contains("Name") && s.text().contains("URL"),
+        "the edit modal shows its first fields at 56x18",
+    );
+    s.key("Esc");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Edit connection")
+        }),
+        "Esc closes the small edit modal",
+    );
+    // Requesting deletion asks inside the small terminal.
+    s.key("d");
+    check(
+        s.wait_for("Delete 'Mock API'?", "small delete confirm"),
+        "d asks before deleting in the small terminal",
+    );
+    s.key("n");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Delete 'Mock API'?")
+        }),
+        "n cancels deletion in the small terminal",
+    );
+    check(
+        read_file(&cfg, "embeddings.yaml").contains("name: Mock API"),
+        "the cancelled deletion kept the connection",
+    );
+    // Resize below the minimum: the screen says too small, then recovers.
+    s.resize(28, 8);
+    check(
+        wait_until(Duration::from_secs(3), || s.text().contains("too small")),
+        "a 28x8 terminal reports too small instead of drawing a broken screen",
+    );
+    s.resize(56, 18);
+    check(
+        wait_until(Duration::from_secs(3), || {
+            s.text().contains("Connections") && !s.text().contains("too small")
+        }),
+        "resizing back restores the embedding screen",
+    );
+    s.key("q");
+    check(
+        s.wait_for("SEND", "small embedding closes"),
+        "q leaves the small embedding manager",
+    );
+    s.stop();
+}
+
+pub fn sc_embedding_corrupt_local_status() {
+    let mock = MockServer::start("llamacpp", 10);
+    let (s, cfg) = launch_chat(
+        "embedcorrupt",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            let corrupt = cfg.join("models/broken.m2v");
+            std::fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
+            std::fs::write(&corrupt, vec![0u8; 64]).unwrap();
+            let yaml = format!(
+                "connections:\n  - id: c1\n    name: BrokenM2v\n    kind: local_m2v\n    model_path: \"{}\"\nlorebooks:\n  enabled: true\n  connection: c1\n  query_mode: latest\n  prefix_mode: auto\n  input_type: auto\n  min_score: 10\n  margin: 0\n  results: 1\n  timeout_ms: 5000\nmemory:\n  enabled: true\n  connection: c1\n  timeout_ms: 5000\n",
+                corrupt.display()
+            );
+            std::fs::write(cfg.join("embeddings.yaml"), yaml).unwrap();
+        }),
+        (120, 42),
+        4,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "/embed");
+    check(
+        s.wait_for("Connections", "embedding manager"),
+        "/embed opens with the LocalM2v connection",
+    );
+    check(
+        has_connection_row(&s, "BrokenM2v"),
+        "the BrokenM2v connection is listed",
+    );
+    // Test the corrupt file first: the report must fail with the header error.
+    check(
+        select_label(&s, "Enabled", true),
+        "Lorebooks Enabled row selected",
+    );
+    s.key("t");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            s.text().contains("test failed:")
+        }),
+        "testing a corrupt .m2v reports test failed",
+    );
+    let failed = s.text();
+    check(
+        failed.contains("bad magic") || failed.contains("invalid .m2v model"),
+        &format!("the failure names the corrupt .m2v header issue: {failed}"),
+    );
+    check(
+        !failed.contains("Embedding test"),
+        "a corrupt model opens no calibration report",
+    );
+    // Open the connection modal and inspect its Status row.
+    check(
+        select_connection_row(&s, "BrokenM2v"),
+        "BrokenM2v connection row selected",
+    );
+    s.key("e");
+    check(
+        s.wait_for("Edit connection · BrokenM2v", "edit modal"),
+        "e opens the BrokenM2v editor",
+    );
+    check(
+        wait_for(&s, "Status", "status row"),
+        "the editor shows the Status row",
+    );
+    // Move to Status (third row) to see the error text without scrolling.
+    s.key("End");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            line_containing(&s, "Status")
+                .is_some_and(|l| l.contains("invalid:") && l.contains("bad magic"))
+        }),
+        "Status reports the bad-magic validation error",
+    );
+    // Point Model file at a freshly written valid .m2v.
+    let valid = cfg.join("models/valid.m2v");
+    write_topic_m2v(&valid);
+    s.key("Home");
+    s.key("Down");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            selected_line(&s).is_some_and(|l| l.contains("Model file"))
+        }),
+        "Down selects the Model file row",
+    );
+    s.key("Enter");
+    check(
+        s.wait_for_any(&["Enter accept", "Ctrl+S accept"], "model path editor")
+            .is_some(),
+        "Enter opens the Model file editor",
+    );
+    s.key("Esc");
+    send(&s, "0d$", 0.05);
+    send(&s, "i", 0.03);
+    send(&s, &valid.display().to_string(), 0.02);
+    s.key("Enter");
+    check(
+        wait_file(&cfg, "embeddings.yaml", "models/valid.m2v")
+            && !read_file(&cfg, "embeddings.yaml").contains("broken.m2v"),
+        "the valid model path replaces the corrupt path in embeddings.yaml",
+    );
+    check(
+        wait_until(Duration::from_secs(5), || {
+            line_containing(&s, "Status").is_some_and(|l| l.contains("ready · 256 dims"))
+        }),
+        "Status updates to ready · 256 dims after picking the valid model",
+    );
+    check(
+        line_containing(&s, "Status").is_some_and(|l| l.contains("MiB")),
+        "the ready status includes the model size",
+    );
+    s.key("Esc");
+    check(
+        wait_until(Duration::from_secs(3), || {
+            !s.text().contains("Edit connection") && has_connection_row(&s, "BrokenM2v")
+        }),
+        "Esc closes the editor back to the connection list",
+    );
+    // Now the calibration succeeds with the same connection.
+    s.key("t");
+    check(
+        wait_until(Duration::from_secs(10), || {
+            s.text().contains("Embedding test") && s.text().contains("256 dimensions")
+        }),
+        "t after fixing the model opens a successful 256-dimension report",
+    );
+    check(
+        !s.text().contains("bad magic"),
+        "the successful report no longer mentions the corrupt header",
+    );
+    s.key("Esc");
+    s.key("q");
+    check(
+        s.wait_for("SEND", "back from embedding"),
+        "q returns to chat after fixing the model",
+    );
+    s.stop();
+}
+
 pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
     vec![
         ("embedding_local_chat", sc_embedding_local_chat),
@@ -1803,6 +2745,19 @@ pub fn registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         (
             "embedding_m2v_convert_flags",
             sc_embedding_connections_cli_and_local_smoke,
+        ),
+        (
+            "embedding_m2v_convert_bad_inputs",
+            sc_m2v_convert_bad_inputs,
+        ),
+        (
+            "embedding_test_report_settings",
+            sc_embedding_test_report_and_settings,
+        ),
+        ("embedding_small_terminal", sc_embedding_small_terminal),
+        (
+            "embedding_corrupt_local_status",
+            sc_embedding_corrupt_local_status,
         ),
     ]
 }
