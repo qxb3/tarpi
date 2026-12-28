@@ -71,10 +71,59 @@ fn append_config(cfg: &Path, extra: &str) {
 }
 
 fn git_config(use_provider: &str, remote: &Path, items: &str, extra: &str) -> String {
+    ensure_repo_item_settings(remote, items);
     format!(
-        "sync:\n  use: {use_provider}\n  git:\n    remote: {}\n    branch: main\n    items: [{items}]\n{extra}",
+        "sync:\n  use: {use_provider}\n  git:\n    remote: {}\n    branch: main\n{extra}",
         remote_url(remote)
     )
+}
+
+/// Seed `.item-settings` in a fresh test repository (the CLI test uses
+/// `git-sync --set-items` directly instead).
+fn ensure_repo_item_settings(remote: &Path, items: &str) {
+    let has = |r: &str| {
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(remote)
+            .args(["rev-parse", "--verify", "--quiet", r])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    if has("refs/heads/main") {
+        return;
+    }
+    let seed = remote.with_extension("items-seed");
+    let _ = std::fs::remove_dir_all(&seed);
+    std::fs::create_dir_all(&seed).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&seed)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["init", "--quiet", "."]);
+    std::fs::write(seed.join(".item-settings"), format!("{items}\n")).unwrap();
+    run(&["add", ".item-settings"]);
+    run(&["commit", "--quiet", "-m", "item settings"]);
+    run(&[
+        "push",
+        "--quiet",
+        &remote.to_string_lossy(),
+        "HEAD:refs/heads/main",
+    ]);
+    let _ = std::fs::remove_dir_all(&seed);
 }
 
 fn write_config(cfg: &Path, sync_yaml: &str) {
@@ -590,7 +639,7 @@ pub fn sc_git_connect_use_selector() {
     write_config(
         &cb,
         &format!(
-            "sync:\n  use: git\n  server:\n    serve_url: 127.0.0.1:1\n  git:\n    remote: {}\n    branch: main\n    items: [chat, system]\n",
+            "sync:\n  use: git\n  server:\n    serve_url: 127.0.0.1:1\n  git:\n    remote: {}\n    branch: main\n",
             remote_url(&remote)
         ),
     );
@@ -628,7 +677,7 @@ pub fn sc_git_connect_use_selector() {
     write_config(
         &cc,
         &format!(
-            "sync:\n  use: server\n  server:\n    serve_url: 127.0.0.1:1\n  git:\n    remote: {}\n    branch: main\n    items: [chat, system]\n",
+            "sync:\n  use: server\n  server:\n    serve_url: 127.0.0.1:1\n  git:\n    remote: {}\n    branch: main\n",
             remote_url(&remote)
         ),
     );
@@ -779,7 +828,7 @@ pub fn sc_git_sync_alongside_server() {
     write_config(
         &client_cfg,
         &format!(
-            "sync:\n  use: server\n  server:\n    serve_url: 127.0.0.1:{port}\n    serve_trust_all: true\n    encrypted: false\n  git:\n    remote: {}\n    branch: main\n    items: [chat, system]\n",
+            "sync:\n  use: server\n  server:\n    serve_url: 127.0.0.1:{port}\n    serve_trust_all: true\n    encrypted: false\n  git:\n    remote: {}\n    branch: main\n",
             remote_url(&remote)
         ),
     );
@@ -975,9 +1024,24 @@ pub fn sc_git_path_prefix_and_branch() {
     write_config(
         &ca,
         &format!(
-            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/sub\n    items: [chat]\n    clean_api_keys: true\n",
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/sub\n    clean_api_keys: true\n",
             remote_url(&remote)
         ),
+    );
+    let (rc, sout, serr) = run_cli(&["git-sync", "--set-items", "chat"], &xa);
+    check(
+        rc == 0 && sout.contains(".item-settings") && sout.contains("chat"),
+        &format!(
+            "git-sync --set-items saves the repository item settings ({})",
+            output_text(rc, &sout, &serr)
+        ),
+    );
+    check(
+        git_out(
+            &remote,
+            &["show", "refs/heads/dev:tarpi/sub/.item-settings"],
+        ) == "chat",
+        ".item-settings is committed under the configured path prefix",
     );
     let (rc, out, err) = run_cli(&["git-sync", "--once"], &xa);
     check(
@@ -1034,7 +1098,7 @@ pub fn sc_git_path_prefix_and_branch() {
     write_config(
         &cb,
         &format!(
-            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/sub\n    items: [chat]\n    clean_api_keys: true\n",
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/sub\n    clean_api_keys: true\n",
             remote_url(&remote)
         ),
     );
@@ -1055,9 +1119,14 @@ pub fn sc_git_path_prefix_and_branch() {
     write_config(
         &ca,
         &format!(
-            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/other\n    items: [chat]\n    clean_api_keys: true\n",
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: dev\n    path: tarpi/other\n    clean_api_keys: true\n",
             remote_url(&remote)
         ),
+    );
+    let (rc, _sout, serr) = run_cli(&["git-sync", "--set-items", "chat"], &xa);
+    check(
+        rc == 0,
+        &format!("--set-items works after a path change ({serr})"),
     );
     let (rc, out, err) = run_cli(&["git-sync", "--once"], &xa);
     check(
@@ -1395,7 +1464,7 @@ pub fn sc_git_connect_seeds_empty_repo() {
     write_config(
         &ca,
         &format!(
-            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: main\n    items: [chat, system]\n    interval_secs: 1\n    clean_api_keys: true\n",
+            "sync:\n  use: git\n  git:\n    remote: {}\n    branch: main\n    interval_secs: 1\n    clean_api_keys: true\n",
             remote_url(&remote)
         ),
     );

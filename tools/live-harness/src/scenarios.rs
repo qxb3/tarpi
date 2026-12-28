@@ -5490,7 +5490,7 @@ pub fn sc_cli_subcommand_help_and_errors() {
         ),
         (
             &["git-sync", "--help"],
-            &["--status", "--once", "--pull"],
+            &["--status", "--once", "--pull", "--set-items"],
             "git-sync",
         ),
         (&["import-st", "--help"], &["--overwrite"], "import-st"),

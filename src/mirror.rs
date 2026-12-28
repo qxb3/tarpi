@@ -713,6 +713,15 @@ impl Scanner {
         self.skipped.clone()
     }
 
+    /// Replace the selection of shared categories, dropping cached hashes
+    /// outside the new scope (Git item settings can change remotely).
+    pub fn set_scope(&mut self, scope: Scope) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.cache.clear();
+        }
+    }
+
     pub fn scan(&mut self) -> Vec<Entry> {
         let mut found: Vec<(String, PathBuf)> = Vec::new();
         let mut bad: Vec<String> = Vec::new();

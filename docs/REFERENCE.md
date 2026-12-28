@@ -911,7 +911,8 @@ sync:
   #   remote: git@github.com:you/tarpi-data.git
   #   branch: main
   #   path: tarpi
-  #   items: [chat, api, formatting, system, config, preset, command_hist]
+  #   # Synced items are shared by every client in `.item-settings` in the
+  #   # repository; set them with `tarpi git-sync --set-items ...`.
   #   clean_api_keys: true
   #   auth: auto                 # auto | ssh | token | helper
   #   # auto accepts any remote; ssh needs user@host:path or ssh://;
@@ -985,9 +986,13 @@ tarpi git-sync --pull       # one-way: remote changes into local data
 tarpi git-sync --push       # one-way: local changes to the remote
 tarpi git-sync --status     # provider, branch, path, scope, key cleaning, last commit
 tarpi git-sync --migrate    # one-way: download everything the remote offers
+tarpi git-sync --set-items chat,api,formatting,system,config,preset,command_hist
+                            # save the items every client syncs in .item-settings
 ```
 
 `git-sync` syncs this device's own `~/.config/tarpi` data, and keeps its cache in `~/.config/tarpi/remote/git/repo.git`.
+
+**What is synced.** The items a Git repository syncs are stored in the repository itself as `.item-settings` (under `path:` when a path is configured), not in each device's `config.yaml`. Set them once with `tarpi git-sync --set-items chat,api,formatting`; every client reads that file and uses the same selection. Valid names are `chat`, `api`, `formatting`, `system`, `config`, `preset`, and `command_hist`. A missing `.item-settings` keeps the legacy default (`chat`, `api`, `system`); an empty file selects nothing. Changing `.item-settings` takes effect on every client's next sync round, without deleting local files that are no longer selected. `--set-items` writes one commit containing `.item-settings` and does not sync files in the same command; run `tarpi git-sync --once` (or let a connected session sync) afterwards.
 
 **Connected sessions.** `tarpi connect --use git` works on a separate copy under `~/.config/tarpi/remote/git-<hash>/`, one for each remote, branch and path. This keeps a plain session and a connected session from sharing chat files. A new copy is seeded from local data only when the repository has no files in scope yet. Otherwise the repository's data wins. Before the chat opens, the copy runs an initial sync. If that fails, `connect --use git` stops. A connected session syncs in the background while the chat runs. The scanner notices saves and starts a round after about 350 ms. A timer, set by `interval_secs` (default 60), runs rounds as a safety net. Setting it to `0` turns off only the timer. Quitting does **not** run a final round. Anything not yet synced goes out at the next session, so quitting never waits on the network. Every Git command has a time limit: 30 seconds for network operations and 60 seconds for local ones.
 
@@ -1039,10 +1044,9 @@ If tarpi runs from a terminal, put the export in your shell profile. If a servic
 
 Setting `sync.git.remote` turns Git sync on. `sync.use: git` only chooses Git as the provider for `tarpi connect`. When sync is set up, the flow is:
 
-1. **At startup.** `tarpi connect --use git` prepares the copy and runs its first round before the chat opens. A failed first round stops the command. If the repository has no files yet, the copy is seeded from local data. Otherwise the repository is pulled. A connected chat keeps its copy if a round fails, and it retries in the background. A configuration error, such as a missing token variable, is printed and auto-sync stays off until it is fixed. If both providers are configured and `connect` uses the server, the Git provider also runs for that session.
-2. **While chatting.** Local saves trigger rounds, and a timer runs them periodically. A round compares files with the saved state, uploads only what changed, and commits and pushes only when something was uploaded. When both providers are configured, a shared lock makes them take turns, so their changes converge instead of racing.
-3. **On quit.** No final round is run. Background work stops at once, and any round in progress is cancelled. Changes from the last few seconds go out in the next session.
-4. **Manual control.** `tarpi git-sync --once` runs the same two-way round and exits. The `--pull`, `--push`, `--status` and `--migrate` options are optional extras, not a required part of the flow.
+1. **At startup.** `tarpi connect --use git` prepares the copy and runs its first round before the chat opens. A failed first round stops the command. The round reads `.item-settings` from the repository to decide what to sync; if the repository has no files yet in that scope, the copy is seeded from local data. Otherwise the repository is pulled. A connected chat keeps its copy if a round fails, and it retries in the background. A configuration error, such as a missing token variable, is printed and auto-sync stays off until it is fixed. If both providers are configured and `connect` uses the server, the Git provider also runs for that session.
+2. **While chatting.** Local saves trigger rounds, and a timer runs them periodically. Each round checks `.item-settings` when the remote head changes, compares files with the saved state, uploads only what changed, and commits and pushes only when something was uploaded. When both providers are configured, a shared lock makes them take turns, so their changes converge instead of racing.
+3. **Manual control.** `tarpi git-sync --once` runs the same two-way round and exits. The `--pull`, `--push`, `--status`, `--migrate` and `--set-items` options are optional extras, not a required part of the flow.
 
 ### Security
 
@@ -1185,7 +1189,7 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 | `summarize-prompt.yaml` | The instructions `/summarize` sends. Deleting it restores the default. |
 | `presets/` | RP presets as JSON, plus `active`. Edit with `/presets`. |
 | `chats/<Name>/*.jsonl` | One folder per character, with its chats |
-| `command_history` | Recent commands and messages. Delete it to clear the history. Shared only when `sync: items:` includes `command_hist`. |
+| `command_history` | Recent commands and messages. Delete it to clear the history. Shared only when `sync.server.items` or the repository `.item-settings` includes `command_hist`. |
 | `dictionary.txt` | Extra words for the spell checker |
 | `serve-token` | The token for `tarpi serve`. Not shared. |
 | `remote/` | Local copies made by `connect`, with their own `sync.log` |

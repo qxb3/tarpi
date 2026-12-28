@@ -1274,15 +1274,13 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
         let copy_root = crate::gitsync::connect_root(&local, &sync.git);
         std::fs::create_dir_all(&copy_root)
             .with_context(|| format!("creating {}", copy_root.display()))?;
-        let scope = sync.git.effective_scope();
         config::set_data_dir(copy_root);
-        config::set_api_local(!scope.api);
-        config::set_formatting_shared(scope.formatting);
-        config::set_config_shared(scope.config);
-        config::set_command_hist_shared(scope.command_hist);
         services.set_root(config::storage_root());
+        // The repository's `.item-settings` drives the shared/API/config
+        // flags once the initial round has loaded it.
         let session =
-            crate::gitsync::start_session(services.clone(), &cfg, true, true, Some(local)).await?;
+            crate::gitsync::start_session(services.clone(), &cfg, true, true, Some(local), true)
+                .await?;
         return match session {
             Some(s) => Ok(ConnectRun::Git(s)),
             None => bail!("--use git: `sync.git.remote` is not set in config.yaml"),

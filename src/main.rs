@@ -1711,7 +1711,7 @@ async fn run() -> Result<()> {
     // plain `tarpi` never starts one, so an ordinary session never syncs
     // in the background and quitting it never waits on the network.
     if git_session.is_none() && sync_session.is_some() {
-        match gitsync::start_session(services.clone(), &cfg, false, false, None).await {
+        match gitsync::start_session(services.clone(), &cfg, false, false, None, false).await {
             Ok(s) => git_session = s,
             Err(e) => eprintln!("tarpi: git sync: {:#}", e),
         }

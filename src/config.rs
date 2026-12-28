@@ -93,7 +93,6 @@ struct GitSyncMap {
     remote: Option<String>,
     branch: Option<String>,
     path: Option<String>,
-    items: Option<Vec<String>>,
     auth: Option<String>,
     token_env: Option<String>,
     clean_api_keys: Option<bool>,
@@ -185,9 +184,6 @@ pub struct GitSyncConfig {
     pub branch: String,
     /// Optional subfolder inside the repository. None means repository root.
     pub path: Option<String>,
-    /// `items:` categories to sync; None means the legacy default (`chat`,
-    /// `api`, `system`), with API keys cleaned unless `clean_api_keys` is off.
-    pub items: Option<Vec<String>>,
     /// `auto`, `ssh`, `token`, or `helper`.
     pub auth: String,
     /// Environment variable holding the HTTPS token for `auth: token`.
@@ -206,7 +202,6 @@ impl Default for GitSyncConfig {
             remote: None,
             branch: "main".to_string(),
             path: None,
-            items: None,
             auth: "auto".to_string(),
             token_env: None,
             clean_api_keys: true,
@@ -218,21 +213,6 @@ impl Default for GitSyncConfig {
 impl GitSyncConfig {
     pub fn is_configured(&self) -> bool {
         self.remote.as_deref().is_some_and(|r| !r.trim().is_empty())
-    }
-
-    /// Effective scope; item selection is the same `items:` list as the
-    /// server provider. API keys are cleaned by default (`clean_api_keys`).
-    pub fn raw_scope(&self) -> crate::mirror::Scope {
-        match &self.items {
-            Some(items) => {
-                crate::mirror::Scope::parse(items).unwrap_or(crate::mirror::Scope::LEGACY)
-            }
-            None => crate::mirror::Scope::LEGACY,
-        }
-    }
-
-    pub fn effective_scope(&self) -> crate::mirror::Scope {
-        self.raw_scope()
     }
 }
 
@@ -632,7 +612,6 @@ impl FileConfig {
                     .path
                     .map(|p| p.trim().trim_matches('/').to_string())
                     .filter(|p| !p.is_empty()),
-                items: g.items,
                 auth: g.auth.unwrap_or_else(|| "auto".to_string()),
                 token_env: g.token_env,
                 clean_api_keys: g.clean_api_keys.unwrap_or(true),
@@ -757,7 +736,8 @@ sync:
   #   remote: git@github.com:you/tarpi-data.git
   #   branch: main
   #   # path: tarpi          # optional subfolder in the repository
-  #   # items: [chat, api, formatting, system, config, preset]
+  #   # Synced items come from `.item-settings` in the repository; set it with
+  #   # `tarpi git-sync --set-items chat,api,formatting,system,config,preset,command_hist`.
   #   # clean_api_keys: true strips api_key fields from api.yaml and
   #   # embeddings.yaml before they enter this repository; API keys stay local.
   #   # Set false to store raw API keys in the repository (risky).
@@ -1459,11 +1439,6 @@ fn validate(cfg: &FileConfig, yaml: &std::path::Path) -> Result<()> {
                 );
             }
         }
-        if let Some(items) = &g.items {
-            if let Err(e) = crate::mirror::Scope::parse(items) {
-                bail!("{}: sync.git.items: {}", yaml.display(), e);
-            }
-        }
         if !matches!(g.auth.as_str(), "auto" | "ssh" | "token" | "helper") {
             bail!(
                 "{}: sync.git.auth: expected auto, ssh, token or helper, got `{}`",
@@ -1726,7 +1701,6 @@ pub fn unknown_config_keys(text: &str) -> Vec<String> {
                 "remote",
                 "branch",
                 "path",
-                "items",
                 "auth",
                 "token_env",
                 "clean_api_keys",
@@ -2217,7 +2191,7 @@ mod tests {
     #[test]
     fn nested_sync_providers_use_selector_and_git_defaults() {
         let cfg = parse_text(
-            "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: https://github.com/me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    items: [chat, api, formatting, system, config, preset]\n    auth: token\n    token_env: MY_TOKEN\n    interval_secs: 0\n",
+            "sync:\n  use: git\n  server:\n    serve_url: 10.0.0.2:9000\n    serve_trust_all: true\n    encrypted: false\n    items: [chat, system]\n  git:\n    remote: https://github.com/me/tarpi-data.git\n    branch: data\n    path: /tarpi/data/\n    auth: token\n    token_env: MY_TOKEN\n    interval_secs: 0\n",
         )
         .unwrap();
         let s = cfg.sync();
@@ -2237,10 +2211,6 @@ mod tests {
         assert!(s.git.clean_api_keys, "clean_api_keys defaults true for git");
         assert!(s.clean_api_keys, "clean_api_keys defaults true for server");
         assert_eq!(s.git.interval_secs, 0);
-        assert!(
-            s.git.effective_scope().api,
-            "api is in the legacy items set"
-        );
         // Separate options for server and git.
         let cfg = parse_text(
             "sync:\n  server:\n    serve_trust_all: true\n    clean_api_keys: false\n  git:\n    remote: git@github.com:me/x.git\n    clean_api_keys: false\n",
@@ -2253,11 +2223,6 @@ mod tests {
         let cfg = parse_text("sync:\n  serve_url: x:1\n  clean_api_keys: false\n").unwrap();
         assert!(!cfg.sync().clean_api_keys);
         assert!(cfg.sync().git.clean_api_keys);
-        let cfg = parse_text("sync:\n  git:\n    remote: git@github.com:me/x.git\n").unwrap();
-        assert_eq!(
-            cfg.sync().git.effective_scope().names(),
-            vec!["chat", "api", "system"]
-        );
     }
 
     #[test]
@@ -2298,10 +2263,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("token_env"), "{err}");
-        let err = parse_text("sync:\n  git:\n    remote: x\n    items: [nope]\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("sync.git.items"), "{err}");
+        let err = format!(
+            "{:#}",
+            parse_text("sync:\n  git:\n    remote: x\n    items: [nope]\n").unwrap_err()
+        );
+        assert!(err.contains("`sync.git.items`"), "{err}");
         let err = format!("{:#}", parse_text("sync:\n  mystery: {}\n").unwrap_err());
         assert!(err.contains("unknown key `mystery`"), "{err}");
         let err = format!(
