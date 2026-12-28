@@ -104,10 +104,11 @@ impl App {
         }
     }
 
-    /// Without vim mode, Up / Down move the cursor in a multi-line draft like
-    /// in any text box; with one line they scroll the chat.
+    /// Up / Down move the cursor in a multi-line draft like in any text box
+    /// (also in vim INSERT mode); a single-line draft uses Up / Down for
+    /// history instead.
     pub(super) fn text_nav(&self) -> bool {
-        !self.chat_session.vim && self.ui.layout.input_rows.0 > 1
+        self.ui.layout.input_rows.0 > 1
     }
 
     pub(super) async fn on_key(&mut self, k: KeyEvent) {
@@ -511,6 +512,24 @@ mod tests {
         a.on_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
             .await;
         assert_eq!(a.chat_session.input.cursor, 6);
+    }
+
+    #[tokio::test]
+    async fn arrow_up_down_move_lines_in_vim_insert_mode() {
+        let mut a = app();
+        a.chat_session.vim = true;
+        a.chat_session.input.configure(true, vec!['q', 'q']);
+        a.chat_session.input.insert_str("aa\nbb\ncc");
+        a.chat_session.input.cursor = 0;
+        a.ui.layout.input_rows.0 = 3;
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.chat_session.input.cursor, 3);
+        assert_eq!(a.chat_session.input.mode, Mode::Insert);
+        a.on_key(key(KeyCode::Down)).await;
+        assert_eq!(a.chat_session.input.cursor, 6);
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.chat_session.input.cursor, 3);
+        assert_eq!(a.chat_session.input.mode, Mode::Insert);
     }
 
     #[tokio::test]
