@@ -907,6 +907,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn swipe_counters_stay_visible_on_previous_messages() {
+        let mut a = app();
+        let mut old = chat::assistant_message("Al", "older reply", "m", "t", "t");
+        chat::add_swipe(&mut old, "older alt", "m", "t", "t");
+        chat::set_swipe(&mut old, 0);
+        a.chat_session.chat.push_message(old);
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("User", "next"));
+        a.chat_session
+            .chat
+            .push_message(chat::assistant_message("Al", "newest", "m", "t", "t"));
+        let text = lines_text(&a.build_lines(80));
+        assert!(
+            text.contains("\u{2039}1/2\u{203a}"),
+            "older reply keeps its swipe counter: {text}"
+        );
+    }
+
+    #[tokio::test]
     async fn markup_modes_render_strip_and_raw_with_editing_raw() {
         use crate::markup::MarkupMode;
         let mut a = app();

@@ -272,8 +272,8 @@ These are the default keys. Each one can be changed under `keybinds:`, and `?` o
 | Ctrl+E (while editing) | Jump to the end of the line. |
 | Ctrl+S | While editing the chat's first message: also save the change to the card. See [Greetings and card save](#greetings-and-card-save). |
 | Click in the input box | Move the cursor there, including while editing a message. |
-| Click a message | Edit that message in the input box. Enter saves, Esc cancels, and your draft comes back. |
-| Left, Right | Previous or next swipe. Works only when the box is empty and nothing is being edited. In a new chat, before any message is sent, they switch between the card's alternate greetings. Right past the last swipe generates a new one. |
+| Click a message | Edit that message in the input box. Enter saves, Esc cancels, and your draft comes back. Clicking an older reply's `‹n/m›` counter flips that reply's saved swipes. |
+| Left, Right | Previous or next swipe of the last reply. Works only when the box is empty and nothing is being edited. In a new chat, before any message is sent, they switch between the card's alternate greetings. Right past the last swipe generates a new one. |
 | Ctrl+Left, Ctrl+Right | Previous or next summary branch, with an empty box. |
 | PgUp, PgDn, mouse wheel | Scroll the chat. Over the input box, the wheel scrolls only the box. Click the ↓ in the status row (or type) to jump to the newest message. |
 | Tab | Spelling suggestions for the marked word at the cursor, when `editor.spellcheck: true`. |
@@ -819,7 +819,7 @@ By default, matching uses a hashed bag of words, which works offline with no mod
 
 Each chat is a `.jsonl` file in `~/.config/tarpi/chats/<Name>/`, in a folder named after the character's file. The first line is a header, and each message follows on its own line. Unknown fields are kept. You can open, copy or back up a chat as plain text.
 
-A message's current text is stored in `mes`. Its swipes are stored in `tarpi_swipes` as differences from `mes`, with a hash of the base text. If you hand-edit `mes`, the hash makes tarpi discard outdated alternatives instead of rebuilding wrong text. Standard SillyTavern `swipes` arrays are still read on load.
+A message's current text is stored in `mes`. Its swipes are stored in `tarpi_swipes` as differences from `mes`, with a hash of the base text. If you hand-edit `mes`, the hash makes tarpi discard outdated alternatives instead of rebuilding wrong text. Standard SillyTavern `swipes` arrays are still read on load. Swipes belong to each message separately: older replies keep their alternatives and swipe position as new messages are added, so `/undo` back to an older reply shows and cycles the swipes it already had.
 
 Saving refuses to overwrite a file that another terminal has changed since it was loaded, which is recorded in `chat_metadata.integrity`. Reopen tarpi to load the newer version. A chat open on two devices behaves like two terminals sharing one file. Saving the stale copy is refused, and nothing is lost.
 
@@ -1096,7 +1096,7 @@ tarpi fits terminals as small as about 10 columns by 6 rows. Below that, it show
 **Phones (Termux).** tarpi detects Android.
 
 - **Tap a message** to edit it, the same as clicking on desktop.
-- **Tap the `‹2/3›` counter** in the last reply's header to change swipes. Tapping the left half goes to the previous swipe, and the right half goes to the next one.
+- **Tap the `‹2/3›` counter** in any reply's header to change that reply's swipes. Tapping the left half goes to the previous swipe, and the right half goes to the next one. Counters stay on older replies too, and `/undo` back to a reply shows its swipes again.
 - **Tap a text input** — the chat box, a text window, `/config`, `/summarize-prompt`, the `/search` or `/help` query line, the model picker filter, a card/form field or an `ask` answer — to open the keyboard. tarpi turns mouse reporting off for that moment, then back on. If the keyboard does not appear on the first tap, tap again.
 - Enter sends. For a new line, use Termux's extra-keys row: ALT then Enter, or CTRL then J. ESC on that row leaves INSERT mode, and so does typing the NORMAL-mode keys quickly.
 - Set `mouse.open_keyboard_on_tap: false` to stop tarpi turning off mouse reporting when you tap a text input.

@@ -401,6 +401,44 @@ impl App {
         );
     }
 
+    /// Flip the swipes of message `idx`. The last message keeps the normal
+    /// Left/Right behavior (including generating a new swipe at the end);
+    /// earlier messages cycle through their saved swipes in place.
+    pub(super) async fn swipe_message(&mut self, idx: usize, dir: i32) {
+        let len = self.chat_session.chat.messages().len();
+        if idx + 1 == len {
+            self.swipe(dir).await;
+            return;
+        }
+        if self.one_shot_blocks("swipes") {
+            return;
+        }
+        if self.is_generating() || self.chat_session.editing.is_some() || idx >= len {
+            return;
+        }
+        let Some(m) = self.chat_session.chat.message_mut(idx) else {
+            return;
+        };
+        if chat::is_user(m)
+            || chat::is_system(m)
+            || chat::is_tool_result(m)
+            || chat::has_tool_calls(m)
+        {
+            return;
+        }
+        let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));
+        if total <= 1 {
+            return;
+        }
+        let next = if dir < 0 {
+            (cur + total - 1) % total
+        } else {
+            (cur + 1) % total
+        };
+        chat::set_swipe(m, next);
+        self.save().await;
+    }
+
     /// Left / Right (empty input box): browse swipes of the last reply (or, while the greeting is the only message, the alternate greetings); going past the
     /// last one generates a new swipe (like the web UI).
     pub(super) async fn swipe(&mut self, dir: i32) {
@@ -512,5 +550,69 @@ mod tests {
             status.contains("first message of a branched chat"),
             "{status}"
         );
+    }
+
+    #[tokio::test]
+    async fn undo_preserves_previous_message_swipes() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-undo-swipes-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut old = chat::assistant_message("Al", "old", "m", "t", "t");
+        chat::add_swipe(&mut old, "old 2", "m", "t", "t");
+        chat::set_swipe(&mut old, 0);
+        let state = ChatState::from_parts(
+            "Al.png",
+            "Al",
+            "Al01",
+            chat::ChatMetadata::from(json!({})),
+            vec![
+                old,
+                chat::user_message("User", "next"),
+                chat::assistant_message("Al", "newer", "m", "t", "t"),
+            ],
+        );
+        let mut a = App::for_test(
+            json!({}),
+            Character {
+                name: "Al".into(),
+                avatar: "Al.png".into(),
+                ..Character::default()
+            },
+            state,
+        );
+        a.runtime
+            .services
+            .set_root(crate::config::StorageRoot::for_root(dir.clone()));
+        let path =
+            crate::chatstore::path_for_in(&a.runtime.services.root(), "Al.png", "Al01").unwrap();
+        a.runtime.chat_writer = a.runtime.services.writer_for(&path);
+        // An older message can be flipped directly while newer ones exist.
+        a.swipe_message(0, 1).await;
+        assert_eq!(chat::mes(&a.chat_session.chat.messages()[0]), "old 2");
+        assert_eq!(
+            chat::swipe_pos(&a.chat_session.chat.messages()[0]),
+            Some((1, 2))
+        );
+        // Undoing newer messages keeps the older reply and its swipes, on
+        // disk too.
+        a.undo(2).await;
+        let last = a.chat_session.chat.messages().last().unwrap();
+        assert_eq!(chat::mes(last), "old 2");
+        assert_eq!(chat::swipe_pos(last), Some((1, 2)));
+        let lines = crate::chatstore::load_async(&a.runtime.services, "Al.png", "Al01")
+            .await
+            .unwrap();
+        let reloaded = ChatState::from_lines("Al.png", "Al", "Al01", lines);
+        let reloaded_last = reloaded.messages().last().unwrap();
+        assert_eq!(chat::mes(reloaded_last), "old 2");
+        assert_eq!(chat::swipe_pos(reloaded_last), Some((1, 2)));
+        // The undo-restored last reply still cycles through both swipes.
+        a.swipe(-1).await;
+        let last = a.chat_session.chat.messages().last().unwrap();
+        assert_eq!(chat::mes(last), "old");
+        assert_eq!(chat::swipe_pos(last), Some((0, 2)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

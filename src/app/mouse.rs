@@ -463,10 +463,10 @@ impl App {
         action
     }
 
-    /// A click or tap at (`col`, `row`) in the message area: the ‹n/m› counter
-    /// on the last reply flips swipes (left half: previous, right half: next);
-    /// a thinking block collapses/expands; an inline picture opens full
-    /// screen; anywhere else on a message opens it for editing.
+    /// A click or tap at (`col`, `row`) in the message area: any reply's
+    /// ‹n/m› counter flips that message's swipes (left half: previous, right
+    /// half: next); a thinking block collapses/expands; an inline picture
+    /// opens full screen; anywhere else on a message opens it for editing.
     pub(super) async fn tap_message(&mut self, col: u16, row: u16) {
         // Clicking an inline picture opens it in the full-screen picture
         // viewer (the same window `/char-img` uses).
@@ -532,9 +532,13 @@ impl App {
                 }
             }
         }
-        if line == start && idx + 1 == self.chat_session.chat.messages().len() {
+        if line == start {
             let m = &self.chat_session.chat.messages()[idx];
-            if !chat::is_user(m) {
+            if !chat::is_user(m)
+                && !chat::is_system(m)
+                && !chat::is_tool_result(m)
+                && !chat::has_tool_calls(m)
+            {
                 if let Some((cur, total)) = chat::swipe_pos(m) {
                     if total > 1 {
                         let rel = col.saturating_sub(self.ui.layout.msg_text_x) as usize;
@@ -550,7 +554,8 @@ impl App {
                         let (from, to) = ui::swipe_zone(&name, cur, total, branch);
                         if rel >= from && rel < to {
                             let mid = (from + to) / 2;
-                            self.swipe(if rel < mid { -1 } else { 1 }).await;
+                            self.swipe_message(idx, if rel < mid { -1 } else { 1 })
+                                .await;
                             return;
                         }
                     }
@@ -588,5 +593,41 @@ mod tests {
         a.tap_message(1, 0).await;
         a.tap_message(1, 2).await;
         assert!(a.chat_session.editing.is_none());
+    }
+
+    #[tokio::test]
+    async fn tapping_an_older_replys_swipe_counter_flips_that_message() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-mouse-swipe-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = app();
+        a.chat_session.character.name = "Al".into();
+        let mut old = chat::assistant_message("Al", "old one", "m", "t", "t");
+        chat::add_swipe(&mut old, "old two", "m", "t", "t");
+        chat::set_swipe(&mut old, 0);
+        a.chat_session.chat.push_message(old);
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("User", "next"));
+        a.runtime
+            .services
+            .set_root(crate::config::StorageRoot::for_root(dir.clone()));
+        let path = crate::chatstore::path_for_in(&a.runtime.services.root(), "", "")
+            .unwrap_or_else(|_| dir.join("Al.jsonl"));
+        a.runtime.chat_writer = a.runtime.services.writer_for(&path);
+        a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 40, 10);
+        a.ui.layout.msg_text_x = 0;
+        a.ui.layout.view_start = 0;
+        a.ui.layout.line_map = vec![(0, 0, 2), (1, 2, 4)];
+        let (from, to) = ui::swipe_zone("Al", 0, 2, None);
+        a.tap_message(((from + to) / 2) as u16, 0).await;
+        assert_eq!(chat::mes(&a.chat_session.chat.messages()[0]), "old two");
+        assert_eq!(
+            chat::swipe_pos(&a.chat_session.chat.messages()[0]),
+            Some((1, 2))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
