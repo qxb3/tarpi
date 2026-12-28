@@ -533,6 +533,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn arrow_up_down_keep_column_across_short_lines_with_or_without_vim() {
+        for vim in [false, true] {
+            let mut a = app();
+            a.chat_session.vim = vim;
+            a.chat_session.input.configure(vim, vec!['q', 'q']);
+            a.chat_session.input.insert_str("abcdef\nx\nabcdef");
+            a.chat_session.input.cursor = 5;
+            a.ui.layout.input_rows.0 = 3;
+            a.ui.layout.input_w = 40;
+            a.on_key(key(KeyCode::Down)).await;
+            a.on_key(key(KeyCode::Down)).await;
+            assert_eq!(
+                a.chat_session.input.cursor, 14,
+                "vim={vim}: Down keeps column 5 on the long line after the short one"
+            );
+            a.on_key(key(KeyCode::Up)).await;
+            a.on_key(key(KeyCode::Up)).await;
+            assert_eq!(
+                a.chat_session.input.cursor, 5,
+                "vim={vim}: Up returns to column 5"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn shift_enter_adds_a_new_line_while_editing_a_message() {
         let mut a = app();
         a.chat_session

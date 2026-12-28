@@ -755,8 +755,7 @@ impl Tui {
 
 /// Up (`dir < 0`) / Down one display row in the story string window.
 fn multi_vertical(m: &mut MultiEdit, dir: i32) {
-    let cur = m.input.cursor.min(m.input.len_chars());
-    m.input.cursor = ui::vertical_target(&m.input.text, cur, m.w.max(1), dir);
+    m.input.move_vertical(dir, m.w.max(1));
 }
 
 /// Scroll a text window by `delta` display rows without moving the cursor.

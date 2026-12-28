@@ -2687,12 +2687,7 @@ impl SummarizePromptScreen {
                 KeyCode::Enter => match mode {
                     Mode::Insert => self.input.insert_char('\n'),
                     Mode::Normal => {
-                        self.input.cursor = crate::ui::vertical_target(
-                            &self.input.text,
-                            self.input.cursor,
-                            width,
-                            1,
-                        );
+                        self.input.move_vertical(1, width);
                     }
                     _ => {}
                 },
@@ -2703,33 +2698,21 @@ impl SummarizePromptScreen {
                 KeyCode::Left => self.input.left(),
                 KeyCode::Right => self.input.right(),
                 KeyCode::Up => {
-                    self.input.cursor =
-                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, -1);
+                    self.input.move_vertical(-1, width);
                 }
                 KeyCode::Down => {
-                    self.input.cursor =
-                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, 1);
+                    self.input.move_vertical(1, width);
                 }
                 KeyCode::Home => self.input.home(),
                 KeyCode::End => self.input.end(),
                 KeyCode::PageUp => {
                     for _ in 0..page {
-                        self.input.cursor = crate::ui::vertical_target(
-                            &self.input.text,
-                            self.input.cursor,
-                            width,
-                            -1,
-                        );
+                        self.input.move_vertical(-1, width);
                     }
                 }
                 KeyCode::PageDown => {
                     for _ in 0..page {
-                        self.input.cursor = crate::ui::vertical_target(
-                            &self.input.text,
-                            self.input.cursor,
-                            width,
-                            1,
-                        );
+                        self.input.move_vertical(1, width);
                     }
                 }
                 KeyCode::Tab if tab_spaces && !ctrl && !alt => {
@@ -3435,12 +3418,7 @@ impl ConfigScreen {
                         }
                     }
                     Mode::Normal => {
-                        self.input.cursor = crate::ui::vertical_target(
-                            &self.input.text,
-                            self.input.cursor,
-                            width,
-                            1,
-                        );
+                        self.input.move_vertical(1, width);
                     }
                     _ => {}
                 },
@@ -3451,33 +3429,21 @@ impl ConfigScreen {
                 KeyCode::Left => self.input.left(),
                 KeyCode::Right => self.input.right(),
                 KeyCode::Up => {
-                    self.input.cursor =
-                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, -1);
+                    self.input.move_vertical(-1, width);
                 }
                 KeyCode::Down => {
-                    self.input.cursor =
-                        crate::ui::vertical_target(&self.input.text, self.input.cursor, width, 1);
+                    self.input.move_vertical(1, width);
                 }
                 KeyCode::Home => self.input.home(),
                 KeyCode::End => self.input.end(),
                 KeyCode::PageUp => {
                     for _ in 0..page {
-                        self.input.cursor = crate::ui::vertical_target(
-                            &self.input.text,
-                            self.input.cursor,
-                            width,
-                            -1,
-                        );
+                        self.input.move_vertical(-1, width);
                     }
                 }
                 KeyCode::PageDown => {
                     for _ in 0..page {
-                        self.input.cursor = crate::ui::vertical_target(
-                            &self.input.text,
-                            self.input.cursor,
-                            width,
-                            1,
-                        );
+                        self.input.move_vertical(1, width);
                     }
                 }
                 KeyCode::Tab if tab_spaces && !ctrl && !alt => {

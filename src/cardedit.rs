@@ -747,7 +747,7 @@ impl CardModal {
         let cur = self.input.cursor.min(self.input.len_chars());
         let (_, (row, col), _) = ui::layout_input(&self.input.text, cur, w);
         if row > 0 {
-            self.input.cursor = ui::vertical_target(&self.input.text, cur, w, -1);
+            self.input.move_vertical(-1, w);
         } else if let Some(p) = self.step_field(-1) {
             let t = self.fields[p].text.clone();
             let (lines, _, _) = ui::layout_input(&t, 0, w);
@@ -765,7 +765,7 @@ impl CardModal {
         let cur = self.input.cursor.min(self.input.len_chars());
         let (lines, (row, col), _) = ui::layout_input(&self.input.text, cur, w);
         if row + 1 < lines.len() {
-            self.input.cursor = ui::vertical_target(&self.input.text, cur, w, 1);
+            self.input.move_vertical(1, w);
         } else if let Some(n) = self.step_field(1) {
             let t = self.fields[n].text.clone();
             let c = ui::index_at(&t, w, 0, col);

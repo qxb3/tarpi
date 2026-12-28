@@ -1,6 +1,6 @@
 //! Keyboard handling for the chat input and editor when no modal is on top.
 
-use super::{cmds, ui, App, Comp, Effect, KeyCode, KeyEvent, KeyModifiers, Mode};
+use super::{cmds, App, Comp, Effect, KeyCode, KeyEvent, KeyModifiers, Mode};
 use crate::keybinds::Action;
 
 impl App {
@@ -266,12 +266,9 @@ impl App {
                 || self.text_nav()
                 || matches!(mode, Mode::Normal | Mode::Visual))
         {
-            self.chat_session.input.cursor = ui::vertical_target(
-                &self.chat_session.input.text,
-                self.chat_session.input.cursor,
-                self.ui.layout.input_w,
-                -1,
-            );
+            self.chat_session
+                .input
+                .move_vertical(-1, self.ui.layout.input_w);
             self.chat_session.input.clamp_normal();
             return;
         }
@@ -280,12 +277,9 @@ impl App {
                 || self.text_nav()
                 || matches!(mode, Mode::Normal | Mode::Visual))
         {
-            self.chat_session.input.cursor = ui::vertical_target(
-                &self.chat_session.input.text,
-                self.chat_session.input.cursor,
-                self.ui.layout.input_w,
-                1,
-            );
+            self.chat_session
+                .input
+                .move_vertical(1, self.ui.layout.input_w);
             self.chat_session.input.clamp_normal();
             return;
         }

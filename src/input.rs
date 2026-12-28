@@ -112,6 +112,10 @@ pub struct Input {
     /// COMMAND mode started from VISUAL mode: first and last selected line
     /// (0-based), what `'<` and `'>` stand for.
     cmd_marks: Option<(usize, usize)>,
+    /// Vim's `curswant`: cursor, desired column, width, text length and
+    /// whether the column is logical-line based, remembered across consecutive
+    /// vertical moves so a short line does not lose the horizontal goal.
+    vertical_goal: Option<(usize, usize, usize, usize, bool)>,
 }
 
 // ------------------------------------------------------------ char helpers
@@ -146,10 +150,9 @@ fn line_end(ch: &[char], i: usize) -> usize {
 /// The cursor one line (not one display row) up (`dir < 0`) or down, at the
 /// same offset in that line or at its last char when it is shorter. It stays
 /// where it is on the first / last line.
-fn line_vertical(ch: &[char], cursor: usize, dir: i32) -> usize {
+fn line_vertical_at(ch: &[char], cursor: usize, dir: i32, col: usize) -> usize {
     let cur = cursor.min(ch.len());
     let ls = line_start(ch, cur);
-    let col = cur - ls;
     let (ts, te) = if dir < 0 {
         if ls == 0 {
             return cur;
@@ -851,6 +854,7 @@ impl Input {
 
     pub fn insert_char(&mut self, c: char) {
         self.mouse_from = None;
+        self.vertical_goal = None;
         self.guard_edit();
         let b = self.byte_idx(self.cursor);
         self.text.insert(b, c);
@@ -859,6 +863,7 @@ impl Input {
 
     pub fn insert_str(&mut self, s: &str) {
         self.mouse_from = None;
+        self.vertical_goal = None;
         // Terminals paste line breaks as CR or CRLF; the box keeps them as
         // `\n` (the only control character it holds).
         let s: String = s
@@ -875,6 +880,7 @@ impl Input {
 
     pub fn backspace(&mut self) {
         self.mouse_from = None;
+        self.vertical_goal = None;
         if self.cursor == 0 {
             return;
         }
@@ -909,6 +915,7 @@ impl Input {
 
     pub fn delete(&mut self) {
         self.mouse_from = None;
+        self.vertical_goal = None;
         if self.cursor >= self.len_chars() {
             return;
         }
@@ -919,10 +926,12 @@ impl Input {
     }
 
     pub fn left(&mut self) {
+        self.vertical_goal = None;
         self.cursor = self.cursor.saturating_sub(1);
     }
 
     pub fn right(&mut self) {
+        self.vertical_goal = None;
         if self.cursor < self.len_chars() {
             self.cursor += 1;
         }
@@ -930,6 +939,7 @@ impl Input {
 
     /// Start of the current line.
     pub fn home(&mut self) {
+        self.vertical_goal = None;
         let chars: Vec<char> = self.text.chars().collect();
         let mut i = self.cursor.min(chars.len());
         while i > 0 && chars[i - 1] != '\n' {
@@ -940,6 +950,7 @@ impl Input {
 
     /// End of the current line.
     pub fn end(&mut self) {
+        self.vertical_goal = None;
         let chars: Vec<char> = self.text.chars().collect();
         let mut i = self.cursor.min(chars.len());
         while i < chars.len() && chars[i] != '\n' {
@@ -950,6 +961,7 @@ impl Input {
 
     pub fn delete_word_back(&mut self) {
         self.mouse_from = None;
+        self.vertical_goal = None;
         let chars: Vec<char> = self.text.chars().collect();
         let mut i = self.cursor.min(chars.len());
         while i > 0 && chars[i - 1].is_whitespace() {
@@ -971,6 +983,7 @@ impl Input {
     pub fn clear(&mut self) {
         self.mouse_from = None;
         self.mouse_press = None;
+        self.vertical_goal = None;
         self.text.clear();
         self.cursor = 0;
     }
@@ -1160,6 +1173,7 @@ impl Input {
     /// quickly removes the keys again and switches to NORMAL mode.
     pub fn type_char(&mut self, c: char) {
         // Never swallow a key that is part of the NORMAL-mode sequence.
+        self.vertical_goal = None;
         let is_seq_key = !self.vim_off && self.normal_keys.contains(&c);
         if self.autopair && !is_seq_key && self.try_autopair(c) {
             self.seq_hits = 0;
@@ -1312,6 +1326,33 @@ impl Input {
         }
     }
 
+    fn remember_vertical_col(&self, width: usize, logical: bool) -> Option<usize> {
+        let len = self.len_chars();
+        match self.vertical_goal {
+            Some((at, col, w, l, kind))
+                if at == self.cursor && w == width && l == len && kind == logical =>
+            {
+                Some(col)
+            }
+            _ => None,
+        }
+    }
+
+    /// Move one display row up (`dir < 0`) or down, remembering the desired
+    /// horizontal column across consecutive vertical moves (vim's `curswant`).
+    /// Moving through a shorter line clamps the cursor there, but the next
+    /// move returns to the remembered column when a longer line allows it.
+    pub fn move_vertical(&mut self, dir: i32, width: usize) -> usize {
+        let width = width.max(1);
+        let len = self.len_chars();
+        let col = self
+            .remember_vertical_col(width, false)
+            .unwrap_or_else(|| crate::ui::cursor_col(&self.text, self.cursor, width));
+        self.cursor = crate::ui::vertical_target_at(&self.text, self.cursor, width, dir, col);
+        self.vertical_goal = Some((self.cursor, col, width, len, false));
+        self.cursor
+    }
+
     /// Cursor one word left / right (Alt+Left / Alt+Right).
     pub fn word_left(&mut self, width: usize) {
         self.motion('b', 1, width, false);
@@ -1367,15 +1408,26 @@ impl Input {
         }
         // Allocation-free version of the old char-vector clamp (this runs
         // on every NORMAL/VISUAL key and every mouse-drag event).
+        let before = self.cursor;
         let len = self.len_chars();
         if len == 0 {
             self.cursor = 0;
+            if let Some((at, ..)) = self.vertical_goal.as_mut() {
+                if *at == before {
+                    *at = 0;
+                }
+            }
             return;
         }
         if self.cursor > len {
             self.cursor = len;
         }
         if self.cursor == len && self.char_at(len - 1) == Some('\n') {
+            if let Some((at, ..)) = self.vertical_goal.as_mut() {
+                if *at == before {
+                    *at = self.cursor;
+                }
+            }
             return;
         }
         if self.cursor >= len {
@@ -1386,6 +1438,13 @@ impl Input {
             && self.char_at(self.cursor - 1) != Some('\n')
         {
             self.cursor -= 1;
+        }
+        // A vertical move may have aimed at the newline spot of a short line;
+        // keep the remembered column attached to the clamped character.
+        if let Some((at, ..)) = self.vertical_goal.as_mut() {
+            if *at == before {
+                *at = self.cursor;
+            }
         }
     }
 
@@ -1572,6 +1631,9 @@ impl Input {
         let ch = self.chars();
         let len = ch.len();
         let cur = self.cursor.min(len);
+        if !matches!(c, 'j' | 'k') {
+            self.vertical_goal = None;
+        }
         match c {
             'h' => {
                 for _ in 0..n {
@@ -1593,14 +1655,30 @@ impl Input {
                 // when a count was typed: `11j` travels 11 *lines* — the
                 // distances the line gutter shows — however many rows a
                 // long line wraps over. A bare `j`/`k` follows wrapped
-                // display rows, like the arrow keys.
+                // display rows, like the arrow keys. Both keep the desired
+                // horizontal column across short lines like vim's `curswant`.
                 let whole_lines = counted || (self.mode == Mode::Visual && self.vis_line);
-                for _ in 0..n {
-                    self.cursor = if whole_lines {
-                        line_vertical(&ch, self.cursor, dir)
-                    } else {
-                        crate::ui::vertical_target(&self.text, self.cursor, width, dir)
-                    };
+                let width = width.max(1);
+                if whole_lines {
+                    let col = self
+                        .remember_vertical_col(width, true)
+                        .unwrap_or_else(|| cur.saturating_sub(line_start(&ch, cur)));
+                    let mut cursor = cur;
+                    for _ in 0..n {
+                        cursor = line_vertical_at(&ch, cursor, dir, col);
+                    }
+                    self.cursor = cursor;
+                    self.vertical_goal = Some((cursor, col, width, len, true));
+                } else {
+                    let col = self
+                        .remember_vertical_col(width, false)
+                        .unwrap_or_else(|| crate::ui::cursor_col(&self.text, cur, width));
+                    let mut cursor = cur;
+                    for _ in 0..n {
+                        cursor = crate::ui::vertical_target_at(&self.text, cursor, width, dir, col);
+                    }
+                    self.cursor = cursor;
+                    self.vertical_goal = Some((cursor, col, width, len, false));
                 }
             }
             'w' | 'W' => {
@@ -2513,11 +2591,11 @@ impl Input {
     pub fn move_rows(&mut self, dir: i32, rows: usize, width: usize) -> usize {
         let mut moved = 0;
         for _ in 0..rows {
-            let (lines, (row, _), _) = crate::ui::layout_input(&self.text, self.cursor, width);
-            if (dir < 0 && row == 0) || (dir > 0 && row + 1 >= lines.len()) {
+            let before = self.cursor;
+            self.move_vertical(dir, width);
+            if self.cursor == before {
                 break;
             }
-            self.cursor = crate::ui::vertical_target(&self.text, self.cursor, width, dir);
             moved += 1;
         }
         self.pending = None;
@@ -3090,6 +3168,59 @@ mod tests {
         i.normal_key('2', 10);
         i.normal_key('j', 10);
         assert_eq!(i.cursor, 29, "visual `2j` reaches the third line");
+    }
+
+    #[test]
+    fn vertical_moves_remember_the_desired_column_across_short_lines() {
+        let mut i = Input::default();
+        i.insert_str("abcdef\nx\nabcdef");
+        i.cursor = 5; // before the last char of the first long line
+        i.move_vertical(1, 40);
+        i.move_vertical(1, 40);
+        assert_eq!(
+            i.cursor, 14,
+            "the second line is short but the third keeps column 5"
+        );
+        i.move_vertical(-1, 40);
+        i.move_vertical(-1, 40);
+        assert_eq!(i.cursor, 5, "going back returns to the original column");
+        // A horizontal move resets the remembered column.
+        i.move_vertical(1, 40);
+        i.move_vertical(1, 40);
+        i.left(); // now at column 4 on the long line
+        i.move_vertical(-1, 40);
+        i.move_vertical(-1, 40);
+        assert_eq!(
+            i.cursor, 4,
+            "left resets the goal to the long line's new column, not the old column 5"
+        );
+        // At the edges the cursor stays put instead of jumping to 0/end.
+        i.cursor = 1;
+        i.move_vertical(-1, 40);
+        assert_eq!(i.cursor, 1, "Up on the first line stays put");
+        i.cursor = 12;
+        i.move_vertical(1, 40);
+        assert_eq!(i.cursor, 12, "Down on the last line stays put");
+    }
+
+    #[test]
+    fn vim_j_and_k_keep_desired_column_across_short_lines() {
+        let mut i = vim("abcdef\nx\nabcdef");
+        i.cursor = 5;
+        i.normal_key('j', 40);
+        i.normal_key('j', 40);
+        assert_eq!(i.cursor, 14, "j keeps column 5 across the short line");
+        i.normal_key('k', 40);
+        i.normal_key('k', 40);
+        assert_eq!(i.cursor, 5, "k returns to the original column");
+        // Counted j/k (logical lines) use the same remembered column.
+        i.cursor = 5;
+        i.normal_key('2', 40);
+        i.normal_key('j', 40);
+        assert_eq!(i.cursor, 14, "2j reaches the third line at column 5");
+        i.normal_key('2', 40);
+        i.normal_key('k', 40);
+        assert_eq!(i.cursor, 5, "2k returns to column 5");
     }
 
     #[test]

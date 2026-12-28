@@ -267,18 +267,26 @@ fn row_wrapped(starts: &[usize], lens: &[usize], row: usize) -> bool {
     row + 1 < starts.len() && starts[row + 1] == starts[row] + lens[row]
 }
 
+/// The cursor's column in the wrapped input box (display cells from row start).
+pub fn cursor_col(text: &str, cursor: usize, width: usize) -> usize {
+    row_spans(text, cursor, width).2 .1
+}
+
 /// New cursor (char index) after pressing Up (`dir < 0`) or Down in the
-/// wrapped input box, keeping the on-screen column.
-pub fn vertical_target(text: &str, cursor: usize, width: usize, dir: i32) -> usize {
-    let (starts, lens, (row, col), total) = row_spans(text, cursor, width);
+/// wrapped input box, aiming at `col` (the remembered horizontal goal) rather
+/// than the cursor's current clamped column. At the first/last row the cursor
+/// stays put, as in vim.
+pub fn vertical_target_at(text: &str, cursor: usize, width: usize, dir: i32, col: usize) -> usize {
+    let (starts, lens, (row, _), total) = row_spans(text, cursor, width);
+    let col = col.min(width.max(1).saturating_sub(1));
     let target = if dir < 0 {
         if row == 0 {
-            return 0;
+            return cursor.min(total);
         }
         row - 1
     } else {
         if row + 1 >= starts.len() {
-            return total;
+            return cursor.min(total);
         }
         row + 1
     };
@@ -290,6 +298,13 @@ pub fn vertical_target(text: &str, cursor: usize, width: usize, dir: i32) -> usi
         row_wrapped(&starts, &lens, target),
         true,
     )
+}
+
+/// New cursor (char index) after pressing Up (`dir < 0`) or Down in the
+/// wrapped input box, keeping the on-screen column.
+pub fn vertical_target(text: &str, cursor: usize, width: usize, dir: i32) -> usize {
+    let col = cursor_col(text, cursor, width);
+    vertical_target_at(text, cursor, width, dir, col)
 }
 
 /// Char index of the spot a mouse click landed on in the wrapped input box.
@@ -547,12 +562,12 @@ mod tests {
         let total = text.chars().count();
         let target = if dir < 0 {
             if row == 0 {
-                return 0;
+                return cursor.min(total);
             }
             row - 1
         } else {
             if row + 1 >= lines.len() {
-                return total;
+                return cursor.min(total);
             }
             row + 1
         };
