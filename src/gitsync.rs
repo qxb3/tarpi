@@ -555,10 +555,50 @@ fn git_timeout(args: &[&str]) -> Duration {
     }
 }
 
+/// Stop a git child and everything it spawned (ssh, remote helpers). On Unix
+/// the child is placed in its own process group, so signalling `-pid` reaches
+/// grandchildren that would otherwise keep inherited pipes open and outlive a
+/// cancelled/timed-out round. Sends SIGTERM first so git can clean its lock
+/// files, then SIGKILL after a short grace period.
+fn stop_child(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+            libc::kill(pid, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => break,
+            }
+        }
+        // The group id remains reserved while any grandchild is alive; if the
+        // whole group is already gone this is a harmless ESRCH.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+        if !exited {
+            let _ = child.kill();
+        }
+    }
+    if cfg!(not(unix)) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
 /// Spawn reader threads draining stdout/stderr (so a large batch — many
 /// `cat-file` blobs out, many `hash-object` paths in — cannot deadlock on
 /// full pipes), feed any stdin from a thread, and wait with a deadline:
-/// on expiry the child is killed and a timeout error returns.
+/// on expiry the child tree is stopped and a timeout error returns.
 fn wait_child_timeout(
     mut child: Child,
     input: Option<&[u8]>,
@@ -589,29 +629,34 @@ fn wait_child_timeout(
             Ok(Some(s)) => break s,
             Ok(None) => {
                 if cancel.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_child(&mut child);
                     bail!("git {what} cancelled");
                 }
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_child(&mut child);
                     bail!("git {what} timed out after {}s", timeout.as_secs());
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
-            Err(e) => return Err(e).with_context(|| format!("waiting for git {what}")),
+            Err(e) => {
+                stop_child(&mut child);
+                return Err(e).with_context(|| format!("waiting for git {what}"));
+            }
         }
     };
-    // The child is gone; its pipes drain at once unless a grandchild
-    // (e.g. ssh) inherited a descriptor — bound that wait too.
-    let grace = Duration::from_secs(5);
-    let stdout = stdout_rx
-        .and_then(|rx| rx.recv_timeout(grace).ok())
-        .unwrap_or_default();
-    let stderr = stderr_rx
-        .and_then(|rx| rx.recv_timeout(grace).ok())
-        .unwrap_or_default();
+    // The child tree is gone; its pipes drain at once unless a grandchild
+    // (e.g. ssh) inherited a descriptor — bound the total wait for both
+    // streams, not each one separately.
+    let grace = Instant::now() + Duration::from_secs(5);
+    let recv = |rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>| {
+        rx.and_then(|rx| {
+            let remaining = grace.saturating_duration_since(Instant::now());
+            rx.recv_timeout(remaining).ok()
+        })
+        .unwrap_or_default()
+    };
+    let stdout = recv(stdout_rx);
+    let stderr = recv(stderr_rx);
     Ok(Output {
         status,
         stdout,
@@ -763,6 +808,24 @@ impl GitClient {
 
     fn command(&self, args: &[&str], cwd: &Path, extra_env: &[(&str, &str)]) -> Command {
         let mut c = Command::new("git");
+        // Parent git environment variables (for example when tarpi is
+        // launched from a git hook, IDE terminal or test) would override the
+        // private bare cache, its index or its object store. Always remove
+        // them; our own --git-dir / GIT_INDEX_FILE / GIT_* below are explicit.
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
+            "GIT_PREFIX",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+        ] {
+            c.env_remove(key);
+        }
         // Point hooks at a folder that is never created: works on every
         // platform (unlike /dev/null, which does not exist on Windows).
         let no_hooks = self.cache_dir.join("hooks-disabled");
@@ -779,6 +842,13 @@ impl GitClient {
             .arg(&self.repo)
             .args(args)
             .current_dir(cwd);
+        // Keep the git process and its children (ssh/remote helpers) in one
+        // process group so a cancellation or timeout can stop all of them.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
         for (k, v) in &self.env {
             c.env(k, v);
         }
@@ -850,6 +920,61 @@ impl GitClient {
         write_atomic(&path, &bytes, None)?;
         self.saved_state = Some(bytes);
         Ok(())
+    }
+
+    /// Remove leftovers a killed/cancelled git child can leave in the private
+    /// cache: stale `.lock` files (which otherwise make every later fetch or
+    /// update-index fail with "File exists" forever) and temporary indexes
+    /// from an interrupted commit build. Called under the sync round lock.
+    fn clean_stale_git_state(&self) {
+        if let Ok(rd) = std::fs::read_dir(&self.cache_dir) {
+            for e in rd.flatten() {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("index.tarpi") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        fn remove_locks(dir: &Path, depth: usize) {
+            if depth > 8 {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let path = e.path();
+                let Ok(ft) = e.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() {
+                    remove_locks(&path, depth + 1);
+                } else if ft.is_file() && e.file_name().to_string_lossy().ends_with(".lock") {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        remove_locks(&self.repo, 0);
+        if let Ok(rd) = std::fs::read_dir(self.repo.join("objects").join("pack")) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with("tmp_") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+
+    /// Point the cache's remote-tracking ref at a commit we just pushed, so
+    /// the commit stays reachable (and never depends on `remote_commit` in
+    /// state JSON alone) and the next fast path has an accurate local ref.
+    fn update_remote_ref(&self, commit: &str) {
+        let _ = self.exec_ok(
+            &["update-ref", &self.remote_ref(), commit],
+            &self.root,
+            None,
+            &[],
+        );
     }
 
     /// The OID stored in the cache's loose ref, without spawning `git rev-parse`
@@ -1111,6 +1236,8 @@ impl GitClient {
     /// used when preparing a fresh `connect` copy (empty remote → seed from
     /// local; otherwise the remote data wins).
     fn remote_has_scoped_files(&mut self) -> Result<bool> {
+        let _lock = SyncLock::acquire(&self.lock_path)?;
+        self.clean_stale_git_state();
         let scope_names: Vec<String> = self.scope.names().into_iter().map(str::to_string).collect();
         let Some(head) = self.fetch_head(&scope_names)? else {
             return Ok(false);
@@ -1157,36 +1284,72 @@ impl GitClient {
                 input.push_str(&e.path);
                 input.push('\n');
             }
-            let out = self.exec_ok(
+            let batch_oids = match self.exec(
                 &["hash-object", "-w", "--stdin-paths"],
                 &self.root,
                 Some(input.as_bytes()),
                 &[],
-            )?;
-            let oids: Vec<&str> = std::str::from_utf8(&out)
-                .context("git hash-object output not UTF-8")?
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect();
-            if oids.len() != batch.len() {
-                bail!(
-                    "git hash-object returned {} ids for {} files",
-                    oids.len(),
-                    batch.len()
-                );
-            }
-            for (e, oid) in batch.iter().zip(oids) {
-                new_blobs.insert(
-                    e.path.clone(),
-                    BlobCache {
-                        size: e.size,
-                        mtime: e.mtime,
-                        fnv: e.hash.clone(),
-                        blob: oid.to_string(),
-                        cleaned: false,
-                    },
-                );
+            ) {
+                Ok(out) if out.status.success() => std::str::from_utf8(&out.stdout)
+                    .ok()
+                    .map(|text| {
+                        text.lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|oids| oids.len() == batch.len()),
+                // A file vanished or became unreadable between the scan and
+                // this batch, or git printed fewer ids. Try each path on its
+                // own so one transient file never fails the whole round.
+                Ok(_) => None,
+                Err(e) => return Err(e),
+            };
+            if let Some(oids) = batch_oids {
+                for (e, oid) in batch.iter().zip(oids) {
+                    new_blobs.insert(
+                        e.path.clone(),
+                        BlobCache {
+                            size: e.size,
+                            mtime: e.mtime,
+                            fnv: e.hash.clone(),
+                            blob: oid,
+                            cleaned: false,
+                        },
+                    );
+                }
+            } else {
+                for e in &batch {
+                    let path = to_fs(&self.root, &e.path);
+                    let bytes = match std::fs::read(&path) {
+                        Ok(b) => b,
+                        Err(_) => {
+                            skip.push(e.path.clone());
+                            continue;
+                        }
+                    };
+                    let out = self.exec_ok(
+                        &["hash-object", "-w", "--stdin"],
+                        &self.root,
+                        Some(&bytes),
+                        &[],
+                    )?;
+                    let oid = String::from_utf8_lossy(&out).trim().to_string();
+                    let (size, mtime) = std::fs::metadata(&path)
+                        .map(|m| (m.len(), mtime_ms(&m)))
+                        .unwrap_or((bytes.len() as u64, e.mtime));
+                    new_blobs.insert(
+                        e.path.clone(),
+                        BlobCache {
+                            size,
+                            mtime,
+                            fnv: hash_bytes(&bytes),
+                            blob: oid,
+                            cleaned: false,
+                        },
+                    );
+                }
             }
         }
         for e in singles {
@@ -1204,7 +1367,7 @@ impl GitClient {
             } else if cleaned {
                 clean_api_keys_bytes(&bytes)
             } else {
-                bytes
+                bytes.clone()
             };
             let out = self.exec_ok(
                 &["hash-object", "-w", "--stdin"],
@@ -1213,12 +1376,15 @@ impl GitClient {
                 &[],
             )?;
             let oid = String::from_utf8_lossy(&out).trim().to_string();
+            let (size, mtime) = std::fs::metadata(&path)
+                .map(|m| (m.len(), mtime_ms(&m)))
+                .unwrap_or((bytes.len() as u64, e.mtime));
             new_blobs.insert(
                 e.path.clone(),
                 BlobCache {
-                    size: e.size,
-                    mtime: e.mtime,
-                    fnv: e.hash.clone(),
+                    size,
+                    mtime,
+                    fnv: hash_bytes(&bytes),
                     blob: oid,
                     cleaned,
                 },
@@ -1233,8 +1399,8 @@ impl GitClient {
                     e.path.clone(),
                     Entry {
                         path: e.path.clone(),
-                        size: e.size,
-                        mtime: e.mtime,
+                        size: c.size,
+                        mtime: c.mtime,
                         hash: c.blob.clone(),
                     },
                 );
@@ -1341,72 +1507,90 @@ impl GitClient {
     }
 
     fn build_commit(&self, head: Option<&str>, ops: &[TreeOp]) -> Result<String> {
-        let index = self.cache_dir.join("index.tarpi");
-        let _ = std::fs::remove_file(&index);
+        // A distinct index path per build cannot collide with a stale index
+        // or lock left by a killed/cancelled previous round.
+        let index = self
+            .cache_dir
+            .join(format!("index.tarpi-{}", uuid::Uuid::new_v4().simple()));
+        let index_lock = self.cache_dir.join(format!(
+            "{}.lock",
+            index
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("index")
+        ));
         let index_str = index.to_string_lossy().to_string();
         let extra = [("GIT_INDEX_FILE", index_str.as_str())];
-        match head {
-            Some(h) => {
-                self.exec_ok(&["read-tree", h], &self.root, None, &extra)?;
-            }
-            None => {
-                self.exec_ok(&["read-tree", "--empty"], &self.root, None, &extra)?;
-            }
-        }
-        for op in ops {
-            match op {
-                TreeOp::Put { rel, oid } => {
-                    let full = self.full_repo_path(rel);
-                    let cacheinfo = format!("100644,{oid},{full}");
-                    self.exec_ok(
-                        &["update-index", "--add", "--cacheinfo", &cacheinfo],
-                        &self.root,
-                        None,
-                        &extra,
-                    )?;
+        let result = (|| -> Result<String> {
+            match head {
+                Some(h) => {
+                    self.exec_ok(&["read-tree", h], &self.root, None, &extra)?;
                 }
-                TreeOp::Delete { rel } => {
-                    let full = self.full_repo_path(rel);
-                    // `update-index --force-remove` refuses to run in a bare
-                    // repository ("must be run in a work tree"); the index-info
-                    // form removes the path without needing one.
-                    let zero = "0".repeat(40);
-                    let input = format!("0 {zero}\t{full}\n");
-                    self.exec_ok(
-                        &["update-index", "--index-info"],
-                        &self.root,
-                        Some(input.as_bytes()),
-                        &extra,
-                    )?;
+                None => {
+                    self.exec_ok(&["read-tree", "--empty"], &self.root, None, &extra)?;
                 }
             }
-        }
-        let tree_out = self.exec_ok(&["write-tree"], &self.root, None, &extra)?;
+            let zero_len = head
+                .map(str::len)
+                .filter(|n| matches!(n, 40 | 64))
+                .unwrap_or(40);
+            for op in ops {
+                match op {
+                    TreeOp::Put { rel, oid } => {
+                        let full = self.full_repo_path(rel);
+                        let cacheinfo = format!("100644,{oid},{full}");
+                        self.exec_ok(
+                            &["update-index", "--add", "--cacheinfo", &cacheinfo],
+                            &self.root,
+                            None,
+                            &extra,
+                        )?;
+                    }
+                    TreeOp::Delete { rel } => {
+                        let full = self.full_repo_path(rel);
+                        // `update-index --force-remove` refuses to run in a bare
+                        // repository ("must be run in a work tree"); the index-info
+                        // form removes the path without needing one.
+                        let zero = "0".repeat(zero_len);
+                        let input = format!("0 {zero}\t{full}\n");
+                        self.exec_ok(
+                            &["update-index", "--index-info"],
+                            &self.root,
+                            Some(input.as_bytes()),
+                            &extra,
+                        )?;
+                    }
+                }
+            }
+            let tree_out = self.exec_ok(&["write-tree"], &self.root, None, &extra)?;
+            let tree = String::from_utf8_lossy(&tree_out).trim().to_string();
+            if tree.is_empty() {
+                bail!("git write-tree returned no tree");
+            }
+            let message = format!("tarpi sync: {} file(s)", ops.len());
+            let ident = [
+                ("GIT_AUTHOR_NAME", "tarpi"),
+                ("GIT_AUTHOR_EMAIL", "tarpi@localhost"),
+                ("GIT_COMMITTER_NAME", "tarpi"),
+                ("GIT_COMMITTER_EMAIL", "tarpi@localhost"),
+            ];
+            let mut args: Vec<&str> = vec!["commit-tree", &tree];
+            if let Some(h) = head {
+                args.push("-p");
+                args.push(h);
+            }
+            args.push("-m");
+            args.push(&message);
+            let out = self.exec_ok(&args, &self.root, None, &ident)?;
+            let commit = String::from_utf8_lossy(&out).trim().to_string();
+            if commit.is_empty() {
+                bail!("git commit-tree returned no commit");
+            }
+            Ok(commit)
+        })();
         let _ = std::fs::remove_file(&index);
-        let tree = String::from_utf8_lossy(&tree_out).trim().to_string();
-        if tree.is_empty() {
-            bail!("git write-tree returned no tree");
-        }
-        let message = format!("tarpi sync: {} file(s)", ops.len());
-        let ident = [
-            ("GIT_AUTHOR_NAME", "tarpi"),
-            ("GIT_AUTHOR_EMAIL", "tarpi@localhost"),
-            ("GIT_COMMITTER_NAME", "tarpi"),
-            ("GIT_COMMITTER_EMAIL", "tarpi@localhost"),
-        ];
-        let mut args: Vec<&str> = vec!["commit-tree", &tree];
-        if let Some(h) = head {
-            args.push("-p");
-            args.push(h);
-        }
-        args.push("-m");
-        args.push(&message);
-        let out = self.exec_ok(&args, &self.root, None, &ident)?;
-        let commit = String::from_utf8_lossy(&out).trim().to_string();
-        if commit.is_empty() {
-            bail!("git commit-tree returned no commit");
-        }
-        Ok(commit)
+        let _ = std::fs::remove_file(&index_lock);
+        result
     }
 
     fn push_commit(&self, commit: &str) -> Result<std::result::Result<(), String>> {
@@ -1477,6 +1661,7 @@ impl GitClient {
             return Ok(Stats::default());
         }
         let _lock = SyncLock::acquire(&self.lock_path)?;
+        self.clean_stale_git_state();
         let mut total = Stats::default();
         for _ in 0..3 {
             match self.round(mode) {
@@ -1786,6 +1971,7 @@ impl GitClient {
         }
         self.state.base = base_all;
         self.state.remote_commit = Some(commit.clone());
+        self.update_remote_ref(&commit);
         let commit_time_ms = self.head_commit_ms(&commit);
         let mut cache = self
             .state
@@ -1815,6 +2001,7 @@ impl GitClient {
     /// keeping differing local copies as conflict files. No state is saved.
     pub fn migrate(&mut self) -> Result<MigrateStats> {
         let _lock = SyncLock::acquire(&self.lock_path)?;
+        self.clean_stale_git_state();
         let scope_names: Vec<String> = self.scope.names().into_iter().map(str::to_string).collect();
         let head = self.fetch_head(&scope_names)?;
         let Some(head) = head else {
@@ -2087,6 +2274,7 @@ pub async fn start_session(
     }
 
     let deferred_initial = !needs_initial;
+    let mut initial_failed = false;
     if needs_initial {
         let first = {
             let c = client.clone();
@@ -2110,6 +2298,7 @@ pub async fn start_session(
                 if strict_initial {
                     return Err(anyhow!("{:#}", e));
                 }
+                initial_failed = true;
                 if announce {
                     eprintln!(
                         "tarpi: git sync failed: {:#} (local changes kept; will retry)",
@@ -2127,15 +2316,27 @@ pub async fn start_session(
     let task = services
         .spawn_service_handle(async move {
             let _actor_keepalive = actor;
+            // A failed round (including a failed first round) retries on a
+            // short backoff even when the local files did not change and the
+            // periodic timer is disabled. The delay doubles up to one minute
+            // and resets after any successful round.
+            let mut retry_delay: Option<Duration> = if initial_failed {
+                Some(Duration::from_secs(5))
+            } else {
+                None
+            };
             if deferred_initial {
                 // Previously-synced device: the first round runs here, in
                 // the background, instead of blocking startup.
                 let c = bg.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let outcome = tokio::task::spawn_blocking(move || {
                     let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = g.cycle();
+                    g.cycle()
                 })
                 .await;
+                if !matches!(outcome, Ok(Ok(_))) {
+                    retry_delay = Some(Duration::from_secs(5));
+                }
             }
             let mut last = digest_rx.borrow().digest;
             let mut interval = if interval_secs > 0 {
@@ -2147,6 +2348,7 @@ pub async fn start_session(
                 None
             };
             loop {
+                let retry_wait = retry_delay;
                 tokio::select! {
                     changed = digest_rx.changed() => {
                         if changed.is_err() {
@@ -2163,6 +2365,12 @@ pub async fn start_session(
                         }
                         last = digest_rx.borrow().digest;
                     }
+                    _ = async move {
+                        match retry_wait {
+                            Some(delay) => tokio::time::sleep(delay).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {}
                     _ = async {
                         match interval.as_mut() {
                             Some(iv) => {
@@ -2173,11 +2381,21 @@ pub async fn start_session(
                     } => {}
                 }
                 let c = bg.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let outcome = tokio::task::spawn_blocking(move || {
                     let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = g.cycle();
+                    g.cycle()
                 })
                 .await;
+                let ok = matches!(outcome, Ok(Ok(_)));
+                retry_delay = if ok {
+                    None
+                } else {
+                    Some(
+                        retry_delay
+                            .map(|d| (d * 2).min(Duration::from_secs(60)))
+                            .unwrap_or(Duration::from_secs(5)),
+                    )
+                };
             }
         })
         .expect("git sync runs on the tokio runtime");
@@ -3561,6 +3779,102 @@ mod tests {
         assert!(!text.contains("[99,"), "{text}");
     }
 
+    #[test]
+    fn stale_git_locks_and_temp_indexes_are_cleaned_before_a_round() {
+        let (base, remote) = make_remote("stalelocks");
+        let root = base.join("a/tarpi");
+        write_root_file(&root, "characters/Tarpi.json", "{}", 1_000);
+        let g = gc("unused");
+        let mut c = open_client(&base, &root, &remote, &g);
+        // Leftovers from a killed/cancelled git child.
+        std::fs::write(base.join("cache").join("index.tarpi"), b"x").unwrap();
+        std::fs::write(base.join("cache").join("index.tarpi.lock"), b"x").unwrap();
+        let ref_lock = base
+            .join("cache")
+            .join("repo.git")
+            .join("refs/remotes/tarpi/main.lock");
+        std::fs::create_dir_all(ref_lock.parent().unwrap()).unwrap();
+        std::fs::write(&ref_lock, b"x").unwrap();
+        std::fs::write(base.join("cache/repo.git/packed-refs.lock"), b"x").unwrap();
+
+        let stats = c.cycle().unwrap();
+        assert_eq!(stats.pushed, 1, "{stats:?}");
+        assert!(!ref_lock.exists());
+        assert!(!base.join("cache/repo.git/packed-refs.lock").exists());
+        assert!(!base.join("cache/index.tarpi.lock").exists());
+        // The cache's tracking ref follows our pushed commit instead of
+        // staying on an older fetch, keeping that commit reachable.
+        let tip = git_plain(&["rev-parse", "refs/heads/main"], &remote);
+        let tracked = git_plain(
+            &[
+                "--git-dir",
+                c.repo.to_str().unwrap(),
+                "rev-parse",
+                "refs/remotes/tarpi/main",
+            ],
+            &base,
+        );
+        assert_eq!(tracked, tip);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn vanished_file_during_batch_hashing_is_skipped_not_fatal() {
+        let (base, remote) = make_remote("vanish");
+        let root = base.join("a/tarpi");
+        write_root_file(&root, "characters/A.json", "{\"a\":1}", 1_000);
+        write_root_file(&root, "characters/B.json", "{\"b\":1}", 1_000);
+        let g = gc("unused");
+        let mut c = open_client(&base, &root, &remote, &g);
+        let mut scanner = Scanner::new(root.clone(), c.scope);
+        let found = scanner.scan();
+        assert_eq!(found.len(), 2, "{found:?}");
+        // Simulate a chat/card file removed between the scan and hashing.
+        std::fs::remove_file(root.join("characters/B.json")).unwrap();
+        let (local, _fnv, skip, changed) = c.local_data(&found, Vec::new()).unwrap();
+        assert!(local.contains_key("characters/A.json"));
+        assert!(!local.contains_key("characters/B.json"));
+        assert!(skip.iter().any(|s| s == "characters/B.json"), "{skip:?}");
+        assert!(changed);
+        // The next round can sync the still-existing file without error.
+        let stats = c.cycle().unwrap();
+        assert_eq!(stats.pushed, 1, "{stats:?}");
+        let names = git_plain(
+            &["ls-tree", "-r", "--name-only", "refs/heads/main"],
+            &remote,
+        );
+        assert!(names.contains("characters/A.json"), "{names}");
+        assert!(!names.contains("characters/B.json"), "{names}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cache_commands_drop_inherited_git_environment_variables() {
+        let base = temp_dir("gitenv");
+        let root = base.join("root");
+        let g = gc("unused");
+        let c = open_client(&base, &root, &base.join("remote.git"), &g);
+        let cmd = c.command(&["status"], &root, &[]);
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ] {
+            assert!(
+                removed.iter().any(|k| k == key),
+                "{key} not removed: {removed:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[cfg(unix)]
     #[test]
     fn exec_timeout_kills_a_hung_child_and_feeds_stdin() {
@@ -3635,6 +3949,37 @@ mod tests {
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "{:?}",
+            start.elapsed()
+        );
+
+        // A timed-out git child that spawned its own child (ssh/remote helper)
+        // must have the whole tree stopped: otherwise the grandchild holds the
+        // pipes open and the round stalls on the drain timeout.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & wait"])
+            .stdin(Stdio2::null())
+            .stdout(Stdio2::piped())
+            .stderr(Stdio2::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let child = cmd.spawn().unwrap();
+        let start = Instant::now();
+        let err = wait_child_timeout(
+            child,
+            None,
+            Duration::from_millis(150),
+            "sleep-tree",
+            &no_cancel,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "grandchild kept pipes open: {:?}",
             start.elapsed()
         );
     }
