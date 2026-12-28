@@ -300,13 +300,6 @@ pub fn vertical_target_at(text: &str, cursor: usize, width: usize, dir: i32, col
     )
 }
 
-/// New cursor (char index) after pressing Up (`dir < 0`) or Down in the
-/// wrapped input box, keeping the on-screen column.
-pub fn vertical_target(text: &str, cursor: usize, width: usize, dir: i32) -> usize {
-    let col = cursor_col(text, cursor, width);
-    vertical_target_at(text, cursor, width, dir, col)
-}
-
 /// Char index of the spot a mouse click landed on in the wrapped input box.
 /// `row` is the display row (counted from the first row of the text, not of
 /// the visible part) and `col` the column inside the box.
@@ -638,7 +631,8 @@ mod tests {
     #[test]
     fn vertical_motion_lands_on_the_wide_char_at_the_column() {
         let text = "a世\n世b";
-        assert_eq!(vertical_target(text, 1, 40, 1), 3);
+        let col = cursor_col(text, 1, 40);
+        assert_eq!(vertical_target_at(text, 1, 40, 1, col), 3);
         assert_eq!(index_at(text, 40, 1, 1), 3);
     }
 
@@ -659,7 +653,13 @@ mod tests {
                 for cursor in 0..=(total + 1) {
                     for dir in [-1i32, 1i32] {
                         assert_eq!(
-                            vertical_target(&text, cursor, width, dir),
+                            vertical_target_at(
+                                &text,
+                                cursor,
+                                width,
+                                dir,
+                                cursor_col(&text, cursor, width)
+                            ),
                             vertical_target_ref(&text, cursor, width, dir),
                             "vertical text={text:?} width={width} cursor={cursor} dir={dir}"
                         );
