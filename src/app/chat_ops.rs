@@ -401,44 +401,6 @@ impl App {
         );
     }
 
-    /// Flip the swipes of message `idx`. The last message keeps the normal
-    /// Left/Right behavior (including generating a new swipe at the end);
-    /// earlier messages cycle through their saved swipes in place.
-    pub(super) async fn swipe_message(&mut self, idx: usize, dir: i32) {
-        let len = self.chat_session.chat.messages().len();
-        if idx + 1 == len {
-            self.swipe(dir).await;
-            return;
-        }
-        if self.one_shot_blocks("swipes") {
-            return;
-        }
-        if self.is_generating() || self.chat_session.editing.is_some() || idx >= len {
-            return;
-        }
-        let Some(m) = self.chat_session.chat.message_mut(idx) else {
-            return;
-        };
-        if chat::is_user(m)
-            || chat::is_system(m)
-            || chat::is_tool_result(m)
-            || chat::has_tool_calls(m)
-        {
-            return;
-        }
-        let (cur, total) = chat::swipe_pos(m).unwrap_or((0, 1));
-        if total <= 1 {
-            return;
-        }
-        let next = if dir < 0 {
-            (cur + total - 1) % total
-        } else {
-            (cur + 1) % total
-        };
-        chat::set_swipe(m, next);
-        self.save().await;
-    }
-
     /// Left / Right (empty input box): browse swipes of the last reply (or, while the greeting is the only message, the alternate greetings); going past the
     /// last one generates a new swipe (like the web UI).
     pub(super) async fn swipe(&mut self, dir: i32) {
@@ -561,7 +523,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut old = chat::assistant_message("Al", "old", "m", "t", "t");
         chat::add_swipe(&mut old, "old 2", "m", "t", "t");
-        chat::set_swipe(&mut old, 0);
+        chat::set_swipe(&mut old, 1);
         let state = ChatState::from_parts(
             "Al.png",
             "Al",
@@ -588,13 +550,6 @@ mod tests {
         let path =
             crate::chatstore::path_for_in(&a.runtime.services.root(), "Al.png", "Al01").unwrap();
         a.runtime.chat_writer = a.runtime.services.writer_for(&path);
-        // An older message can be flipped directly while newer ones exist.
-        a.swipe_message(0, 1).await;
-        assert_eq!(chat::mes(&a.chat_session.chat.messages()[0]), "old 2");
-        assert_eq!(
-            chat::swipe_pos(&a.chat_session.chat.messages()[0]),
-            Some((1, 2))
-        );
         // Undoing newer messages keeps the older reply and its swipes, on
         // disk too.
         a.undo(2).await;

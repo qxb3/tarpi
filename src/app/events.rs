@@ -932,7 +932,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn swipe_counters_stay_visible_on_previous_messages() {
+    async fn swipe_counter_and_button_only_show_on_the_last_reply() {
         let mut a = app();
         let mut old = chat::assistant_message("Al", "older reply", "m", "t", "t");
         chat::add_swipe(&mut old, "older alt", "m", "t", "t");
@@ -941,14 +941,18 @@ mod tests {
         a.chat_session
             .chat
             .push_message(chat::user_message("User", "next"));
-        a.chat_session
-            .chat
-            .push_message(chat::assistant_message("Al", "newest", "m", "t", "t"));
+        let mut newest = chat::assistant_message("Al", "newest", "m", "t", "t");
+        chat::add_swipe(&mut newest, "newest alt", "m", "t", "t");
+        chat::set_swipe(&mut newest, 0);
+        a.chat_session.chat.push_message(newest);
         let text = lines_text(&a.build_lines(80));
-        assert!(
-            text.contains("\u{2039}1/2\u{203a}"),
-            "older reply keeps its swipe counter: {text}"
+        assert_eq!(
+            text.matches("\u{2039}1/2\u{203a}").count(),
+            1,
+            "only the last reply shows the swipe counter: {text}"
         );
+        let swipeable = a.swipe_bar_info().expect("last reply is swipeable");
+        assert_eq!(swipeable, (0, 2, false));
     }
 
     #[tokio::test]

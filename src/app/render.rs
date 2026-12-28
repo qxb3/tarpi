@@ -343,10 +343,15 @@ impl App {
                     !chat::is_system(n) && (chat::is_tool_result(n) || chat::has_tool_calls(n))
                 });
             let tool_trailing_blank = !next_is_tool;
-            // Saved swipe alternatives stay visible on every reply, not only
-            // the newest one, so flipping back through older messages (or
-            // undoing newer ones) still shows their counters.
-            let swipe = if is_user || chat::is_system(m) || is_tool_result || has_tool_calls {
+            // Swipe metadata and controls belong only to the active (last)
+            // reply; earlier replies keep their saved swipes but hide the
+            // counter until they become last again (for example via /undo).
+            let swipe = if is_user
+                || chat::is_system(m)
+                || is_tool_result
+                || has_tool_calls
+                || idx + 1 != count
+            {
                 None
             } else {
                 chat::swipe_pos(m)
