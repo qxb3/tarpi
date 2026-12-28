@@ -48,11 +48,15 @@ Everything tarpi needs is a plain file under its config folder: `~/.config/tarpi
 
 ## Install
 
+### Linux, macOS and Termux
+
+Run `install.sh`:
+
 ```
 curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 ```
 
-The script downloads the release binary for your system and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, Termux, and Windows on x86_64. Every target ships four variants: the default build (no local ONNX runtime, so LocalOnnx is unavailable), `-tract`, `-onnx`, and `-tract-onnx`. On Linux x86_64, the `-onnx` and `-tract-onnx` binaries also need `libwebgpu_dawn.so` from the same release beside the binary or in the library path.
+`install.sh` downloads the release binary for your system and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, and Termux. Every target ships four variants: the default build (no local ONNX runtime, so LocalOnnx is unavailable), `-tract`, `-onnx`, and `-tract-onnx`. On Linux x86_64, the `-onnx` and `-tract-onnx` binaries also need `libwebgpu_dawn.so` from the same release beside the binary or in the library path.
 
 Options go after `sh -s --`:
 
@@ -63,18 +67,73 @@ Options go after `sh -s --`:
 | `--version vX.Y.Z` | Install a specific release |
 | `--prefix DIR` | Install into a different directory |
 
-On Arch Linux, `yay -S tarpi-bin` installs the prebuilt default binary and `yay -S tarpi` builds the default from source. The LocalOnnx variants are available as `tarpi-bin-tract`, `tarpi-bin-onnx`, `tarpi-bin-tract-onnx` and their source counterparts `tarpi-tract`, `tarpi-onnx`, `tarpi-tract-onnx`. All eight packages conflict, so installing one replaces another.
+```sh
+# Default release build
+curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 
-On Windows, download `tarpi-x86_64-pc-windows-gnu.exe` (or a `-tract`, `-onnx`, `-tract-onnx` variant) from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in a folder on your `PATH`. With PowerShell:
+# LocalOnnx with both Tract and ONNX Runtime
+curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh -s -- --variant tract-onnx
 
-```powershell
-New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
-Invoke-WebRequest "https://github.com/qxb3/tarpi/releases/latest/download/tarpi-x86_64-pc-windows-gnu.exe" -OutFile "$HOME\bin\tarpi.exe"
+# Specific release into a custom directory
+curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh -s -- --version v0.25.0 --prefix "$HOME/.local/bin"
 ```
 
-Add `$HOME\bin` to your `PATH` if it is not there already.
+### Arch Linux (AUR)
 
-To build from source, install a Rust toolchain from [rustup.rs](https://rustup.rs) (on Windows, the MSVC toolchain), then run:
+tarpi is in the AUR as eight packages: four build from source and four install the prebuilt binary. They all conflict with each other and provide `tarpi`, so installing one replaces another. Source packages need `cargo` (declared in `makedepends`); binary packages install the release binaries for `x86_64`, `aarch64`, and `armv7h`.
+
+| LocalOnnx runtimes | Source package | Prebuilt package |
+| --- | --- | --- |
+| None (default) | `tarpi` | `tarpi-bin` |
+| Tract | `tarpi-tract` | `tarpi-bin-tract` |
+| ONNX Runtime | `tarpi-onnx` | `tarpi-bin-onnx` |
+| Tract + ONNX Runtime | `tarpi-tract-onnx` | `tarpi-bin-tract-onnx` |
+
+```sh
+yay -S tarpi-bin              # prebuilt, no LocalOnnx runtime
+yay -S tarpi-bin-tract-onnx   # prebuilt, Tract and ONNX Runtime
+yay -S tarpi                  # build the default variant from source
+yay -S tarpi-onnx             # build with ONNX Runtime from source
+```
+
+### Windows
+
+Run `install.bat` from PowerShell:
+
+```powershell
+Invoke-WebRequest "https://raw.githubusercontent.com/qxb3/tarpi/main/install.bat" -OutFile "$env:TEMP\install.bat"
+& "$env:TEMP\install.bat"
+```
+
+It installs `tarpi.exe` to `%LOCALAPPDATA%\Programs\tarpi` and adds that folder to your user `PATH`. Prebuilt Windows binaries are available for x86_64. Pass arguments directly to `install.bat`:
+
+```powershell
+# LocalOnnx with ONNX Runtime (also: tract, tract-onnx)
+& "$env:TEMP\install.bat" --variant onnx
+
+# Specific release and both LocalOnnx runtimes
+& "$env:TEMP\install.bat" --variant tract-onnx --version v0.25.0
+
+# Custom install directory, without changing PATH
+& "$env:TEMP\install.bat" --prefix D:\tools\tarpi --no-path
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--variant default\|tract\|onnx\|tract-onnx` | Pick the LocalOnnx runtime (default: `default`) |
+| `--version vX.Y.Z` | Install a specific release instead of the latest |
+| `--prefix DIR` | Install into a different directory instead of `%LOCALAPPDATA%\Programs\tarpi` |
+| `--no-path` | Do not add the install directory to your user `PATH` |
+
+On Windows, the `-onnx` and `-tract-onnx` binaries load `onnxruntime.dll` at runtime; place it beside `tarpi.exe`, on `PATH`, or point `ORT_DYLIB_PATH` at it.
+
+To install on Windows without the script, download `tarpi-x86_64-pc-windows-gnu.exe` (or a `-tract`, `-onnx`, `-tract-onnx` variant) from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in `%LOCALAPPDATA%\Programs\tarpi` (or any folder on your `PATH`).
+
+`TARPI_VARIANT`, `TARPI_VERSION`, and `TARPI_PREFIX` work as environment overrides for both `install.sh` and `install.bat`.
+
+### Build from source
+
+Install a Rust toolchain from [rustup.rs](https://rustup.rs) (on Windows, the MSVC toolchain), then run:
 
 ```sh
 # Linux, macOS and Termux
@@ -85,7 +144,8 @@ cp target/release/tarpi ~/.local/bin/
 ```powershell
 # Windows
 cargo build --release
-Copy-Item target\release\tarpi.exe "$HOME\bin\tarpi.exe"
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\tarpi" | Out-Null
+Copy-Item target\release\tarpi.exe "$env:LOCALAPPDATA\Programs\tarpi\tarpi.exe"
 ```
 
 Cargo features select the LocalOnnx runtimes: `--features tract`, `--features onnx`, or `--features tract,onnx`. With no features (the default), LocalOnnx is not offered when creating an embedding connection and no ONNX/tract dependencies are compiled.
@@ -238,7 +298,7 @@ tarpi has no group chats. Tool calling works only on chat-completion connections
 - `cargo test --locked` runs the test suite. CI runs it and `cargo build --release --locked` for the default, `tract`, `onnx` and `tract,onnx` feature sets on Linux and Windows, and tagged releases publish those four variants for every prebuilt target.
 - [`tools/live-harness/`](tools/live-harness/README.md) drives the real binary in a pseudo-terminal against mock backends and checks the screen, the requests it sends and the files it writes.
 - [`docs/LIVE_PROBES.md`](docs/LIVE_PROBES.md) describes optional probes that test each provider catalog profile against its real network endpoint.
-- `release.sh` bumps the version, tags the release, waits for the release workflow, and updates the AUR packages.
+- `release.sh` bumps the version, tags the release, waits for the release workflow, updates the AUR files, and pushes each AUR package over SSH.
 - `dict/` holds the spell-checker word list, built by `tools/gen_dict.py`. `tools/async_audit.py` checks production code against the approved list of blocking calls.
 
 ## License

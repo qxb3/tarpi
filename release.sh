@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # release.sh — bump the Cargo version, tag and push, wait for the GitHub
-# Release workflow to finish, then update the `aur/` package files.
+# Release workflow to finish, then update and push the `aur/` packages.
 #
 # Usage: ./release.sh <major|minor|patch>
 set -euo pipefail
@@ -13,7 +13,8 @@ Bumps the Cargo version, commits and tags vX.Y.Z, pushes main and the tag,
 waits for the GitHub Actions Release workflow to succeed, then updates all
 PKGBUILD/.SRCINFO pairs under aur/ (source and binary packages for the
 default, tract, onnx and tract-onnx builds) with the new versions, release
-asset checksums and pushes that commit.
+asset checksums, pushes that commit to GitHub, and pushes each package to
+its AUR repository over SSH (set AUR_PUSH=0 to skip AUR).
 USAGE
 }
 
@@ -57,6 +58,11 @@ command -v gh >/dev/null 2>&1 || die "GitHub CLI (gh) is required"
 command -v curl >/dev/null 2>&1 || die "curl is required"
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated"
 [ -n "$REPO" ] || die "could not determine GitHub repository (set GITHUB_REPO=owner/repo)"
+AUR_PUSH="${AUR_PUSH:-1}"
+if [ "$AUR_PUSH" != 0 ]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 aur@aur.archlinux.org help >/dev/null 2>&1 ||
+        die "cannot reach aur@aur.archlinux.org over SSH (or set AUR_PUSH=0)"
+fi
 
 # The release must start from a clean, up-to-date main branch.
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
@@ -322,6 +328,40 @@ done
 git commit -m "chore(aur): update AUR packages for ${TAG}"
 log "pushing AUR package update"
 git push origin "$BRANCH"
+
+push_aur_packages() {
+    local work dir pkg
+    work="$(mktemp -d)"
+    for dir in "${AUR_DIRS[@]}"; do
+        pkg="$(pkgname_of "$dir")"
+        log "pushing AUR package $pkg"
+        if ! git clone --quiet "ssh://aur@aur.archlinux.org/$pkg.git" "$work/$pkg"; then
+            rm -rf "$work"
+            die "could not clone AUR repository for $pkg"
+        fi
+        cp "$dir/PKGBUILD" "$dir/.SRCINFO" "$work/$pkg/"
+        if ! (
+            cd "$work/$pkg"
+            git add PKGBUILD .SRCINFO
+            if git diff --cached --quiet; then
+                printf '    %s is already up to date on AUR\n' "$pkg"
+                exit 0
+            fi
+            git commit --quiet -m "upgpkg: $pkg ${NEW_VERSION}-1"
+            git push --quiet origin HEAD:master
+        ); then
+            rm -rf "$work"
+            die "failed to push AUR package $pkg"
+        fi
+    done
+    rm -rf "$work"
+}
+
+if [ "$AUR_PUSH" != 0 ]; then
+    push_aur_packages
+else
+    log "skipping AUR push (AUR_PUSH=0)"
+fi
 
 log "released $TAG"
 printf '    commit: %s\n' "$(git rev-parse --short HEAD)"
