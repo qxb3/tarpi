@@ -3485,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "tarpi"
-version = "0.25.3"
+version = "0.25.4"
 dependencies = [
  "anyhow",
  "chrono",
