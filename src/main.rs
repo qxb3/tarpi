@@ -416,6 +416,18 @@ fn setup_terminal(mouse: bool) -> Result<Term> {
     // Read the terminal's theme colours for the prose styling. Must run now:
     // raw mode is on and nothing else is reading the keyboard yet.
     termcolors::detect();
+    match setup_terminal_screen(mouse) {
+        Ok(term) => Ok(term),
+        Err(e) => {
+            // Raw mode and possibly the alternate screen / mouse capture are
+            // already on; never return an error and leave the terminal broken.
+            restore_terminal();
+            Err(e)
+        }
+    }
+}
+
+fn setup_terminal_screen(mouse: bool) -> Result<Term> {
     let mut out = io::stdout();
     execute!(out, EnterAlternateScreen, EnableBracketedPaste)?;
     // With mouse reporting on, taps go to tarpi as clicks. With it off the
@@ -444,17 +456,33 @@ fn setup_terminal(mouse: bool) -> Result<Term> {
     Ok(Terminal::new(CrosstermBackend::new(out))?)
 }
 
+/// Escape sequences that put the terminal back into a usable state. Kept
+/// separate so the restore sequence (cursor included) can be tested.
+fn write_restore_codes(out: &mut impl Write) {
+    let _ = execute!(
+        out,
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
+}
+
 fn restore_terminal() {
     if KEYS_ENHANCED.swap(false, Ordering::SeqCst) {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
     let _ = disable_raw_mode();
-    let _ = execute!(
-        io::stdout(),
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen
-    );
+    let mut out = io::stdout();
+    write_restore_codes(&mut out);
+}
+
+/// Put mouse reporting back when a screen that temporarily enabled it could
+/// not be opened (or closes); a phone's tap-to-keyboard relies on it being off.
+fn restore_screen_mouse(effects: &mut Vec<crate::services::Effect>, was_on: bool) {
+    if !was_on {
+        effects.push(crate::services::Effect::SetMouse(false));
+    }
 }
 
 /// The active screen: managers are states in the one loop, not
@@ -593,7 +621,7 @@ async fn run_tui(
         Note(crate::edittui::NoteExit),
         Memory(crate::edittui::MemoryExit),
         SummarizePrompt(crate::edittui::SummarizePromptExit),
-        Config(crate::edittui::ConfigExit),
+        Config(Box<crate::edittui::ConfigExit>),
         Models(crate::modelpick::ModelsExit),
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -1046,7 +1074,7 @@ async fn run_tui(
                                     app.open_keyboard_on_tap();
                                 }
                                 if s.is_done() {
-                                    closed = Some(Closed::Config(s.exit()));
+                                    closed = Some(Closed::Config(Box::new(s.exit())));
                                 }
                             }
                             Screen::Models(s) => {
@@ -1068,9 +1096,7 @@ async fn run_tui(
                                 tok.cancel();
                             }
                             screen = Screen::Chat;
-                            if !screen_mouse_was_on {
-                                app.runtime.effects.push(Effect::SetMouse(false));
-                            }
+                            restore_screen_mouse(&mut app.runtime.effects, screen_mouse_was_on);
                             app.runtime.effects.push(Effect::ClearScreen);
                             let rows = crossterm::terminal::size()
                                 .map(|(_, h)| h)
@@ -1090,7 +1116,7 @@ async fn run_tui(
                                 Closed::SummarizePrompt(exit) => {
                                     app.summarize_prompt_closed(exit, rows)
                                 }
-                                Closed::Config(exit) => app.config_closed(exit, rows),
+                                Closed::Config(exit) => app.config_closed(*exit, rows),
                                 Closed::Models(exit) => app.models_closed(Ok(exit), rows).await,
                             }
                             // Do not fire the ticks that piled up while a manager was open.
@@ -1266,6 +1292,7 @@ async fn run_tui(
                     screen = Screen::Api(s);
                 }
                 Err(e) => {
+                    restore_screen_mouse(&mut app.runtime.effects, screen_mouse_was_on);
                     let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
                     app.api_closed(Err(e), rows).await;
                 }
@@ -1296,6 +1323,7 @@ async fn run_tui(
                     screen = Screen::Models(s);
                 }
                 Err(e) => {
+                    restore_screen_mouse(&mut app.runtime.effects, screen_mouse_was_on);
                     let rows = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(0);
                     app.models_closed(Err(e), rows).await;
                 }
@@ -1572,18 +1600,30 @@ async fn run_tui(
 }
 
 fn main() -> Result<()> {
-    // The runtime is shut down explicitly with a timeout instead of being
-    // dropped: dropping it waits for every still-running blocking task
-    // (a detached git round, a hung clipboard helper, …), which made exit
-    // hang after the screen closed when sync work was in flight.
-    // `shutdown_timeout` bounds that wait; anything still running then is
-    // left to die with the process.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run());
+    block_on_and_shutdown(runtime, run())
+}
+
+/// Run `fut` on `runtime`, then shut the runtime down with a timeout instead
+/// of dropping it: dropping waits for every still-running blocking task (a
+/// detached git round, a hung clipboard helper, …), which made exit hang
+/// after the screen closed when sync work was in flight. `shutdown_timeout`
+/// bounds that wait; anything still running then is left to die with the
+/// process. The same bound applies when the future panics: otherwise the
+/// unwinding runtime drop would hang even after the panic hook restored the
+/// terminal.
+fn block_on_and_shutdown<F>(runtime: tokio::runtime::Runtime, fut: F) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(fut)));
     runtime.shutdown_timeout(Duration::from_secs(2));
-    result
+    match outcome {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 async fn run() -> Result<()> {
@@ -1961,4 +2001,53 @@ async fn run() -> Result<()> {
     }
     services.shutdown_workers();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::Effect;
+
+    #[test]
+    fn restore_sequence_shows_the_cursor_and_leaves_the_alt_screen() {
+        let mut buf = Vec::new();
+        write_restore_codes(&mut buf);
+        let out = String::from_utf8_lossy(&buf);
+        assert!(
+            out.contains("\x1b[?25h"),
+            "cursor must be shown again: {out:?}"
+        );
+        assert!(
+            out.contains("\x1b[?1049l"),
+            "alternate screen must be left: {out:?}"
+        );
+    }
+
+    #[test]
+    fn failed_screen_open_restores_previously_off_mouse_reporting() {
+        let mut effects = Vec::new();
+        restore_screen_mouse(&mut effects, false);
+        assert_eq!(effects, vec![Effect::SetMouse(false)]);
+        let mut effects = Vec::new();
+        restore_screen_mouse(&mut effects, true);
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn panic_shutdown_does_not_wait_for_hung_blocking_tasks() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.spawn_blocking(|| std::thread::sleep(Duration::from_secs(6)));
+        let start = std::time::Instant::now();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_on_and_shutdown(runtime, async { panic!("test panic") })
+        }));
+        assert!(caught.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "panic shutdown waited on a blocking task"
+        );
+    }
 }

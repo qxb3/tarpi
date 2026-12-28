@@ -15,7 +15,9 @@ use super::frame::{
     SearchRender,
 };
 use super::help;
-use super::text::{centered, cols_of, fit_cols, scroll_indicator, text_styles, wrap_rows};
+use super::text::{
+    centered, cols_of, fit_cols, scroll_indicator, tail_cols, text_styles, wrap_rows,
+};
 use super::widgets::{
     dialog_buttons, is_hovered, menu_line, render_status_line, Button, Component, Panel,
 };
@@ -297,6 +299,10 @@ impl SpellMenuView<'_> {
             || self.app.ui.windows.image_modal().is_some()
             || self.app.ui.windows.picker().is_some()
             || self.app.ui.windows.pos_edit().is_some()
+            || self.app.ui.windows.greet_edit().is_some()
+            || self.app.ui.windows.greet_ask().is_some()
+            || self.app.ui.windows.lore_ask().is_some()
+            || self.app.ui.windows.import_ask().is_some()
         {
             return;
         }
@@ -442,7 +448,11 @@ impl HelpOverlay<'_> {
         theme: crate::theme::Theme,
     ) -> Vec<Line<'static>> {
         let key_w = 20.min(width.saturating_sub(8)).max(4);
-        let indent = format!(" {:<kw$} ", key, kw = key_w);
+        // Fit the key to its column by display width so long or wide keys
+        // cannot push the description past the screen edge.
+        let key_cell = fit_cols(key, key_w);
+        let key_pad = key_w.saturating_sub(cols_of(&key_cell));
+        let indent = format!(" {}{} ", key_cell, " ".repeat(key_pad));
         let lead = cols_of(&indent);
         let desc_w = width.saturating_sub(lead).max(1);
         let rows = wrap_rows(desc, desc_w);
@@ -541,14 +551,16 @@ impl HelpOverlay<'_> {
 
         let search_area = Rect::new(area.x, area.y + 1, area.width, 1);
         self.layout.help_query_area = search_area;
+        let search_label = " Search  ";
         let mut search_spans = vec![Span::styled(
-            " Search  ",
+            search_label,
             Style::default()
                 .fg(theme.muted)
                 .add_modifier(Modifier::BOLD),
         )];
         if !query.is_empty() {
-            search_spans.push(Span::raw(query.to_string()));
+            let room = (area.width as usize).saturating_sub(cols_of(search_label) + 1);
+            search_spans.push(Span::raw(tail_cols(query, room)));
         }
         search_spans.push(Span::styled(
             "\u{258c}",
@@ -722,8 +734,7 @@ pub fn draw_search(
     out.query_area = search_area;
     let label = " Search  ";
     let room = (area.width as usize).saturating_sub(cols_of(label) + 1);
-    let qchars: Vec<char> = s.query.chars().collect();
-    let shown: String = qchars[qchars.len().saturating_sub(room)..].iter().collect();
+    let shown = tail_cols(&s.query, room);
     let spans = vec![
         Span::styled(
             label,
@@ -1575,10 +1586,15 @@ pub fn draw_greet_edit(
         None,
     );
 
+    let footer = chunks[4];
     let command = e.edit.input.mode == crate::input::Mode::Command;
     let bottom_spans: Vec<Span<'static>> = if command {
+        // Keep the tail and the cursor cell visible on narrow screens: `:`,
+        // one leading space, and one spare column for the block cursor.
+        let room = (footer.width as usize).saturating_sub(3);
+        let shown = tail_cols(e.edit.input.command_text(), room);
         vec![Span::styled(
-            format!(" :{}", e.edit.input.command_text()),
+            format!(" :{}", shown),
             Style::default().fg(theme.muted),
         )]
     } else if let Some((msg, err)) = &e.edit.note {
@@ -1598,7 +1614,6 @@ pub fn draw_greet_edit(
         spans
     };
     let bottom_cols: usize = bottom_spans.iter().map(|s| cols_of(&s.content)).sum();
-    let footer = chunks[4];
     f.render_widget(Paragraph::new(Line::from(bottom_spans)), footer);
     // The buttons sit at the right end of the footer row, over the hint's
     // tail on narrow screens (the keyboard acts on them either way).
@@ -1606,7 +1621,7 @@ pub fn draw_greet_edit(
     let save_label = "  Save card  ";
     let cw = cols_of(cancel_label) as u16;
     let sw = cols_of(save_label) as u16;
-    if (footer.width as usize) > cw as usize + sw as usize + 1 {
+    if !command && (footer.width as usize) > cw as usize + sw as usize {
         let save_rect = Rect::new(footer.x + footer.width - sw, footer.y, sw, 1);
         let cancel_rect = Rect::new(save_rect.x - 1 - cw, footer.y, cw, 1);
         let mut cancel_button = Button::secondary(cancel_label)
@@ -1813,4 +1828,102 @@ pub fn draw_image_modal(f: &mut Frame, area: Rect, m: &ImageModal) -> ImageRende
         .collect();
     f.render_widget(Paragraph::new(lines), image_area);
     ImageRender { want: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::{Backend, TestBackend};
+    use ratatui::Terminal;
+
+    fn row_text(buf: &ratatui::buffer::Buffer, y: u16) -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    #[test]
+    fn help_entries_fit_a_long_or_wide_key_inside_the_width() {
+        let theme = crate::theme::current();
+        let key = "h j k l w W b B e E 0 ^ $ gg G";
+        let lines = HelpOverlay::wrap_entry(key, "motions; counts work with d / c / y", 20, theme);
+        assert!(lines.len() > 1);
+        for line in &lines {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(
+                cols_of(&text) <= 20,
+                "help row overflows the width: {text:?} ({} cols)",
+                cols_of(&text)
+            );
+        }
+        let first: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(first.contains('\u{2026}'), "long key is clipped: {first:?}");
+    }
+
+    #[test]
+    fn wide_search_query_keeps_its_tail_and_cursor_visible() {
+        let query = "\u{4e16}".repeat(20);
+        let search = ChatSearch::new(query);
+        let backend = TestBackend::new(20, 10);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_search(f, f.area(), &search, None);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let row = row_text(buf, 1);
+        assert!(
+            row.contains('\u{258c}'),
+            "cursor hidden on query row: {row:?}"
+        );
+        assert_eq!(
+            buf[(19, 1)].symbol(),
+            "\u{258c}",
+            "cursor kept in the last column: {row:?}"
+        );
+    }
+
+    #[test]
+    fn greeting_buttons_fit_at_their_exact_width_and_hide_under_command_line() {
+        let ge = crate::greetedit::GreetEdit::new(&crate::input::Input::default());
+        let backend = TestBackend::new(24, 20);
+        let mut term = Terminal::new(backend).unwrap();
+        let mut rendered = None;
+        term.draw(|f| {
+            rendered = Some(draw_greet_edit(f, f.area(), &ge, None));
+        })
+        .unwrap();
+        let r = rendered.unwrap();
+        assert_eq!(r.cancel_area.width, 10, "cancel fits at exact width");
+        assert_eq!(r.save_area.width, 13, "save fits at exact width");
+        let buf = term.backend().buffer();
+        let footer = row_text(buf, 19);
+        assert!(footer.contains("Cancel"), "footer: {footer:?}");
+        assert!(footer.contains("Save card"), "footer: {footer:?}");
+
+        // COMMAND mode owns the footer row: buttons hide and a long wide
+        // command keeps its tail and cursor inside the row.
+        let mut ge = crate::greetedit::GreetEdit::new(&crate::input::Input::default());
+        ge.edit.input.mode = crate::input::Mode::Command;
+        for _ in 0..12 {
+            ge.edit.input.command_push('\u{4e16}');
+        }
+        let backend = TestBackend::new(24, 20);
+        let mut term = Terminal::new(backend).unwrap();
+        let mut rendered = None;
+        term.draw(|f| {
+            rendered = Some(draw_greet_edit(f, f.area(), &ge, None));
+        })
+        .unwrap();
+        let r = rendered.unwrap();
+        assert_eq!(
+            r.save_area,
+            Rect::default(),
+            "no buttons under the `:` line"
+        );
+        let pos = term.backend_mut().get_cursor_position().unwrap();
+        assert_eq!(
+            pos,
+            ratatui::layout::Position::new(22, 19),
+            "cursor follows the clipped wide command"
+        );
+    }
 }

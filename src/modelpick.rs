@@ -259,6 +259,7 @@ impl ModelPicker {
 
     pub fn key(&mut self, k: &KeyEvent, conn: &Connection) -> ModelOutcome {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Esc => return ModelOutcome::Cancel,
             KeyCode::Enter => {
@@ -291,7 +292,7 @@ impl ModelPicker {
                 self.sel = 0;
             }
             KeyCode::Char('r') if ctrl => self.reload(conn),
-            KeyCode::Char(c) if !ctrl => {
+            KeyCode::Char(c) if !ctrl && !alt => {
                 self.filter.push(c);
                 self.sel = 0;
             }
@@ -1213,6 +1214,12 @@ mod tests {
         assert_eq!(p.match_ids().len(), 3);
         p.paste("beta");
         assert_eq!(p.match_ids(), ["beta"]);
+        p.key(&KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT), &conn);
+        assert_eq!(
+            p.filter.iter().collect::<String>(),
+            "beta",
+            "Alt+letter must not type into the filter"
+        );
         p.key(&kev(KeyCode::Backspace), &conn);
         assert_eq!(p.filter.iter().collect::<String>(), "bet");
     }

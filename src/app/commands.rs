@@ -67,7 +67,10 @@ impl App {
         }
 
         if let Some(cmd) = text.strip_prefix('/') {
-            let head = cmd.split_whitespace().next().unwrap_or("").to_lowercase();
+            let cmd = cmd.trim_start();
+            let head_end = cmd.find(char::is_whitespace).unwrap_or(cmd.len());
+            let head = cmd[..head_end].to_lowercase();
+            let args = cmd[head_end..].trim();
             // Commands that were understood go in the history (see `history_key`).
             let mut known = true;
             match head.as_str() {
@@ -76,10 +79,7 @@ impl App {
                     self.ui.windows.set_show_help(true);
                 }
                 "image" | "attach" | "img" => {
-                    let rest = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_string();
+                    let rest = args.to_string();
                     if rest.is_empty() {
                         self.chat_session.input.clear();
                         self.set_status("usage: /image <path-or-url> [description]", true);
@@ -115,10 +115,7 @@ impl App {
                 }
                 "import" => {
                     // Everything after the command is the card: a path, a link or JSON.
-                    let arg = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_string();
+                    let arg = args.to_string();
                     if arg.is_empty() {
                         known = false;
                         // Ready for the path (Tab opens its menu).
@@ -138,10 +135,7 @@ impl App {
                     self.show_prompt().await;
                 }
                 "search" | "find" => {
-                    let query = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_string();
+                    let query = args.to_string();
                     self.chat_session.input.clear();
                     self.open_search(query);
                 }
@@ -217,11 +211,7 @@ impl App {
                     self.runtime.open_embeddings = true;
                 }
                 "tools" => {
-                    let arg = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_lowercase();
-                    self.chat_session.input.clear();
+                    let arg = args.to_lowercase();
                     let update = match arg.as_str() {
                         "" => Some(!self.tools_enabled()),
                         "on" | "enable" | "true" => Some(true),
@@ -232,6 +222,7 @@ impl App {
                             return;
                         }
                     };
+                    self.chat_session.input.clear();
                     if arg == "default" || arg == "auto" || arg == "reset" {
                         self.chat_session.chat.header_mut().set_tools_override(None);
                     } else if let Some(v) = update {
@@ -255,10 +246,7 @@ impl App {
                 }
                 "regen" | "regenerate" | "reroll" => {
                     // Anything after the command is a nudge for this reply.
-                    let nudge = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_string();
+                    let nudge = args.to_string();
                     if self.still_generating() {
                         return;
                     }
@@ -268,10 +256,7 @@ impl App {
                 }
                 "swipe" => {
                     // Anything after the command is a nudge for this swipe.
-                    let nudge = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_string();
+                    let nudge = args.to_string();
                     if self.still_generating() {
                         return;
                     }
@@ -283,10 +268,7 @@ impl App {
                     // An empty send as a command: ask for the next reply
                     // without adding a message. Anything after it steers that
                     // reply like a `/regen` nudge.
-                    let nudge = cmd
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim()
-                        .to_string();
+                    let nudge = args.to_string();
                     if self.still_generating() {
                         return;
                     }
@@ -305,7 +287,7 @@ impl App {
                 }
                 "undo" | "u" | "delete" | "del" => {
                     // An optional count: `/undo 3` deletes the last three messages.
-                    let arg = cmd.trim_start_matches(|c: char| !c.is_whitespace()).trim();
+                    let arg = args;
                     let count = if arg.is_empty() {
                         Some(1)
                     } else {
@@ -445,6 +427,29 @@ mod tests {
             .status
             .as_ref()
             .is_some_and(|s| s.0.contains("image attached")));
+    }
+
+    #[tokio::test]
+    async fn whitespace_after_the_slash_keeps_the_argument_boundary() {
+        let mut a = app();
+        a.chat_session
+            .input
+            .insert_str("/ image data:image/png;base64,AAAA dot");
+        a.submit().await;
+        assert_eq!(
+            a.chat_session.input.text,
+            "![dot](data:image/png;base64,AAAA) "
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_tools_argument_keeps_the_draft() {
+        let mut a = app();
+        a.chat_session.input.insert_str("/tools bogus");
+        a.submit().await;
+        assert_eq!(a.chat_session.input.text, "/tools bogus");
+        let status = a.ui.status.as_ref().expect("usage status");
+        assert!(status.1 && status.0.contains("usage: /tools"), "{status:?}");
     }
 
     #[tokio::test]

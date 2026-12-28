@@ -271,6 +271,29 @@ fn registry() -> &'static RwLock<Registry> {
     })
 }
 
+/// Trim the registry to [`MAX_CACHE_IMAGES`], skipping entries that are still
+/// loading. A loading entry at the front must not stop eviction of every
+/// settled entry behind it: a picture the user scrolled away from can stay
+/// loading forever, and blocking eviction there leaks the whole cache.
+fn evict_settled(reg: &mut Registry) {
+    while reg.order.len() > MAX_CACHE_IMAGES {
+        let pos = reg.order.iter().position(|key| match reg.entries.get(key) {
+            Some(entry) => !matches!(
+                *entry.state.lock().unwrap_or_else(|e| e.into_inner()),
+                EntryState::Loading(_)
+            ),
+            None => true,
+        });
+        let Some(pos) = pos else {
+            break;
+        };
+        let Some(oldest) = reg.order.remove(pos) else {
+            break;
+        };
+        reg.entries.remove(&oldest);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SizeKey {
     max_pw: u32,
@@ -503,8 +526,10 @@ impl LoadedImage {
                     cols,
                     rows,
                     (cw, ch),
-                    kitty_ids,
-                    Some(src),
+                    Some(imgproto::KittyPlacement {
+                        ids: kitty_ids,
+                        source: Some(src),
+                    }),
                 )
             } else {
                 // iTerm2 / Sixel have no source rectangle: crop the small
@@ -528,8 +553,10 @@ impl LoadedImage {
                     cols,
                     rows,
                     (cw, ch),
-                    kitty_ids,
-                    None,
+                    Some(imgproto::KittyPlacement {
+                        ids: kitty_ids,
+                        source: None,
+                    }),
                 )
             }
         } else {
@@ -540,8 +567,10 @@ impl LoadedImage {
                 cols,
                 rows,
                 (cw, ch),
-                kitty_ids,
-                None,
+                Some(imgproto::KittyPlacement {
+                    ids: kitty_ids,
+                    source: None,
+                }),
             )
         });
         let mut cache = self.escapes.lock().unwrap_or_else(|e| e.into_inner());
@@ -642,26 +671,7 @@ pub fn resolve(src: &str) -> Status {
                     src: src.to_string(),
                 });
                 // Evict the oldest settled entries; never evict something still loading.
-                while reg.order.len() > MAX_CACHE_IMAGES {
-                    let Some(oldest) = reg.order.front().cloned() else {
-                        break;
-                    };
-                    let loading = reg
-                        .entries
-                        .get(&oldest)
-                        .map(|e| {
-                            matches!(
-                                *e.state.lock().unwrap_or_else(|x| x.into_inner()),
-                                EntryState::Loading(_)
-                            )
-                        })
-                        .unwrap_or(false);
-                    if loading {
-                        break;
-                    }
-                    reg.order.pop_front();
-                    reg.entries.remove(&oldest);
-                }
+                evict_settled(&mut reg);
                 entry
             }
         }
@@ -835,8 +845,13 @@ pub fn escape_region_for(
 }
 
 fn is_remote(src: &str) -> bool {
-    let lower = src.get(..8).unwrap_or("").to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    // Use ASCII prefix checks without slicing at a byte offset that could be
+    // inside a multi-byte character (e.g. a non-ASCII host right after `://`).
+    src.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || src
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
 fn is_data(src: &str) -> bool {
@@ -1338,5 +1353,50 @@ mod tests {
             .flat_map(|l| l.iter().map(|(c, _)| *c))
             .collect();
         assert_eq!(text, "[a cat]");
+    }
+    #[test]
+    fn cache_eviction_keeps_working_when_the_oldest_entry_is_loading() {
+        let mut reg = Registry {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            pending: VecDeque::new(),
+        };
+        for i in 0..=MAX_CACHE_IMAGES {
+            let key = format!("cache-evict-{i}");
+            let state = if i == 0 {
+                EntryState::Loading(Instant::now())
+            } else {
+                EntryState::Failed
+            };
+            reg.entries.insert(
+                key.clone(),
+                Arc::new(Entry {
+                    state: Mutex::new(state),
+                }),
+            );
+            reg.order.push_back(key);
+        }
+        evict_settled(&mut reg);
+        assert_eq!(reg.order.len(), MAX_CACHE_IMAGES);
+        assert!(
+            reg.entries.contains_key("cache-evict-0"),
+            "loading entry kept"
+        );
+        assert!(
+            !reg.entries.contains_key("cache-evict-1"),
+            "oldest settled entry evicted even behind a loading one"
+        );
+        assert!(reg
+            .entries
+            .contains_key(&format!("cache-evict-{MAX_CACHE_IMAGES}")));
+    }
+
+    #[test]
+    fn remote_urls_with_non_ascii_hosts_are_detected() {
+        assert!(is_remote("http://\u{e9}xample.test/a.png"));
+        assert!(is_remote("HTTPS://example.test/a.png"));
+        assert!(is_remote("http://"));
+        assert!(!is_remote("ftp://example.test/a.png"));
+        assert!(!is_remote("/tmp/http://x"));
     }
 }

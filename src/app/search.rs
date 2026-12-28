@@ -68,12 +68,24 @@ impl App {
                 edited = true;
             }
         } else if self.is_key(Action::DeleteWord, &k) {
-            let trimmed = search.query.trim_end();
-            let cut = trimmed
-                .rfind(char::is_whitespace)
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            if cut < search.query.len() {
+            // Delete back to the previous word like the input box does:
+            // trailing whitespace, then the word before it. Work in chars so
+            // non-ASCII whitespace cuts on a character boundary.
+            let chars: Vec<char> = search.query.chars().collect();
+            let mut i = chars.len();
+            while i > 0 && chars[i - 1].is_whitespace() {
+                i -= 1;
+            }
+            while i > 0 && !chars[i - 1].is_whitespace() {
+                i -= 1;
+            }
+            if i < chars.len() {
+                let cut = search
+                    .query
+                    .char_indices()
+                    .nth(i)
+                    .map(|(b, _)| b)
+                    .unwrap_or(search.query.len());
                 search.query.truncate(cut);
                 edited = true;
             }
@@ -180,5 +192,27 @@ mod tests {
         let s = app.ui.windows.search().unwrap();
         assert!(s.query.is_empty());
         assert!(s.hits.is_empty());
+    }
+
+    #[test]
+    fn delete_word_handles_unicode_whitespace_and_trailing_spaces() {
+        let ctrl_w = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL);
+        // Multi-byte whitespace must not be split at a byte offset.
+        for sep in ['\u{00a0}', '\u{3000}'] {
+            let mut app = app_with_messages();
+            app.open_search(format!("rain{sep}memory"));
+            app.search_key(ctrl_w);
+            let s = app.ui.windows.search().unwrap();
+            assert_eq!(s.query, format!("rain{sep}"));
+        }
+        // Trailing spaces and the word before them go, like the input box.
+        let mut app = app_with_messages();
+        app.open_search("rain   ".to_string());
+        app.search_key(ctrl_w);
+        assert_eq!(app.ui.windows.search().unwrap().query, "");
+        let mut app = app_with_messages();
+        app.open_search("rain".to_string());
+        app.search_key(ctrl_w);
+        assert_eq!(app.ui.windows.search().unwrap().query, "");
     }
 }

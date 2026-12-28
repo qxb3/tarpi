@@ -193,6 +193,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn flush_reports_a_newer_snapshot_failure_to_the_superseded_revision() {
+        let services = Services::new().unwrap();
+        let base = std::env::temp_dir().join(format!(
+            "tarpi-flush-superseded-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let w = services.writer_for(&blocker.join("chat.jsonl"));
+        w.publish_bytes(1, b"one".to_vec());
+        w.publish_bytes(2, b"two".to_vec());
+        // Let the writer attempt the newest snapshot (rev 2) and fail.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let r = w.flush(1, Duration::from_millis(300)).await;
+        assert!(
+            matches!(r, Err(FlushError::Failed(_))),
+            "a failed newer snapshot also means rev 1 never landed, got {r:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn failed_delete_does_not_acknowledge_a_pending_snapshot() {
+        let services = Services::new().unwrap();
+        let base = std::env::temp_dir().join(format!(
+            "tarpi-flush-delete-fail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = base.join("chat.jsonl");
+        std::fs::create_dir_all(&path).unwrap();
+        let w = services.writer_for(&path);
+        let rev = w.publish_bytes_auto(b"pending".to_vec());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(w.delete().await.is_err(), "removing a directory fails");
+        let r = w.flush(rev, Duration::from_millis(200)).await;
+        assert!(
+            !matches!(r, Ok(())),
+            "the failed delete must not ack the unwritten snapshot, got {r:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
     async fn models_for_cancelled_caller_does_not_wedge_the_marker() {
         let services = std::sync::Arc::new(Services::new().unwrap());
         let mut c = Connection::new("llamacpp", "t").unwrap();
@@ -511,6 +555,35 @@ mod tests {
         assert!(
             session.poll_finished().is_empty(),
             "cancelled jobs stay silent"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn polling_service_jobs_keeps_concurrently_spawned_handles() {
+        let services = Arc::new(Services::new().unwrap());
+        for _ in 0..300 {
+            services.spawn_service(async {});
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let s2 = services.clone();
+        let spawner = tokio::spawn(async move {
+            for _ in 0..300 {
+                s2.spawn_service(std::future::pending::<()>());
+                tokio::task::yield_now().await;
+            }
+        });
+        while !spawner.is_finished() {
+            let _ = services.poll_service_jobs();
+            tokio::task::yield_now().await;
+        }
+        spawner.await.unwrap();
+        // Retire every finished handle; all 300 still-pending handles must be
+        // tracked (a concurrent spawn during the poll sweep was not lost).
+        let _ = services.poll_service_jobs();
+        assert_eq!(
+            services.service_task_count(),
+            300,
+            "handles spawned during poll_service_jobs were overwritten"
         );
     }
 

@@ -971,23 +971,6 @@ fn card_book_hash(book: &Value) -> String {
     crate::mirror::hash_bytes(&serde_json::to_vec(book).unwrap_or_default())
 }
 
-/// The names of the copies of this character's card lorebook (a card file
-/// name; on or off) that no longer match what the card carries now: the card
-/// was imported again, or its book was edited. They stay as they are, in
-/// use, until the person replaces them.
-pub fn outdated_copies(avatar: &str) -> Vec<String> {
-    let Ok(card) = charstore::get(avatar) else {
-        return Vec::new();
-    };
-    list()
-        .0
-        .into_iter()
-        .filter(|b| !b.source.is_empty() && char_key(&b.source) == char_key(avatar))
-        .filter(|b| b.card_book_changed(&card))
-        .map(|b| b.name)
-        .collect()
-}
-
 /// The fingerprint of a card's `character_book`, as `from_card` makes it.
 fn card_book_hash_of(card: &Card) -> Option<String> {
     card.character_book().map(card_book_hash)

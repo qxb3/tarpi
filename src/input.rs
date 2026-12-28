@@ -3691,4 +3691,128 @@ mod tests {
         assert_eq!(i.text, "xyz");
         assert_eq!(i.cursor, 2);
     }
+
+    #[test]
+    fn fuzz_random_edit_ops_never_panic() {
+        let alphabet = [
+            'a', 'b', ' ', '\n', 'é', '日', '😀', '*', '"', '(', ')', '\t',
+        ];
+        let mut seed: u64 = 0x9e3779b97f4a7c15;
+        let mut next = || {
+            seed ^= seed << 7;
+            seed ^= seed >> 9;
+            seed
+        };
+        for _ in 0..2000 {
+            let mut i = Input::default();
+            let n = (next() % 24) as usize;
+            for _ in 0..n {
+                i.text.push(alphabet[(next() as usize) % alphabet.len()]);
+            }
+            i.cursor = (next() as usize) % (i.text.chars().count() + 1);
+            i.mode = match next() % 4 {
+                0 => Mode::Insert,
+                1 => Mode::Normal,
+                2 => Mode::Visual,
+                _ => Mode::Command,
+            };
+            i.anchor = (next() as usize) % (i.text.chars().count() + 1);
+            for _ in 0..40 {
+                let len = i.text.chars().count();
+                let op = next() % 34;
+                match op {
+                    0 => i.type_char(alphabet[(next() as usize) % alphabet.len()]),
+                    1 => i.insert_str("xé😀\n"),
+                    2 => i.backspace(),
+                    3 => i.delete(),
+                    4 => i.left(),
+                    5 => i.right(),
+                    6 => i.home(),
+                    7 => i.end(),
+                    8 => i.delete_word_back(),
+                    9 => i.clear(),
+                    10 => i.replace_chars(
+                        (next() as usize) % (len + 1),
+                        (next() as usize) % (len + 1),
+                        "新z",
+                    ),
+                    11 => i.paste_text("p\nq"),
+                    12 => i.clear_undoable(),
+                    13 => i.enter_normal(),
+                    14 => i.enter_insert(),
+                    15 => i.cancel_pending(),
+                    16 => i.enter_visual(next() % 2 == 0),
+                    17 => i.exit_visual(),
+                    18 => i.normal_key(
+                        [
+                            'd', 'c', 'y', 'g', 'i', 'a', 'w', 'b', 'e', 'h', 'j', 'k', 'l', 'x',
+                            'D', 'C', 'p', 'P', 'u', 'v', 'V', 'o', 'O', 'I', 'A', 'r', '"', '(',
+                            ')', '0', '$', '^', 'G', '1', '2', 'K',
+                        ][(next() as usize) % 34],
+                        ((next() as usize) % 12).max(1),
+                    ),
+                    19 => {
+                        i.pending =
+                            Some(['d', 'c', 'y', 'g', 'r', 'K', 'I', 'A'][(next() as usize) % 8]);
+                        i.pend_n = (next() as usize) % 4;
+                        i.normal_key(
+                            [
+                                'w', 'b', 'e', 'c', '"', '(', ')', 'g', 'i', 'a', 'y', 'd', '0',
+                                '$', '^', 'l', 'h', 'K',
+                            ][(next() as usize) % 18],
+                            ((next() as usize) % 12).max(1),
+                        );
+                    }
+                    20 => i.enter_command(next() % 2 == 0),
+                    21 => i.command_push(alphabet[(next() as usize) % alphabet.len()]),
+                    22 => i.command_backspace(),
+                    23 => i.command_delete_word(),
+                    24 => i.command_paste("s/a/b/g\nq"),
+                    25 => {
+                        let _ = i.command_live();
+                    }
+                    26 => {
+                        let _ = i.run_command();
+                    }
+                    27 => i.mouse_press(
+                        (next() as usize) % (len + 2),
+                        (next() % 40) as u16,
+                        (next() % 20) as u16,
+                    ),
+                    28 => {
+                        i.mouse_drag(
+                            (next() as usize) % (len + 2),
+                            (next() % 40) as u16,
+                            (next() % 20) as u16,
+                        );
+                    }
+                    29 => {
+                        i.mouse_release();
+                    }
+                    30 => i.clear_mouse_selection(),
+                    31 => {
+                        i.move_rows(
+                            if next() % 2 == 0 { 1 } else { -1 },
+                            (next() as usize) % 6,
+                            ((next() as usize) % 10).max(1),
+                        );
+                    }
+                    32 => {
+                        let _ = i.selection();
+                    }
+                    _ => {
+                        i.clamp_normal();
+                    }
+                }
+                assert!(
+                    i.cursor <= i.text.chars().count() + 1,
+                    "op {op}: cursor {} len {} text {:?} mode {:?}",
+                    i.cursor,
+                    i.text.chars().count(),
+                    i.text,
+                    i.mode
+                );
+            }
+        }
+    }
 }

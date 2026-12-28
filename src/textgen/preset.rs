@@ -1056,7 +1056,15 @@ pub(super) fn build_preset_prompt(
             }
         }
 
-        let chars = |m: &ChatMsg| m.content.chars().count() + m.role.chars().count() + 4;
+        let chars = |m: &ChatMsg| {
+            m.content.chars().count()
+                + m.role.chars().count()
+                + m.tool_calls
+                    .iter()
+                    .map(|c| c.name.chars().count() + c.arguments.chars().count())
+                    .sum::<usize>()
+                + 4
+        };
         let ex_chars: Vec<usize> = chat_example_blocks
             .iter()
             .map(|b| b.iter().map(chars).sum())
@@ -1075,6 +1083,11 @@ pub(super) fn build_preset_prompt(
         let mut ex_chars_kept: usize = ex_chars.iter().sum();
         let mut hist_from = 0usize;
         let mut hist_chars_kept: usize = hist_chars.iter().sum();
+        let drop_history = |hist_from: &mut usize, hist_chars_kept: &mut usize| {
+            let end = history_unit_end(&hist_chat, *hist_from);
+            *hist_chars_kept -= hist_chars[*hist_from..end].iter().sum::<usize>();
+            *hist_from = end;
+        };
         if pin_examples {
             // Examples are added before history: reserve them first, then
             // fit the newest history suffix into what remains.
@@ -1085,15 +1098,13 @@ pub(super) fn build_preset_prompt(
             while (fixed_chars + ex_chars_kept + hist_chars_kept) as f32 > budget
                 && hist_from < hist_chat.len()
             {
-                hist_chars_kept -= hist_chars[hist_from];
-                hist_from += 1;
+                drop_history(&mut hist_from, &mut hist_chars_kept);
             }
         } else {
             // History is added first: trim the oldest history to fit the
             // budget, then let examples use the leftover space.
             while (fixed_chars + hist_chars_kept) as f32 > budget && hist_from < hist_chat.len() {
-                hist_chars_kept -= hist_chars[hist_from];
-                hist_from += 1;
+                drop_history(&mut hist_from, &mut hist_chars_kept);
             }
             while (fixed_chars + hist_chars_kept + ex_chars_kept) as f32 > budget && ex_kept > 0 {
                 ex_kept -= 1;

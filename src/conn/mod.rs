@@ -1924,6 +1924,7 @@ async fn run_inner(
     // Some gateways reject `stream_options` even though OpenAI-compatible
     // ones accept it. A 400 is returned before generation starts, so one
     // retry without the field is safe when the profile marks it optional.
+    let mut retried_without_stream_options = false;
     if resp.status() == reqwest::StatusCode::BAD_REQUEST
         && req.stream
         && req.body.get("stream_options").is_some()
@@ -1933,6 +1934,7 @@ async fn run_inner(
         if let Some(m) = retry_body.as_object_mut() {
             m.remove("stream_options");
         }
+        retried_without_stream_options = true;
         resp = p
             .auth(http.post(&url), &req.conn)
             .json(&retry_body)
@@ -1986,6 +1988,7 @@ async fn run_inner(
         let reason = p.parse_reason_full(&v);
         if !reason.is_empty() {
             sink.push(GenEvent::Reason(reason)).await;
+            sink.flush().await;
         }
         for call in tool_calls {
             sink.send_now(GenEvent::ToolCall(call)).await;
@@ -2027,14 +2030,15 @@ async fn run_inner(
         if !text.is_empty() {
             // Not streamed: the whole reply at once, no tokens to count.
             sink.push(GenEvent::Chunk(text, 0)).await;
-            sink.flush().await;
         }
+        sink.flush().await;
         return Ok(());
     }
 
     // The usage report comes in a chunk of its own after the one that ends
     // the text (and before `[DONE]`), when the request asked for it.
-    let wants_usage = p.stream_usage_expected(&params, &req.body);
+    let wants_usage =
+        !retried_without_stream_options && p.stream_usage_expected(&params, &req.body);
     let mut buf: Vec<u8> = Vec::new();
     let mut guard = LeakGuard::new(&req.stop, &req.guard);
     let mut splitter = ThinkSplitter::new();

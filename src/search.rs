@@ -20,38 +20,47 @@ pub struct Hit {
 }
 
 impl Hit {
-    /// A context window of at most `width` columns around the first match,
-    /// with `…` at clipped edges, and the match ranges shifted into it.
+    /// A context window of at most `width` display columns around the first
+    /// match, with `…` at clipped edges, and the match ranges shifted into it.
     pub fn snippet(&self, width: usize) -> (String, Vec<(usize, usize)>) {
         if width == 0 {
             return (String::new(), Vec::new());
         }
         let chars: Vec<char> = self.text.chars().collect();
-        if chars.len() <= width {
+        let mut cols = Vec::with_capacity(chars.len() + 1);
+        cols.push(0usize);
+        for &c in &chars {
+            cols.push(cols[cols.len() - 1] + crate::ui::char_width(c));
+        }
+        if cols[chars.len()] <= width {
             return (self.text.clone(), self.marks.clone());
         }
         let first = self.marks.first().map(|&(s, _)| s).unwrap_or(0);
+        let first_col = cols[first.min(chars.len())];
         // Start a little before the first match when it is past the left
         // third, otherwise show the message from its beginning.
-        let mut start = if first > width / 3 {
-            first.saturating_sub(width / 4)
+        let want_col = if first_col > width / 3 {
+            first_col.saturating_sub(width / 4)
         } else {
             0
         };
+        let mut start = cols.partition_point(|&c| c <= want_col).saturating_sub(1);
         start = start.min(chars.len().saturating_sub(1));
         let lead = usize::from(start > 0);
-        let mut end = (start + width.saturating_sub(lead)).min(chars.len());
-        if end < chars.len() {
-            // Leave one column for the trailing ellipsis.
-            let room = width.saturating_sub(lead + 1).max(1);
-            end = (start + room).min(chars.len());
-            if end <= start {
-                end = (start + 1).min(chars.len());
-            }
+        let budget = width.saturating_sub(lead);
+        let mut end = start;
+        while end < chars.len() && cols[end + 1] - cols[start] <= budget {
+            end += 1;
         }
-        let trail = end < chars.len();
+        let mut trail = false;
+        if end < chars.len() {
+            // Leave one column for the trailing ellipsis when possible.
+            while end > start && cols[end] - cols[start] >= budget {
+                end -= 1;
+            }
+            trail = cols[end] - cols[start] < budget;
+        }
         let mut out = String::new();
-        let base = lead;
         if start > 0 {
             out.push('\u{2026}');
         }
@@ -61,6 +70,7 @@ impl Hit {
         if trail {
             out.push('\u{2026}');
         }
+        let base = lead;
         let mut marks = Vec::new();
         for &(a, b) in &self.marks {
             let s = a.max(start);
@@ -326,6 +336,40 @@ mod tests {
         let (snip, marks) = hit.snippet(80);
         assert_eq!(snip, "short and sweet");
         assert_eq!(marks, vec![(0, 5)]);
+    }
+
+    #[test]
+    fn snippet_fits_display_columns_with_wide_characters() {
+        let text = "日本語のテキストがここにあります 検索語 もっと続く";
+        let start = text.chars().position(|c| c == '検').unwrap();
+        let hit = Hit {
+            message: 0,
+            speaker: "User".into(),
+            text: text.into(),
+            marks: vec![(start, start + 3)],
+        };
+        for width in [1, 2, 3, 4, 6, 8, 12, 20, 40] {
+            let (snip, marks) = hit.snippet(width);
+            let cols: usize = snip.chars().map(crate::ui::char_width).sum();
+            assert!(
+                cols <= width,
+                "width {width}: snippet {snip:?} takes {cols} columns"
+            );
+            let count = snip.chars().count();
+            for (a, b) in marks {
+                assert!(a < b && b <= count, "width {width}: marks {:?}", (a, b));
+            }
+        }
+        let (snip, marks) = hit.snippet(12);
+        let chars: Vec<char> = snip.chars().collect();
+        let marked: String = marks
+            .iter()
+            .flat_map(|&(a, b)| chars[a..b].iter().copied())
+            .collect();
+        assert!(
+            marked.contains("検索語"),
+            "snippet {snip:?} marks {marks:?}"
+        );
     }
 
     #[test]

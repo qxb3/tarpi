@@ -258,9 +258,14 @@ impl WriterHandle {
         // produced by *this* flush's attempts. Clear before the kick, not
         // after, so the retry's outcome cannot be wiped out right after
         // the writer records it.
-        if matches!(err.borrow().clone(), Some((r, _)) if r == rev) {
-            let _ = self.inner.err_tx.send_replace(None);
-        }
+        let _ = self.inner.err_tx.send_if_modified(|cur| {
+            if matches!(cur.as_ref(), Some((r, _)) if *r == rev) {
+                *cur = None;
+                true
+            } else {
+                false
+            }
+        });
         // Kick a retry: republishing the current snapshot wakes the
         // writer loop even if its last attempt failed earlier.
         {
@@ -275,7 +280,9 @@ impl WriterHandle {
                 return Ok(());
             }
             if let Some((r, msg)) = err.borrow().clone() {
-                if r == rev {
+                // A failed newer snapshot also failed this one: this revision
+                // was superseded on disk by design and never landed.
+                if r >= rev {
                     return Err(FlushError::Failed(msg));
                 }
             }
@@ -450,12 +457,18 @@ async fn writer_loop(
                                 Err(e) => Err(crate::store::StorageError::io(&p, &e)),
                             }
                         }).await;
-                        guard = None;
-                        // Any pending snapshot is moot once the file is gone.
-                        let latest = mailbox.borrow().rev;
-                        if latest > acked {
-                            acked = latest;
-                            let _ = ack_tx.send_replace(acked);
+                        // Only a delete that actually succeeded may drop the
+                        // hand-edit guard and mark pending snapshots moot. A
+                        // failed delete leaves both the file and the pending
+                        // writes exactly as they were.
+                        if matches!(res, Ok(Ok(()))) {
+                            guard = None;
+                            // Any pending snapshot is moot once the file is gone.
+                            let latest = mailbox.borrow().rev;
+                            if latest > acked {
+                                acked = latest;
+                                let _ = ack_tx.send_replace(acked);
+                            }
                         }
                         let _ = reply.send(match res {
                             Ok(r) => r,

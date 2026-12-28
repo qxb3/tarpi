@@ -43,8 +43,9 @@ pub enum ActiveModal {
 pub enum PasteRoute {
     CardModal,
     GreetEdit,
+    SearchQuery,
+    HelpQuery,
     Swallow,
-    Input,
 }
 
 impl ActiveModal {
@@ -52,15 +53,15 @@ impl ActiveModal {
         match self {
             ActiveModal::CardModal => PasteRoute::CardModal,
             ActiveModal::GreetEdit => PasteRoute::GreetEdit,
+            ActiveModal::ChatSearch => PasteRoute::SearchQuery,
+            ActiveModal::ShowHelp => PasteRoute::HelpQuery,
             ActiveModal::ImageModal
             | ActiveModal::PosEdit
             | ActiveModal::PromptView
-            | ActiveModal::ShowHelp => PasteRoute::Input,
-            ActiveModal::ImportAsk
+            | ActiveModal::ImportAsk
             | ActiveModal::LoreAsk
             | ActiveModal::GreetAsk
-            | ActiveModal::Picker
-            | ActiveModal::ChatSearch => PasteRoute::Swallow,
+            | ActiveModal::Picker => PasteRoute::Swallow,
         }
     }
 
@@ -410,11 +411,18 @@ mod tests {
         assert_eq!(ActiveModal::CardModal.paste_route(), PasteRoute::CardModal);
         assert_eq!(ActiveModal::GreetEdit.paste_route(), PasteRoute::GreetEdit);
         assert_eq!(ActiveModal::Picker.paste_route(), PasteRoute::Swallow);
-        assert_eq!(ActiveModal::PromptView.paste_route(), PasteRoute::Input);
+        assert_eq!(ActiveModal::PromptView.paste_route(), PasteRoute::Swallow);
+        assert_eq!(ActiveModal::PosEdit.paste_route(), PasteRoute::Swallow);
+        assert_eq!(ActiveModal::ImageModal.paste_route(), PasteRoute::Swallow);
+        assert_eq!(
+            ActiveModal::ChatSearch.paste_route(),
+            PasteRoute::SearchQuery
+        );
+        assert_eq!(ActiveModal::ShowHelp.paste_route(), PasteRoute::HelpQuery);
         let mut w = Windows::default();
         w.set_show_help(true);
         w.set_prompt_view(Some(prompt_view()));
         let modal = w.active_modal().unwrap();
-        assert_eq!(modal.paste_route(), PasteRoute::Input);
+        assert_eq!(modal.paste_route(), PasteRoute::Swallow);
     }
 }

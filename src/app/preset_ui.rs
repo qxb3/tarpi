@@ -20,9 +20,20 @@ impl App {
     /// Make `id` the active preset: snapshot it, apply its samplers to the
     /// active connection when the preset says so, and say what happened.
     pub(super) async fn activate_preset(&mut self, id: &str) {
+        let root = self.runtime.services.root();
         let id_owned = id.to_string();
+        let load_root = root.clone();
         let activated =
-            tokio::task::spawn_blocking(move || crate::preset::activate(&id_owned)).await;
+            tokio::task::spawn_blocking(move || -> anyhow::Result<crate::preset::Preset> {
+                let dir = load_root
+                    .presets_dir()
+                    .ok_or_else(|| anyhow::anyhow!("no config directory on this system"))?;
+                let p = crate::preset::load_in(&dir, &id_owned)
+                    .ok_or_else(|| anyhow::anyhow!("no preset '{}'", id_owned))?;
+                crate::preset::set_active_in(&dir, Some(&id_owned))?;
+                Ok(p)
+            })
+            .await;
         let activated = match activated {
             Ok(r) => r,
             Err(e) => Err(anyhow::anyhow!(
@@ -35,10 +46,10 @@ impl App {
                 let name = p.name.clone();
                 let apply = p.apply_samplers;
                 self.chat_session.preset = Some(p.clone());
-                self.runtime
-                    .config
-                    .files_mut()
-                    .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
+                let fp = root
+                    .presets_dir()
+                    .and_then(|d| crate::preset::disk_fingerprint_in(&d, &p.id));
+                self.runtime.config.files_mut().set_preset_fingerprint(fp);
                 self.refresh_regex_engine();
                 self.bump_prompt_version();
                 let mut report = format!("preset {name} on");
@@ -96,5 +107,50 @@ impl App {
             }
             Err(e) => self.set_status(format!("{:#}", e), true),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn activating_a_preset_uses_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-preset-activate-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let pdir = root.presets_dir().unwrap();
+        let mut preset = crate::preset::Preset::default();
+        preset.name = "Mine".into();
+        crate::preset::save_in(&pdir, &mut preset).unwrap();
+        let id = preset.id.clone();
+
+        let mut app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.runtime.services.set_root(root.clone());
+        app.activate_preset(&id).await;
+        assert_eq!(
+            app.chat_session.preset.as_ref().map(|p| p.id.as_str()),
+            Some(id.as_str())
+        );
+        assert_eq!(
+            crate::preset::active_id_in(&pdir).as_deref(),
+            Some(id.as_str())
+        );
+        let status = app.ui.status.as_ref().unwrap();
+        assert!(
+            !status.1 && status.0.contains("preset Mine on"),
+            "{status:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

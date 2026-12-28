@@ -164,6 +164,7 @@ impl App {
             if self.chat_session.input.is_empty() {
                 self.quit().await;
             } else {
+                self.chat_session.hist.clear_pos();
                 self.chat_session.input.delete();
                 self.scroll_to_bottom();
             }

@@ -59,6 +59,23 @@ pub fn fit_cols(s: &str, w: usize) -> String {
     out
 }
 
+/// The longest suffix of `s` that fits in `w` columns, for one-line tails that
+/// keep the end (and cursor) visible.
+pub fn tail_cols(s: &str, w: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut start = chars.len();
+    let mut used = 0usize;
+    while start > 0 {
+        let cw = char_width(chars[start - 1]);
+        if used + cw > w {
+            break;
+        }
+        used += cw;
+        start -= 1;
+    }
+    chars[start..].iter().collect()
+}
+
 /// Cut `line` into rows of at most `width` columns, at a space when there is
 /// one in the row, anywhere otherwise. An empty line stays one empty row.
 pub fn wrap_rows(line: &str, width: usize) -> Vec<String> {
@@ -91,7 +108,10 @@ pub fn wrap_rows(line: &str, width: usize) -> Vec<String> {
         cur.push(c);
         w += cw;
     }
-    out.push(cur);
+    // Trailing spaces dropped at a wrap point must not leave an empty row.
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
     out
 }
 
@@ -197,13 +217,15 @@ pub fn text_styles(text: &[char]) -> Vec<Style> {
         }
         if c == '\n' {
             out[i] = styled(&theme, &emph, in_quote, quote_outer, false);
-            // A blank line ends the paragraph: emphasis never crosses it.
+            // A blank line ends the paragraph: emphasis and quotes never cross it.
             let mut j = i + 1;
             while j < text.len() && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r') {
                 j += 1;
             }
             if j < text.len() && text[j] == '\n' {
                 emph.clear();
+                in_quote = false;
+                quote_outer = false;
             }
             i += 1;
             continue;
@@ -723,6 +745,37 @@ mod tests {
         // split the following word.
         assert_eq!(wrap_rows("hello world", 5), vec!["hello", "world"]);
         assert_eq!(wrap_rows("ab cd", 2), vec!["ab", "cd"]);
+        // Trailing spaces dropped at a wrap point leave no blank final row.
+        assert_eq!(wrap_rows("hello     ", 8), vec!["hello  "]);
+        assert_eq!(wrap_rows("hi   ", 4), vec!["hi "]);
+        assert_eq!(wrap_rows("   ", 2), vec!["  "]);
+    }
+
+    #[test]
+    fn tail_cols_keeps_the_suffix_that_fits_in_columns() {
+        assert_eq!(tail_cols("abcdef", 3), "def");
+        assert_eq!(tail_cols("abc", 10), "abc");
+        assert_eq!(tail_cols("abc", 0), "");
+        // Wide characters are measured in display columns, not chars.
+        assert_eq!(tail_cols("a\u{4e16}\u{754c}", 4), "\u{4e16}\u{754c}");
+        assert_eq!(tail_cols("a\u{4e16}\u{754c}", 3), "\u{754c}");
+        assert_eq!(tail_cols("a\u{4e16}b", 2), "b");
+    }
+
+    #[test]
+    fn an_unclosed_quote_does_not_leak_across_a_blank_line() {
+        let t = theme::current();
+        let s = "\"unclosed\n\nplain words";
+        let styles = text_styles(&s.chars().collect::<Vec<_>>());
+        let plain = s.find("plain").unwrap(); // ASCII prefix, byte == char index
+        for st in &styles[plain..] {
+            assert_eq!(*st, Style::default(), "plain text after blank line");
+        }
+        assert_eq!(
+            styles[0].fg,
+            t.prose_color(false, true, false),
+            "the opener keeps its speech colour"
+        );
     }
 
     #[test]

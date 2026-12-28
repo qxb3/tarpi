@@ -164,18 +164,31 @@ impl App {
             return text;
         }
         use std::hash::{Hash, Hasher};
+        let placement = if is_user { 1 } else { 2 };
+        let ctx = self.regex_macro_ctx();
+        let local_vars = self.chat_session.chat.header().variables();
+        let global_vars = self.runtime.config.global_variables();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         text.hash(&mut h);
+        // The same text can render differently at another depth, in a user or
+        // character slot, or after settings/macros changed: key on all of it.
+        idx.hash(&mut h);
+        placement.hash(&mut h);
+        depth_from_end.hash(&mut h);
+        self.runtime.config.version().hash(&mut h);
+        ctx.user.hash(&mut h);
+        ctx.char_name.hash(&mut h);
+        ctx.description.hash(&mut h);
+        ctx.personality.hash(&mut h);
+        ctx.scenario.hash(&mut h);
+        ctx.persona.hash(&mut h);
+        local_vars.hash(&mut h);
+        global_vars.hash(&mut h);
         let key = (idx, h.finish());
         if let Some(hit) = render.regex_cached(key) {
             return hit;
         }
-        let placement = if is_user { 1 } else { 2 };
-        let ctx = self.regex_macro_ctx();
-        let mut macro_state = prompt::MacroState::from_lists(
-            &self.chat_session.chat.header().variables(),
-            self.runtime.config.global_variables(),
-        );
+        let mut macro_state = prompt::MacroState::from_lists(&local_vars, global_vars);
         let transformed = self.chat_session.regex_engine.apply_display_state(
             &text,
             placement,
@@ -185,5 +198,46 @@ impl App {
         );
         render.cache_regex(key, transformed.clone());
         transformed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use crate::preset::{Preset, RegexScript};
+    use serde_json::json;
+
+    #[test]
+    fn display_cache_rechecks_depth_and_context() {
+        let mut script = RegexScript::default();
+        script.id = "depth".into();
+        script.script_name = "depth".into();
+        script.find_regex = "/x/g".into();
+        script.replace_string = "near".into();
+        script.markdown_only = true;
+        script.placement = vec![2];
+        script.min_depth = Some(2);
+        script.max_depth = Some(4);
+        let mut preset = Preset::default();
+        preset.name = "T".into();
+        preset.regex_scripts = vec![script];
+
+        let mut app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.chat_session.preset = Some(preset.clone());
+        app.chat_session.regex_engine =
+            std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
+        let mut render = RenderState::default();
+        assert_eq!(app.preset_display_text(&mut render, 0, "x", false, 1), "x");
+        assert_eq!(
+            app.preset_display_text(&mut render, 0, "x", false, 2),
+            "near",
+            "a depth change invalidates the cached display transform"
+        );
     }
 }

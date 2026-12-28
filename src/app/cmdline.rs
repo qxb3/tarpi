@@ -212,7 +212,7 @@ impl App {
             return true;
         }
         if self.ui.windows.card_modal().is_none() {
-            if self.path_completion().is_some() {
+            if self.ui.path.is_open() {
                 self.ui.path.set_open(false);
                 self.chat_session.comp = Comp::default();
                 return true;

@@ -264,7 +264,15 @@ pub async fn run(services: std::sync::Arc<crate::services::Services>) -> Result<
     retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let (sock, peer) = tokio::select! {
-            _ = retry.tick() => continue,
+            _ = retry.tick() => {
+                // Serve has no UI tick: retire finished connection/request
+                // service tasks here instead of letting their handles grow
+                // without bound for the life of the server.
+                for err in services.poll_service_jobs() {
+                    eprintln!("tarpi serve: {err}");
+                }
+                continue;
+            }
             r = listener.accept() => match r {
                 Ok(x) => x,
                 Err(_) => continue,

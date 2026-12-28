@@ -800,7 +800,7 @@ impl Lorebook {
 
         let mut step = 0usize;
         while step < MAX_RECURSION_STEPS {
-            let mut depth_cache = &mut base_cache;
+            let depth_cache = &mut base_cache;
             let mut candidates: Vec<(usize, usize)> = Vec::new();
             for (i, e) in self.entries.iter().enumerate() {
                 if activated[i] || settled[i] || !base_ok(e) {
@@ -816,7 +816,7 @@ impl Lorebook {
                     continue;
                 }
                 let depth = e.scan_depth.unwrap_or(self.scan_depth);
-                let (text, lower) = scanned_text(messages, depth, &extra, &mut depth_cache);
+                let (text, lower) = scanned_text(messages, depth, &extra, depth_cache);
                 let hit = e.match_score(&text, &lower);
                 let sem = semantic_on[i] && hit.is_none();
                 if let Some(score) = hit {
@@ -839,12 +839,12 @@ impl Lorebook {
             let mut alive: Vec<usize> = Vec::new();
             for &i in &candidate_order {
                 let e = &self.entries[i];
-                if e.use_probability && e.probability < 100 {
-                    if e.probability == 0
-                        || crate::prompt::rand_below(100) >= e.probability as usize
-                    {
-                        continue;
-                    }
+                if e.use_probability
+                    && e.probability < 100
+                    && (e.probability == 0
+                        || crate::prompt::rand_below(100) >= e.probability as usize)
+                {
+                    continue;
                 }
                 alive.push(i);
             }
@@ -971,10 +971,13 @@ impl Lorebook {
             }
             step += 1;
         }
-        // Forget expired timers so the chat metadata stays small.
-        state
-            .entries
-            .retain(|_, t| t.sticky_until > turn || t.cooldown_until > turn);
+        // Forget expired timers so the chat metadata stays small. A timer
+        // whose deadline equals this turn is still active (and an immediate
+        // rebuild at the same turn, e.g. a regenerate/swipe, must see it).
+        state.entries.retain(|_, t| {
+            (t.sticky_until > 0 && t.sticky_until >= turn)
+                || (t.cooldown_until > 0 && t.cooldown_until >= turn)
+        });
 
         let mut on: Vec<&Entry> = selected.into_iter().map(|i| &self.entries[i]).collect();
         let budget = if self.token_budget > 0 {
@@ -1704,6 +1707,53 @@ mod tests {
         // The probability-0 groupOverride winner is removed before grouping,
         // so the 100% group member wins instead of the whole group yielding nothing.
         assert_eq!(texts(&b, &["x"]), vec!["survivor"]);
+    }
+
+    #[test]
+    fn active_timers_survive_a_rebuild_at_their_last_turn() {
+        let b = book(json!([{
+            "keys": ["x"], "content": "sticky", "sticky": 1
+        }]));
+        let mut q = LoreQuery::normal("Anna", &[]);
+        let mut state = LoreState::default();
+        // Turn 1 triggers the entry: sticky_until = 2.
+        q.turn = 1;
+        assert_eq!(
+            b.activate_with_context(&msgs(&["x"]), 3.2, 0, None, &q, &mut state)
+                .len(),
+            1
+        );
+        // Turn 2 is the last sticky turn; still active without the key.
+        q.turn = 2;
+        assert_eq!(
+            b.activate_with_context(&msgs(&["unrelated"]), 3.2, 0, None, &q, &mut state)
+                .len(),
+            1
+        );
+        // A second build at the same turn (regenerate) still sees it.
+        assert_eq!(
+            b.activate_with_context(&msgs(&["unrelated"]), 3.2, 0, None, &q, &mut state)
+                .len(),
+            1
+        );
+
+        let b = book(json!([{
+            "keys": ["y"], "content": "cooled", "cooldown": 1
+        }]));
+        let mut state = LoreState::default();
+        q.turn = 1;
+        assert_eq!(
+            b.activate_with_context(&msgs(&["y"]), 3.2, 0, None, &q, &mut state)
+                .len(),
+            1
+        );
+        // Turn 2 is still in cooldown, including a rebuild at that turn.
+        q.turn = 2;
+        for _ in 0..2 {
+            assert!(b
+                .activate_with_context(&msgs(&["y"]), 3.2, 0, None, &q, &mut state)
+                .is_empty());
+        }
     }
 
     #[test]

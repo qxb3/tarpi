@@ -48,9 +48,7 @@ pub fn typed_command(text: &str) -> Option<(&'static str, &str)> {
     }
     // `/importer` must not match `/import`.
     let (cmd, name) = ("/import", "import");
-    let Some(head) = text.get(..cmd.len()) else {
-        return None;
-    };
+    let head = text.get(..cmd.len())?;
     if !head.eq_ignore_ascii_case(cmd) {
         return None;
     }
@@ -100,9 +98,7 @@ fn unescape(s: &str) -> String {
 /// The last path separator in `s`: `/` everywhere, plus `\` on Windows.
 fn last_sep(s: &str) -> Option<(usize, char)> {
     if cfg!(windows) {
-        s.char_indices()
-            .filter(|(_, c)| *c == '/' || *c == '\\')
-            .last()
+        s.char_indices().rfind(|(_, c)| *c == '/' || *c == '\\')
     } else {
         s.rfind('/').map(|i| (i, '/'))
     }
@@ -119,19 +115,18 @@ fn parse(arg: &str) -> Option<Parsed> {
             return None;
         }
     }
-    let (dir_text, sep, name_part): (String, char, String) =
-        if quote.is_none() && body == "~" {
-            ("~/".to_string(), '/', String::new())
-        } else {
-            match last_sep(body) {
-                Some((i, c)) => (
-                    body[..=i].to_string(),
-                    c,
-                    body[i + c.len_utf8()..].to_string(),
-                ),
-                None => (String::new(), '/', body.to_string()),
-            }
-        };
+    let (dir_text, sep, name_part): (String, char, String) = if quote.is_none() && body == "~" {
+        ("~/".to_string(), '/', String::new())
+    } else {
+        match last_sep(body) {
+            Some((i, c)) => (
+                body[..=i].to_string(),
+                c,
+                body[i + c.len_utf8()..].to_string(),
+            ),
+            None => (String::new(), '/', body.to_string()),
+        }
+    };
     let prefix = if quote.is_some() {
         name_part
     } else {

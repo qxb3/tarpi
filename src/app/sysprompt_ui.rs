@@ -11,6 +11,20 @@ use super::SysEdit;
 use super::NEW_SYSPROMPT;
 
 impl App {
+    /// Re-read the active system prompt from the services root into the
+    /// snapshot before applying it, so a saved or switched prompt is used at once.
+    fn refresh_sysprompt_snapshot(&mut self) {
+        let persona = self.runtime.config.files().persona().clone();
+        let formatting = self.runtime.config.files().formatting().clone();
+        let preset_fp = self.runtime.config.files().preset_fingerprint();
+        let sys = sysprompt::current_in(&self.runtime.services.root());
+        self.runtime
+            .config
+            .files_mut()
+            .install(persona, sys, formatting, preset_fp);
+        self.apply_runtime();
+    }
+
     /// `/system`: choose the system prompt, make a new one (the first row),
     /// edit one (`e`) or delete one (`d`).
     pub(super) async fn open_sysprompt_picker(&mut self) {
@@ -117,7 +131,7 @@ impl App {
             }
         };
         // The prompt in use may just have been edited.
-        self.apply_runtime();
+        self.refresh_sysprompt_snapshot();
         if !close {
             // Stay in the form; a new prompt now exists, so later saves update it.
             self.ui.windows.set_sys_edit(Some(SysEdit {
@@ -183,7 +197,47 @@ impl App {
                 return;
             }
         };
-        self.apply_runtime();
+        self.refresh_sysprompt_snapshot();
         self.set_status(format!("system prompt: {}", p.name), false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn switching_system_prompt_applies_it_from_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-sysprompt-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let mut app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.runtime.services.set_root(root.clone());
+        sysprompt::put_async(&app.runtime.services, None, "One", "first", "")
+            .await
+            .unwrap();
+        let two = sysprompt::put_async(&app.runtime.services, None, "Two", "second", "")
+            .await
+            .unwrap();
+        app.switch_sysprompt(&two.id).await;
+        assert_eq!(
+            sysprompt::current_in(&root).map(|p| p.id),
+            Some(two.id.clone())
+        );
+        assert_eq!(
+            app.runtime.config.files().sysprompt().map(|p| p.id.clone()),
+            Some(two.id)
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

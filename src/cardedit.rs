@@ -864,7 +864,9 @@ impl CardModal {
         let Some(hit) = self.hits.iter().find(|h| h.y == y) else {
             return false;
         };
-        self.fields.get(hit.field).is_some_and(|f| f.editable) && self.pick_of(hit.field).is_none()
+        hit.row.is_some()
+            && self.fields.get(hit.field).is_some_and(|f| f.editable)
+            && self.pick_of(hit.field).is_none()
     }
 
     /// A click on screen row `y`, column `x`: focus that field and put the
@@ -1278,12 +1280,21 @@ mod tests {
     fn click_opens_keyboard_only_on_editable_text_rows() {
         let mut m = card_form(None);
         let d = at(&m, "description");
-        m.hits = vec![Hit {
-            y: 10,
-            field: d,
-            row: Some(0),
-        }];
+        m.hits = vec![
+            Hit {
+                y: 10,
+                field: d,
+                row: Some(0),
+            },
+            // Field title and blank spacer rows are not text rows.
+            Hit {
+                y: 11,
+                field: d,
+                row: None,
+            },
+        ];
         assert!(m.click_opens_keyboard(10));
+        assert!(!m.click_opens_keyboard(11));
         assert!(!m.click_opens_keyboard(9));
         // A pick row (arrow-key choices) is not a text field.
         let mut n = char_note_form(None);

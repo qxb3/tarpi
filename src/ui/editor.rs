@@ -127,7 +127,9 @@ pub fn nowrap_rows(text: &str, width: usize, hscroll: usize) -> (Vec<String>, Ve
         let mut skipped = 0usize;
         for (j, c) in line.chars().enumerate() {
             let w = char_width(c);
-            if col >= hscroll && col < hscroll + width {
+            // Only characters whose whole cell fits in the slice: a wide
+            // character straddling the right edge must not overflow the row.
+            if col >= hscroll && col + w <= hscroll + width {
                 if first.is_none() {
                     first = Some(j);
                 }
@@ -597,6 +599,25 @@ mod tests {
         out.push("\n".to_string());
         out.push("abc".to_string());
         out
+    }
+
+    #[test]
+    fn no_wrap_rows_never_overflow_the_width_with_wide_chars() {
+        let text = "abcde\u{4e16}f";
+        // Cursor at column 5 scrolls the slice to columns 2..6, where the
+        // wide glyph starts in the last column and cannot fit.
+        let (rows, (_, ccol), _, hs) = layout_input_nowrap(text, 5, 4, 0, 0);
+        assert_eq!(hs, 2);
+        for row in &rows {
+            assert!(
+                super::super::text::cols_of(row) <= 4,
+                "row overflows the width: {row:?}"
+            );
+        }
+        assert!(ccol < 4);
+        let (rows, starts) = nowrap_rows(text, 4, 2);
+        assert_eq!(starts, vec![2]);
+        assert_eq!(rows, vec!["cde"]);
     }
 
     #[test]

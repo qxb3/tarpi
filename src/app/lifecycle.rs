@@ -61,8 +61,9 @@ impl App {
     pub fn on_resize(&mut self, rows: u16) {
         self.ui.terminal.on_resize(rows);
         if self.ui.terminal.touch()
-            && !self.ui.terminal.mouse()
+            && self.ui.terminal.keyboard_up()
             && self.ui.terminal.take_mouse_back_at().is_some()
+            && !self.ui.terminal.mouse()
         {
             self.set_mouse(true);
         }
@@ -155,6 +156,7 @@ impl App {
             .unwrap_or_else(|_| std::path::PathBuf::from(&self.chat_session.chat.file())),
         );
         self.runtime.revisions.clear_dirty_chat();
+        self.ui.render.reset_chat();
     }
 
     /// Mark the chat dirty and publish a snapshot to its writer actor
@@ -186,7 +188,7 @@ impl App {
             return;
         }
         match self.runtime.chat_writer.flush(dirty, timeout).await {
-            Ok(()) => {}
+            Ok(()) => self.runtime.revisions.clear_dirty_chat(),
             Err(crate::services::FlushError::Failed(e)) => {
                 self.set_status(format!("could not save chat: {e}"), true);
             }
@@ -220,6 +222,39 @@ mod tests {
             Vec::new(),
         );
         App::for_test(serde_json::json!({}), Character::default(), chat)
+    }
+
+    #[test]
+    fn a_non_keyboard_resize_keeps_the_mouse_handoff_pending() {
+        let mut a = test_app();
+        a.set_touch(true);
+        a.set_max_rows(40);
+        a.open_keyboard_on_tap();
+        assert!(!a.ui.terminal.mouse());
+        assert!(a.ui.terminal.mouse_back_at().is_some());
+
+        // A resize that still looks like the full terminal is not the keyboard.
+        a.on_resize(38);
+        assert!(!a.ui.terminal.mouse());
+        assert!(
+            a.ui.terminal.mouse_back_at().is_some(),
+            "the handoff is still waiting for the keyboard"
+        );
+
+        // The keyboard opening resizes much shorter: taps come back at once.
+        a.on_resize(24);
+        assert!(a.ui.terminal.keyboard_up());
+        assert!(a.ui.terminal.mouse());
+        assert!(a.ui.terminal.mouse_back_at().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_successful_flush_clears_the_dirty_chat_revision() {
+        let mut a = test_app();
+        a.mark_dirty();
+        assert!(a.runtime.revisions.dirty_chat() > 0);
+        a.flush_chat_with(std::time::Duration::from_secs(2)).await;
+        assert_eq!(a.runtime.revisions.dirty_chat(), 0);
     }
 
     #[test]

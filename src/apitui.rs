@@ -1516,9 +1516,7 @@ impl Tui {
                 }
             }
             Modal::PickModel => {
-                let Some(c) = self.conn().cloned() else {
-                    return None;
-                };
+                let c = self.conn().cloned()?;
                 match self.picker.key(&k, &c) {
                     ModelOutcome::None => self.modal = Modal::PickModel,
                     ModelOutcome::Cancel => {}

@@ -103,6 +103,9 @@ pub fn pass_target(target: usize, pass: usize, passes: usize) -> usize {
 /// Decide how to summarize `blocks` (see `transcript`) with a context of
 /// `ctx` tokens.
 pub fn plan(blocks: &[String], ctx: usize, cpt: f32) -> Result<Plan, String> {
+    if blocks.is_empty() {
+        return Err("nothing to summarize yet".to_string());
+    }
     let cpt = if cpt < 1.0 { 3.2 } else { cpt };
     let chars: usize = blocks.iter().map(|b| b.chars().count() + 2).sum();
     let before = est_tokens(chars, cpt);
@@ -286,6 +289,11 @@ mod tests {
             .join(" ");
         let orig: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(joined, orig);
+    }
+
+    #[test]
+    fn empty_chat_is_refused() {
+        assert!(plan(&[], 16384, 3.2).is_err());
     }
 
     #[test]

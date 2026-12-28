@@ -54,6 +54,10 @@ fn pipe_to(prog: &str, args: &[&str], text: &str) -> bool {
     };
     if let Some(mut stdin) = child.stdin.take() {
         if stdin.write_all(text.as_bytes()).is_err() {
+            // Drop the pipe before reaping so the child sees EOF, and stop a
+            // tool that ignored its input instead of waiting on it forever.
+            drop(stdin);
+            let _ = child.kill();
             let _ = child.wait();
             return false;
         }
@@ -74,4 +78,25 @@ fn osc52(text: &str) -> Result<&'static str, String> {
         .and_then(|_| out.flush())
         .map_err(|e| format!("clipboard: {}", e))?;
     Ok("terminal (OSC 52)")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn failed_pipe_write_does_not_wait_for_a_hung_child() {
+        // The child closes stdin and then sleeps. A payload larger than the
+        // pipe buffer makes write_all fail with EPIPE while it is still alive;
+        // pipe_to must not wait for the sleeping process after that.
+        let text = "x".repeat(2 * 1024 * 1024);
+        let start = Instant::now();
+        let ok = pipe_to("sh", &["-c", "exec 0<&-; exec sleep 5"], &text);
+        assert!(!ok);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "pipe_to waited on a hung child"
+        );
+    }
 }

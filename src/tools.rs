@@ -625,7 +625,7 @@ pub(crate) fn cap_result(content: &mut String, max_chars: usize) {
     let mut lo = 0usize;
     let mut hi = total;
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = lo + (hi - lo).div_ceil(2);
         if build(mid).chars().count() <= max_chars {
             lo = mid;
         } else {
@@ -747,8 +747,7 @@ fn execute_inner(call: &ToolCall, ctx: &ToolContext<'_>) -> ToolResult {
         }
         CHARACTER_INFO => {
             let ch = ctx.character;
-            let clean =
-                |s: &str| snippet(&crate::prompt::strip_comments(s).trim().to_string(), 4000);
+            let clean = |s: &str| snippet(crate::prompt::strip_comments(s).trim(), 4000);
             let depth = ch.depth_prompt.as_ref().map(|d| {
                 json!({
                     "prompt": clean(&d.prompt),

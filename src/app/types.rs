@@ -144,7 +144,11 @@ impl Pending {
 
     /// The part of the reply the screen may show right now.
     pub fn shown_text(&self) -> &str {
-        &self.text[..self.shown.min(self.text.len())]
+        let mut end = self.shown.min(self.text.len());
+        while end > 0 && !self.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        &self.text[..end]
     }
 
     /// Add a received chunk and the streamed tokens it carries (0 = not
@@ -545,6 +549,18 @@ mod tests {
         p.push_chunk("whole reply", 0);
         p.reveal(1, t0);
         assert_eq!(p.shown_text(), "whole reply");
+    }
+
+    #[test]
+    fn shown_text_never_splits_a_multibyte_character() {
+        let mut p = pending(Instant::now());
+        p.text = "h\u{e9}llo".to_string();
+        p.shown = 2; // inside the two-byte é
+        assert_eq!(p.shown_text(), "h");
+        p.shown = 3; // after the full é
+        assert_eq!(p.shown_text(), "h\u{e9}");
+        p.shown = usize::MAX;
+        assert_eq!(p.shown_text(), "h\u{e9}llo");
     }
 
     #[test]

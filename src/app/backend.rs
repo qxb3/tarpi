@@ -107,9 +107,10 @@ impl Backend {
     pub fn replace(&mut self, c: Option<conn::Connection>) {
         self.rev += 1;
         self.health.reset();
-        if let Some(c) = &c {
-            self.server = host_of(&c.url);
-        }
+        self.server = match &c {
+            Some(c) => host_of(&c.url),
+            None => String::new(),
+        };
         self.conn = c;
     }
 
@@ -156,6 +157,18 @@ mod tests {
         b.replace(None);
         assert!(!b.has_connection());
         assert_eq!(b.rev(), 2);
+    }
+
+    #[test]
+    fn removing_the_connection_clears_the_server_label() {
+        let services = Services::new().unwrap();
+        let mut b = Backend::new(&services);
+        let c = conn::Connection::new("llamacpp", "local").unwrap();
+        b.replace(Some(c));
+        assert!(b.model_label().contains('@'));
+        b.replace(None);
+        b.apply_labels(&crate::settings::ApiSettings::default());
+        assert_eq!(b.model_label(), "no API connection");
     }
 
     #[test]

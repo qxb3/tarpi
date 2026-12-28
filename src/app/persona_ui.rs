@@ -11,7 +11,45 @@ use super::PosAction;
 use super::PosEdit;
 use super::NEW_PERSONA;
 
+/// Change where persona `id` is injected, in the root the services own.
+fn set_injection_in(
+    root: &crate::config::StorageRoot,
+    id: &str,
+    position: i64,
+    depth: i64,
+    role: i64,
+) -> anyhow::Result<persona::Persona> {
+    let dir = root
+        .persona_dir()
+        .ok_or_else(|| anyhow::anyhow!("no config directory on this system"))?;
+    let mut p = persona::list_in(root)
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| anyhow::anyhow!("no persona '{}'", id))?;
+    p.position = position;
+    p.depth = depth.clamp(0, 999);
+    p.role = role.clamp(0, 2);
+    let store =
+        crate::store::Store::<persona::Persona>::new(dir, "yaml", crate::store::IdRule::Strict);
+    store.save(&p)?;
+    Ok(p)
+}
+
 impl App {
+    /// Re-read the active persona from the services root into the snapshot
+    /// before applying it, so a saved or switched persona is used at once.
+    fn refresh_persona_snapshot(&mut self) {
+        let sys = self.runtime.config.files().sysprompt().cloned();
+        let formatting = self.runtime.config.files().formatting().clone();
+        let preset_fp = self.runtime.config.files().preset_fingerprint();
+        let persona = persona::current_in(&self.runtime.services.root());
+        self.runtime
+            .config
+            .files_mut()
+            .install(persona, sys, formatting, preset_fp);
+        self.apply_runtime();
+    }
+
     /// `/persona`: choose who you are in this chat, make a new persona (the
     /// first row), edit one (`e`) or delete one (`d`).
     pub(super) async fn open_persona_picker(&mut self) {
@@ -103,10 +141,11 @@ impl App {
                     return;
                 };
                 let (id, position, depth, role) = (e.id.clone(), e.position, e.depth, e.role);
-                match persona::set_injection(&id, position, depth, role) {
+                let root = self.runtime.services.root();
+                match set_injection_in(&root, &id, position, depth, role) {
                     Ok(p) => {
                         // The active persona may just have been changed.
-                        self.apply_runtime();
+                        self.refresh_persona_snapshot();
                         self.ui.windows.set_pos_edit(None);
                         self.open_persona_picker_at(&id).await;
                         let msg = format!(
@@ -196,7 +235,7 @@ impl App {
             }
         };
         // The active persona may just have been edited.
-        self.apply_runtime();
+        self.refresh_persona_snapshot();
         if !close {
             // Stay in the form. A new persona now exists: further saves
             // update it instead of making another one.
@@ -246,17 +285,98 @@ impl App {
     /// Make `id` the active persona: remembered in tarpi's persona folder and
     /// used by this chat from the next message on.
     pub(super) async fn switch_persona(&mut self, id: &str) {
-        if persona::current_in(&self.runtime.services.root()).id == id {
+        let root = self.runtime.services.root();
+        if persona::current_in(&root).id == id {
             return;
         }
-        let p = match persona::activate(id) {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_status(format!("could not switch the persona: {:#}", e), true);
+        let dir = match root.persona_dir() {
+            Some(dir) => dir,
+            None => {
+                self.set_status(
+                    "could not switch the persona: no config directory on this system",
+                    true,
+                );
                 return;
             }
         };
-        self.apply_runtime();
+        let Some(p) = persona::list_in(&root).into_iter().find(|p| p.id == id) else {
+            self.set_status(
+                format!("could not switch the persona: no persona '{}'", id),
+                true,
+            );
+            return;
+        };
+        if let Err(e) = crate::store::ActivePointer::new(dir.join("active")).write(&p.id) {
+            self.set_status(format!("could not switch the persona: {:#}", e), true);
+            return;
+        }
+        self.refresh_persona_snapshot();
         self.set_status(format!("now chatting as {}", p.label()), false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use serde_json::json;
+
+    fn app_with_root(dir: &std::path::Path) -> (App, crate::config::StorageRoot) {
+        let root = crate::config::StorageRoot::for_root(dir.to_path_buf());
+        let app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.runtime.services.set_root(root.clone());
+        (app, root)
+    }
+
+    #[tokio::test]
+    async fn saving_a_persona_form_uses_the_services_root_and_applies_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-persona-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut app, root) = app_with_root(&dir);
+        app.ui.windows.set_card_modal(Some(CardModal::persona(
+            "Al",
+            "Dr",
+            "desc",
+            &crate::input::Input::default(),
+        )));
+        app.ui
+            .windows
+            .set_persona_edit(Some(PersonaEdit { avatar: None }));
+        app.save_persona_form(true).await;
+        let list = persona::list_in(&root);
+        assert!(
+            list.iter().any(|p| p.name == "Al"),
+            "the persona was written under the services root"
+        );
+        assert_eq!(app.runtime.config.user_name(), "Al");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn switching_persona_uses_and_applies_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-persona-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut app, root) = app_with_root(&dir);
+        persona::put_async(&app.runtime.services, None, "Al", "", "a")
+            .await
+            .unwrap();
+        let bob = persona::put_async(&app.runtime.services, None, "Bob", "", "b")
+            .await
+            .unwrap();
+        app.switch_persona(&bob.id).await;
+        assert_eq!(persona::current_in(&root).id, bob.id);
+        assert_eq!(app.runtime.config.user_name(), "Bob");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

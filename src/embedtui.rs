@@ -1734,9 +1734,17 @@ impl Tui {
                 } else if self.conn_rect.contains(pos) && self.conn_segments.is_empty() {
                     // Wide column: header fixed on top, items windowed by
                     // `conn_list_start` (connections, then `+ new` last).
-                    let item = self.conn_list_start
-                        + (m.row - self.conn_rect.y).saturating_sub(1) as usize;
-                    Some(1 + item)
+                    // Ignore the header and especially the empty space below
+                    // the items: row indices continue into the rest of the
+                    // form, which must not be clickable through this column.
+                    let rel = (m.row - self.conn_rect.y) as usize;
+                    let split = self.conn_group_end();
+                    if rel == 0 {
+                        None
+                    } else {
+                        let idx = self.conn_list_start + rel;
+                        (idx < split).then_some(idx)
+                    }
                 } else if self.rows_rect.contains(pos) {
                     Some(self.rest_start() + self.scroll + (m.row - self.rows_rect.y) as usize)
                 } else {
@@ -2769,6 +2777,22 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
         assert_eq!(t.cur, 1, "left column click selects Beta");
+
+        // The fixed header and the empty space below the short connection
+        // list must not hit rows from the rest of the form.
+        let sel = t.sel;
+        let focus = t.focus_list;
+        for row in [t.conn_rect.y, t.conn_rect.y + 6] {
+            t.on_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: t.conn_rect.x + 2,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+            assert_eq!(t.cur, 1, "row {row} should not change the connection");
+            assert_eq!(t.sel, sel, "row {row} should not select another row");
+            assert_eq!(t.focus_list, focus, "row {row} should not move focus");
+        }
     }
 
     #[test]

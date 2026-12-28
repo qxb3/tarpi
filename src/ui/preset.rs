@@ -3,7 +3,7 @@
 //! `presetstui`.
 
 use super::frame::PresetRender;
-use super::text::{fit_cols, scroll_indicator};
+use super::text::{cols_of, fit_cols, scroll_indicator, tail_cols};
 use super::widgets::{is_hovered, render_status_line, Button, Component};
 use crate::app::{PresetScreen, PresetScreenKind};
 use crate::conn::Provider;
@@ -118,8 +118,9 @@ pub fn draw_preset_screen(
         };
     }
     let rows = row_text(screen, preset, provider, form_rows);
+    // The lint page already rendered one row per finding; no second lint pass.
     let lint_count = if screen.kind == PresetScreenKind::Lint {
-        crate::preset::lint_full_for(preset, provider, screen.character_id).len()
+        rows.len()
     } else {
         0
     };
@@ -218,7 +219,7 @@ pub fn draw_preset_screen(
                 .add_modifier(Modifier::BOLD)
         } else if screen.kind == PresetScreenKind::Lint && row.starts_with("error:") {
             Style::default().fg(theme.error)
-        } else if screen.kind == PresetScreenKind::Lint && row.starts_with("warning:") {
+        } else if screen.kind == PresetScreenKind::Lint && row.starts_with("warn:") {
             Style::default().fg(theme.warning)
         } else {
             Style::default().fg(theme.fg)
@@ -243,8 +244,15 @@ pub fn draw_preset_screen(
             Style::default().fg(theme.warning),
         )
     } else if screen.filtering {
+        // Keep the filter's tail, cursor mark and the hint visible while the
+        // filter grows past the width.
+        let head = " filter: ";
+        let tail = "_  (Enter/Esc done)";
+        let room = (area.width as usize)
+            .saturating_sub(cols_of(head) + cols_of(tail))
+            .max(1);
         (
-            format!(" filter: {}_  (Enter/Esc done)", screen.filter),
+            format!("{head}{}{tail}", tail_cols(&screen.filter, room)),
             Style::default().fg(theme.muted),
         )
     } else if let Some((msg, err)) = &screen.note {
@@ -285,5 +293,74 @@ pub fn draw_preset_screen(
         } else {
             Rect::default()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn lint_warning_rows_use_the_warning_colour_when_unselected() {
+        let mut preset = crate::preset::Preset::default();
+        for name in ["a", "b"] {
+            let mut block = crate::preset::PromptBlock::default();
+            block.identifier = name.to_string();
+            block.name = name.to_string();
+            block.role = "bogus".to_string();
+            preset.prompts.push(block);
+        }
+        let mut screen = PresetScreen::new(PresetScreenKind::Lint);
+        screen.kind = PresetScreenKind::Lint;
+        screen.preset = Some(preset);
+        screen.sel = 1; // the first warning row is unselected
+        screen.scroll = 0;
+
+        let backend = TestBackend::new(100, 20);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_preset_screen(f, f.area(), &screen, None, None, &[], None);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let row_text = |y: u16| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let y = (0..buf.area.height)
+            .find(|&y| row_text(y).contains("warn:"))
+            .expect("warning lint row");
+        let x = row_text(y).find("warn:").unwrap() as u16;
+        assert_eq!(
+            buf[(x, y)].fg,
+            crate::theme::current().warning,
+            "warning row: {:?}",
+            row_text(y)
+        );
+    }
+
+    #[test]
+    fn long_block_filter_keeps_its_tail_and_cursor_hint_visible() {
+        let preset = crate::preset::Preset::default();
+        let mut screen = PresetScreen::new(PresetScreenKind::Blocks);
+        screen.preset = Some(preset);
+        screen.filtering = true;
+        screen.filter = "\u{4e16}".repeat(30);
+        let backend = TestBackend::new(40, 16);
+        let mut term = Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_preset_screen(f, f.area(), &screen, None, None, &[], None);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let footer: String = (0..buf.area.width).map(|x| buf[(x, 15)].symbol()).collect();
+        assert!(footer.contains('_'), "cursor mark visible: {footer:?}");
+        assert!(
+            footer.contains("(Enter/Esc done)"),
+            "hint visible: {footer:?}"
+        );
     }
 }

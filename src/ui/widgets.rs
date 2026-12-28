@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use super::text::{cols_of, fit_cols};
+use super::text::{char_width, cols_of, fit_cols};
 use crate::theme::{self, Theme};
 
 /// A piece of a screen: it draws itself into `area`, and may record in the app
@@ -357,14 +357,16 @@ fn truncate_spans(spans: Vec<Span<'static>>, max_cols: usize) -> Vec<Span<'stati
     let mut out: Vec<Span<'static>> = Vec::new();
     let mut used = 0usize;
     let mut last_style = Style::default();
-    for span in spans {
+    'spans: for span in spans {
         if used >= budget {
             break;
         }
         let mut text = String::new();
+        let mut full = false;
         for c in span.content.chars() {
-            let cw = cols_of(&c.to_string());
+            let cw = char_width(c);
             if used + cw > budget {
+                full = true;
                 break;
             }
             text.push(c);
@@ -373,6 +375,9 @@ fn truncate_spans(spans: Vec<Span<'static>>, max_cols: usize) -> Vec<Span<'stati
         if !text.is_empty() {
             last_style = span.style;
             out.push(Span::styled(text, span.style));
+        }
+        if full {
+            break 'spans;
         }
     }
     out.push(Span::styled("\u{2026}", last_style));
@@ -445,6 +450,21 @@ mod tests {
         // When it fits, it shows whole; when almost nothing is free, hidden.
         assert!(draw_row(120, long).contains("relative_line_numbers`?)"));
         assert!(!draw_row(24, long).contains("unknown"));
+    }
+
+    #[test]
+    fn truncating_a_wide_char_stops_instead_of_skipping_to_later_spans() {
+        let spans = vec![
+            Span::raw("a\u{4e16}"),
+            Span::styled("bc", Style::default().fg(Color::Red)),
+        ];
+        let shown = truncate_spans(spans, 3);
+        let text: String = shown.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(
+            text, "a\u{2026}",
+            "wide char does not fit; later text is not pulled in"
+        );
+        assert_eq!(cols_of(&text), 2);
     }
 
     #[test]

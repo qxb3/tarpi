@@ -265,10 +265,6 @@ fn exists_in(root: &StorageRoot, stem: &str) -> bool {
     path_for_in(root, stem).is_ok()
 }
 
-fn exists(stem: &str) -> bool {
-    exists_in(&config::storage_root(), stem)
-}
-
 /// The file stem a new card gets from its `name` (or from `hint`, the original
 /// file name, when the name has no usable characters), before any number is
 /// added for a name that is taken.
@@ -287,11 +283,6 @@ pub fn stem_for(name: &str, hint: &str) -> String {
     base
 }
 
-/// Whether a card already uses this file stem (`Tarpi` for `Tarpi.png`).
-pub fn stem_taken(stem: &str) -> bool {
-    exists(stem)
-}
-
 /// Whether another card is already called `name` (ignoring case and the spaces
 /// around it).
 pub fn name_taken_in(root: &StorageRoot, name: &str) -> bool {
@@ -301,10 +292,6 @@ pub fn name_taken_in(root: &StorageRoot, name: &str) -> bool {
             .0
             .iter()
             .any(|c| c.name().trim().eq_ignore_ascii_case(n))
-}
-
-pub fn name_taken(name: &str) -> bool {
-    name_taken_in(&config::storage_root(), name)
 }
 
 /// The name and file stem a card that is imported again gets: `<name>-1`
@@ -324,10 +311,6 @@ pub fn duplicate_name_in(root: &StorageRoot, name: &str, hint: &str) -> (String,
         }
     }
     unreachable!()
-}
-
-pub fn duplicate_name(name: &str, hint: &str) -> (String, String) {
-    duplicate_name_in(&config::storage_root(), name, hint)
 }
 
 /// The raw card, whether it was a `ccv3` PNG, and the file's bytes.
@@ -408,10 +391,6 @@ pub fn image_in(root: &StorageRoot, avatar: &str) -> Result<Vec<u8>> {
         bail!("this card is a .json file, it has no picture");
     }
     std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
-}
-
-pub fn image(avatar: &str) -> Result<Vec<u8>> {
-    image_in(&config::storage_root(), avatar)
 }
 
 /// Set one field of a card for good (a PNG keeps its picture; a V1 or
@@ -506,6 +485,10 @@ pub fn save_in(
     let d = dir_in(root)?;
     // A renamed duplicate is written with its new name in the card itself.
     let mut rewritten: Option<Vec<u8>> = None;
+    // Set when overwriting an existing card: the new file is written first,
+    // and only after that succeeds is an old file with the other extension
+    // removed, so a failed write never loses the existing card.
+    let mut replaced_stem: Option<String> = None;
 
     let stem = match keep_stem {
         Some(s) => {
@@ -519,7 +502,7 @@ pub fn save_in(
                         name,
                     });
                 }
-                delete_in(root, s)?;
+                replaced_stem = Some(s.to_string());
             }
             s.to_string()
         }
@@ -542,6 +525,22 @@ pub fn save_in(
     };
     let file = d.join(format!("{}.{}", stem, if png { "png" } else { "json" }));
     crate::store::write_atomic(&file, rewritten.as_deref().unwrap_or(bytes), None)?;
+    if let Some(old_stem) = replaced_stem {
+        let old_ext = if png { "json" } else { "png" };
+        let old_path = d.join(format!("{}.{}", old_stem, old_ext));
+        match std::fs::remove_file(&old_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "removing the old card {}.{} after replacing it",
+                        old_stem, old_ext
+                    )
+                })
+            }
+        }
+    }
     Ok(Saved {
         avatar: format!("{}.png", stem),
         name,
@@ -687,4 +686,63 @@ pub fn ensure_default_in(root: &StorageRoot) -> Result<bool> {
     let bytes = serde_json::to_vec_pretty(&default_card())?;
     save_in(root, &bytes, "Tarpi.json", Some(DEFAULT_STEM), false)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "tarpi-charstore-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ))
+    }
+
+    fn card_json(name: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "name": name,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_overwrite_keeps_the_old_card() {
+        let dir = temp_root("overwrite-fail");
+        let chars = dir.join("characters");
+        std::fs::create_dir_all(&chars).unwrap();
+        let root = StorageRoot::for_root(dir.clone());
+        let old = chars.join("Hero.png");
+        std::fs::write(&old, b"old-png-bytes").unwrap();
+        // Make the destination of the new .json card unwritable (a directory):
+        // the write fails, and the old .png card must still be there.
+        std::fs::create_dir_all(chars.join("Hero.json")).unwrap();
+        let err = match save_in(&root, &card_json("Hero"), "x.json", Some("Hero"), true) {
+            Ok(_) => panic!("overwrite should fail when the destination is a directory"),
+            Err(e) => e,
+        };
+        assert!(
+            format!("{err:#}").contains("writing") || format!("{err:#}").contains("Hero"),
+            "{err:#}"
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), b"old-png-bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwriting_a_card_with_the_other_extension_removes_the_old_one() {
+        let dir = temp_root("overwrite-ext");
+        let chars = dir.join("characters");
+        std::fs::create_dir_all(&chars).unwrap();
+        let root = StorageRoot::for_root(dir.clone());
+        std::fs::write(chars.join("Hero.png"), b"old-png-bytes").unwrap();
+        let saved = save_in(&root, &card_json("New Hero"), "x.json", Some("Hero"), true).unwrap();
+        assert_eq!(saved.name, "New Hero");
+        assert!(chars.join("Hero.json").is_file());
+        assert!(!chars.join("Hero.png").exists());
+        assert_eq!(get_in(&root, "Hero.png").unwrap().name(), "New Hero");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

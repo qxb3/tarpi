@@ -247,7 +247,7 @@ pub fn none_preset_in(dir: &Path) -> Preset {
         .path_of(NONE_ID)
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok());
-    match text.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+    match text.and_then(|t| parse_preset_json(&t, "parsing preset").ok()) {
         Some(v) => {
             let mut p = Preset::from_value(&v, "");
             p.id = NONE_ID.to_string();
@@ -255,6 +255,15 @@ pub fn none_preset_in(dir: &Path) -> Preset {
         }
         None => none_preset(),
     }
+}
+
+fn parse_preset_json(text: &str, context: &str) -> Result<Value> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let v: Value = serde_json::from_str(text).with_context(|| context.to_string())?;
+    if !v.is_object() {
+        bail!("the preset file is not a JSON object");
+    }
+    Ok(v)
 }
 
 /// The impersonation prompt `/impersonate` falls back to when the active
@@ -491,7 +500,8 @@ impl Default for Preset {
 
 impl crate::store::Stored for Preset {
     fn decode(id: &str, bytes: &[u8]) -> Result<Preset> {
-        let v: Value = serde_json::from_slice(bytes).context("parsing preset")?;
+        let text = String::from_utf8_lossy(bytes);
+        let v = parse_preset_json(&text, "parsing preset")?;
         let mut p = Preset::from_value(&v, "");
         p.id = id.to_string();
         Ok(p)
@@ -1141,9 +1151,9 @@ impl Preset {
         true
     }
 
-    /// Add a plain system block at the end of the order; returns its new
-    /// identifier.
-    pub fn add_block(&mut self, name: &str, content: &str, role: &str) -> String {
+    /// Add a plain block to `prompts` without touching any order group;
+    /// returns its new identifier.
+    fn push_new_block(&mut self, name: &str, content: &str, role: &str) -> String {
         let mut identifier = format!("tarpi-{}", uuid::Uuid::new_v4());
         while self.block(&identifier).is_some() {
             identifier = format!("tarpi-{}", uuid::Uuid::new_v4());
@@ -1160,6 +1170,13 @@ impl Preset {
             system_prompt: false,
             ..PromptBlock::default()
         });
+        identifier
+    }
+
+    /// Add a plain system block at the end of the order; returns its new
+    /// identifier.
+    pub fn add_block(&mut self, name: &str, content: &str, role: &str) -> String {
+        let identifier = self.push_new_block(name, content, role);
         self.ensure_group().order.push(OrderEntry {
             identifier: identifier.clone(),
             enabled: true,
@@ -1271,12 +1288,49 @@ impl Preset {
                 }
             }
         }
-        // Create a Variables block at the front of the order.
-        let identifier = self.add_block("Variables", &token, "system");
-        let group = self.ensure_group();
-        if let Some(pos) = group.order.iter().position(|e| e.identifier == identifier) {
-            let entry = group.order.remove(pos);
-            group.order.insert(0, entry);
+        // Create a Variables block at the front of the selected order group.
+        let mut idx = character_id
+            .filter(|id| *id != 100000 && *id != 100001 && *id != i64::MIN)
+            .and_then(|id| {
+                self.prompt_order
+                    .iter()
+                    .position(|g| g.raw_character_id.is_none() && g.character_id == id)
+            })
+            .or_else(|| {
+                self.prompt_order
+                    .iter()
+                    .position(|g| g.raw_character_id.is_none() && g.character_id == 100001)
+            })
+            .or_else(|| {
+                self.prompt_order
+                    .iter()
+                    .position(|g| g.raw_character_id.is_none() && g.character_id == 100000)
+            })
+            .or_else(|| {
+                self.prompt_order
+                    .iter()
+                    .position(|g| g.raw_character_id.is_none() && g.character_id != i64::MIN)
+            });
+        if idx.is_none() {
+            if self.prompt_order.is_empty() {
+                self.ensure_group();
+            }
+            idx = Some(
+                self.prompt_order
+                    .iter()
+                    .position(|g| g.raw_character_id.is_none() && g.character_id != i64::MIN)
+                    .unwrap_or(0),
+            );
+        }
+        let identifier = self.push_new_block("Variables", &token, "system");
+        if let Some(group) = idx.and_then(|i| self.prompt_order.get_mut(i)) {
+            group.order.insert(
+                0,
+                OrderEntry {
+                    identifier,
+                    enabled: true,
+                },
+            );
         }
         true
     }
@@ -1739,10 +1793,6 @@ pub fn list_cached_in(root: &StorageRoot) -> std::sync::Arc<Vec<Preset>> {
     presets
 }
 
-pub fn load(id: &str) -> Option<Preset> {
-    config::presets_dir().and_then(|d| load_in(&d, id))
-}
-
 /// Async facade over `save`, through the preset file's writer actor.
 /// Byte-identical output to `save_in` (same pretty JSON + trailing newline).
 pub async fn save_async(services: &crate::services::Services, p: &Preset) -> Result<()> {
@@ -1816,18 +1866,11 @@ pub fn current() -> Option<Preset> {
     config::presets_dir().and_then(|d| current_in(&d))
 }
 
-pub fn activate(id: &str) -> Result<Preset> {
-    let dir = default_dir()?;
-    let p = load_in(&dir, id).ok_or_else(|| anyhow!("no preset '{id}'"))?;
-    set_active_in(&dir, Some(id))?;
-    Ok(p)
-}
-
 // --------------------------------------------------------------------- import
 
 /// Parse preset JSON text under `name` (the id is assigned on save).
 pub fn parse_text(text: &str, name: &str) -> Result<Preset> {
-    let v: Value = serde_json::from_str(text).context("the preset file is not valid JSON")?;
+    let v = parse_preset_json(text, "the preset file is not valid JSON")?;
     Ok(Preset::from_value(&v, name))
 }
 
@@ -1887,16 +1930,6 @@ pub fn import_bytes_in(
     }
     let text = String::from_utf8_lossy(bytes).into_owned();
     import_text_in(dir, &text, stem, name, overwrite)
-}
-
-/// Import preset JSON text into the configured presets folder.
-pub fn import_bytes(
-    bytes: &[u8],
-    stem: &str,
-    name: Option<&str>,
-    overwrite: bool,
-) -> Result<Imported> {
-    import_bytes_in(&default_dir()?, bytes, stem, name, overwrite)
 }
 
 fn import_text_in(
@@ -2700,6 +2733,24 @@ mod tests {
     }
 
     #[test]
+    fn toggle_variable_creates_the_block_in_the_character_order_group() {
+        let v = json!({
+            "prompts": [{"identifier":"c","name":"Char","role":"system","content":"hello","marker":false}],
+            "prompt_order": [
+                {"character_id":100001,"order":[{"identifier":"c","enabled":true}]},
+                {"character_id":7,"order":[{"identifier":"c","enabled":true}]}
+            ]
+        });
+        let mut p = Preset::from_value(&v, "P");
+        assert!(p.toggle_variable_for("fresh", Some(7)));
+        let char_values = p.dry_run_vars_for(Some(7)).0;
+        assert!(char_values.iter().any(|(n, v)| n == "fresh" && v == "1"));
+        assert!(p.dry_run_vars().0.iter().all(|(n, _)| n != "fresh"));
+        let blocks = p.ordered_blocks_for(Some(7));
+        assert_eq!(blocks[0].0.name, "Variables");
+    }
+
+    #[test]
     fn block_order_operations() {
         let mut p = Preset::from_value(&voyage_like(), "Voyage");
         p.set_block_enabled("rule-b", true);
@@ -2971,6 +3022,30 @@ mod tests {
         .unwrap();
         assert!(matches!(out, Imported::Added(_)));
         assert_eq!(load_in(&dir, out.id()).unwrap().name, "My Preset");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preset_parsing_accepts_a_bom_and_rejects_non_objects() {
+        let p = parse_text("\u{feff}{\"prompts\": []}", "Bom").unwrap();
+        assert_eq!(p.name, "Bom");
+        assert!(parse_text("[]", "list").is_err());
+        assert!(parse_text("\"str\"", "str").is_err());
+
+        let root = scratch("bom");
+        let dir = root.join("presets");
+        let imp = import_bytes_in(
+            &dir,
+            "\u{feff}{\"name\":\"Bom\"}".as_bytes(),
+            "bom",
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(load_in(&dir, imp.id()).unwrap().name, "Bom");
+        // A hand-edited file saved with a BOM loads too.
+        std::fs::write(dir.join("saved.json"), b"\xef\xbb\xbf{\"name\":\"Saved\"}").unwrap();
+        assert_eq!(load_in(&dir, "saved").unwrap().name, "Saved");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

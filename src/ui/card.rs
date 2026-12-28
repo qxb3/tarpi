@@ -14,7 +14,7 @@ use super::editor::{
     line_number_display, logical_line_of, max_line_cols, nowrap_rows,
 };
 use super::frame::CardRender;
-use super::text::{cols_of, fit_cols, text_styles};
+use super::text::{cols_of, fit_cols, tail_cols, text_styles};
 use super::widgets::{is_hovered, render_status_line, Button, Component};
 use crate::cardedit::{CardModal, Hit};
 use crate::input::Mode;
@@ -171,7 +171,7 @@ pub fn draw_card_modal(
     // Cancel / Save at the footer's right end (drawn over the hint's tail
     // on narrow screens; the keyboard saves either way).
     let btn_w = 12u16.min(footer.width / 2);
-    let (cancel_btn, save_btn) = if footer.width > btn_w * 2 + 1 {
+    let (cancel_btn, save_btn) = if footer.width > btn_w * 2 {
         let save = Rect::new(footer.x + footer.width - btn_w, footer.y, btn_w, 1);
         let cancel = Rect::new(save.x - 1 - btn_w, footer.y, btn_w, 1);
         (cancel, save)
@@ -549,10 +549,9 @@ pub fn draw_card_modal(
     let note_rect = chunks[3];
     let mut cmd_cursor: Option<(u16, u16)> = None;
     if m.input.mode == Mode::Command {
-        let cs: Vec<char> = m.input.command_text().chars().collect();
         let keep = (note_rect.width as usize).saturating_sub(2);
-        let shown: String = cs[cs.len().saturating_sub(keep)..].iter().collect();
-        let used = shown.chars().count();
+        let shown = tail_cols(m.input.command_text(), keep);
+        let used = cols_of(&shown);
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(":", Style::default().fg(theme.info)),
@@ -569,7 +568,7 @@ pub fn draw_card_modal(
                 n => format!("{n} matches"),
             };
             let info = format!("{}: {}", m.fields[m.focus].label, n);
-            let iw = info.chars().count();
+            let iw = cols_of(&info);
             if used + 2 + iw + 2 <= note_rect.width as usize {
                 let color = if l.count == 0 {
                     theme.error
@@ -632,6 +631,7 @@ pub fn draw_card_modal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::Backend as _;
 
     #[test]
     fn multi_line_card_fields_are_numbered_single_line_ones_are_not() {
@@ -686,6 +686,46 @@ mod tests {
         assert_eq!(r.cancel_btn.y, buf.area.height - 1);
         assert_eq!(r.save_btn.y, buf.area.height - 1);
         assert!(row_text(39).contains("Cancel") && row_text(39).contains("Save"));
+    }
+
+    #[test]
+    fn card_buttons_fit_at_their_exact_width() {
+        let m = CardModal::persona("Al", "Dr", "alpha", &crate::input::Input::default());
+        let backend = ratatui::backend::TestBackend::new(25, 20);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let mut rendered = None;
+        term.draw(|f| {
+            rendered = Some(draw_card_modal(f, f.area(), &m, None, true, None));
+        })
+        .unwrap();
+        let r = rendered.unwrap();
+        assert_eq!(r.cancel_btn.width, 12, "Cancel fits at width 25");
+        assert_eq!(r.save_btn.width, 12, "Save fits at width 25");
+        let buf = term.backend().buffer();
+        let footer: String = (0..buf.area.width).map(|x| buf[(x, 19)].symbol()).collect();
+        assert!(footer.contains("Cancel"), "footer: {footer:?}");
+        assert!(footer.contains("Save"), "footer: {footer:?}");
+    }
+
+    #[test]
+    fn wide_command_line_keeps_its_tail_and_cursor_inside_the_note_row() {
+        let mut m = CardModal::persona("Al", "Dr", "alpha", &crate::input::Input::default());
+        m.input.mode = crate::input::Mode::Command;
+        for _ in 0..25 {
+            m.input.command_push('\u{4e16}');
+        }
+        let backend = ratatui::backend::TestBackend::new(40, 20);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            draw_card_modal(f, f.area(), &m, None, true, None);
+        })
+        .unwrap();
+        let pos = term.backend_mut().get_cursor_position().unwrap();
+        assert_eq!(
+            pos,
+            ratatui::layout::Position::new(39, 18),
+            "cursor sits at the clipped command's end"
+        );
     }
 
     #[test]

@@ -135,30 +135,132 @@ fn find_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
     None
 }
 
+/// Byte index just past the `>` closing a tag starting at `tag[0] == '<'`,
+/// skipping `>` inside quoted attribute values. `None` when unclosed.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (i, c) in tag.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '>' => return Some(i + 1),
+            None => {}
+        }
+    }
+    None
+}
+
+/// Value of attribute `name` on an HTML-ish opening tag. Attributes are
+/// scanned left to right, respecting quoted values, so `data-src="..."` or
+/// `src=` inside another attribute's value is not mistaken for `src`.
 fn attr_value(tag: &str, name: &str) -> Option<String> {
-    let mut from = 0usize;
+    let mut i = 0usize;
+    if tag.starts_with('<') {
+        i = 1;
+    }
+    // Skip the element name.
+    while i < tag.len() {
+        let c = tag[i..].chars().next()?;
+        if c.is_whitespace() || c == '>' || c == '/' {
+            break;
+        }
+        i += c.len_utf8();
+    }
     loop {
-        let pos = find_ci(tag, name, from)?;
-        let before_ok = pos == 0 || !tag.as_bytes()[pos - 1].is_ascii_alphanumeric();
-        let mut j = pos + name.len();
-        while j < tag.len() && tag.as_bytes()[j].is_ascii_whitespace() {
-            j += 1;
+        while i < tag.len() {
+            let c = tag[i..].chars().next()?;
+            if c.is_whitespace() {
+                i += c.len_utf8();
+            } else {
+                break;
+            }
         }
-        if before_ok && tag[j..].starts_with('=') {
-            let rest = tag[j + 1..].trim_start();
-            let mut chars = rest.chars();
-            let val = match chars.next() {
-                Some('"') => rest[1..].split('"').next().unwrap_or("").to_string(),
-                Some('\'') => rest[1..].split('\'').next().unwrap_or("").to_string(),
-                _ => rest
-                    .split(|c: char| c.is_whitespace() || c == '>')
-                    .next()
-                    .unwrap_or("")
-                    .to_string(),
-            };
-            return Some(val);
+        if i >= tag.len() {
+            return None;
         }
-        from = pos + name.len();
+        let first = tag[i..].chars().next()?;
+        if first == '>' || first == '/' {
+            return None;
+        }
+        let name_start = i;
+        while i < tag.len() {
+            let c = tag[i..].chars().next()?;
+            if c.is_whitespace() || c == '=' || c == '>' || c == '/' {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        let attr_name = &tag[name_start..i];
+        if attr_name.is_empty() {
+            let c = tag[i..].chars().next()?;
+            i += c.len_utf8();
+            continue;
+        }
+        let mut j = i;
+        while j < tag.len() {
+            let c = tag[j..].chars().next()?;
+            if c.is_whitespace() {
+                j += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if j >= tag.len() || !tag[j..].starts_with('=') {
+            if let Some(c) = tag[j..].chars().next() {
+                if c == '>' || c == '/' {
+                    return None;
+                }
+            }
+            i = j;
+            continue;
+        }
+        j += 1;
+        while j < tag.len() {
+            let c = tag[j..].chars().next()?;
+            if c.is_whitespace() {
+                j += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let value;
+        if j >= tag.len() {
+            value = String::new();
+            i = j;
+        } else {
+            let first = tag[j..].chars().next()?;
+            if first == '"' || first == '\'' {
+                j += first.len_utf8();
+                let start = j;
+                let mut end = tag.len();
+                while j < tag.len() {
+                    let c = tag[j..].chars().next()?;
+                    if c == first {
+                        end = j;
+                        j += c.len_utf8();
+                        break;
+                    }
+                    j += c.len_utf8();
+                }
+                value = tag[start..end].to_string();
+                i = j;
+            } else {
+                let start = j;
+                while j < tag.len() {
+                    let c = tag[j..].chars().next()?;
+                    if c.is_whitespace() || c == '>' {
+                        break;
+                    }
+                    j += c.len_utf8();
+                }
+                value = tag[start..j].to_string();
+                i = j;
+            }
+        }
+        if attr_name.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
     }
 }
 
@@ -218,10 +320,10 @@ pub fn parse_images(text: &str) -> Vec<ImageMatch> {
             }
         } else {
             // <img ...>
-            let Some(end_rel) = text[start + 1..].find('>') else {
+            let Some(end_len) = tag_end(&text[start..]) else {
                 break;
             };
-            let end = start + 1 + end_rel + 1;
+            let end = start + end_len;
             let tag = &text[start..end];
             if let Some(src) = attr_value(tag, "src").filter(|s| !s.trim().is_empty()) {
                 let alt = attr_value(tag, "alt").unwrap_or_default();
@@ -253,6 +355,9 @@ fn parse_data_uri(src: &str) -> Result<(String, Vec<u8>), String> {
         .to_ascii_lowercase();
     if !meta.to_ascii_lowercase().contains(";base64") {
         return Err("only base64 data URIs are supported".to_string());
+    }
+    if data.len() > MAX_IMAGE_BYTES * 4 / 3 + 8 {
+        return Err("image is too large".to_string());
     }
     let bytes = crate::base64::decode(data).ok_or_else(|| "bad base64 in data URI".to_string())?;
     if bytes.len() > MAX_IMAGE_BYTES {
@@ -859,5 +964,26 @@ mod tests {
             assert!(m.content.contains(&format!("[image: n{i}]")));
         }
         assert!(warns.iter().any(|w| w.contains("at most")));
+    }
+    #[test]
+    fn html_attributes_are_parsed_without_lookalike_matches() {
+        let got = parse_images(
+            "<img data-src=\"placeholder.png\" alt=\"src=fake.png > still alt\" src=\"real.png\">",
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].src, "real.png");
+        assert_eq!(got[0].alt, "src=fake.png > still alt");
+        let got = parse_images("<img alt='cat' sRc=one.png>");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].src, "one.png");
+        assert_eq!(got[0].alt, "cat");
+        assert!(parse_images("<img data-src=\"placeholder.png\" alt=\"x\">").is_empty());
+    }
+
+    #[test]
+    fn oversized_base64_data_uri_is_rejected_before_decoding() {
+        let data = "!".repeat(MAX_IMAGE_BYTES * 4 / 3 + 16);
+        let err = parse_data_uri(&format!("data:image/png;base64,{data}")).unwrap_err();
+        assert_eq!(err, "image is too large");
     }
 }

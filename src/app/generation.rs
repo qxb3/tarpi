@@ -274,7 +274,7 @@ impl App {
                         add_text(t);
                     }
                     for m in inputs.history.iter().rev() {
-                        add_text(&chat::mes(m));
+                        add_text(chat::mes(m));
                     }
                     for t in [
                         &inputs.ch.description,
@@ -909,6 +909,21 @@ impl App {
         if self.is_generating() {
             return;
         }
+        if self.chat_session.editing.is_some() {
+            let save = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Send);
+            let cancel = self
+                .chat_session
+                .keybinds
+                .label(crate::keybinds::Action::Stop);
+            self.set_status(
+                format!("finish editing first ({save} save \u{b7} {cancel} cancel)"),
+                false,
+            );
+            return;
+        }
         let ok = self
             .chat_session
             .chat
@@ -1165,6 +1180,7 @@ impl App {
                         Some(old) if !old.is_empty() && !p.reasoning.trim().is_empty() => {
                             format!("{old}\n\n{}", p.reasoning)
                         }
+                        Some(old) if !old.is_empty() => old,
                         _ => p.reasoning.clone(),
                     };
                     self.attach_reasoning(&merged);
@@ -1374,11 +1390,13 @@ impl App {
             .any(|call| call.name == crate::tools::SEARCH_LOREBOOK);
         let (card_copied, active_books) = if wants_lore {
             let avatar = self.chat_session.character.avatar.clone();
-            tokio::task::spawn_blocking(move || {
-                (
-                    crate::lorestore::replaces_card_book(&avatar),
-                    crate::lorestore::active_books(&avatar),
-                )
+            let root = self.runtime.services.root();
+            tokio::task::spawn_blocking(move || match root.lorebooks_dir() {
+                Some(d) => (
+                    crate::lorestore::replaces_card_book_in(&d, &avatar),
+                    crate::lorestore::active_books_in(&d, &avatar),
+                ),
+                None => (false, Vec::new()),
             })
             .await
             .unwrap_or_else(|_| (false, Vec::new()))
@@ -1734,6 +1752,61 @@ mod tests {
             contents.iter().any(|c| c == r#"{"total":4}"#),
             "{contents:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn continuing_a_reply_keeps_its_existing_reasoning() {
+        let old = "*I'll wait*";
+        let finish_continue = |reasoning: &str| {
+            let mut a = app_with(vec![chat::assistant_message("Al", old, "m", "t", "t")]);
+            let mut m = a.chat_session.chat.messages()[0].clone();
+            chat::set_reasoning(&mut m, Some("old thoughts"));
+            a.chat_session.chat.set_messages(vec![m]);
+            let mut p = super::super::types::Pending::streamed(" and watch.");
+            p.continue_from = Some(old.to_string());
+            p.reasoning = reasoning.to_string();
+            p.started = chat::now_iso();
+            a.runtime.jobs.set_pending(p);
+            a
+        };
+
+        // No new reasoning in the continuation: the earlier thoughts stay.
+        let mut a = finish_continue("");
+        a.finish_generation(super::super::types::Outcome::Done)
+            .await;
+        let last = a.chat_session.chat.messages().last().unwrap();
+        assert_eq!(chat::reasoning_of(last), Some("old thoughts"));
+
+        // A continuation with its own thinking appends to the earlier thoughts.
+        let mut a = finish_continue("new thoughts");
+        a.finish_generation(super::super::types::Outcome::Done)
+            .await;
+        let last = a.chat_session.chat.messages().last().unwrap();
+        assert_eq!(
+            chat::reasoning_of(last),
+            Some("old thoughts\n\nnew thoughts")
+        );
+    }
+
+    #[tokio::test]
+    async fn continue_while_editing_does_not_change_the_message() {
+        let mut a = app_with(vec![chat::assistant_message(
+            "Al",
+            "*I'll wait*",
+            "m",
+            "t",
+            "t",
+        )]);
+        a.begin_edit(0);
+        assert!(a.chat_session.editing.is_some());
+        a.continue_message().await;
+        assert_eq!(
+            chat::mes(&a.chat_session.chat.messages()[0]),
+            "*I'll wait*",
+            "the legacy closer is not stripped while editing"
+        );
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(status.contains("finish editing"), "{status}");
     }
 
     #[tokio::test]

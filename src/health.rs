@@ -161,6 +161,17 @@ impl Health {
     }
 }
 
+impl Drop for Health {
+    fn drop(&mut self) {
+        // reset() replaces the whole value and the app drops the backend when
+        // the screen closes: abort the actor so a probe in flight (up to the
+        // 10 s request timeout) does not outlive its owner.
+        if let Some(h) = self.actor.take() {
+            h.abort();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +183,36 @@ mod tests {
         let c = Connection::new("llamacpp", "t").unwrap();
         h.tick(Some(&c), true);
         assert!(!h.busy.load(Ordering::Relaxed), "no probe while generating");
+    }
+
+    #[tokio::test]
+    async fn reset_aborts_an_in_flight_probe() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut h = Health::new();
+        let mut c = Connection::new("llamacpp", "t").unwrap();
+        c.url = format!("http://{addr}");
+        h.tick(Some(&c), false);
+        let (mut sock, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .expect("probe connects")
+            .unwrap();
+        let mut buf = [0u8; 512];
+        let n = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut buf))
+            .await
+            .expect("probe sends its request")
+            .unwrap();
+        assert!(n > 0);
+        // Backend::replace() calls reset(): the old probe must stop now, not
+        // linger until its 10 s timeout and keep the socket open.
+        h.reset();
+        let mut b = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_secs(1), sock.read(&mut b)).await;
+        assert!(
+            matches!(r, Ok(Ok(0))),
+            "reset aborted the old probe and closed its socket, got {r:?}"
+        );
     }
 
     #[tokio::test]

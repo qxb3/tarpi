@@ -432,11 +432,11 @@ fn overlay_local_api_keys(local: &serde_yaml::Value, remote: &mut serde_yaml::Va
                 }
             }
         }
-        (serde_yaml::Value::Sequence(lseq), serde_yaml::Value::Sequence(rseq)) => {
-            if lseq.len() == rseq.len() {
-                for (lv, rv) in lseq.iter().zip(rseq.iter_mut()) {
-                    overlay_local_api_keys(lv, rv);
-                }
+        (serde_yaml::Value::Sequence(lseq), serde_yaml::Value::Sequence(rseq))
+            if lseq.len() == rseq.len() =>
+        {
+            for (lv, rv) in lseq.iter().zip(rseq.iter_mut()) {
+                overlay_local_api_keys(lv, rv);
             }
         }
         _ => {}
@@ -476,10 +476,8 @@ fn connection_api_keys(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Val
         };
         for (k, val) in cmap {
             let Some(ks) = k.as_str() else { continue };
-            if is_api_key_field(ks) {
-                if val.as_str().is_some_and(|s| !s.is_empty()) {
-                    keys.insert(format!("{id}\u{0}{ks}"), val.clone());
-                }
+            if is_api_key_field(ks) && val.as_str().is_some_and(|s| !s.is_empty()) {
+                keys.insert(format!("{id}\u{0}{ks}"), val.clone());
             }
         }
     }
@@ -637,6 +635,7 @@ impl SyncLock {
         }
         let file = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(lock_path)
@@ -820,7 +819,15 @@ impl ScannerActor {
                 if !first {
                     let delay = std::time::Duration::from_millis(200u64 << quiet.min(3));
                     tokio::select! {
-                        _ = req_rx.changed() => { quiet = 0; }
+                        changed = req_rx.changed() => {
+                            // The ScannerActor handle was dropped (its request
+                            // sender is gone): stop scanning instead of
+                            // looping on the immediate Err from changed().
+                            if changed.is_err() {
+                                break;
+                            }
+                            quiet = 0;
+                        }
                         _ = tokio::time::sleep(delay) => {}
                     }
                 }
@@ -1522,6 +1529,39 @@ mod tests {
             woke.is_ok(),
             "request_scan publishes promptly after backoff"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn scanner_actor_exits_when_its_handle_is_dropped() {
+        let root = temp_root("actordrop");
+        let chats = root.join("chats").join("Tarpi");
+        std::fs::create_dir_all(&chats).unwrap();
+        std::fs::write(chats.join("Tarpi01.jsonl"), b"hello").unwrap();
+        let scanner = std::sync::Arc::new(std::sync::Mutex::new(Scanner::new(
+            root.clone(),
+            Scope::ALL,
+        )));
+        let services = std::sync::Arc::new(crate::services::Services::new().unwrap());
+        let actor = ScannerActor::spawn(scanner, services.clone());
+        let mut rx = actor.digest_rx();
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx.changed())
+            .await
+            .expect("first digest")
+            .expect("keepalive");
+        drop(actor);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let _ = services.poll_service_jobs();
+            if services.service_task_count() == 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "scanner actor kept running after its handle was dropped"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

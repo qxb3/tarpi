@@ -25,9 +25,10 @@ impl App {
             self.chat_session.character.avatar.clone()
         };
         let name = self.chat_session.character.name.clone();
+        let root = self.runtime.services.root();
         let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No inbox (tests): decode inline as before.
-            let res = match charstore::image(&avatar) {
+            let res = match charstore::image_in(&root, &avatar) {
                 Ok(bytes) => ImageModal::new(&name, &bytes),
                 Err(e) => Err(e),
             };
@@ -45,7 +46,7 @@ impl App {
                 .acquire(crate::services::Lane::Parse, &services.stats)
                 .await;
             let res = tokio::task::spawn_blocking(move || {
-                let bytes = charstore::image(&avatar)?;
+                let bytes = charstore::image_in(&root, &avatar)?;
                 ImageModal::new(&name, &bytes)
             })
             .await;
@@ -548,6 +549,39 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[tokio::test]
+    async fn image_modal_reads_the_card_from_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-image-modal-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let chars_dir = root.characters_dir().unwrap();
+        std::fs::create_dir_all(&chars_dir).unwrap();
+        let mut img = image::RgbImage::new(2, 2);
+        img.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(chars_dir.join("Tarpi.png"), &png).unwrap();
+
+        let state = ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01");
+        let mut app = App::for_test(
+            json!({}),
+            Character {
+                name: "Tarpi".into(),
+                avatar: "Tarpi.png".into(),
+                ..Character::default()
+            },
+            state,
+        );
+        app.runtime.services.set_root(root);
+        app.open_image_modal().await;
+        assert!(app.ui.windows.image_modal().is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

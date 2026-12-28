@@ -60,7 +60,7 @@ pub fn sync_greetings(
     let Some(first) = state.first_message_mut() else {
         return false;
     };
-    if chat::is_user(first) || chat::is_system(first) {
+    if chat::is_user(first) || chat::is_system(first) || chat::is_generated(first) {
         return false;
     }
     // A branched chat (original conversation + summary) keeps its first messages as they are.
@@ -120,24 +120,32 @@ impl App {
             return None;
         }
         let ch = &self.chat_session.character;
-        let mut cards: Vec<(GreetingSlot, String)> = Vec::new();
-        if !ch.first_mes.trim().is_empty() {
-            cards.push((GreetingSlot::First, ch.first_mes.clone()));
-        }
-        for (n, g) in ch.alternate_greetings.iter().enumerate() {
-            cards.push((GreetingSlot::Alt(n), g.clone()));
-        }
-        let shown = chat::tidy(chat::mes(m));
-        let by_text = cards.iter().find(|(_, raw)| {
-            let text = chat::tidy(&prompt::subst_card(
+        let display = |raw: &str| {
+            chat::tidy(&prompt::subst_card(
                 raw,
                 self.runtime.config.user_name(),
                 self.runtime.config.persona_text(),
                 ch,
-            ));
-            !text.trim().is_empty() && text == shown
-        });
-        if let Some((slot, _)) = by_text {
+            ))
+        };
+        // The greetings the chat was built from (see `make_greeting`): empty
+        // and comment-only entries are left out, while keeping each alternate
+        // greeting's index in the card's own list for writing it back.
+        let mut cards: Vec<(GreetingSlot, String)> = Vec::new();
+        if !ch.first_mes.trim().is_empty() {
+            let text = display(&ch.first_mes);
+            if !text.trim().is_empty() {
+                cards.push((GreetingSlot::First, text));
+            }
+        }
+        for (n, g) in ch.alternate_greetings.iter().enumerate() {
+            let text = display(g);
+            if !text.trim().is_empty() {
+                cards.push((GreetingSlot::Alt(n), text));
+            }
+        }
+        let shown = chat::tidy(chat::mes(m));
+        if let Some((slot, _)) = cards.iter().find(|(_, text)| *text == shown) {
             return Some(*slot);
         }
         // The summary is not a greeting: never write it into the card.
@@ -551,5 +559,42 @@ mod tests {
         let mut app = App::for_test(serde_json::json!({}), card("", &[]), chat);
         app.new_greeting().await;
         assert!(app.ui.windows.greet_edit().is_some());
+    }
+
+    #[test]
+    fn sync_greetings_leaves_a_generated_first_message_alone() {
+        let ch = card("Hi", &["Alt."]);
+        let mut st = ChatState::new_empty("Al.png", "Al", "Al01");
+        // First message is a generated reply that happens to match a greeting.
+        st.push_message(chat::assistant_message("Al", "Hi", "m", "t", "t"));
+        assert!(!sync_greetings(&mut st, &ch, "U", ""));
+        assert_eq!(st.messages().len(), 1);
+        assert_eq!(
+            st.messages()[0]["swipes"].as_array().map(|a| a.len()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn greeting_slot_matches_the_chat_swipes_when_the_card_has_empty_greetings() {
+        // A comment-only alternate greeting is not in the chat's swipes; an
+        // edited alternate greeting must still map to its card slot.
+        let ch = card("Hi", &["// a note", "Second."]);
+        let mut st = ChatState::new_empty("Al.png", "Al", "Al01");
+        st.push_message(make_greeting(&ch, "U", "").unwrap());
+        let m = st.message_mut(0).unwrap();
+        assert_eq!(chat::mes(m), "Hi");
+        chat::set_swipe(m, 1);
+        chat::set_text(m, "Second, edited in chat.");
+        let a = App::for_test(serde_json::json!({}), ch, st);
+        assert_eq!(a.greeting_slot_of(0), Some(GreetingSlot::Alt(1)));
+
+        // A comment-only first message is skipped the same way.
+        let ch = card("// note only", &["Only alternate."]);
+        let mut st = ChatState::new_empty("Al.png", "Al", "Al01");
+        st.push_message(make_greeting(&ch, "U", "").unwrap());
+        chat::set_text(st.message_mut(0).unwrap(), "Only alternate, edited.");
+        let a = App::for_test(serde_json::json!({}), ch, st);
+        assert_eq!(a.greeting_slot_of(0), Some(GreetingSlot::Alt(0)));
     }
 }

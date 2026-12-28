@@ -44,8 +44,10 @@ fn wrap_styled(chars: &[StyledChar], width: usize) -> Vec<Vec<StyledChar>> {
                 cur.extend_from_slice(token);
                 cur_w += tw;
             } else {
-                // Spaces at a wrap point are dropped.
-                out.push(std::mem::take(&mut cur));
+                // Spaces at a wrap point are dropped; never emit an empty row.
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
                 cur_w = 0;
             }
         } else if cur_w + tw <= width {
@@ -53,14 +55,18 @@ fn wrap_styled(chars: &[StyledChar], width: usize) -> Vec<Vec<StyledChar>> {
             cur_w += tw;
         } else if tw <= width {
             trim_trailing_spaces(&mut cur);
-            out.push(std::mem::take(&mut cur));
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
             cur.extend_from_slice(token);
             cur_w = tw;
         } else {
             // A single word wider than the screen: break it by character.
             if !cur.is_empty() {
                 trim_trailing_spaces(&mut cur);
-                out.push(std::mem::take(&mut cur));
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
                 cur_w = 0;
             }
             for &(c, s) in token {
@@ -75,7 +81,9 @@ fn wrap_styled(chars: &[StyledChar], width: usize) -> Vec<Vec<StyledChar>> {
         }
         i = j;
     }
-    out.push(cur);
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
     out
 }
 
@@ -799,6 +807,28 @@ mod separator_tests {
                 .iter()
                 .any(|r| r.contains('\u{254c}') || r.contains('=')));
         }
+    }
+
+    #[test]
+    fn wrapping_does_not_emit_blank_rows_for_indentation_or_trailing_spaces() {
+        let styled =
+            |s: &str| -> Vec<StyledChar> { s.chars().map(|c| (c, Style::default())).collect() };
+        let rows: Vec<String> = wrap_styled(&styled("    hello"), 8)
+            .iter()
+            .map(|r| r.iter().map(|(c, _)| *c).collect())
+            .collect();
+        assert_eq!(rows, vec!["hello"]);
+        let rows: Vec<String> = wrap_styled(&styled("    hello world"), 12)
+            .iter()
+            .map(|r| r.iter().map(|(c, _)| *c).collect())
+            .collect();
+        assert_eq!(rows, vec!["    hello", "world"]);
+        let rows: Vec<String> = wrap_styled(&styled("hello    "), 8)
+            .iter()
+            .map(|r| r.iter().map(|(c, _)| *c).collect())
+            .collect();
+        assert_eq!(rows, vec!["hello"]);
+        assert_eq!(wrap_styled(&[], 8), vec![Vec::<StyledChar>::new()]);
     }
 
     #[test]

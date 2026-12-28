@@ -673,9 +673,13 @@ fn parse_color(raw: &str) -> Option<Color> {
 fn style_attr_color(el: &scraper::node::Element) -> Option<Color> {
     let style = el.attr("style")?;
     for decl in style.split(';') {
-        let (name, value) = decl.split_once(':')?;
+        let Some((name, value)) = decl.split_once(':') else {
+            continue;
+        };
         if name.trim().eq_ignore_ascii_case("color") {
-            return parse_color(value);
+            if let Some(c) = parse_color(value) {
+                return Some(c);
+            }
         }
     }
     None
@@ -1339,7 +1343,7 @@ fn render_list(
         }
         let marker = if ordered {
             let m = format!("{idx}. ");
-            idx += 1;
+            idx = idx.saturating_add(1);
             m
         } else {
             "\u{2022} ".to_string()
@@ -1561,6 +1565,10 @@ mod tests {
     fn html_font_colors_and_details_cards_render() {
         let red = "<font color=\"#ff0000\">red</font>";
         assert_eq!(style_at(red, "red").fg, Some(Color::Rgb(255, 0, 0)));
+        // A malformed declaration or an unparseable colour earlier in the
+        // style attribute must not stop the scan for a later valid colour.
+        let style = "<span style=\"color red; color: nope; color: #00ff00\">green</span>";
+        assert_eq!(style_at(style, "green").fg, Some(Color::Rgb(0, 255, 0)));
         let card = "<details><summary>Scene</summary><div>Region: Vale</div></details>";
         let out = rows(card, MarkupMode::Render);
         assert!(out.iter().any(|l| l.contains("Scene")), "{out:?}");
@@ -1644,6 +1652,15 @@ mod tests {
         assert_eq!(
             rows("```rust\nlet x = 1;\n```", MarkupMode::Render),
             vec!["let x = 1;"]
+        );
+        // An ordered list starting at the largest u64 must not overflow
+        // while numbering later items.
+        assert_eq!(
+            rows(
+                "<ol start=\"18446744073709551615\"><li>a</li><li>b</li></ol>",
+                MarkupMode::Render
+            ),
+            vec!["18446744073709551615. a", "18446744073709551615. b"]
         );
         assert_eq!(
             rows("```\na\n\n```\nafter", MarkupMode::Render),

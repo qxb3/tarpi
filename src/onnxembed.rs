@@ -636,8 +636,7 @@ fn build_ort_environment() -> Result<ort::environment::Environment, String> {
         }
     }
     if failures.is_empty() {
-        Err("ONNX Runtime library not found; install onnxruntime or set ORT_DYLIB_PATH"
-            .to_string())
+        Err("ONNX Runtime library not found; install onnxruntime or set ORT_DYLIB_PATH".to_string())
     } else {
         Err(failures.join("; "))
     }
@@ -882,7 +881,10 @@ impl ModelHandle {
         let batch = shape[0];
         let seq = shape[1];
         let hidden = shape[2];
-        if batch != 1 || data.len() != seq * hidden {
+        let expected = seq
+            .checked_mul(hidden)
+            .ok_or_else(|| format!("unexpected onnx output shape {shape:?}"))?;
+        if batch != 1 || data.len() != expected {
             return Err(format!("unexpected onnx output shape {shape:?}"));
         }
         let plan = if plan.is_empty() {
@@ -899,7 +901,11 @@ impl ModelHandle {
         if active.is_empty() {
             return Err("onnx embedding input became empty after truncation".to_string());
         }
-        let mut out = Vec::with_capacity(hidden * plan.mode_count());
+        let mut out = Vec::with_capacity(
+            hidden
+                .checked_mul(plan.mode_count())
+                .ok_or_else(|| format!("unexpected onnx output shape {shape:?}"))?,
+        );
         if plan.cls {
             out.extend_from_slice(&data[..hidden]);
         }
@@ -967,7 +973,10 @@ impl ModelHandle {
         if shape.len() == 2 {
             let b = shape[0];
             let dims = shape[1];
-            if b != batch || data.len() != b * dims {
+            let expected = b
+                .checked_mul(dims)
+                .ok_or_else(|| format!("unexpected onnx output shape {shape:?}"))?;
+            if b != batch || data.len() != expected {
                 return Err(format!("unexpected onnx output shape {shape:?}"));
             }
             (0..batch)
@@ -984,7 +993,11 @@ impl ModelHandle {
             let b = shape[0];
             let out_seq = shape[1];
             let hidden = shape[2];
-            if b != batch || out_seq != seq || data.len() != b * out_seq * hidden {
+            let expected = b
+                .checked_mul(out_seq)
+                .and_then(|n| n.checked_mul(hidden))
+                .ok_or_else(|| format!("unexpected onnx output shape {shape:?}"))?;
+            if b != batch || out_seq != seq || data.len() != expected {
                 return Err(format!("unexpected onnx output shape {shape:?}"));
             }
             (0..batch)
@@ -1732,5 +1745,15 @@ mod tests {
         assert!(err.contains("non-finite"), "{err}");
         let err = ModelHandle::pool(&[f32::NAN, 1.0], &[1, 2], &[], plan).unwrap_err();
         assert!(err.contains("Device"), "{err}");
+    }
+
+    #[test]
+    fn malformed_output_shapes_are_rejected_without_overflow() {
+        let plan = PoolingPlan {
+            mean: true,
+            ..Default::default()
+        };
+        assert!(ModelHandle::pool(&[], &[1, usize::MAX, 2], &[1], plan).is_err());
+        assert!(ModelHandle::pool(&[], &[1, usize::MAX], &[1], plan).is_err());
     }
 }

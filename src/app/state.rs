@@ -101,6 +101,7 @@ impl FileSnapshots {
         formatting: Formatting,
         preset_fingerprint: Option<(u64, u128)>,
     ) {
+        self.checking = false;
         self.persona = persona;
         self.sysprompt = sysprompt;
         self.formatting = formatting;
@@ -597,7 +598,11 @@ impl FrameLines {
     /// Cloned `lines[start..end]`: the only materialization this type
     /// does, sized by the caller's window (the viewport), not the chat.
     pub fn visible(&self, start: usize, end: usize) -> Vec<ratatui::text::Line<'static>> {
-        let mut out = Vec::with_capacity(end.saturating_sub(start));
+        let end = end.min(self.total);
+        if start >= end {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(end - start);
         let mut base = 0usize;
         for (arc, len) in &self.segments {
             let seg_end = base + *len;
@@ -795,6 +800,16 @@ impl RenderState {
 
     pub fn take_pending_flip(&mut self) -> bool {
         std::mem::take(&mut self.pending_thinking_flipped)
+    }
+
+    /// The chat was replaced (e.g. `/new`): display state keyed by message
+    /// index or the previous reply belongs to the old conversation.
+    pub fn reset_chat(&mut self) {
+        self.thinking_toggled.clear();
+        self.pending_thinking_flipped = false;
+        self.pending_reasoning_range = None;
+        self.pending_cache = None;
+        self.regex_cache.clear();
     }
 
     /// Start a frame: the previous frame's measured thinking ranges are stale.
@@ -1155,6 +1170,9 @@ mod tests {
         assert!(f.pop_trailing());
         assert_eq!(f.len(), 4);
         assert_eq!(text(&f.visible(0, 99)), ["a", "b", "c", "d"]);
+        assert!(f.visible(4, 2).is_empty(), "an inverted range is empty");
+        assert!(f.visible(99, 100).is_empty());
+        assert_eq!(text(&f.visible(0, usize::MAX)).len(), 4);
         assert!(f.pop_trailing());
         assert_eq!(text(&f.flatten()), ["a", "b", "c"]);
     }
@@ -1192,6 +1210,16 @@ mod tests {
         s.finish_check();
         assert!(!s.checking());
         assert!(s.begin_check());
+        s.install(
+            crate::persona::Persona::default(),
+            None,
+            Formatting::default(),
+            None,
+        );
+        assert!(
+            !s.checking(),
+            "installing a finished snapshot ends the check"
+        );
     }
 
     #[test]
@@ -1263,6 +1291,13 @@ mod tests {
         assert!(r.regex_cached((0, 1)).is_some());
         r.clear_regex_cache();
         assert!(r.regex_cached((0, 1)).is_none());
+        r.set_toggled(2);
+        r.set_pending_flipped(true);
+        r.set_pending_range((0, 3));
+        r.reset_chat();
+        assert!(!r.is_toggled(2));
+        assert!(!r.pending_flipped());
+        assert_eq!(r.pending_range(), None);
     }
 
     #[test]

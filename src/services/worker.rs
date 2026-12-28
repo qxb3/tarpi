@@ -76,6 +76,9 @@ impl StoreWorker {
             let _ = rtx.send(op());
         }));
         loop {
+            if self.is_closed() {
+                return Err(StorageError::WorkerUnavailable(self.inner.name.clone()));
+            }
             match self
                 .inner
                 .tx
@@ -105,10 +108,12 @@ impl StoreWorker {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return false;
         }
-        // One `None` sentinel after any queued jobs; retry briefly if the
-        // bounded queue is momentarily full.
+        // One `None` sentinel after any queued jobs. Wait however long the
+        // bounded queue stays full: giving up without queueing the sentinel
+        // (the old fixed retry budget) left the worker blocked on recv
+        // forever after it drained the jobs, hanging `join` below.
         let mut sentinel = Some(None);
-        for _ in 0..10_000 {
+        loop {
             match self.inner.tx.try_send(sentinel.take().expect("sentinel")) {
                 Ok(()) => break,
                 Err(tokio::sync::mpsc::error::TrySendError::Full(j)) => {

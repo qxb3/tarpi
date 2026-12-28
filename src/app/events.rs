@@ -8,6 +8,17 @@ use super::KeyEventKind;
 use super::Mode;
 use super::PasteRoute;
 
+/// Pasted text for a one-line query input (search / help): line breaks become
+/// spaces and other control characters are dropped.
+fn pasted_query_text(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
 impl App {
     pub async fn on_event(&mut self, ev: Event) {
         match ev {
@@ -26,11 +37,33 @@ impl App {
                             if let Some(g) = self.ui.windows.greet_edit_mut() {
                                 let text = s.replace("\r\n", "\n").replace('\r', "\n");
                                 g.edit.input.paste_text(&text);
+                                g.follow = true;
+                            }
+                            return;
+                        }
+                        PasteRoute::SearchQuery => {
+                            let text = pasted_query_text(&s);
+                            if !text.is_empty() {
+                                let user = self.runtime.config.user_name().to_string();
+                                let name = self.chat_session.character.name.clone();
+                                if let Some(search) = self.ui.windows.search_mut() {
+                                    search.query.push_str(&text);
+                                    search.refresh(&self.chat_session.chat, &user, &name);
+                                }
+                            }
+                            return;
+                        }
+                        PasteRoute::HelpQuery => {
+                            let text = pasted_query_text(&s);
+                            for c in text.chars() {
+                                self.ui.windows.help_push(c);
+                            }
+                            if !text.is_empty() {
+                                self.ui.layout.help_scroll = 0;
                             }
                             return;
                         }
                         PasteRoute::Swallow => return,
-                        PasteRoute::Input => {}
                     }
                 }
                 if self.chat_session.pending_ask.is_some() {
@@ -58,6 +91,11 @@ impl App {
                         .paste_text(&format!("![{}]({src})", alt.replace(']', ")")));
                 } else {
                     self.chat_session.input.paste_text(&s);
+                }
+                if self.ui.path.is_open()
+                    && crate::pathcomp::typed_arg(&self.chat_session.input.text).is_none()
+                {
+                    self.ui.path.set_open(false);
                 }
                 self.scroll_to_bottom();
             }
@@ -93,11 +131,14 @@ impl App {
         // model's: editing keys do nothing (the next chunk would
         // overwrite them anyway). Esc (stop, keeping the partial text)
         // and Ctrl+C (quit) still get through below.
-        if self.impersonating()
-            && !self.is_key(crate::keybinds::Action::Stop, &k)
-            && !self.is_key(crate::keybinds::Action::QuitOrClear, &k)
-        {
-            return;
+        if self.impersonating() {
+            if self.is_key(crate::keybinds::Action::QuitOrClear, &k) {
+                self.quit().await;
+                return;
+            }
+            if !self.is_key(crate::keybinds::Action::Stop, &k) {
+                return;
+            }
         }
         self.on_editor_key(k).await;
     }
@@ -1252,6 +1293,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleting_with_ctrl_d_ends_the_history_walk() {
+        let mut a = app_with_msg_hist();
+        a.on_key(key(KeyCode::Up)).await;
+        assert_eq!(a.chat_session.input.text, "second message");
+        assert!(a.chat_session.hist.pos().is_some());
+        a.chat_session.input.cursor = 0;
+        a.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+            .await;
+        assert_eq!(a.chat_session.input.text, "econd message");
+        assert!(
+            a.chat_session.hist.pos().is_none(),
+            "editing the recalled entry ends the history walk"
+        );
+    }
+
+    #[tokio::test]
     async fn up_down_do_not_scroll_without_a_history_walk() {
         let mut a = app_with_msg_hist();
         a.chat_session
@@ -1628,5 +1685,78 @@ mod tests {
             .pending_ask
             .as_ref()
             .is_some_and(|ask| ask.custom_active));
+    }
+
+    #[tokio::test]
+    async fn pasting_into_the_greeting_editor_scrolls_to_the_cursor() {
+        let mut a = app();
+        let mut g = crate::greetedit::GreetEdit::new(&a.chat_session.input);
+        g.follow = false;
+        a.ui.windows.set_greet_edit(Some(g));
+        a.on_event(crossterm::event::Event::Paste("hello\r\nworld".to_string()))
+            .await;
+        let g = a.ui.windows.greet_edit().expect("editor still open");
+        assert_eq!(g.text(), "hello\nworld");
+        assert!(g.follow, "paste brings the view back to the cursor");
+    }
+
+    #[tokio::test]
+    async fn pasting_over_the_import_command_closes_the_path_menu() {
+        let mut a = app();
+        a.chat_session.input.insert_str("/import /tmp");
+        a.chat_session.input.cursor = 0;
+        a.ui.path.set_open(true);
+        a.on_event(crossterm::event::Event::Paste("x".to_string()))
+            .await;
+        assert_eq!(a.chat_session.input.text, "x/import /tmp");
+        assert!(!a.ui.path.is_open(), "stale path menu closed on paste");
+    }
+
+    #[tokio::test]
+    async fn paste_goes_to_search_and_help_queries_and_not_behind_read_only_modals() {
+        let mut a = app();
+        a.chat_session
+            .chat
+            .push_message(chat::user_message("User", "rainy day"));
+        a.open_search(String::new());
+        a.on_event(crossterm::event::Event::Paste("rain\nday".to_string()))
+            .await;
+        let search = a.ui.windows.search().expect("search still open");
+        assert_eq!(search.query, "rain day");
+        assert_eq!(search.hits.len(), 1);
+        assert!(a.chat_session.input.text.is_empty());
+
+        let mut a = app();
+        a.ui.windows.set_show_help(true);
+        a.ui.layout.help_scroll = 12;
+        a.on_event(crossterm::event::Event::Paste("scrol\r\nling".to_string()))
+            .await;
+        assert_eq!(a.ui.windows.help_query(), "scrol ling");
+        assert_eq!(a.ui.layout.help_scroll, 0);
+        assert!(a.chat_session.input.text.is_empty());
+
+        for modal in [
+            crate::app::ActiveModal::PromptView,
+            crate::app::ActiveModal::PosEdit,
+            crate::app::ActiveModal::ImageModal,
+        ] {
+            assert_eq!(modal.paste_route(), crate::app::PasteRoute::Swallow);
+        }
+    }
+
+    #[tokio::test]
+    async fn ctrl_c_quits_during_impersonation() {
+        let mut a = app();
+        let mut p = pending_with(&[("partial", 1)]);
+        p.impersonate = true;
+        p.box_before = "draft".to_string();
+        a.runtime.jobs.set_pending(p);
+        a.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            .await;
+        assert!(
+            a.runtime.should_quit,
+            "Ctrl+C still quits while impersonating"
+        );
+        assert!(!a.runtime.jobs.is_generating());
     }
 }

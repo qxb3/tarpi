@@ -502,6 +502,10 @@ impl App {
         else {
             return;
         };
+        // The layout is from the last draw; the chat may have changed since.
+        if idx >= self.chat_session.chat.messages().len() {
+            return;
+        }
         // A click on a thinking block folds/unfolds it (in any mode).
         if self.ui.render.is_reasoning_line(idx, line) {
             self.ui.render.toggle(idx);
@@ -554,5 +558,35 @@ impl App {
             }
         }
         self.begin_edit(idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+
+    fn app() -> App {
+        let chat = ChatState::from_parts(
+            "",
+            "",
+            "",
+            crate::chat::ChatMetadata::from(serde_json::json!({})),
+            Vec::new(),
+        );
+        App::for_test(serde_json::json!({}), Character::default(), chat)
+    }
+
+    #[tokio::test]
+    async fn tapping_with_a_stale_line_map_does_not_panic() {
+        let mut a = app();
+        a.ui.layout.msg_area = ratatui::layout::Rect::new(0, 0, 40, 10);
+        a.ui.layout.view_start = 0;
+        // A frame from before the chat was emptied: no message 0 or 7 now.
+        a.ui.layout.line_map = vec![(0, 0, 2), (7, 2, 4)];
+        a.tap_message(1, 0).await;
+        a.tap_message(1, 2).await;
+        assert!(a.chat_session.editing.is_none());
     }
 }

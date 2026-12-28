@@ -136,26 +136,45 @@ fn is_true(v: Option<&Value>) -> bool {
 /// A V1 or Pygmalion card as a V2 one.
 fn upgrade(raw: &Value) -> Value {
     let s = |k: &str| jstr(raw, k);
-    let (name, description, personality, scenario, first_mes, mes_example) =
-        if raw.get("char_name").is_some() && raw.get("name").is_none() {
-            (
-                s("char_name"),
-                s("char_persona"),
-                String::new(),
-                s("world_scenario"),
-                s("char_greeting"),
-                s("example_dialogue"),
-            )
+    // Some Pygmalion exports carry a generic `name` next to their own
+    // `char_name`/`char_persona` fields. Any Pygmalion field marks the card,
+    // and each field falls back to its V1 counterpart when blank.
+    let is_pygmalion = [
+        "char_name",
+        "char_persona",
+        "char_greeting",
+        "world_scenario",
+        "example_dialogue",
+    ]
+    .iter()
+    .any(|k| raw.get(*k).is_some());
+    let pick = |first: &str, fallback: &str| -> String {
+        let a = s(first);
+        if a.trim().is_empty() {
+            s(fallback)
         } else {
-            (
-                s("name"),
-                s("description"),
-                s("personality"),
-                s("scenario"),
-                s("first_mes"),
-                s("mes_example"),
-            )
-        };
+            a
+        }
+    };
+    let (name, description, personality, scenario, first_mes, mes_example) = if is_pygmalion {
+        (
+            pick("char_name", "name"),
+            pick("char_persona", "description"),
+            s("personality"),
+            pick("world_scenario", "scenario"),
+            pick("char_greeting", "first_mes"),
+            pick("example_dialogue", "mes_example"),
+        )
+    } else {
+        (
+            s("name"),
+            s("description"),
+            s("personality"),
+            s("scenario"),
+            s("first_mes"),
+            s("mes_example"),
+        )
+    };
     json!({
         "spec": "chara_card_v2",
         "spec_version": "2.0",
@@ -633,6 +652,26 @@ mod tests {
         assert!(out["data"]["extensions"]
             .get("tarpi_character_id")
             .is_none());
+    }
+
+    #[test]
+    fn pygmalion_fields_win_even_when_a_generic_name_is_present() {
+        let raw = json!({
+            "name": "Not the card",
+            "description": "V1 description",
+            "char_name": "Pyg",
+            "char_persona": "Pyg description",
+            "char_greeting": "Pyg greeting",
+            "world_scenario": "Pyg scenario",
+            "example_dialogue": "Pyg example",
+        });
+        let card = Card::from_raw(&raw, "");
+        let ch = card.character();
+        assert_eq!(ch.name, "Pyg");
+        assert_eq!(ch.description, "Pyg description");
+        assert_eq!(ch.first_mes, "Pyg greeting");
+        assert_eq!(ch.scenario, "Pyg scenario");
+        assert_eq!(ch.mes_example, "Pyg example");
     }
 
     #[test]

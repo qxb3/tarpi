@@ -273,6 +273,51 @@ struct RpcInner {
     next: AtomicU32,
 }
 
+/// Route replies from the wire inbox to their waiting callers. Holds only a
+/// Weak reference to the Rpc so the dispatch task cannot keep the link (and
+/// its wire tasks) alive after every Rpc handle is dropped, e.g. when
+/// `connect::open` fails after the handshake.
+fn spawn_dispatch(
+    services: &crate::services::Services,
+    inner: &Arc<RpcInner>,
+    mut inbox: tokio::sync::mpsc::Receiver<Message>,
+) {
+    let dispatch = Arc::downgrade(inner);
+    let tok = inner.tok.clone();
+    services.spawn_service(async move {
+        while let Some(m) = inbox.recv().await {
+            if m.id == 0 {
+                if m.op() == "changed" {
+                    WAKE.notify_one();
+                }
+                continue;
+            }
+            let Some(inner) = dispatch.upgrade() else {
+                break;
+            };
+            let waiter = inner
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&m.id);
+            drop(inner);
+            if let Some(w) = waiter {
+                let _ = w.send(m);
+            }
+        }
+        if let Some(inner) = dispatch.upgrade() {
+            // The link is gone: nothing more will be answered.
+            LOST.store(true, Ordering::Relaxed);
+            inner
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+        tok.cancel();
+    });
+}
+
 /// The persistent connection to `tarpi serve`: requests go out numbered and
 /// their answers find their way back to whoever asked, so a sync, a token
 /// count and a log line can all use the one link at the same time. Cheap to
@@ -309,7 +354,7 @@ impl Rpc {
         let binding = link.binding();
         let mut tasks = tokio::task::JoinSet::new();
         let tok = tokio_util::sync::CancellationToken::new();
-        let (tx, mut inbox) = wire::start(&mut tasks, tok.clone(), sock, BEAT_TIMEOUT, link);
+        let (tx, inbox) = wire::start(&mut tasks, tok.clone(), sock, BEAT_TIMEOUT, link);
         let inner = Arc::new(RpcInner {
             tx,
             binding,
@@ -321,33 +366,7 @@ impl Rpc {
             pending: std::sync::Mutex::new(HashMap::new()),
             next: AtomicU32::new(1),
         });
-        let dispatch = inner.clone();
-        services.spawn_service(async move {
-            while let Some(m) = inbox.recv().await {
-                if m.id == 0 {
-                    if m.op() == "changed" {
-                        WAKE.notify_one();
-                    }
-                    continue;
-                }
-                let waiter = dispatch
-                    .pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&m.id);
-                if let Some(w) = waiter {
-                    let _ = w.send(m);
-                }
-            }
-            // The link is gone: nothing more will be answered.
-            LOST.store(true, Ordering::Relaxed);
-            dispatch
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-            tok.cancel();
-        });
+        spawn_dispatch(services, &inner, inbox);
         Ok(Rpc(inner))
     }
 
@@ -434,13 +453,6 @@ impl Rpc {
         self.0.tx.close(Duration::from_secs(2)).await;
     }
 }
-
-/// Is the file at `path` still what the last listing saw (`scanned` is its
-/// hash there; `None`: the listing found no such file)? Asked right before a
-/// step that replaces or deletes this device's copy, because the chat screen
-/// may have saved the file since the listing was made. A file that cannot be
-/// read now counts as changed. (Implementation lives in `mirror` so the Git
-/// provider applies the identical race guard.)
 
 /// The state of one connection: where the server is, where the copy is, and
 /// what both sides agreed on last time.
@@ -665,6 +677,17 @@ impl Client {
                 stats.pulled += 1;
             }
             Action::ConflictPull(p) => {
+                // Same race guard as a plain pull: a file saved here after the
+                // listing must not be replaced (even with a conflict copy of
+                // the newest content) by the round that made the listing.
+                if !copy_unchanged_for(
+                    &to_fs(&self.root, &p),
+                    &p,
+                    local.get(&p).map(|e| e.hash.as_str()),
+                    self.clean_api_keys,
+                ) {
+                    return Ok(());
+                }
                 self.backup_local(&p).await?;
                 self.pull(&p).await?;
                 stats.pulled += 1;
@@ -1509,5 +1532,126 @@ mod tests {
         assert_eq!(mirror_name("192.168.1.20:7878"), "192.168.1.20-7878");
         assert_eq!(mirror_name("[::1]:5"), "_--1_-5");
         assert_eq!(mirror_name("phone.local:1"), "phone.local-1");
+    }
+
+    async fn tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, accepted) =
+            tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+        (client.unwrap(), accepted.unwrap().0)
+    }
+
+    fn manual_rpc(
+        services: &std::sync::Arc<crate::services::Services>,
+        sock: tokio::net::TcpStream,
+    ) -> Rpc {
+        let mut tasks = tokio::task::JoinSet::new();
+        let tok = tokio_util::sync::CancellationToken::new();
+        let (tx, inbox) = wire::start(
+            &mut tasks,
+            tok.clone(),
+            sock,
+            Duration::from_secs(5),
+            wire::Link::Plain,
+        );
+        let inner = Arc::new(RpcInner {
+            tx,
+            _tasks: std::sync::Mutex::new(tasks),
+            tok,
+            binding: None,
+            pending: std::sync::Mutex::new(HashMap::new()),
+            next: AtomicU32::new(1),
+        });
+        spawn_dispatch(services, &inner, inbox);
+        Rpc(inner)
+    }
+
+    #[tokio::test]
+    async fn dropping_rpc_closes_the_link_instead_of_leaking_the_dispatch_cycle() {
+        use tokio::io::AsyncReadExt as _;
+        let services = Arc::new(crate::services::Services::new().unwrap());
+        let (client_sock, mut server_sock) = tcp_pair().await;
+        let rpc = manual_rpc(&services, client_sock);
+        drop(rpc);
+        let mut buf = [0u8; 64];
+        let r = tokio::time::timeout(Duration::from_secs(1), server_sock.read(&mut buf)).await;
+        assert!(
+            matches!(r, Ok(Ok(0))),
+            "dropping the last Rpc closes the socket (no dispatch cycle), got {r:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn conflict_pull_leaves_a_copy_changed_since_the_listing_alone() {
+        let services = Arc::new(crate::services::Services::new().unwrap());
+        let (client_sock, server_sock) = tcp_pair().await;
+        let rpc = manual_rpc(&services, client_sock);
+        let mut srv_tasks = tokio::task::JoinSet::new();
+        let srv_tok = tokio_util::sync::CancellationToken::new();
+        let (srv_tx, mut srv_inbox) = wire::start(
+            &mut srv_tasks,
+            srv_tok.clone(),
+            server_sock,
+            Duration::from_secs(5),
+            wire::Link::Plain,
+        );
+        let responder = tokio::spawn(async move {
+            while let Some(m) = srv_inbox.recv().await {
+                if m.op() == "get" {
+                    let reply =
+                        Message::ok(m.id, json!({ "mtime": 7 })).with_body(b"remote".to_vec());
+                    let _ = srv_tx.send_async(reply).await;
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "tarpi-connect-conflict-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let rel = "chats/Tarpi/c.jsonl";
+        let path = crate::mirror::to_fs(&root, rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"one").unwrap();
+        let entry = |bytes: &[u8]| Entry {
+            path: rel.to_string(),
+            size: bytes.len() as u64,
+            mtime: 1,
+            hash: hash_bytes(bytes),
+        };
+        let local: HashMap<String, Entry> =
+            [(rel.to_string(), entry(b"one"))].into_iter().collect();
+        let remote: HashMap<String, Entry> =
+            [(rel.to_string(), entry(b"remote"))].into_iter().collect();
+        let mut client = Client::new("test".into(), rpc, root.clone(), Scope::ALL, false);
+        // A local save landed after this round's listing was made.
+        std::fs::write(&path, b"two").unwrap();
+        let mut stats = Stats {
+            pulled: 0,
+            pushed: 0,
+            deleted: 0,
+            conflicts: 0,
+        };
+        client
+            .apply(
+                Action::ConflictPull(rel.to_string()),
+                &local,
+                &remote,
+                &mut stats,
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(stats.pulled + stats.conflicts, 0);
+        let names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["c.jsonl"], "no conflicting pull was applied");
+        responder.abort();
+        srv_tok.cancel();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

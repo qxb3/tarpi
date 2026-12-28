@@ -272,10 +272,11 @@ pub(crate) fn write_guarded_text(path: &Path, text: &str) -> Result<()> {
                 .lines()
                 .find(|l| !l.trim().is_empty())
                 .and_then(|l| serde_json::from_str::<Value>(l).ok());
-            if let (Some(a), Some(b)) =
-                (integrity(old_first.as_ref()), integrity(new_first.as_ref()))
-            {
-                if a != b {
+            // An existing file with an integrity id must only be replaced by
+            // a save carrying that same id: a save with no id at all is a
+            // different chat (or a fresh header) and must not overwrite it.
+            if let Some(a) = integrity(old_first.as_ref()) {
+                if integrity(new_first.as_ref()).as_deref() != Some(a.as_str()) {
                     bail!(
                         "save refused: the chat file changed elsewhere (another terminal?). \
                          Reopen tarpi to reload it."
@@ -495,6 +496,17 @@ mod tests {
         let mut other = chat(&["x"]);
         other[0] = json!({ "chat_metadata": { "integrity": "different" } });
         assert!(write_guarded(&p, &other).is_err());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn a_chat_with_an_integrity_id_is_not_overwritten_by_one_without() {
+        let p = temp_path("noid");
+        write_guarded(&p, &chat(&["hi"])).unwrap();
+        let no_integrity = vec![json!({ "chat_metadata": {} }), json!({ "mes": "new" })];
+        let err = write_guarded(&p, &no_integrity).unwrap_err();
+        assert!(format!("{:#}", err).contains("save refused"));
+        assert_eq!(read_path(&p).unwrap()[1]["mes"], "hi");
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 

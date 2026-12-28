@@ -85,11 +85,32 @@ pub fn write_atomic_suffixed(
         .and_then(|n| n.to_str())
         .unwrap_or("file")
         .to_string();
-    let tmp = path.with_file_name(format!("{name}.{suffix}"));
-    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    // Unique per write: the process-wide lock only serializes threads in this
+    // process, so two tarpi processes writing the same file must not share a
+    // staging path and clobber each other before the rename. Keep the temp
+    // name ending in the caller's suffix (`.tmp` / `.tmp-sync`) so sync
+    // scanners keep recognising and skipping in-flight files.
+    let unique = uuid::Uuid::new_v4().simple().to_string();
+    let tmp = path.with_file_name(format!("{name}.{unique}.{suffix}"));
+    let existing_perms = std::fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.permissions());
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing {}", tmp.display()));
+    }
     if let Some(ms) = mtime {
         if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&tmp) {
             let _ = f.set_modified(UNIX_EPOCH + Duration::from_millis(ms));
+        }
+    }
+    // Replacing a file must not weaken its permissions (e.g. a 0600 api.yaml
+    // with keys becoming 0644 under the default umask).
+    if let Some(perms) = existing_perms {
+        if let Err(e) = std::fs::set_permissions(&tmp, perms) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("setting permissions on {}", tmp.display()));
         }
     }
     // On Windows a rename over an existing file can briefly fail with
@@ -100,14 +121,13 @@ pub fn write_atomic_suffixed(
         match std::fs::rename(&tmp, path) {
             Ok(()) => break,
             Err(e)
-                if cfg!(windows)
-                    && attempts < 40
-                    && matches!(e.raw_os_error(), Some(5 | 32)) =>
+                if cfg!(windows) && attempts < 40 && matches!(e.raw_os_error(), Some(5 | 32)) =>
             {
                 attempts += 1;
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
                 return Err(e).with_context(|| format!("writing {}", path.display()));
             }
         }
@@ -1090,6 +1110,45 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_atomic_stages_under_a_unique_temp_name_and_cleans_up_failures() {
+        let dir = tmpdir("atomic-unique");
+        let path = dir.join("f.txt");
+        // Another process's staging file (the old fixed name) is not reused.
+        let stale = dir.join("f.txt.tmp");
+        std::fs::write(&stale, b"stale").unwrap();
+        write_atomic(&path, b"new", None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::read(&stale).unwrap(), b"stale");
+        std::fs::remove_file(&stale).unwrap();
+
+        // A failed rename removes this write's temp file and leaves no debris.
+        let dir_target = dir.join("is-a-directory");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        assert!(write_atomic(&dir_target, b"x", None).is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_preserves_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("atomic-perms");
+        let path = dir.join("secret.yaml");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&path, b"new", None).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "existing mode preserved");
         std::fs::remove_dir_all(&dir).ok();
     }
 

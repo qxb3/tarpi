@@ -1448,7 +1448,7 @@ fn anthropic_body(
             m.insert("thinking".to_string(), json!({"type": "disabled"}));
         } else if let Ok(n) = effort.parse::<u64>() {
             // Legacy extended-thinking budget; max_tokens must exceed it.
-            max_tokens = max_tokens.max(n + 1024);
+            max_tokens = max_tokens.max(n.saturating_add(1024));
             m.insert(
                 "thinking".to_string(),
                 json!({"type": "enabled", "budget_tokens": n}),
@@ -1744,7 +1744,10 @@ fn parse_usage_obj(u: &Value, outside_default: bool) -> Option<Usage> {
         .and_then(|v| v.as_u64())
         .map(|x| x as usize);
     let anthropic_shape = cache_read.is_some() || cache_write.is_some();
-    if anthropic_shape {
+    // A partial report (e.g. Anthropic's `message_delta` with only output
+    // counts) may repeat cache fields without the base input count; folding
+    // them in then would replace the full prompt total during `merge`.
+    if anthropic_shape && prompt_raw.is_some() {
         prompt = prompt
             .saturating_add(cache_read.unwrap_or(0))
             .saturating_add(cache_write.unwrap_or(0));
@@ -1874,16 +1877,9 @@ fn openai_chat_step(line: &str) -> Vec<Piece> {
         Sse::Error(e) => vec![Piece::Error(e)],
         Sse::Json(v) => {
             let mut pieces = Vec::new();
-            let delta = v.pointer("/choices/0/delta");
-            let finished = if let Some(delta) = delta {
-                let (p, fin) = chat_delta(delta, &v);
-                pieces.extend(p);
-                fin
-            } else {
-                v.pointer("/choices/0/finish_reason")
-                    .map(|r| !r.is_null())
-                    .unwrap_or(false)
-            };
+            let (p, finished) =
+                chat_delta(v.pointer("/choices/0/delta").unwrap_or(&Value::Null), &v);
+            pieces.extend(p);
             if finished {
                 pieces.push(Piece::Done);
             }
@@ -2527,8 +2523,15 @@ impl Provider for CatalogProvider {
         }
     }
 
-    fn stream_usage_expected(&self, _params: &Map<String, Value>, _body: &Value) -> bool {
-        !matches!(self.p().stream_usage, Never)
+    fn stream_usage_expected(&self, _params: &Map<String, Value>, body: &Value) -> bool {
+        match self.p().stream_usage {
+            Never => false,
+            AlwaysOn => true,
+            Include | OptionalRetry => body
+                .pointer("/stream_options/include_usage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
     }
 
     fn retry_without_stream_usage(&self, _params: &Map<String, Value>) -> bool {

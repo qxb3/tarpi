@@ -43,6 +43,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Local snapshot maps returned by the repository scan: entries, FNV hashes,
+/// unreadable paths, and whether the scan was partial.
+type LocalData = (
+    HashMap<String, Entry>,
+    HashMap<String, String>,
+    Vec<String>,
+    bool,
+);
+
 /// One-line-ish sync counts for CLI/log output.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -1109,16 +1118,7 @@ impl GitClient {
         Ok(!self.remote_entries(&head)?.is_empty())
     }
 
-    fn local_data(
-        &mut self,
-        found: &[Entry],
-        extra_unreadable: Vec<String>,
-    ) -> Result<(
-        HashMap<String, Entry>,
-        HashMap<String, String>,
-        Vec<String>,
-        bool,
-    )> {
+    fn local_data(&mut self, found: &[Entry], extra_unreadable: Vec<String>) -> Result<LocalData> {
         let mut skip = extra_unreadable;
         let mut pending: Vec<&Entry> = Vec::new();
         let mut new_blobs: HashMap<String, BlobCache> = HashMap::new();

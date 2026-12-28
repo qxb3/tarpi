@@ -9,8 +9,12 @@ impl App {
     /// status text returns over the inbox. No-inbox (tests) awaits
     /// the same blocking closure inline.
     pub(super) async fn dispatch_preset_import(&mut self, bytes: Vec<u8>, stem: String) {
+        let root = self.runtime.services.root();
         let work = move || -> Result<String, String> {
-            let outcome = crate::preset::import_bytes(&bytes, &stem, None, false)
+            let dir = root
+                .presets_dir()
+                .ok_or_else(|| "no config directory on this system".to_string())?;
+            let outcome = crate::preset::import_bytes_in(&dir, &bytes, &stem, None, false)
                 .map_err(|e| format!("{e:#}"))?;
             let id = outcome.id().to_string();
             let (verb, name) = match &outcome {
@@ -20,7 +24,7 @@ impl App {
                     ("skipped (identical one already here)", id.clone())
                 }
             };
-            let loaded = crate::preset::load(&id);
+            let loaded = crate::preset::load_in(&dir, &id);
             let display = loaded.as_ref().map(|p| p.name.clone()).unwrap_or(name);
             let notes = loaded.map(|p| crate::preset::lint(&p).len()).unwrap_or(0);
             Ok(format!(
@@ -79,4 +83,37 @@ impl App {
     }
 
     // ---- the preset form ------------------------------------------------
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn preset_import_writes_into_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-preset-import-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let mut app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.runtime.services.set_root(root.clone());
+        let bytes = br#"{"name":"MyPreset","prompts":[]}"#.to_vec();
+        app.dispatch_preset_import(bytes, "MyPreset".into()).await;
+        let pdir = root.presets_dir().unwrap();
+        let list = crate::preset::list_in(&pdir);
+        assert_eq!(list.len(), 1, "preset saved in the services root");
+        assert_eq!(list[0].name, "MyPreset");
+        let status = app.ui.status.as_ref().unwrap();
+        assert!(!status.1 && status.0.contains("preset added"), "{status:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

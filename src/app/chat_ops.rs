@@ -210,6 +210,7 @@ impl App {
             // The model stopped after a tool round (e.g. the round cap):
             // continue from the recorded calls/results instead of treating
             // the synthetic turn as a swipable reply.
+            self.chat_session.next_nudge = nudge;
             self.start_generation_mode_typed(false, false, false, Some("regenerate"))
                 .await;
         } else if chat::is_user(last) {
@@ -368,8 +369,36 @@ impl App {
             );
             return;
         }
+        if self.chat_session.chat.messages().len() == 1
+            && self
+                .chat_session
+                .chat
+                .messages()
+                .first()
+                .is_some_and(chat::is_summary_branch)
+        {
+            self.set_summary_no_swipes_status();
+            return;
+        }
         self.chat_session.next_nudge = nudge;
         self.start_generation_as(true, "swipe").await;
+    }
+
+    /// Explain that a summary branch's summary message cannot be swiped, and
+    /// point at the keys that switch summary branches instead.
+    fn set_summary_no_swipes_status(&mut self) {
+        let prev = self
+            .chat_session
+            .keybinds
+            .compact(crate::keybinds::Action::BranchPrev);
+        let next = self
+            .chat_session
+            .keybinds
+            .compact(crate::keybinds::Action::BranchNext);
+        self.set_status(
+            format!("the summary has no swipes \u{2014} {prev} / {next} switches summary branch"),
+            false,
+        );
     }
 
     /// Left / Right (empty input box): browse swipes of the last reply (or, while the greeting is the only message, the alternate greetings); going past the
@@ -406,35 +435,82 @@ impl App {
             if cur > 0 {
                 chat::set_swipe(m, cur - 1);
                 self.save().await;
+            } else if chat::is_summary_branch(m) {
+                self.set_summary_no_swipes_status();
             }
         } else if cur + 1 < total {
             chat::set_swipe(m, cur + 1);
             self.save().await;
+        } else if chat::is_summary_branch(m) {
+            self.set_summary_no_swipes_status();
         } else if len >= 2 || chat::is_generated(m) {
             self.start_generation_as(true, "swipe").await;
-        } else if self
-            .chat_session
-            .chat
-            .messages()
-            .first()
-            .is_some_and(chat::is_summary_branch)
-        {
-            let prev = self
-                .chat_session
-                .keybinds
-                .compact(crate::keybinds::Action::BranchPrev);
-            let next = self
-                .chat_session
-                .keybinds
-                .compact(crate::keybinds::Action::BranchNext);
-            self.set_status(
-                format!(
-                    "the summary has no swipes \u{2014} {prev} / {next} switches summary branch"
-                ),
-                false,
-            );
         } else {
             self.set_status("no more greetings", false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use serde_json::json;
+
+    fn summary_app() -> App {
+        let messages = vec![
+            chat::user_message("User", "Hello"),
+            chat::assistant_message("Al", "Hi", "m", "t", "t"),
+        ];
+        let branched = chat::with_summary_branch(&messages, "Al", "THE SUMMARY", "m", "t", "t");
+        let state = ChatState::from_parts(
+            "Al.png",
+            "Al",
+            "Al01",
+            chat::ChatMetadata::from(json!({})),
+            branched,
+        );
+        App::for_test(
+            json!({}),
+            Character {
+                name: "Al".into(),
+                avatar: "Al.png".into(),
+                ..Character::default()
+            },
+            state,
+        )
+    }
+
+    #[tokio::test]
+    async fn summary_message_is_not_swiped_into_a_generation() {
+        let mut a = summary_app();
+        a.swipe(1).await;
+        assert_eq!(a.chat_session.chat.messages().len(), 1);
+        assert_eq!(chat::mes(&a.chat_session.chat.messages()[0]), "THE SUMMARY");
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(status.contains("summary has no swipes"), "{status}");
+
+        let mut a = summary_app();
+        a.swipe_command(None).await;
+        assert_eq!(a.chat_session.chat.messages().len(), 1);
+        assert_eq!(chat::mes(&a.chat_session.chat.messages()[0]), "THE SUMMARY");
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(status.contains("summary has no swipes"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn undo_respects_the_branch_root_and_caps_the_count() {
+        let mut a = summary_app();
+        // The summary branch has one message; a branched chat protects its first.
+        a.undo(5).await;
+        assert_eq!(a.chat_session.chat.messages().len(), 1);
+        assert!(chat::is_summary_branch(
+            a.chat_session.chat.messages().first().unwrap()
+        ));
+        let status = &a.ui.status.as_ref().expect("status").0;
+        assert!(
+            status.contains("first message of a branched chat"),
+            "{status}"
+        );
     }
 }

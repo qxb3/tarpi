@@ -3792,4 +3792,49 @@ mod tests {
             "{tail:?}"
         );
     }
+
+    #[test]
+    fn preset_chat_trimming_never_orphans_tool_results() {
+        let call =
+            crate::tools::ToolCall::new("call_1", crate::tools::ROLL_DICE, r#"{"formula":"2d6"}"#);
+        let history = vec![
+            chat::user_message("Bob", &"a long earlier message ".repeat(30)),
+            chat::assistant_message("Tarpi", &"an earlier answer ".repeat(30), "m", "t", "t"),
+            chat::user_message("Bob", "roll"),
+            chat::assistant_tool_call_message("Tarpi", "", &[call], "m", "t", "t"),
+            chat::tool_result_message("call_1", crate::tools::ROLL_DICE, r#"{"total":7}"#, false),
+        ];
+        let preset = preset_of(mini_voyage());
+        let base = chat_settings("{{description}}");
+        let full = preset_build(&base, &card(), &history, &preset, None);
+        assert!(full.messages.iter().any(|m| m.role == "tool"));
+        for amount_gen in 1..=400 {
+            let mut s = base.clone();
+            s["max_context"] = json!(512);
+            s["amount_gen"] = json!(amount_gen);
+            let p = preset_build(&s, &card(), &history, &preset, None);
+            for (i, m) in p.messages.iter().enumerate() {
+                if m.role == "tool" {
+                    let mut start = i;
+                    while start > 0 && p.messages[start - 1].role == "tool" {
+                        start -= 1;
+                    }
+                    assert!(
+                        start > 0 && !p.messages[start - 1].tool_calls.is_empty(),
+                        "orphan tool result at amount_gen {amount_gen}: {:?}",
+                        roles(&p)
+                    );
+                }
+                if !m.tool_calls.is_empty() {
+                    assert!(
+                        p.messages
+                            .get(i + 1)
+                            .is_some_and(|next| next.role == "tool"),
+                        "tool call without its result at amount_gen {amount_gen}: {:?}",
+                        roles(&p)
+                    );
+                }
+            }
+        }
+    }
 }

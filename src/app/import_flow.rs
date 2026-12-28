@@ -80,8 +80,9 @@ impl App {
     /// (name de-duplication reads the whole lorebooks folder, so it
     /// belongs on that serialized thread), status via the inbox.
     fn dispatch_lorebook_import(&mut self, text: String, stem: String) {
+        let root = self.runtime.services.root();
         let Some(inbox) = self.runtime.inbox_tx.clone() else {
-            match lorebook_import_now(&text, &stem) {
+            match lorebook_import_now(&root, &text, &stem) {
                 Ok(msg) => self.set_status(msg, false),
                 Err(e) => self.set_status(e, true),
             }
@@ -95,7 +96,8 @@ impl App {
             let out = services
                 .store_worker("lore")
                 .run(move || {
-                    lorebook_import_now(&text, &stem).map_err(crate::store::StorageError::from)
+                    lorebook_import_now(&root, &text, &stem)
+                        .map_err(crate::store::StorageError::from)
                 })
                 .await
                 .map_err(|e| e.to_string());
@@ -120,9 +122,10 @@ impl App {
     /// `UiMsg::ImportPlanned` and is applied by
     /// [`App::apply_import_planned`].
     fn dispatch_import_plan(&mut self, ready: crate::import::Ready) {
+        let root = self.runtime.services.root();
         let Some(inbox) = self.runtime.inbox_tx.clone() else {
             // No loop attached (tests): plan inline as before.
-            let plan = crate::import::plan(ready);
+            let plan = plan_import_in(&root, ready);
             self.apply_import_planned(plan);
             return;
         };
@@ -130,7 +133,7 @@ impl App {
         self.runtime.session.spawn(async move {
             let plan = services
                 .charstore
-                .run(move || Ok(crate::import::plan(ready)))
+                .run(move || Ok(plan_import_in(&root, ready)))
                 .await
                 .unwrap_or_else(|e| crate::import::Planned::Failed(e.to_string()));
             let _ = inbox
@@ -278,6 +281,7 @@ impl App {
                 // serialized unit; the outcome returns as
                 // `UiMsg::ImportAskDone`.
                 let services = self.runtime.services.clone();
+                let root = self.runtime.services.root();
                 self.runtime.session.spawn(async move {
                     let character = a.character.clone();
                     let new_name = a.new_name.clone();
@@ -287,7 +291,13 @@ impl App {
                     let outcome = services
                         .charstore
                         .run(move || -> Result<crate::import::AskOutcome, crate::store::StorageError> {
-                            match crate::import::save(&ready) {
+                            match charstore::save_in(
+                                &root,
+                                &ready.bytes,
+                                &ready.file_name,
+                                None,
+                                false,
+                            ) {
                                 Err(e) => Ok(crate::import::AskOutcome::Failed {
                                     ready,
                                     character,
@@ -302,7 +312,7 @@ impl App {
                                     );
                                     let mut err = false;
                                     if has_lorebook {
-                                        let result = charstore::get(&saved.avatar)
+                                        let result = charstore::get_in(&root, &saved.avatar)
                                             .and_then(|card| {
                                                 crate::lorestore::from_card(
                                                     &card,
@@ -319,7 +329,7 @@ impl App {
                                                 );
                                                 imp
                                             })
-                                            .and_then(crate::lorestore::add);
+                                            .and_then(|imp| add_lorebook_in(&root, imp));
                                         match result {
                                             Ok(b) => msg.push_str(&format!(
                                                 " \u{2014} lorebook '{}' ({}) copied and linked",
@@ -371,7 +381,13 @@ impl App {
             } => {
                 let mut ask = ImportAsk::new(character, new_name, lorebook, ready);
                 ask.note = Some(note);
-                self.ui.windows.set_import_ask(Some(ask));
+                // A newer duplicate question may have been promoted while this
+                // save ran: queue the failed one instead of covering it.
+                if self.ui.windows.import_ask().is_some() {
+                    self.ui.windows.push_import_ask(ask);
+                } else {
+                    self.ui.windows.set_import_ask(Some(ask));
+                }
             }
         }
     }
@@ -411,6 +427,7 @@ impl App {
                 // the ask window is gone meanwhile — a failure puts
                 // it back with its note, see `apply_lore_copy_done`).
                 let services = self.runtime.services.clone();
+                let root = self.runtime.services.root();
                 let avatar = a.avatar.clone();
                 let character = a.character.clone();
                 let book = a.book.clone();
@@ -425,7 +442,7 @@ impl App {
                     let outcome = services
                         .charstore
                         .run(move || -> Result<crate::loreask::LoreCopyOutcome, crate::store::StorageError> {
-                            let result = charstore::get(&avatar)
+                            let result = charstore::get_in(&root, &avatar)
                                 .and_then(|card| {
                                     crate::lorestore::from_card(&card, &avatar, &avatar)
                                 })
@@ -435,7 +452,7 @@ impl App {
                                     );
                                     imp
                                 })
-                                .and_then(crate::lorestore::add);
+                                .and_then(|imp| add_lorebook_in(&root, imp));
                             Ok(match result {
                                 Ok(b) => crate::loreask::LoreCopyOutcome::Copied {
                                     avatar,
@@ -517,12 +534,16 @@ impl App {
 
 /// Parse + save a standalone lorebook, returning the status line.
 /// Runs on the lore store worker (or inline when no loop is attached).
-fn lorebook_import_now(text: &str, stem: &str) -> Result<String, String> {
+fn lorebook_import_now(
+    root: &crate::config::StorageRoot,
+    text: &str,
+    stem: &str,
+) -> Result<String, String> {
     let imp =
         crate::lorestore::parse_import(text.as_bytes(), stem).map_err(|e| format!("{e:#}"))?;
     let n = imp.book.entries.len();
     let notes = imp.notes.clone();
-    let book = crate::lorestore::add(imp).map_err(|e| format!("{e:#}"))?;
+    let book = add_lorebook_in(root, imp).map_err(|e| format!("{e:#}"))?;
     let mut msg = format!("lorebook '{}' imported ({} entries)", book.name, n);
     if !notes.is_empty() {
         msg.push_str(&format!(
@@ -531,6 +552,129 @@ fn lorebook_import_now(text: &str, stem: &str) -> Result<String, String> {
         ));
     }
     Ok(msg)
+}
+
+/// The next free name for a new book among `books` (same numbering rule as
+/// `lorestore::next_name`, but against the services root's lorebooks folder).
+fn unique_book_name(books: &[crate::lorestore::Book], name: &str) -> String {
+    let taken = |n: &str| books.iter().any(|b| b.name.trim().eq_ignore_ascii_case(n));
+    let base = name.trim();
+    if !taken(base) {
+        return name.to_string();
+    }
+    (1..)
+        .map(|n| format!("{}-{}", base, n))
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// Save an imported book into the services root's lorebooks folder, with its
+/// name de-duplicated there (the root-aware counterpart of `lorestore::add`).
+fn add_lorebook_in(
+    root: &crate::config::StorageRoot,
+    mut imp: crate::lorestore::Imported,
+) -> anyhow::Result<crate::lorestore::Book> {
+    let dir = root
+        .lorebooks_dir()
+        .ok_or_else(|| anyhow::anyhow!("no config directory on this system"))?;
+    let books = crate::lorestore::list_in(&dir).0;
+    imp.book.name = unique_book_name(&books, &imp.book.name);
+    let mut book = imp.book;
+    book.id = String::new();
+    let store =
+        crate::store::Store::<crate::lorestore::Book>::new(dir, "json", crate::store::IdRule::Path);
+    book.id = store.unique_random(&crate::store::slug(&book.name, "lorebook", 40));
+    store.save(&book)?;
+    Ok(book)
+}
+
+/// Name + entry count of a card's lorebook as it will be copied into `root`.
+fn lorebook_of_in(
+    root: &crate::config::StorageRoot,
+    ready: &crate::import::Ready,
+    avatar: &str,
+) -> Option<(String, usize)> {
+    let card = charstore::card_from_bytes(&ready.bytes).ok()?;
+    let imp = crate::lorestore::from_card(&card, avatar, avatar).ok()?;
+    let dir = root.lorebooks_dir()?;
+    let books = crate::lorestore::list_in(&dir).0;
+    Some((
+        unique_book_name(&books, &imp.book.name),
+        imp.book.entries.len(),
+    ))
+}
+
+/// After a card save: its uncopied lorebook (if any) and whether an older
+/// copy in `root` went out of date.
+fn lore_after_save_in(
+    root: &crate::config::StorageRoot,
+    saved: &charstore::Saved,
+) -> (Option<(String, usize)>, bool) {
+    let card = charstore::get_in(root, &saved.avatar).ok();
+    let books = root
+        .lorebooks_dir()
+        .map(|d| crate::lorestore::list_in(&d).0)
+        .unwrap_or_default();
+    let ask = card
+        .as_ref()
+        .and_then(|card| crate::lorestore::from_card(card, &saved.avatar, &saved.avatar).ok())
+        .filter(|imp| {
+            !books
+                .iter()
+                .any(|b| b.is_copy_of(&saved.avatar, &imp.book.name))
+        })
+        .map(|imp| (imp.book.name.clone(), imp.book.entries.len()));
+    let outdated = card.as_ref().is_some_and(|card| {
+        books.iter().any(|b| {
+            !b.source.is_empty() && b.is_copy_of(&saved.avatar, "") && b.card_book_changed(card)
+        })
+    });
+    (ask, outdated)
+}
+
+/// Root-aware counterpart of `import::plan`: check the duplicate name and
+/// save on the services root (no global config folder).
+fn plan_import_in(
+    root: &crate::config::StorageRoot,
+    ready: crate::import::Ready,
+) -> crate::import::Planned {
+    use crate::import::Planned;
+    let base = charstore::stem_for(&ready.name, &ready.file_name);
+    let stem_taken = root.characters_dir().is_some_and(|d| {
+        d.join(format!("{}.png", base)).is_file() || d.join(format!("{}.json", base)).is_file()
+    });
+    if !stem_taken && !charstore::name_taken_in(root, &ready.name) {
+        return match charstore::save_in(root, &ready.bytes, &ready.file_name, None, false) {
+            Ok(saved) => {
+                let (lore, outdated) = lore_after_save_in(root, &saved);
+                Planned::Saved {
+                    saved,
+                    lore,
+                    outdated,
+                }
+            }
+            Err(e) => Planned::Failed(
+                format!("{e:#}")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+        };
+    }
+    let (new_name, stem) = charstore::duplicate_name_in(root, &ready.name, &ready.file_name);
+    let avatar = format!("{stem}.png");
+    let lorebook = lorebook_of_in(root, &ready, &avatar);
+    let character = if ready.name.trim().is_empty() {
+        base
+    } else {
+        ready.name.trim().to_string()
+    };
+    Planned::Ask {
+        ready,
+        character,
+        new_name,
+        lorebook,
+    }
 }
 
 /// Tell `tarpi connect`, if it is running, that a card was added.
@@ -545,4 +689,102 @@ fn report_import(services: &crate::services::Services, saved: &charstore::Saved)
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", n, if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::ChatState;
+    use serde_json::json;
+
+    fn app_with_root(dir: &std::path::Path) -> (App, crate::config::StorageRoot) {
+        let root = crate::config::StorageRoot::for_root(dir.to_path_buf());
+        let app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.runtime.services.set_root(root.clone());
+        (app, root)
+    }
+
+    #[tokio::test]
+    async fn lorebook_import_writes_into_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-lore-import-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut app, root) = app_with_root(&dir);
+        let text = json!({
+            "name": "MyLore",
+            "entries": {
+                "0": { "key": ["dragon"], "content": "A dragon lives here." }
+            }
+        })
+        .to_string();
+        app.apply_import_prepared(Ok(crate::import::Prepared::Lorebook(
+            crate::import::LoreReady {
+                text,
+                stem: "MyLore".into(),
+            },
+        )))
+        .await;
+        let ldir = root.lorebooks_dir().unwrap();
+        let books = crate::lorestore::list_in(&ldir).0;
+        assert_eq!(books.len(), 1, "saved in the services root");
+        assert_eq!(books[0].name, "MyLore");
+        let status = app.ui.status.as_ref().unwrap();
+        assert!(
+            !status.1 && status.0.contains("lorebook 'MyLore' imported"),
+            "{status:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn card_import_plans_and_saves_in_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-card-import-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut app, root) = app_with_root(&dir);
+        let card = json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": {
+                "name": "TestChar",
+                "description": "A test.",
+                "personality": "",
+                "scenario": "",
+                "first_mes": "Hello.",
+                "mes_example": "",
+                "alternate_greetings": [],
+                "system_prompt": "",
+                "post_history_instructions": "",
+                "creator_notes": "",
+                "tags": [],
+                "creator": "",
+                "character_version": "",
+                "extensions": {}
+            }
+        })
+        .to_string();
+        let ready = crate::import::Ready {
+            bytes: card.into_bytes(),
+            file_name: "test.json".into(),
+            name: "TestChar".into(),
+        };
+        app.apply_import_prepared(Ok(crate::import::Prepared::Card(ready)))
+            .await;
+        assert!(charstore::get_in(&root, "TestChar.png").is_ok());
+        let status = app.ui.status.as_ref().unwrap();
+        assert!(
+            !status.1 && status.0.contains("imported \"TestChar\""),
+            "{status:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

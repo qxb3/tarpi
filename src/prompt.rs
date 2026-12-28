@@ -945,7 +945,17 @@ fn find_comparison(s: &str) -> Option<(usize, &'static str)> {
 }
 
 fn eval_operand(s: &str, c: &Ctx, state: &mut MacroState) -> String {
-    let t = unquote(s.trim());
+    let raw = s.trim();
+    let quoted = raw.len() >= 2
+        && ((raw.starts_with('"') && raw.ends_with('"'))
+            || (raw.starts_with('\'') && raw.ends_with('\'')));
+    let t = unquote(raw);
+    // A quoted operand is a literal, not a variable shorthand or macro name.
+    // Macros inside quotes were already expanded by `subst_s` before the
+    // condition was parsed.
+    if quoted {
+        return t.to_string();
+    }
     if let Some(rest) = t.strip_prefix('.') {
         return state.read(rest.trim());
     }
@@ -2182,6 +2192,22 @@ mod tests {
         );
         assert_eq!(
             subst_s("{{if .x == \"}}\"}}yes{{else}}no{{/if}}", &c, &mut s),
+            "no"
+        );
+        // A quoted operand is literal even when it looks like a variable
+        // shorthand or a macro name.
+        assert_eq!(subst_s("{{ .x = .png }}", &c, &mut s), "");
+        assert_eq!(
+            subst_s("{{if .x == \".png\"}}yes{{else}}no{{/if}}", &c, &mut s),
+            "yes"
+        );
+        assert_eq!(subst_s("{{ .x = user }}", &c, &mut s), "");
+        assert_eq!(
+            subst_s("{{if .x == \"user\"}}yes{{else}}no{{/if}}", &c, &mut s),
+            "yes"
+        );
+        assert_eq!(
+            subst_s("{{if \"char\" == \"Al\"}}yes{{else}}no{{/if}}", &c, &mut s),
             "no"
         );
         // ST shorthand variable identifiers start with a letter and do not

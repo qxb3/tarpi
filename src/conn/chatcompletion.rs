@@ -175,17 +175,10 @@ impl Provider for Chat {
             Sse::Error(e) => vec![Piece::Error(e)],
             Sse::Json(v) => {
                 let mut pieces = Vec::new();
-                if let Some(delta) = v.pointer("/choices/0/delta") {
-                    let (p, finished) = chat_delta(delta, &v);
-                    pieces.extend(p);
-                    if finished {
-                        pieces.push(Piece::Done);
-                    }
-                } else if v
-                    .pointer("/choices/0/finish_reason")
-                    .map(|r| !r.is_null())
-                    .unwrap_or(false)
-                {
+                let (p, finished) =
+                    chat_delta(v.pointer("/choices/0/delta").unwrap_or(&Value::Null), &v);
+                pieces.extend(p);
+                if finished {
                     pieces.push(Piece::Done);
                 }
                 if pieces.is_empty() {
@@ -693,6 +686,14 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\"last\"},\"finish_reason\":\"stop\"}]}",
         );
         assert!(matches!(&pieces[0], Piece::Text(t) if t == "last"));
+        assert!(matches!(pieces.last(), Some(Piece::Done)));
+        // A finish_reason-only chunk still reports truncation without a delta.
+        let pieces =
+            Chat.parse_stream_line_pieces("data: {\"choices\":[{\"finish_reason\":\"length\"}]}");
+        assert!(matches!(
+            pieces.first(),
+            Some(Piece::Truncated(r)) if r == "length"
+        ));
         assert!(matches!(pieces.last(), Some(Piece::Done)));
         // A whole reply's reasoning.
         let v = json!({"choices":[{"message":{"content":"hi","reasoning_content":"because"}}]});

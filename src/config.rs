@@ -478,10 +478,6 @@ pub fn save_vector_memory_in(root: &StorageRoot, cfg: &VectorMemoryConfig) -> Re
     crate::mirror::write_atomic(&path, cfg.to_yaml().as_bytes(), None)
 }
 
-pub fn save_vector_memory(cfg: &VectorMemoryConfig) -> Result<()> {
-    save_vector_memory_in(&storage_root(), cfg)
-}
-
 /// The `/summarize-prompt` window: the instructions `/summarize` sends, with
 /// `{{user}}` and `{{char}}` filled in per request (see
 /// `summary::DEFAULT_PROMPT` and `summary::body`). Like the vector memory
@@ -1306,7 +1302,7 @@ pub fn load_in(root: &StorageRoot) -> Result<FileConfig> {
         // (read-only home, ...) is not a problem.
         if let Some(parent) = yaml.parent() {
             let _ = std::fs::create_dir_all(parent);
-            let _ = std::fs::write(&yaml, TEMPLATE);
+            let _ = crate::mirror::write_atomic(&yaml, TEMPLATE.as_bytes(), None);
         }
         FileConfig::default()
     };

@@ -46,11 +46,9 @@ pub use self::prose::{
     branch_zone, continuation_lines_with_image_mode, continuation_lines_with_images,
     message_lines_with_image_mode, message_lines_with_images, strip_markup, swipe_zone,
 };
-#[cfg(test)]
-pub use self::text::char_width;
 pub use self::text::{
-    arrows, centered, cols_of, fit_cols, inline_preview, norm_text, scroll_indicator, term_cols,
-    text_styles, wrap_rows,
+    arrows, centered, char_width, cols_of, fit_cols, inline_preview, norm_text, scroll_indicator,
+    term_cols, text_styles, wrap_rows,
 };
 pub use self::widgets::{
     is_hovered, modal_backdrop, render_line, render_status_line, screen_panel, Button, Component,
@@ -816,6 +814,51 @@ mod tests {
         let r = view_draw(None);
         assert_eq!(r.x, 1, "fallback at the box's left edge");
         assert_eq!(r.y + r.height, 19, "fallback just above the box");
+    }
+
+    #[test]
+    fn spell_menu_hides_over_windows_without_a_cursor_anchor() {
+        let _guard = THEME_LOCK.lock().unwrap();
+        let menu = || crate::app::SpellMenu {
+            range: (6, 9),
+            word: "teh".to_string(),
+            sugg: vec!["the".to_string()],
+            sel: 0,
+        };
+        let mut app = sample_app();
+        app.chat_session.input.text = "hello teh world".to_string();
+        app.chat_session.input.cursor = 9;
+        screen(&mut app, 80, 24);
+        app.set_spell_menu(menu());
+        screen(&mut app, 80, 24);
+        assert!(
+            app.ui.layout.spell_area.width > 0,
+            "spell menu shows in the chat"
+        );
+        // A window with no spelling cursor of its own must not draw the
+        // chat's spelling menu over itself.
+        app.ui
+            .windows
+            .set_greet_edit(Some(crate::greetedit::GreetEdit::new(
+                &app.chat_session.input,
+            )));
+        screen(&mut app, 80, 24);
+        assert_eq!(
+            app.ui.layout.spell_area.width, 0,
+            "spell menu hidden over the greeting editor"
+        );
+        app.ui.windows.set_greet_edit(None);
+
+        // The same holds for the yes/no asks.
+        app.set_spell_menu(menu());
+        app.ui
+            .windows
+            .set_greet_ask(Some(crate::greetask::GreetAsk::new("the greeting".into())));
+        screen(&mut app, 80, 24);
+        assert_eq!(
+            app.ui.layout.spell_area.width, 0,
+            "spell menu hidden over a greeting ask"
+        );
     }
 
     /// Search opens over the chat, shows matching messages with the term

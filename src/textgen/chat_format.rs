@@ -279,6 +279,22 @@ pub(super) fn st_example_blocks(
 /// `build_chat_messages`).
 pub(super) const DEFAULT_CONTINUE_NUDGE: &str = crate::preset::DEFAULT_CONTINUE_NUDGE;
 
+/// End (exclusive) of the history unit starting at `from`: an assistant
+/// tool-call row and the tool results answering it stay together, and
+/// consecutive tool results with no call are dropped as one unit.
+pub(super) fn history_unit_end(hist: &[ChatMsg], from: usize) -> usize {
+    let mut end = (from + 1).min(hist.len());
+    if hist
+        .get(from)
+        .is_some_and(|m| !m.tool_calls.is_empty() || m.role == "tool")
+    {
+        while end < hist.len() && hist[end].role == "tool" {
+            end += 1;
+        }
+    }
+    end
+}
+
 /// The messages of a chat-completion request, built from the same parts as the
 /// text prompt: the story string (system prompt, card, persona, lorebooks,
 /// Note anchors) as the system message, the example dialogue as turns, then
@@ -354,21 +370,8 @@ pub(super) fn build_chat_messages(
     // Drop oldest history in whole units: an assistant tool-call row and
     // the tool results answering it must stay together (a tool message with
     // no preceding call is rejected by providers).
-    let unit_end = |from: usize| -> usize {
-        let mut end = from + 1;
-        if hist.get(from).is_some_and(|m| !m.tool_calls.is_empty()) {
-            while end < hist.len() && hist[end].role == "tool" {
-                end += 1;
-            }
-        } else if hist.get(from).is_some_and(|m| m.role == "tool") {
-            while end < hist.len() && hist[end].role == "tool" {
-                end += 1;
-            }
-        }
-        end.min(hist.len())
-    };
     let drop_oldest = |start: &mut usize, hist_sum: &mut usize| {
-        let end = unit_end(*start);
+        let end = history_unit_end(&hist, *start);
         *hist_sum -= hist_chars[*start..end].iter().sum::<usize>();
         *start = end;
     };

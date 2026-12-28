@@ -144,6 +144,17 @@ impl App {
                 }
             }
             PickAction::Choose(key) => {
+                let leaves = match kind {
+                    PickKind::Characters => {
+                        key != self.chat_session.chat.avatar() || self.ui.startup_pick
+                    }
+                    PickKind::Chats => key == NEW_CHAT || key != self.chat_session.chat.file(),
+                    _ => false,
+                };
+                if leaves && self.stop_blocked() {
+                    // Keep the picker open when a one-shot reply can't be stopped.
+                    return;
+                }
                 self.ui.windows.set_picker(None);
                 match kind {
                     PickKind::Characters => {
@@ -278,8 +289,9 @@ impl App {
                 if current && !card_gone {
                     self.runtime.should_quit = false;
                     self.runtime.exit_to = None;
-                }
-                if current && card_gone {
+                    // The picker was closed before quitting; keep the error visible.
+                    self.set_status(msg, true);
+                } else if current && card_gone {
                     self.ui.windows.set_picker(None);
                     self.ui.exit_note = Some(msg);
                 } else if let Some((_, p)) = self.ui.windows.picker_mut() {
@@ -303,6 +315,17 @@ impl App {
             .map(|(_, p)| p.items.iter().filter(|i| i.deletable).count() == 1)
             .unwrap_or(false);
         if key == self.chat_session.chat.file() && only_one {
+            // A one-shot reply can't be stopped, so the chat can't be closed
+            // or deleted while it is still being written.
+            if self.is_generating() && self.chat_session.chat.is_one_shot() {
+                if let Some((_, p)) = self.ui.windows.picker_mut() {
+                    p.note = Some((
+                        "one-shot chat: wait for the reply to finish first".to_string(),
+                        true,
+                    ));
+                }
+                return;
+            }
             // Stop first: finishing a generation would save the chat again.
             self.ui.windows.set_picker(None);
             self.runtime.exit_to = Some(Exit::Pick);
@@ -324,14 +347,19 @@ impl App {
                 true,
             )
         } else {
-            match chatstore::delete_async(
-                &self.runtime.services,
-                self.chat_session.chat.avatar(),
-                key,
-            )
-            .await
-            {
+            let avatar = self.chat_session.chat.avatar().to_string();
+            match chatstore::delete_async(&self.runtime.services, &avatar, key).await {
                 Ok(()) => {
+                    // Drop the deleted chat's hidden `_before-summary` copies too.
+                    if let Ok(chats) = chatstore::list_async(&self.runtime.services, &avatar).await
+                    {
+                        let ids: Vec<String> = chats.iter().map(|c| c.file_id.clone()).collect();
+                        for backup in chat::backups_of(key, &ids) {
+                            let _ =
+                                chatstore::delete_async(&self.runtime.services, &avatar, &backup)
+                                    .await;
+                        }
+                    }
                     if let Some((_, p)) = self.ui.windows.picker_mut() {
                         p.remove(key);
                     }
@@ -396,5 +424,142 @@ impl App {
         if cancel {
             self.cancel_card_modal().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::character::Character;
+    use crate::chat::{self, ChatState};
+    use serde_json::json;
+
+    fn chat_app(dir: &std::path::Path) -> App {
+        let state = ChatState::from_parts(
+            "Al.png",
+            "Al",
+            "Al01",
+            chat::ChatMetadata::from(json!({})),
+            vec![chat::greeting_message("Al", &["Hello.".into()])],
+        );
+        let app = App::for_test(
+            json!({}),
+            Character {
+                name: "Al".into(),
+                avatar: "Al.png".into(),
+                ..Character::default()
+            },
+            state,
+        );
+        app.runtime
+            .services
+            .set_root(crate::config::StorageRoot::for_root(dir.to_path_buf()));
+        app
+    }
+
+    fn chat_item(key: &str, current: bool) -> PickItem {
+        PickItem {
+            key: key.to_string(),
+            label: key.to_string(),
+            detail: String::new(),
+            current,
+            deletable: true,
+            editable: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_the_only_chat_is_blocked_during_one_shot_generation() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-picker-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let mut app = chat_app(&dir);
+        let path = crate::chatstore::path_for_in(&root, "Al.png", "Al01").unwrap();
+        crate::chatstore::save_async(
+            &app.runtime.services,
+            "Al.png",
+            "Al01",
+            &app.chat_session.chat.lines(),
+        )
+        .await
+        .unwrap();
+        app.chat_session.chat.set_one_shot();
+        app.runtime
+            .jobs
+            .set_pending(super::super::Pending::streamed("partial reply"));
+        app.ui.windows.set_picker(Some((
+            PickKind::Chats,
+            Picker::new("chats", vec![chat_item("Al01", true)]),
+        )));
+
+        app.picker_delete("Al01").await;
+
+        assert!(path.exists(), "the chat file must not be deleted");
+        assert!(app.ui.windows.picker().is_some(), "the picker stays open");
+        assert!(app
+            .ui
+            .windows
+            .picker()
+            .unwrap()
+            .1
+            .note
+            .as_ref()
+            .is_some_and(|(msg, err)| *err && msg.contains("one-shot")));
+        assert!(!app.runtime.should_quit);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_chat_removes_its_summary_backups_too() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-picker-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let mut app = chat_app(&dir);
+        let lines = app.chat_session.chat.lines();
+        for name in [
+            "Al01",
+            "Al01_before-summary",
+            "Al01_before-summary2",
+            "Al02",
+        ] {
+            crate::chatstore::save_async(&app.runtime.services, "Al.png", name, &lines)
+                .await
+                .unwrap();
+        }
+        app.chat_session.chat = ChatState::from_parts(
+            "Al.png",
+            "Al",
+            "Al02",
+            chat::ChatMetadata::from(json!({})),
+            vec![chat::greeting_message("Al", &["Hello.".into()])],
+        );
+        app.ui.windows.set_picker(Some((
+            PickKind::Chats,
+            Picker::new(
+                "chats",
+                vec![chat_item("Al01", false), chat_item("Al02", true)],
+            ),
+        )));
+
+        app.picker_delete("Al01").await;
+
+        let exists = |name: &str| {
+            crate::chatstore::path_for_in(&root, "Al.png", name)
+                .unwrap()
+                .exists()
+        };
+        assert!(!exists("Al01"), "the chosen chat is deleted");
+        assert!(
+            !exists("Al01_before-summary") && !exists("Al01_before-summary2"),
+            "its hidden summary backups are deleted too"
+        );
+        assert!(exists("Al02"), "other chats are left alone");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

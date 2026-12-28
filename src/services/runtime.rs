@@ -390,11 +390,14 @@ impl Services {
     /// Drain finished service tasks; panics become error strings.
     pub fn poll_service_jobs(&self) -> Vec<String> {
         use futures_util::FutureExt;
-        let taken: Vec<_> =
-            std::mem::take(&mut *self.task_handles.lock().unwrap_or_else(|e| e.into_inner()));
+        // Hold the registry lock across the sweep: taking the vec, dropping
+        // the lock while inspecting handles, then assigning `alive` back
+        // would overwrite (and lose from supervision) any handle spawned
+        // concurrently in that window.
+        let mut handles = self.task_handles.lock().unwrap_or_else(|e| e.into_inner());
         let mut errs = Vec::new();
-        let mut alive = Vec::new();
-        for h in taken {
+        let mut alive = Vec::with_capacity(handles.len());
+        for h in handles.drain(..) {
             if h.is_finished() {
                 if let Some(Err(e)) = h.now_or_never() {
                     if !e.is_cancelled() {
@@ -405,8 +408,17 @@ impl Services {
                 alive.push(h);
             }
         }
-        *self.task_handles.lock().unwrap_or_else(|e| e.into_inner()) = alive;
+        *handles = alive;
         errs
+    }
+
+    /// Number of service task handles still under supervision (test helper).
+    #[cfg(test)]
+    pub fn service_task_count(&self) -> usize {
+        self.task_handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     /// Flush every registered writer that has an unacked snapshot

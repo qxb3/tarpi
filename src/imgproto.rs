@@ -105,6 +105,12 @@ pub const KITTY_Z_UNDER_TEXT: i32 = -1_073_741_825;
 /// the plain single-image form used by the picture window. `kitty_source`
 /// carries an optional source rectangle for pictures clipped by the viewport;
 /// other protocols receive an already-cropped `png` / `rgb` instead.
+#[derive(Clone, Copy, Default)]
+pub struct KittyPlacement {
+    pub ids: Option<(u32, u32)>,
+    pub source: Option<SourceRect>,
+}
+
 pub fn payload_region(
     proto: Proto,
     png: &[u8],
@@ -112,12 +118,17 @@ pub fn payload_region(
     cols: u16,
     rows: u16,
     cell: (f32, f32),
-    kitty_ids: Option<(u32, u32)>,
-    kitty_source: Option<SourceRect>,
+    placement: Option<KittyPlacement>,
 ) -> Vec<u8> {
     match proto {
         Proto::Blocks => Vec::new(),
-        Proto::Kitty => kitty(png, cols.max(1), rows.max(1), kitty_ids, kitty_source),
+        Proto::Kitty => kitty(
+            png,
+            cols.max(1),
+            rows.max(1),
+            placement.and_then(|k| k.ids),
+            placement.and_then(|k| k.source),
+        ),
         Proto::Iterm => iterm(png, cols.max(1), rows.max(1)),
         Proto::Sixel => {
             let (cw, ch) = if cell.0 > 0.0 && cell.1 > 0.0 {
@@ -388,14 +399,14 @@ mod tests {
             v
         };
         let cell = (8.0, 16.0);
-        let kitty = payload_region(Proto::Kitty, &png, &img, 4, 2, cell, None, None);
+        let kitty = payload_region(Proto::Kitty, &png, &img, 4, 2, cell, None);
         assert!(kitty.starts_with(b"\x1b_Ga=T,f=100,c=4,r=2"));
         assert!(kitty.ends_with(b"\x1b\\"));
-        let iterm = payload_region(Proto::Iterm, &png, &img, 4, 2, cell, None, None);
+        let iterm = payload_region(Proto::Iterm, &png, &img, 4, 2, cell, None);
         assert!(iterm.starts_with(b"\x1b]1337;File=inline=1;size="));
         assert!(iterm.windows(16).any(|w| w == b"width=4;height=2"));
-        let six = payload_region(Proto::Sixel, &png, &img, 4, 2, cell, None, None);
+        let six = payload_region(Proto::Sixel, &png, &img, 4, 2, cell, None);
         assert!(six.starts_with(b"\x1bPq"));
-        assert!(payload_region(Proto::Blocks, &png, &img, 4, 2, cell, None, None).is_empty());
+        assert!(payload_region(Proto::Blocks, &png, &img, 4, 2, cell, None).is_empty());
     }
 }

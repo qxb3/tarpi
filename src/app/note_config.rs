@@ -33,7 +33,7 @@ impl App {
             }
             None => return,
         };
-        if let Err(e) = config::save_vector_memory(&v) {
+        if let Err(e) = config::save_vector_memory_in(&self.runtime.services.root(), &v) {
             self.card_note(format!("not saved: {:#}", e), true);
             return;
         }
@@ -204,5 +204,56 @@ impl App {
             self.card_note(msg, false);
         }
         self.set_status(msg, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cardedit::CardModal;
+    use crate::input::Input;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn vector_memory_saves_under_the_services_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-vector-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let mut app = App::for_test(
+            json!({}),
+            crate::character::Character::default(),
+            crate::chat::ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.runtime.services.set_root(root.clone());
+        let want = config::VectorMemoryConfig {
+            enabled: true,
+            results: 5,
+            recent: 7,
+            min_score: 25,
+            depth: 2,
+            role: "user".into(),
+            template: "Memory: {{result}}".into(),
+        };
+        let modal = CardModal::vector(&want, &Input::default());
+        app.ui.windows.set_card_modal(Some(modal));
+        app.ui.windows.set_vector_edit(true);
+        app.save_vector_form(true).await;
+        let saved = crate::config::load_vector_memory_in(&root);
+        assert!(saved.enabled);
+        assert_eq!(saved.results, 5);
+        assert_eq!(saved.recent, 7);
+        assert_eq!(saved.min_score, 25);
+        assert_eq!(saved.depth, 2);
+        assert_eq!(saved.role, "user");
+        assert_eq!(saved.template, "Memory: {{result}}");
+        let status = app.ui.status.as_ref().unwrap();
+        assert!(
+            !status.1 && status.0.contains("vector memory saved"),
+            "{status:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

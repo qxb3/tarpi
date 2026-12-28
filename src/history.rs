@@ -153,6 +153,13 @@ impl History {
         if !keeps(cmd) {
             return;
         }
+        // Several terminals share the file: hold a per-file lock across the
+        // read-modify-write so two concurrent adds cannot each read the old
+        // list and then overwrite each other's entry.
+        let _lock = self.path.as_deref().and_then(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("history");
+            crate::mirror::SyncLock::acquire(&p.with_file_name(format!("{name}.lock"))).ok()
+        });
         if let Some(disk) = read(&self.path) {
             self.entries = disk;
         }
@@ -303,5 +310,40 @@ mod tests {
         let all: Vec<&str> = (0..c.len()).map(|i| c.get(i).unwrap().as_str()).collect();
         assert_eq!(all, ["/regen one\ntwo", "/chats", "/persona", "/api"]);
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn concurrent_adds_from_two_screens_are_all_kept() {
+        use std::sync::{Arc, Barrier};
+        let dir = std::env::temp_dir().join(format!("tarpi-hist-conc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("command_history");
+        let mut a = History::at(Some(p.clone()));
+        let mut b = History::at(Some(p.clone()));
+        let barrier = Arc::new(Barrier::new(2));
+        let b_barrier = barrier.clone();
+        let writer = std::thread::spawn(move || {
+            b_barrier.wait();
+            for i in 0..40 {
+                b.add(&format!("/from-b-{i}"));
+            }
+        });
+        barrier.wait();
+        for i in 0..40 {
+            a.add(&format!("/from-a-{i}"));
+        }
+        writer.join().unwrap();
+        let c = History::at(Some(p));
+        assert_eq!(c.len(), 80, "no concurrent add may wipe another");
+        for i in 0..40 {
+            assert!(c.get(i).is_some());
+        }
+        let joined: std::collections::HashSet<String> =
+            (0..c.len()).map(|i| c.get(i).unwrap().clone()).collect();
+        for i in 0..40 {
+            assert!(joined.contains(&format!("/from-a-{i}")));
+            assert!(joined.contains(&format!("/from-b-{i}")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -622,6 +622,117 @@ fn openai_chat_reasoning_extractors_cover_aliases_chunks_and_details() {
     );
     assert!(matches!(&ps[0], Piece::Text(t) if t == "last"));
     assert!(matches!(ps.last(), Some(Piece::Done)));
+    // A finish_reason-only chunk (no delta) still reports truncation.
+    let ps = p.parse_stream_line_pieces(r#"data: {"choices":[{"finish_reason":"length"}]}"#);
+    assert!(matches!(&ps[0], Piece::Truncated(r) if r == "length"));
+    assert!(matches!(ps.last(), Some(Piece::Done)));
+}
+
+#[test]
+fn stream_usage_expected_tracks_the_request_for_optional_profiles() {
+    let p = CatalogProvider {
+        profile: profile("huggingface").unwrap(),
+    };
+    let params = Map::new();
+    assert!(p.stream_usage_expected(&params, &json!({"stream_options": {"include_usage": true}})));
+    assert!(!p.stream_usage_expected(&params, &json!({})));
+    let always = CatalogProvider {
+        profile: profile("deepseek").unwrap(),
+    };
+    assert!(always.stream_usage_expected(&params, &json!({})));
+    let never = CatalogProvider {
+        profile: profile("anthropic").unwrap(),
+    };
+    assert!(
+        !never.stream_usage_expected(&params, &json!({"stream_options": {"include_usage": true}}))
+    );
+}
+
+#[tokio::test]
+async fn non_streamed_reasoning_with_a_tool_call_is_not_dropped() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let body = json!({
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "why",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "roll_dice", "arguments": "{}"}
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }]
+    })
+    .to_string();
+    let server = async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let req = read_request(&mut sock).await;
+        assert!(req.starts_with("POST /v1/chat/completions"), "{req}");
+        write_response(&mut sock, "200 OK", &body).await;
+    };
+    let mut c = Connection::new("openai_cloud", "x").unwrap();
+    c.url = format!("http://127.0.0.1:{port}");
+    c.api_key = "k".into();
+    c.set("model", json!("test-model"));
+    c.set("stream", json!(false));
+    let req = request_for(&c);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let http = crate::conn::build_client().unwrap();
+    let client = async move {
+        crate::conn::run(req, 1, tx, http, None).await;
+        let (mut reason, mut calls) = (String::new(), 0usize);
+        while let Ok(Some((_, ev))) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await
+        {
+            match ev {
+                crate::gen::GenEvent::Reason(r) => reason.push_str(&r),
+                crate::gen::GenEvent::ToolCall(_) => calls += 1,
+                crate::gen::GenEvent::Done => break,
+                crate::gen::GenEvent::Error(e) => panic!("generation failed: {e}"),
+                _ => {}
+            }
+        }
+        (reason, calls)
+    };
+    let (_, (reason, calls)) = tokio::join!(server, client);
+    assert_eq!(reason, "why");
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn partial_usage_with_cache_fields_keeps_the_full_prompt_total() {
+    let p = CatalogProvider {
+        profile: profile("anthropic").unwrap(),
+    };
+    let start = json!({
+        "type": "message_start",
+        "message": {"usage": {
+            "input_tokens": 100, "cache_read_input_tokens": 50,
+            "cache_creation_input_tokens": 10
+        }}
+    });
+    let delta = json!({
+        "type": "message_delta",
+        "usage": {"output_tokens": 20, "cache_read_input_tokens": 50}
+    });
+    let mut acc = p.usage_delta_in(&start).expect("message_start usage");
+    assert_eq!(acc.prompt_tokens, 160);
+    acc.merge(p.usage_delta_in(&delta).expect("message_delta usage"));
+    assert_eq!(acc.prompt_tokens, 160);
+    assert_eq!(acc.completion_tokens, 20);
+}
+
+#[test]
+fn huge_numeric_thinking_effort_does_not_overflow() {
+    let mut c = conn("anthropic");
+    c.set("reasoning_effort", json!(u64::MAX.to_string()));
+    let req = crate::conn::build_request_with_tools(&c, "", &messages(), &[], &[]).unwrap();
+    assert_eq!(req.body["thinking"]["type"], "enabled");
+    assert_eq!(req.body["thinking"]["budget_tokens"], json!(u64::MAX));
+    assert_eq!(req.body["max_tokens"], json!(u64::MAX));
 }
 
 #[test]

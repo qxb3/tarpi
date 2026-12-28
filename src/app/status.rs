@@ -127,6 +127,7 @@ impl App {
         chat.avatar().hash(&mut h);
         chat.file().hash(&mut h);
         chat.messages().len().hash(&mut h);
+        self.runtime.revisions.preset_rev().hash(&mut h);
         h.finish()
     }
 
@@ -147,6 +148,15 @@ impl App {
         // the bare history.
         match config.api.main_api.as_str() {
             "textgenerationwebui" => {
+                let avatar = &self.chat_session.character.avatar;
+                let lore_dir = self.runtime.services.root().lorebooks_dir();
+                let standalone = lore_dir
+                    .as_deref()
+                    .map(|d| crate::lorestore::active_books_in(d, avatar))
+                    .unwrap_or_default();
+                let card_copied = lore_dir
+                    .as_deref()
+                    .is_some_and(|d| crate::lorestore::replaces_card_book_in(d, avatar));
                 let built = textgen::build_prompt(&textgen::TgArgs {
                     config,
                     ch: &self.chat_session.character,
@@ -158,21 +168,8 @@ impl App {
                     chars_per_token: NO_TRIM,
                     continue_text: None,
                     nudge: None,
-                    standalone: self
-                        .runtime
-                        .services
-                        .root()
-                        .lorebooks_dir()
-                        .map(|d| {
-                            crate::lorestore::active_books_in(
-                                &d,
-                                &self.chat_session.character.avatar,
-                            )
-                        })
-                        .unwrap_or_default(),
-                    card_copied: crate::lorestore::replaces_card_book(
-                        &self.chat_session.character.avatar,
-                    ),
+                    standalone,
+                    card_copied,
                     preset: self.chat_session.preset.as_ref(),
                     impersonate: false,
                     regex_engine: Some(&self.chat_session.regex_engine),

@@ -95,6 +95,15 @@ impl GreetEdit {
         if self.text_w > 0 {
             self.edit.w = self.text_w;
         }
+        // A `:` command line owns Enter and Esc; otherwise Enter would save
+        // and Esc would cancel the whole greeting before the command ran.
+        if self.edit.input.mode == crate::input::Mode::Command {
+            return match multi_edit_key(&mut self.edit, k) {
+                EditEnd::Keep => Action::None,
+                EditEnd::Accept(_) => Action::Save,
+                EditEnd::Cancel => Action::Cancel,
+            };
+        }
         match k.code {
             KeyCode::Esc => Action::Cancel,
             KeyCode::Char('c') if ctrl => Action::Cancel,
@@ -262,6 +271,28 @@ mod tests {
             e.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
             Action::Save
         );
+    }
+
+    #[test]
+    fn command_mode_gets_enter_and_esc_before_the_buttons() {
+        let mut cfg = Input::default();
+        cfg.configure(true, vec!['q', 'q']);
+        let mut e = GreetEdit::new(&cfg);
+        e.edit.input.text = "hi".into();
+        e.edit.input.cursor = 0;
+        e.edit.input.enter_normal();
+        assert_eq!(e.handle_key(key(KeyCode::Char(':'))), Action::None);
+        assert_eq!(e.edit.input.mode, crate::input::Mode::Command);
+        assert_eq!(e.handle_key(key(KeyCode::Esc)), Action::None);
+        assert_eq!(e.edit.input.mode, crate::input::Mode::Normal);
+
+        assert_eq!(e.handle_key(key(KeyCode::Char(':'))), Action::None);
+        for c in "s/hi/bye/".chars() {
+            assert_eq!(e.handle_key(key(KeyCode::Char(c))), Action::None);
+        }
+        assert_eq!(e.handle_key(key(KeyCode::Enter)), Action::None);
+        assert_eq!(e.text(), "bye");
+        assert_eq!(e.edit.input.mode, crate::input::Mode::Normal);
     }
 
     #[test]
