@@ -205,9 +205,10 @@ jobs:
     name: release ${{ inputs.tag || github.ref_name }}
     needs: [build]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -216,6 +217,43 @@ jobs:
           # range since it resolve in the body step below.
           fetch-depth: 0
           persist-credentials: false
+      # A tag push starts this workflow independently of CI. Never publish
+      # binaries for a commit whose CI run failed or is still running.
+      - name: Verify CI passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          sha=$(git rev-parse "${TAG}^{commit}")
+          echo "Checking CI for $sha"
+          deadline=$((SECONDS + 900))
+          while :; do
+            runs=$(gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=30")
+            count=$(jq '.workflow_runs | length' <<<"$runs")
+            if [ "$count" -eq 0 ]; then
+              echo "::error::No CI workflow run found for $sha"
+              exit 1
+            fi
+            active=$(jq '[.workflow_runs[] | select(.status != "completed")] | length' <<<"$runs")
+            if [ "$active" -eq 0 ]; then
+              latest=$(jq -r '.workflow_runs | sort_by(.created_at) | last | "\(.conclusion // "none") \(.html_url)"' <<<"$runs")
+              conclusion=${latest%% *}
+              url=${latest#* }
+              if [ "$conclusion" = "success" ]; then
+                echo "CI passed: $url"
+                exit 0
+              fi
+              echo "::error::CI did not pass for $sha (latest: $conclusion $url)"
+              exit 1
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Timed out waiting for CI on $sha"
+              exit 1
+            fi
+            echo "Waiting for $active CI run(s) on $sha..."
+            sleep 15
+          done
       # The release body lists every non-AUR, non-merge commit since the
       # previous tag — not just the tagged commit.
       - name: Release body (commits since the previous tag)

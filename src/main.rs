@@ -459,13 +459,14 @@ fn setup_terminal_screen(mouse: bool) -> Result<Term> {
 /// Escape sequences that put the terminal back into a usable state. Kept
 /// separate so the restore sequence (cursor included) can be tested.
 fn write_restore_codes(out: &mut impl Write) {
-    let _ = execute!(
-        out,
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen,
-        crossterm::cursor::Show
-    );
+    use crossterm::Command;
+    let mut seq = String::new();
+    let _ = DisableMouseCapture.write_ansi(&mut seq);
+    let _ = DisableBracketedPaste.write_ansi(&mut seq);
+    let _ = LeaveAlternateScreen.write_ansi(&mut seq);
+    let _ = crossterm::cursor::Show.write_ansi(&mut seq);
+    let _ = out.write_all(seq.as_bytes());
+    let _ = out.flush();
 }
 
 fn restore_terminal() {
@@ -473,6 +474,20 @@ fn restore_terminal() {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
     let _ = disable_raw_mode();
+    // Old Windows consoles without virtual-terminal processing need the
+    // WinAPI path for the screen/cursor restore; every other terminal and
+    // the cross-platform test read the ANSI sequence directly.
+    #[cfg(windows)]
+    if !crossterm::ansi_support::supports_ansi() {
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        return;
+    }
     let mut out = io::stdout();
     write_restore_codes(&mut out);
 }
