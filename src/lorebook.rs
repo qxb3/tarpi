@@ -728,41 +728,6 @@ impl Lorebook {
         let mut selected = Vec::new();
         let mut base_cache: HashMap<usize, (String, String)> = HashMap::new();
 
-        // Semantic candidates are computed once; timed/recursion rules still
-        // decide whether they can actually activate.
-        let mut semantic_on = vec![false; n];
-        if let Some(sem) = semantic {
-            if sem.max_results > 0 && !sem.scores.is_empty() {
-                let mut scored: Vec<(usize, f32)> = self
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| !e.constant && e.vectorized)
-                    .filter_map(|(i, e)| {
-                        let score = *sem.scores.get(&content_key(&e.content))?;
-                        score.is_finite().then_some((i, score))
-                    })
-                    .collect();
-                scored.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then(a.0.cmp(&b.0))
-                });
-                let top = scored.first().map(|(_, s)| *s).unwrap_or(0.0);
-                if let Some(cutoff) =
-                    crate::embeddings::threshold_cutoff(top, sem.min_score, sem.margin)
-                {
-                    for (i, _) in scored
-                        .into_iter()
-                        .filter(|(_, score)| *score >= cutoff && *score > 0.0)
-                        .take(sem.max_results)
-                    {
-                        semantic_on[i] = true;
-                    }
-                }
-            }
-        }
-
         // Validate a candidate's static gates (generation trigger, character
         // filter, delay) before looking at keys or timers.
         let base_ok = |e: &Entry| -> bool {
@@ -782,6 +747,58 @@ impl Lorebook {
                 .get(&e.uid)
                 .is_some_and(|t| t.cooldown_until > 0 && t.cooldown_until >= turn)
         };
+
+        // Semantic candidates are computed once, only among entries that can
+        // actually activate by meaning: entries gated off by trigger, filter,
+        // delay, timers or an existing sticky/keyword activation must not use
+        // up `max_results` or anchor the relative margin.
+        let mut semantic_on = vec![false; n];
+        if let Some(sem) = semantic {
+            if sem.max_results > 0 && !sem.scores.is_empty() {
+                let mut scored: Vec<(usize, f32)> = Vec::new();
+                for (i, e) in self.entries.iter().enumerate() {
+                    if e.constant
+                        || !e.vectorized
+                        || !base_ok(e)
+                        || sticky_active(e, state)
+                        || cooldown_active(e, state)
+                    {
+                        continue;
+                    }
+                    let Some(score) = sem.scores.get(&content_key(&e.content)).copied() else {
+                        continue;
+                    };
+                    if !score.is_finite() {
+                        continue;
+                    }
+                    // A keyword match already activates this entry at step 0;
+                    // it is not one of the semantic-only extra entries.
+                    let depth = e.scan_depth.unwrap_or(self.scan_depth);
+                    let (text, lower) = scanned_text(messages, depth, "", &mut base_cache);
+                    if e.match_score(&text, &lower).is_some() {
+                        continue;
+                    }
+                    scored.push((i, score));
+                }
+                scored.sort_by(|a, b| {
+                    b.1.partial_cmp(&a.1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(a.0.cmp(&b.0))
+                });
+                let top = scored.first().map(|(_, s)| *s).unwrap_or(0.0);
+                if let Some(cutoff) =
+                    crate::embeddings::threshold_cutoff(top, sem.min_score, sem.margin)
+                {
+                    for (i, _) in scored
+                        .into_iter()
+                        .filter(|(_, score)| *score >= cutoff && *score > 0.0)
+                        .take(sem.max_results)
+                    {
+                        semantic_on[i] = true;
+                    }
+                }
+            }
+        }
 
         // Sticky entries stay active regardless of keys/probability.
         let mut extra = String::new();
@@ -979,19 +996,23 @@ impl Lorebook {
                 || (t.cooldown_until > 0 && t.cooldown_until >= turn)
         });
 
-        let mut on: Vec<&Entry> = selected.into_iter().map(|i| &self.entries[i]).collect();
+        let mut on: Vec<(usize, &Entry)> = selected
+            .into_iter()
+            .map(|i| (i, &self.entries[i]))
+            .collect();
         let budget = if self.token_budget > 0 {
             self.token_budget
         } else {
             room
         };
         if budget > 0 {
-            on.sort_by_key(|e| std::cmp::Reverse(e.order));
+            // Highest orders are tried first; equal orders keep file order.
+            on.sort_by(|a, b| b.1.order.cmp(&a.1.order).then(a.0.cmp(&b.0)));
             let mut used = 0usize;
             let mut kept = Vec::new();
-            for e in on {
+            for (i, e) in on {
                 if e.ignore_budget {
-                    kept.push(e);
+                    kept.push((i, e));
                     continue;
                 }
                 let cost = est_tokens(&e.content, chars_per_token);
@@ -999,12 +1020,14 @@ impl Lorebook {
                     continue;
                 }
                 used += cost;
-                kept.push(e);
+                kept.push((i, e));
             }
             on = kept;
         }
-        on.sort_by_key(|e| e.order); // stable: equal orders stay in file order
-        on
+        // Lowest insertion order first; equal orders stay in file order even
+        // when sticky/recursive/semantic activation selected them out of order.
+        on.sort_by(|a, b| a.1.order.cmp(&b.1.order).then(a.0.cmp(&b.0)));
+        on.into_iter().map(|(_, e)| e).collect()
     }
 }
 
@@ -1822,6 +1845,116 @@ mod tests {
             on.len() <= 1,
             "small room keeps only one entry: {:?}",
             on.len()
+        );
+    }
+
+    #[test]
+    fn semantic_candidates_skip_entries_gated_off_by_triggers_filters_and_delay() {
+        let good = "Eligible semantic entry.";
+        let filtered = "Filtered semantic entry.";
+        let triggered = "Continue-only semantic entry.";
+        let delayed = "Delayed semantic entry.";
+        let b = semantic_book(json!([
+            { "keys": ["never"], "content": filtered,
+              "characterFilter": { "names": ["Other"] } },
+            { "keys": ["never"], "content": triggered, "triggers": ["continue"] },
+            { "keys": ["never"], "content": delayed, "delay": 99 },
+            { "keys": ["never"], "content": good }
+        ]));
+        let sem = semantic(
+            &[
+                (filtered, 1.0),
+                (triggered, 0.95),
+                (delayed, 0.9),
+                (good, 0.8),
+            ],
+            0.5,
+            1,
+        );
+        let query = q("normal", "Anna", &[]);
+        let mut state = LoreState::default();
+        let on = b.activate_with_context(
+            &msgs(&["something"]),
+            3.2,
+            0,
+            Some(&sem),
+            &query,
+            &mut state,
+        );
+        let texts: Vec<&str> = on.iter().map(|e| e.content.as_str()).collect();
+        assert_eq!(texts, vec![good]);
+
+        // A relative margin anchors on the best eligible entry, not on an
+        // ineligible high scorer that could never be added.
+        let mut relative = semantic(&[(filtered, 1.0), (good, 0.8)], 0.9, 1);
+        relative.margin = 0.1;
+        let b = semantic_book(json!([
+            { "keys": ["never"], "content": filtered,
+              "characterFilter": { "names": ["Other"] } },
+            { "keys": ["never"], "content": good }
+        ]));
+        let mut state = LoreState::default();
+        let on = b.activate_with_context(
+            &msgs(&["something"]),
+            3.2,
+            0,
+            Some(&relative),
+            &query,
+            &mut state,
+        );
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].content, good);
+    }
+
+    #[test]
+    fn keyword_matched_entries_do_not_consume_semantic_slots() {
+        let keyed = "KEYED-ACTIVATES-BY-KEY";
+        let semantic_only = "SEMANTIC-ONLY-EXTRA";
+        // The keyword entry comes first in the file and also has a perfect
+        // semantic score; it must still leave the single semantic slot to the
+        // entry that can only activate by meaning.
+        let b = semantic_book(json!([
+            { "keys": ["noodle"], "content": keyed, "insertion_order": 20 },
+            { "keys": ["never"], "content": semantic_only, "insertion_order": 10 }
+        ]));
+        let sem = semantic(&[(keyed, 1.0), (semantic_only, 1.0)], 0.5, 1);
+        let on = b.activate_within_semantic(&msgs(&["noodle"]), 3.2, 0, Some(&sem));
+        let texts: Vec<&str> = on.iter().map(|e| e.content.as_str()).collect();
+        assert_eq!(texts, vec![semantic_only, keyed]);
+    }
+
+    #[test]
+    fn equal_insertion_orders_keep_file_order_after_recursion_and_sticky() {
+        // Recursive pass activates the later file entry first, but equal
+        // insertion orders must still come out in file order.
+        let b = book(json!([
+            { "keys": ["later"], "content": "FILE-FIRST", "insertion_order": 10 },
+            { "keys": ["start"], "content": "mentions later", "insertion_order": 10 }
+        ]));
+        assert_eq!(texts(&b, &["start"]), vec!["FILE-FIRST", "mentions later"]);
+
+        // A sticky entry selected before a keyed entry must not jump ahead of
+        // an earlier file entry with the same insertion order.
+        let b = book(json!([
+            { "keys": ["x"], "content": "NORMAL-FIRST", "insertion_order": 10 },
+            { "keys": ["y"], "content": "STICKY-SECOND", "sticky": 2, "insertion_order": 10 }
+        ]));
+        let mut q = LoreQuery::normal("Anna", &[]);
+        q.turn = 1;
+        let mut state = LoreState::default();
+        let first = b.activate_with_context(&msgs(&["y"]), 3.2, 0, None, &q, &mut state);
+        assert_eq!(
+            first.iter().map(|e| e.content.as_str()).collect::<Vec<_>>(),
+            vec!["STICKY-SECOND"]
+        );
+        q.turn = 2;
+        let second = b.activate_with_context(&msgs(&["x"]), 3.2, 0, None, &q, &mut state);
+        assert_eq!(
+            second
+                .iter()
+                .map(|e| e.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["NORMAL-FIRST", "STICKY-SECOND"]
         );
     }
 }

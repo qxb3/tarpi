@@ -1901,7 +1901,7 @@ fn collect_request(probe: EmbeddingProbe, query_mode: QueryMode, labels: bool) -
     let mut entries = Vec::new();
     for book in books.iter().copied() {
         for entry in &book.entries {
-            if entry.constant || entry.content.trim().is_empty() {
+            if entry.constant || !entry.vectorized || entry.content.trim().is_empty() {
                 continue;
             }
             if seen.insert(entry.content.as_str()) {

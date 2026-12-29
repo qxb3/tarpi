@@ -3707,6 +3707,155 @@ pub fn sc_embedding_lore() {
     s.stop();
 }
 
+pub fn sc_lore_insertion_order() {
+    let mock = MockServer::start("llamacpp", 10);
+    mock.set_scripted(vec!["Insertion reply.".into()]);
+    let port = mock.port();
+    let (s, _cfg) = launch_chat(
+        "loreinsertion",
+        Some(&mock),
+        "llamacpp",
+        Some(&|cfg: &Path| {
+            std::fs::create_dir_all(cfg.join("lorebooks")).unwrap();
+            // The alphabetically earlier book has higher insertion orders, so
+            // prompt order can only be right when books are merged globally.
+            let book_a = json!({
+                "name": "A Earlier File",
+                "entries": [
+                    {
+                        "comment": "Filtered semantic", "enabled": true, "keys": [],
+                        "content": "FILTERED-SEMANTIC-01 noodle broth from another character",
+                        "insertion_order": 1, "position": "before_char",
+                        "characterFilter": { "names": ["Nobody"] },
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                    {
+                        "comment": "Semantic A", "enabled": true, "keys": [],
+                        "content": "AAA-SEMANTIC-05 noodle bowl on the counter",
+                        "insertion_order": 5, "position": "before_char",
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                    {
+                        "comment": "Key A", "enabled": true, "keys": ["noodle"],
+                        "content": "AAA-KEY-50 card lore",
+                        "insertion_order": 50, "position": "before_char",
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                ],
+                "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}},
+            });
+            let book_z = json!({
+                "name": "Z Later File",
+                "entries": [
+                    {
+                        "comment": "Key Z", "enabled": true, "keys": ["noodle"],
+                        "content": "ZZZ-KEY-10 stall lore",
+                        "insertion_order": 10, "position": "before_char",
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                    {
+                        "comment": "Vector off", "enabled": true, "keys": [],
+                        "content": "VECTORIZED-OFF-NOISE noodle hidden from embeddings",
+                        "insertion_order": 15, "position": "before_char", "vectorized": false,
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                    {
+                        "comment": "Semantic Z", "enabled": true, "keys": [],
+                        "content": "ZZZ-SEMANTIC-20 noodle rain",
+                        "insertion_order": 20, "position": "before_char",
+                        "extensions": {"position": 0, "depth": 4, "role": 0},
+                    },
+                ],
+                "extensions": {"tarpi": {"enabled": true, "active": true, "characters": []}},
+            });
+            std::fs::write(
+                cfg.join("lorebooks/aaa.json"),
+                serde_json::to_string_pretty(&book_a).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(
+                cfg.join("lorebooks/zzz.json"),
+                serde_json::to_string_pretty(&book_z).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(
+                cfg.join("embeddings.yaml"),
+                format!(
+                    "connections:\n  - id: c1\n    name: Mock API\n    kind: api\n    url: http://127.0.0.1:{port}/v1/embeddings\n    api_key: \"\"\n    model: mock-embed\nlorebooks:\n  enabled: true\n  connection: c1\n  query_mode: latest\n  prefix_mode: auto\n  input_type: auto\n  min_score: 10\n  margin: 0\n  results: 1\n  timeout_ms: 5000\nmemory:\n  enabled: false\n  connection: c1\n  timeout_ms: 5000\n"
+                ),
+            )
+            .unwrap();
+        }),
+        (100, 30),
+        6,
+        &["Tarpi", "Tarpi01"],
+        "",
+    );
+    type_line(&s, "noodle");
+    check(
+        s.wait_for("Insertion reply.", "lore insertion reply"),
+        "reply arrives with keyed and semantic lorebooks active",
+    );
+    let bodies = gen_bodies(&mock, "/completion");
+    let prompt = bodies.last().map(|b| jstr(b, "prompt")).unwrap_or_default();
+    for (marker, label) in [
+        ("AAA-SEMANTIC-05", "semantic entry from the earlier file"),
+        ("ZZZ-KEY-10", "keyword entry from the later file"),
+        ("ZZZ-SEMANTIC-20", "semantic entry from the later file"),
+        ("AAA-KEY-50", "keyword entry from the earlier file"),
+    ] {
+        check(
+            prompt.contains(marker),
+            &format!("keyed/semantic lore inserted: {label}"),
+        );
+    }
+    check(
+        !prompt.contains("FILTERED-SEMANTIC-01"),
+        "filtered semantic entry does not consume the semantic slot",
+    );
+    check(
+        !prompt.contains("VECTORIZED-OFF-NOISE"),
+        "vectorized=false entry stays out of the prompt",
+    );
+    let pos = |needle: &str| prompt.find(needle);
+    let ordered = match (
+        pos("AAA-SEMANTIC-05"),
+        pos("ZZZ-KEY-10"),
+        pos("ZZZ-SEMANTIC-20"),
+        pos("AAA-KEY-50"),
+    ) {
+        (Some(a), Some(b), Some(c), Some(d)) => a < b && b < c && c < d,
+        _ => false,
+    };
+    check(
+        ordered,
+        "lore entries from all books are inserted in global insertion order",
+    );
+
+    let emb = gen_bodies(&mock, "/v1/embeddings");
+    let doc_inputs: Vec<&str> = emb
+        .iter()
+        .flat_map(|b| {
+            b.get("input")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        })
+        .collect();
+    check(
+        doc_inputs.iter().any(|t| t.contains("AAA-SEMANTIC-05")),
+        "semantic-only lore was embedded",
+    );
+    check(
+        doc_inputs
+            .iter()
+            .all(|t| !t.contains("VECTORIZED-OFF-NOISE")),
+        "vectorized=false entry is not sent to the embedding endpoint",
+    );
+    s.stop();
+}
+
 fn seed_embedding_memory(cfg: &Path, port: u16, lorebook_enabled: bool) {
     std::fs::write(
         cfg.join("vector-memory.yaml"),
@@ -7752,6 +7901,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
             "memory",
             "memory_settings_threshold_template",
             "lore",
+            "lore_insertion_order",
             "lore_export_duplicate_delete",
             "embedding_lore",
             "embedding_memory",
@@ -7801,6 +7951,7 @@ pub const COMPONENTS: &[(&str, &[&str])] = &[
     (
         "embeddings",
         &[
+            "lore_insertion_order",
             "embedding_lore",
             "embedding_memory",
             "interact_embedding_controls",
@@ -7914,6 +8065,7 @@ pub fn core_registry() -> Vec<(&'static str, crate::ScenarioFn)> {
         ("note", sc_note),
         ("memory", sc_memory_recall),
         ("lore", sc_lore),
+        ("lore_insertion_order", sc_lore_insertion_order),
         ("embedding_lore", sc_embedding_lore),
         ("embedding_memory", sc_embedding_memory),
         ("api_manager", sc_api_manager),

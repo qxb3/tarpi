@@ -229,6 +229,13 @@ pub(super) fn lore_raw_entries(
     ch: &Character,
     semantic: Option<&crate::embeddings::SemanticLore>,
 ) -> LoreParts {
+    struct ActivatedLore {
+        order: i64,
+        seq: usize,
+        place: Place,
+        content: String,
+        ignore_budget: bool,
+    }
     let mut before: Vec<String> = Vec::new();
     let mut after: Vec<String> = Vec::new();
     let mut depth: Vec<(usize, u8, String)> = Vec::new();
@@ -263,8 +270,9 @@ pub(super) fn lore_raw_entries(
     };
     // A book with no token budget of its own shares a quarter of the room
     // the prompt has (as SillyTavern's default), so that lore cannot push
-    // the whole chat out of the context.
-    let mut room = {
+    // the whole chat out of the context. The shared budget is applied once
+    // across books, in global insertion order.
+    let room = {
         let max_ctx = a.config.api.context_window();
         let amount = a.config.api.reply_budget();
         (max_ctx.saturating_sub(amount) / 4).max(1)
@@ -278,24 +286,65 @@ pub(super) fn lore_raw_entries(
         turn: scanned.len() as i64,
     };
     let mut lore_state = a.lore_state.borrow_mut();
+    let mut kept: Vec<ActivatedLore> = Vec::new();
+    let mut shared: Vec<ActivatedLore> = Vec::new();
+    let mut seq = 0usize;
     for book in books {
         let shares_room = book.token_budget == 0;
-        for e in
-            book.activate_with_context(&scanned, lore_cpt, room, semantic, &query, &mut lore_state)
-        {
-            if shares_room && !e.ignore_budget {
-                room = room
-                    .saturating_sub(crate::prompt::est_tokens(&e.content, lore_cpt))
-                    .max(1);
-            }
+        // Let a no-budget book produce all of its entries; the shared room is
+        // enforced below over the combined set so another book (the card's
+        // book, or an alphabetically earlier file) cannot reserve it first.
+        let budget_arg = if shares_room { usize::MAX / 4 } else { room };
+        for e in book.activate_with_context(
+            &scanned,
+            lore_cpt,
+            budget_arg,
+            semantic,
+            &query,
+            &mut lore_state,
+        ) {
             if e.content.trim().is_empty() {
                 continue;
             }
-            match e.place {
-                Place::Before => before.push(e.content.clone()),
-                Place::After => after.push(e.content.clone()),
-                Place::Depth { depth: d, role } => depth.push((d, role, e.content.clone())),
+            let item = ActivatedLore {
+                order: e.order,
+                seq,
+                place: e.place,
+                content: e.content.clone(),
+                ignore_budget: e.ignore_budget,
+            };
+            seq += 1;
+            if shares_room {
+                shared.push(item);
+            } else {
+                kept.push(item);
             }
+        }
+    }
+    if !shared.is_empty() {
+        shared.sort_by(|a, b| b.order.cmp(&a.order).then(a.seq.cmp(&b.seq)));
+        let mut used = 0usize;
+        for item in shared {
+            if item.ignore_budget {
+                kept.push(item);
+                continue;
+            }
+            let cost = crate::prompt::est_tokens(&item.content, lore_cpt);
+            if used + cost > room {
+                continue;
+            }
+            used += cost;
+            kept.push(item);
+        }
+    }
+    // Entries from all active books are added by insertion_order, lowest
+    // first; equal orders keep book/file order.
+    kept.sort_by(|a, b| a.order.cmp(&b.order).then(a.seq.cmp(&b.seq)));
+    for item in kept {
+        match item.place {
+            Place::Before => before.push(item.content),
+            Place::After => after.push(item.content),
+            Place::Depth { depth: d, role } => depth.push((d, role, item.content)),
         }
     }
     (before, after, depth)
@@ -1306,5 +1355,164 @@ mod semantic_tests {
         let empty = SemanticMemory { injection: None };
         let no_memory = build_prompt_inner(&args, None, Some(&empty));
         assert!(!no_memory.prompt.contains("EMBED-MEMORY-99"));
+    }
+
+    #[test]
+    fn lore_entries_across_books_follow_global_insertion_order() {
+        let settings = json!({
+            "main_api": "textgenerationwebui",
+            "max_context": 100000,
+            "amount_gen": 100,
+            "power_user": { "context": { "story_string": "{{wiBefore}}|{{description}}|{{wiAfter}}" } },
+        });
+        let mut ch = Character {
+            name: "Tarpi".into(),
+            description: "A baker.".into(),
+            ..Character::default()
+        };
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [
+                { "keys": ["dragon"], "content": "CARD-KEY-30", "insertion_order": 30,
+                  "position": "before_char" },
+                { "keys": ["never"], "content": "CARD-SEM-40", "insertion_order": 40,
+                  "position": "before_char" },
+                { "keys": ["dragon"], "content": "CARD-AFTER-50", "insertion_order": 50,
+                  "position": "after_char" }
+            ] }
+        }));
+        let standalone = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [
+                { "keys": ["dragon"], "content": "STAND-KEY-10", "insertion_order": 10,
+                  "position": "before_char" },
+                { "keys": ["never"], "content": "STAND-SEM-20", "insertion_order": 20,
+                  "position": "before_char" },
+                { "keys": ["dragon"], "content": "STAND-AFTER-5", "insertion_order": 5,
+                  "position": "after_char" }
+            ] }
+        }))
+        .unwrap();
+        let history = vec![chat::user_message("Bob", "the dragon woke")];
+        let semantic = SemanticLore {
+            scores: HashMap::from([
+                (content_key("CARD-SEM-40"), 1.0),
+                (content_key("STAND-SEM-20"), 1.0),
+            ]),
+            min_score: 0.5,
+            margin: 0.0,
+            max_results: 5,
+        };
+        let args = TgArgs {
+            config: &PromptConfig::from_settings(&settings),
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &history,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: vec![standalone],
+            card_copied: false,
+            preset: None,
+            impersonate: false,
+            regex_engine: None,
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            dry_run: false,
+            gen_type: "normal",
+            media: None,
+            vision: true,
+            lore_state: crate::lorebook::LoreState::default().into(),
+            empty_send: false,
+            tool_schema_chars: 0,
+        };
+        let p = build_prompt_inner(&args, Some(&semantic), None);
+        let at = |needle: &str| {
+            p.prompt
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}: {}", p.prompt))
+        };
+        assert!(
+            at("STAND-KEY-10") < at("STAND-SEM-20")
+                && at("STAND-SEM-20") < at("CARD-KEY-30")
+                && at("CARD-KEY-30") < at("CARD-SEM-40"),
+            "{}",
+            p.prompt
+        );
+        assert!(
+            p.prompt.contains("STAND-AFTER-5\nCARD-AFTER-50"),
+            "{}",
+            p.prompt
+        );
+    }
+
+    #[test]
+    fn shared_lore_room_across_books_uses_global_insertion_order() {
+        let settings = json!({
+            "main_api": "textgenerationwebui",
+            "max_context": 256,
+            "amount_gen": 176,
+            "power_user": { "context": { "story_string": "{{wiBefore}}" } },
+        });
+        let stand40 = format!("{:<32}", "STAND40");
+        let card30 = format!("{:<32}", "CARD30");
+        let card20 = format!("{:<32}", "CARD20");
+        let mut ch = Character {
+            name: "Tarpi".into(),
+            ..Character::default()
+        };
+        ch.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [
+                { "keys": ["x"], "content": card30, "insertion_order": 30,
+                  "position": "before_char" },
+                { "keys": ["x"], "content": card20, "insertion_order": 20,
+                  "position": "before_char" }
+            ] }
+        }));
+        let standalone = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": { "entries": [
+                { "keys": ["x"], "content": stand40, "insertion_order": 40,
+                  "position": "before_char" }
+            ] }
+        }))
+        .unwrap();
+        let history = vec![chat::user_message("Bob", "x")];
+        let args = TgArgs {
+            config: &PromptConfig::from_settings(&settings),
+            ch: &ch,
+            user_name: "Bob",
+            persona: "",
+            persona_position: 0,
+            note: &Note::default(),
+            history: &history,
+            chars_per_token: 3.2,
+            continue_text: None,
+            nudge: None,
+            standalone: vec![standalone],
+            card_copied: false,
+            preset: None,
+            impersonate: false,
+            regex_engine: None,
+            local_variables: Vec::new(),
+            global_variables: Vec::new(),
+            dry_run: false,
+            gen_type: "normal",
+            media: None,
+            vision: true,
+            lore_state: crate::lorebook::LoreState::default().into(),
+            empty_send: false,
+            tool_schema_chars: 0,
+        };
+        let p = build_prompt_inner(&args, None, None);
+        let at = |needle: &str| {
+            p.prompt
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}: {}", p.prompt))
+        };
+        assert!(p.prompt.contains("STAND40"), "{}", p.prompt);
+        assert!(p.prompt.contains("CARD30"), "{}", p.prompt);
+        assert!(!p.prompt.contains("CARD20"), "{}", p.prompt);
+        assert!(at("CARD30") < at("STAND40"), "{}", p.prompt);
     }
 }
