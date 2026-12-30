@@ -1983,9 +1983,22 @@ async fn run() -> Result<()> {
                 startup_pick = true;
                 pending_new = false;
             }
-            Some(app::Exit::Chat(file)) => {
+            Some(app::Exit::Chat {
+                avatar,
+                file: chat_file,
+            }) => {
                 arrival = Arrival::Chat;
-                want = Want::File(file);
+                if avatar != entry.avatar() {
+                    let fresh = charstore::list_async(&services).await?;
+                    entry = fresh
+                        .iter()
+                        .find(|c| c.avatar() == avatar)
+                        .cloned()
+                        .ok_or_else(|| anyhow!("character '{}' not found", avatar))?;
+                    arrival = Arrival::Character;
+                }
+                pending_new = false;
+                want = Want::File(chat_file);
             }
             Some(app::Exit::Character(avatar)) => {
                 arrival = Arrival::Character;

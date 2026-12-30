@@ -245,8 +245,8 @@ pub struct Editing {
 /// Where to go after the chat screen closes (`None`: leave the program).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Exit {
-    /// Open this chat (file name) of the same character.
-    Chat(String),
+    /// Open this chat (file name) of the character with this avatar.
+    Chat { avatar: String, file: String },
     /// Start a new chat with the same character.
     NewChat,
     /// Chat with another character (its card file name).

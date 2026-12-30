@@ -202,7 +202,7 @@ pub fn sections(kb: &Keybinds) -> Vec<HelpSection> {
         HelpSection {
             title: "Characters & pickers",
             entries: vec![
-                entry("/chats", "open, create or delete chats of this character"),
+                entry("/chats", "open, create or delete chats of any character"),
                 entry(
                     "/chars",
                     "switch to another character, or delete one (asks first)",

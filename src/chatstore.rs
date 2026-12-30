@@ -148,6 +148,13 @@ pub struct ChatInfo {
     pub file_size: String,
 }
 
+/// A chat file together with the avatar of the character whose folder holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CharacterChat {
+    pub avatar: String,
+    pub info: ChatInfo,
+}
+
 /// The chat files of a character, plus a diagnostic for each file that could
 /// not be read for its metadata. Each entry carries `file_name` (`x.jsonl`),
 /// `file_id`, `last_mes` (file mtime, ms), `chat_items` (messages) and
@@ -198,6 +205,43 @@ pub fn list_reporting_in(root: &StorageRoot, avatar: &str) -> Result<(Vec<ChatIn
             chat_items: items as i64,
             file_size: format!("{:.2}kb", meta.len() as f64 / 1024.0),
         });
+    }
+    Ok((out, errors))
+}
+
+/// Every chat file under `chats/`, with the avatar of the character folder it
+/// belongs to, plus a diagnostic for each file that could not be read.
+pub fn list_all_reporting_in(root: &StorageRoot) -> Result<(Vec<CharacterChat>, Vec<String>)> {
+    let dir = root_in(root)?;
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let Some(stem) = p.file_name().and_then(|x| x.to_str()) else {
+            continue;
+        };
+        if !safe_name(stem) {
+            continue;
+        }
+        let avatar = format!("{}.png", stem);
+        match list_reporting_in(root, &avatar) {
+            Ok((list, errs)) => {
+                errors.extend(errs);
+                out.extend(list.into_iter().map(|info| CharacterChat {
+                    avatar: avatar.clone(),
+                    info,
+                }));
+            }
+            Err(e) => errors.push(format!("{}: {e:#}", p.display())),
+        }
     }
     Ok((out, errors))
 }
@@ -378,6 +422,16 @@ pub async fn list_async(
     let avatar = avatar.to_string();
     let root = services.root();
     tokio::task::spawn_blocking(move || list_reporting_in(&root, &avatar).map(|(list, _)| list))
+        .await
+        .map_err(|e| anyhow!(e))?
+}
+
+/// Async facade over `list_all_reporting_in` on the Parse lane.
+pub async fn list_all_async(services: &crate::services::Services) -> Result<Vec<CharacterChat>> {
+    use crate::services::Lane;
+    let _permit = services.lanes.acquire(Lane::Parse, &services.stats).await;
+    let root = services.root();
+    tokio::task::spawn_blocking(move || list_all_reporting_in(&root).map(|(list, _)| list))
         .await
         .map_err(|e| anyhow!(e))?
 }

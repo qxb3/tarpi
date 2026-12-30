@@ -151,7 +151,7 @@ Type these in the message box, or type `/` to open the command menu. Arguments i
 
 | Command | What it does |
 | --- | --- |
-| `/chats` | Open a window of this character's chats. Choose one, choose `+ new chat`, or press `d` to delete one (asks `y`). The open chat can't be deleted here (use `/newchat` instead). The exception is when it is the last chat: then tarpi returns to the character window. Backup copies (`_before-summary`) are not listed. |
+| `/chats` | Open a window of all chats, newest first, labelled `Character/chat`. Choose one to switch to its character and open it, choose `+ new chat` to start a new chat with the current character, or press `d` to delete one (asks `y`). The open chat can't be deleted here (use `/newchat` instead). The exception is when it is the last chat of the current character: then tarpi returns to the character window. Backup copies (`_before-summary`) are not listed. |
 | `/chars` | List every character (★ marks favourites). Choose one to switch to it. Press `d` to delete a character and all its chats (asks `y`). |
 | `/char` | Open this character's card to read and edit it. See [The character window](#the-character-window). |
 | `/char-img` | Show the card's picture. It is shown at full resolution where the terminal supports it, and as half-block characters elsewhere, including Termux and tmux. Force a mode with `TARPI_IMAGE=blocks\|kitty\|iterm\|sixel`. Any key or click closes it. |
