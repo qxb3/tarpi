@@ -272,11 +272,13 @@ impl App {
         // build right after attaching the inbox; prompt jobs wait on
         // `engine_watch` for their revision (see generation.rs).
         app.chat_session.engine_deferred = app.chat_session.preset.is_some();
-        let fp = app
-            .chat_session
-            .preset
-            .as_ref()
-            .and_then(|p| crate::preset::disk_fingerprint(&p.id));
+        let pdir = app.runtime.services.root().presets_dir();
+        let fp = pdir.as_deref().and_then(|d| {
+            app.chat_session
+                .preset
+                .as_ref()
+                .and_then(|p| crate::preset::disk_fingerprint_in(d, &p.id))
+        });
         app.runtime.config.files_mut().set_preset_fingerprint(fp);
         app.update_stats();
         app

@@ -612,7 +612,11 @@ pub fn inline_chat_messages(
         for ii in (0..parsed[mi].len()).rev() {
             let im = &parsed[mi][ii];
             let remote = is_remote(&im.src);
-            if !remote && !trusted_local {
+            let data_uri = im.src.starts_with("data:");
+            // A data: URI needs no filesystem access, so it is safe from any
+            // prompt text; local file paths are only read from the user's own
+            // messages.
+            if !remote && !data_uri && !trusted_local {
                 warnings.push(format!(
                     "local image skipped (local files are only inlined from user chat messages): {}",
                     im.src
@@ -713,6 +717,50 @@ mod tests {
         let m = load_sync(&uri).unwrap();
         assert_eq!(m.mime, "image/png");
         assert_eq!(m.bytes, png.len());
+    }
+
+    #[test]
+    fn data_uri_images_inline_from_any_prompt_text_but_local_paths_do_not() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let uri = format!("data:image/png;base64,{}", crate::base64::encode(png));
+        let preset = crate::preset::Preset::default();
+        // Non-user text (card/preset/lorebook/assistant) still allows data URIs.
+        let mut msgs = vec![ChatMsg {
+            role: "system".into(),
+            content: format!("card lore ![dot]({uri})"),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments: Vec::new(),
+            local_media_trusted: false,
+        }];
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), None, true);
+        assert_eq!(msgs[0].attachments.len(), 1, "{warns:?}");
+        assert!(msgs[0].content.contains("[image: dot]"));
+        assert!(
+            !msgs[0].content.contains("data:image"),
+            "{}",
+            msgs[0].content
+        );
+
+        // Local file paths remain refused outside trusted user history.
+        let mut msgs = vec![ChatMsg {
+            role: "system".into(),
+            content: "![secret](/etc/passwd)".into(),
+            name: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_error: false,
+            attachments: Vec::new(),
+            local_media_trusted: false,
+        }];
+        let warns = inline_chat_messages(&mut msgs, Some(&preset), None, true);
+        assert!(msgs[0].attachments.is_empty());
+        assert!(msgs[0].content.contains("/etc/passwd"));
+        assert!(warns.iter().any(|w| w.contains("local image skipped")));
     }
 
     #[test]

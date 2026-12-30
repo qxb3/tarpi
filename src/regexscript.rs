@@ -512,17 +512,18 @@ impl RegexEngine {
     /// A one-time warning for scripts that skipped an oversized input
     /// (`> MAX_INPUT_CHARS`) since the last poll, for the prompt's warn line.
     pub fn poll_big_input_warning(&self) -> Option<String> {
+        let mut skipped: Vec<String> = Vec::new();
         for s in &self.scripts {
             if s.big_input_warned
                 .swap(false, std::sync::atomic::Ordering::Relaxed)
             {
-                return Some(format!(
+                skipped.push(format!(
                     "regex script '{}' skipped text over {MAX_INPUT_CHARS} chars",
                     s.def.script_name
                 ));
             }
         }
-        None
+        (!skipped.is_empty()).then(|| skipped.join("; "))
     }
 
     /// Display transforms: only `markdownOnly` scripts (ST calls

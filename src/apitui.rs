@@ -527,6 +527,7 @@ impl Tui {
             // A hand change means the samplers are no longer the RP
             // preset's as applied (its stamp would lie).
             c.preset_stamp.clear();
+            c.preset_id.clear();
             self.dirty = true;
         }
         // The test result names a model (and its context length): it no
@@ -798,6 +799,18 @@ impl Tui {
         let Some(preset) = self.presets().into_iter().nth(i) else {
             return;
         };
+        // Choosing a built-in sampler preset ends any RP-preset ownership,
+        // even when every value it sets already matches the connection.
+        if self
+            .conn()
+            .is_some_and(|c| !c.preset_stamp.is_empty() || !c.preset_id.is_empty())
+        {
+            if let Some(c) = self.conn_mut() {
+                c.preset_stamp.clear();
+                c.preset_id.clear();
+            }
+            self.dirty = true;
+        }
         for (key, v) in preset.values {
             if let Some(idx) = self.defs.iter().position(|d| d.key == key) {
                 self.set_param(idx, v);
@@ -3093,6 +3106,7 @@ mod tests {
     fn hand_editing_a_sampler_clears_the_preset_stamp() {
         let mut c = conn::Connection::new("openai", "x").unwrap();
         c.preset_stamp = "Voyage".to_string();
+        c.preset_id = "voyage".to_string();
         let store = conn::Store {
             active: "x".to_string(),
             connections: vec![c],
@@ -3105,10 +3119,43 @@ mod tests {
         let temp_idx = t.defs.iter().position(|d| d.key == "temperature").unwrap();
         t.set_param(temp_idx, serde_json::json!(1.5));
         assert_eq!(t.conn().unwrap().preset_stamp, "");
+        assert_eq!(t.conn().unwrap().preset_id, "");
         assert_eq!(
             t.conn().unwrap().params["temperature"],
             serde_json::json!(1.5)
         );
+        assert!(t.dirty);
+    }
+
+    #[test]
+    fn applying_a_builtin_sampler_preset_ends_rp_preset_ownership_even_if_unchanged() {
+        let mut c = conn::Connection::new("openai", "x").unwrap();
+        c.preset_stamp = "Voyage".to_string();
+        c.preset_id = "voyage".to_string();
+        let store = conn::Store {
+            active: "x".to_string(),
+            connections: vec![c],
+            schema: conn::API_SCHEMA,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (mtx, _mrx) = tokio::sync::mpsc::channel(16);
+        let mut t = Tui::new(store, tx, mtx, Arc::new(Services::new().unwrap()), 0);
+        // Put the connection on the Normal preset's values first, then set
+        // the RP stamp/id again: applying Normal now fires no set_param at all.
+        let normal = t.presets()[0].values.clone();
+        for (k, v) in &normal {
+            if let Some(i) = t.defs.iter().position(|d| d.key == *k) {
+                t.set_param(i, v.clone());
+            }
+        }
+        if let Some(c) = t.conn_mut() {
+            c.preset_stamp = "Voyage".to_string();
+            c.preset_id = "voyage".to_string();
+        }
+        t.dirty = false;
+        t.apply_preset(0);
+        assert_eq!(t.conn().unwrap().preset_stamp, "");
+        assert_eq!(t.conn().unwrap().preset_id, "");
         assert!(t.dirty);
     }
     #[test]

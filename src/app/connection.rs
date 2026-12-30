@@ -105,15 +105,27 @@ impl App {
                 }
                 if exit.edited_active {
                     let root = self.runtime.services.root();
-                    if let Some(dir) = root.presets_dir() {
-                        self.chat_session.preset = crate::preset::current_in(&dir);
-                    }
-                    if let Some(p) = self.chat_session.preset.as_ref() {
-                        self.runtime
-                            .config
-                            .files_mut()
-                            .set_preset_fingerprint(crate::preset::disk_fingerprint(&p.id));
-                    }
+                    let pdir = root.presets_dir();
+                    let active = pdir.as_deref().and_then(crate::preset::active_id_in);
+                    self.chat_session.preset = match (pdir.as_deref(), active.as_deref()) {
+                        (Some(dir), Some(id)) => crate::preset::load_in(dir, id),
+                        (Some(dir), None) => {
+                            // With no pointer written, the editor treats the
+                            // built-in none preset as the active one; saving an
+                            // edit to it makes that choice explicit so the edit
+                            // survives a restart too.
+                            let _ = crate::preset::set_active_in(dir, Some(crate::preset::NONE_ID));
+                            Some(crate::preset::none_preset_in(dir))
+                        }
+                        _ => None,
+                    };
+                    let fp = pdir.as_deref().and_then(|d| {
+                        self.chat_session
+                            .preset
+                            .as_ref()
+                            .and_then(|p| crate::preset::disk_fingerprint_in(d, &p.id))
+                    });
+                    self.runtime.config.files_mut().set_preset_fingerprint(fp);
                     self.refresh_regex_engine();
                     self.bump_prompt_version();
                     self.runtime.config.bump_version();
@@ -383,31 +395,40 @@ impl App {
         let preset_snap = self.chat_session.preset.clone();
         let preset_fp = self.runtime.config.files().preset_fingerprint();
         let formatting_snap = self.runtime.config.files().formatting().clone();
+        let root = services.root();
         self.runtime.session.spawn(async move {
             let persona_now = services
                 .store_worker("persona")
-                .run(|| Ok(crate::persona::current()))
+                .run({
+                    let root = root.clone();
+                    move || Ok(crate::persona::current_in(&root))
+                })
                 .await
                 .unwrap_or_else(|_| persona_snap.clone());
             let sys_now = services
                 .store_worker("sysprompt")
                 .run({
-                    let root = services.root();
+                    let root = root.clone();
                     move || Ok(crate::sysprompt::current_in(&root))
                 })
                 .await
                 .unwrap_or_else(|_| sys_snap.clone());
+            let preset_root = root.clone();
             let (preset_now, fp_now, formatting_now) = tokio::task::spawn_blocking(move || {
-                let active = crate::preset::active_id();
-                let fp = active.as_deref().and_then(crate::preset::disk_fingerprint);
+                let pdir = preset_root.presets_dir();
+                let active = pdir.as_deref().and_then(crate::preset::active_id_in);
+                let fp = pdir
+                    .as_deref()
+                    .zip(active.as_deref())
+                    .and_then(|(d, id)| crate::preset::disk_fingerprint_in(d, id));
                 let unchanged = fp == preset_fp
                     && matches!(&preset_snap, Some(p) if Some(p.id.as_str()) == active.as_deref());
                 let preset = if unchanged {
                     None
                 } else {
-                    crate::preset::current()
+                    pdir.as_deref().and_then(crate::preset::current_in)
                 };
-                let formatting = crate::formatting::Formatting::load()
+                let formatting = crate::formatting::Formatting::load_in(&preset_root)
                     .ok()
                     .flatten()
                     .unwrap_or_default();

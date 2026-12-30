@@ -63,7 +63,11 @@ impl App {
                     .unwrap_or_default();
                 if self.runtime.backend.has_connection() && !old_stamp.is_empty() {
                     if let Some(c) = self.runtime.backend.connection_mut() {
-                        crate::preset::clear_preset_samplers(c, &old_stamp);
+                        if let Some(dir) = root.presets_dir() {
+                            crate::preset::clear_preset_samplers_in(&dir, c, &old_stamp);
+                        } else {
+                            crate::preset::clear_preset_samplers(c, &old_stamp);
+                        }
                     }
                 }
                 if apply {
@@ -103,6 +107,9 @@ impl App {
                 if errors > 0 {
                     report.push_str(&format!(" \u{b7} {errors} lint error(s)"));
                 }
+                // Samplers may have changed the connection's limits (context,
+                // reply tokens): refresh the typed runtime config right away.
+                self.apply_runtime();
                 self.set_status(report, false);
             }
             Err(e) => self.set_status(format!("{:#}", e), true),
@@ -151,6 +158,49 @@ mod tests {
             !status.1 && status.0.contains("preset Mine on"),
             "{status:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn editing_none_with_no_active_pointer_makes_the_edit_apply_and_persist() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-preset-none-edit-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::config::StorageRoot::for_root(dir.clone());
+        let pdir = root.presets_dir().unwrap();
+        let mut none = crate::preset::none_preset();
+        none.block_mut("main").unwrap().content = "EDITED_MAIN".into();
+        crate::preset::save_in(&pdir, &mut none).unwrap();
+        assert_eq!(crate::preset::active_id_in(&pdir), None);
+
+        let mut app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.runtime.services.set_root(root.clone());
+        app.presets_closed(
+            Ok(crate::presetstui::PresetExit {
+                activated: None,
+                edited_active: true,
+                note: None,
+            }),
+            24,
+        )
+        .await;
+        let p = app
+            .chat_session
+            .preset
+            .as_ref()
+            .expect("the edited none preset is loaded");
+        assert_eq!(p.id, "none");
+        assert_eq!(
+            p.block("main").map(|b| b.content.as_str()),
+            Some("EDITED_MAIN")
+        );
+        assert_eq!(crate::preset::active_id_in(&pdir).as_deref(), Some("none"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

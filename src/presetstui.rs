@@ -17,7 +17,8 @@ use crate::services::Services;
 use crate::theme;
 use crate::tui::keep_row_visible;
 use crate::ui::{
-    arrows, fit_cols, inline_preview, is_hovered, norm_text, render_status_line, Button, Component,
+    arrows, cols_of, fit_cols, inline_preview, is_hovered, norm_text, render_status_line, Button,
+    Component,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -1744,13 +1745,20 @@ impl PresetsScreen {
                     KeyCode::Up if ctrl || alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
                             let group = Some(screen.order_group);
+                            let mut moved = false;
                             match self
                                 .mutate_screen_preset(&mut screen, |p| {
-                                    p.move_block_in_group(group, &id, -1);
+                                    moved = p.move_block_in_group(group, &id, -1);
                                 })
                                 .await
                             {
-                                Ok(()) => screen.sel = screen.sel.saturating_sub(1),
+                                Ok(()) if moved => screen.sel = screen.sel.saturating_sub(1),
+                                Ok(()) => {
+                                    screen.note = Some((
+                                        "already at the start of this order".to_string(),
+                                        false,
+                                    ))
+                                }
                                 Err(e) => screen.note = Some((e, true)),
                             }
                         }
@@ -1758,22 +1766,31 @@ impl PresetsScreen {
                     KeyCode::Down if ctrl || alt => {
                         if let Some(id) = self.selected_block_id(&screen) {
                             let group = Some(screen.order_group);
+                            let mut moved = false;
                             match self
                                 .mutate_screen_preset(&mut screen, |p| {
-                                    p.move_block_in_group(group, &id, 1);
+                                    moved = p.move_block_in_group(group, &id, 1);
                                 })
                                 .await
                             {
-                                Ok(()) => screen.sel = screen.sel.saturating_add(1),
+                                Ok(()) if moved => screen.sel = screen.sel.saturating_add(1),
+                                Ok(()) => {
+                                    screen.note = Some((
+                                        "already at the end of this order".to_string(),
+                                        false,
+                                    ))
+                                }
                                 Err(e) => screen.note = Some((e, true)),
                             }
                         }
                     }
                     KeyCode::Char('a') if !ctrl && !alt => {
                         let mut new_id: Option<String> = None;
+                        let group = Some(screen.order_group);
                         let res = self
                             .mutate_screen_preset(&mut screen, |p| {
-                                new_id = Some(p.add_block("New rule", "", "system"));
+                                new_id =
+                                    Some(p.add_block_in_group(group, "New rule", "", "system"));
                             })
                             .await;
                         match res {
@@ -2106,7 +2123,7 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
         let star = if item.current { "* " } else { "" };
         let left = format!("  {star}{}", item.label);
         let left = fit_cols(&left, w);
-        let used = left.chars().count();
+        let used = cols_of(&left);
         let detail = if !item.detail.is_empty() && used + 4 < w {
             fit_cols(&format!("  {}", item.detail), w - used)
         } else {
@@ -2118,7 +2135,7 @@ fn draw_list(f: &mut Frame, t: &mut Tui) {
             Style::default().fg(theme.fg)
         };
         let dim = Style::default().fg(theme.muted);
-        let pad = " ".repeat(w.saturating_sub(used + detail.chars().count()));
+        let pad = " ".repeat(w.saturating_sub(used + cols_of(&detail)));
         let line = Line::from(vec![
             Span::styled(left, base),
             Span::styled(detail, dim),

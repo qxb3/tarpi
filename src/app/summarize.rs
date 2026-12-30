@@ -92,7 +92,8 @@ impl App {
             pass,
             passes,
         );
-        let tp = textgen::build_summary_prompt_with(
+        let local_variables = self.chat_session.chat.header().variables();
+        let tp = textgen::build_summary_prompt_with_vars(
             self.runtime.config.prompt(),
             self.runtime.config.user_name(),
             &self.chat_session.character.name,
@@ -100,6 +101,8 @@ impl App {
             self.chat_session.preset.as_ref(),
             Some(&self.chat_session.character),
             self.runtime.config.persona_text(),
+            &local_variables,
+            self.runtime.config.global_variables(),
         );
         let c = conn::for_summary(&c, summary::reply_cap(pt));
         let direct = match conn::build_request(&c, &tp.prompt, &tp.messages, &tp.stop) {

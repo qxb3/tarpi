@@ -100,7 +100,7 @@ impl App {
     /// Macro context for regex scripts (ST `substituteParams` inside a
     /// regex find/replace uses the current chat's card/persona values).
     fn regex_macro_ctx(&self) -> prompt::Ctx {
-        let ch = &self.chat_session.character;
+        let ch = prompt::strip_card_comments(&self.chat_session.character);
         let mut ctx = prompt::Ctx {
             user: self.runtime.config.user_name().to_string(),
             char_name: ch.name.clone(),
@@ -118,7 +118,20 @@ impl App {
     /// Plain regex scripts (neither markdownOnly nor promptOnly) run on
     /// stored content: on send, on a finished reply, and on edit (honoring
     /// `runOnEdit`).
+    #[allow(dead_code)] // convenience wrapper without a depth
     pub(super) fn apply_stored_regex(&self, text: &str, is_user: bool, is_edit: bool) -> String {
+        self.apply_stored_regex_at(text, is_user, is_edit, None)
+    }
+
+    /// Like [`Self::apply_stored_regex`], with the message's depth from the
+    /// end for scripts that set `minDepth` / `maxDepth`.
+    pub(super) fn apply_stored_regex_at(
+        &self,
+        text: &str,
+        is_user: bool,
+        is_edit: bool,
+        depth_from_end: Option<usize>,
+    ) -> String {
         if self.chat_session.regex_engine.is_empty() {
             return text.to_string();
         }
@@ -131,7 +144,7 @@ impl App {
         self.chat_session.regex_engine.apply_stored_state(
             text,
             placement,
-            None,
+            depth_from_end,
             is_edit,
             &ctx,
             &mut macro_state,
@@ -239,5 +252,36 @@ mod tests {
             "near",
             "a depth change invalidates the cached display transform"
         );
+    }
+
+    #[test]
+    fn stored_regex_depth_gates_sending_and_editing() {
+        let mut script = RegexScript::default();
+        script.id = "store-depth".into();
+        script.script_name = "store-depth".into();
+        script.find_regex = "/x/g".into();
+        script.replace_string = "y".into();
+        // Plain script (neither markdownOnly nor promptOnly): stored path.
+        script.placement = vec![2];
+        script.min_depth = Some(1);
+        script.run_on_edit = true;
+        let mut preset = Preset::default();
+        preset.name = "T".into();
+        preset.regex_scripts = vec![script];
+
+        let mut app = App::for_test(
+            json!({}),
+            Character::default(),
+            ChatState::new_empty("Tarpi.png", "Tarpi", "Tarpi01"),
+        );
+        app.chat_session.preset = Some(preset.clone());
+        app.chat_session.regex_engine =
+            std::sync::Arc::new(crate::regexscript::RegexEngine::from_preset(&preset));
+
+        // A brand-new message is at depth 0, below minDepth 1: untouched.
+        assert_eq!(app.apply_stored_regex_at("x", false, false, Some(0)), "x");
+        // An older message at depth 1 is transformed.
+        assert_eq!(app.apply_stored_regex_at("x", false, false, Some(1)), "y");
+        assert_eq!(app.apply_stored_regex_at("x", false, true, Some(1)), "y");
     }
 }

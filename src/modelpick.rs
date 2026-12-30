@@ -1065,6 +1065,7 @@ pub(crate) fn apply_model_choice_with_effort(
         }
     }
     c.preset_stamp.clear();
+    c.preset_id.clear();
     let mut note = String::new();
     let offered = conn::efforts_for_model(id, entry);
     if let Some(ed) = defs.iter().find(|d| d.key == "reasoning_effort") {

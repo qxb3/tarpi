@@ -471,23 +471,35 @@ fn subst_depth(text: &str, c: &Ctx, post: &dyn Fn(&str) -> String, depth: usize)
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
+        let escaped = start > 0 && rest.as_bytes()[start - 1] == b'\\';
+        let prefix_end = if escaped { start - 1 } else { start };
+        out.push_str(&rest[..prefix_end]);
         let after = &rest[start + 2..];
         match find_macro_end(after) {
             Some(end) => {
                 let inner = &after[..end];
-                match expand_macro_depth(inner, c, depth) {
-                    Some(rep) => out.push_str(&post(&rep)),
-                    None => {
-                        out.push_str("{{");
-                        out.push_str(inner);
-                        out.push_str("}}");
+                if escaped {
+                    out.push_str("{{");
+                    out.push_str(inner);
+                    out.push_str("}}");
+                } else {
+                    match expand_macro_depth(inner, c, depth) {
+                        Some(rep) => out.push_str(&post(&rep)),
+                        None => {
+                            out.push_str("{{");
+                            out.push_str(inner);
+                            out.push_str("}}");
+                        }
                     }
                 }
                 rest = &after[end + 2..];
             }
             None => {
-                out.push_str(&rest[start..]);
+                if escaped {
+                    out.push_str(&rest[start - 1..]);
+                } else {
+                    out.push_str(&rest[start..]);
+                }
                 rest = "";
                 break;
             }
@@ -1423,55 +1435,66 @@ fn subst_s_apply(
             out.push_str(&rest[..start]);
         }
         let after = &rest[start + 2..];
+        let escaped = start > 0 && rest.as_bytes()[start - 1] == b'\\';
         match find_macro_end(after) {
             Some(end) => {
                 let inner = after[..end].to_string();
-                match parse_cond(&inner) {
-                    Some(Cond::If { condition }) => {
-                        let parent_on = is_on(&stack);
-                        let cond = if parent_on {
-                            eval_condition(&condition, c, state)
-                        } else {
-                            false
-                        };
-                        if stack.len() >= 32 && !warned_depth {
-                            state.warn("{{if}} nesting over 32 deep");
-                            warned_depth = true;
-                        }
-                        stack.push(Frame {
-                            parent_on,
-                            cond,
-                            in_else: false,
-                        });
+                if escaped {
+                    // Keep `\{{...}}` literal here; callers that strip
+                    // unknown macros unescape it to `{{...}}`.
+                    if is_on(&stack) {
+                        out.push_str("{{");
+                        out.push_str(&inner);
+                        out.push_str("}}");
                     }
-                    Some(Cond::Else) => match stack.last_mut() {
-                        Some(f) => {
-                            if f.in_else {
-                                state.warn("second {{else}} in one {{if}}");
+                } else {
+                    match parse_cond(&inner) {
+                        Some(Cond::If { condition }) => {
+                            let parent_on = is_on(&stack);
+                            let cond = if parent_on {
+                                eval_condition(&condition, c, state)
+                            } else {
+                                false
+                            };
+                            if stack.len() >= 32 && !warned_depth {
+                                state.warn("{{if}} nesting over 32 deep");
+                                warned_depth = true;
                             }
-                            f.in_else = true;
+                            stack.push(Frame {
+                                parent_on,
+                                cond,
+                                in_else: false,
+                            });
                         }
-                        None => state.warn("stray {{else}}"),
-                    },
-                    Some(Cond::EndIf) => {
-                        if stack.pop().is_none() {
-                            state.warn("stray {{/if}}");
-                        }
-                    }
-                    None => {
-                        if is_on(&stack) {
-                            match expand_macro_s(&inner, c, state) {
-                                Some(rep) => {
-                                    if let Some(post) = post {
-                                        out.push_str(&post(&rep));
-                                    } else {
-                                        out.push_str(&rep);
-                                    }
+                        Some(Cond::Else) => match stack.last_mut() {
+                            Some(f) => {
+                                if f.in_else {
+                                    state.warn("second {{else}} in one {{if}}");
                                 }
-                                None => {
-                                    out.push_str("{{");
-                                    out.push_str(&inner);
-                                    out.push_str("}}");
+                                f.in_else = true;
+                            }
+                            None => state.warn("stray {{else}}"),
+                        },
+                        Some(Cond::EndIf) => {
+                            if stack.pop().is_none() {
+                                state.warn("stray {{/if}}");
+                            }
+                        }
+                        None => {
+                            if is_on(&stack) {
+                                match expand_macro_s(&inner, c, state) {
+                                    Some(rep) => {
+                                        if let Some(post) = post {
+                                            out.push_str(&post(&rep));
+                                        } else {
+                                            out.push_str(&rep);
+                                        }
+                                    }
+                                    None => {
+                                        out.push_str("{{");
+                                        out.push_str(&inner);
+                                        out.push_str("}}");
+                                    }
                                 }
                             }
                         }
@@ -1502,6 +1525,7 @@ fn subst_s_apply(
 /// `{{…}}` token and its current value. Used by the preset variables panel
 /// to flip a toggle by rewriting the token. The *last* such token wins
 /// (that is the value a dry run ends with).
+#[allow(dead_code)] // kept for the public helper contract and tests
 pub fn find_assignment(content: &str, var: &str) -> Option<(usize, usize, String)> {
     let mut found = None;
     let mut rest = content;
@@ -1523,6 +1547,42 @@ pub fn find_assignment(content: &str, var: &str) -> Option<(usize, usize, String
         }
     }
     found
+}
+
+/// Byte ranges of every local-variable assignment to `var` in `content`,
+/// including compound updates (`+=`, `-=`, `++`, `--`, `||=`, `??=`), in
+/// textual order. Comparisons and reads are not assignments.
+pub(crate) fn assignment_sites(content: &str, var: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut rest = content;
+    let mut base = 0usize;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        match find_macro_end(after) {
+            Some(end) => {
+                let inner = &after[..end];
+                if let Some((global, name, op, _)) = parse_var_expr(inner) {
+                    let is_assignment = matches!(
+                        op,
+                        VarOp::Set
+                            | VarOp::Add
+                            | VarOp::Sub
+                            | VarOp::Inc
+                            | VarOp::Dec
+                            | VarOp::LogicalOrAssign
+                            | VarOp::NullishAssign
+                    );
+                    if !global && name == var && is_assignment {
+                        out.push((base + start, base + start + 2 + end + 2));
+                    }
+                }
+                base += start + 2 + end + 2;
+                rest = &after[end + 2..];
+            }
+            None => break,
+        }
+    }
+    out
 }
 
 /// Does `content` consist only of variable assignments, comments and
@@ -2140,6 +2200,21 @@ mod tests {
                 .unwrap(),
             "cba"
         );
+    }
+
+    #[test]
+    fn backslash_keeps_known_macros_literal() {
+        let c = ctx();
+        assert_eq!(subst("\\{{user}} and {{user}}", &c), "{{user}} and Bo");
+        let mut s = MacroState::new();
+        let out = subst_s("\\{{user}} {{user}} \\{{if .x}}", &c, &mut s);
+        assert_eq!(out, "\\{{user}} Bo \\{{if .x}}");
+        assert_eq!(
+            strip_unknown_macros(&out),
+            "{{user}} Bo {{if .x}}",
+            "strip_unknown_macros unescapes literal macros"
+        );
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
     }
 
     #[test]

@@ -25,7 +25,9 @@ pub use self::classic::{
 };
 #[cfg(test)]
 pub use self::summary::build_summary_prompt;
+#[cfg(test)]
 pub use self::summary::build_summary_prompt_with;
+pub use self::summary::build_summary_prompt_with_vars;
 pub use self::template::{check_template, replace_ci};
 
 #[cfg(test)]
@@ -1439,6 +1441,46 @@ mod tests {
         assert_eq!(got[0], ("system", "QUIET_SUMMARY_RULE Bob"), "{got:?}");
         assert_eq!(got[1], ("user", "Digest this chat."), "{got:?}");
         assert!(!got.iter().any(|(_, c)| c.contains("NORMAL_ONLY_RULE")));
+        // Persisted preset variables seed quiet-block macros too.
+        let mut v2 = v.clone();
+        v2["prompts"][1]["content"] = json!("QUIET_X={{getvar::x}}/{{$g}}");
+        let p2 = build_summary_prompt_with_vars(
+            &PromptConfig::from_settings(&s),
+            "Bob",
+            "Tarpi",
+            "Digest this chat.",
+            Some(&crate::preset::Preset::from_value(&v2, "Q")),
+            Some(&ch),
+            "A tester",
+            &[("x".into(), "42".into())],
+            &[("g".into(), "G".into())],
+        );
+        assert_eq!(
+            roles(&p2)[0],
+            ("system", "QUIET_X=42/G"),
+            "{:?}",
+            roles(&p2)
+        );
+        // Card field macros in quiet blocks resolve and card comments are cut.
+        let mut ch2 = ch.clone();
+        ch2.description = "A baker. // hidden".into();
+        let mut v3 = v;
+        v3["prompts"][1]["content"] = json!("DESC={{description}}");
+        let p3 = build_summary_prompt_with(
+            &PromptConfig::from_settings(&s),
+            "Bob",
+            "Tarpi",
+            "Digest this chat.",
+            Some(&crate::preset::Preset::from_value(&v3, "Q")),
+            Some(&ch2),
+            "A tester",
+        );
+        assert_eq!(
+            roles(&p3)[0],
+            ("system", "DESC=A baker."),
+            "{:?}",
+            roles(&p3)
+        );
         // Without a quiet-triggered block the summary stays a single user turn.
         let plain = build_summary_prompt(
             &PromptConfig::from_settings(&s),

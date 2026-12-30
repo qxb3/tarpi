@@ -23,6 +23,7 @@ pub fn build_summary_prompt(cfg: &PromptConfig, user: &str, ch: &str, body: &str
 /// `injection_trigger` matches `quiet` are evaluated and sent as system
 /// context (chat connections) or prepended text (text completions) without
 /// pulling in the card/persona roleplay prompt.
+#[cfg(test)]
 pub fn build_summary_prompt_with(
     cfg: &PromptConfig,
     user: &str,
@@ -31,6 +32,23 @@ pub fn build_summary_prompt_with(
     preset: Option<&Preset>,
     character: Option<&Character>,
     persona: &str,
+) -> TgPrompt {
+    build_summary_prompt_with_vars(cfg, user, ch, body, preset, character, persona, &[], &[])
+}
+
+/// Like [`build_summary_prompt_with`], seeding the quiet blocks' macro state
+/// with the chat's persisted local and global preset variables.
+#[allow(clippy::too_many_arguments)]
+pub fn build_summary_prompt_with_vars(
+    cfg: &PromptConfig,
+    user: &str,
+    ch: &str,
+    body: &str,
+    preset: Option<&Preset>,
+    character: Option<&Character>,
+    persona: &str,
+    local_variables: &[(String, String)],
+    global_variables: &[(String, String)],
 ) -> TgPrompt {
     let mut quiet_blocks: Vec<String> = Vec::new();
     if let Some(preset) = preset {
@@ -41,21 +59,34 @@ pub fn build_summary_prompt_with(
             ..Ctx::default()
         };
         if let Some(c) = character {
-            ctx.description = c.description.clone();
-            ctx.personality = c.personality.clone();
-            ctx.scenario = c.scenario.clone();
-            ctx.mes_examples = c.mes_example.clone();
-            ctx.char_prompt = c.system_prompt.clone();
-            ctx.char_instruction = c.post_history_instructions.clone();
+            let c = crate::prompt::strip_card_comments(c);
+            ctx.description = subst(&c.description, &ctx).trim().to_string();
+            ctx.personality = subst(&c.personality, &ctx).trim().to_string();
+            ctx.scenario = subst(&c.scenario, &ctx).trim().to_string();
+            ctx.mes_examples = subst(&c.mes_example, &ctx);
+            ctx.char_prompt = if c.system_prompt.trim().is_empty() {
+                String::new()
+            } else {
+                subst(&c.system_prompt, &ctx).trim().to_string()
+            };
+            ctx.char_instruction = if c.post_history_instructions.trim().is_empty() {
+                String::new()
+            } else {
+                subst(&c.post_history_instructions, &ctx).trim().to_string()
+            };
             ctx.char_depth_prompt = c
                 .depth_prompt
                 .as_ref()
-                .map(|d| d.prompt.clone())
+                .map(|d| subst(&d.prompt, &ctx).trim().to_string())
                 .unwrap_or_default();
-            ctx.first_message = c.first_mes.clone();
-            ctx.alternate_greetings = c.alternate_greetings.clone();
+            ctx.first_message = subst(&c.first_mes, &ctx).trim().to_string();
+            ctx.alternate_greetings = c
+                .alternate_greetings
+                .iter()
+                .map(|g| subst(g, &ctx).trim().to_string())
+                .collect();
         }
-        let mut state = MacroState::new();
+        let mut state = MacroState::from_lists(local_variables, global_variables);
         for (block, enabled) in
             preset.ordered_blocks_for(character.and_then(|c| c.effective_character_id()))
         {

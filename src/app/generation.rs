@@ -534,7 +534,7 @@ impl App {
         // The stream is guarded already; this makes sure no control token is
         // ever saved in a message, whatever way the text got here.
         let mut out = chat::tidy(&crate::leakguard::scrub(text));
-        out = self.apply_stored_regex(&out, false, false);
+        out = self.apply_stored_regex_at(&out, false, false, Some(0));
         if self.runtime.config.api().is_textgen() {
             let name_prefix = format!("{}:", self.chat_session.character.name);
             if let Some(rest) = out.strip_prefix(name_prefix.as_str()) {

@@ -246,10 +246,18 @@ pub fn none_preset_in(dir: &Path) -> Preset {
     let text = preset_store(dir)
         .path_of(NONE_ID)
         .ok()
+        .filter(|p| {
+            std::fs::metadata(p)
+                .map(|m| m.len() <= MAX_PRESET_BYTES)
+                .unwrap_or(false)
+        })
         .and_then(|p| std::fs::read_to_string(p).ok());
-    match text.and_then(|t| parse_preset_json(&t, "parsing preset").ok()) {
-        Some(v) => {
-            let mut p = Preset::from_value(&v, "");
+    let saved = text
+        .and_then(|t| parse_preset_json(&t, "parsing preset").ok())
+        .map(|v| Preset::from_value(&v, ""))
+        .filter(|p| p.prompts.len() <= MAX_BLOCKS);
+    match saved {
+        Some(mut p) => {
             p.id = NONE_ID.to_string();
             p
         }
@@ -316,11 +324,7 @@ impl PromptBlock {
     pub fn is_marker_name(identifier: &str) -> bool {
         matches!(
             identifier,
-            "main"
-                | "jailbreak"
-                | "nsfw"
-                | "enhanceDefinitions"
-                | "worldInfoBefore"
+            "worldInfoBefore"
                 | "worldInfoAfter"
                 | "charDescription"
                 | "charPersonality"
@@ -448,6 +452,9 @@ pub struct Preset {
     pub continue_prefill: bool,
     pub squash_system_messages: bool,
     pub stream_openai: bool,
+    /// Whether the source file explicitly carried `stream_openai` (a preset
+    /// that leaves it out must not overwrite the connection's stream switch).
+    stream_openai_set: bool,
     /// Inline images in chat/prompt text as model-readable attachments
     /// (SillyTavern `media_inlining`, default true).
     pub media_inlining: bool,
@@ -488,6 +495,7 @@ impl Default for Preset {
             continue_prefill: false,
             squash_system_messages: false,
             stream_openai: false,
+            stream_openai_set: false,
             media_inlining: true,
             request_images: false,
             apply_samplers: true,
@@ -503,14 +511,27 @@ impl crate::store::Stored for Preset {
         let text = String::from_utf8_lossy(bytes);
         let v = parse_preset_json(&text, "parsing preset")?;
         let mut p = Preset::from_value(&v, "");
+        if p.prompts.len() > MAX_BLOCKS {
+            bail!("{} prompt blocks (max {})", p.prompts.len(), MAX_BLOCKS);
+        }
         p.id = id.to_string();
         Ok(p)
     }
 
     fn encode(&self) -> Result<Vec<u8>> {
+        if self.prompts.len() > MAX_BLOCKS {
+            bail!("{} prompt blocks (max {})", self.prompts.len(), MAX_BLOCKS);
+        }
         let mut text =
             serde_json::to_string_pretty(&self.to_value()).context("writing the preset")?;
         text.push('\n');
+        if text.len() as u64 > MAX_PRESET_BYTES {
+            bail!(
+                "the preset is {} bytes (max {}); it was not saved",
+                text.len(),
+                MAX_PRESET_BYTES
+            );
+        }
         Ok(text.into_bytes())
     }
 
@@ -816,6 +837,7 @@ impl Preset {
             continue_prefill: jbool(v, "continue_prefill", false),
             squash_system_messages: jbool(v, "squash_system_messages", false),
             stream_openai: jbool(v, "stream_openai", false),
+            stream_openai_set: v.get("stream_openai").and_then(Value::as_bool).is_some(),
             media_inlining: jbool(v, "media_inlining", true),
             request_images: jbool(v, "request_images", false),
             apply_samplers: jbool(v, "tarpi_apply_samplers", true),
@@ -891,6 +913,11 @@ impl Preset {
         m.insert("media_inlining".into(), json!(self.media_inlining));
         m.insert("request_images".into(), json!(self.request_images));
         m.insert("tarpi_apply_samplers".into(), json!(self.apply_samplers));
+        if self.stream_openai || self.stream_openai_set {
+            m.insert("stream_openai".into(), json!(self.stream_openai));
+        } else {
+            m.remove("stream_openai");
+        }
         Value::Object(m)
     }
 
@@ -1062,9 +1089,24 @@ impl Preset {
             self.ensure_group();
             return &mut self.prompt_order[0];
         }
-        let idx = group
-            .unwrap_or(0)
-            .min(self.prompt_order.len().saturating_sub(1));
+        let idx = match group {
+            Some(i) => i.min(self.prompt_order.len().saturating_sub(1)),
+            None => self
+                .prompt_order
+                .iter()
+                .position(|g| g.raw_character_id.is_none() && g.character_id == 100001)
+                .or_else(|| {
+                    self.prompt_order
+                        .iter()
+                        .position(|g| g.raw_character_id.is_none() && g.character_id == 100000)
+                })
+                .or_else(|| {
+                    self.prompt_order
+                        .iter()
+                        .position(|g| g.raw_character_id.is_none() && g.character_id != i64::MIN)
+                })
+                .unwrap_or(0),
+        };
         &mut self.prompt_order[idx]
     }
 
@@ -1182,14 +1224,36 @@ impl Preset {
         identifier
     }
 
-    /// Add a plain system block at the end of the order; returns its new
-    /// identifier.
+    /// Add a plain system block at the end of the chosen global order;
+    /// returns its new identifier.
+    #[allow(dead_code)] // convenience wrapper used by tests
     pub fn add_block(&mut self, name: &str, content: &str, role: &str) -> String {
+        self.add_block_in_group(None, name, content, role)
+    }
+
+    /// Add a plain block at the end of a specific `prompt_order` group
+    /// (`None` or out of range appends to the chosen global/default group);
+    /// returns its new identifier.
+    pub fn add_block_in_group(
+        &mut self,
+        group: Option<usize>,
+        name: &str,
+        content: &str,
+        role: &str,
+    ) -> String {
         let identifier = self.push_new_block(name, content, role);
-        self.ensure_group().order.push(OrderEntry {
-            identifier: identifier.clone(),
-            enabled: true,
-        });
+        let selected = group.filter(|i| *i < self.prompt_order.len());
+        if let Some(i) = selected {
+            self.prompt_order[i].order.push(OrderEntry {
+                identifier: identifier.clone(),
+                enabled: true,
+            });
+        } else {
+            self.ensure_group().order.push(OrderEntry {
+                identifier: identifier.clone(),
+                enabled: true,
+            });
+        }
         identifier
     }
 
@@ -1258,8 +1322,9 @@ impl Preset {
             .map(|(_, v)| crate::prompt::truthy_value(v))
             .unwrap_or(false);
         let flipped = if current { "0" } else { "1" };
+        let target = !current;
         let token = format!("{{{{ .{var} = {flipped} }}}}");
-        // Last assignment site in chosen-order sequence.
+        // Assignment sites in chosen-order sequence.
         let order_ids: Vec<String> = match self.chosen_order_for(character_id) {
             Some(g) => g
                 .order
@@ -1269,22 +1334,33 @@ impl Preset {
                 .collect(),
             None => self.prompts.iter().map(|b| b.identifier.clone()).collect(),
         };
-        let mut site: Option<(usize, usize, usize)> = None; // (prompt idx, lo, hi)
+        let mut sites: Vec<(usize, usize, usize)> = Vec::new(); // (prompt idx, lo, hi)
         for id in &order_ids {
             if let Some(idx) = self.prompts.iter().position(|b| &b.identifier == id) {
-                if let Some((lo, hi, _)) =
-                    crate::prompt::find_assignment(&self.prompts[idx].content, var)
-                {
-                    site = Some((idx, lo, hi));
+                for (lo, hi) in crate::prompt::assignment_sites(&self.prompts[idx].content, var) {
+                    sites.push((idx, lo, hi));
                 }
             }
         }
-        if let Some((idx, lo, hi)) = site {
-            let content = &mut self.prompts[idx].content;
-            content.replace_range(lo..hi, &token);
-            return true;
+        // Rewrite the last site that actually controls the value: a later
+        // assignment inside an inactive conditional branch does not. Verify
+        // each candidate with the same dry run the variables panel uses and
+        // restore the text if it did not produce the wanted value.
+        for (idx, lo, hi) in sites.iter().rev().copied() {
+            let original = self.prompts[idx].content.clone();
+            self.prompts[idx].content.replace_range(lo..hi, &token);
+            let (values, _, _) = self.dry_run_vars_for(character_id);
+            let now = values
+                .iter()
+                .find(|(n, _)| n == var)
+                .map(|(_, v)| crate::prompt::truthy_value(v))
+                .unwrap_or(false);
+            if now == target {
+                return true;
+            }
+            self.prompts[idx].content = original;
         }
-        // No site: append to the first assignments-only block in order.
+        // No usable site: append to the first assignments-only block in order.
         for id in &order_ids {
             if let Some(idx) = self.prompts.iter().position(|b| &b.identifier == id) {
                 if crate::prompt::only_assignments(&self.prompts[idx].content) {
@@ -1549,9 +1625,13 @@ pub fn lint_for(p: &Preset, character_id: Option<i64>) -> Vec<Lint> {
             "no prompt_order in the file: using SillyTavern's default order",
         ));
     }
-    // Markers with content are ignored by ST semantics.
+    // Markers with content are ignored by ST semantics. `main`/`jailbreak`
+    // are system prompts even if a file marks them, so their text is used.
     for b in &p.prompts {
-        if b.marker && !b.content.trim().is_empty() {
+        if b.marker
+            && !matches!(b.identifier.as_str(), "main" | "jailbreak")
+            && !b.content.trim().is_empty()
+        {
             out.push(mk_lint(
                 LintLevel::Note,
                 format!("marker '{}' carries text (ignored)", b.identifier),
@@ -1735,6 +1815,7 @@ pub fn disk_fingerprint_in(dir: &Path, id: &str) -> Option<(u64, u128)> {
 }
 
 /// `disk_fingerprint_in` in the configured presets folder.
+#[allow(dead_code)] // compatibility wrapper; app paths use a StorageRoot
 pub fn disk_fingerprint(id: &str) -> Option<(u64, u128)> {
     disk_fingerprint_in(&default_dir().ok()?, id)
 }
@@ -1866,11 +1947,13 @@ pub fn set_active_in(dir: &Path, id: Option<&str>) -> Result<()> {
 }
 
 /// The id in `presets/active`, if one is chosen.
+#[allow(dead_code)] // compatibility wrapper; app paths use a StorageRoot
 pub fn active_id() -> Option<String> {
     config::presets_dir().and_then(|d| active_id_in(&d))
 }
 
 /// The preset in use (loaded fresh), if its file is still there.
+#[allow(dead_code)] // compatibility wrapper; app paths use a StorageRoot
 pub fn current() -> Option<Preset> {
     config::presets_dir().and_then(|d| current_in(&d))
 }
@@ -2056,9 +2139,19 @@ pub fn sampler_map(p: &Preset, provider: &dyn crate::conn::Provider) -> SamplerM
         "openai_max_tokens",
         &["max_tokens", "n_predict", "num_predict"],
     );
-    if let Some(stream) = p.field_bool("stream_openai") {
+    let stream = if p.stream_openai_set {
+        Some(p.stream_openai)
+    } else {
+        p.stream_openai.then_some(true)
+    };
+    if let Some(stream) = stream {
         if def("stream").is_some() {
             out.sets.push(("stream".into(), json!(stream)));
+        } else {
+            out.dropped.push(format!(
+                "stream_openai (no such setting on {})",
+                provider.label()
+            ));
         }
     }
     // Reasoning controls: `reasoning_effort` sets the kind's own setting
@@ -2207,16 +2300,34 @@ const KNOWN_EXTRA_KEYS: &[&str] = &["reasoning_effort", "verbosity", "logit_bias
 /// present stamp means those keys are preset-owned (a manual `/api`
 /// edit clears the stamp and takes ownership back).
 pub fn clear_preset_samplers(conn: &mut crate::conn::Connection, old_name: &str) {
+    clear_preset_samplers_from(None, conn, old_name);
+}
+
+/// Like [`clear_preset_samplers`], resolving the previous preset from `dir`
+/// (the services storage root) instead of the process-global config folder.
+pub fn clear_preset_samplers_in(dir: &Path, conn: &mut crate::conn::Connection, old_name: &str) {
+    clear_preset_samplers_from(Some(dir), conn, old_name);
+}
+
+fn clear_preset_samplers_from(
+    dir: Option<&Path>,
+    conn: &mut crate::conn::Connection,
+    old_name: &str,
+) {
     if old_name.trim().is_empty() {
         return;
     }
     let Some(provider) = conn.provider() else {
         conn.preset_stamp.clear();
+        conn.preset_id.clear();
         return;
     };
     // Resolve by ID first (preset names can change after application), then
     // fall back to a display-name match for older api.yaml stamps.
-    let all = list();
+    let all = match dir {
+        Some(d) => list_in(d),
+        None => list(),
+    };
     let old = if conn.preset_id.trim().is_empty() {
         None
     } else {
@@ -2732,6 +2843,51 @@ mod tests {
     }
 
     #[test]
+    fn toggle_variable_skips_assignments_in_inactive_branches() {
+        let v = json!({
+            "prompts": [
+                {"identifier":"vars","name":"Vars","role":"system",
+                 "content":"{{ .x = 0 }}\n{{ .cond = 0 }}","marker":false},
+                {"identifier":"maybe","name":"Maybe","role":"system",
+                 "content":"{{ if .cond }}{{ .x = 1 }}{{ /if }}","marker":false}
+            ],
+            "prompt_order": [{"character_id":100001,"order":[
+                {"identifier":"vars","enabled":true},
+                {"identifier":"maybe","enabled":true}
+            ]}]
+        });
+        let mut p = Preset::from_value(&v, "T");
+        let before_rule = p.block("maybe").unwrap().content.clone();
+        assert_eq!(p.dry_run_vars().0[0], ("x".to_string(), "0".to_string()));
+        assert!(p.toggle_variable("x"));
+        assert_eq!(
+            p.dry_run_vars().0[0],
+            ("x".to_string(), "1".to_string()),
+            "the active assignment site was rewritten"
+        );
+        assert_eq!(
+            p.block("maybe").unwrap().content,
+            before_rule,
+            "the inactive branch was left alone"
+        );
+        assert!(p.block("vars").unwrap().content.contains("{{ .x = 1 }}"));
+
+        // Compound updates are toggleable too: rewrite the update as a set.
+        let v = json!({
+            "prompts": [{"identifier":"inc","name":"Inc","role":"system",
+                         "content":"{{ .n += 1 }}","marker":false}],
+            "prompt_order": [{"character_id":100001,"order":[
+                {"identifier":"inc","enabled":true}
+            ]}]
+        });
+        let mut p = Preset::from_value(&v, "T");
+        assert_eq!(p.dry_run_vars().0[0], ("n".to_string(), "1".to_string()));
+        assert!(p.toggle_variable("n"));
+        assert_eq!(p.dry_run_vars().0[0], ("n".to_string(), "0".to_string()));
+        assert!(p.block("inc").unwrap().content.contains("{{ .n = 0 }}"));
+    }
+
+    #[test]
     fn toggle_creates_a_variables_block_when_none_exists() {
         let v = json!({"prompts":[{"identifier":"r","name":"R","content":"hello"}]});
         let mut p = Preset::from_value(&v, "T");
@@ -2757,6 +2913,29 @@ mod tests {
         assert!(p.dry_run_vars().0.iter().all(|(n, _)| n != "fresh"));
         let blocks = p.ordered_blocks_for(Some(7));
         assert_eq!(blocks[0].0.name, "Variables");
+    }
+
+    #[test]
+    fn group_operations_without_an_index_use_the_chosen_global_group() {
+        let v = json!({
+            "prompts": [
+                {"identifier":"a","name":"A","content":"x","marker":false},
+                {"identifier":"b","name":"B","content":"y","marker":false}
+            ],
+            "prompt_order": [
+                {"character_id":7,"order":[{"identifier":"a","enabled":true}]},
+                {"character_id":100001,"order":[
+                    {"identifier":"a","enabled":true},
+                    {"identifier":"b","enabled":true}
+                ]}
+            ]
+        });
+        let mut p = Preset::from_value(&v, "P");
+        p.set_block_enabled_in_group(None, "a", false);
+        assert!(!p.prompt_order[1].order[0].enabled);
+        assert!(p.prompt_order[0].order[0].enabled);
+        assert!(p.move_block_in_group(None, "b", -1));
+        assert_eq!(p.prompt_order[1].order[0].identifier, "b");
     }
 
     #[test]
@@ -2808,6 +2987,135 @@ mod tests {
         // Chat completions share the OpenAI table.
         let m = sampler_map(&p, &crate::conn::chatcompletion::Chat);
         assert_eq!(get(&m, "max_tokens"), Some(json!(16384)));
+    }
+
+    #[test]
+    fn stream_openai_is_mapped_when_present_and_not_invented_when_absent() {
+        let provider = crate::conn::openai::OpenAi;
+        let present = Preset::from_value(&json!({"stream_openai": false, "prompts": []}), "T");
+        let m = sampler_map(&present, &provider);
+        assert!(
+            m.sets
+                .iter()
+                .any(|(k, v)| k == "stream" && v == &json!(false)),
+            "{:?}",
+            m.sets
+        );
+        assert_eq!(present.to_value()["stream_openai"], json!(false));
+
+        let absent = Preset::from_value(&json!({"prompts": []}), "T");
+        let m = sampler_map(&absent, &provider);
+        assert!(!m.sets.iter().any(|(k, _)| k == "stream"), "{:?}", m.sets);
+        assert!(
+            absent.to_value().get("stream_openai").is_none(),
+            "an absent stream_openai must not be invented on save"
+        );
+        assert!(Preset::starter().to_value().get("stream_openai").is_none());
+
+        // A programmatically built preset can still ask for streaming, and a
+        // later programmatic change wins over the parsed field.
+        let mut manual = Preset::default();
+        manual.stream_openai = true;
+        let m = sampler_map(&manual, &provider);
+        assert!(
+            m.sets
+                .iter()
+                .any(|(k, v)| k == "stream" && v == &json!(true)),
+            "{:?}",
+            m.sets
+        );
+        let mut changed = present;
+        changed.stream_openai = true;
+        let m = sampler_map(&changed, &provider);
+        assert!(
+            m.sets
+                .iter()
+                .any(|(k, v)| k == "stream" && v == &json!(true)),
+            "{:?}",
+            m.sets
+        );
+    }
+
+    #[test]
+    fn clear_preset_samplers_in_uses_the_given_presets_folder() {
+        let root = scratch("rootclear");
+        let dir = root.join("presets");
+        let mut p = Preset::from_value(
+            &json!({
+                "temperature": 1.2,
+                "top_k": 64,
+                "stream_openai": false,
+                "reasoning_effort": "high",
+                "prompts": []
+            }),
+            "RootPreset",
+        );
+        p.id = "root-preset".into();
+        save_in(&dir, &mut p).unwrap();
+        let mut c = crate::conn::Connection::new("openai", "x").unwrap();
+        apply_to_connection(&p, &mut c);
+        assert_eq!(c.params.get("temperature"), Some(&json!(1.2)));
+        assert_eq!(c.params.get("stream"), Some(&json!(false)));
+        assert_eq!(c.preset_id, "root-preset");
+
+        clear_preset_samplers_in(&dir, &mut c, "RootPreset");
+        for k in ["temperature", "top_k", "stream", "extra_body"] {
+            assert!(
+                !c.params.contains_key(k),
+                "{k} should clear: {:?}",
+                c.params
+            );
+        }
+        assert!(c.preset_stamp.is_empty() && c.preset_id.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn add_block_in_group_appends_to_the_selected_order() {
+        let v = json!({
+            "prompts": [{"identifier":"c","name":"C","content":"hi","marker":false}],
+            "prompt_order": [
+                {"character_id":100001,"order":[{"identifier":"c","enabled":true}]},
+                {"character_id":7,"order":[{"identifier":"c","enabled":true}]}
+            ]
+        });
+        let mut p = Preset::from_value(&v, "P");
+        let id = p.add_block_in_group(Some(1), "Only char", "x", "system");
+        assert!(p.prompt_order[1].order.iter().any(|e| e.identifier == id));
+        assert!(!p.prompt_order[0].order.iter().any(|e| e.identifier == id));
+        let global = p.add_block("Global", "y", "system");
+        assert!(p.prompt_order[0]
+            .order
+            .iter()
+            .any(|e| e.identifier == global));
+        assert!(!p.prompt_order[1]
+            .order
+            .iter()
+            .any(|e| e.identifier == global));
+    }
+
+    #[test]
+    fn saves_refuse_oversized_presets_and_loads_refuse_too_many_blocks() {
+        let root = scratch("caps-save");
+        let dir = root.join("presets");
+        let mut p = Preset::from_value(&json!({"prompts": []}), "Huge");
+        p.prompts[0].content = "x".repeat(MAX_PRESET_BYTES as usize + 100);
+        p.id = "huge".into();
+        assert!(save_in(&dir, &mut p).is_err());
+        assert!(!dir.join("huge.json").exists());
+
+        let many = json!({
+            "prompts": (0..=MAX_BLOCKS)
+                .map(|i| json!({"identifier": format!("b{i}"), "name": format!("B{i}")}))
+                .collect::<Vec<_>>()
+        });
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("many.json"), many.to_string()).unwrap();
+        assert!(load_in(&dir, "many").is_none());
+        let mut too_many = Preset::from_value(&many, "Many");
+        too_many.id = "many2".into();
+        assert!(save_in(&dir, &mut too_many).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3149,6 +3457,26 @@ fn missing_prompt_order_uses_st_default_order_and_adds_defaults() {
 }
 
 #[test]
+fn lint_does_not_call_main_or_jailbreak_text_ignored() {
+    let v = json!({
+        "prompts": [
+            {"identifier":"main","name":"Main","marker":true,"content":"USED MAIN"},
+            {"identifier":"jailbreak","name":"Jailbreak","marker":true,"content":"USED JB"},
+            {"identifier":"charDescription","name":"Desc","marker":true,"content":"IGNORED"}
+        ]
+    });
+    let p = Preset::from_value(&v, "T");
+    let joined = lint(&p)
+        .iter()
+        .map(|l| l.msg.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!joined.contains("marker 'main'"), "{joined}");
+    assert!(!joined.contains("marker 'jailbreak'"), "{joined}");
+    assert!(joined.contains("marker 'charDescription'"), "{joined}");
+}
+
+#[test]
 fn starter_main_and_jailbreak_are_editable_system_prompts() {
     for p in [Preset::starter(), none_preset()] {
         for id in ["main", "jailbreak"] {
@@ -3158,6 +3486,10 @@ fn starter_main_and_jailbreak_are_editable_system_prompts() {
         }
         for id in ["worldInfoBefore", "charDescription", "chatHistory"] {
             assert!(p.block(id).unwrap().marker);
+            assert!(PromptBlock::is_marker_name(id));
+        }
+        for id in ["main", "jailbreak"] {
+            assert!(!PromptBlock::is_marker_name(id));
         }
     }
 }

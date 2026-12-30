@@ -214,6 +214,7 @@ pub fn current_in(root: &StorageRoot) -> Persona {
         .unwrap_or_else(fallback)
 }
 
+#[allow(dead_code)] // compatibility wrapper; app paths resolve via an explicit root
 pub fn current() -> Persona {
     current_in(&config::storage_root())
 }
