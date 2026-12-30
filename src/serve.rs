@@ -510,25 +510,24 @@ async fn manifest(st: &Arc<State>, id: u32) -> Message {
         let mut scanner = st2.scanner.lock().unwrap_or_else(|e| e.into_inner());
         let mut files = scanner.scan();
         let mut unreadable = scanner.unreadable();
-        if st2.clean_api_keys {
-            let mut kept = Vec::new();
-            for mut e in files {
-                if mirror::is_api_key_file(&e.path) {
-                    match std::fs::read(mirror::to_fs(&st2.root, &e.path)) {
-                        Ok(raw) => {
-                            let cleaned = mirror::clean_api_keys_bytes(&raw);
-                            e.hash = mirror::hash_bytes(&cleaned);
-                            e.size = cleaned.len() as u64;
-                            kept.push(e);
-                        }
-                        Err(_) => unreadable.push(e.path),
+        let clean_api_keys = st2.clean_api_keys;
+        let mut kept = Vec::new();
+        for mut e in files {
+            if mirror::is_sync_cleaned_file(&e.path, clean_api_keys) {
+                match std::fs::read(mirror::to_fs(&st2.root, &e.path)) {
+                    Ok(raw) => {
+                        let cleaned = mirror::clean_sync_bytes(&e.path, &raw, clean_api_keys);
+                        e.hash = mirror::hash_bytes(&cleaned);
+                        e.size = cleaned.len() as u64;
+                        kept.push(e);
                     }
-                } else {
-                    kept.push(e);
+                    Err(_) => unreadable.push(e.path),
                 }
+            } else {
+                kept.push(e);
             }
-            files = kept;
         }
+        files = kept;
         (files, unreadable)
     })
     .await;
@@ -571,8 +570,8 @@ fn get_file(st: &Arc<State>, m: &Message) -> Message {
     let Ok(mut bytes) = std::fs::read(&path) else {
         return Message::fail(m.id, 404, "no such file");
     };
-    if st.clean_api_keys && mirror::is_api_key_file(&rel) {
-        bytes = mirror::clean_api_keys_bytes(&bytes);
+    if mirror::is_sync_cleaned_file(&rel, st.clean_api_keys) {
+        bytes = mirror::clean_sync_bytes(&rel, &bytes, st.clean_api_keys);
     }
     if bytes.len() > MAX_BODY {
         return Message::fail(m.id, 413, "file too large");
@@ -583,12 +582,11 @@ fn get_file(st: &Arc<State>, m: &Message) -> Message {
     Message::ok(m.id, json!({ "mtime": mtime })).with_body(bytes)
 }
 
-/// The hash of a file as shared: API/embedding YAML hashed after cleaning when
-/// `clean` is on.
+/// The hash of a file as shared, after any sync-view cleaning.
 fn shared_hash(path: &std::path::Path, rel: &str, clean: bool) -> Option<String> {
     let raw = std::fs::read(path).ok()?;
-    let bytes = if clean && mirror::is_api_key_file(rel) {
-        mirror::clean_api_keys_bytes(&raw)
+    let bytes = if mirror::is_sync_cleaned_file(rel, clean) {
+        mirror::clean_sync_bytes(rel, &raw, clean)
     } else {
         raw
     };
@@ -629,14 +627,15 @@ async fn put_file(st: &Arc<State>, m: &Message, peer: SocketAddr) -> Message {
         );
         return changed(m.id, now);
     }
-    let incoming = if st.clean_api_keys && mirror::is_api_key_file(&rel) {
-        mirror::clean_api_keys_bytes(&m.body)
+    let cleaned = mirror::is_sync_cleaned_file(&rel, st.clean_api_keys);
+    let incoming = if cleaned {
+        mirror::clean_sync_bytes(&rel, &m.body, st.clean_api_keys)
     } else {
         m.body.clone()
     };
-    let stored = if st.clean_api_keys && mirror::is_api_key_file(&rel) {
+    let stored = if cleaned {
         let existing = std::fs::read(&path).ok();
-        mirror::merge_api_keys(existing.as_deref(), &incoming)
+        mirror::merge_sync_bytes(&rel, existing.as_deref(), &incoming, st.clean_api_keys)
     } else {
         incoming.clone()
     };

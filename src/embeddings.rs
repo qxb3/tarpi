@@ -204,12 +204,14 @@ pub struct EmbeddingConnection {
     /// Model name sent to the server (Api).
     pub model: String,
     /// Path to a user-supplied `.m2v` file (LocalM2v) or ONNX model
-    /// file/directory (LocalOnnx).
+    /// file/directory (LocalOnnx). Local to each device; never synced.
     pub model_path: String,
-    /// Compute device for LocalOnnx connections (CPU or GPU).
+    /// Compute device for LocalOnnx connections (CPU or GPU). Local to each
+    /// device; never synced.
     #[serde(default)]
     pub onnx_device: OnnxDevice,
     /// Inference runtime for LocalOnnx connections (tract or ONNX Runtime).
+    /// Synced with the connection entry.
     #[serde(default)]
     pub runtime: OnnxRuntime,
 }

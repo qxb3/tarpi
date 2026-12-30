@@ -23,13 +23,14 @@
 //! With `clean_api_keys: true` (the default) `api_key` fields in synced
 //! `api.yaml` / `embeddings.yaml` are stripped before entering the repository,
 //! while each device keeps its own keys locally; `clean_api_keys: false`
-//! stores raw API keys and is an explicit risky choice.
+//! stores raw API keys and is an explicit risky choice. Embedding model paths
+//! and `onnx_device` always stay local.
 
 use crate::config::{self, GitSyncConfig};
 use crate::mirror::{
-    backup_to_conflict, clean_api_keys_bytes, copy_unchanged, hash_bytes, is_api_key_file,
-    is_skipped, merge_api_keys, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic,
-    write_conflict_copy, Action, Entry, Scanner, Scope, SyncLock,
+    backup_to_conflict, clean_sync_bytes, copy_unchanged, hash_bytes, is_skipped,
+    is_sync_cleaned_file, merge_sync_bytes, mtime_ms, now_ms, plan, to_fs, valid_path,
+    write_atomic, write_conflict_copy, Action, Entry, Scanner, Scope, SyncLock,
 };
 use crate::wire::MAX_FILE;
 use anyhow::{anyhow, bail, Context, Result};
@@ -1429,7 +1430,7 @@ impl GitClient {
         let mut local_fnv: HashMap<String, String> = HashMap::new();
         for e in found {
             local_fnv.insert(e.path.clone(), e.hash.clone());
-            let expected_cleaned = self.clean_api_keys && is_api_key_file(&e.path);
+            let expected_cleaned = is_sync_cleaned_file(&e.path, self.clean_api_keys);
             if let Some(c) = self.state.blobs.get(&e.path) {
                 if c.cleaned == expected_cleaned
                     && c.size == e.size
@@ -1447,7 +1448,7 @@ impl GitClient {
         let clean_api = self.clean_api_keys;
         for e in pending {
             if e.path == "config.yaml"
-                || (clean_api && is_api_key_file(&e.path))
+                || is_sync_cleaned_file(&e.path, clean_api)
                 || e.path.contains('\n')
             {
                 singles.push(e);
@@ -1538,11 +1539,11 @@ impl GitClient {
                     continue;
                 }
             };
-            let cleaned = self.clean_api_keys && is_api_key_file(&e.path);
+            let cleaned = is_sync_cleaned_file(&e.path, self.clean_api_keys);
             let to_hash: Vec<u8> = if e.path == "config.yaml" {
                 config_without_sync_bytes(&bytes)
             } else if cleaned {
-                clean_api_keys_bytes(&bytes)
+                clean_sync_bytes(&e.path, &bytes, self.clean_api_keys)
             } else {
                 bytes.clone()
             };
@@ -1649,9 +1650,9 @@ impl GitClient {
             let merged = merge_config_sync(local_old.as_deref(), bytes);
             write_atomic(&dest, &merged, Some(mtime))?;
             merged
-        } else if self.clean_api_keys && is_api_key_file(rel) {
+        } else if is_sync_cleaned_file(rel, self.clean_api_keys) {
             let local_old = std::fs::read(&dest).ok();
-            let merged = merge_api_keys(local_old.as_deref(), bytes);
+            let merged = merge_sync_bytes(rel, local_old.as_deref(), bytes, self.clean_api_keys);
             write_atomic(&dest, &merged, Some(mtime))?;
             merged
         } else {
@@ -1666,7 +1667,7 @@ impl GitClient {
                     mtime: mtime_ms(&meta),
                     fnv: hash_bytes(&written),
                     blob: oid.to_string(),
-                    cleaned: self.clean_api_keys && is_api_key_file(rel),
+                    cleaned: is_sync_cleaned_file(rel, self.clean_api_keys),
                 },
             );
         }
@@ -2237,7 +2238,7 @@ impl GitClient {
                 continue;
             };
             let dest = to_fs(&self.root, &e.path);
-            let clean_api = self.clean_api_keys && is_api_key_file(&e.path);
+            let cleaned = is_sync_cleaned_file(&e.path, self.clean_api_keys);
             match std::fs::read(&dest) {
                 Ok(_) => {
                     if let Err(err) = backup_to_conflict(&dest) {
@@ -2257,9 +2258,9 @@ impl GitClient {
             let to_write: Vec<u8> = if e.path == "config.yaml" {
                 let old = std::fs::read(&dest).ok();
                 merge_config_sync(old.as_deref(), bytes)
-            } else if clean_api {
+            } else if cleaned {
                 let old = std::fs::read(&dest).ok();
-                merge_api_keys(old.as_deref(), bytes)
+                merge_sync_bytes(&e.path, old.as_deref(), bytes, self.clean_api_keys)
             } else {
                 bytes.clone()
             };
@@ -3392,6 +3393,59 @@ mod tests {
             .contains("EMBED-SECRET"));
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&base2);
+    }
+
+    #[test]
+    fn embeddings_model_path_and_device_stay_local_in_git_sync() {
+        for clean_api in [true, false] {
+            let tag = if clean_api {
+                "embedlocal-clean"
+            } else {
+                "embedlocal-raw"
+            };
+            let (base, remote) = make_remote(tag);
+            let root_a = base.join("a/tarpi");
+            let root_b = base.join("b/tarpi");
+            std::fs::create_dir_all(&root_b).unwrap();
+            let mut g = gc("unused");
+            g.clean_api_keys = clean_api;
+            let emb_a = "connections:\n  - id: c1\n    name: Local\n    kind: local_onnx\n    model_path: /device-a/model.onnx\n    onnx_device: gpu\n    runtime: tract\n";
+            write_root_file(&root_a, "embeddings.yaml", emb_a, 1_000);
+            let mut a = open_client(&base.join("a"), &root_a, &remote, &g);
+            set_items(&mut a, &["system"]);
+            assert_eq!(a.cycle().unwrap().pushed, 1);
+
+            let blob = git_plain(&["show", "refs/heads/main:embeddings.yaml"], &remote);
+            assert!(!blob.contains("/device-a/"), "{blob}");
+            assert!(!blob.contains("onnx_device"), "{blob}");
+            assert!(blob.contains("runtime: tract"), "{blob}");
+            assert!(blob.contains("name: Local"), "{blob}");
+
+            // Device B pulls the cleaned entry and adds its own local path/device.
+            let mut b = open_client(&base.join("b"), &root_b, &remote, &g);
+            assert_eq!(b.cycle().unwrap().pulled, 1);
+            let emb_b = "connections:\n  - id: c1\n    name: Local\n    kind: local_onnx\n    model_path: /device-b/model.onnx\n    onnx_device: cpu\n    runtime: tract\n";
+            write_root_file(&root_b, "embeddings.yaml", emb_b, 2_000);
+            let s = b.cycle().unwrap();
+            assert_eq!((s.pushed, s.pulled), (0, 0), "{s:?}");
+
+            // A syncs a runtime change; B pulls it while keeping its own path/device.
+            let emb_a2 = "connections:\n  - id: c1\n    name: Local\n    kind: local_onnx\n    model_path: /device-a/new.onnx\n    onnx_device: gpu\n    runtime: ort\n";
+            write_root_file(&root_a, "embeddings.yaml", emb_a2, 3_000);
+            assert_eq!(a.cycle().unwrap().pushed, 1);
+            let blob = git_plain(&["show", "refs/heads/main:embeddings.yaml"], &remote);
+            assert!(!blob.contains("/device-a/"), "{blob}");
+            assert!(!blob.contains("onnx_device"), "{blob}");
+            assert!(blob.contains("runtime: ort"), "{blob}");
+            assert_eq!(b.cycle().unwrap().pulled, 1);
+            let local_b = std::fs::read_to_string(root_b.join("embeddings.yaml")).unwrap();
+            assert!(local_b.contains("/device-b/model.onnx"), "{local_b}");
+            assert!(local_b.contains("onnx_device: cpu"), "{local_b}");
+            assert!(local_b.contains("runtime: ort"), "{local_b}");
+            let blob = git_plain(&["show", "refs/heads/main:embeddings.yaml"], &remote);
+            assert!(!blob.contains("/device-b/"), "{blob}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     #[test]

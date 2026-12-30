@@ -713,8 +713,9 @@ sync:
     encrypted: true
     # clean_api_keys: true strips api_key fields from synced api.yaml and
     # embeddings.yaml (local keys are preserved on each device; the synced
-    # copies only carry the connections' addresses/models/settings). Set false
-    # to sync raw API keys — only if you understand the risk.
+    # copies only carry the connections' addresses/models/settings, and never
+    # embedding model paths or CPU/GPU device choices). Set false to sync raw
+    # API keys — only if you understand the risk.
     clean_api_keys: true
     # items: what `tarpi serve` (on this machine) shares with connecting
     # devices. Only the serving machine's list counts: a device running

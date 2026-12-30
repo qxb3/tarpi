@@ -321,6 +321,141 @@ pub fn clean_api_keys_bytes(bytes: &[u8]) -> Vec<u8> {
         .unwrap_or_else(|_| redact_unparseable_api_keys(bytes))
 }
 
+/// Whether `rel` has a sync view different from its local bytes.
+/// `embeddings.yaml` always strips device-local model paths and device choice;
+/// API keys are also stripped when `clean_api_keys` is on.
+pub fn is_sync_cleaned_file(rel: &str, clean_api_keys: bool) -> bool {
+    rel == "embeddings.yaml" || (clean_api_keys && is_api_key_file(rel))
+}
+
+/// Cleaned bytes for a shared file, used for syncing, hashing and upload.
+pub fn clean_sync_bytes(rel: &str, bytes: &[u8], clean_api_keys: bool) -> Vec<u8> {
+    match rel {
+        "embeddings.yaml" => clean_embeddings_bytes(bytes, clean_api_keys),
+        "api.yaml" if clean_api_keys => clean_api_keys_bytes(bytes),
+        _ => bytes.to_vec(),
+    }
+}
+
+/// Merge local-only fields back into a pulled shared file.
+pub fn merge_sync_bytes(
+    rel: &str,
+    local: Option<&[u8]>,
+    remote: &[u8],
+    clean_api_keys: bool,
+) -> Vec<u8> {
+    match rel {
+        "embeddings.yaml" => merge_embeddings_bytes(local, remote, clean_api_keys),
+        "api.yaml" if clean_api_keys => merge_api_keys(local, remote),
+        _ => remote.to_vec(),
+    }
+}
+
+/// Find the byte index of a `:` after `field` on a line, allowing JSON-style
+/// quotes around the key.
+fn field_colon(line: &str, field: &str) -> Option<usize> {
+    for (idx, _) in line.match_indices(field) {
+        let before = line[..idx].chars().next_back();
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') {
+            continue;
+        }
+        let mut pos = idx + field.len();
+        while line[pos..].starts_with([' ', '\t']) {
+            pos += 1;
+        }
+        if let Some(rest) = line[pos..].strip_prefix(['"', '\'']) {
+            pos = line.len() - rest.len();
+            while line[pos..].starts_with([' ', '\t']) {
+                pos += 1;
+            }
+        }
+        if line[pos..].starts_with(':') {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn redact_unparseable_field(bytes: &[u8], field: &str, replacement: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    let mut block_indent: Option<usize> = None;
+    for raw in text.split_inclusive('\n') {
+        let nl = if raw.ends_with("\r\n") {
+            "\r\n"
+        } else if raw.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let line = raw.strip_suffix(nl).unwrap_or(raw);
+        let leading = line.len() - line.trim_start().len();
+        if let Some(indent) = block_indent {
+            if leading > indent {
+                continue;
+            }
+            block_indent = None;
+        }
+        let Some(colon) = field_colon(line, field) else {
+            out.push_str(raw);
+            continue;
+        };
+        let after = line[colon + 1..].trim_start();
+        let block = after.starts_with('|') || after.starts_with('>');
+        out.push_str(&line[..=colon]);
+        out.push(' ');
+        out.push_str(replacement);
+        out.push_str(nl);
+        if block && !nl.is_empty() {
+            block_indent = Some(leading);
+        }
+    }
+    out.into_bytes()
+}
+
+fn redact_unparseable_embeddings(bytes: &[u8], clean_api_keys: bool) -> Vec<u8> {
+    let bytes = if clean_api_keys {
+        redact_unparseable_api_keys(bytes)
+    } else {
+        bytes.to_vec()
+    };
+    let bytes = redact_unparseable_field(&bytes, "model_path", "''");
+    redact_unparseable_field(&bytes, "onnx_device", "cpu")
+}
+
+fn strip_embedding_local_fields(value: &mut serde_yaml::Value) {
+    let Some(conns) = value
+        .as_mapping_mut()
+        .and_then(|map| map.get_mut(serde_yaml::Value::String("connections".to_string())))
+        .and_then(|v| v.as_sequence_mut())
+    else {
+        return;
+    };
+    for conn in conns {
+        let Some(map) = conn.as_mapping_mut() else {
+            continue;
+        };
+        map.remove(serde_yaml::Value::String("model_path".to_string()));
+        map.remove(serde_yaml::Value::String("onnx_device".to_string()));
+    }
+}
+
+/// Synced view of `embeddings.yaml`: connection entries and `runtime` stay,
+/// while API keys (when enabled), per-device model paths and device choices
+/// are stripped.
+pub fn clean_embeddings_bytes(bytes: &[u8], clean_api_keys: bool) -> Vec<u8> {
+    let Ok(mut value) = serde_yaml::from_slice::<serde_yaml::Value>(bytes) else {
+        return redact_unparseable_embeddings(bytes, clean_api_keys);
+    };
+    if clean_api_keys {
+        clean_api_keys_value(&mut value);
+    }
+    strip_embedding_local_fields(&mut value);
+    serde_yaml::to_string(&value)
+        .map(String::into_bytes)
+        .unwrap_or_else(|_| redact_unparseable_embeddings(bytes, clean_api_keys))
+}
+
 /// Find the byte index of a `:` after an `api_key` / `*_api_key` field on a
 /// line, allowing JSON-style quotes around the key.
 fn api_key_colon(line: &str) -> Option<usize> {
@@ -449,6 +584,7 @@ fn connection_ident(v: &serde_yaml::Value) -> Option<String> {
         if let Some(s) = map
             .get(serde_yaml::Value::String(key.to_string()))
             .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
         {
             return Some(s.to_string());
         }
@@ -456,16 +592,19 @@ fn connection_ident(v: &serde_yaml::Value) -> Option<String> {
     None
 }
 
-fn connection_api_keys(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Value> {
-    let mut keys = HashMap::new();
+fn connection_fields(
+    v: &serde_yaml::Value,
+    include: impl Fn(&str, &serde_yaml::Value) -> bool,
+) -> HashMap<String, serde_yaml::Value> {
+    let mut fields = HashMap::new();
     let Some(map) = v.as_mapping() else {
-        return keys;
+        return fields;
     };
     let Some(conns) = map
         .get(serde_yaml::Value::String("connections".to_string()))
         .and_then(|v| v.as_sequence())
     else {
-        return keys;
+        return fields;
     };
     for conn in conns {
         let Some(id) = connection_ident(conn) else {
@@ -476,12 +615,52 @@ fn connection_api_keys(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Val
         };
         for (k, val) in cmap {
             let Some(ks) = k.as_str() else { continue };
-            if is_api_key_field(ks) && val.as_str().is_some_and(|s| !s.is_empty()) {
-                keys.insert(format!("{id}\u{0}{ks}"), val.clone());
+            if include(ks, val) {
+                fields.insert(format!("{id}\u{0}{ks}"), val.clone());
             }
         }
     }
-    keys
+    fields
+}
+
+fn connection_api_keys(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Value> {
+    connection_fields(v, |key, val| {
+        is_api_key_field(key) && val.as_str().is_some_and(|s| !s.is_empty())
+    })
+}
+
+fn connection_embedding_local_fields(v: &serde_yaml::Value) -> HashMap<String, serde_yaml::Value> {
+    connection_fields(v, |key, _| matches!(key, "model_path" | "onnx_device"))
+}
+
+fn overlay_connection_fields(
+    remote: &mut serde_yaml::Value,
+    fields: &HashMap<String, serde_yaml::Value>,
+) {
+    if fields.is_empty() {
+        return;
+    }
+    let Some(conns) = remote
+        .as_mapping_mut()
+        .and_then(|m| m.get_mut(serde_yaml::Value::String("connections".to_string())))
+        .and_then(|v| v.as_sequence_mut())
+    else {
+        return;
+    };
+    for conn in conns {
+        let Some(id) = connection_ident(conn) else {
+            continue;
+        };
+        let prefix = format!("{id}\u{0}");
+        let Some(cmap) = conn.as_mapping_mut() else {
+            continue;
+        };
+        for (key, value) in fields {
+            if let Some(field) = key.strip_prefix(&prefix) {
+                cmap.insert(serde_yaml::Value::String(field.to_string()), value.clone());
+            }
+        }
+    }
 }
 
 /// Build the synced (cleaned) view of `remote` and merge local API keys back
@@ -501,33 +680,40 @@ pub fn merge_api_keys(local: Option<&[u8]>, remote: &[u8]) -> Vec<u8> {
     if let Some(lv) = local_val.as_ref() {
         overlay_local_api_keys(lv, &mut remote_val);
     }
-    if !local_keys.is_empty() {
-        if let Some(conns) = remote_val
-            .as_mapping_mut()
-            .and_then(|m| m.get_mut(serde_yaml::Value::String("connections".to_string())))
-            .and_then(|v| v.as_sequence_mut())
-        {
-            for conn in conns {
-                let Some(id) = connection_ident(conn) else {
-                    continue;
-                };
-                if let Some(cmap) = conn.as_mapping_mut() {
-                    let keys: Vec<serde_yaml::Value> = cmap.keys().cloned().collect();
-                    for k in keys {
-                        let Some(ks) = k.as_str() else { continue };
-                        if is_api_key_field(ks) {
-                            if let Some(v) = local_keys.get(&format!("{id}\u{0}{ks}")) {
-                                cmap.insert(k, v.clone());
-                            }
-                        }
-                    }
-                }
-            }
+    overlay_connection_fields(&mut remote_val, &local_keys);
+    serde_yaml::to_string(&remote_val)
+        .map(String::into_bytes)
+        .unwrap_or_else(|_| remote.to_vec())
+}
+
+/// Build the synced view of `embeddings.yaml` and merge this device's model
+/// paths and device choices back for matching connections. API keys are also
+/// merged when `clean_api_keys` is on.
+pub fn merge_embeddings_bytes(
+    local: Option<&[u8]>,
+    remote: &[u8],
+    clean_api_keys: bool,
+) -> Vec<u8> {
+    let Ok(mut remote_val) = serde_yaml::from_slice::<serde_yaml::Value>(remote) else {
+        return clean_embeddings_bytes(remote, clean_api_keys);
+    };
+    if clean_api_keys {
+        clean_api_keys_value(&mut remote_val);
+    }
+    strip_embedding_local_fields(&mut remote_val);
+    let local_val = local.and_then(|b| serde_yaml::from_slice::<serde_yaml::Value>(b).ok());
+    if let Some(lv) = local_val.as_ref() {
+        let local_fields = connection_embedding_local_fields(lv);
+        overlay_connection_fields(&mut remote_val, &local_fields);
+        if clean_api_keys {
+            overlay_local_api_keys(lv, &mut remote_val);
+            let local_keys = connection_api_keys(lv);
+            overlay_connection_fields(&mut remote_val, &local_keys);
         }
     }
     serde_yaml::to_string(&remote_val)
         .map(String::into_bytes)
-        .unwrap_or_else(|_| remote.to_vec())
+        .unwrap_or_else(|_| clean_embeddings_bytes(remote, clean_api_keys))
 }
 
 /// Is the file at `path` still what the last listing saw (`scanned` is its
@@ -548,8 +734,8 @@ pub fn copy_unchanged(path: &Path, scanned: Option<&str>) -> bool {
 pub fn copy_unchanged_for(path: &Path, rel: &str, scanned: Option<&str>, clean_api: bool) -> bool {
     match std::fs::read(path) {
         Ok(raw) => {
-            let bytes = if clean_api && is_api_key_file(rel) {
-                clean_api_keys_bytes(&raw)
+            let bytes = if is_sync_cleaned_file(rel, clean_api) {
+                clean_sync_bytes(rel, &raw, clean_api)
             } else {
                 raw
             };
@@ -1702,6 +1888,128 @@ mod tests {
         let changed = b"connections:\n  - name: openai\n    kind: openai\n    url: http://y:1/v1\n    api_key: key-two\n";
         std::fs::write(&path, changed).unwrap();
         assert!(!copy_unchanged_for(&path, "api.yaml", Some(&listed), true));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn embeddings_sync_keeps_entry_and_runtime_but_not_local_fields() {
+        fn get<'a>(v: &'a serde_yaml::Value, key: &str) -> Option<&'a serde_yaml::Value> {
+            v.as_mapping()?
+                .get(serde_yaml::Value::String(key.to_string()))
+        }
+
+        fn conn<'a>(v: &'a serde_yaml::Value, id: &str) -> &'a serde_yaml::Value {
+            get(v, "connections")
+                .and_then(|c| c.as_sequence())
+                .unwrap()
+                .iter()
+                .find(|c| get(c, "id").and_then(|v| v.as_str()) == Some(id))
+                .unwrap()
+        }
+
+        let local = b"connections:\n  - id: c1\n    name: API\n    kind: api\n    url: http://old:1/v1\n    api_key: API-SECRET\n    model: m1\n    model_path: /old/api\n    onnx_device: gpu\n    runtime: ort\n  - id: c2\n    name: LocalM2v\n    kind: local_m2v\n    model_path: /models/old.m2v\n    onnx_device: cpu\n    runtime: tract\n  - id: c3\n    name: LocalOnnx\n    kind: local_onnx\n    model_path: /models/old-onnx\n    onnx_device: gpu\n    runtime: ort\nlorebooks:\n  enabled: true\n  connection: c2\n";
+        let cleaned = clean_sync_bytes("embeddings.yaml", local, true);
+        let text = String::from_utf8(cleaned.clone()).unwrap();
+        assert!(!text.contains("API-SECRET"), "{text}");
+        assert!(!text.contains("model_path"), "{text}");
+        assert!(!text.contains("onnx_device"), "{text}");
+        assert!(!text.contains("/models/old"), "{text}");
+        assert!(text.contains("runtime: ort"), "{text}");
+        assert!(text.contains("connection: c2"), "{text}");
+        let cleaned_val: serde_yaml::Value = serde_yaml::from_slice(&cleaned).unwrap();
+        assert!(get(conn(&cleaned_val, "c1"), "model_path").is_none());
+        assert!(get(conn(&cleaned_val, "c3"), "model_path").is_none());
+
+        let raw = clean_sync_bytes("embeddings.yaml", local, false);
+        let raw_text = String::from_utf8(raw).unwrap();
+        assert!(raw_text.contains("API-SECRET"), "{raw_text}");
+        assert!(!raw_text.contains("model_path"), "{raw_text}");
+        assert!(!raw_text.contains("onnx_device"), "{raw_text}");
+
+        let local_changed = String::from_utf8(local.to_vec())
+            .unwrap()
+            .replace("/models/old.m2v", "/other/place.m2v")
+            .replace("onnx_device: gpu", "onnx_device: cpu");
+        assert_eq!(
+            clean_sync_bytes("embeddings.yaml", local, true),
+            clean_sync_bytes("embeddings.yaml", local_changed.as_bytes(), true),
+            "local path/device edits must not alter the synced blob"
+        );
+
+        let remote = b"connections:\n  - id: c1\n    name: API\n    kind: api\n    url: http://new:2/v1\n    api_key: REMOTE-SECRET\n    model: m2\n    runtime: tract\n  - id: c2\n    name: LocalM2v\n    kind: local_m2v\n    model_path: /remote/m2v\n    onnx_device: gpu\n    runtime: ort\n  - id: c4\n    name: NewOnnx\n    kind: local_onnx\n    model_path: /remote/onnx\n    onnx_device: gpu\n    runtime: tract\n";
+        let merged = merge_sync_bytes("embeddings.yaml", Some(local), remote, true);
+        let text = String::from_utf8(merged).unwrap();
+        assert!(text.contains("http://new:2/v1"), "{text}");
+        assert!(text.contains("API-SECRET"), "{text}");
+        assert!(!text.contains("REMOTE-SECRET"), "{text}");
+        assert!(!text.contains("/remote/"), "{text}");
+        assert!(!text.contains("/models/old-onnx"), "{text}");
+        let merged_val: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        let c1 = conn(&merged_val, "c1");
+        assert_eq!(
+            get(c1, "url").and_then(|v| v.as_str()),
+            Some("http://new:2/v1")
+        );
+        assert_eq!(get(c1, "model").and_then(|v| v.as_str()), Some("m2"));
+        assert_eq!(get(c1, "runtime").and_then(|v| v.as_str()), Some("tract"));
+        assert_eq!(
+            get(c1, "api_key").and_then(|v| v.as_str()),
+            Some("API-SECRET")
+        );
+        let c2 = conn(&merged_val, "c2");
+        assert_eq!(
+            get(c2, "model_path").and_then(|v| v.as_str()),
+            Some("/models/old.m2v")
+        );
+        assert_eq!(get(c2, "onnx_device").and_then(|v| v.as_str()), Some("cpu"));
+        assert_eq!(get(c2, "runtime").and_then(|v| v.as_str()), Some("ort"));
+        let c4 = conn(&merged_val, "c4");
+        assert!(get(c4, "model_path").is_none());
+        assert!(get(c4, "onnx_device").is_none());
+        assert_eq!(get(c4, "runtime").and_then(|v| v.as_str()), Some("tract"));
+
+        let merged_raw = merge_sync_bytes("embeddings.yaml", Some(local), remote, false);
+        let raw_text = String::from_utf8(merged_raw).unwrap();
+        assert!(raw_text.contains("REMOTE-SECRET"), "{raw_text}");
+        assert!(!raw_text.contains("/remote/"), "{raw_text}");
+        let raw_val: serde_yaml::Value = serde_yaml::from_str(&raw_text).unwrap();
+        assert_eq!(
+            get(conn(&raw_val, "c2"), "model_path").and_then(|v| v.as_str()),
+            Some("/models/old.m2v")
+        );
+    }
+
+    #[test]
+    fn embeddings_local_path_and_device_edits_do_not_look_like_sync_changes() {
+        let root = temp_root("embed-copy");
+        let path = root.join("embeddings.yaml");
+        let one = b"connections:\n  - id: c1\n    name: Local\n    kind: local_onnx\n    model_path: /models/a\n    onnx_device: cpu\n    runtime: tract\n";
+        let two = b"connections:\n  - id: c1\n    name: Local\n    kind: local_onnx\n    model_path: /models/b\n    onnx_device: gpu\n    runtime: tract\n";
+        let changed = b"connections:\n  - id: c1\n    name: Local\n    kind: local_onnx\n    model_path: /models/b\n    onnx_device: gpu\n    runtime: ort\n";
+        for clean_api in [true, false] {
+            std::fs::write(&path, one).unwrap();
+            let listed = hash_bytes(&clean_sync_bytes("embeddings.yaml", one, clean_api));
+            assert!(copy_unchanged_for(
+                &path,
+                "embeddings.yaml",
+                Some(&listed),
+                clean_api
+            ));
+            std::fs::write(&path, two).unwrap();
+            assert!(copy_unchanged_for(
+                &path,
+                "embeddings.yaml",
+                Some(&listed),
+                clean_api
+            ));
+            std::fs::write(&path, changed).unwrap();
+            assert!(!copy_unchanged_for(
+                &path,
+                "embeddings.yaml",
+                Some(&listed),
+                clean_api
+            ));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -950,7 +950,7 @@ tarpi connect --migrate      # one-way: download what the provider offers, then 
 | `chat` | `chats/`, `characters/`, `lorebooks/`, `persona/` | Chats and everything they use, together |
 | `api` | `api.yaml` | A device can keep its own with `--local-api`. API keys are cleaned by default. |
 | `formatting` | `formatting.yaml` | The device then reads and writes the shared copy |
-| `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`, `summarize-prompt.yaml` | System prompts, vector memory, embedding connections, and the summary prompt. Local `.m2v` and ONNX model files stay on each device. |
+| `system` | `system-prompt.jsonl`, `vector-memory.yaml`, `embeddings.yaml`, `summarize-prompt.yaml` | System prompts, vector memory, embedding connections, and the summary prompt. Embedding connection entries and Runtime sync; model paths, the CPU/GPU Device choice and local model files stay on each device. |
 | `config` | `config.yaml` | The device reads the shared settings once connected. Its own `sync:` block still comes from its own file. |
 | `preset` | `presets/*.json` | RP preset files. The active preset is per device and is never shared. |
 | `command_hist` | `command_history` | Recent commands and messages (the command history). Off unless listed. |
@@ -1003,7 +1003,7 @@ tarpi git-sync --set-items chat,api,formatting,system,config,preset,command_hist
 
 **Shared `config.yaml`.** Syncing the `config` item never overwrites a device's `sync:` block. Git stores the shared config without that block and merges it back in when pulling.
 
-**Key cleaning.** `clean_api_keys` is on by default for both providers. Synced `api.yaml` and `embeddings.yaml` files keep their connections, addresses, models and settings, but every `api_key` field is blank. Each device keeps its own keys locally. Setting `clean_api_keys: false` syncs raw keys, which is risky. `--status` reports `api keys: NOT cleaned` when that is the case. For the server provider, the serving machine's setting governs and is announced to connecting devices. For Git, each device's own setting applies.
+**Key cleaning and local embedding fields.** `clean_api_keys` is on by default for both providers. Synced `api.yaml` and `embeddings.yaml` files keep their connections, addresses, models, Runtime and settings, but every `api_key` field is blank. Each device keeps its own keys locally. `embeddings.yaml` never stores `model_path` or `onnx_device` in the synced copy: each device keeps its own model path and CPU/GPU choice locally, and pulling merges them back for matching connections. Setting `clean_api_keys: false` syncs raw API keys, which is risky; it does not sync embedding model paths or device choices. `--status` reports `api keys: NOT cleaned` when raw keys are shared. For the server provider, the serving machine's setting governs and is announced to connecting devices. For Git, each device's own setting applies.
 
 #### Getting a Git token
 

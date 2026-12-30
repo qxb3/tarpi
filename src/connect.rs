@@ -51,8 +51,8 @@
 
 use crate::config;
 use crate::mirror::{
-    clean_api_keys_bytes, copy_unchanged_for, hash_bytes, is_api_key_file, is_skipped,
-    merge_api_keys, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action, Entry,
+    clean_sync_bytes, copy_unchanged_for, hash_bytes, is_skipped, is_sync_cleaned_file,
+    merge_sync_bytes, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action, Entry,
     Manifest, Scanner, Scope, DEFAULT_PORT, PROTO,
 };
 use crate::wire::{self, Message};
@@ -576,10 +576,10 @@ impl Client {
     async fn pull(&mut self, rel: &str) -> Result<()> {
         let (bytes, mtime) = self.download(rel).await?;
         let dest = to_fs(&self.root, rel);
-        let clean = self.clean_api_keys && is_api_key_file(rel);
-        let write_bytes = if clean {
+        let cleaned = is_sync_cleaned_file(rel, self.clean_api_keys);
+        let write_bytes = if cleaned {
             let old = std::fs::read(&dest).ok();
-            merge_api_keys(old.as_deref(), &bytes)
+            merge_sync_bytes(rel, old.as_deref(), &bytes, self.clean_api_keys)
         } else {
             bytes.clone()
         };
@@ -605,8 +605,8 @@ impl Client {
             .await
             .map_err(|e| anyhow!(e))??
         };
-        let send_bytes = if self.clean_api_keys && is_api_key_file(rel) {
-            clean_api_keys_bytes(&bytes)
+        let send_bytes = if is_sync_cleaned_file(rel, self.clean_api_keys) {
+            clean_sync_bytes(rel, &bytes, self.clean_api_keys)
         } else {
             bytes
         };
@@ -770,14 +770,12 @@ impl Client {
             let mut scanner = sc.lock().unwrap_or_else(|e| e.into_inner());
             let mut found = scanner.scan();
             let unreadable = scanner.unreadable();
-            if clean {
-                for e in &mut found {
-                    if is_api_key_file(&e.path) {
-                        if let Ok(raw) = std::fs::read(to_fs(&root, &e.path)) {
-                            let cleaned = clean_api_keys_bytes(&raw);
-                            e.hash = hash_bytes(&cleaned);
-                            e.size = cleaned.len() as u64;
-                        }
+            for e in &mut found {
+                if is_sync_cleaned_file(&e.path, clean) {
+                    if let Ok(raw) = std::fs::read(to_fs(&root, &e.path)) {
+                        let cleaned = clean_sync_bytes(&e.path, &raw, clean);
+                        e.hash = hash_bytes(&cleaned);
+                        e.size = cleaned.len() as u64;
                     }
                 }
             }
@@ -857,11 +855,12 @@ impl Client {
             let local_hash = {
                 let d = dest.clone();
                 let rel = rel.clone();
-                let clean = self.clean_api_keys && is_api_key_file(&rel);
+                let clean_api_keys = self.clean_api_keys;
+                let cleaned = is_sync_cleaned_file(&rel, clean_api_keys);
                 tokio::task::spawn_blocking(move || {
                     std::fs::read(&d).ok().map(|raw| {
-                        let b = if clean {
-                            clean_api_keys_bytes(&raw)
+                        let b = if cleaned {
+                            clean_sync_bytes(&rel, &raw, clean_api_keys)
                         } else {
                             raw
                         };
@@ -885,11 +884,13 @@ impl Client {
                 if hash_bytes(&bytes) != entry.hash {
                     bail!("{} changed on the server while migrating (got different bytes than listed)", rel);
                 }
-                let clean = self.clean_api_keys && is_api_key_file(&rel);
+                let clean_api_keys = self.clean_api_keys;
+                let cleaned = is_sync_cleaned_file(&rel, clean_api_keys);
+                let rel_for_write = rel.clone();
                 tokio::task::spawn_blocking(move || {
-                    let write_bytes = if clean {
+                    let write_bytes = if cleaned {
                         let old = std::fs::read(&dest).ok();
-                        merge_api_keys(old.as_deref(), &bytes)
+                        merge_sync_bytes(&rel_for_write, old.as_deref(), &bytes, clean_api_keys)
                     } else {
                         bytes
                     };
