@@ -51,7 +51,7 @@ tarpi tarpi 3            # open Tarpi's chat number 3 (or by name: Tarpi03)
 tarpi tarpi -n           # start a new chat (Tarpi01, Tarpi02, ...)
 tarpi -l                 # list characters
 tarpi tarpi -l           # list Tarpi's chats
-tarpi import-st <url>    # copy characters, personas, prompts and presets from SillyTavern
+tarpi import-st <url>    # copy characters, chats, personas, prompts and presets from SillyTavern
 tarpi serve              # share your data with other devices (short: s)
 tarpi connect [token]    # sync with the provider chosen by `sync: use:` (short: c)
 tarpi git-sync           # sync local data with the Git repository set under `sync.git:`
@@ -82,7 +82,7 @@ The **Character's note** (SillyTavern's depth prompt) has its own screen. It hol
 
 **Comments.** Card fields accept `//` line comments and `/* ... */` block comments. Use them for notes the character should never say. A `//` only starts a comment at the start of a line or after a space, so `https://` stays as text. Comments are kept in the card file, shown in grey, and removed before the prompt is built. A field holding only a comment counts as empty.
 
-Saving writes only the fields you changed. The window stays open after Ctrl+S (or `:w`). `:wq` or `:x` saves and closes. `:q` refuses to close with unsaved changes, and `:q!` discards them. Esc closes without saving. A failed save keeps the window open and shows the error on the status line.
+Saving writes only the fields you changed. The window stays open after Ctrl+S (or `:w`). `:wq` or `:x` saves and closes. `:q` refuses to close with unsaved changes, and `:q!` discards them. Esc closes without saving; if there are unsaved changes, press Esc again to confirm. A failed save keeps the window open and shows the error on the status line.
 
 The window accepts the same keys as the chat box, including vim modes and the spell checker. Find and replace affects only the field you are editing. In NORMAL mode, `j` and `k` on the last or first row move to the next or previous field, and `gg` and `G` jump to the very first or last line of the window.
 
@@ -197,9 +197,9 @@ Type these in the message box, or type `/` to open the command menu. Arguments i
 | `/new-greeting`, `/ng` and `/del-greeting`, `/dg` | Add or delete an alternate greeting. See [Greetings and card save](#greetings-and-card-save). |
 | `/help`, `/h` | Show every key and command. F1 does the same. |
 
-Commands with an argument are `/import`, `/regen`, `/swipe`, `/next` and `/undo`. Longer spellings such as `/characters` or `/summarise` still run when typed in full.
+Commands that take a required argument are `/import`, `/image`, `/regen`, `/swipe`, `/next` and `/undo`; `/search` and `/tools` accept an optional one. Longer spellings such as `/characters` or `/summarise` still run when typed in full.
 
-**One-shot mode** locks a chat for good. You cannot edit it, undo, regenerate, continue, swipe, switch greetings or make summary branches. You can still send new messages. Typing `/one-shot` asks you to type it a second time to confirm; anything else cancels. A grey `ONE SHOT MODE` tag appears at the start of the status row. The lock is stored in the chat file as `tarpi_one_shot`, and **no command undoes it**.
+**One-shot mode** locks a chat for good. You cannot edit it, undo, regenerate, continue, swipe, switch greetings or make summary branches. You can still send new messages. Typing `/one-shot` asks you to type it a second time to confirm; anything else cancels. A muted `one-shot · read-only` tag appears at the start of the status row. The lock is stored in the chat file as `tarpi_one_shot`, and **no command undoes it**.
 
 ### Command menu
 
@@ -210,7 +210,7 @@ Typing `/` opens a menu of commands above the message box. The menu narrows as y
 | Tab or Down | Move to the next command and fill it in. A space is added only for commands that take an argument. |
 | Shift+Tab | Move to the previous command, wrapping around. |
 | Up | On a bare `/` after running a command, brings back command history. Otherwise, the same as Shift+Tab. |
-| Enter | Choose the highlighted command. Commands without an argument run at once. Commands with one are filled in with a space, so `/imp` becomes `/impersonate `. A full name or short form such as `/c` or `/nc` runs as typed. |
+| Enter | Choose the highlighted command. Commands without an argument run at once. Commands that take an argument are filled in with a space, so `/imp` becomes `/import `. A full name or short form such as `/c` or `/nc` runs as typed. |
 | Click or tap | Fill in the command. Commands without an argument run at once. |
 | Esc or Ctrl+C | Hide the menu. The box keeps its text. |
 
@@ -358,7 +358,7 @@ In NORMAL mode, `:` opens a Vim-style command line on the bottom row. In VISUAL 
 
 Connections are stored in `~/.config/tarpi/api.yaml`. Replies go straight to the backend, with no other API in between. The first time you open `/api`, a connection called `local` is created, pointing at llama.cpp's server at `http://127.0.0.1:8080`. Press `n` to add another. With no active connection, sending a message shows `no API connection` and nothing is generated.
 
-The window has two panes. On the left are your connections, with ★ marking the one chats use. On the right are the address, the optional API key (for servers started with `--api-key`), and every setting, grouped as Generation, Sampling, Repetition, DRY, XTC, Mirostat, Dynamic temperature and Advanced. Settings that differ from their defaults appear in yellow.
+The window has two panes. On the left are your connections, with ★ marking the one chats use. On the right are the address, the optional API key (for servers started with `--api-key`), and every setting, grouped as Generation, Sampling, Repetition and Advanced, with extra rows for reasoning effort and image input where the connection kind supports them. Settings that differ from their defaults appear in yellow.
 
 | Key or action | What it does |
 | --- | --- |
@@ -377,23 +377,23 @@ The window has two panes. On the left are your connections, with ★ marking the
 | `s` | Save to `api.yaml`. Quitting with unsaved changes asks first. |
 | `q`, Esc | Quit. |
 
-Text settings open in the shared text editor when you press Enter. Single-line fields open in a small window. Multi-line fields (Extra request fields and Grammar) open full-screen, where Ctrl+S accepts and Esc cancels. Vim modes, mouse selection and `:` commands all work inside these editors.
+Text settings open in the shared text editor when you press Enter. Single-line fields open in a small window. *Extra request fields* opens full-screen, where Ctrl+S accepts and Esc cancels. Vim modes, mouse selection and `:` commands all work inside these editors.
 
 **Good to know**
 
 - Chats re-read `api.yaml` before every reply. Saving in `/api` takes effect on the next message, even if you saved from another terminal.
 - *Context size* is how much history tarpi sends. Keep it at or below the server's own limit (for llama.cpp, the `-c` value).
-- *Stop strings*, *DRY breakers* and *Sampler order* are text fields. The first two take a JSON list. Invalid values are refused when you press Enter.
+- *Extra stop strings* takes a JSON list of strings, and *Extra request fields* takes a JSON object. Invalid values are refused when you press Enter.
 
-**Connection setup and migration.** `api.yaml` records a `schema: 3` marker. Older files are migrated once, on load, and saved back. Connections with kind `chat` whose address matches a catalog profile become that profile. Kinds `openrouter`, `llamacpp` and `ollama` become `openrouter_chat`, `llamacpp_server` and `ollama_chat`. Names, keys, addresses and settings are kept. Files marked `schema: 3` are not migrated again.
+**Connection setup and migration.** `api.yaml` records a `schema: 3` marker. Older files are migrated once, on load, and saved back. Connections with kind `chat` whose address matches a catalog profile become that profile. Kinds `openrouter`, `llamacpp` and `ollama` become `openrouter_chat`, `llamacpp_server` and `ollama_chat`. Names, keys, addresses and settings are kept (legacy `n_predict`/`num_predict` become `max_tokens`, and `repeat_penalty` becomes `repetition_penalty`). Files marked `schema: 3` are not migrated again.
 
 ### Presets and samplers
 
-A preset sets all the sampler values in one step: Sampling, Repetition, DRY, XTC, Mirostat and Dynamic temperature. Anything the preset does not name goes back to its default. Generation settings, Advanced settings, the address and the key are left alone. Applying a preset changes the window only, so press `s` to save it.
+A preset sets all the sampler values in one step: the Sampling and Repetition settings (Temperature, Top P, Top K, Min P, Typical P, Top A, and the repetition, frequency and presence penalties). Anything the preset does not name goes back to its default. Generation settings (such as max reply tokens, context size, stream reply, seed and extra stop strings), Advanced settings, the address and the key are left alone. Applying a preset changes the window only, so press `s` to save it.
 
-- **Normal** is balanced, with temperature 0.8 and min-p 0.05.
-- **Creative** uses temperature 1.15 and turns on DRY.
-- **Crazy** uses temperature 1.8, with XTC, DRY and dynamic temperature.
+- **Normal** is balanced: temperature 0.8, top-p 0.95, top-k 40, min-p 0.05, repetition penalty 1.05.
+- **Creative** is more varied: temperature 1.15, top-p 0.98, top-k 80, min-p 0.04, repetition penalty 1.05.
+- **Crazy** is wild: temperature 1.8, top-p 1.0, top-k off (`0`), min-p 0.02, repetition penalty 1.1.
 
 ### Leak guard
 
@@ -401,11 +401,11 @@ tarpi watches the reply as it streams. If the model starts writing a turn marker
 
 ### Generic text completion
 
-This kind talks to `POST /v1/completions`. It suits vLLM, LM Studio, KoboldCpp, TabbyAPI, text-generation-webui, llama.cpp's `/v1` routes, OpenRouter, and similar servers.
+This kind talks to `POST /v1/completions`. It suits vLLM, LM Studio, KoboldCpp, TabbyAPI, text-generation-webui, llama.cpp's `/v1` routes, and similar servers.
 
 - **Address:** for example `http://127.0.0.1:8000`. A trailing `/v1` is fine, and tarpi adds it if it is missing.
 - **API key:** only if the server requires one. It is sent as `Authorization: Bearer`.
-- **Model name:** sent as `model` with every request. OpenAI, vLLM, OpenRouter and LM Studio need it, while many local servers ignore it.
+- **Model name:** sent as `model` with every request. OpenAI, vLLM, LM Studio and most hosted servers need it, while many local servers ignore it.
 - **`t` (test)** calls `GET /v1/models`, shows the first model listed, and reports the context length if the server gives one (vLLM does), which `c` can copy.
 
 tarpi builds the whole prompt itself, using the context and instruct templates, and sends it as a single text `prompt`. The chat endpoint is not used. A model that is served only through chat needs the [generic chat completion](#generic-chat-completion) kind instead.
@@ -456,15 +456,15 @@ Allowed levels come **only from the provider's model list**, where the provider 
 
 ### OpenRouter
 
-The OpenAI-compatible kind is preconfigured for [openrouter.ai](https://openrouter.ai), with the address `https://openrouter.ai/api` and an API key from openrouter.ai/keys. Replies use `/v1/completions`, so **only models that still offer plain text completion will work**. A chat-only model returns an error, which tarpi displays.
+Use the catalog's `openrouter_chat` profile (labelled **OpenRouter (Chat Completions)**), which is preconfigured for [openrouter.ai](https://openrouter.ai) with the address `https://openrouter.ai/api/v1` and an API key from openrouter.ai/keys. Replies go to `POST /v1/chat/completions`, so any model OpenRouter serves through chat completions can be used. Reasoning effort maps to OpenRouter's `reasoning: {effort}` field, with `off` sent as `none`.
 
-To pick a model, select **Model** and press Enter, or run `/models`. The list needs no key. Type to filter. Every word you type must match the model's ID or name, ignoring case. Up, Down, PgUp, PgDn, Home, End, the wheel and clicks choose a model, and Esc cancels. Ctrl+U clears the filter, and Ctrl+R reloads the list. Each line shows the context length and the price per million tokens for input and output, or `free`. If nothing matches, Enter uses what you typed as the model name.
+To pick a model, select **Model** and press Enter, or run `/models`. Type to filter: every word you type must match the model's ID or name, ignoring case. Up, Down, PgUp, PgDn, Home, End, the wheel and clicks choose a model, and Esc cancels. Ctrl+U clears the filter, and Ctrl+R reloads the list. Each line shows the model ID and its context length when the provider reports one. If nothing matches, Enter uses what you typed as the model name.
 
-Press `c` after choosing to copy the model's context length into *Context size*, then `s` to save. `t` tests with `/v1/key`. OpenRouter has no `/tokenize` route and no EOS ban, so those settings are not shown.
+Press `c` to copy a known context length into *Context size*, then `s` to save. `t` tests against the profile's routes (`/v1/models`, then `/health`). OpenRouter has no tokenizer count route, so token counts come from the `usage` reported with each reply.
 
 ### Ollama
 
-The `ollama_chat` profile talks to Ollama's OpenAI-compatible `/v1/chat/completions`, at `http://127.0.0.1:11434` by default. Old native Ollama connections migrate to this profile on load. An API key is needed only for a proxy or hosted Ollama. Model lists are enriched by calling `POST /api/show` for each model, and the thinking values it reports fill the reasoning selector. The **Thinking** setting maps the canonical reasoning effort to Ollama's field, and an empty value sends nothing.
+The `ollama_chat` profile (labelled **Ollama (chat compat)**) talks to Ollama's OpenAI-compatible `/v1/chat/completions`, at `http://127.0.0.1:11434` by default. Old native Ollama connections migrate to this profile on load. An API key is needed only for a proxy or hosted Ollama. Model lists come from `/v1/models` and are enriched by calling `POST /api/show` for each model; the thinking values it reports fill the **Reasoning effort** selector. Reasoning effort is sent as `reasoning_effort` (with `off` sent as `none`), and an empty value sends nothing. Ollama has no tokenizer count route, so counts come from the reply's `usage`.
 
 ### Token counts
 
@@ -480,7 +480,7 @@ tarpi re-reads its files before every reply, so a change to a template, persona,
 
 ### Formatting
 
-`/formatting` opens a full-screen editor for how tarpi lays out the text it sends. The defaults suit most models. Change them only if your model needs a particular template, such as ChatML or Llama 3. Settings are stored in `~/.config/tarpi/formatting.yaml`, and each device keeps its own copy. `serve` and `connect` do not share it. Until you save, the built-in defaults apply.
+`/formatting` opens a full-screen editor for how tarpi lays out the text it sends. The defaults suit most models. Change them only if your model needs a particular template, such as ChatML or Llama 3. Settings are stored in `~/.config/tarpi/formatting.yaml`. It is local to each device unless the `formatting` sync item is enabled on the server or in the Git repository's `.item-settings` (see [Sync](#sync)). Until you save, the built-in defaults apply.
 
 The editor has four parts.
 
@@ -586,7 +586,7 @@ An RP preset is a SillyTavern Chat Completion preset. It holds ordered prompt bl
 
 Presets are JSON files in `~/.config/tarpi/presets/`, named `<name>.json`, in SillyTavern's own format. The file `presets/active` records which one is in use. Importing is local only. Files over 4 MiB, or with more than 512 prompt blocks, are refused. Oddities such as unknown fields or mistyped values are kept with defaults and listed on the lint page of the preset's editor.
 
-**Importing and activating.** Use `/import <file>`. The preset takes its name from the file name, and importing the same file again is safe, since identical presets are skipped. `--overwrite` replaces a preset with the same name. `tarpi import-st` copies a server's presets the same way. In `/presets`, choose a preset and press Enter to activate it. With no preset chosen, the classic prompt is used. The first entry, `none`, is tarpi's built-in default. It is built from the classic prompt's pieces as marker blocks, can be edited like any preset, and cannot be deleted. Changes take effect on the next reply. You cannot delete the active preset.
+**Importing and activating.** Use `/import <file>`. The preset takes its name from the file name, and importing the same file again is safe, since identical presets are skipped. `tarpi import-st --overwrite` replaces a server preset with the same name. In `/presets`, choose a preset and press Enter to activate it. With no preset chosen, the classic prompt is used. The first entry, `none`, is tarpi's built-in default. It is built from the classic prompt's pieces as marker blocks, can be edited like any preset, and cannot be deleted. Changes take effect on the next reply. You cannot delete the active preset.
 
 **Editing.** In `/presets`, press `e` on a preset to open its editor, which has four pages.
 
@@ -609,7 +609,7 @@ While a preset is active, the story string and `/formatting`'s context template 
 
 **Media.** When `media_inlining` is on (the default in SillyTavern presets), `![alt](src)` and `<img src=...>` references in chat, card and prompt text become picture parts for chat-completion connections. Each connection has an **Image input (vision)** switch under `/api`, which is off by default. Turn it on for a vision-capable model. Text-completion connections and Cohere never inline pictures. Pictures from `data:` URIs need no network. Local file paths are read only from your own chat messages, never from card, lorebook or preset text. Remote http and https pictures are fetched only when the preset's `request_images` is `true`, which is off by default. Private, loopback and link-local addresses are refused. Up to 8 pictures can be sent per request, each up to 5 MB and 16 MB in total. The newest pictures get priority. Other references stay as text with a warning.
 
-**Samplers.** Activating a preset also copies its sampler fields, such as `temperature`, `top_p`, `top_k`, `min_p`, the penalties and `seed`, into the active connection, adjusted to that kind's allowed ranges. The status line reports how many were set, clamped or dropped. Turn this off with **Apply samplers on activation** on the preset's form. Settings with no equivalent on a connection are reported as dropped, never sent silently. The `/api` heading shows `· samplers by preset <name>` until you change a sampler by hand. Switching the preset off does not undo the sampler values.
+**Samplers.** Activating a preset can copy its sampler fields — `temperature`, `top_p`, `top_k`, `min_p`, `typical_p`, `top_a`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`, `seed`, plus its max context/token, stream, reasoning effort, verbosity and logit bias fields where the connection supports them — into the active connection, adjusted to that kind's allowed ranges. The status line reports how many were set, clamped or dropped. Turn this off with **Apply samplers on activation** on the preset's form. Settings with no equivalent on a connection are reported as dropped, never sent silently. Activating a different preset first clears the previous preset's applied sampler values, which fall back to provider defaults rather than restoring earlier values. Changing a sampler by hand in `/api` also ends the preset's ownership of the connection's samplers.
 
 **Continue, empty sends and impersonation.** With a preset, `/continue` uses its `continue_prefill`, `continue_nudge_prompt` and `continue_postfix` settings. An empty send, or `/next` when the last message came from the character, uses `send_if_empty` when it is set. A chat with no messages yet uses `new_chat_prompt`. `/impersonate` uses the preset's impersonation prompt, or a built-in default if there is none.
 
@@ -617,7 +617,7 @@ While a preset is active, the story string and `/formatting`'s context template 
 
 **Regex scripts.** A preset's `regex_scripts` run locally. Display scripts change only what you see, never the stored chat. For example, `<details>` cards render as dimmed blocks and `<font color>` text is coloured. `promptOnly` scripts change history and lore before they are sent. Every script has limits on pattern size, input size, replacement size and running time, and a script that takes too long is switched off for the session. **Preset display** in `/formatting` switches between `native` (rendered) and `raw` (exactly as written).
 
-**Limits.** Per-character `prompt_order` groups beyond the global order and the numeric character groups are kept in the file and noted as ignored, unless they are numeric. Media inlining does not apply to text completion or Cohere. A preset's `function_calling` flag is noted, but tarpi uses its own built-in tools for chat-completion connections (see [Model tools](#model-tools)). Web search stays off.
+**Limits.** Per-character `prompt_order` groups are keyed by the character's numeric ID (SillyTavern's imported ID, or a stable numeric ID tarpi derives from the card file). Groups with a non-numeric `character_id` are kept in the file and noted as ignored on the lint page. Media inlining does not apply to text completion or Cohere. A preset's `function_calling` flag is noted, but tarpi uses its own built-in tools for chat-completion connections (see [Model tools](#model-tools)). Web search stays off.
 
 ---
 
@@ -644,7 +644,7 @@ Before each reply, tarpi searches the latest messages (the book's scan depth, wh
 | Filters | `characterFilter` limits an entry by character name, card tag or persona name, using SillyTavern's One of, Required and Excluded modes. |
 | Placement | `before_char` fills `{{wiBefore}}` in the story string, and `after_char` fills `{{wiAfter}}`. A template with neither leaves out lore. An entry set to *at depth* goes into the chat, like the Author's Note, with its depth and role. |
 | Matching | Curly quotes count as straight ones, and any run of spaces or line breaks counts as a single space. |
-| Order and budget | Entries are added by `insertion_order`, lowest first. With a `token_budget`, the highest orders are tried first and kept while they fit. An entry that does not fit is skipped, and smaller entries after it still get a chance. An entry larger than the whole budget is never used. A book with no budget (0) shares a quarter of the room the prompt has, which keeps lore from pushing the chat out of context. Identical text in the same position is sent only once, even when it comes from two books. |
+| Order and budget | Entries are added by `insertion_order`, lowest first. With a `token_budget`, the highest orders are tried first and kept while they fit. An entry that does not fit is skipped, and smaller entries after it still get a chance. An entry larger than the whole budget is never used. Books with no budget (0) together share one quarter of the room the prompt has, which keeps lore from pushing the chat out of context. Identical text in the same position is sent only once, even when it comes from two books. |
 | Text | Macros such as `{{char}}` and `{{user}}` work inside entries. |
 
 **Editing a card's book.** `/lore` does not change the card. To edit a card's lorebook, change it in SillyTavern or in the card's file. The card is read when the chat opens. To work on it in tarpi, copy it into your own lorebook with `c` in `/lore`.
@@ -733,7 +733,7 @@ tarpi has two local embedding backends with no separate service. LocalM2v and th
 
 A LocalM2v connection runs a Model2Vec `.m2v` file. The dimensions supported are 256, 384 and 512. The runtime uses AVX2 and FMA on x86_64, NEON on aarch64, and a portable scalar path on 32-bit ARMv7.
 
-**Converting a model.** You download a Model2Vec model directory yourself. It must contain `model.safetensors`, `tokenizer.json` and, optionally, `config.json`. tarpi never touches the network to convert it.
+**Converting a model.** You download a Model2Vec model directory yourself. It must contain `model.safetensors` (or `0_StaticEmbedding/model.safetensors`), `tokenizer.json` and, optionally, `config.json`. tarpi never touches the network to convert it.
 
 ```
 tarpi m2v convert <model-dir> <output.m2v> [--verify] [--split-camel] [--force]
@@ -849,7 +849,7 @@ Switch branches with Ctrl+Left and Ctrl+Right, with an empty box. Clicking the l
 
 Details:
 
-- The summary uses the active API connection, with its own settings. Reply length is raised when needed, and sampling is made calm, with low temperature and no DRY, XTC, penalties or dynamic temperature. Your saved connection is not changed. The card, system prompt and persona are not included in the request.
+- The summary uses the active API connection, with its own settings. Reply length is raised when needed, and sampling is made calm, with low temperature and penalties or variety settings neutralised where the connection has them. Your saved connection is not changed. The card, system prompt and persona are not included in the request.
 - A chat too large for one request is read in parts. Each request includes the summary so far and the next part. If *Context size* is too small even for that, `/summarize` says so and does nothing.
 - Before anything changes, the full chat is saved as `<chat>_before-summary`, or `...2` and `...3` for later copies. This copy is a normal chat file and is not listed by `/chats`. If the copy cannot be saved, nothing changes.
 - Branches are stored in the chat file's first message as `tarpi_branch`, so the file stays a normal `.jsonl`.
@@ -885,10 +885,9 @@ tools:
   max_rounds: 4          # tool-to-model rounds per turn (1 to 16)
   max_result_chars: 8000 # longer results are cut and marked truncated (256 to 100000)
   hide: false            # true hides tool rows in the transcript
-  # allow_custom: true   # adds a typed custom-answer row to ask
 ```
 
-If the model still asks for tools after the last allowed round, tarpi asks once more without tools. If it still asks, the round stops with an error. A backend that rejects tools with a 400 or 422 error shows that error and suggests `/tools off`. The error is not retried silently.
+In `ask`, the model can pass `allow_custom: true` to add a typed custom-answer row. If the model still asks for tools after the last allowed round, tarpi asks once more without tools. If it still asks, the round stops with an error. A backend that rejects tools with a 400 or 422 error shows that error and suggests `/tools off`. The error is not retried silently.
 
 ---
 
@@ -1051,7 +1050,7 @@ Setting `sync.git.remote` turns Git sync on. `sync.use: git` only chooses Git as
 ### Security
 
 - `serve_trust_all` (in `sync:`, default `false`) decides whether a token is needed. With `false`, `serve` creates a token and requires it, and `connect` asks for it. With `true`, **anyone who can reach the port gets in without a token**. Only use that on a network you fully trust. `connect` needs no setting, because it asks the server.
-- `encrypted` (default `true`) encrypts the whole link. Each connection gets fresh keys, so nobody on the network can read chats, characters, settings, or API keys when `clean_api_keys` is off. Altered, dropped or repeated messages end the link. The token is not sent over the wire. Each side proves it knows the token, bound to that connection's keys. **Set `encrypted` to the same value on both devices.** If they differ, nothing connects. `connect` prints `encryption settings do not match` with both values, and `serve` logs `refused: encryption mismatch`. `serve` reads the setting at startup, so restart it after changing it. Versions of tarpi from before this setting cannot connect to an encrypted server, so update both sides.
+- `sync.server.encrypted` (default `true`; legacy flat `sync: encrypted` is also read) encrypts the whole link. Each connection gets fresh keys, so nobody on the network can read chats, characters, settings, or API keys when `clean_api_keys` is off. Altered, dropped or repeated messages end the link. The token is not sent over the wire. Each side proves it knows the token, bound to that connection's keys. **Set `encrypted` to the same value on both devices.** If they differ, nothing connects. `connect` prints `encryption settings do not match` with both values, and `serve` logs `refused: encryption mismatch`. `serve` reads the setting at startup, so restart it after changing it. Versions of tarpi from before this setting cannot connect to an encrypted server, so update both sides.
 - With `encrypted: false`, the connection is plain TCP. Use it only on a network you trust. Otherwise run `serve --local` and reach it through an SSH tunnel, such as `ssh -L 7878:127.0.0.1:7878 server`. Then set `serve_url: 127.0.0.1:7878`.
 - Anyone with the token can read and change every shared file. API keys are cleaned by default. Setting `clean_api_keys: false` shares raw keys, including over the server link or in a Git repository.
 - `--new-token` locks out every device until each one gets the new token.
@@ -1088,9 +1087,9 @@ If a terminal does not answer the colour request, tarpi waits at most 300 ms, on
 
 tarpi fits terminals as small as about 10 columns by 6 rows. Below that, it shows `too small`.
 
-- **Under 44 columns:** buttons shorten to `Send`, `Stop`, `Save` and `Card`. The top bar drops the API setting first, then the persona, then the version number.
-- **Under 16 rows:** the two stacked buttons used while editing a greeting become one-row buttons. The input box never grows so tall that fewer than two message rows remain.
-- **Windows** such as help, `/char`, `/chars`, `/chats`, the persona window and `/char-img` fill the space between the top bar and the input box, with a one-column margin on each side. On a small terminal they fill that whole area and help lines wrap. Only below 6 rows by 12 columns do they take the whole screen.
+- **Under 100 columns:** the top bar shows only the connection dot instead of the backend name. Below **60 columns**, `Save` and `Stop` replace the wider button labels, `Card` replaces `Card save`, and the status row hides the message and token counters. When space runs out the top bar also drops the dot, leaving the chat path.
+- **Input box height:** while editing a long message the box grows, but never so tall that fewer than two message rows remain.
+- **Windows** such as help, `/char`, `/chars`, `/chats`, the persona window and `/char-img` fill the space between the top bar and the input box, with a one-cell margin around them. On a small terminal they fill that whole area and help lines wrap. Only below 12 columns or 8 rows do they take the whole screen.
 - `/chars`, `/chats` and the persona window take the full width on small screens. Long lines are cut with `…`, and narrow terminals show `msgs`.
 
 **Phones (Termux).** tarpi detects Android.
@@ -1115,7 +1114,7 @@ The main settings are:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `chars_per_token` | estimated | Characters per token, used to decide how much history fits when there is no exact count |
+| `chars_per_token` | `3.2` | Characters per token used to estimate prompt size and fit history when there is no exact count |
 | `command_menu` | `true` | Show the `/` command menu above the box. `false` turns it off. Enter then runs what you typed, and command history still works. |
 | `sync` | see [Sync](#sync) | `use`, `server` and `git` settings |
 | `mouse.open_keyboard_on_tap` | `true` | On a phone, tapping a text input opens the keyboard |
@@ -1179,7 +1178,7 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 | --- | --- |
 | `config.yaml` | Settings. Edit with `/config`. |
 | `api.yaml` | Model connections. Edit with `/api`. |
-| `formatting.yaml` | Context and instruct templates. Edit with `/formatting`. Local to each device. |
+| `formatting.yaml` | Context and instruct templates. Edit with `/formatting`. Local unless the `formatting` sync item is enabled. |
 | `system-prompt.jsonl` | System prompts, one per line. Edit with `/system`. |
 | `persona/` | Personas, one YAML file each, plus `active`. Edit with `/persona`. |
 | `characters/` | `Name.png` or `Name.json` card files |
@@ -1187,6 +1186,7 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 | `embeddings.yaml` | Embedding connections. Edit with `/embedding`. |
 | `vector-memory.yaml` | Vector memory settings. Edit with `/memory`. Deleting it turns memory off and restores the defaults. |
 | `summarize-prompt.yaml` | The instructions `/summarize` sends. Deleting it restores the default. |
+| `global-variables.json` | Values of global preset variables (`$name`), kept across chats. |
 | `presets/` | RP presets as JSON, plus `active`. Edit with `/presets`. |
 | `chats/<Name>/*.jsonl` | One folder per character, with its chats |
 | `command_history` | Recent commands and messages. Delete it to clear the history. Shared only when `sync.server.items` or the repository `.item-settings` includes `command_hist`. |
@@ -1198,13 +1198,13 @@ Everything tarpi uses is kept in `~/.config/tarpi/`. Copy the folder to back it 
 
 ## Limitations
 
-- **Backends.** The supported kinds are llama.cpp, any OpenAI-compatible `/v1/completions` or `/v1/chat/completions` server (OpenRouter included), and Ollama's OpenAI-compatible endpoint. On a chat-completion connection, *Instruct mode* does not apply, because the server applies the model's chat template. The context template still does. tarpi contacts no other server, apart from `tarpi serve` for `connect`, a SillyTavern server for `import-st`, and any link you give to `/import`.
+- **Backends.** The generic kinds speak OpenAI-compatible `/v1/completions` or `/v1/chat/completions`; the 54-profile catalog adds native Anthropic Messages, Gemini and Cohere protocols and many OpenAI-compatible hosted and local profiles (including llama.cpp, Ollama, OpenRouter and LM Studio). On a chat-completion connection, *Instruct mode* does not apply, because the server applies the model's chat template. The context template still does. Besides the chosen backend and provider endpoints (models, tests, counts), tarpi contacts only an embedding endpoint you configure, `tarpi serve` or a Git remote for sync, a SillyTavern server for `import-st`, links you give to `/import`, and remote image URLs when the active preset enables `request_images`.
 - **Group chats** are not supported.
 - **Sync** copies whole files and does not merge inside a chat. The link is encrypted by default, but without a token a server cannot be told apart from an impostor. An open chat is not reloaded when another device changes it.
 - **Lorebooks** support the World Info features described in [Lorebooks](#lorebooks). Semantic matching needs an embedding connection, and without one, keyword matching still works.
 - **Model tools** work only on chat-completion connections. The tools list is in [Model tools](#model-tools).
-- **RP presets** use the numeric per-character group when the character has a SillyTavern ID, and the global order otherwise. Media inlining works for local and data pictures by default, and for remote pictures when `request_images` is on, on chat-completion connections only.
-- **Token counts** that trim history are estimates based on `chars_per_token`. The status row is exact once the connection's tokenizer or `usage` has answered. Without a tokenizer route (OpenRouter, Ollama and OpenAI), the counts come from the `usage` reported with each reply.
+- **RP presets** use a numeric per-character `prompt_order` group when one exists for the character (SillyTavern's ID or tarpi's stable native ID), and the global order otherwise. Media inlining works for local and data pictures by default, and for remote pictures when `request_images` is on, on chat-completion connections only.
+- **Token counts** that trim history are estimates based on `chars_per_token`. The status row is exact once the connection's tokenizer or `usage` has answered. Profiles without a count route (for example OpenRouter and Ollama) rely on the `usage` reported with each reply.
 - **Unfinished markup** is closed while streaming. An open `*narration`, `**bold` or `"speech` is shown with its closing marker added, and the model's own closing marker replaces it. Nothing is added for a lone `*` (in `2 * 3`, for example), a bullet, or an asterisk inside a word. A `*` with no partner is a plain asterisk.
 - **Markdown** is minimal. `*narration*` is bold grey, `**bold**` is bold, `"quoted speech"` is yellow, and `` `code` `` has a slightly lighter background. Images (`![alt](src)` and `<img>`) render as pictures where the terminal allows, or as half-block characters. Styles end at a blank line.
 - **Mouse capture** is on, for the Send button, click-to-edit and folding thinking blocks. Dragging in a text editor selects text. Hold Shift to use the terminal's own selection in the transcript.
@@ -1240,9 +1240,8 @@ Saves are serialised per file, and tarpi never silently overwrites a file that c
 
 ## Development
 
-- `cargo test --locked` runs the tests. CI also runs `cargo build --release --locked`.
+- `cargo test --locked` runs the tests. CI runs the tests and `cargo build --release --locked` for the default, `tract`, `onnx` and `tract,onnx` feature sets on Linux; on Windows it builds all four feature sets and runs the default tests.
 - `tools/live-harness/` drives the real binary in a pseudo-terminal against mock backends. It checks the emulated screen, the requests sent, and the files written. See its [README](../tools/live-harness/README.md).
 - `docs/LIVE_PROBES.md` describes the optional real-network probes for each provider profile, which are skipped unless credentials are set.
-- `TOOL_CALL_PLAN.md` is a design proposal for roleplay and general tool calling. It is not implemented yet.
 - `release.sh` bumps the version, tags the release, waits for the release workflow, and updates the AUR packages.
-- `dict/` holds the spell-checker word list, generated by `tools/gen_dict.py`.
+- `dict/` holds the spell-checker word list, generated by `tools/gen_dict.py`. `tools/async_audit.py` checks production code against the approved list of blocking calls.

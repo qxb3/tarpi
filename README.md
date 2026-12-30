@@ -220,7 +220,7 @@ tarpi tarpi              # continue Tarpi's latest chat
 tarpi tarpi 3            # open chat 3 (or by name, such as Tarpi03)
 tarpi tarpi -n           # start a new chat
 tarpi -l                 # list characters (tarpi tarpi -l lists that character's chats)
-tarpi import-st <url>    # copy characters, personas, prompts and presets from SillyTavern
+tarpi import-st <url>    # copy characters, chats, personas, prompts and presets from SillyTavern
 tarpi serve              # share your data with other devices (short: s)
 tarpi connect [token]    # use another machine's data (short: c)
 tarpi git-sync           # sync with a Git repository
@@ -256,6 +256,7 @@ lorebooks/             lorebooks (/lore)
 embeddings.yaml        embedding connections (/embedding)
 vector-memory.yaml     vector memory settings (/memory)
 summarize-prompt.yaml  the prompt /summarize sends (/summarize-prompt)
+global-variables.json  global preset variables ($name)
 presets/               RP presets (/presets)
 chats/<Name>/*.jsonl   one folder of chats per character
 ```
@@ -285,7 +286,7 @@ The link is encrypted by default. tarpi can also sync through a Git repository s
 | Error mentioning chat completions | Use a **Chat completions** connection (generic chat or a catalog profile) |
 | Replies are cut short or the model forgets things | Raise *Context size* in `/api`. Press `c` to copy the server's value |
 | `command not found: tarpi` | `~/.local/bin` is not on your PATH |
-| `encryption settings do not match` | Set `sync: encrypted` to the same value on both machines, then restart `serve` |
+| `encryption settings do not match` | Set `sync.server.encrypted` to the same value on both machines, then restart `serve` |
 | Can't select text with the mouse | Drag inside a text box (this copies on release). Hold Shift for transcript text |
 | Shift+Enter does nothing | Your terminal doesn't support the kitty keyboard protocol |
 
@@ -295,7 +296,7 @@ tarpi has no group chats. Tool calling works only on chat-completion connections
 
 ## Development
 
-- `cargo test --locked` runs the test suite. CI runs it and `cargo build --release --locked` for the default, `tract`, `onnx` and `tract,onnx` feature sets on Linux and Windows, and tagged releases publish those four variants for every prebuilt target.
+- `cargo test --locked` runs the test suite. CI runs the tests and `cargo build --release --locked` for the default, `tract`, `onnx` and `tract,onnx` feature sets on Linux; on Windows it builds all four feature sets and runs the default tests. Tagged releases publish those four variants for every prebuilt target.
 - [`tools/live-harness/`](tools/live-harness/README.md) drives the real binary in a pseudo-terminal against mock backends and checks the screen, the requests it sends and the files it writes.
 - [`docs/LIVE_PROBES.md`](docs/LIVE_PROBES.md) describes optional probes that test each provider catalog profile against its real network endpoint.
 - `release.sh` bumps the version, tags the release, waits for the release workflow, updates the AUR files, and pushes each AUR package over SSH.
