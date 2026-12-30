@@ -3513,15 +3513,39 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "tarpi-tract-wgpu",
  "tokenizers",
  "tokio",
  "tokio-util",
  "toml",
  "tract-linalg",
  "tract-onnx",
- "tract-wgpu",
  "unicode-width 0.2.0",
  "uuid",
+]
+
+[[package]]
+name = "tarpi-tract-wgpu"
+version = "0.23.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3a307762628e9cc51f7a54fcf148efdfb50e19ea0b4de2b90e3e96972b1dbab"
+dependencies = [
+ "anyhow",
+ "derive-new",
+ "downcast-rs",
+ "inventory",
+ "js-sys",
+ "log",
+ "num-traits",
+ "pollster",
+ "tract-core",
+ "tract-gpu",
+ "tract-pulse-opl",
+ "tract-transformers",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
 ]
 
 [[package]]
@@ -4107,30 +4131,6 @@ dependencies = [
  "float-ord",
  "rayon",
  "tract-nnef",
-]
-
-[[package]]
-name = "tract-wgpu"
-version = "0.23.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9add4b8e4fb0a9b8ab99a94daf64acee1d1c9736320d89de339ca121561fcad"
-dependencies = [
- "anyhow",
- "derive-new",
- "downcast-rs",
- "inventory",
- "js-sys",
- "log",
- "num-traits",
- "pollster",
- "tract-core",
- "tract-gpu",
- "tract-pulse-opl",
- "tract-transformers",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "wgpu",
 ]
 
 [[package]]

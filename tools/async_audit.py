@@ -101,6 +101,7 @@ ALLOW: list[tuple[str, str, str]] = [
     # External commands: only as External-lane blocking jobs.
     ("src/clipboard.rs", "process::Command", "clipboard tools, External lane with timeout"),
     ("src/gitsync.rs", "process::Command", "system git plumbing runs only inside blocking Git sync bodies / CLI before the loop"),
+    ("src/onnxembed.rs", "process::Command", "Android/Termux Vulkan loader re-exec runs once in main before the Tokio runtime is built"),
     ("src/gitsync.rs", "std::thread", "scoped stdin writer in blocking git exec prevents pipe deadlocks; joined before return"),
     # tokio::spawn: no production entries remain — generation/import run
     # as session jobs, connect's loops as supervised service tasks

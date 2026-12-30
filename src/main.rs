@@ -1615,6 +1615,8 @@ async fn run_tui(
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(feature = "tract", target_os = "android"))]
+    onnxembed::ensure_android_vulkan_loader();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

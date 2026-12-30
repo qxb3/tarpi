@@ -56,7 +56,7 @@ Run `install.sh`:
 curl -fsSL https://raw.githubusercontent.com/qxb3/tarpi/main/install.sh | sh
 ```
 
-`install.sh` downloads the release binary for your system and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, and Termux. Every target ships four variants: the default build (no local ONNX runtime, so LocalOnnx is unavailable), `-tract`, `-onnx`, and `-tract-onnx`. On Linux x86_64, the `-onnx` and `-tract-onnx` binaries also need `libwebgpu_dawn.so` from the same release beside the binary or in the library path.
+`install.sh` downloads the release binary for your system and installs it to `~/.local/bin` (on Termux, `$PREFIX/bin`). Where no release binary exists, it builds from source. Prebuilt binaries are available for Linux on x86_64, aarch64 and armv7, and Termux. Every target ships four variants: the default build (no local ONNX runtime, so LocalOnnx is unavailable), `-tract`, `-onnx`, and `-tract-onnx`. On Linux x86_64, the `-onnx` and `-tract-onnx` binaries also need `libwebgpu_dawn.so` from the same release beside the binary or in the library path. On Termux, the `-tract` and `-tract-onnx` binaries can use LocalOnnx GPU through Vulkan automatically (via the temporary `tarpi-tract-wgpu` fork crate): a working vendor Vulkan driver needs no extra Termux package, and Adreno users can install Turnip with `pkg install vulkan-loader-generic mesa-vulkan-icd-freedreno`.
 
 Options go after `sh -s --`:
 

@@ -21,7 +21,8 @@ safetensors = "0.5"
 tokenizers = { version = "1.0.1", default-features = false, features = ["wordpiece", "normalizers", "convert", "regex"], optional = true }
 tract-onnx = { version = "0.23.12", default-features = false, optional = true }
 tract-linalg = { version = "0.23.12", features = ["multithread-mm"], optional = true }
-tract-wgpu = { version = "0.23.12", optional = true }
+# Temporary crates.io fork until the Android Vulkan-only wgpu change lands upstream.
+tract-wgpu = { package = "tarpi-tract-wgpu", version = "=0.23.12", optional = true }
 ndarray = { version = "0.17", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 clap = { version = "4", features = ["derive", "env"] }

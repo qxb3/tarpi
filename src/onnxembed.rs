@@ -642,6 +642,177 @@ fn build_ort_environment() -> Result<ort::environment::Environment, String> {
     }
 }
 
+#[cfg(all(feature = "tract", any(target_os = "android", test)))]
+fn find_turnip_icd(prefix: &Path) -> Option<PathBuf> {
+    let dir = prefix.join("share").join("vulkan").join("icd.d");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.to_ascii_lowercase().contains("freedreno"))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
+#[cfg(all(feature = "tract", any(target_os = "android", test)))]
+fn is_system_loader(loader: &Path, system_lib_dir: &Path) -> bool {
+    let system_loader = system_lib_dir.join("libvulkan.so");
+    let system_loader = std::fs::canonicalize(&system_loader).unwrap_or(system_loader);
+    loader == system_loader
+        || ["/system", "/vendor", "/product", "/apex"]
+            .iter()
+            .any(|root| loader.starts_with(root))
+}
+
+/// Select the Freedreno/Turnip ICD only when Termux's own generic Vulkan
+/// loader is in front of the Android system vendor loader.
+#[cfg(all(feature = "tract", any(target_os = "android", test)))]
+fn select_turnip_icd(prefix: &Path, system_lib_dir: &Path) -> Option<PathBuf> {
+    let loader = prefix.join("lib").join("libvulkan.so");
+    if !loader.is_file() {
+        return None;
+    }
+    let loader = std::fs::canonicalize(&loader).unwrap_or(loader);
+    if is_system_loader(&loader, system_lib_dir) {
+        return None;
+    }
+    find_turnip_icd(prefix)
+}
+
+/// Termux's generic loader lives under `$PREFIX/lib`, which is not on tarpi's
+/// linker path. Re-exec once at startup with that directory in
+/// `LD_LIBRARY_PATH` so wgpu/ash can find `libvulkan.so` with its normal
+/// Android loader lookup. Android's system vendor loader needs no re-exec.
+#[cfg(all(feature = "tract", any(target_os = "android", test)))]
+fn needs_termux_ld_reexec(
+    prefix: &Path,
+    system_lib_dir: &Path,
+    ld_library_path: Option<&std::ffi::OsStr>,
+) -> bool {
+    let lib_dir = prefix.join("lib");
+    let loader = lib_dir.join("libvulkan.so");
+    if !loader.is_file() {
+        return false;
+    }
+    let loader = std::fs::canonicalize(&loader).unwrap_or(loader);
+    if is_system_loader(&loader, system_lib_dir) {
+        return false;
+    }
+    !ld_library_path.is_some_and(|paths| std::env::split_paths(paths).any(|path| path == lib_dir))
+}
+
+#[cfg(all(feature = "tract", target_os = "android"))]
+fn termux_prefix() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("PREFIX") {
+        if !raw.is_empty() {
+            return Some(PathBuf::from(raw));
+        }
+    }
+    // A Termux binary lives in $PREFIX/bin/tarpi. Only infer a prefix from
+    // that layout, never from an arbitrary install directory.
+    let exe = std::env::current_exe().ok()?;
+    let prefix = exe.parent()?.parent()?;
+    prefix
+        .to_string_lossy()
+        .contains("com.termux")
+        .then(|| prefix.to_path_buf())
+}
+
+#[cfg(all(feature = "tract", target_os = "android"))]
+fn android_system_lib_dir() -> &'static Path {
+    if cfg!(target_pointer_width = "64") {
+        Path::new("/system/lib64")
+    } else {
+        Path::new("/system/lib")
+    }
+}
+
+#[cfg(all(feature = "tract", target_os = "android"))]
+pub(crate) fn ensure_android_vulkan_loader() {
+    use std::os::unix::process::CommandExt;
+
+    if std::env::var_os("TARPI_VULKAN_REEXEC").is_some() {
+        return;
+    }
+    let Some(prefix) = termux_prefix() else {
+        return;
+    };
+    let old = std::env::var_os("LD_LIBRARY_PATH");
+    if !needs_termux_ld_reexec(&prefix, android_system_lib_dir(), old.as_deref()) {
+        return;
+    }
+    let lib_dir = prefix.join("lib");
+    let mut parts = vec![lib_dir];
+    if let Some(old) = old.as_ref() {
+        parts.extend(std::env::split_paths(old).filter(|path| !path.as_os_str().is_empty()));
+    }
+    let Ok(joined) = std::env::join_paths(parts) else {
+        return;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let _ = std::process::Command::new(exe)
+        .args(args)
+        .env("LD_LIBRARY_PATH", joined)
+        .env("TARPI_VULKAN_REEXEC", "1")
+        .exec();
+}
+
+#[cfg(feature = "tract")]
+fn prepare_tract_gpu_environment() {
+    #[cfg(target_os = "android")]
+    {
+        static PREPARED: OnceLock<()> = OnceLock::new();
+        PREPARED.get_or_init(|| {
+            let env_set =
+                |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+            if env_set("VK_DRIVER_FILES") || env_set("VK_ICD_FILENAMES") {
+                return;
+            }
+            let Some(prefix) = termux_prefix() else {
+                return;
+            };
+            if let Some(icd) = select_turnip_icd(&prefix, android_system_lib_dir()) {
+                std::env::set_var("VK_DRIVER_FILES", &icd);
+                std::env::set_var("VK_ICD_FILENAMES", &icd);
+            }
+        });
+    }
+}
+
+#[cfg(feature = "tract")]
+fn tract_gpu_ready() -> Result<(), String> {
+    prepare_tract_gpu_environment();
+    tract_wgpu::try_wgpu_context().map(|_| ()).map_err(|e| {
+        #[cfg(target_os = "android")]
+        {
+            format!(
+                "{e} (Android/Termux needs a working Vulkan driver; for Adreno install \
+                 `vulkan-loader-generic` and `mesa-vulkan-icd-freedreno`, otherwise install \
+                 `vulkan-loader-android` if the vendor driver is missing, then check \
+                 `vulkaninfo --summary`)"
+            )
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            e.to_string()
+        }
+    })
+}
+
 #[cfg(feature = "onnx")]
 fn load_ort(
     paths: &Paths,
@@ -744,7 +915,7 @@ fn load_tract(
             (Arc::new(plan) as Arc<dyn Runnable>, rank)
         }
         OnnxDevice::Gpu => {
-            tract_wgpu::try_wgpu_context().map_err(|e| format!("onnx GPU unavailable: {e}"))?;
+            tract_gpu_ready().map_err(|e| format!("onnx GPU unavailable: {e}"))?;
             let runtime = runtime_for_name("wgpu")
                 .map_err(|e| format!("onnx GPU runtime: {e}"))?
                 .ok_or_else(|| {
@@ -1409,6 +1580,63 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tract")]
+    #[test]
+    fn turnip_icd_is_selected_for_a_termux_generic_loader() {
+        let root = std::env::temp_dir().join(format!("tarpi-vk-{}", uuid::Uuid::new_v4()));
+        let prefix = root.join("prefix");
+        let system_lib = root.join("system/lib");
+        std::fs::create_dir_all(prefix.join("lib")).unwrap();
+        std::fs::create_dir_all(prefix.join("share/vulkan/icd.d")).unwrap();
+        std::fs::create_dir_all(&system_lib).unwrap();
+        std::fs::write(prefix.join("lib/libvulkan.so"), b"termux loader").unwrap();
+        let icd = prefix.join("share/vulkan/icd.d/freedreno_icd.aarch64.json");
+        std::fs::write(&icd, b"{}").unwrap();
+        std::fs::write(system_lib.join("libvulkan.so"), b"system loader").unwrap();
+
+        assert_eq!(select_turnip_icd(&prefix, &system_lib), Some(icd));
+        assert!(needs_termux_ld_reexec(&prefix, &system_lib, None));
+        let ld = std::env::join_paths([prefix.join("lib")]).unwrap();
+        assert!(!needs_termux_ld_reexec(
+            &prefix,
+            &system_lib,
+            Some(ld.as_os_str())
+        ));
+
+        // Without a Termux loader, leave the system vendor loader and its ICD
+        // selection to Android.
+        std::fs::remove_file(prefix.join("lib/libvulkan.so")).unwrap();
+        assert_eq!(select_turnip_icd(&prefix, &system_lib), None);
+        assert!(!needs_termux_ld_reexec(&prefix, &system_lib, None));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(all(feature = "tract", unix))]
+    #[test]
+    fn system_loader_symlink_skips_turnip_icd_and_reexec() {
+        let root = std::env::temp_dir().join(format!("tarpi-vk-{}", uuid::Uuid::new_v4()));
+        let prefix = root.join("prefix");
+        let system_lib = root.join("system/lib");
+        std::fs::create_dir_all(prefix.join("lib")).unwrap();
+        std::fs::create_dir_all(prefix.join("share/vulkan/icd.d")).unwrap();
+        std::fs::create_dir_all(&system_lib).unwrap();
+        std::fs::write(system_lib.join("libvulkan.so"), b"system loader").unwrap();
+        std::os::unix::fs::symlink(
+            system_lib.join("libvulkan.so"),
+            prefix.join("lib/libvulkan.so"),
+        )
+        .unwrap();
+        std::fs::write(
+            prefix.join("share/vulkan/icd.d/freedreno_icd.aarch64.json"),
+            b"{}",
+        )
+        .unwrap();
+
+        assert_eq!(select_turnip_icd(&prefix, &system_lib), None);
+        assert!(!needs_termux_ld_reexec(&prefix, &system_lib, None));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn validate_reports_dims_and_size_without_loading_model() {
         let (dir, model) = write_fixture();
@@ -1580,7 +1808,7 @@ mod tests {
             }
         }
         #[cfg(feature = "tract")]
-        if OnnxRuntime::Ort.gpu_supported() && tract_wgpu::try_wgpu_context().is_ok() {
+        if OnnxRuntime::Ort.gpu_supported() && tract_gpu_ready().is_ok() {
             let ort_gpu = embed_texts(path, &texts, OnnxDevice::Gpu, OnnxRuntime::Ort).unwrap();
             for (a, b) in ort_cpu.iter().zip(ort_gpu.iter()) {
                 assert!(cosine(a, b) > 0.99, "ORT GPU cosine {}", cosine(a, b));
@@ -1600,7 +1828,7 @@ mod tests {
     #[cfg(feature = "tract")]
     #[test]
     fn gpu_fixture_matches_cpu_when_a_gpu_is_available() {
-        if tract_wgpu::try_wgpu_context().is_err() {
+        if tract_gpu_ready().is_err() {
             return;
         }
         let (dir, _model) = write_fixture();
