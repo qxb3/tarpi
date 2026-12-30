@@ -13,10 +13,11 @@
 //! correct spelling in any of them passes. A lookup is one hash probe: the
 //! lines of the embedded text are indexed into a shared set lazily, on
 //! first use (spell checking is off by default, so start-up still costs
-//! nothing), and suggestions are generated into a reused buffer with the
-//! two-edit search probe-budgeted, so opening the suggestion menu takes
-//! milliseconds, not tens of milliseconds. The answer for the text in
-//! the box is cached and only worked out again when the text changes.
+//! nothing), and opening the suggestion menu takes milliseconds: one-edit
+//! answers come from a few hundred probes, while farther suggestions use one
+//! dictionary scan with optimal-string-alignment distance when needed. The
+//! answer for the text in the box is cached and only worked out again when
+//! the text changes.
 //!
 //! Extra words that are never marked: the ones in
 //! `~/.config/tarpi/dictionary.txt` (one per line, `#` starts a comment), and
@@ -367,6 +368,78 @@ fn rank_of(cl: &[char], cand: &str, dist: u8) -> Ranked {
     )
 }
 
+/// Longest misspelled word considered for suggestions.
+const MAX_SUGGEST_CHARS: usize = 48;
+/// Stack rows for the ASCII optimal-string-alignment distance.
+const MAX_OSA_BYTES: usize = 64;
+
+/// Optimal string alignment distance (Levenshtein plus adjacent swaps).
+/// Returns `None` when the distance exceeds `max`.
+fn osa_distance_bytes(a: &[u8], b: &[u8], max: usize) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max || a.len() > MAX_OSA_BYTES || b.len() > MAX_OSA_BYTES {
+        return None;
+    }
+    let (n, m) = (a.len(), b.len());
+    let mut prev2 = [0u8; MAX_OSA_BYTES + 1];
+    let mut prev = [0u8; MAX_OSA_BYTES + 1];
+    let mut cur = [0u8; MAX_OSA_BYTES + 1];
+    for j in 0..=m {
+        prev[j] = j as u8;
+    }
+    for i in 1..=n {
+        cur[0] = i as u8;
+        let mut row_min = cur[0];
+        for j in 1..=m {
+            let cost = u8::from(a[i - 1] != b[j - 1]);
+            let mut d = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(prev2[j - 2] + 1);
+            }
+            cur[j] = d;
+            row_min = row_min.min(d);
+        }
+        if row_min > max as u8 {
+            return None;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let d = prev[m] as usize;
+    (d <= max).then_some(d)
+}
+
+fn osa_distance_chars(a: &[char], b: &[char], max: usize) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max {
+        return None;
+    }
+    let mut prev2 = vec![0usize; b.len() + 1];
+    let mut prev = vec![0usize; b.len() + 1];
+    let mut cur = vec![0usize; b.len() + 1];
+    for (j, slot) in prev.iter_mut().enumerate() {
+        *slot = j;
+    }
+    for i in 1..=a.len() {
+        cur[0] = i;
+        let mut row_min = cur[0];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut d = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(prev2[j - 2] + 1);
+            }
+            cur[j] = d;
+            row_min = row_min.min(d);
+        }
+        if row_min > max {
+            return None;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let d = prev[b.len()];
+    (d <= max).then_some(d)
+}
+
 /// The spell checker, shared by every editable text (the chat input box and
 /// the fields of the `/char` and persona windows).
 pub struct Checker {
@@ -500,18 +573,99 @@ impl Checker {
         listed_words(w) || self.user.contains(w) || self.names.contains(w) || self.extra.contains(w)
     }
 
+    /// Add every known word within `max_dist` edits of `cl`, skipping words
+    /// already in `found`. ASCII words use a stack-only byte distance and a
+    /// letter-count lower bound; non-ASCII words fall back to chars.
+    fn scan_suggestions(
+        &self,
+        cl: &[char],
+        lc: &str,
+        max_dist: usize,
+        found: &mut HashSet<String>,
+        ranked: &mut Vec<Ranked>,
+    ) {
+        let ascii_query = lc.is_ascii();
+        let query_bytes = lc.as_bytes();
+        let mut query_counts = [0u8; 26];
+        if ascii_query {
+            for &b in query_bytes {
+                if b.is_ascii_lowercase() {
+                    query_counts[(b - b'a') as usize] += 1;
+                }
+            }
+        }
+        let mut visit = |cand: &str| {
+            if cand.is_empty() {
+                return;
+            }
+            let dist = if ascii_query && cand.is_ascii() {
+                let cand_bytes = cand.as_bytes();
+                if cand_bytes.len().abs_diff(query_bytes.len()) > max_dist {
+                    return;
+                }
+                let mut counts = [0u8; 26];
+                for &b in cand_bytes {
+                    if b.is_ascii_lowercase() {
+                        counts[(b - b'a') as usize] += 1;
+                    }
+                }
+                let (mut positive, mut negative) = (0usize, 0usize);
+                for i in 0..26 {
+                    if query_counts[i] > counts[i] {
+                        positive += (query_counts[i] - counts[i]) as usize;
+                    } else {
+                        negative += (counts[i] - query_counts[i]) as usize;
+                    }
+                }
+                if positive.max(negative) > max_dist {
+                    return;
+                }
+                match osa_distance_bytes(query_bytes, cand_bytes, max_dist) {
+                    Some(d) if d > 0 => d,
+                    _ => return,
+                }
+            } else {
+                let cc: Vec<char> = cand.chars().collect();
+                if cc.len().abs_diff(cl.len()) > max_dist {
+                    return;
+                }
+                match osa_distance_chars(cl, &cc, max_dist) {
+                    Some(d) if d > 0 => d,
+                    _ => return,
+                }
+            };
+            if !found.contains(cand) && found.insert(cand.to_string()) {
+                ranked.push(rank_of(cl, cand, dist as u8));
+            }
+        };
+        for word in WORDS.lines() {
+            visit(word);
+        }
+        for word in self.user.iter() {
+            visit(word);
+        }
+        for word in self.names.iter() {
+            visit(word);
+        }
+        for word in self.extra.iter() {
+            visit(word);
+        }
+    }
+
     /// Up to `max` spellings for the misspelled `word`, best first: one edit
-    /// away (a swapped pair first, then words that keep the first letter and
-    /// the length), then two edits away when that leaves too few. The
-    /// capital letter at the start of `word` is kept.
+    /// away first (a swapped pair, then words that keep the first letter and
+    /// the length), then farther words found by scanning the dictionary when
+    /// fewer than `max` one-edit answers exist. Words of eight or more chars
+    /// also search three edits away. The capital letter at the start of
+    /// `word` is kept.
     pub fn suggest(&self, word: &str, max: usize) -> Vec<String> {
         let lc = word.to_lowercase().replace('\u{2019}', "'");
         let cl: Vec<char> = lc.chars().collect();
-        if cl.is_empty() || cl.len() > 24 {
+        if cl.is_empty() || cl.len() > MAX_SUGGEST_CHARS {
             return Vec::new();
         }
         // The word itself is never suggested; `found` holds every word
-        // accepted so far (either distance), so nothing is offered twice.
+        // accepted so far, so nothing is offered twice.
         let mut found: HashSet<String> = HashSet::new();
         found.insert(lc.clone());
         let mut ranked: Vec<Ranked> = Vec::new();
@@ -529,44 +683,9 @@ impl Checker {
                 true
             });
         }
-        if ranked.len() < max && cl.len() <= 12 {
-            // Two edits away: trying every pair is ~200k spellings and tens
-            // of milliseconds of probes, most of them junk. The kinds are
-            // tried in the ranking's favour (`Edit` order) and the search
-            // stops after a probe budget, so the menu opens in a few
-            // milliseconds; the one-edit answers above are already complete.
-            const BUDGET: usize = 20_000;
-            const ENOUGH: usize = 48;
-            let mut probes = 0usize;
-            'outer: for kind1 in [Edit::Swap, Edit::Insert, Edit::Delete, Edit::Replace] {
-                let mut firsts: Vec<String> = Vec::new();
-                edits_of(kind1, &cl, &mut buf, |cand| {
-                    firsts.push(cand.to_string());
-                    true
-                });
-                for f in &firsts {
-                    let fc: Vec<char> = f.chars().collect();
-                    for kind2 in [Edit::Swap, Edit::Insert, Edit::Delete, Edit::Replace] {
-                        edits_of(kind2, &fc, &mut buf, |cand| {
-                            if probes >= BUDGET || ranked.len() >= ENOUGH {
-                                return false;
-                            }
-                            probes += 1;
-                            if cand != lc.as_str()
-                                && !found.contains(cand)
-                                && self.is_word(cand)
-                                && found.insert(cand.to_string())
-                            {
-                                ranked.push(rank_of(&cl, cand, 2));
-                            }
-                            probes < BUDGET && ranked.len() < ENOUGH
-                        });
-                        if probes >= BUDGET || ranked.len() >= ENOUGH {
-                            break 'outer;
-                        }
-                    }
-                }
-            }
+        if ranked.len() < max {
+            let scan_dist = if cl.len() >= 8 { 3 } else { 2 };
+            self.scan_suggestions(&cl, &lc, scan_dist, &mut found, &mut ranked);
         }
         ranked.sort();
         let upper = word.chars().next().is_some_and(|c| c.is_uppercase());
@@ -784,6 +903,20 @@ mod tests {
         assert!(c.suggest("wnat", 6).contains(&"want".to_string()));
         assert!(c.suggest("aaaa", 6).len() <= 6);
         assert!(c.suggest("", 6).is_empty());
+    }
+
+    #[test]
+    fn suggestions_cover_farther_typos_in_long_words() {
+        let c = Checker::empty();
+        assert!(c
+            .suggest("miscomunicaton", 6)
+            .contains(&"miscommunication".to_string()));
+        assert!(c
+            .suggest("acommodatoin", 6)
+            .contains(&"accommodation".to_string()));
+        assert!(c
+            .suggest("acomodatoin", 6)
+            .contains(&"accommodation".to_string()));
     }
 
     #[test]
