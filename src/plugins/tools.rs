@@ -462,3 +462,268 @@ pub fn cancel_plugin_tool(
         .runtime
         .start_worker(plugin_id, "tool.cancel", json!({"token": token}), Some(5_000));
 }
+
+#[cfg(test)]
+mod host_plugin_tests {
+    use super::*;
+    use crate::conn::Connection;
+    use crate::prompt::ChatMsg;
+    use tarpi_plugin_host::{install_plugin, InstallOptions};
+
+    fn plugin_worker(services: &Arc<crate::services::Services>, call: &ToolCall, args: &Value, context: &Value) -> Value {
+        let rt = services.plugin_runtime().expect("plugin runtime");
+        let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+        let (idx, _) = g.runtime.find_tool(&call.name).expect("registered plugin tool");
+        let plugin_id = g.runtime.slot_at(idx).unwrap().entry.id.clone();
+        let payload = json!({
+            "call": {"id": call.id, "name": call.name, "arguments": args},
+            "args": args,
+            "call_id": call.id,
+            "round": 0,
+            "remaining_budget": 4,
+            "max_result_chars": 20000,
+            "context": context,
+        });
+        g.runtime
+            .worker_call(&plugin_id, "tool.start", payload, Some(30_000))
+            .expect("tool.start worker op")
+    }
+
+    #[test]
+    #[ignore = "builds and installs the real tarpi-tool-call plugin; run explicitly"]
+    fn real_tarpi_tool_call_plugin_matches_legacy_definitions_and_results_across_formats() {
+        let temp = std::env::temp_dir().join(format!(
+            "tarpi-toolcall-integration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let services = Arc::new(crate::services::Services::new_at(crate::config::StorageRoot::for_root(temp.clone())).unwrap());
+        let plugins_dir = services.plugins.dir().to_path_buf();
+
+        let local = std::env::var("TARPI_TOOLCALL_REPO").ok().or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| format!("{h}/Dev/projects/tarpi-tool-call"))
+                .filter(|p| std::path::Path::new(p).exists())
+        });
+        let repo = match local {
+            Some(path) => format!("file://{path}"),
+            None => "https://github.com/qxb3/tarpi-tool-call".to_string(),
+        };
+        let outcome = install_plugin(
+            &plugins_dir,
+            &InstallOptions { repo, rev: None, disabled: false, replace: false },
+            &mut |_| {},
+        )
+        .expect("install real tarpi-tool-call plugin");
+        assert_eq!(outcome.id, "dev.qxb3.tarpi-tool-call");
+        assert_eq!(load_plugin_runtime(&services), ());
+
+        // Definitions match the legacy specs exactly and originate from the real plugin.
+        let defs = active_tool_defs(&services);
+        let legacy = crate::tools::specs();
+        assert_eq!(defs.len(), 8, "eight plugin tools: {defs:?}");
+        assert_eq!(legacy.len(), 8);
+        for l in &legacy {
+            let p = defs.iter().find(|d| d.name == l.name).unwrap_or_else(|| panic!("plugin missing tool {}", l.name));
+            assert_eq!(p.origin.as_deref(), Some("dev.qxb3.tarpi-tool-call"));
+            assert_eq!(p.description, l.description);
+            assert_eq!(p.parameters, l.parameters);
+            assert_eq!(p.input_capable, l.name == crate::tools::ASK);
+        }
+        let specs: Vec<ToolSpec> = legacy
+            .iter()
+            .map(|l| defs.iter().find(|d| d.name == l.name).unwrap().to_spec())
+            .collect();
+
+        let mut character = crate::character::Character::default();
+        character.name = "Tarpi".into();
+        character.description = "A // comment\nfriend".into();
+        character.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+            "character_book": {"entries": [
+                {"keys": ["dragon"], "content": "Dragons hoard gold.", "comment": "Dragon lore"},
+                {"keys": ["gold"], "content": "Gold is shiny.", "comment": "Gold lore"}
+            ]}
+        }));
+        let history = vec![
+            crate::chat::user_message("Bob", "Tell me about the dragon"),
+            crate::chat::assistant_message("Tarpi", "It guards gold", "m", "t", "t"),
+        ];
+        let legacy_ctx = crate::tools::ToolContext::new("Bob", &character, &history);
+        let plugin_ctx = json!({
+            "character": {
+                "name": "Tarpi",
+                "description": "A // comment\nfriend",
+                "alternate_greetings": []
+            },
+            "history": [
+                {"name": "Bob", "is_user": true, "mes": "Tell me about the dragon"},
+                {"name": "Tarpi", "is_user": false, "mes": "It guards gold"}
+            ],
+            "lorebooks": [{"source": "card", "entries": [
+                {"title": "Dragon lore", "keys": ["dragon"], "secondary": [], "content": "Dragons hoard gold."},
+                {"title": "Gold lore", "keys": ["gold"], "secondary": [], "content": "Gold is shiny."}
+            ]}],
+            "user_name": "Bob"
+        });
+
+        let cases: Vec<(&str, Value)> = vec![
+            ("roll_dice", json!({"formula":"1d1"})),
+            ("random_choice", json!({"options":["only"],"count":1})),
+            ("tarot_draw", json!({"count":1,"allow_reversed":false})),
+            ("search_chat", json!({"query":"dragon","limit":5})),
+            ("search_lorebook", json!({"query":"gold","limit":5})),
+            ("character_info", json!({"field":"description"})),
+            ("get_time", json!({})),
+        ];
+        let mut plugin_results: Vec<(String, Value)> = Vec::new();
+        for (name, args) in &cases {
+            let call = ToolCall::new(format!("call_{name}"), *name, args.to_string());
+            let legacy_res = crate::tools::execute(&call, &legacy_ctx);
+            let plugin_val = plugin_worker(&services, &call, args, &plugin_ctx);
+            assert_eq!(plugin_val.get("step").and_then(|v| v.as_str()), Some("done"), "{name}: {plugin_val}");
+            let plugin_content = match plugin_val.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            };
+            let plugin_err = plugin_val.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
+            assert_eq!(plugin_err, legacy_res.is_error, "{name}");
+            match *name {
+                "roll_dice" | "random_choice" | "character_info" => {
+                    assert_eq!(plugin_content, legacy_res.content, "exact legacy parity for {name}");
+                }
+                "search_chat" | "search_lorebook" => {
+                    // Compare normalized JSON result sets (order/source metadata may differ).
+                    let pv: Value = serde_json::from_str(&plugin_content).unwrap();
+                    let lv: Value = serde_json::from_str(&legacy_res.content).unwrap();
+                    let pm = pv["matches"].as_array().unwrap();
+                    let lm = lv["matches"].as_array().unwrap();
+                    assert!(!pm.is_empty() && !lm.is_empty(), "{name}: plugin={pm:?} legacy={lm:?} raw_plugin={plugin_content} raw_legacy={}", legacy_res.content);
+                    for (p, l) in pm.iter().zip(lm.iter()) {
+                        if name == &"search_chat" {
+                            assert_eq!(p["speaker"], l["speaker"], "{name}: {p} vs {l}");
+                            assert_eq!(p["message_index"], l["message_index"]);
+                        } else {
+                            assert_eq!(p["title"], l["title"]);
+                            assert_eq!(p["content"], l["content"]);
+                        }
+                    }
+                }
+                "tarot_draw" => {
+                    let pv: Value = serde_json::from_str(&plugin_content).unwrap();
+                    let lv: Value = serde_json::from_str(&legacy_res.content).unwrap();
+                    assert_eq!(pv["cards"].as_array().unwrap().len(), 1);
+                    assert_eq!(lv["cards"].as_array().unwrap().len(), 1);
+                    assert!(pv["cards"][0]["orientation"].is_string());
+                }
+                "get_time" => {
+                    let pv: Value = serde_json::from_str(&plugin_content).unwrap();
+                    let lv: Value = serde_json::from_str(&legacy_res.content).unwrap();
+                    for k in ["utc", "local", "unix"] {
+                        assert!(pv.get(k).is_some(), "plugin get_time key {k}: {pv}");
+                        assert!(lv.get(k).is_some(), "legacy get_time key {k}: {lv}");
+                    }
+                }
+                _ => {}
+            }
+            plugin_results.push(((*name).to_string(), plugin_val));
+        }
+        // Interactive ask: legacy parse matches plugin input step, and resume returns the answer.
+        let ask_call = ToolCall::new("call_ask", crate::tools::ASK, json!({
+            "title":"Pick","question":"Which?","choices":["A","B"],"allow_custom":true
+        }).to_string());
+        let legacy_ask = crate::tools::execute(&ask_call, &legacy_ctx);
+        assert!(legacy_ask.is_error);
+        assert!(crate::tools::parse_ask_request(&ask_call).is_ok());
+        let ask = plugin_worker(&services, &ask_call, &json!({"title":"Pick","question":"Which?","choices":["A","B"],"allow_custom":true}), &plugin_ctx);
+        assert_eq!(ask["step"], "input");
+        let token = ask["token"].as_str().unwrap().to_string();
+        {
+            let rt = services.plugin_runtime().unwrap();
+            let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+            let resumed = g.runtime.worker_call(
+                "dev.qxb3.tarpi-tool-call",
+                "tool.resume",
+                json!({"token":token,"answer":"B","custom":false}),
+                Some(10_000),
+            ).unwrap();
+            assert_eq!(resumed["step"], "done");
+            assert_eq!(resumed["is_error"], false);
+            assert!(resumed["content"].as_str().unwrap().contains('B'));
+        }
+
+        // Definitions and results encode cleanly through all three provider formats.
+        let mut c_openai = Connection::new("openai_cloud", "t").unwrap();
+        c_openai.url = "https://example.invalid/v1".into();
+        c_openai.api_key = "k".into();
+        c_openai.set("model", json!("m"));
+        let mut c_anth = Connection::new("anthropic", "t").unwrap();
+        c_anth.url = "https://example.invalid/v1".into();
+        c_anth.api_key = "k".into();
+        c_anth.set("model", json!("m"));
+        let mut c_gem = Connection::new("gemini", "t").unwrap();
+        c_gem.url = "https://example.invalid/v1".into();
+        c_gem.api_key = "k".into();
+        c_gem.set("model", json!("m"));
+        let sample_msgs = vec![
+            ChatMsg { role: "user".into(), content: "go".into(), name: None, tool_calls: vec![], tool_call_id: None, tool_name: None, tool_error: false, attachments: vec![], local_media_trusted: false },
+            ChatMsg { role: "assistant".into(), content: String::new(), name: None, tool_calls: vec![ToolCall::new("c1", "roll_dice", r#"{"formula":"1d1"}"#)], tool_call_id: None, tool_name: None, tool_error: false, attachments: vec![], local_media_trusted: false },
+            ChatMsg { role: "tool".into(), content: plugin_results[0].1["content"].as_str().unwrap().to_string(), name: None, tool_calls: vec![], tool_call_id: Some("c1".into()), tool_name: Some("roll_dice".into()), tool_error: false, attachments: vec![], local_media_trusted: false },
+        ];
+        // Every plugin result also encodes/parses under all three providers.
+        for (name, val) in &plugin_results {
+            let content = val["content"].as_str().unwrap().to_string();
+            let args = cases.iter().find(|(n, _)| n == name).unwrap().1.clone();
+            let call = ToolCall::new("cx", name.clone(), args.to_string());
+            let msgs = vec![
+                ChatMsg { role: "user".into(), content: "go".into(), name: None, tool_calls: vec![], tool_call_id: None, tool_name: None, tool_error: false, attachments: vec![], local_media_trusted: false },
+                ChatMsg { role: "assistant".into(), content: String::new(), name: None, tool_calls: vec![call.clone()], tool_call_id: None, tool_name: None, tool_error: false, attachments: vec![], local_media_trusted: false },
+                ChatMsg { role: "tool".into(), content: content.clone(), name: None, tool_calls: vec![], tool_call_id: Some("cx".into()), tool_name: Some(name.clone()), tool_error: false, attachments: vec![], local_media_trusted: false },
+            ];
+            let req = crate::conn::build_request_with_tools(&c_openai, "", &msgs, &[], &specs).unwrap();
+            assert!(req.body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool" && m["content"].as_str() == Some(content.as_str())), "openai result {name}");
+            let req = crate::conn::build_request_with_tools(&c_anth, "", &msgs, &[], &specs).unwrap();
+            assert!(req.body["messages"].as_array().unwrap().iter().flat_map(|m| m["content"].as_array().cloned().unwrap_or_default()).any(|b| b["type"] == "tool_result" && b["content"].as_str() == Some(content.as_str())), "anthropic result {name}");
+            let req = crate::conn::build_request_with_tools(&c_gem, "", &msgs, &[], &specs).unwrap();
+            assert!(req.body["contents"].as_array().unwrap().iter().flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default()).any(|p| p.get("functionResponse").is_some()), "gemini result {name}");
+            // Provider parsers round-trip the plugin call shape.
+            let parsed = crate::tools::parse_openai_tool_calls(&json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"cx","type":"function","function":{"name":name,"arguments":args.to_string()}}]}}]}));
+            assert_eq!(parsed.len(), 1);
+        }
+        let open = crate::conn::build_request_with_tools(&c_openai, "", &sample_msgs, &[], &specs).unwrap();
+        assert_eq!(open.body["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(open.body["tools"][0]["function"]["name"], "roll_dice");
+        assert!(open.body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool" && m["content"].as_str().unwrap().contains("\"total\"")));
+        let anth = crate::conn::build_request_with_tools(&c_anth, "", &sample_msgs, &[], &specs).unwrap();
+        assert_eq!(anth.body["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(anth.body["tools"][0]["name"], "roll_dice");
+        let gem = crate::conn::build_request_with_tools(&c_gem, "", &sample_msgs, &[], &specs).unwrap();
+        assert_eq!(gem.body["tools"][0]["functionDeclarations"].as_array().unwrap().len(), 8);
+        assert_eq!(gem.body["tools"][0]["functionDeclarations"][0]["name"], "roll_dice");
+        for (name, _res) in &cases {
+            let _ = name;
+        }
+        // Drop runtime before removing temp dir.
+        if let Some(rt) = services.plugin_runtime() {
+            rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    fn load_plugin_runtime(services: &Arc<crate::services::Services>) -> () {
+        let ps = Arc::new(std::sync::Mutex::new(
+            crate::plugins::session::PluginSession::new(services.clone(), None),
+        ));
+        services.set_plugin_runtime(ps);
+        let rt = services.plugin_runtime().unwrap();
+        let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(g.runtime.active_plugin_count(), 1, "real plugin loaded: {:?}", g.runtime.load_errors());
+        assert!(g.runtime.load_errors().is_empty(), "{:?}", g.runtime.load_errors());
+    }
+}

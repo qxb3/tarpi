@@ -496,3 +496,125 @@ impl HostBridge for AppBridge {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bridge() -> (Arc<AppBridge>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-adapter-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = Arc::new(PluginSettingsStore::new(dir.clone()));
+        (Arc::new(AppBridge::new(dir.clone(), settings)), dir)
+    }
+
+    #[test]
+    fn wrong_thread_headless_and_host_command_queue_contract() {
+        let (b, dir) = bridge();
+        // Worker lane may log but not call stateful UI/read/queue methods.
+        assert!(b.call("org.example.x", "worker", "log", json!({"message":"x"})).is_ok());
+        let err = b
+            .call("org.example.x", "worker", "ui.status", json!({"message":"no"}))
+            .unwrap_err();
+        assert_eq!(err.code, error_code::WRONG_THREAD);
+        let err = b
+            .call("org.example.x", "worker", "read", json!({"domain":"app"}))
+            .unwrap_err();
+        assert_eq!(err.code, error_code::WRONG_THREAD);
+
+        // UI lane queues ordered host commands and returns request ids.
+        let queued = b
+            .call(
+                "org.example.x",
+                "ui",
+                "operation.batch",
+                json!({"operations":[
+                    {"id":"a","name":"ui.set_input","input":{"text":"one"}},
+                    {"id":"b","name":"ui.set_input","input":{"text":"two"}}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(queued["queued"], true);
+        let cmds = b.take_commands();
+        assert_eq!(cmds.len(), 1);
+        match &cmds[0] {
+            HostCommand::Batch { ops, .. } => {
+                assert_eq!(ops.len(), 2);
+                assert_eq!(ops[0].1.name, "ui.set_input");
+                assert_eq!(ops[1].0, "b");
+            }
+            other => panic!("expected batch, got {other:?}"),
+        }
+        let one = b
+            .call("org.example.x", "ui", "operation.invoke", json!({"name":"ui.status","input":{"message":"ok"}}))
+            .unwrap();
+        assert!(one["request_id"].as_str().unwrap().starts_with("op-"));
+        assert!(matches!(b.take_commands().as_slice(), [HostCommand::Op { .. }]));
+
+        // Event emit and service call queue through the bridge.
+        b.call("org.example.x", "ui", "event.emit", json!({"topic":"t","payload":{"v":1}})).unwrap();
+        assert!(matches!(b.take_commands().as_slice(), [HostCommand::Emit { topic, .. }] if topic == "t"));
+        b.call(
+            "org.example.x",
+            "ui",
+            "service.call",
+            json!({"service":"echo","method":"echo","params":{"a":1}}),
+        )
+        .unwrap();
+        assert!(matches!(b.take_commands().as_slice(), [HostCommand::ServiceCall { .. }]));
+
+        // Headless sessions reject UI effects with unavailable.
+        b.set_headless(true);
+        let err = b
+            .call("org.example.x", "ui", "ui.redraw", json!({}))
+            .unwrap_err();
+        assert_eq!(err.code, error_code::UNAVAILABLE);
+        b.set_headless(false);
+
+        // Thread-safe posted events drain without loss/order changes.
+        for i in 0..3 {
+            b.post_event(
+                "org.example.x",
+                PluginEvent {
+                    topic: "posted".into(),
+                    plugin_id: Some("org.example.x".into()),
+                    payload: json!(i),
+                    request_id: None,
+                },
+            );
+        }
+        let posted = b.take_posted();
+        assert_eq!(posted.len(), 3);
+        assert_eq!(posted[0].payload, json!(0));
+        assert_eq!(posted[2].payload, json!(2));
+
+        // Settings round-trip via schema validation + mask.
+        let schema = SettingsSchema {
+            plugin_id: "org.example.x".into(),
+            fields: vec![tarpi_plugin_protocol::SettingField {
+                key: "secret".into(),
+                label: "Secret".into(),
+                description: String::new(),
+                kind: tarpi_plugin_protocol::SettingKind::Secret,
+                default: json!(""),
+                secret: true,
+                options: vec![],
+                fields: vec![],
+            }],
+        };
+        b.update_schemas(vec![schema]);
+        b.call("org.example.x", "ui", "settings.set", json!({"key":"secret","value":"tok"})).unwrap();
+        assert_eq!(b.call("org.example.x", "ui", "settings.get", json!({"key":"secret"})).unwrap(), json!("tok"));
+        assert!(matches!(b.take_commands().as_slice(), [HostCommand::SettingsChanged { .. }]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

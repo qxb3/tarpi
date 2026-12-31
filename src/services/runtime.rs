@@ -328,8 +328,18 @@ pub struct Services {
 
 impl Services {
     pub fn new() -> anyhow::Result<Services> {
+        Self::new_with_root(crate::config::storage_root())
+    }
+
+    /// Test helper: construct services bound to an isolated storage root from
+    /// the start, so the plugin manager directory is isolated too.
+    #[cfg(test)]
+    pub fn new_at(root: crate::config::StorageRoot) -> anyhow::Result<Services> {
+        Self::new_with_root(root)
+    }
+
+    fn new_with_root(root0: crate::config::StorageRoot) -> anyhow::Result<Services> {
         let (model_cache, keepalive) = watch::channel(ModelCache::default());
-        let root0 = crate::config::storage_root();
         let plugins = crate::plugins::PluginManager::new(&root0);
         Ok(Services {
             http: conn::build_client()?,

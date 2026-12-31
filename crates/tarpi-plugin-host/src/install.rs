@@ -792,3 +792,320 @@ pub fn clear_staging(plugins_dir: &Path) -> usize {
 pub fn plugins_store_root(plugins_dir: &Path) -> PathBuf {
     store_root(plugins_dir)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{entry_health, verify_entry};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-install-test-{}-{tag}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn protocol_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tarpi-plugin-protocol")
+    }
+
+    fn raw_lib(id: &str, version: &str, abi_major: u32) -> String {
+        format!(r#"use std::ffi::c_void;
+use tarpi_plugin_protocol::*;
+unsafe extern "C" fn create(_h: *const HostApi, _d: *const std::ffi::c_char, out: *mut *mut c_void) -> i32 {{
+    if out.is_null() {{ return status::BAD_REQUEST; }} else {{ unsafe {{ *out = std::ptr::null_mut(); }}; status::OK }}
+}}
+unsafe extern "C" fn dispatch(_i: *mut c_void, _o: u32, _p: *const u8, _l: usize, out: *mut PluginBuffer) -> i32 {{
+    if out.is_null() {{ return status::BAD_REQUEST; }}
+    unsafe {{ *out = PluginBuffer::empty(); }}
+    status::OK
+}}
+unsafe extern "C" fn release(_i: *mut c_void, p: *mut u8, l: usize) {{ unsafe {{ free_bytes(p, l) }} }}
+unsafe extern "C" fn destroy(_i: *mut c_void) {{}}
+static ID: &[u8] = b"{id}\0";
+static VERSION: &[u8] = b"{version}\0";
+static DESC: PluginDescriptor = PluginDescriptor {{
+    abi_major: {abi_major}, abi_minor: ABI_MINOR,
+    id: ID.as_ptr() as *const std::ffi::c_char,
+    version: VERSION.as_ptr() as *const std::ffi::c_char,
+    create, dispatch, release, destroy,
+}};
+#[no_mangle]
+pub extern "C" fn tarpi_plugin_v1() -> *const PluginDescriptor {{ &DESC }}
+"#)
+    }
+
+    fn write_plugin_repo(
+        dir: &Path,
+        manifest_id: &str,
+        version: &str,
+        _desc_id: &str,
+        _desc_version: &str,
+        _desc_abi: u32,
+        crate_type: &str,
+        lib_rs: &str,
+        assets: &[&str],
+    ) {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let dep = protocol_path().to_string_lossy().replace('\\', "/");
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"hosttest\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"{crate_type}\"]\n\n[workspace]\n\n[dependencies]\ntarpi-plugin-protocol = {{ path = \"{dep}\" }}\n"
+            ),
+        )
+        .unwrap();
+        let assets_line = if assets.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "assets = [{}]\n",
+                assets
+                    .iter()
+                    .map(|a| format!("\"{a}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        fs::write(
+            dir.join("tarpi-plugin.toml"),
+            format!(
+                "[plugin]\nid = \"{manifest_id}\"\nname = \"Host Test\"\nversion = \"{version}\"\nabi = 1\ndescription = \"installer security test\"\n{assets_line}"
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), lib_rs).unwrap();
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn init_commit(dir: &Path) {
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["add", "-A"]);
+        git(dir, &["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-qm", "init"]);
+    }
+
+    fn commit_all(dir: &Path, msg: &str) {
+        git(dir, &["add", "-A"]);
+        git(dir, &["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-qm", msg]);
+    }
+
+    fn repo_url(dir: &Path) -> String {
+        format!("file://{}", dir.display())
+    }
+
+    fn install_with(
+        plugins: &Path,
+        repo: &Path,
+        replace: bool,
+        disabled: bool,
+    ) -> Result<InstallOutcome, PluginError> {
+        install_plugin(
+            plugins,
+            &InstallOptions {
+                repo: repo_url(repo),
+                rev: None,
+                disabled,
+                replace,
+            },
+            &mut |_| {},
+        )
+    }
+
+    #[test]
+    fn installer_security_atomicity_replace_purge_and_conflict_matrix() {
+        let base = unique_dir("matrix");
+        let plugins = base.join("plugins");
+        let repo_a = base.join("repo-a");
+        let id = "org.example.installtest";
+        write_plugin_repo(
+            &repo_a,
+            id,
+            "0.1.0",
+            id,
+            "0.1.0",
+            1,
+            "cdylib",
+            &raw_lib(id, "0.1.0", 1),
+            &[],
+        );
+        init_commit(&repo_a);
+
+        // Install, idempotent re-add, preserve disabled flags on update.
+        let first = install_with(&plugins, &repo_a, false, false).unwrap();
+        assert_eq!(first.kind, InstallKind::Installed);
+        let entry = load_registry(&plugins).unwrap().plugins.get(id).unwrap().clone();
+        verify_entry(&plugins, &entry).unwrap();
+        assert_eq!(install_with(&plugins, &repo_a, false, false).unwrap().kind, InstallKind::Idempotent);
+        set_plugin_enabled(&plugins, id, false).unwrap();
+        assert_eq!(install_with(&plugins, &repo_a, false, false).unwrap().kind, InstallKind::Idempotent);
+        assert!(!load_registry(&plugins).unwrap().plugins[id].enabled, "idempotent add preserves disabled");
+
+        write_plugin_repo(
+            &repo_a,
+            id,
+            "0.2.0",
+            id,
+            "0.2.0",
+            1,
+            "cdylib",
+            &raw_lib(id, "0.2.0", 1),
+            &[],
+        );
+        commit_all(&repo_a, "v0.2.0");
+        let updated = install_with(&plugins, &repo_a, false, false).unwrap();
+        assert_eq!(updated.kind, InstallKind::Updated);
+        assert_eq!(updated.version, "0.2.0");
+        assert!(!load_registry(&plugins).unwrap().plugins[id].enabled, "update preserves disabled");
+        let old_entry = load_registry(&plugins).unwrap().plugins[id].clone();
+        verify_entry(&plugins, &old_entry).unwrap();
+
+        // Different source for the same id needs --replace; conflict leaves registry untouched.
+        let repo_b = base.join("repo-b");
+        write_plugin_repo(
+            &repo_b,
+            id,
+            "0.1.0",
+            id,
+            "0.1.0",
+            1,
+            "cdylib",
+            &raw_lib(id, "0.1.0", 1),
+            &[],
+        );
+        init_commit(&repo_b);
+        let err = install_with(&plugins, &repo_b, false, false).unwrap_err();
+        assert_eq!(err.code, error_code::CONFLICT);
+        let after_conflict = load_registry(&plugins).unwrap().plugins[id].clone();
+        assert_eq!(after_conflict.commit, old_entry.commit, "conflict leaves registry unchanged");
+        let replaced = install_with(&plugins, &repo_b, true, false).unwrap();
+        assert_eq!(replaced.kind, InstallKind::Replaced);
+        assert!(load_registry(&plugins).unwrap().plugins[id].source.contains("repo-b"));
+
+        // Failed build is atomic: no registry/artifact change and staging cleaned.
+        let before_fail = load_registry(&plugins).unwrap().plugins[id].clone();
+        write_plugin_repo(&repo_b, id, "0.3.0", id, "0.3.0", 1, "cdylib", "this is not rust", &[]);
+        commit_all(&repo_b, "broken");
+        let err = install_with(&plugins, &repo_b, true, false).unwrap_err();
+        assert_eq!(err.code, error_code::LOAD_FAILED);
+        let after_fail = load_registry(&plugins).unwrap().plugins[id].clone();
+        assert_eq!(after_fail.commit, before_fail.commit);
+        assert_eq!(after_fail.version, before_fail.version);
+        verify_entry(&plugins, &after_fail).unwrap();
+        assert_eq!(clear_staging(&plugins), 0, "failed build staging cleaned");
+
+        // ABI mismatch.
+        let repo_abi = base.join("repo-abi");
+        let abi_id = "org.example.abimismatch";
+        write_plugin_repo(&repo_abi, abi_id, "0.1.0", abi_id, "0.1.0", 2, "cdylib", &raw_lib(abi_id, "0.1.0", 2), &[]);
+        init_commit(&repo_abi);
+        let err = install_with(&plugins, &repo_abi, false, false).unwrap_err();
+        assert_eq!(err.code, error_code::ABI_MISMATCH, "{err}");
+
+        // Descriptor id mismatch.
+        let repo_id = base.join("repo-mismatch");
+        let bad_id = "org.example.mismatch";
+        write_plugin_repo(&repo_id, bad_id, "0.1.0", "org.example.other", "0.1.0", 1, "cdylib", &raw_lib("org.example.other", "0.1.0", 1), &[]);
+        init_commit(&repo_id);
+        let err = install_with(&plugins, &repo_id, false, false).unwrap_err();
+        assert_eq!(err.code, error_code::INVALID_MANIFEST, "{err}");
+
+        // Missing cdylib artifact.
+        let repo_missing = base.join("repo-missing");
+        let missing_id = "org.example.missingartifact";
+        write_plugin_repo(&repo_missing, missing_id, "0.1.0", missing_id, "0.1.0", 1, "rlib", "pub fn x() {}", &[]);
+        init_commit(&repo_missing);
+        let err = install_with(&plugins, &repo_missing, false, false).unwrap_err();
+        assert_eq!(err.code, error_code::MISSING_ARTIFACT, "{err}");
+
+        // Path traversal in manifest id and declared asset.
+        let repo_trav = base.join("repo-trav");
+        write_plugin_repo(&repo_trav, "../escape", "0.1.0", "../escape", "0.1.0", 1, "cdylib", &raw_lib("../escape", "0.1.0", 1), &[]);
+        init_commit(&repo_trav);
+        let err = install_with(&plugins, &repo_trav, false, false).unwrap_err();
+        assert_eq!(err.code, error_code::INVALID_MANIFEST, "{err}");
+        assert!(!plugins.parent().unwrap().join("escape").exists());
+        let repo_asset = base.join("repo-asset-trav");
+        let asset_id = "org.example.assettrav";
+        write_plugin_repo(&repo_asset, asset_id, "0.1.0", asset_id, "0.1.0", 1, "cdylib", &raw_lib(asset_id, "0.1.0", 1), &["../escape.so"]);
+        init_commit(&repo_asset);
+        let err = install_with(&plugins, &repo_asset, false, false).unwrap_err();
+        assert_eq!(err.code, error_code::INVALID_MANIFEST, "{err}");
+
+        // Missing manifest / missing Cargo.toml.
+        let repo_nomani = base.join("repo-nomani");
+        fs::create_dir_all(&repo_nomani).unwrap();
+        fs::write(repo_nomani.join("Cargo.toml"), "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n").unwrap();
+        init_commit(&repo_nomani);
+        assert_eq!(install_with(&plugins, &repo_nomani, false, false).unwrap_err().code, error_code::INVALID_MANIFEST);
+
+        // Checksum mismatch after tampering is detected by verify_entry/health.
+        set_plugin_enabled(&plugins, id, true).unwrap();
+        let entry = load_registry(&plugins).unwrap().plugins[id].clone();
+        let artifact = plugins.join(&entry.artifact);
+        let mut bytes = fs::read(&artifact).unwrap();
+        bytes.push(0);
+        fs::write(&artifact, bytes).unwrap();
+        let err = verify_entry(&plugins, &entry).unwrap_err();
+        assert_eq!(err.code, error_code::CHECKSUM_MISMATCH);
+        assert_eq!(entry_health(&plugins, &entry), Health::ChecksumMismatch);
+
+        // Remove keeps data; --purge removes it; artifact/store entry goes away.
+        let repo_rm = base.join("repo-remove");
+        let rm_id = "org.example.removetest";
+        write_plugin_repo(&repo_rm, rm_id, "0.1.0", rm_id, "0.1.0", 1, "cdylib", &raw_lib(rm_id, "0.1.0", 1), &[]);
+        init_commit(&repo_rm);
+        install_with(&plugins, &repo_rm, false, false).unwrap();
+        let data_dir = plugins.join("data").join(rm_id);
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("keep.txt"), b"data").unwrap();
+        let removed = remove_plugin(&plugins, rm_id, false).unwrap();
+        assert_eq!(removed.id, rm_id);
+        assert!(!load_registry(&plugins).unwrap().plugins.contains_key(rm_id));
+        assert!(data_dir.join("keep.txt").is_file(), "remove keeps data without purge");
+        assert!(!plugins.join(&removed.install_dir).exists(), "artifact dir removed");
+        install_with(&plugins, &repo_rm, false, false).unwrap();
+        remove_plugin(&plugins, rm_id, true).unwrap();
+        assert!(!data_dir.exists(), "remove --purge deletes data");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn registry_lock_contention_and_stale_staging_cleanup() {
+        let base = unique_dir("lock");
+        let plugins = base.join("plugins");
+        ensure_layout(&plugins).unwrap();
+        let held = RegistryLock::acquire(&plugins).unwrap();
+        let p = plugins.clone();
+        let err = std::thread::spawn(move || RegistryLock::acquire_timeout(&p, Duration::from_millis(80)))
+            .join()
+            .unwrap()
+            .err()
+            .expect("lock must contend");
+        assert_eq!(err.code, error_code::BUSY, "{err}");
+        drop(held);
+        let _ = RegistryLock::acquire(&plugins).expect("lock released after drop");
+
+        let staging = cache_root(&plugins).join("staging");
+        fs::create_dir_all(staging.join("stage-0-stale")).unwrap();
+        fs::create_dir_all(staging.join(format!("stage-{}-live", std::process::id()))).unwrap();
+        let removed = clean_stale_staging(&plugins).unwrap();
+        assert!(removed >= 1);
+        assert!(!staging.join("stage-0-stale").exists());
+        assert!(staging.join(format!("stage-{}-live", std::process::id())).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+}

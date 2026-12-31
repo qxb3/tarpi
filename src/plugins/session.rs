@@ -681,3 +681,96 @@ pub fn with_session<R>(services: &Arc<crate::services::Services>, f: impl FnOnce
 pub fn hook_payload_cancel(payload: &Value) -> Option<String> {
     payload.get("fixture_cancel").and_then(|v| v.as_str()).map(str::to_string)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tarpi_plugin_host::HostBridge;
+
+    #[test]
+    fn queued_operations_run_in_order_stop_on_error_and_emit_drains() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-session-ops-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = Arc::new(crate::services::Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap());
+        let mut session = PluginSession::new(services, None);
+        let chat = crate::chat::ChatState::new_empty("tarpi", "Tarpi", "ops");
+        let mut app = App::for_test(serde_json::json!({}), crate::character::Character::default(), chat);
+
+        let queued = HostBridge::call(
+            &*session.bridge,
+            "org.example.x",
+            "ui",
+            "operation.batch",
+            json!({"operations":[
+                {"id":"one","name":"ui.set_input","input":{"text":"first"}},
+                {"id":"two","name":"ui.set_input","input":{"text":"second"}}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(queued["queued"], true);
+        session.drain_commands(&mut app);
+        assert_eq!(app.chat_session.input.text, "second", "ordered batch applies both in order");
+
+        // Failure stops the batch at the failing operation; later ops do not run.
+        HostBridge::call(
+            &*session.bridge,
+            "org.example.x",
+            "ui",
+            "operation.batch",
+            json!({"operations":[
+                {"id":"a","name":"ui.set_input","input":{"text":"kept"}},
+                {"id":"b","name":"does.not.exist","input":{}},
+                {"id":"c","name":"ui.set_input","input":{"text":"not-run"}}
+            ]}),
+        )
+        .unwrap();
+        session.drain_commands(&mut app);
+        assert_eq!(app.chat_session.input.text, "kept");
+
+        // Single operation queue round-trip.
+        let req = HostBridge::call(
+            &*session.bridge,
+            "org.example.x",
+            "ui",
+            "operation.invoke",
+            json!({"name":"ui.set_input","input":{"text":"single"}}),
+        )
+        .unwrap();
+        assert!(req["request_id"].as_str().unwrap().starts_with("op-"));
+        session.drain_commands(&mut app);
+        assert_eq!(app.chat_session.input.text, "single");
+
+        // Event emit is drained through runtime without wedging; pending effects apply.
+        HostBridge::call(
+            &*session.bridge,
+            "org.example.x",
+            "ui",
+            "event.emit",
+            json!({"topic":"custom.topic","payload":{"v":1}}),
+        )
+        .unwrap();
+        HostBridge::call(
+            &*session.bridge,
+            "org.example.x",
+            "ui",
+            "ui.status",
+            json!({"message":"status via bridge","error":false}),
+        )
+        .unwrap();
+        session.drain_commands(&mut app);
+        assert!(app.status_line().0.contains("status via bridge"), "status effect applied");
+
+        // Remaining queue empty after drain.
+        assert!(session.bridge.take_commands().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

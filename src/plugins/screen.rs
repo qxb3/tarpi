@@ -1158,8 +1158,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let services = Arc::new(Services::new().unwrap());
-        services.set_root(crate::config::StorageRoot::for_root(dir.clone()));
+        let services = Arc::new(Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap());
         let mut s = PluginsScreen::new(services, &Input::default());
         assert!(!s.is_done());
         assert!(s.rows.is_empty());
@@ -1174,8 +1173,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let services = Arc::new(Services::new().unwrap());
-        services.set_root(crate::config::StorageRoot::for_root(dir.clone()));
+        let services = Arc::new(Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap());
         let s = PluginsScreen::new(services, &Input::default());
         let mut entry = InstalledPlugin {
             id: "org.example.x".into(),
@@ -1218,6 +1216,87 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn management_surface_toggles_plugin_and_master_switch_through_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "tarpi-plugins-screen-toggle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let services = Arc::new(Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap());
+        let plugins_dir = services.plugins.dir().to_path_buf();
+        let entry = InstalledPlugin {
+            id: "org.example.toggle".into(),
+            version: "0.1.0".into(),
+            abi: 1,
+            name: "Toggle".into(),
+            description: "toggle test".into(),
+            source: "file:///tmp/toggle".into(),
+            requested_ref: None,
+            commit: "a".repeat(40),
+            artifact: "store/org.example.toggle/0.1.0-aaaaaaaaaaaa/plugin.so".into(),
+            artifact_sha256: "b".repeat(64),
+            assets: vec![],
+            install_dir: "store/org.example.toggle/0.1.0-aaaaaaaaaaaa".into(),
+            installed_at: "1".into(),
+            manifest: tarpi_plugin_protocol::PluginManifest {
+                id: "org.example.toggle".into(),
+                name: "Toggle".into(),
+                version: "0.1.0".into(),
+                abi: 1,
+                description: "toggle test".into(),
+                crate_name: None,
+                requires: vec![],
+                assets: vec![],
+            },
+            build: tarpi_plugin_protocol::BuildMeta {
+                target: "test".into(),
+                profile: "release".into(),
+                cargo_version: None,
+                rustc_version: None,
+                built_at: "0".into(),
+                log_path: None,
+                cargo_lock: None,
+            },
+            enabled: false,
+        };
+        let mut reg = tarpi_plugin_protocol::PluginRegistry::default();
+        reg.plugins.insert(entry.id.clone(), entry);
+        tarpi_plugin_host::save_registry(&plugins_dir, &mut reg).unwrap();
+
+        let mut s = PluginsScreen::new(services.clone(), &Input::default());
+        assert_eq!(s.rows.len(), 1);
+        assert!(s.rows[0].badge.contains("disabled"), "{}", s.rows[0].badge);
+        let chat = crate::chat::ChatState::from_parts(
+            "", "", "", crate::chat::ChatMetadata::from(serde_json::json!({})), Vec::new(),
+        );
+        let mut app = App::for_test(serde_json::json!({}), crate::character::Character::default(), chat);
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+
+        // Space toggles selected plugin and persists via registry.
+        s.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), &mut app, &tx);
+        assert!(tarpi_plugin_host::load_registry(&plugins_dir).unwrap().plugins["org.example.toggle"].enabled);
+        s.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), &mut app, &tx);
+        assert!(!tarpi_plugin_host::load_registry(&plugins_dir).unwrap().plugins["org.example.toggle"].enabled);
+
+        // A toggles persisted master switch.
+        s.on_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE), &mut app, &tx);
+        assert!(!tarpi_plugin_host::load_registry(&plugins_dir).unwrap().enabled);
+        s.on_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE), &mut app, &tx);
+        assert!(tarpi_plugin_host::load_registry(&plugins_dir).unwrap().enabled);
+
+        // Quit key closes host-only surface.
+        s.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut app, &tx);
+        assert!(s.is_done());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
 
 /// A plugin-provided full screen or modal surface routed through the normal

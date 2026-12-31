@@ -2548,6 +2548,134 @@ mod tests {
         }
     }
 
+    static EVENTS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn diagnostic_dispatch(
+        _instance: *mut c_void,
+        opcode: u32,
+        input: *const u8,
+        input_len: usize,
+        out: *mut PluginBuffer,
+    ) -> i32 {
+        if out.is_null() {
+            return tarpi_plugin_protocol::status::BAD_REQUEST;
+        }
+        let bytes = if input.is_null() || input_len == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(input, input_len) }
+        };
+        let parsed: serde_json::Value = serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null);
+        let bytes_out: Vec<u8> = match opcode {
+            op::HOOK => {
+                if parsed.get("hook").and_then(|v| v.as_str()) == Some("slow_hook") {
+                    std::thread::sleep(std::time::Duration::from_millis(12));
+                }
+                br#"{"status":"pass"}"#.to_vec()
+            }
+            op::EVENT => {
+                EVENTS.fetch_add(1, Ordering::SeqCst);
+                b"{}".to_vec()
+            }
+            _ => b"{}".to_vec(),
+        };
+        unsafe { *out = PluginBuffer::from_bytes(&bytes_out) };
+        tarpi_plugin_protocol::status::OK
+    }
+
+    fn install_fake(rt: &mut PluginRuntime, id: &str, dispatch: PluginDispatchFn) -> usize {
+        let entry = fake_entry(id);
+        let library: libloading::Library = libloading::os::unix::Library::this().into();
+        let ctx = Box::new(PluginHostCtx {
+            host_api: HostApi {
+                context: std::ptr::null_mut(),
+                abi_minor: ABI_MINOR,
+                call: host_call_cb,
+                release: host_release_cb,
+                post_event: host_post_event_cb,
+            },
+            bridge: Arc::new(TestBridge),
+            logs: rt.logs.clone(),
+            cancel: rt.pool.cancellation(),
+            ui_thread: std::thread::current().id(),
+            plugin_id: id.to_string(),
+        });
+        let inst = Arc::new(PluginInstance {
+            id: id.to_string(),
+            version: "0.1.0".into(),
+            library,
+            dispatch_fn: dispatch,
+            release_fn: fake_release,
+            destroy_fn: fake_destroy,
+            instance: 1usize as *mut c_void,
+            ctx,
+        });
+        let idx = rt.slots.len();
+        rt.slots.push(PluginSlot {
+            entry,
+            instance: Some(inst),
+            registrations: Registrations::default(),
+            active: true,
+            faulted: false,
+            removed: false,
+            fault_message: None,
+            load_error: None,
+            hook_counts: HashMap::new(),
+            callback_count: 0,
+            command_count: 0,
+            slow_callbacks: 0,
+            max_callback_us: 0,
+        });
+        rt.by_id.insert(id.to_string(), idx);
+        idx
+    }
+
+    #[test]
+    fn depth_cap_slow_callback_and_event_dispatch_diagnostics() {
+        let dir = std::env::temp_dir().join(format!("tarpi-host-diag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = LoadOptions {
+            disabled_by_gate: false,
+            master_enabled: true,
+            debug_logs: false,
+            slow_threshold_ms: 1,
+            worker_limits: WorkerLimits::default(),
+            reserved_slash_commands: Vec::new(),
+        };
+        let mut rt = PluginRuntime::empty(dir.clone(), Arc::new(TestBridge), &opts);
+        let id = "org.example.diag";
+        let idx = install_fake(&mut rt, id, diagnostic_dispatch);
+
+        // Depth cap rejects nested waves with a visible cancel.
+        rt.depth.set(HOOK_DEPTH_CAP);
+        let ctx = rt.context();
+        let hr = rt.run_hook("app.tick", serde_json::json!({}), &ctx);
+        assert!(matches!(hr.outcome, HookOutcome::Cancel { .. }));
+        if let HookOutcome::Cancel { reason } = hr.outcome {
+            assert!(reason.contains("depth cap"), "{reason}");
+        }
+        rt.depth.set(0);
+
+        // Slow callback metering logs diagnostic and increments counters.
+        let slow = rt.call_slot(
+            idx,
+            op::HOOK,
+            &serde_json::json!({"hook":"slow_hook","payload":{}}),
+            Some("slow_hook"),
+        );
+        assert!(slow.is_ok());
+        assert!(rt.slots[idx].slow_callbacks >= 1);
+        let logs = rt.logs.recent_lines(id, 10);
+        assert!(logs.iter().any(|l| l.message == "slow callback"), "{logs:?}");
+
+        // Event emission round-trips through plugin event callback.
+        let before = EVENTS.load(Ordering::SeqCst);
+        rt.emit_event("custom.topic", None, serde_json::json!({"x": 1}));
+        assert!(EVENTS.load(Ordering::SeqCst) > before, "event delivered");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn disable_during_inflight_worker_blocks_new_calls_and_reenable_recovers() {
         let dir = std::env::temp_dir().join(format!("tarpi-host-midflight-{}", std::process::id()));

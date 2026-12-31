@@ -49,11 +49,24 @@ fixture sync provider/category/status; malformed wire-protocol hook/init respons
 built-in `serve` + `connect --use server` syncing core files and a plugin sync category
 with cleaning; Git plugin push/pull/status/compat alias and missing-provider guidance.
 
-Additional automated suites:
-- `crates/tarpi-plugin-host` unit test disables a plugin during an in-flight worker op:
-  deactivate callback runs, new worker ops are refused immediately, the in-flight op
-  completes without panic/deadlock, re-enable re-activates and accepts work, and hooks do
-  not dispatch while inactive.
+Additional automated Rust suites:
+- `crates/tarpi-plugin-host` installer/security matrix (`cargo test -p tarpi-plugin-host installer_security`):
+  valid install/idempotent add, disabled-state preservation on update, wrong-source
+  `--replace` conflict/atomicity, failed-build rollback with staging cleanup, ABI
+  mismatch, descriptor id mismatch, missing cdylib, manifest id and asset path traversal,
+  missing manifest, tampered checksum/health, remove-keeps-data vs `--purge`, registry
+  lock contention, stale staging cleanup.
+- `crates/tarpi-plugin-host` runtime suite: mid-flight disable/refusal/reenable,
+  depth cap, slow-callback diagnostics log/counters, event delivery round-trip.
+- Main plugin module tests: adapter wrong-thread/headless/queue/event/settings contracts;
+  ordered operation batches stop-on-error and event drain; `/plugins` TUI key-driven
+  plugin and master-switch toggles with persisted registry; existing settings/keybinding/
+  widgets/compositor/ancestors layer-order tests.
+- `src/plugins/tools.rs` host integration test (`cargo test --bin tarpi real_tarpi_tool_call_plugin -- --ignored`):
+  installs the real `tarpi-tool-call` plugin into an isolated root, verifies all eight
+  plugin definitions exactly match legacy specs, executes all tools against legacy
+  output (including interactive ask resume), and builds OpenAI/Anthropic/Gemini requests
+  with plugin definitions/results.
 - `src/conn/catalog/tests.rs` parity test covers all eight legacy tool definitions and
   execution results across OpenAI, Anthropic, and Gemini request/parse formats.
 
