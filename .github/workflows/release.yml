@@ -108,8 +108,8 @@ jobs:
           sudo apt-get update -qq
           # No --no-install-recommends: the cross libc headers ring's
           # C build needs (bits/libc-header-start.h) only arrive via
-          # the recommended libc6-dev-*-cross packages. The g++ cross
-          # package supplies libstdc++ for the ONNX Runtime prebuilt.
+          # the recommended libc6-dev-*-cross packages, and g++ supplies
+          # the cross libstdc++ needed by native dependencies.
           sudo apt-get install -y -qq ${{ matrix.target.apt }}
       - name: Android NDK r30 (what arm_build.sh defaults to)
         if: matrix.target.kind == 'android'

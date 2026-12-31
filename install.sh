@@ -256,11 +256,11 @@ case "$METHOD" in
             echo "install.sh: no prebuilt binary for this system (use --method source)" >&2
             exit 1
         fi
-        install_binary "${asset}${VARIANT_SLUG}"
+        install_binary "$asset"
         ;;
     auto)
         asset=$(detect_asset)
-        if [ -n "$asset" ] && install_binary "${asset}${VARIANT_SLUG}"; then
+        if [ -n "$asset" ] && install_binary "$asset"; then
             :
         else
             echo "no usable prebuilt binary here; building from source instead..." >&2
