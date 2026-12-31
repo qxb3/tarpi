@@ -102,7 +102,11 @@ beyond noise; active plugin hot paths precompute chains and avoid per-frame sche
 - `cargo test --manifest-path examples/plugins/Cargo.toml`: pass (9 example plugins + starter template).
 - Built-in server + plugin category E2E: pass (now automated in `tests/plugin_e2e.sh`).
 - Plugin repos `cargo test`: all five pass; install from GitHub URLs verified for git-sync and tool-call.
-- Performance baseline: `docs/plugins/BENCHMARKS.md`; release binary 21,607,232 bytes.
+- Performance baseline and pre-plugin comparison: `docs/plugins/BENCHMARKS.md`; release
+  binary 21,573,040 bytes vs pre-plugin `9809cf2` 19,159,224 bytes, startup +0.08 ms.
+  Automated gate: `scripts/plugin_bench.sh --check` runs in CI for zero/disabled/active
+  plugin budgets (fixture plugin built/installed in isolated XDG); pre-plugin comparison
+  verified with `TARPI_BASELINE_BIN`.
 
 ## Interactive CLI verification
 

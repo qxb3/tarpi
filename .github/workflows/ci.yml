@@ -34,6 +34,9 @@ jobs:
         run: |
           cargo test --workspace --locked
           cargo build --release --locked
+      - name: Plugin performance budgets
+        shell: bash
+        run: TARPI_BIN=target/release/tarpi scripts/plugin_bench.sh --check
 
   macos:
     name: macos test and build
