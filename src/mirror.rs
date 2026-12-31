@@ -694,6 +694,7 @@ pub fn merge_embeddings_bytes(
 /// right before a sync step replaces or deletes a local copy, because the
 /// chat screen may have saved the file since the listing was made. A file
 /// that cannot be read now counts as changed.
+#[cfg(test)]
 pub fn copy_unchanged(path: &Path, scanned: Option<&str>) -> bool {
     match std::fs::read(path) {
         Ok(bytes) => scanned.is_some_and(|h| h == hash_bytes(&bytes)),
@@ -704,6 +705,7 @@ pub fn copy_unchanged(path: &Path, scanned: Option<&str>) -> bool {
 
 /// Like [`copy_unchanged`], but when `clean_api` applies to `rel` the current
 /// bytes are cleaned the same way the listing hashed them.
+#[cfg(test)]
 pub fn copy_unchanged_for(path: &Path, rel: &str, scanned: Option<&str>, clean_api: bool) -> bool {
     match std::fs::read(path) {
         Ok(raw) => {
@@ -857,6 +859,7 @@ impl Scanner {
     /// Seed the metadata cache from a persisted scan (for example the Git
     /// sync state), so unchanged files need only a `stat`, not a full read and
     /// hash, on the next process start.
+    #[cfg(test)]
     pub fn seed_cache<I>(&mut self, entries: I)
     where
         I: IntoIterator<Item = (String, u64, u64, String)>,
@@ -870,15 +873,6 @@ impl Scanner {
     /// and folders written with a trailing `/` (everything below them).
     pub fn unreadable(&self) -> Vec<String> {
         self.skipped.clone()
-    }
-
-    /// Replace the selection of shared categories, dropping cached hashes
-    /// outside the new scope (Git item settings can change remotely).
-    pub fn set_scope(&mut self, scope: Scope) {
-        if self.scope != scope {
-            self.scope = scope;
-            self.cache.clear();
-        }
     }
 
     pub fn scan(&mut self) -> Vec<Entry> {

@@ -3,7 +3,7 @@
 //! under `--disable-plugins` and with a broken registry.
 
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent,
     MouseEventKind,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -13,12 +13,12 @@ use ratatui::Frame;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tarpi_plugin_host::{set_master_enabled, set_plugin_enabled, InstallOptions, ToggleOutcome};
-use tarpi_plugin_protocol::{Health, InstalledPlugin, PluginError};
+use tarpi_plugin_protocol::{Health, InstalledPlugin};
 
 use crate::app::App;
 use crate::input::Input;
 use crate::plugins::session::PluginSession;
-use crate::services::{Lane, Services, UiMsg};
+use crate::services::{Services, UiMsg};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
@@ -40,7 +40,6 @@ enum AddField {
 
 struct RowView {
     entry: InstalledPlugin,
-    health: Health,
     badge: String,
 }
 
@@ -145,7 +144,6 @@ impl PluginsScreen {
             }
             rows.push(RowView {
                 entry: entry.clone(),
-                health,
                 badge,
             });
         }
@@ -768,7 +766,7 @@ impl PluginsScreen {
                 }
                 KeyCode::Char('d') | KeyCode::Delete => self.start_remove(),
                 KeyCode::Char(' ') | KeyCode::Enter => self.toggle_selected(app),
-                KeyCode::Up | KeyCode::Char('k') => {
+                KeyCode::Up => {
                     if self.selected > 0 {
                         self.selected -= 1;
                     }
@@ -1148,6 +1146,7 @@ impl PluginsScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyModifiers;
 
     #[test]
     fn empty_screen_starts_normal_and_quits() {
@@ -1159,7 +1158,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let services = Arc::new(Services::new_at(crate::config::StorageRoot::for_root(dir.clone())).unwrap());
-        let mut s = PluginsScreen::new(services, &Input::default());
+        let s = PluginsScreen::new(services, &Input::default());
         assert!(!s.is_done());
         assert!(s.rows.is_empty());
         let _ = std::fs::remove_dir_all(&dir);

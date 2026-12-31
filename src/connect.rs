@@ -43,7 +43,7 @@
 
 use crate::config;
 use crate::mirror::{
-    clean_sync_bytes, copy_unchanged_for, hash_bytes, is_skipped, is_sync_cleaned_file,
+    clean_sync_bytes, hash_bytes, is_skipped, is_sync_cleaned_file,
     merge_sync_bytes, mtime_ms, now_ms, plan, to_fs, valid_path, write_atomic, Action, Entry,
     Manifest, Scanner, Scope, DEFAULT_PORT, PROTO,
 };

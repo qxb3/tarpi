@@ -287,6 +287,19 @@ impl Counter {
                     .acquire(crate::services::Lane::Prompt, &services.stats)
                     .await;
                 let res = match &job.backend.conn {
+                    Some(c) if c.kind == "plugin" => {
+                        let svc = services.clone();
+                        let c = c.clone();
+                        let text = job.payload.text.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            crate::plugins::backend::count_tokens_connection_sync(&svc, &c, &text)
+                        })
+                        .await
+                        {
+                            Ok(r) => r.map_err(|e| anyhow::anyhow!(e)),
+                            Err(e) => Err(anyhow::anyhow!("token count task failed: {e}")),
+                        }
+                    }
                     Some(c) => {
                         crate::conn::count_tokens_for(
                             &services.http,

@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
 use tarpi_plugin_protocol::{error_code, PluginError as ProtoError};
 
 use crate::app::App;
@@ -74,6 +73,7 @@ pub fn active_tool_specs(services: &Arc<crate::services::Services>) -> Vec<ToolS
         .collect()
 }
 
+#[cfg(test)]
 pub fn no_plugin_tools(services: &Arc<crate::services::Services>) -> bool {
     let Some(rt) = services.plugin_runtime() else {
         return true;
@@ -180,6 +180,10 @@ async fn start_worker_and_wait(
     let rt = services.plugin_runtime().ok_or_else(|| {
         ProtoError::new(error_code::UNAVAILABLE, "plugin runtime is not available")
     })?;
+    let _permit = services
+        .lanes
+        .acquire(crate::services::Lane::Tool, &services.stats)
+        .await;
     let handle = {
         let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
         g.runtime
@@ -311,16 +315,9 @@ fn error_result(call: &ToolCall, msg: impl Into<String>) -> ToolResult {
     }
 }
 
+#[cfg(test)]
 pub fn legacy_fallback_available(services: &Arc<crate::services::Services>) -> bool {
-    #[cfg(test)]
-    {
-        return no_plugin_tools(services);
-    }
-    #[cfg(not(test))]
-    {
-        let _ = services;
-        false
-    }
+    no_plugin_tools(services)
 }
 
 /// Execute one model tool call through the plugin worker lane.

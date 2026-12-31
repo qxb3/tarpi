@@ -46,24 +46,3 @@ pub fn call_service_blocking(
     )
 }
 
-pub fn discover_services(services: &Services) -> Vec<Value> {
-    let Some(rt) = services.plugin_runtime() else {
-        return Vec::new();
-    };
-    let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-    g.runtime
-        .services()
-        .into_iter()
-        .map(|(name, reg)| {
-            json!({
-                "name": name,
-                "methods": reg.methods.iter().map(|m| json!({
-                    "name": m.name,
-                    "description": m.description,
-                    "request_schema": m.request_schema,
-                    "response_schema": m.response_schema,
-                })).collect::<Vec<_>>(),
-            })
-        })
-        .collect()
-}

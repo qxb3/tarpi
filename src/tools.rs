@@ -11,13 +11,9 @@
 //! `tools.max_result_chars`. All built-in tools but `ask` are read-only;
 //! `ask` is answered by the user in the chat UI before its result is sent.
 
-use crate::character::Character;
-use crate::chat;
-use crate::lorebook::Lorebook;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
-use std::cell::OnceCell;
 use std::fmt;
 use uuid::Uuid;
 
@@ -1233,6 +1229,9 @@ pub fn response_object(content: &str, is_error: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::character::Character;
+    use crate::chat;
+    use crate::lorebook::Lorebook;
 
     fn ctx<'a>(ch: &'a Character, history: &'a [chat::Message], user: &'a str) -> ToolContext<'a> {
         ToolContext::new(user, ch, history)

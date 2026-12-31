@@ -5,15 +5,14 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use tarpi_plugin_host::{InstallKind, LoadOptions, PluginRuntime, ToggleOutcome};
+use tarpi_plugin_host::{LoadOptions, PluginRuntime, ToggleOutcome};
 use tarpi_plugin_protocol::{
-    HookOutcome, OperationResult, PluginError, PluginEvent, PluginRegistry, SurfaceRequest,
-    SurfaceResponse,
+    OperationResult, PluginError, PluginEvent, PluginRegistry,
 };
 
 use crate::app::App;
 use crate::plugins::adapter::{AppBridge, HostCommand, HostEffect};
-use crate::plugins::operations::{execute_operation, OperationRegistry};
+use crate::plugins::operations::execute_operation;
 use crate::plugins::settings::PluginSettingsStore;
 use crate::services::UiMsg;
 
@@ -25,11 +24,9 @@ pub struct ServiceRequest {
 }
 
 pub struct PluginSession {
-    pub services: Arc<crate::services::Services>,
     pub bridge: Arc<AppBridge>,
     pub runtime: PluginRuntime,
     pub settings: Arc<PluginSettingsStore>,
-    pub registry: OperationRegistry,
     pub redraw_requested: bool,
     pub pending_services: Vec<ServiceRequest>,
     pub notices: Vec<(String, bool)>,
@@ -37,8 +34,6 @@ pub struct PluginSession {
     pub pending_screen: Option<(String, String)>,
     pub pending_modal: Option<(String, String)>,
     last_tick: Instant,
-    started_ms: Instant,
-    last_runtime_registry: Option<(u64, bool)>,
     started: bool,
 }
 
@@ -49,7 +44,7 @@ impl PluginSession {
     ) -> Self {
         let plugins_dir = services.plugins.dir().to_path_buf();
         let settings = Arc::new(PluginSettingsStore::new(plugins_dir.clone()));
-        let bridge = Arc::new(AppBridge::new(plugins_dir.clone(), settings.clone()));
+        let bridge = Arc::new(AppBridge::new(settings.clone()));
         if let Some(tx) = inbox {
             bridge.set_inbox(tx);
         }
@@ -91,11 +86,9 @@ impl PluginSession {
         let runtime = PluginRuntime::load(&plugins_dir, &registry, bridge.clone(), &opts);
         bridge.update_schemas(runtime.all_settings_schemas());
         let mut session = Self {
-            services,
             bridge,
             runtime,
             settings,
-            registry: OperationRegistry::new(),
             redraw_requested: false,
             pending_services: Vec::new(),
             notices: Vec::new(),
@@ -103,8 +96,6 @@ impl PluginSession {
             pending_screen: None,
             pending_modal: None,
             last_tick: Instant::now(),
-            started_ms: Instant::now(),
-            last_runtime_registry: None,
             started: false,
         };
         if gate_disabled {
@@ -123,13 +114,6 @@ impl PluginSession {
     pub fn set_mode(&mut self, mode: &str, surface: Option<&str>, headless: bool) {
         self.runtime.set_context_mode(mode, surface, headless);
         self.bridge.set_headless(headless);
-    }
-
-    pub fn gate_reason(&self) -> Option<String> {
-        self.services
-            .plugins
-            .gate_reason()
-            .or_else(|| self.runtime.gate_reason().map(str::to_string))
     }
 
     pub fn startup(&mut self, app: &mut App) {
@@ -189,16 +173,6 @@ impl PluginSession {
         let result = self.runtime.run_hook(hook, payload, &ctx);
         self.drain_commands(app);
         result
-    }
-
-    /// Run a hook without an App snapshot (startup/background contexts).
-    pub fn run_hook_plain(
-        &mut self,
-        hook: &str,
-        payload: Value,
-        ctx: &tarpi_plugin_protocol::CallContext,
-    ) -> tarpi_plugin_host::HookResult {
-        self.runtime.run_hook(hook, payload, ctx)
     }
 
     fn sync_context(&mut self, app: &App) {
@@ -494,28 +468,6 @@ impl PluginSession {
         removed
     }
 
-    pub fn touch_registry(&mut self, registry: &PluginRegistry, kind: Option<InstallKind>) {
-        let key = (
-            registry.plugins.len() as u64,
-            registry.enabled,
-        );
-        let _ = (kind, key, self.last_runtime_registry);
-        self.last_runtime_registry = Some(key);
-    }
-
-    pub fn snapshot_current_plugin_state(&self) -> Map<String, Value> {
-        let mut map = Map::new();
-        map.insert(
-            "plugins".into(),
-            json!({
-                "active": self.runtime.active_plugin_count(),
-                "faulted": self.runtime.faulted_count(),
-                "gate": self.gate_reason(),
-            }),
-        );
-        map
-    }
-
     /// Dispatch a registered plugin command (slash command provider).
     pub fn run_plugin_command(
         &mut self,
@@ -540,16 +492,6 @@ impl PluginSession {
         decision
     }
 
-    pub fn run_surface(&mut self, plugin_id: &str, request: SurfaceRequest) -> Result<SurfaceResponse, PluginError> {
-        self.runtime.dispatch_surface(plugin_id, request)
-    }
-
-    pub fn hook_result_changed(hr: &tarpi_plugin_host::HookResult) -> Option<&Value> {
-        match &hr.outcome {
-            HookOutcome::Changed { payload } | HookOutcome::Replace { payload } => Some(payload),
-            _ => None,
-        }
-    }
 }
 
 pub fn active_surface(app: &App) -> Option<String> {
@@ -669,19 +611,6 @@ pub fn publish_app_snapshot(bridge: &AppBridge, app: &App, runtime: &PluginRunti
     );
     bridge.publish_snapshot(map);
 }
-
-/// Helper for App-side hooks: clone the shared session Arc, run a hook, and
-/// convert a cancellation/error to a status message.
-pub fn with_session<R>(services: &Arc<crate::services::Services>, f: impl FnOnce(&mut PluginSession) -> R) -> Option<R> {
-    let rt = services.plugin_runtime()?;
-    let mut guard = rt.lock().unwrap_or_else(|e| e.into_inner());
-    Some(f(&mut guard))
-}
-
-pub fn hook_payload_cancel(payload: &Value) -> Option<String> {
-    payload.get("fixture_cancel").and_then(|v| v.as_str()).map(str::to_string)
-}
-
 
 #[cfg(test)]
 mod tests {

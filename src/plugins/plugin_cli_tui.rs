@@ -6,10 +6,9 @@
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind};
 use futures_util::StreamExt;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
-use tarpi_plugin_protocol::SurfaceRequest;
 
 use crate::character::Character;
 use crate::chat::ChatState;
@@ -64,7 +63,6 @@ pub async fn run(
         loop {
             poll_pending(&services, &mut screen, &mut modals);
             // Draw frame.
-            let mut redraw = false;
             term.draw(|f| {
                 let area = f.area();
                 f.render_widget(ratatui::widgets::Clear, area);
@@ -85,16 +83,10 @@ pub async fn run(
                     } else {
                         screen.on_tick();
                     }
-                    redraw = true;
                 }
                 ev = events.next() => {
                     match ev {
                         Some(Ok(ev)) => {
-                            match &ev {
-                                Event::Resize(..) => redraw = true,
-                                Event::Key(KeyEvent { kind: KeyEventKind::Release, .. }) => {}
-                                _ => {}
-                            }
                             if let Some(m) = modals.last_mut() {
                                 m.on_event(ev.clone(), &mut app);
                                 if m.is_done() {
@@ -122,14 +114,12 @@ pub async fn run(
                                 }
                             }
                             poll_pending(&services, &mut screen, &mut modals);
-                            redraw = true;
                         }
                         Some(Err(e)) => return Err(format!("terminal input: {e}")),
                         None => break,
                     }
                 }
             }
-            let _ = redraw;
         }
         Ok(())
     }
@@ -211,15 +201,6 @@ fn poll_pending(
             true,
             fullscreen,
         ));
-    }
-}
-
-pub fn handle_outcome_sync(outcome: CliOutcome) -> Result<i32, String> {
-    match outcome {
-        CliOutcome::Exit(code) => Ok(code),
-        CliOutcome::Interactive { .. } => {
-            Err("interactive plugin command requires a host TUI session".into())
-        }
     }
 }
 

@@ -1,11 +1,9 @@
 //! Embedding provider SPI host side: dynamic availability, provider identity,
 //! and worker ops (`validate`, `resolve`, `embed`).
 
-use serde_json::{json, Value};
-use std::sync::Arc;
+use serde_json::Value;
 use tarpi_plugin_protocol::{
-    error_code, EmbedBatchRequest, EmbedBatchResponse, EmbedResolveRequest, EmbedResolveResponse,
-    EmbedText, EmbedValidateRequest, EmbedValidateResponse, PluginError,
+    EmbedBatchRequest, EmbedBatchResponse, EmbedResolveRequest, EmbedResolveResponse, EmbedText,
 };
 
 use crate::embeddings::{ConnectionKind, OnnxDevice, OnnxRuntime};
@@ -14,7 +12,6 @@ use crate::services::Services;
 #[derive(Clone, Debug)]
 pub struct ProviderHandle {
     pub plugin_id: String,
-    pub kind: String,
     pub runtime: String,
     pub provider_identity: String,
     pub model_identity: String,
@@ -37,14 +34,6 @@ pub fn runtime_wire(rt: OnnxRuntime) -> &'static str {
     }
 }
 
-pub fn runtime_from_wire(s: &str) -> Option<OnnxRuntime> {
-    match s {
-        "tract" => Some(OnnxRuntime::Tract),
-        "ort" => Some(OnnxRuntime::Ort),
-        _ => None,
-    }
-}
-
 pub fn provider_hint(kind: ConnectionKind, runtime: OnnxRuntime) -> &'static str {
     match (kind, runtime) {
         (ConnectionKind::LocalOnnx, OnnxRuntime::Tract) => "dev.qxb3.tarpi-tract-embed",
@@ -60,7 +49,6 @@ pub struct ActiveProvider {
     pub plugin_version: String,
     pub kind: String,
     pub runtime: String,
-    pub label: String,
     pub implementation: String,
     pub capabilities: tarpi_plugin_protocol::EmbeddingProviderCapabilities,
 }
@@ -87,7 +75,6 @@ pub fn active_providers(services: &Services) -> Vec<ActiveProvider> {
                 plugin_version: slot.entry.version.clone(),
                 kind: reg.kind,
                 runtime: reg.runtime,
-                label: reg.label,
                 implementation: reg.implementation,
                 capabilities: reg.capabilities,
             });
@@ -203,34 +190,6 @@ fn device_wire(d: OnnxDevice) -> &'static str {
     }
 }
 
-pub async fn validate_async(
-    services: &Services,
-    c: &crate::embeddings::EmbeddingConnection,
-) -> Result<(usize, u64, String), String> {
-    let provider = find_provider(services, c.kind, Some(c.runtime))
-        .ok_or_else(|| missing_reason(services, c).unwrap_or_else(|| "embedding provider missing".into()))?;
-    let req = EmbedValidateRequest {
-        model_path: c.model_path.clone(),
-        runtime: if c.kind == ConnectionKind::LocalOnnx {
-            runtime_wire(c.runtime).to_string()
-        } else {
-            String::new()
-        },
-        device: device_wire(c.onnx_device).to_string(),
-    };
-    let val = call_worker(
-        services,
-        &provider.plugin_id,
-        "embedding.validate",
-        serde_json::to_value(req).unwrap_or(Value::Null),
-        30_000,
-    )
-    .await?;
-    let resp: EmbedValidateResponse =
-        serde_json::from_value(val).map_err(|e| format!("embedding validate reply: {e}"))?;
-    Ok((resp.dims, resp.size, resp.model_identity))
-}
-
 pub async fn resolve_async(
     services: &Services,
     c: &crate::embeddings::EmbeddingConnection,
@@ -272,7 +231,6 @@ pub async fn resolve_async(
     let identity = provider.identity();
     Ok(ProviderHandle {
         plugin_id: provider.plugin_id,
-        kind: provider.kind,
         runtime: provider.runtime,
         provider_identity: identity,
         model_identity: resp.model_identity,
@@ -308,27 +266,4 @@ pub async fn embed_async(
     let resp: EmbedBatchResponse =
         serde_json::from_value(val).map_err(|e| format!("embedding embed reply: {e}"))?;
     Ok(resp.vectors)
-}
-
-/// Availability summary used by `/embedding` and operations.
-pub fn describe_providers(services: &Services) -> Value {
-    let providers: Vec<Value> = active_providers(services)
-        .into_iter()
-        .map(|p| {
-            json!({
-                "plugin_id": p.plugin_id,
-                "kind": p.kind,
-                "runtime": p.runtime,
-                "label": p.label,
-                "implementation": p.implementation,
-                "identity": p.identity(),
-                "capabilities": p.capabilities,
-            })
-        })
-        .collect();
-    json!({"builtin": ["api"], "providers": providers})
-}
-
-pub fn ensure_provider_error(_e: PluginError) -> String {
-    _e.message
 }

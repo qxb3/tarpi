@@ -24,11 +24,9 @@ pub mod ui;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use tarpi_plugin_host::{
-    install_plugin, InstallOptions, InstallOutcome, LogStore,
-};
+use tarpi_plugin_host::{install_plugin, InstallOptions, InstallOutcome};
 use tarpi_plugin_protocol::{PluginError, PluginEvent, PluginRegistry};
 
 static FLAG_DISABLED: AtomicBool = AtomicBool::new(false);
@@ -78,14 +76,6 @@ pub fn set_flag_disabled(flag: bool) {
     }
 }
 
-pub fn init_gates(flag: bool) {
-    FLAG_DISABLED.store(flag, Ordering::SeqCst);
-    let env = std::env::var("TARPI_DISABLE_PLUGINS")
-        .map(|v| env_truthy(&v))
-        .unwrap_or(false);
-    ENV_DISABLED.store(env, Ordering::SeqCst);
-}
-
 pub fn flag_disabled() -> bool {
     FLAG_DISABLED.load(Ordering::SeqCst)
 }
@@ -99,31 +89,16 @@ pub fn process_disabled() -> bool {
     flag_disabled() || env_disabled()
 }
 
-pub fn process_gate_reason() -> Option<String> {
-    if flag_disabled() {
-        Some("all plugins disabled by --disable-plugins".to_string())
-    } else if env_disabled() {
-        Some("all plugins disabled by TARPI_DISABLE_PLUGINS".to_string())
-    } else {
-        None
-    }
-}
-
 /// Messages posted from plugin build jobs, plugin threads, and callbacks into
 /// the single UI inbox.
 #[derive(Debug)]
 pub enum PluginUiMsg {
     BuildProgress { label: String },
     BuildDone { result: Result<InstallOutcome, String> },
-    Notice { message: String, error: bool },
     Redraw,
     Event(PluginEvent),
     ServiceDone {
         request_id: String,
-        result: Result<serde_json::Value, String>,
-    },
-    WorkerDone {
-        token: u64,
         result: Result<serde_json::Value, String>,
     },
 }
@@ -135,7 +110,6 @@ pub struct PluginManager {
     flag: bool,
     env: bool,
     debug: bool,
-    registry_error: Mutex<Option<String>>,
 }
 
 impl PluginManager {
@@ -148,7 +122,6 @@ impl PluginManager {
             flag: flag_disabled(),
             env: env_disabled(),
             debug: std::env::var("TARPI_PLUGIN_DEBUG").is_ok(),
-            registry_error: Mutex::new(None),
         })
     }
 
@@ -176,38 +149,10 @@ impl PluginManager {
         self.debug
     }
 
-    /// Read the registry, retaining the last malformed error for `/plugins`.
-    /// A malformed registry fails closed; it is never rewritten here.
+    /// Read the registry. A malformed registry fails closed; it is never
+    /// rewritten here and `/plugins` reports the parse error.
     pub fn load_registry(&self) -> Result<PluginRegistry, PluginError> {
-        match tarpi_plugin_host::load_registry(&self.dir) {
-            Ok(r) => {
-                *self.registry_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                Ok(r)
-            }
-            Err(e) => {
-                *self.registry_error.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(e.message.clone());
-                Err(e)
-            }
-        }
-    }
-
-    pub fn registry_error(&self) -> Option<String> {
-        self.registry_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    pub fn master_enabled(&self) -> Result<bool, PluginError> {
-        Ok(self.load_registry()?.enabled)
-    }
-
-    pub fn list_with_health(
-        &self,
-    ) -> Result<Vec<(tarpi_plugin_protocol::InstalledPlugin, tarpi_plugin_protocol::Health)>, PluginError>
-    {
-        tarpi_plugin_host::list_with_health(&self.dir)
+        tarpi_plugin_host::load_registry(&self.dir)
     }
 
     pub fn install_blocking(
@@ -297,14 +242,6 @@ pub fn plugins_data_dir(plugins_dir: &Path, plugin_id: &str) -> PathBuf {
             .collect()
     };
     plugins_dir.join("data").join(safe)
-}
-
-/// Shared log store accessor for diagnostics (used by `/plugins`).
-pub fn log_store(plugins_dir: &Path, debug: bool) -> Arc<LogStore> {
-    Arc::new(LogStore::new(
-        Some(plugins_dir.join("cache").join("logs")),
-        debug,
-    ))
 }
 
 #[cfg(test)]

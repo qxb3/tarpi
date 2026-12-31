@@ -7,7 +7,7 @@ use std::time::Duration;
 use tarpi_plugin_protocol::{
     error_code, BackendCountTokensRequest, BackendCountTokensResponse, BackendListModelsRequest,
     BackendProbeRequest, BackendStreamBatch, BackendStreamNextRequest, BackendStreamOpenRequest,
-    BackendStreamOpenResponse, BackendStreamTokenRequest, EmbeddingProviderRegistration, GenEvent,
+    BackendStreamOpenResponse, GenEvent,
     GenerationBackendRegistration, ModelEntry, PluginError as ProtoError,
 };
 
@@ -146,7 +146,7 @@ impl Drop for StreamCleanup {
         if !self.active {
             return;
         }
-        let services = self.services.clone();
+        let _services = self.services.clone();
         let svc = self.services.clone();
         let plugin_id = self.plugin_id.clone();
         let token = self.token.clone();
@@ -195,7 +195,7 @@ pub async fn run_plugin_backend_stream(
             .await;
         return;
     }
-    let (plugin_id, reg) = match provider_for(&services, &backend) {
+    let (plugin_id, _reg) = match provider_for(&services, &backend) {
         Ok(p) => p,
         Err(e) => {
             let _ = tx.send((job_id, CoreGenEvent::Error(e))).await;
@@ -347,11 +347,9 @@ pub async fn run_plugin_backend_stream(
     }
 }
 
-/// Probe a plugin connection (used by operations and `/api` integration).
-pub fn probe_connection_sync(
-    services: &Services,
+fn plugin_connection_parts(
     conn: &crate::conn::Connection,
-) -> Result<Value, String> {
+) -> Result<(String, Value), String> {
     if conn.kind != "plugin" {
         return Err("not a plugin connection".into());
     }
@@ -368,5 +366,24 @@ pub fn probe_connection_sync(
     if !conn.api_key.is_empty() {
         settings.insert("api_key".into(), Value::String(conn.api_key.clone()));
     }
-    probe_sync(services, &backend, Value::Object(settings))
+    Ok((backend, Value::Object(settings)))
+}
+
+/// Probe a plugin connection (used by operations and `/api` integration).
+pub fn probe_connection_sync(
+    services: &Services,
+    conn: &crate::conn::Connection,
+) -> Result<Value, String> {
+    let (backend, settings) = plugin_connection_parts(conn)?;
+    probe_sync(services, &backend, settings)
+}
+
+/// Count tokens for a plugin connection through its backend provider.
+pub fn count_tokens_connection_sync(
+    services: &Services,
+    conn: &crate::conn::Connection,
+    text: &str,
+) -> Result<usize, String> {
+    let (backend, settings) = plugin_connection_parts(conn)?;
+    count_tokens_sync(services, &backend, settings, text)
 }

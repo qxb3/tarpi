@@ -34,7 +34,6 @@ pub struct PluginUiState {
     pub cursor: Option<CursorRequest>,
     pub slot_rects: HashMap<String, PRect>,
     pub layer_rects: Vec<(String, String, PRect)>,
-    pub focused_plugin: Option<(String, String)>,
 }
 
 pub fn ra_to_p(r: RRect) -> PRect {
@@ -138,7 +137,7 @@ pub fn apply_ops(
     clip: RRect,
     ops: &[SurfaceOp],
 ) -> (Vec<HitRegion>, Option<CursorRequest>) {
-    let mut hits = Vec::new();
+    let hits = Vec::new();
     let mut cursor = None;
     let buf = frame.buffer_mut();
     let screen = buf.area;

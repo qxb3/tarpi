@@ -11,7 +11,7 @@ use tarpi_plugin_protocol::{
     error_code, CommitOutcome, Entry, FetchedBlob, PluginError, PreparedProvider, ProviderStatus,
     RemoteHead, SyncOpenRequest, SyncPrepRequest, SyncSession,
 };
-use tarpi_sync_core::{Action, EngineState, Scope, ITEM_SETTINGS_FILE};
+use tarpi_sync_core::{Action, EngineState, Scope};
 
 use crate::config::FileConfig;
 use crate::services::Services;
@@ -64,7 +64,6 @@ struct Opened {
     scope: Scope,
     warnings: Vec<String>,
     workspace_key: String,
-    paths: BTreeMap<String, String>,
     config: Value,
 }
 
@@ -234,7 +233,6 @@ fn open_provider(
         scope: scope_hint.cloned().unwrap_or_default(),
         warnings,
         workspace_key: prep.workspace_key.clone(),
-        paths: paths_for_open(&local, &root, &prep.workspace_key),
         config,
     })
 }
@@ -260,10 +258,6 @@ fn close_provider(services: &Services, opened: &Opened) {
     );
 }
 
-fn scope_hook_payload(scope: &Scope) -> Value {
-    json!({"scope": scope.all_names(), "categories": scope.plugin_categories()})
-}
-
 fn sync_hook(services: &Services, hook: &str, payload: Value) -> tarpi_plugin_protocol::HookOutcome {
     let Some(rt) = services.plugin_runtime() else {
         return tarpi_plugin_protocol::HookOutcome::Pass;
@@ -282,7 +276,6 @@ fn sync_hook(services: &Services, hook: &str, payload: Value) -> tarpi_plugin_pr
 #[derive(Clone, Debug)]
 struct CategoryRoot {
     plugin_id: String,
-    item: String,
     category: String,
     root: PathBuf,
     remote_prefix: String,
@@ -298,7 +291,7 @@ fn category_roots(services: &Services, scope: &Scope) -> Vec<CategoryRoot> {
     let plugins_dir = services.plugins.dir().to_path_buf();
     let g = rt.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::new();
-    for (item, idx, reg) in g.runtime.sync_categories() {
+    for (_item, idx, reg) in g.runtime.sync_categories() {
         let Some(slot) = g.runtime.slot_at(idx) else { continue };
         if !scope.x.get(&slot.entry.id).and_then(|m| m.get(&reg.category)).copied().unwrap_or(false) {
             continue;
@@ -320,7 +313,6 @@ fn category_roots(services: &Services, scope: &Scope) -> Vec<CategoryRoot> {
         };
         out.push(CategoryRoot {
             plugin_id: slot.entry.id.clone(),
-            item,
             category: reg.category.clone(),
             root,
             remote_prefix,
@@ -624,7 +616,7 @@ fn fetch_remote(
 }
 
 fn scope_from_provider(
-    services: &Services,
+    _services: &Services,
     names: &[String],
     known_categories: &HashSet<(String, String)>,
 ) -> (Scope, Vec<String>) {
@@ -690,7 +682,7 @@ pub fn sync_round(
     let root = data_root_override
         .map(Path::to_path_buf)
         .unwrap_or_else(|| data_root(services));
-    let local = local_dir(services)?;
+    let _local = local_dir(services)?;
     let mut state = EngineState::load(&opened.state_dir);
     if state.base.is_empty() {
         // Legacy `.sync-state.json` base fallback.
@@ -1370,7 +1362,6 @@ pub fn prepare_connect_copy(
 
 /// Simple background session handle for a plugin provider.
 pub struct PluginSyncSession {
-    pub provider: String,
     task: tokio::task::AbortHandle,
 }
 
@@ -1429,19 +1420,7 @@ pub async fn start_background(
             }
         })
         .ok_or_else(|| anyhow::anyhow!("background sync requires a tokio runtime"))?;
-    Ok(Some(PluginSyncSession {
-        provider: provider_id.to_string(),
-        task: handle,
-    }))
-}
-
-/// Read the legacy `sync.git` section as a JSON value for compatibility
-/// checks (no validation here; the plugin owns it).
-pub fn provider_configured(cfg: &FileConfig, provider_id: &str) -> bool {
-    cfg.sync()
-        .provider_config(provider_id)
-        .map(|v| !v.is_null())
-        .unwrap_or(false)
+    Ok(Some(PluginSyncSession { task: handle }))
 }
 
 /// Apply a `connect --use <id>` copy's scope to the shared/local storage
@@ -1453,19 +1432,6 @@ pub fn apply_connect_scope(services: &Arc<Services>, scope_names: &[String]) {
     crate::config::set_config_shared(scope.config);
     crate::config::set_command_hist_shared(scope.command_hist);
     services.set_root(crate::config::storage_root());
-}
-
-/// Category items advertised by this process (`serve` optional extension).
-pub fn advertised_categories(services: &Services) -> Vec<String> {
-    let Some(rt) = services.plugin_runtime() else {
-        return Vec::new();
-    };
-    let g = rt.lock().unwrap_or_else(|e| e.into_inner());
-    g.runtime
-        .sync_categories()
-        .into_iter()
-        .map(|(name, _, _)| name)
-        .collect()
 }
 
 // ---------------------------------------------------------------- category server/client helpers

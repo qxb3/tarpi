@@ -9,11 +9,6 @@ use tarpi_plugin_protocol::{HookOutcome, InputDecision, InputEvent};
 
 use crate::app::App;
 
-pub struct SessionGuard<'a> {
-    services: std::sync::Arc<crate::services::Services>,
-    _marker: std::marker::PhantomData<&'a mut ()>,
-}
-
 enum SubmitFilter {
     Continue(String),
     Cancel(String),
@@ -501,7 +496,7 @@ pub fn terminal_to_protocol(ev: &Event) -> Option<InputEvent> {
     match ev {
         Event::Key(k) => {
             let code = match k.code {
-                KeyCode::Char(c) => "Char".to_string(),
+                KeyCode::Char(_c) => "Char".to_string(),
                 KeyCode::Enter => "Enter".into(),
                 KeyCode::Esc => "Esc".into(),
                 KeyCode::Tab => "Tab".into(),
@@ -677,12 +672,6 @@ pub fn protocol_to_terminal(ev: &InputEvent) -> Option<Event> {
             Event::FocusLost
         }),
     }
-}
-
-#[allow(dead_code)]
-pub fn noop_guard(app: &App) -> Option<SessionGuard<'_>> {
-    let _ = app;
-    None
 }
 
 // ------------------------------------------------ generation/prompt hooks

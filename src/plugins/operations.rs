@@ -5,11 +5,9 @@
 
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::path::Path;
 use tarpi_plugin_host::PluginRuntime;
 use tarpi_plugin_protocol::{
-    error_code, operation_schema, operation_spec, HookOutcome, InstalledPlugin, OperationResult,
-    OperationSpec, PluginError, OPERATION_SPECS,
+    error_code, HookOutcome, OperationResult, PluginError, OPERATION_SPECS,
 };
 
 use crate::app::App;
@@ -18,11 +16,6 @@ use crate::plugins::session::publish_app_snapshot;
 
 #[derive(Clone, Debug)]
 pub struct OperationDef {
-    pub name: String,
-    pub domain: String,
-    pub mutating: bool,
-    pub description: String,
-    pub schema: Value,
     pub builtin: bool,
 }
 
@@ -42,14 +35,7 @@ impl OperationRegistry {
         for spec in OPERATION_SPECS {
             defs.insert(
                 spec.name.to_string(),
-                OperationDef {
-                    name: spec.name.to_string(),
-                    domain: spec.domain.to_string(),
-                    mutating: spec.mutating,
-                    description: spec.description.to_string(),
-                    schema: operation_schema(spec),
-                    builtin: true,
-                },
+                OperationDef { builtin: true },
             );
         }
         Self { defs }
@@ -57,22 +43,6 @@ impl OperationRegistry {
 
     pub fn get(&self, name: &str) -> Option<&OperationDef> {
         self.defs.get(name)
-    }
-
-    pub fn list(&self) -> Vec<&OperationDef> {
-        let mut v: Vec<&OperationDef> = self.defs.values().collect();
-        v.sort_by(|a, b| a.name.cmp(&b.name));
-        v
-    }
-
-    pub fn names(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.defs.keys().cloned().collect();
-        v.sort();
-        v
-    }
-
-    pub fn builtin_count(&self) -> usize {
-        self.defs.len()
     }
 
     /// Validate an operation input shape. Hooks cannot bypass this: their
@@ -235,7 +205,7 @@ fn validate_builtin_input(name: &str, input: &Value) -> Result<Value, PluginErro
         }
         "config.write" | "formatting.write" | "keybind.write" | "theme.write"
         | "embedding.config.write" | "connection.create" | "connection.update"
-        | "lore.create" | "lore.update" | "greeting.add" => {
+        | "greeting.add" => {
             if obj.is_empty() {
                 return Err(invalid(format!("{name} requires a non-empty object")));
             }
@@ -1295,7 +1265,7 @@ fn apply_builtin(
         }
         "embedding.config.read" => {
             let root = app.runtime.services.root();
-            let mut cfg = crate::embeddings::load_config_in(&root);
+            let cfg = crate::embeddings::load_config_in(&root);
             Ok(json!({"config": serde_json::to_value(&cfg).unwrap_or(Value::Null)}))
         }
         "embedding.config.write" => {
@@ -1650,25 +1620,20 @@ pub fn batch_completion_for(
     })
 }
 
-#[allow(dead_code)]
-fn _plugin_spec_unused(_s: &OperationSpec, _p: &InstalledPlugin, _path: &Path) {}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tarpi_plugin_protocol::operation_schema;
 
     #[test]
     fn every_builtin_operation_is_registered_and_has_before_after_hooks() {
         let reg = OperationRegistry::new();
-        assert_eq!(reg.builtin_count(), OPERATION_SPECS.len());
+        assert_eq!(reg.defs.len(), OPERATION_SPECS.len());
         for spec in OPERATION_SPECS {
             let def = reg.get(spec.name).expect("catalog operation registered");
-            assert_eq!(def.name, spec.name);
-            assert_eq!(def.domain, spec.domain);
-            assert_eq!(def.mutating, spec.mutating);
+            assert!(def.builtin);
             assert!(!spec.description.is_empty());
-            assert!(def.schema.is_object());
+            assert!(operation_schema(spec).is_object());
             let (before, after) = operation_hook_names(spec.name);
             assert_eq!(before, format!("operation.{}.before", spec.name));
             assert_eq!(after, format!("operation.{}.after", spec.name));

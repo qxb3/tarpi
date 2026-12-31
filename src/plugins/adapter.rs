@@ -4,7 +4,6 @@
 
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tarpi_plugin_host::HostBridge;
@@ -63,7 +62,6 @@ pub(crate) enum HostCommand {
 }
 
 pub(crate) struct AppBridge {
-    pub plugins_dir: PathBuf,
     pub settings: Arc<PluginSettingsStore>,
     commands: Mutex<Vec<HostCommand>>,
     schemas: RwLock<HashMap<String, SettingsSchema>>,
@@ -75,9 +73,8 @@ pub(crate) struct AppBridge {
 }
 
 impl AppBridge {
-    pub fn new(plugins_dir: PathBuf, settings: Arc<PluginSettingsStore>) -> Self {
+    pub fn new(settings: Arc<PluginSettingsStore>) -> Self {
         Self {
-            plugins_dir,
             settings,
             commands: Mutex::new(Vec::new()),
             schemas: RwLock::new(HashMap::new()),
@@ -501,6 +498,7 @@ impl HostBridge for AppBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn bridge() -> (Arc<AppBridge>, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
@@ -514,7 +512,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let settings = Arc::new(PluginSettingsStore::new(dir.clone()));
-        (Arc::new(AppBridge::new(dir.clone(), settings)), dir)
+        (Arc::new(AppBridge::new(settings)), dir)
     }
 
     #[test]

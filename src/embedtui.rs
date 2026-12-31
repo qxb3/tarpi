@@ -164,6 +164,7 @@ struct Tui {
 }
 
 impl Tui {
+    #[cfg(test)]
     fn new(cfg: &Input, root: &crate::config::StorageRoot) -> Tui {
         Self::build(
             cfg,
@@ -2680,30 +2681,6 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    impl Tui {
-        fn reversed_rows_for_test(&self) -> Vec<String> {
-            let backend = ratatui::backend::TestBackend::new(120, 40);
-            let mut term = ratatui::Terminal::new(backend).unwrap();
-            term.draw(|f| {
-                let mut t = Tui::with_config(&Input::default(), self.emb.clone());
-                t.modal = self.modal;
-                t.cur = self.cur;
-                t.rebuild_rows();
-                draw(f, &mut t);
-            })
-            .unwrap();
-            let buf = term.backend().buffer();
-            (0..40)
-                .filter(|&y| (0..120).any(|x| buf[(x, y)].modifier.contains(Modifier::REVERSED)))
-                .map(|y| {
-                    (0..120)
-                        .map(|x| buf[(x, y)].symbol().to_string())
-                        .collect::<String>()
-                })
-                .collect()
-        }
-    }
-
     fn screen_text_size(t: &mut Tui, w: u16, h: u16) -> String {
         let backend = ratatui::backend::TestBackend::new(w, h);
         let mut term = ratatui::Terminal::new(backend).unwrap();
@@ -3504,125 +3481,6 @@ mod tests {
         let _ = t.unique_name("Local");
     }
 
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    fn write_onnx_ui_fixture() -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tarpi-embedtui-onnx-{}", uuid::Uuid::new_v4()));
-        let files: [(&str, &[u8]); 4] = [
-            (
-                "onnx/model.onnx",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/onnx/model.onnx"
-                )),
-            ),
-            (
-                "tokenizer.json",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/tokenizer.json"
-                )),
-            ),
-            (
-                "config.json",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/config.json"
-                )),
-            ),
-            (
-                "1_Pooling/config.json",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/1_Pooling/config.json"
-                )),
-            ),
-        ];
-        for (rel, bytes) in files {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, bytes).unwrap();
-        }
-        dir
-    }
-
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    #[test]
-    fn local_onnx_connection_shows_status_and_is_selectable_from_kind_picker() {
-        let dir = write_onnx_ui_fixture();
-        let path = dir.to_string_lossy().into_owned();
-        let mut c = conn("c1", "ONNX", ConnectionKind::LocalOnnx);
-        c.model_path = path.clone();
-        let mut t = open_with(vec![c]);
-        t.on_key(key(KeyCode::Char('e')));
-        let text = screen_text(&mut t);
-        assert!(text.contains("Edit connection · ONNX"), "{text}");
-        assert!(text.contains("ready · 8 dims"), "{text}");
-        // Modal fields: Name, Model file, Runtime, Device, Status.
-        t.on_key(key(KeyCode::Down));
-        t.on_key(key(KeyCode::Down));
-        assert_eq!(t.modal, Modal::EditConnection { sel: 2 });
-        let text = screen_text(&mut t);
-        let initial_runtime = OnnxRuntime::default();
-        assert!(
-            text.contains("Runtime") && text.contains(initial_runtime.label()),
-            "{text}"
-        );
-        if cfg!(all(feature = "tract", feature = "onnx")) {
-            t.on_key(key(KeyCode::Right));
-            assert_eq!(t.emb.connections[0].runtime, OnnxRuntime::Ort);
-            let text = screen_text(&mut t);
-            assert!(text.contains("‹ ONNX Runtime ›"), "{text}");
-            t.on_key(key(KeyCode::Enter));
-            assert_eq!(t.emb.connections[0].runtime, OnnxRuntime::Tract);
-        } else {
-            t.on_key(key(KeyCode::Right));
-            assert_eq!(t.emb.connections[0].runtime, initial_runtime);
-        }
-        t.on_key(key(KeyCode::Down));
-        assert_eq!(t.modal, Modal::EditConnection { sel: 3 });
-        let text = screen_text(&mut t);
-        assert!(
-            text.contains("Device") && text.contains("‹ CPU ›"),
-            "{text}"
-        );
-        t.on_key(key(KeyCode::Right));
-        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Gpu);
-        let text = screen_text(&mut t);
-        assert!(text.contains("‹ GPU ›"), "{text}");
-        t.on_key(key(KeyCode::Enter));
-        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Cpu);
-        t.on_key(key(KeyCode::Left));
-        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Gpu);
-        t.on_key(key(KeyCode::Left));
-        assert_eq!(t.emb.connections[0].onnx_device, OnnxDevice::Cpu);
-        t.on_key(key(KeyCode::Esc));
-        t.on_key(key(KeyCode::Tab));
-        while t.field() != Some(Field::InputType) {
-            t.on_key(key(KeyCode::Down));
-        }
-        assert!(t.field_locked(Field::InputType));
-        assert!(t.field_locked(Field::TimeoutMs));
-
-        // '3' picks LocalOnnx directly from the new-connection modal.
-        t.focus_list = true;
-        t.sel = t.first_selectable();
-        t.on_key(key(KeyCode::Char('n')));
-        assert_eq!(t.modal, Modal::PickKind(0));
-        t.on_key(key(KeyCode::Char('3')));
-        assert_eq!(t.modal, Modal::PickKind(2));
-        t.on_key(key(KeyCode::Enter));
-        let text = screen_text(&mut t);
-        assert!(text.contains("Edit connection · LocalOnnx"), "{text}");
-        assert_eq!(
-            t.emb.connections.last().unwrap().kind,
-            ConnectionKind::LocalOnnx
-        );
-        assert_eq!(t.emb.connections.last().unwrap().name, "LocalOnnx");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[cfg(not(any(feature = "tract", feature = "onnx")))]
     #[test]
     fn default_build_hides_local_onnx_from_kind_picker() {
         let mut emb = EmbeddingConfig::default();

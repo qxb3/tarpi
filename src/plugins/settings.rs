@@ -1,9 +1,9 @@
 //! Host-managed plugin settings: schema validation, defaults, namespace
 //! storage at `plugins/data/<plugin-id>/settings.json`, and secret masking.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use tarpi_plugin_protocol::{PluginError, SettingField, SettingKind, SettingsSchema};
 
@@ -18,10 +18,6 @@ impl PluginSettingsStore {
             plugins_dir,
             cache: Mutex::new(HashMap::new()),
         }
-    }
-
-    pub fn plugins_dir(&self) -> &Path {
-        &self.plugins_dir
     }
 
     pub fn settings_path(&self, plugin_id: &str) -> PathBuf {
@@ -133,47 +129,6 @@ impl PluginSettingsStore {
         Ok(value)
     }
 
-    /// Write a group value (used by `/plugins` form):
-    pub fn set_all(
-        &self,
-        plugin_id: &str,
-        schema: Option<&SettingsSchema>,
-        values: &Map<String, Value>,
-    ) -> Result<(), PluginError> {
-        if let Some(schema) = schema {
-            for (k, v) in values {
-                let field = find_field(&schema.fields, k).ok_or_else(|| {
-                    PluginError::new(
-                        "invalid_request",
-                        format!("unknown setting `{k}` for `{plugin_id}`"),
-                    )
-                })?;
-                validate_value(field, v)?;
-            }
-        }
-        self.save_raw(plugin_id, values)?;
-        Ok(())
-    }
-
-    pub fn remove_key(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
-        let mut raw = self.load_raw(plugin_id);
-        raw.remove(key);
-        self.save_raw(plugin_id, &raw)
-    }
-
-    pub fn settings_for_sync(&self, plugin_id: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.settings_path(plugin_id)).ok()
-    }
-
-    pub fn replace_settings_for_sync(&self, plugin_id: &str, bytes: &[u8]) -> Result<(), PluginError> {
-        let v: Value = serde_json::from_slice(bytes).map_err(|e| {
-            PluginError::new("invalid_request", format!("invalid settings category JSON: {e}"))
-        })?;
-        let map = v.as_object().cloned().ok_or_else(|| {
-            PluginError::new("invalid_request", "settings category must be a JSON object")
-        })?;
-        self.save_raw(plugin_id, &map)
-    }
 }
 
 pub fn find_field<'a>(fields: &'a [SettingField], key: &str) -> Option<&'a SettingField> {
@@ -302,30 +257,10 @@ fn lookup_dotted<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value
     }
 }
 
-/// Validate/serialize settings values for masking in logs.
-pub fn scrub_secrets(value: &Value, schema: Option<&SettingsSchema>) -> Value {
-    let mut v = value.clone();
-    if let (Some(schema), Some(obj)) = (schema, v.as_object_mut()) {
-        mask_fields(obj, &schema.fields);
-    } else if schema.is_none() {
-        if let Some(obj) = v.as_object_mut() {
-            for (k, val) in obj.iter_mut() {
-                if k.to_ascii_lowercase().contains("secret")
-                    || k.to_ascii_lowercase().contains("token")
-                    || k.to_ascii_lowercase().contains("api_key")
-                    || k.to_ascii_lowercase().contains("password")
-                {
-                    *val = json!("********");
-                }
-            }
-        }
-    }
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn schema() -> SettingsSchema {
         SettingsSchema {

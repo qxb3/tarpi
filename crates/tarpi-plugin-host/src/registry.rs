@@ -63,7 +63,7 @@ pub fn load_registry(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> 
             ))
         }
     };
-    let mut reg: PluginRegistry = serde_json::from_str(&text).map_err(|e| {
+    let reg: PluginRegistry = serde_json::from_str(&text).map_err(|e| {
         PluginError::new(
             error_code::MALFORMED_REGISTRY,
             format!("malformed registry {}: {e}", path.display()),
@@ -95,7 +95,6 @@ pub fn load_registry(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> 
             )
         })?;
     }
-    reg.enabled = reg.enabled;
     Ok(reg)
 }
 

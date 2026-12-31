@@ -1385,7 +1385,7 @@ impl App {
             &p.tool_calls,
             outcome_label,
         );
-        let reasoning_for_commit = hooked_reasoning.clone();
+        let _reasoning_for_commit = hooked_reasoning.clone();
 
         if text.is_empty() {
             match outcome {
@@ -2492,7 +2492,7 @@ impl App {
             ));
         }
         let mut delivered = 0usize;
-        let mut push_text = |this: &mut App, text: &str, tokens: usize| {
+        let push_text = |this: &mut App, text: &str, tokens: usize| {
             let tps = this.streaming_speed();
             let now = Instant::now();
             if let Some(p) = this.runtime.jobs.pending_mut() {

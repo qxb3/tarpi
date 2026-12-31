@@ -757,84 +757,83 @@ async fn run_tui(
         if dirty && (bypass || last_draw.elapsed() >= Duration::from_millis(33)) {
             let t0 = std::time::Instant::now();
             let plugin_services = app.runtime.services.clone();
-            let mut plugin_redraw = false;
             match &mut screen {
                 Screen::Chat => {
                     term.draw(|f| {
                         app.draw_frame(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Api(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Formatting(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Lore(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Embedding(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Presets(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Char(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Pick(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Note(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Memory(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::SummarizePrompt(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Config(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Models(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw = crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
                 Screen::Plugins(s) => {
@@ -843,8 +842,7 @@ async fn run_tui(
                 Screen::Plugin(s) => {
                     term.draw(|f| {
                         s.draw(f);
-                        plugin_redraw =
-                            crate::plugins::ui::composite_frame(&plugin_services, app, f);
+                        let _ = crate::plugins::ui::composite_frame(&plugin_services, app, f);
                     })?;
                 }
             }
@@ -854,10 +852,6 @@ async fn run_tui(
                         m.draw(f);
                     }
                 })?;
-            }
-            if plugin_redraw {
-                dirty = true;
-                bypass = true;
             }
             app.runtime.services.stats.record_draw(t0.elapsed());
             last_draw = std::time::Instant::now();
@@ -1457,10 +1451,6 @@ async fn run_tui(
                     }
                     Some(UiMsg::Plugin(msg)) => {
                         match msg {
-                            plugins::PluginUiMsg::Notice { message, error } => {
-                                app.show_status(message, error);
-                                dirty = true;
-                            }
                             plugins::PluginUiMsg::Redraw => {
                                 dirty = true;
                                 bypass = true;
@@ -1514,9 +1504,6 @@ async fn run_tui(
                                 }
                                 dirty = true;
                             }
-                            plugins::PluginUiMsg::WorkerDone { .. } => {
-                                dirty = true;
-                            }
                         }
                     }
                     None => break,
@@ -1564,7 +1551,6 @@ async fn run_tui(
                         }
                     }
                     if ps.take_redraw() {
-                        dirty = true;
                         bypass = true;
                     }
                     for (msg, is_err) in ps.take_notices() {
@@ -1575,13 +1561,11 @@ async fn run_tui(
                 if app.runtime.plugin_submit_pending {
                     app.runtime.plugin_submit_pending = false;
                     app.submit().await;
-                    dirty = true;
                     bypass = true;
                 }
                 if app.runtime.plugin_save_pending {
                     app.runtime.plugin_save_pending = false;
                     app.save().await;
-                    dirty = true;
                 }
                 if let Screen::Lore(s) = &mut screen {
                     s.on_tick();
@@ -2420,6 +2404,13 @@ async fn run() -> Result<()> {
                 .spawn(forwarder_task(EventStream::new(), inbox_tx.clone(), tok));
         }
         let result = run_tui(&mut term, &mut app, &mut inbox_rx, &inbox_tx).await;
+        {
+            let svc = app.runtime.services.clone();
+            if let Some(rt) = svc.plugin_runtime() {
+                let mut ps = rt.lock().unwrap_or_else(|e| e.into_inner());
+                ps.on_session_close(&mut app, &avatar, &file);
+            }
+        }
         app.flush_chat_with(Duration::from_secs(10)).await;
         let unflushed = services.flush_all_writers(Duration::from_secs(10)).await;
         if unflushed > 0 {

@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tarpi_plugin_protocol::{
-    error_code, op, CallContext, PluginError, WorkerRequest, WorkerResponse, DEFAULT_WORKER_DEADLINE_MS,
+    error_code, op, CallContext, PluginError, WorkerRequest, DEFAULT_WORKER_DEADLINE_MS,
 };
 
 #[derive(Clone, Debug)]

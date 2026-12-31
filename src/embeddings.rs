@@ -1879,7 +1879,7 @@ async fn embed_cached(
 
 fn local_embed_inputs(
     spec: &RoleSpec,
-    handle: &LocalHandle,
+    _handle: &LocalHandle,
     texts: Vec<String>,
 ) -> Vec<(String, String)> {
     let role = if spec.role == "query" { "query" } else { "document" };
@@ -1903,7 +1903,6 @@ async fn local_embed_arcs(
         services,
         &crate::plugins::embedding::ProviderHandle {
             plugin_id: h.plugin_id.clone(),
-            kind: String::new(),
             runtime: h.runtime_wire.clone(),
             provider_identity: h.provider_identity.clone(),
             model_identity: h.model_identity.clone(),
@@ -1933,7 +1932,6 @@ async fn local_embed_vecs(
         services,
         &crate::plugins::embedding::ProviderHandle {
             plugin_id: h.plugin_id.clone(),
-            kind: String::new(),
             runtime: h.runtime_wire.clone(),
             provider_identity: h.provider_identity.clone(),
             model_identity: h.model_identity.clone(),
@@ -2202,47 +2200,6 @@ mod tests {
             onnx_device: OnnxDevice::Cpu,
             runtime: OnnxRuntime::Tract,
         }
-    }
-
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    fn write_onnx_fixture() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("tarpi-embed-onnx-{}", uuid::Uuid::new_v4()));
-        let files: [(&str, &[u8]); 4] = [
-            (
-                "onnx/model.onnx",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/onnx/model.onnx"
-                )),
-            ),
-            (
-                "tokenizer.json",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/tokenizer.json"
-                )),
-            ),
-            (
-                "config.json",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/config.json"
-                )),
-            ),
-            (
-                "1_Pooling/config.json",
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/fixtures/onnx-tiny/1_Pooling/config.json"
-                )),
-            ),
-        ];
-        for (rel, bytes) in files {
-            let p = dir.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, bytes).unwrap();
-        }
-        dir
     }
 
     fn api_config(url: &str, model: &str) -> EmbeddingConfig {
@@ -3393,7 +3350,6 @@ mod tests {
 
     #[tokio::test]
     async fn local_connection_missing_or_invalid_path_errors_and_falls_back() {
-        let services = Services::new().unwrap();
         let mut cfg = EmbeddingConfig::default();
         cfg.connections = vec![local_conn("c1", "Local", "/definitely/missing.m2v")];
         cfg.lorebooks.connection = "c1".into();
@@ -3487,91 +3443,6 @@ mod tests {
         assert!(!ConnectionKind::Api.is_local());
     }
 
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    #[tokio::test]
-    async fn local_onnx_connection_embeds_without_http_and_uses_auto_no_prefix() {
-        let dir = write_onnx_fixture();
-        let model_path = dir.to_string_lossy().into_owned();
-        let mut cfg = EmbeddingConfig::default();
-        let mut conn = onnx_conn("c1", "ONNX", &model_path);
-        conn.runtime = test_onnx_runtime();
-        cfg.connections = vec![conn];
-        cfg.lorebooks.connection = "c1".into();
-        cfg.memory.connection = "c1".into();
-        cfg.lorebooks.enabled = true;
-        cfg.lorebooks.prefix_mode = PrefixMode::Auto;
-        cfg.lorebooks.input_type = InputTypeMode::Auto;
-        assert!(cfg.ready());
-        assert!(cfg.memory_ready());
-
-        let spec = RoleSpec::new(&cfg, EmbedTarget::Lorebooks, EmbedRole::Query);
-        assert_eq!(spec.kind, ConnectionKind::LocalOnnx);
-        assert_eq!(spec.prefix, "");
-        assert_eq!(spec.input_type, None);
-        assert_eq!(spec.endpoint, "");
-
-        let http = reqwest::Client::new();
-        let cache = EmbeddingCache::default();
-        let vecs = embed_cached(
-            &http,
-            &cache,
-            &cfg,
-            EmbedTarget::Lorebooks,
-            EmbedRole::Query,
-            &["dragon".to_string(), "dragon silver accordion".to_string()],
-        )
-        .await
-        .unwrap();
-        assert_eq!(vecs.len(), 2);
-        assert_eq!(vecs[0].len(), 8);
-        let dot: f32 = vecs[0].iter().zip(vecs[1].iter()).map(|(a, b)| a * b).sum();
-        assert!(dot > 0.5, "semantic cosine {dot}");
-        let norm: f32 = vecs[0].iter().map(|x| x * x).sum::<f32>().sqrt();
-        assert!((norm - 1.0).abs() < 1e-4, "norm {norm}");
-
-        // A second call is served by the in-memory cache.
-        let again = embed_cached(
-            &http,
-            &cache,
-            &cfg,
-            EmbedTarget::Lorebooks,
-            EmbedRole::Query,
-            &["dragon".to_string()],
-        )
-        .await
-        .unwrap();
-        assert!(Arc::ptr_eq(&vecs[0], &again[0]));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    #[tokio::test]
-    async fn local_onnx_missing_path_errors_with_onnx_message() {
-        let mut cfg = EmbeddingConfig::default();
-        let mut conn = onnx_conn("c1", "ONNX", "/definitely/missing/onnx-model");
-        conn.runtime = test_onnx_runtime();
-        cfg.connections = vec![conn];
-        cfg.lorebooks.connection = "c1".into();
-        cfg.lorebooks.enabled = true;
-        assert!(cfg.ready());
-        let services = Services::new().unwrap();
-        let err = embed_cached(
-            &services,
-            &EmbeddingCache::default(),
-            &cfg,
-            EmbedTarget::Lorebooks,
-            EmbedRole::Query,
-            &["hello".to_string()],
-        )
-        .await
-        .unwrap_err();
-        assert!(err.contains("onnx embedding model"), "{err}");
-        cfg.connections[0].model_path.clear();
-        assert!(!cfg.ready());
-        assert!(!cfg.memory_ready());
-    }
-
     #[test]
     fn onnx_device_and_runtime_change_role_cache_scope() {
         let mut cpu = EmbeddingConfig::default();
@@ -3591,16 +3462,6 @@ mod tests {
         assert_eq!(ort_spec.prefix, "");
     }
 
-    #[cfg(any(feature = "tract", feature = "onnx"))]
-    fn test_onnx_runtime() -> OnnxRuntime {
-        if cfg!(feature = "tract") {
-            OnnxRuntime::Tract
-        } else {
-            OnnxRuntime::Ort
-        }
-    }
-
-    #[cfg(not(any(feature = "tract", feature = "onnx")))]
     #[tokio::test]
     async fn local_onnx_is_unavailable_without_runtime_features() {
         let mut cfg = EmbeddingConfig::default();

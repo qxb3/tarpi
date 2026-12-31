@@ -9,7 +9,7 @@ use std::ffi::{c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tarpi_plugin_protocol::{
     error_code, op, CallContext, CliCommandRegistration, CommandRegistration, CommandRequest,
     EmbeddingProviderRegistration, GenerationBackendRegistration, HookOutcome, HookRegistration,
@@ -813,7 +813,6 @@ impl PluginRuntime {
                 rt.pool.cancellation(),
             ) {
                 Ok((inst, regs)) => {
-                    rt.plugins_dir.clone();
                     slot.instance = Some(inst);
                     if let Err(e) = rt.validate_and_add_registrations(idx, &entry.id, &regs) {
                         rt.logs.push(
