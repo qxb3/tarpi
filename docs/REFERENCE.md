@@ -727,51 +727,18 @@ If the endpoint is offline, times out, is missing a model, or returns bad data, 
 
 ### Local embeddings
 
-tarpi has two local embedding backend families (LocalM2v and LocalOnnx) supplied by optional plugins with no separate service. LocalM2v and the Tract runtime of LocalOnnx are pure Rust and run on x86_64, aarch64, and 32-bit ARMv7 Linux and Termux; Tract GPU also works on Termux through Vulkan (the system driver or Turnip). LocalOnnx can also select ONNX Runtime: desktop builds bundle it, while Android/Termux and other dynamic targets load a system-installed `libonnxruntime.so`. Each model is loaded once and reloaded only when its metadata changes.
+tarpi has two local embedding backend families (LocalM2v and LocalOnnx) supplied by
+optional plugins with no separate service. Each model is loaded once and reloaded only
+when its metadata changes. The base build exposes only `Api`; saved local connections
+stay in `embeddings.yaml` and report unavailable with guidance until their runtime plugin
+is installed and enabled.
 
-#### LocalM2v (Model2Vec `.m2v`)
-
-A LocalM2v connection runs a Model2Vec `.m2v` file. The dimensions supported are 256, 384 and 512. The runtime uses AVX2 and FMA on x86_64, NEON on aarch64, and a portable scalar path on 32-bit ARMv7.
-
-Use a pre-packed Model2Vec `.m2v` file. tarpi does not download or convert models. Only plain Model2Vec `.m2v` v1 files with 256, 384 or 512 dimensions are supported; each file holds up to 65,535 vocabulary rows, and each input uses up to 512 tokens.
-
-Then, in `/embedding`, press `n` and choose **LocalM2v**, set **Model file** to the `.m2v` path, and select the connection for Lorebooks and Vector memory. Model files are local to each device and are not synced.
-
-**Recommended models.** Check each model card's licence on the linked page. tarpi does not fetch these models.
-
-| Device | Model | Notes |
-| --- | --- | --- |
-| Laptop or desktop | [potion-retrieval-32M](https://huggingface.co/minishlab/potion-retrieval-32M) | 512-dimension, high-recall retrieval. About 32 MB as `.m2v`. |
-| | [potion-base-32M](https://huggingface.co/minishlab/potion-base-32M) | 512-dimension, general purpose. About 32 MB as `.m2v`. |
-| | [blink-code-16M](https://huggingface.co/minishlab/blink-code-16M) | 256-dimension, code and technical text. Pre-packed as `blink-code-16m-256.m2v` (17.9 MB) in [dataDaemon/m2v-models](https://huggingface.co/dataDaemon/m2v-models). |
-| | [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) | 256-dimension, balanced. About 9 MB as `.m2v`. |
-| ARM and Termux phones | `blink-8m-256.m2v` from [dataDaemon/m2v-models](https://huggingface.co/dataDaemon/m2v-models) | Pre-packed, 8.6 MB, 256-dimension, about 12 MB of memory. Source model: [minishlab/blink-8M](https://huggingface.co/minishlab/blink-8M). |
-| | `blink-code-16m-256.m2v` | Next smallest pre-packed option at 17.9 MB. |
-
-For 512-dimension models, copy the `.m2v` file to the phone.
-
-#### LocalOnnx (ONNX transformer models)
-
-A LocalOnnx connection runs a user-supplied ONNX embedding model through a selectable Runtime. The default **Tract** runtime is pure Rust and cross-compiles to x86_64, aarch64, and ARMv7 like the rest of tarpi. **ONNX Runtime** is also available for a mature CPU path and reliable WebGPU GPU acceleration on supported desktop targets, and loads a system-installed ONNX Runtime library on Android/Termux and other dynamic targets. LocalOnnx is heavier and slower than LocalM2v, but supports full transformer embedding models such as GTE, E5, BGE and MiniLM.
-
-**Model layout.** Point **Model file** at either a model directory or an `.onnx` file. For a directory, tarpi picks the fastest available variant for the selected Runtime/Device: Tract CPU prefers `model.onnx` (f32), then `model_fp16.onnx`, then the quantized variants; Tract GPU prefers `model_fp16.onnx`, then `model.onnx`; ONNX Runtime CPU prefers `model_int8.onnx`, then the other quantized variants, then f32/f16; ONNX Runtime GPU prefers `model_fp16.onnx`, then `model.onnx`, then quantized variants. It searches `onnx/` and the directory itself. An explicit file path is always used as-is, so a memory-constrained device can point directly at a smaller quantized file. It looks for `tokenizer.json`, `config.json`, and `1_Pooling/config.json` beside the model or one directory up (the Hugging Face layout: `model/onnx/model.onnx` with `model/tokenizer.json`).
-
-For example, download the ONNX files from a Hugging Face repository such as `Alibaba-NLP/gte-base-en-v1.5` into `~/models/gte-base-en-v1.5/`, then choose **LocalOnnx** in `/embedding` and set **Model file** to that directory. tarpi reads `tokenizer.json`, pools `last_hidden_state` with the configured pooling mode (CLS, mean, max, mean-sqrt-len, or last token), L2-normalizes the result, and accepts any output dimension; only tokenizer configs accepted by the Hugging Face tokenizer library and ONNX operators supported by the selected runtime can be loaded. A model that outputs a pooled rank-2 embedding directly is also supported.
-
-**Runtime and Device selectors.** LocalOnnx connections have **Runtime** and **Device** rows in the edit modal.
-
-- **Runtime = Tract**: pure Rust. CPU uses tract's multi-threaded CPU matrix kernels (up to 8 threads); GPU uses tract-wgpu (experimental, WebGPU/Vulkan/Metal/Direct3D 12) and may fail or produce non-finite outputs for unsupported model operators; tarpi detects unsafe output and reports it. On Android/Termux, tarpi uses its temporary `tarpi-tract-wgpu` fork (published on crates.io) which builds wgpu Vulkan-only, and automatically puts `$PREFIX/lib` on the loader path once at startup when Termux's own Vulkan loader is installed. Android's system vendor loader needs no extra package. If a Termux loader and the Freedreno/Turnip ICD are installed, tarpi selects that ICD too. A device with a working vendor Vulkan 1.1+ driver needs no extra Termux package; on Adreno, `pkg install vulkan-loader-generic mesa-vulkan-icd-freedreno` provides Turnip. If Vulkan initialization fails, tarpi reports the error and suggests installing the driver; CPU remains available.
-- **Runtime = ONNX Runtime**: uses the official ONNX Runtime library. CPU is mature and fast (especially with quantized `int8` models). GPU uses the ONNX Runtime WebGPU provider on supported desktop targets (x86_64 Linux, x86_64 Windows MSVC, Apple Silicon macOS) and is the recommended GPU path there; it is not available on Android/Termux because the packaged ONNX Runtime has no WebGPU provider. On targets that load ONNX Runtime dynamically (Android/Termux, ARMv7), tarpi looks for `libonnxruntime.so` in `$PREFIX/lib`, the `lib` directory beside the executable, the executable's own directory, and then the system loader path, or at `ORT_DYLIB_PATH` when that is set. On Termux, install it with `pkg install onnxruntime`; if loading reports a missing `libpython3.14.so` (the Termux 1.32.0 package links it without declaring `python` as a dependency), run `pkg install python` as well. The GPU choice needs a compatible driver/device and reports a clear error when unavailable.
-
-Inputs are truncated to 512 tokens. The first use or `t` test loads and validates the full ONNX model; the connection status itself only reads the JSON metadata. The reason for the runtime-specific model preference is measured speed: tract's CPU kernels are much faster on f32 than on int8/f16, while ONNX Runtime CPU runs int8 fastest and its WebGPU provider runs f16 fastest. Model files are local to each device and are not synced.
-
-```
-gte-base-en-v1.5/
-  onnx/model.onnx
-  tokenizer.json
-  config.json
-  1_Pooling/config.json
-```
+- **LocalM2v:** [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed) — [usage,
+  model format, recommended models and migration](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/USAGE.md).
+- **LocalOnnx / Tract:** [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed) —
+  [usage, model layout, runtime/device notes and migration](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/USAGE.md).
+- **LocalOnnx / ONNX Runtime:** [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed) —
+  [usage, model layout, runtime/device notes, bundled libraries and migration](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/USAGE.md).
 
 ### Vector memory
 
@@ -843,24 +810,19 @@ Details:
 
 ## Model tools
 
-Tool calling lets the model use built-in tools during a reply. It is available only on chat-completion connections: generic chat, OpenAI Chat, Anthropic and Gemini. Text completion and Cohere report an error rather than ignoring tools.
+Model tools are supplied by the optional
+[tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call) plugin. The base build offers
+no model tools; install the plugin to restore the eight legacy tools
+(`roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`,
+`character_info`, `get_time`, and `ask`). Tool calling works on chat-completion
+connections: generic chat, OpenAI Chat, Anthropic and Gemini. See the plugin's
+[TOOLS.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TOOLS.md) for the tool
+list and behavior.
 
-The built-in tools are:
-
-| Tool | What it does |
-| --- | --- |
-| `roll_dice` | Roll dice in standard notation |
-| `random_choice` | Pick one item from a list |
-| `tarot_draw` | Draw from a 78-card tarot deck |
-| `search_chat` | Search this chat |
-| `search_lorebook` | Search the card's lorebook and active `/lore` books, skipping disabled books and entries |
-| `character_info` | Read the card's fields |
-| `get_time` | Read the current time |
-| `ask` | Ask you a question with choices, plus an optional custom answer. It replaces the input box until you answer. |
-
-tarpi runs the calls locally and sends the results back so the model can continue. Dice, choices and tarot draws use the operating system's secure random source. Tool calls and their results are temporary. Only the final prose of the reply is saved and replayed. Tool rows appear in the transcript, and `tools.hide: true` hides them while still running the tools.
-
-Tools are **off by default**. Turn them on for one chat with `/tools on`, or set `tools.enabled: true` in `config.yaml`. `/tools off` and `/tools default` reverse that for a chat. In `ask`, Up and Down choose, and Enter or a click answers. Esc cancels the tool turn without sending a result.
+Tools are **off by default**. Turn them on for one chat with `/tools on`, or set
+`tools.enabled: true` in `config.yaml`. `/tools off` and `/tools default` reverse that
+for a chat. Without the plugin (or under `--disable-plugins`) calls return normal
+missing-tool errors.
 
 ```yaml
 tools:
@@ -869,8 +831,6 @@ tools:
   max_result_chars: 8000 # longer results are cut and marked truncated (256 to 100000)
   hide: false            # true hides tool rows in the transcript
 ```
-
-In `ask`, the model can pass `allow_custom: true` to add a typed custom-answer row. If the model still asks for tools after the last allowed round, tarpi asks once more without tools. If it still asks, the round stops with an error. A backend that rejects tools with a 400 or 422 error shows that error and suggests `/tools off`. The error is not retried silently.
 
 ---
 
@@ -894,11 +854,18 @@ Disable gates, checked before any plugin library is opened: `--disable-plugins`,
 
 Plugins live in `$XDG_CONFIG_HOME/tarpi/plugins` (or the platform local config root), never the synced `remote/` copy; binaries and `registry.json` are never synced. Plugin user settings live in `plugins/data/<id>/settings.json` (local unless an explicit sync category includes them). See [docs/plugins/](plugins/README.md) for authoring, ABI, hooks, operations, UI, providers, and generated references.
 
-### Migrated features and old-to-new mapping
+### Plugin-provided features
 
-- **Tools:** the base build offers no model tools. Install `tarpi-tool-call` (`https://github.com/qxb3/tarpi-tool-call`, id `dev.qxb3.tarpi-tool-call`) to restore `roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`, `character_info`, `get_time`, and `ask`. Without it (or under `--disable-plugins`) calls return normal missing-tool errors.
-- **Embeddings:** the base build exposes only `Api`. Saved `embeddings.yaml` local connections stay intact but report unavailable until their runtime plugin is enabled: `tarpi-tract-embed` (`local_onnx/tract`), `tarpi-onnx-embed` (`local_onnx/ort`), or `tarpi-m2v-embed` (`local_m2v`). The four old release variants/AUR variants are replaced by one binary plus optional plugin repos.
-- **Sync:** `tarpi serve` / server `connect` remain built in (`use: server`). Git sync requires `tarpi-git-sync` (`https://github.com/qxb3/tarpi-git-sync`, provider `git`); `sync.git:` config and `remote/git*` caches are preserved. `tarpi sync [--provider <id>] [--once|--pull|--push|--status|--set-items]` selects a provider; `tarpi git-sync ...` remains a compatibility alias. Explicit Git requests without the plugin fail with install guidance (no silent fallback); background Git sync skips with a warning. Sync items may include plugin categories `x.<plugin-id>.<category>` (data under `plugins/data/<id>/sync/<category>/`); unknown names in `.item-settings` are ignored by peers that do not know them.
+Plugin-specific docs live in their repositories:
+
+- **Tools:** [tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call) —
+  [docs/TOOLS.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TOOLS.md)
+- **Embeddings:** [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed) ·
+  [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed) ·
+  [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed)
+- **Sync:** [tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync) —
+  [docs/USAGE.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md),
+  [docs/PROVIDER.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/PROVIDER.md)
 
 ## Sync
 
@@ -926,6 +893,9 @@ sync:
   #   # auto accepts any remote; ssh needs user@host:path or ssh://;
   #   # token and helper need an http(s) remote.
   #   interval_secs: 60
+  #   # Keep at most this many recent commits in the remote branch; older
+  #   # history is force-removed. Default 500; 0 disables history trimming.
+  #   max_git_history: 500
 ```
 
 `tarpi connect` uses the provider named by `sync.use`, and `server` is the default when that is missing. `tarpi connect --use server` or `--use git` changes the provider for one run. `tarpi serve` always uses the server provider.
@@ -982,76 +952,18 @@ tarpi connect --local-api    # keep this device's own API connection
 
 ### Git provider
 
-The Git provider stores the shared files in any Git repository: GitHub, GitLab, Codeberg, a self-hosted Gitea or Forgejo, or a bare repository reached over `file://`, SSH or HTTPS. tarpi keeps a bare cache and uses Git's low-level commands. It fetches the branch, reads the remote file tree, transfers only the files that changed, and makes one commit and push per round. No working tree is checked out.
+Git sync is provided by the optional
+[tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync) plugin (provider `git`).
+Install it with `tarpi plugin add https://github.com/qxb3/tarpi-git-sync`. The base
+build keeps `tarpi serve` / server `connect` built in and works with
+`--disable-plugins`; explicit Git requests without the plugin fail with install guidance
+and background Git sync skips with a warning.
 
-**Commands.**
-
-```
-tarpi git-sync --once       # one two-way sync round (the default)
-tarpi git-sync --pull       # one-way: remote changes into local data
-tarpi git-sync --push       # one-way: local changes to the remote
-tarpi git-sync --status     # provider, branch, path, scope, key cleaning, last commit
-tarpi git-sync --set-items chat,api,formatting,system,config,preset,command_hist
-                            # save the items every client syncs in .item-settings
-```
-
-`git-sync` syncs this device's own `~/.config/tarpi` data, and keeps its cache in `~/.config/tarpi/remote/git/repo.git`.
-
-**What is synced.** The items a Git repository syncs are stored in the repository itself as `.item-settings` (under `path:` when a path is configured), not in each device's `config.yaml`. Set them once with `tarpi git-sync --set-items chat,api,formatting`; every client reads that file and uses the same selection. Valid names are `chat`, `api`, `formatting`, `system`, `config`, `preset`, and `command_hist`. A missing or empty `.item-settings` selects nothing. Changing `.item-settings` takes effect on every client's next sync round, without deleting local files that are no longer selected. `--set-items` writes one commit containing `.item-settings` and does not sync files in the same command; run `tarpi git-sync --once` (or let a connected session sync) afterwards.
-
-**Connected sessions.** `tarpi connect --use git` works on a separate copy under `~/.config/tarpi/remote/git-<hash>/`, one for each remote, branch and path. This keeps a plain session and a connected session from sharing chat files. A new copy is seeded from local data only when the repository has no files in scope yet. Otherwise the repository's data wins. Before the chat opens, the copy runs an initial sync. If that fails, `connect --use git` stops. A connected session syncs in the background while the chat runs. The scanner notices saves and starts a round after about 350 ms. A timer, set by `interval_secs` (default 60), runs rounds as a safety net. Setting it to `0` turns off only the timer. Quitting does **not** run a final round. Anything not yet synced goes out at the next session, so quitting never waits on the network. Every Git command has a time limit: 30 seconds for network operations and 60 seconds for local ones.
-
-**Plain sessions.** Plain `tarpi` never starts Git sync. It runs no round at startup, none in the background, and none on quit, and it uses this device's own data. Clearing a chat in a plain session therefore cannot delete it from the repository. `tarpi -l` does not sync either. Explicit `tarpi git-sync` commands always sync.
-
-**Only changed data moves.** tarpi caches each local file's size, modification time and hash, and the last remote tree. A round with no changes makes no commit and transfers nothing. Changing one file uploads one file in one commit. A `path:` setting leaves the rest of the repository alone, and a missing branch is created on the first push.
-
-**Conflicts** follow the same file-level rules as the server provider. There is no merge inside a file. If only one side changed a file, that version wins. If both changed it, or both created it, the newer one wins by modification time, and a tie goes to the remote. The losing version is kept locally as `<file>.conflict-<time>` and is never committed. A modified file beats a deleted one, and an unchanged deletion is passed on. A rejected push is fetched again, replanned and retried a limited number of times. tarpi never force-pushes. Authentication and protected-branch errors fail at once.
-
-**Shared `config.yaml`.** Syncing the `config` item never overwrites a device's `sync:` block. Git stores the shared config without that block and merges it back in when pulling.
-
-**Key cleaning and local embedding fields.** `clean_api_keys` is on by default for both providers. Synced `api.yaml` and `embeddings.yaml` files keep their connections, addresses, models, Runtime and settings, but every `api_key` field is blank. Each device keeps its own keys locally. `embeddings.yaml` never stores `model_path` or `onnx_device` in the synced copy: each device keeps its own model path and CPU/GPU choice locally, and pulling merges them back for matching connections. Setting `clean_api_keys: false` syncs raw API keys, which is risky; it does not sync embedding model paths or device choices. `--status` reports `api keys: NOT cleaned` when raw keys are shared. For the server provider, the serving machine's setting governs and is announced to connecting devices. For Git, each device's own setting applies.
-
-#### Getting a Git token
-
-For an HTTPS remote (`https://...`), create a token in the hosting service's settings. Give it write access to the data repository, and copy it when it is shown, since most services show it only once.
-
-| Host | Where to create it | Permissions |
-| --- | --- | --- |
-| GitHub or GitHub Enterprise | Settings, Developer settings, Personal access tokens. Choose Fine-grained (or Tokens classic). | Fine-grained: select the repository and grant **Contents: Read and write**. Classic: `repo` for a private repository, or `public_repo` for a public one. |
-| GitLab or self-managed GitLab | Preferences, Access Tokens, Add new token. Or a project or group token with a role that can push. | `write_repository`, and optionally `read_repository`. |
-| Codeberg, Gitea or Forgejo | Settings, Applications or Access Tokens | Repository write access, such as `write:repository`. |
-| Self-hosted Git over HTTP | Your server's user or token settings | Push and fetch access to the repository. |
-
-Then set the HTTPS URL and `auth: token`:
-
-```yaml
-sync:
-  git:
-    remote: https://github.com/you/tarpi-data.git
-    auth: token
-    # token_env: TARPI_GIT_TOKEN   # the default; change it to read another variable
-```
-
-Export the token in the environment where tarpi runs, not in `config.yaml`:
-
-```bash
-export TARPI_GIT_TOKEN=your_token_here
-tarpi git-sync --once                  # check that authentication works
-```
-
-If tarpi runs from a terminal, put the export in your shell profile. If a service or launcher starts it, set the variable there. The token reaches only the Git process, through a private helper. It is never written to the config, the repository or the command line. The helper sends `TARPI_GIT_USERNAME` if set, which defaults to `x-access-token`. On GitLab, `export TARPI_GIT_USERNAME=oauth2` is the usual HTTPS username. With `auth: token`, credential helpers configured in Git (such as `credential.helper=store`, a credential cache, or a credential manager) are ignored, so stored credentials cannot override the token.
-
-**Using SSH instead.** Create a key with `ssh-keygen -t ed25519`, and add the `.pub` file to the host's SSH keys page. Then use an SSH remote, such as `git@github.com:you/tarpi-data.git`, with `auth: auto` or `auth: ssh`. `auth: ssh` never prompts for a password or passphrase, so use a key without a passphrase or one loaded in ssh-agent.
-
-`auth: token` and `auth: helper` require an `http(s)://` remote. `auth: ssh` requires an SSH remote (`user@host:path` or `ssh://...`). `auth: auto` accepts any remote. A mismatch is refused in `/config` and when Git sync starts.
-
-#### Automatic sync flow
-
-Setting `sync.git.remote` turns Git sync on. `sync.use: git` only chooses Git as the provider for `tarpi connect`. When sync is set up, the flow is:
-
-1. **At startup.** `tarpi connect --use git` prepares the copy and runs its first round before the chat opens. A failed first round stops the command. The round reads `.item-settings` from the repository to decide what to sync; if the repository has no files yet in that scope, the copy is seeded from local data. Otherwise the repository is pulled. A connected chat keeps its copy if a round fails, and it retries in the background. A configuration error, such as a missing token variable, is printed and auto-sync stays off until it is fixed. If both providers are configured and `connect` uses the server, the Git provider also runs for that session.
-2. **While chatting.** Local saves trigger rounds, and a timer runs them periodically. Each round checks `.item-settings` when the remote head changes, compares files with the saved state, uploads only what changed, and commits and pushes only when something was uploaded. When both providers are configured, a shared lock makes them take turns, so their changes converge instead of racing.
-3. **Manual control.** `tarpi git-sync --once` runs the same two-way round and exits. The `--pull`, `--push`, `--status` and `--set-items` options are optional extras, not a required part of the flow.
+Git sync stores the shared files in any Git repository over `file://`, SSH or HTTPS; it
+keeps a bare cache, reads the remote tree, transfers only changed files, and makes one
+commit/push per round. `sync.git` configuration is preserved unchanged. See the plugin
+docs for [commands, configuration, auth/token setup, sync flow, conflicts, key cleaning
+and `max_git_history`](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md).
 
 ### Security
 

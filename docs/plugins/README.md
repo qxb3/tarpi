@@ -50,10 +50,20 @@ under `data/<plugin-id>/sync/<category>/` and are only synced when explicitly se
 - [SYNC_PROVIDERS.md](SYNC_PROVIDERS.md): sync provider/category contract and hooks.
 - [CLI.md](CLI.md): top-level plugin commands and named services.
 - [COOKBOOK.md](COOKBOOK.md): short recipes for common plugin shapes.
-- [MIGRATIONS.md](MIGRATIONS.md): moved tools/embeddings/sync and old-to-new mapping.
 - [TESTING.md](TESTING.md): test matrix, headless tests, and benchmarks.
 - [AGENTS.md](AGENTS.md): canonical playbook for coding agents.
 - [reference/](reference/): generated hook, operation, host API, type, and surface references.
+
+## Plugin repository docs
+
+Plugin-specific usage, configuration, migration and testing docs live in each plugin
+repository:
+
+- [tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call): [docs/TOOLS.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TOOLS.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TESTING.md)
+- [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/TESTING.md)
+- [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/TESTING.md)
+- [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed): [docs/USAGE.md](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/USAGE.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/TESTING.md)
+- [tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync): [docs/USAGE.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md), [docs/PROVIDER.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/PROVIDER.md), [docs/TESTING.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/TESTING.md)
 
 ## Trusted-code warning
 

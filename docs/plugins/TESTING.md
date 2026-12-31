@@ -70,18 +70,15 @@ Additional automated Rust suites:
 - `src/conn/catalog/tests.rs` parity test covers all eight legacy tool definitions and
   execution results across OpenAI, Anthropic, and Gemini request/parse formats.
 
-## Migration plugin test suites
+## Plugin repository test suites
 
-- `tarpi-tool-call`: tool execution for all eight tools, legacy result shape/error paths,
-  interactive ask pause/resume/cancel/custom answer, validation and large-result cap.
-- `tarpi-tract-embed` / `tarpi-onnx-embed`: deterministic tiny-ONNX embed parity shape,
-  normalization/finite checks, CPU/GPU metadata validation, concurrent calls, missing/
-  corrupt model errors, changed-model cache invalidation.
-- `tarpi-m2v-embed`: generated valid `.m2v` model validation/embedding determinism,
-  concurrent calls, missing/corrupt model errors, replaced-file version invalidation.
-- `tarpi-git-sync`: config/auth/remote validation, workspace key/cache adoption,
-  provider round-trip with branch/path prefix, `.item-settings`, fetch, conflict on stale
-  expected revision, status and close.
+Each plugin repository documents its own test suite and hardware smoke evidence:
+
+- [tarpi-tool-call](https://github.com/qxb3/tarpi-tool-call/blob/main/docs/TESTING.md)
+- [tarpi-tract-embed](https://github.com/qxb3/tarpi-tract-embed/blob/main/docs/TESTING.md)
+- [tarpi-onnx-embed](https://github.com/qxb3/tarpi-onnx-embed/blob/main/docs/TESTING.md)
+- [tarpi-m2v-embed](https://github.com/qxb3/tarpi-m2v-embed/blob/main/docs/TESTING.md)
+- [tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/TESTING.md)
 
 ## Performance budget and benchmarks (Phase 10)
 
@@ -117,10 +114,9 @@ event reached the plugin surface, and confirms exit code 0 with terminal restora
 ## Platform / hardware verification limits
 
 - Executed locally: Linux x86_64 (host + plugin crates, E2E, examples, release build,
-  plugin runtime tests including CPU and **GPU** tract/ONNX + m2v). GPU smoke tests ran
-  on AMD Radeon RX 6600 XT (RADV Vulkan): `tarpi-tract-embed` wgpu GPU and
-  `tarpi-onnx-embed` ONNX Runtime WebGPU (`LD_LIBRARY_PATH` containing
-  `libwebgpu_dawn.so`) both embedded the tiny fixture model successfully.
+  plugin runtime tests including CPU and **GPU** tract/ONNX + m2v). Plugin GPU smoke
+  evidence is recorded in the `tarpi-tract-embed` and `tarpi-onnx-embed`
+  `docs/TESTING.md` files.
 - Supported platform scope (matching `.github/workflows/release.yml` + CI): Linux
   x86_64/aarch64/armv7, Termux/Android aarch64/armv7/x86_64 (release builds), Windows
   x86_64 and macOS (CI test/build; source/install coverage). CI runs the workspace test
@@ -132,9 +128,8 @@ event reached the plugin surface, and confirms exit code 0 with terminal restora
   `https://github.com/qxb3/tarpi/actions/runs/52927042822` passed Ubuntu, Windows, and
   macOS workspace tests and release builds for commit `5902c94`, including the Ubuntu
   `Plugin performance budgets` step (`scripts/plugin_bench.sh --check`).
-- GPU smoke evidence: `cargo test gpu_smoke -- --ignored --nocapture` passed in
-  `tarpi-tract-embed` and `tarpi-onnx-embed` (with `LD_LIBRARY_PATH` containing
-  `libwebgpu_dawn.so`) on AMD Radeon RX 6600 XT / Mesa RADV Vulkan 26.3.3.
+- Plugin GPU smoke evidence and commands live in each embedding plugin's
+  `docs/TESTING.md`.
 - Cross-compiled releases (aarch64/armv7 Linux, Termux/Android, Windows MinGW) are built
   by `.github/workflows/release.yml`; runtime E2E is executed on Linux x86_64 locally
   and workspace tests/builds on hosted Linux/Windows/macOS CI. Android/Termux device

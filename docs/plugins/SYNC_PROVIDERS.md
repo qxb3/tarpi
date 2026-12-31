@@ -12,32 +12,12 @@ Raw `sync.<provider-id>` sections in `config.yaml` are preserved verbatim for pl
 `sync.server` and the list shorthand `sync: [items]` stay host-owned. Existing
 `remote/git*` caches/workspaces and `.item-settings` scope behavior are preserved.
 
-## provider `git`
+## Provider plugin implementations
 
-Install and enable `dev.qxb3.tarpi-git-sync`:
-
-```sh
-tarpi plugin add https://github.com/qxb3/tarpi-git-sync
-```
-
-Config keeps the existing schema:
-
-```yaml
-sync:
-  use: git
-  git:
-    remote: https://github.com/me/tarpi-data.git
-    branch: main
-    path: /tarpi/data/
-    auth: auto        # auto | ssh | token | helper
-    token_env: TARPI_GIT_TOKEN
-    clean_api_keys: true
-    interval_secs: 60
-```
-
-If the git plugin is absent/disabled, explicit git requests fail with install guidance;
-background git sync skips with a warning; server sync and chat keep working. There is no
-silent fallback.
+The built-in `server` provider stays in tarpi. The `git` provider is implemented by
+[tarpi-git-sync](https://github.com/qxb3/tarpi-git-sync); install, configuration, auth,
+conflict and history docs live in that repository's
+[docs/USAGE.md](https://github.com/qxb3/tarpi-git-sync/blob/main/docs/USAGE.md).
 
 ## Provider worker contract
 

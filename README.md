@@ -266,7 +266,7 @@ Inside a chat, `/plugins` is the host-only manager (add, remove, enable/disable,
 
 The base build's only embedding provider is `Api`; saved local connections remain in `embeddings.yaml` and report unavailable until their runtime plugin is enabled. The base build offers no model tools; install `tarpi-tool-call` to restore `roll_dice`, `random_choice`, `tarot_draw`, `search_chat`, `search_lorebook`, `character_info`, `get_time`, and `ask`. Git sync also requires the `tarpi-git-sync` plugin; `tarpi serve` / server `connect` stay built in and work with `--disable-plugins`.
 
-Authoring and reference docs live in [docs/plugins/](docs/plugins/README.md). Hard rules and migration mappings are in [docs/plugins/MIGRATIONS.md](docs/plugins/MIGRATIONS.md) and [docs/plugins/AGENTS.md](docs/plugins/AGENTS.md).
+Authoring and reference docs live in [docs/plugins/](docs/plugins/README.md). Hard rules are in [docs/plugins/AGENTS.md](docs/plugins/AGENTS.md). Plugin-specific usage, migration and testing docs live in each plugin repository (see [docs/plugins/README.md](docs/plugins/README.md#plugin-repository-docs)).
 
 ## Syncing between devices
 
