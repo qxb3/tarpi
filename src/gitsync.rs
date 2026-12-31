@@ -2606,7 +2606,7 @@ mod tests {
         let base = temp_dir(tag);
         let remote = base.join("remote.git");
         let out = Command::new("git")
-            .args(["init", "--bare", "--quiet"])
+            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
             .arg(&remote)
             .output()
             .unwrap();
@@ -2619,7 +2619,7 @@ mod tests {
     fn seed_items_commit(base: &Path, remote: &Path, items: &str, branch: &str) {
         let seed = base.join(format!("seed-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&seed).unwrap();
-        git_plain(&["init", "--quiet", "."], &seed);
+        git_plain(&["init", "--quiet", "--initial-branch=main", "."], &seed);
         std::fs::write(seed.join(".item-settings"), items).unwrap();
         git_plain(&["add", "-A"], &seed);
         git_plain(&["commit", "--quiet", "-m", "seed items"], &seed);
@@ -3393,7 +3393,7 @@ mod tests {
         let (base, remote) = make_remote("badtree");
         let seed = base.join("seed");
         std::fs::create_dir_all(seed.join("chats/Tarpi")).unwrap();
-        git_plain(&["init", "--quiet", "."], &seed);
+        git_plain(&["init", "--quiet", "--initial-branch=main", "."], &seed);
         std::fs::write(seed.join(".item-settings"), "chat\n").unwrap();
         std::os::unix::fs::symlink("other", seed.join("chats/Tarpi/link")).unwrap();
         git_plain(&["add", "-A"], &seed);
@@ -3474,7 +3474,13 @@ mod tests {
         // A brand-new empty remote must not trip the empty-remote wipe guard.
         let remote2 = base.join("remote2.git");
         git_plain(
-            &["init", "--bare", "--quiet", remote2.to_str().unwrap()],
+            &[
+                "init",
+                "--bare",
+                "--quiet",
+                "--initial-branch=main",
+                remote2.to_str().unwrap(),
+            ],
             &base,
         );
         seed_items_commit(&base, &remote2, "chat\napi\nsystem\n", "main");
@@ -3669,7 +3675,7 @@ mod tests {
         let (base, remote) = make_remote("nonutf8");
         let seed = base.join("seed");
         std::fs::create_dir_all(&seed).unwrap();
-        git_plain(&["init", "--quiet", "."], &seed);
+        git_plain(&["init", "--quiet", "--initial-branch=main", "."], &seed);
         let weird = OsString::from_vec(b"bad\xff.txt".to_vec());
         std::fs::write(seed.join(weird), "keep\n").unwrap();
         std::fs::write(seed.join(".item-settings"), "chat\n").unwrap();
@@ -3797,10 +3803,19 @@ mod tests {
 
         // A malformed repository setting is a clear error, not a silent scope.
         let bad = base.join("badremote.git");
-        git_plain(&["init", "--bare", "--quiet", bad.to_str().unwrap()], &base);
+        git_plain(
+            &[
+                "init",
+                "--bare",
+                "--quiet",
+                "--initial-branch=main",
+                bad.to_str().unwrap(),
+            ],
+            &base,
+        );
         let seed = base.join("badseed");
         std::fs::create_dir_all(&seed).unwrap();
-        git_plain(&["init", "--quiet", "."], &seed);
+        git_plain(&["init", "--quiet", "--initial-branch=main", "."], &seed);
         std::fs::write(seed.join(".item-settings"), "chat, nope\n").unwrap();
         git_plain(&["add", ".item-settings"], &seed);
         git_plain(&["commit", "--quiet", "-m", "bad items"], &seed);
@@ -3827,7 +3842,7 @@ mod tests {
         let base = temp_dir("itemprefix");
         let remote = base.join("remote.git");
         let out = Command::new("git")
-            .args(["init", "--bare", "--quiet"])
+            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
             .arg(&remote)
             .output()
             .unwrap();

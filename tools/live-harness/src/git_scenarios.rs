@@ -19,7 +19,7 @@ fn make_remote(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&remote);
     std::fs::create_dir_all(remote.parent().unwrap()).unwrap();
     let out = Command::new("git")
-        .args(["init", "--bare", "--quiet"])
+        .args(["init", "--bare", "--quiet", "--initial-branch=main"])
         .arg(&remote)
         .current_dir(fixture::root())
         .output()
@@ -113,7 +113,7 @@ fn ensure_repo_item_settings(remote: &Path, items: &str) {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    run(&["init", "--quiet", "."]);
+    run(&["init", "--quiet", "--initial-branch=main", "."]);
     std::fs::write(seed.join(".item-settings"), format!("{items}\n")).unwrap();
     run(&["add", ".item-settings"]);
     run(&["commit", "--quiet", "-m", "item settings"]);
