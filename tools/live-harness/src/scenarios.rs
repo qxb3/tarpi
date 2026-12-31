@@ -117,7 +117,7 @@ pub fn free_port(for_serve: bool) -> u16 {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
         assert!(fd >= 0, "socket failed");
         let mut addr: libc::sockaddr_in = std::mem::zeroed();
-        addr.sin_family = libc::AF_INET as u16;
+        addr.sin_family = libc::AF_INET as _;
         addr.sin_addr = libc::in_addr {
             s_addr: u32::from_ne_bytes([127, 0, 0, 1]),
         };

@@ -96,7 +96,7 @@ impl Sess {
         let (cols, rows) = size;
         let mut master: libc::c_int = -1;
         let mut slave: libc::c_int = -1;
-        let ws = libc::winsize {
+        let mut ws = libc::winsize {
             ws_row: rows as u16,
             ws_col: cols as u16,
             ws_xpixel: 0,
@@ -108,7 +108,7 @@ impl Sess {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &ws,
+                &mut ws as *mut libc::winsize,
             )
         };
         assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
