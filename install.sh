@@ -169,7 +169,7 @@ detect_asset() {
 
 install_runtime_libs() {
     # Embedding runtime shared libraries ship with their plugins, not tarpi.
-    _ = "$1"
+    : "$1"
 }
 
 install_binary_dest() {

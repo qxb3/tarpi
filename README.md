@@ -111,7 +111,7 @@ It installs `tarpi.exe` to `%LOCALAPPDATA%\Programs\tarpi` and adds that folder 
 
 To install on Windows without the script, download `tarpi-x86_64-pc-windows-gnu.exe` from the [latest release](https://github.com/qxb3/tarpi/releases/latest), rename it to `tarpi.exe`, and put it in `%LOCALAPPDATA%\Programs\tarpi` (or any folder on your `PATH`).
 
-`TARPI_VARIANT`, `TARPI_VERSION`, and `TARPI_PREFIX` work as environment overrides for both `install.sh` and `install.bat`.
+`TARPI_VERSION` and `TARPI_PREFIX` work as environment overrides for both `install.sh` and `install.bat`; `install.sh` also accepts `TARPI_METHOD`.
 
 ### Build from source
 
