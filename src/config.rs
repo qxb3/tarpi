@@ -661,6 +661,8 @@ sync:
   #   # token_env: TARPI_GIT_TOKEN
   #   # Background auto-sync interval; 0 disables the timer.
   #   interval_secs: 60
+  #   # Keep at most this many recent Git commits; older history is force-removed.
+  #   max_git_history: 500
 
 mouse:
   # Phones (Termux): tapping a text input opens the on-screen keyboard

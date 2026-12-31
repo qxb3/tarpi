@@ -1210,7 +1210,14 @@ pub async fn run_cli(services: Arc<Services>, compat_provider: Option<&str>, res
         println!("provider: {provider}");
         println!("mode: {mode:?}");
         if let Some(config) = opened.config.as_object() {
-            for k in ["remote", "branch", "path", "clean_api_keys", "interval_secs"] {
+            for k in [
+                "remote",
+                "branch",
+                "path",
+                "clean_api_keys",
+                "interval_secs",
+                "max_git_history",
+            ] {
                 if let Some(v) = config.get(k) {
                     if v.is_string() || v.is_number() || v.is_boolean() {
                         println!("{k}: {}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
