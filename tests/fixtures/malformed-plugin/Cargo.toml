@@ -1,0 +1,13 @@
+[package]
+name = "malformed-plugin"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+tarpi-plugin-protocol = { path = "../../../crates/tarpi-plugin-protocol" }
+serde_json = "1"

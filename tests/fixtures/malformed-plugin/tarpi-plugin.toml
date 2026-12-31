@@ -1,0 +1,6 @@
+[plugin]
+id = "org.example.malformed"
+name = "Malformed Protocol Fixture"
+version = "0.1.0"
+abi = 1
+description = "Test fixture returning malformed init/hook JSON over the raw C ABI."

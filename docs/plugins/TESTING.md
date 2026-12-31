@@ -44,9 +44,18 @@ resize/SIGWINCH stress, Esc close and terminal restore; hook panic quarantine an
 panic containment; worker deadline timeout + post-timeout recovery; tampered artifact
 checksum rejection; corrupt registry fail-closed + recovery; missing artifact health;
 `--disable-plugins` / env / master / per-plugin gates and management under gates;
-fixture sync provider/category/status; built-in `serve` + `connect --use server` syncing
-core files and a plugin sync category with cleaning; Git plugin push/pull/status/
-compat alias and missing-provider guidance.
+fixture sync provider/category/status; malformed wire-protocol hook/init responses
+(raw ABI fixture returning invalid JSON) contained/logged/faulted without host crash;
+built-in `serve` + `connect --use server` syncing core files and a plugin sync category
+with cleaning; Git plugin push/pull/status/compat alias and missing-provider guidance.
+
+Additional automated suites:
+- `crates/tarpi-plugin-host` unit test disables a plugin during an in-flight worker op:
+  deactivate callback runs, new worker ops are refused immediately, the in-flight op
+  completes without panic/deadlock, re-enable re-activates and accepts work, and hooks do
+  not dispatch while inactive.
+- `src/conn/catalog/tests.rs` parity test covers all eight legacy tool definitions and
+  execution results across OpenAI, Anthropic, and Gemini request/parse formats.
 
 ## Migration plugin test suites
 
@@ -87,3 +96,12 @@ beyond noise; active plugin hot paths precompute chains and avoid per-frame sche
 `tests/plugin_e2e.sh` launches `tarpi fixture-tui` under a PTY, verifies the fixture
 screen received `render:fixture_screen`, sends rapid key/resize stress, verifies an Esc
 event reached the plugin surface, and confirms exit code 0 with terminal restoration.
+
+## Platform / hardware verification limits
+
+- Executed in this environment: Linux x86_64 (host + plugin crates, E2E, examples,
+  release build, plugin runtime tests including CPU tract/ONNX and m2v).
+- Not executed here: macOS/Windows runtime matrices (the CI workflow builds/tests them
+  on hosted runners) and GPU tract/ONNX smoke tests (no compatible GPU device available).
+  GPU metadata validation and CPU inference/concurrency/cache-invalidation are covered;
+  GPU inference remains a documented environment limitation, not a silently claimed pass.

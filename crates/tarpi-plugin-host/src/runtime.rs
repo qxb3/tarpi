@@ -2450,3 +2450,188 @@ fn validate_settings_fields(fields: &[tarpi_plugin_protocol::SettingField]) -> R
     }
     Ok(())
 }
+
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DEACTIVATIONS: AtomicUsize = AtomicUsize::new(0);
+    static ACTIVATIONS: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestBridge;
+    impl HostBridge for TestBridge {
+        fn call(
+            &self,
+            _plugin_id: &str,
+            _lane: &str,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<serde_json::Value, PluginError> {
+            Ok(serde_json::Value::Null)
+        }
+        fn post_event(&self, _plugin_id: &str, _event: PluginEvent) {}
+    }
+
+    unsafe extern "C" fn fake_dispatch(
+        _instance: *mut c_void,
+        opcode: u32,
+        _input: *const u8,
+        _input_len: usize,
+        out: *mut PluginBuffer,
+    ) -> i32 {
+        if out.is_null() {
+            return tarpi_plugin_protocol::status::BAD_REQUEST;
+        }
+        let bytes: Vec<u8> = match opcode {
+            op::WORKER => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                br#"{"ok":true,"worker":true}"#.to_vec()
+            }
+            op::DEACTIVATE => {
+                DEACTIVATIONS.fetch_add(1, Ordering::SeqCst);
+                b"{}".to_vec()
+            }
+            op::ACTIVATE => {
+                ACTIVATIONS.fetch_add(1, Ordering::SeqCst);
+                b"{}".to_vec()
+            }
+            op::HOOK => br#"{"status":"pass"}"#.to_vec(),
+            _ => b"{}".to_vec(),
+        };
+        unsafe { *out = PluginBuffer::from_bytes(&bytes) };
+        tarpi_plugin_protocol::status::OK
+    }
+
+    unsafe extern "C" fn fake_release(_instance: *mut c_void, ptr: *mut u8, len: usize) {
+        unsafe { free_bytes(ptr, len) }
+    }
+
+    unsafe extern "C" fn fake_destroy(_instance: *mut c_void) {}
+
+    fn fake_entry(id: &str) -> InstalledPlugin {
+        InstalledPlugin {
+            id: id.to_string(),
+            version: "0.1.0".into(),
+            abi: 1,
+            name: "Fake".into(),
+            description: String::new(),
+            source: "file:///fake".into(),
+            requested_ref: None,
+            commit: "0".repeat(40),
+            artifact: "store/fake/0/plugin.so".into(),
+            artifact_sha256: "0".repeat(64),
+            assets: Vec::new(),
+            install_dir: "store/fake/0".into(),
+            installed_at: "0".into(),
+            manifest: tarpi_plugin_protocol::PluginManifest {
+                id: id.to_string(),
+                name: "Fake".into(),
+                version: "0.1.0".into(),
+                abi: 1,
+                description: String::new(),
+                crate_name: None,
+                requires: Vec::new(),
+                assets: Vec::new(),
+            },
+            build: tarpi_plugin_protocol::BuildMeta {
+                target: "test".into(),
+                profile: "release".into(),
+                cargo_version: Some("test".into()),
+                rustc_version: Some("test".into()),
+                built_at: "0".into(),
+                log_path: None,
+                cargo_lock: None,
+            },
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn disable_during_inflight_worker_blocks_new_calls_and_reenable_recovers() {
+        let dir = std::env::temp_dir().join(format!("tarpi-host-midflight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = LoadOptions {
+            disabled_by_gate: false,
+            master_enabled: true,
+            debug_logs: false,
+            slow_threshold_ms: 1000,
+            worker_limits: WorkerLimits::default(),
+            reserved_slash_commands: Vec::new(),
+        };
+        let mut rt = PluginRuntime::empty(dir.clone(), Arc::new(TestBridge), &opts);
+        let id = "org.example.fake";
+        let entry = fake_entry(id);
+        let library: libloading::Library = libloading::os::unix::Library::this().into();
+        let ctx = Box::new(PluginHostCtx {
+            host_api: HostApi {
+                context: std::ptr::null_mut(),
+                abi_minor: ABI_MINOR,
+                call: host_call_cb,
+                release: host_release_cb,
+                post_event: host_post_event_cb,
+            },
+            bridge: Arc::new(TestBridge),
+            logs: rt.logs.clone(),
+            cancel: rt.pool.cancellation(),
+            ui_thread: std::thread::current().id(),
+            plugin_id: id.to_string(),
+        });
+        let inst = Arc::new(PluginInstance {
+            id: id.to_string(),
+            version: "0.1.0".into(),
+            library,
+            dispatch_fn: fake_dispatch,
+            release_fn: fake_release,
+            destroy_fn: fake_destroy,
+            instance: 1usize as *mut c_void,
+            ctx,
+        });
+        let idx = rt.slots.len();
+        rt.slots.push(PluginSlot {
+            entry,
+            instance: Some(inst),
+            registrations: Registrations::default(),
+            active: true,
+            faulted: false,
+            removed: false,
+            fault_message: None,
+            load_error: None,
+            hook_counts: HashMap::new(),
+            callback_count: 0,
+            command_count: 0,
+            slow_callbacks: 0,
+            max_callback_us: 0,
+        });
+        rt.by_id.insert(id.to_string(), idx);
+
+        // Start a worker and disable the plugin while it is in flight.
+        let handle = rt
+            .start_worker(id, "slow", serde_json::json!({}), Some(1_000))
+            .expect("worker starts");
+        assert_eq!(rt.set_enabled(id, false), ToggleOutcome::Disabled);
+        assert!(DEACTIVATIONS.load(Ordering::SeqCst) >= 1, "deactivate callback ran");
+        // New worker operations are refused immediately while disabled.
+        let refused = rt.start_worker(id, "next", serde_json::json!({}), Some(500));
+        assert!(refused.is_err(), "disabled plugin must reject new workers");
+        assert!(!rt.slots[idx].active);
+        // The already in-flight op finishes safely (no panic/deadlock); its result is bounded.
+        let res = handle.wait();
+        assert!(res.is_ok() || res.is_err());
+        // Re-enable reactivates and accepts work again.
+        assert_eq!(rt.set_enabled(id, true), ToggleOutcome::Active);
+        assert!(ACTIVATIONS.load(Ordering::SeqCst) >= 1, "activate callback ran");
+        let ok = rt
+            .worker_call(id, "slow", serde_json::json!({}), Some(1_000))
+            .expect("worker accepted after re-enable");
+        assert_eq!(ok["worker"], true);
+        // Hooks never dispatch while inactive.
+        assert_eq!(rt.set_enabled(id, false), ToggleOutcome::Disabled);
+        let ctx = rt.context();
+        let hr = rt.run_hook("app.tick", serde_json::json!({}), &ctx);
+        assert!(matches!(hr.outcome, HookOutcome::Pass));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

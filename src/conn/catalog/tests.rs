@@ -2492,3 +2492,137 @@ async fn anthropic_stream_keeps_thinking_signature_with_tool_call() {
     assert_eq!(calls[0].thinking_blocks[0].thinking, "plan");
     assert_eq!(calls[0].thinking_blocks[0].signature, "sig-stream");
 }
+
+
+#[test]
+fn all_eight_legacy_tool_definitions_and_results_match_each_provider_format() {
+    let tools = crate::tools::specs();
+    assert_eq!(tools.len(), 8, "all eight legacy tools");
+    let cases: Vec<(&str, Value)> = vec![
+        ("roll_dice", json!({"formula":"1d1"})),
+        ("random_choice", json!({"options":["only"],"count":1})),
+        ("tarot_draw", json!({"count":1,"allow_reversed":false})),
+        ("search_chat", json!({"query":"dragon","limit":2})),
+        ("search_lorebook", json!({"query":"gold","limit":2})),
+        ("character_info", json!({"field":"name"})),
+        ("get_time", json!({})),
+        ("ask", json!({"title":"Pick","question":"Which?","choices":["A"],"allow_custom":true})),
+    ];
+    let mut character = crate::character::Character::default();
+    character.name = "Tarpi".into();
+    character.lorebook = crate::lorebook::Lorebook::from_card_data(&json!({
+        "character_book": {"entries": [{"keys": ["dragon"], "content": "Dragons hoard gold.", "comment": "Lore"}]}
+    }));
+    let history = vec![
+        crate::chat::user_message("Bob", "Tell me about the dragon"),
+        crate::chat::assistant_message("Tarpi", "It guards gold", "m", "t", "t"),
+    ];
+    let ctx = crate::tools::ToolContext::with_books("Bob", &character, &history, Vec::new());
+    let mut c_openai = conn("openai_cloud");
+    c_openai.api_key = "k".into();
+    let mut c_anthropic = conn("anthropic");
+    c_anthropic.api_key = "k".into();
+    let mut c_gemini = conn("gemini");
+    c_gemini.api_key = "k".into();
+    let profile = conn("openai_cloud");
+    let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
+
+    // Definitions: every tool appears with matching name/description/schema in all formats.
+    let req = crate::conn::build_request_with_tools(&c_openai, "", &messages(), &[], &tools).unwrap();
+    let open_defs = req.body["tools"].as_array().unwrap();
+    assert_eq!(open_defs.len(), 8);
+    for (i, t) in tools.iter().enumerate() {
+        assert_eq!(open_defs[i]["function"]["name"], t.name);
+        assert_eq!(open_defs[i]["function"]["description"], t.description);
+        assert_eq!(open_defs[i]["function"]["parameters"], t.parameters);
+    }
+    let req = crate::conn::build_request_with_tools(&c_anthropic, "", &messages(), &[], &tools).unwrap();
+    let anth_defs = req.body["tools"].as_array().unwrap();
+    assert_eq!(anth_defs.len(), 8);
+    for (i, t) in tools.iter().enumerate() {
+        assert_eq!(anth_defs[i]["name"], t.name);
+        assert_eq!(anth_defs[i]["description"], t.description);
+        assert_eq!(anth_defs[i]["input_schema"], t.parameters);
+    }
+    let req = crate::conn::build_request_with_tools(&c_gemini, "", &messages(), &[], &tools).unwrap();
+    let gem_defs = req.body["tools"][0]["functionDeclarations"].as_array().unwrap();
+    assert_eq!(gem_defs.len(), 8);
+    for (i, t) in tools.iter().enumerate() {
+        assert_eq!(gem_defs[i]["name"], t.name);
+        assert_eq!(gem_defs[i]["description"], t.description);
+        assert!(gem_defs[i]["parameters"].is_object());
+    }
+
+    // Results: execute every legacy tool and encode the call/result through all
+    // three provider request builders; parse calls back from provider-shaped bodies.
+    for (name, args) in &cases {
+        let call = crate::tools::ToolCall::new("call_x", *name, args.to_string());
+        let result = crate::tools::execute(&call, &ctx);
+        let msgs = vec![
+            ChatMsg {
+                role: "user".into(), content: "go".into(), name: None,
+                tool_calls: Vec::new(), tool_call_id: None, tool_name: None,
+                tool_error: false, attachments: Vec::new(), local_media_trusted: false,
+            },
+            ChatMsg {
+                role: "assistant".into(), content: String::new(), name: None,
+                tool_calls: vec![call.clone()], tool_call_id: None, tool_name: None,
+                tool_error: false, attachments: Vec::new(), local_media_trusted: false,
+            },
+            ChatMsg {
+                role: "tool".into(), content: result.content.clone(), name: None,
+                tool_calls: Vec::new(), tool_call_id: Some("call_x".into()),
+                tool_name: Some((*name).into()), tool_error: result.is_error,
+                attachments: Vec::new(), local_media_trusted: false,
+            },
+        ];
+        // OpenAI history has tool_calls and tool role result.
+        let req = crate::conn::build_request_with_tools(&c_openai, "", &msgs, &[], &tools).unwrap();
+        let body = &req.body;
+        let o_msgs = body["messages"].as_array().unwrap();
+        let assistant = o_msgs.iter().find(|m| m.get("tool_calls").is_some()).unwrap();
+        assert_eq!(assistant["tool_calls"][0]["function"]["name"], *name);
+        let tool = o_msgs.iter().find(|m| m["role"] == "tool").unwrap();
+        assert_eq!(tool["content"], result.content);
+        let parsed = profile.provider().unwrap().parse_tool_calls_full(&json!({
+            "choices":[{"message":{"role":"assistant","content":null,
+                "tool_calls":[{"id":"call_x","type":"function","function":{
+                    "name": name, "arguments": args.to_string()
+                }}]}}]
+        }));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, *name);
+        assert_eq!(parsed[0].parsed_arguments().unwrap(), *args);
+
+        // Anthropic tool_use / tool_result blocks.
+        let req = crate::conn::build_request_with_tools(&c_anthropic, "", &msgs, &[], &tools).unwrap();
+        let a_msgs = req.body["messages"].as_array().unwrap();
+        let tool_use = a_msgs.iter().flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+            .find(|b| b["type"] == "tool_use").unwrap();
+        assert_eq!(tool_use["name"], *name);
+        let tool_result = a_msgs.iter().flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+            .find(|b| b["type"] == "tool_result").unwrap();
+        assert_eq!(tool_result["content"], result.content);
+        let parsed = c_anthropic.provider().unwrap().parse_tool_calls_full(&json!({
+            "content":[{"type":"tool_use","id":"call_x","name": name, "input": args}]
+        }));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, *name);
+
+        // Gemini functionCall / functionResponse parts.
+        let req = crate::conn::build_request_with_tools(&c_gemini, "", &msgs, &[], &tools).unwrap();
+        let contents = req.body["contents"].as_array().unwrap();
+        let fc = contents.iter().flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default())
+            .find(|p| p.get("functionCall").is_some()).unwrap();
+        assert_eq!(fc["functionCall"]["name"], *name);
+        let fr = contents.iter().flat_map(|c| c["parts"].as_array().cloned().unwrap_or_default())
+            .find(|p| p.get("functionResponse").is_some()).unwrap();
+        assert_eq!(fr["functionResponse"]["name"], *name);
+        let parsed = c_gemini.provider().unwrap().parse_tool_calls_full(&json!({
+            "candidates":[{"content":{"parts":[{"functionCall":{"name": name, "args": args}}]}}]
+        }));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, *name);
+    }
+    assert_eq!(names.len(), 8);
+}

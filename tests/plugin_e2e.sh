@@ -27,6 +27,25 @@ mkdir -p "$XDG_CONFIG_HOME/tarpi"
 "$BIN" plugin list | grep -q org.example.fixture || fail "fixture not listed"
 pass "fixture install/list"
 
+# --- malformed wire-protocol responses ---
+cp -r tests/fixtures/malformed-plugin "$TMP/malformed-src"
+rm -rf "$TMP/malformed-src/target" "$TMP/malformed-src/.git"
+sed -i "s#path = \"../../../crates/tarpi-plugin-protocol\"#path = \"$ROOT/crates/tarpi-plugin-protocol\"#" "$TMP/malformed-src/Cargo.toml"
+git -C "$TMP/malformed-src" init -q -b main
+git -C "$TMP/malformed-src" -c user.email=t@e -c user.name=T add -A
+git -C "$TMP/malformed-src" -c user.email=t@e -c user.name=T commit -qm init
+"$BIN" plugin add "file://$TMP/malformed-src" >/dev/null
+# A malformed hook response must fault/quarantine only that plugin, not crash the host.
+"$BIN" fixture-cli echo >/dev/null || fail "malformed hook response broke host"
+log="$XDG_CONFIG_HOME/tarpi/plugins/cache/logs/plugin-org.example.malformed.log"
+[[ -f "$log" ]] && grep -Eqi "plugin faulted.*malformed JSON|malformed hook response" "$log" || fail "malformed hook response not logged/faulted"
+# verify runtime log records the fault
+# A malformed init response must fail that plugin's load while the host continues.
+MALFORMED_INIT=1 "$BIN" fixture-cli echo >/dev/null || fail "malformed init response broke host"
+grep -Eqi "load failed.*malformed JSON|malformed init response" "$log" || fail "malformed init response not logged"
+"$BIN" plugin remove org.example.malformed >/dev/null
+pass "malformed hook/init wire-protocol responses contained"
+
 # CLI command help/args/passthrough/exit code
 "$BIN" fixture-cli --help | grep -q "fixture-cli" || fail "plugin CLI help"
 out="$("$BIN" fixture-cli echo --text hi -- a b 2>"$TMP/err")"
