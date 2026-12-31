@@ -10,13 +10,7 @@ pkgbase = tarpi
 	makedepends = cargo
 	depends = glibc
 	depends = gcc-libs
-	conflicts = tarpi-tract
-	conflicts = tarpi-onnx
-	conflicts = tarpi-tract-onnx
 	conflicts = tarpi-bin
-	conflicts = tarpi-bin-tract
-	conflicts = tarpi-bin-onnx
-	conflicts = tarpi-bin-tract-onnx
 	source = tarpi-0.25.8.tar.gz::https://github.com/qxb3/tarpi/archive/refs/tags/v0.25.8.tar.gz
 	sha256sums = 60bd1cd0a4962848997d2deec80d759c2202f3bf567c04017e20b9f0b7673048
 

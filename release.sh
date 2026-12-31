@@ -191,9 +191,17 @@ done
 log "updating aur/ package files"
 
 
-# --- binary packages ---
+# --- source package ---
+update_src_pkgbuild() {
+    local dir="$1"
+    [ -f "$dir/PKGBUILD" ] || die "missing $dir/PKGBUILD"
+    sed -i -E "s|^pkgver=.*|pkgver=${NEW_VERSION}|" "$dir/PKGBUILD"
+    sed -i -E "s|^sha256sums=\(.*|sha256sums=('${SOURCE_SHA}')|" "$dir/PKGBUILD"
+}
+
+# --- binary package ---
 update_bin_pkgbuild() {
-    local dir="$1" key="$2" suffix="$3" onnx="$4"
+    local dir="$1" key="$2"
     [ -f "$dir/PKGBUILD" ] || die "missing $dir/PKGBUILD"
     sed -i -E "s|^pkgver=.*|pkgver=${NEW_VERSION}|" "$dir/PKGBUILD"
     sed -i -E "s|^sha256sums=\(.*|sha256sums=('${LICENSE_SHA}')|" "$dir/PKGBUILD"
@@ -202,7 +210,8 @@ update_bin_pkgbuild() {
     sed -i -E "s|^sha256sums_armv7h=\(.*|sha256sums_armv7h=('${SHA_ARMV7[$key]}')|" "$dir/PKGBUILD"
 }
 
-update_bin_pkgbuild aur/aur-bin default "" 0
+update_src_pkgbuild aur/aur
+update_bin_pkgbuild aur/aur-bin default
 
 replace_srcinfo_array() {
     local file="$1" key="$2"
@@ -232,20 +241,28 @@ update_srcinfo_fallback() {
         -e "s|/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/|/releases/download/${TAG}/|g" \
         -e "s|/raw/v[0-9]+\.[0-9]+\.[0-9]+/LICENSE|/raw/${TAG}/LICENSE|g" \
         "$file"
-    let key=default
-    replace_srcinfo_array "$file" sha256sums "$LICENSE_SHA"
-    replace_srcinfo_array "$file" sha256sums_x86_64 "${SHA_X86[$key]}"
-    replace_srcinfo_array "$file" sha256sums_aarch64 "${SHA_AARCH64[$key]}"
-    replace_srcinfo_array "$file" sha256sums_armv7h "${SHA_ARMV7[$key]}"
+    case "$pkgname" in
+        tarpi)
+            replace_srcinfo_array "$file" sha256sums "$SOURCE_SHA"
+            ;;
+        tarpi-bin)
+            local key=default
+            replace_srcinfo_array "$file" sha256sums "$LICENSE_SHA"
+            replace_srcinfo_array "$file" sha256sums_x86_64 "${SHA_X86[$key]}"
+            replace_srcinfo_array "$file" sha256sums_aarch64 "${SHA_AARCH64[$key]}"
+            replace_srcinfo_array "$file" sha256sums_armv7h "${SHA_ARMV7[$key]}"
+            ;;
+    esac
 }
 
 pkgname_of() {
     case "$1" in
+        aur/aur) echo tarpi ;;
         aur/aur-bin) echo tarpi-bin ;;
     esac
 }
 
-AUR_DIRS=(aur/aur-bin)
+AUR_DIRS=(aur/aur aur/aur-bin)
 
 for dir in "${AUR_DIRS[@]}"; do
     pkg="$(pkgname_of "$dir")"
@@ -264,6 +281,7 @@ for dir in "${AUR_DIRS[@]}"; do
     grep -q "^pkgver=${NEW_VERSION}$" "$dir/PKGBUILD" || die "failed to update $dir/PKGBUILD pkgver"
     grep -q "pkgver = ${NEW_VERSION}" "$dir/.SRCINFO" || die "failed to update $dir/.SRCINFO pkgver"
 done
+grep -q "${SOURCE_SHA}" aur/aur/.SRCINFO || die "failed to update aur/aur/.SRCINFO checksum"
 grep -q "${SHA_X86[default]}" aur/aur-bin/.SRCINFO || die "failed to update aur/aur-bin/.SRCINFO checksum"
 
 if git diff --quiet -- "${AUR_DIRS[@]}"; then
