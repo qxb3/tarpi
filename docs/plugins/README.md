@@ -11,7 +11,8 @@ Plugins are identified by their repository: a full URL or GitHub shorthand
 (`owner/repo`).
 
 ```sh
-tarpi plugin add qxb3/tarpi-plugins             # checklist of official plugins; streams build logs
+tarpi plugin add qxb3/tarpi-plugins             # checklist of official plugins (all off by default)
+tarpi plugin add qxb3/tarpi-plugins:tarpi-git-sync  # install one group member directly
 tarpi plugin add qxb3/tarpi-plugins --all --quiet   # silent install of all official plugins
 tarpi plugin list
 tarpi plugin disable qxb3/tarpi-plugins/tarpi-tool-call
@@ -25,9 +26,10 @@ TARPI_DISABLE_PLUGINS=1 tarpi ...               # process-wide gate
 
 A repository can contain several plugins by putting a `[group]` section with
 `paths = ["plugin1", "plugin2"]` in its `tarpi-plugin.toml`. `tarpi plugin add owner/repo`
-then shows a checklist (`Space` toggle, `Enter` install, `Esc` cancel); `--all` installs
-every member without prompting. Group members are selected as `owner/repo#plugin1` or
-`owner/repo/plugin1` (URLs and local paths use `#path`).
+then shows a checklist starting with all members off (`Space` toggle, `a` toggle all,
+`Enter` install, `Esc` cancel); `--all` installs every member without prompting.
+Install one member directly with `owner/repo:plugin1` (full URLs and local paths append
+`:path` too, for example `file:///repo:plugin1`).
 
 Inside a chat, `/plugins` opens the host-only management screen (add, remove, toggle,
 settings, keybinding capture, logs, build status). `/plugins`, plugin management, the

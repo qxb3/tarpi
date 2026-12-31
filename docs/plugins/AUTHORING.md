@@ -62,9 +62,10 @@ paths = ["plugin-a", "plugin-b"]     # plugin directories inside the repo
 
 Each listed directory needs its own `tarpi-plugin.toml` (with a unique internal `id`)
 and `Cargo.toml`. `tarpi plugin add owner/repo` clones once, shows a CLI checklist
-(`Space` toggles, `Enter` installs, `Esc` cancels), and installs the selected members.
-`--all` installs every member without prompting. Paths must be relative, stay inside the
-repository, and not be duplicated.
+starting with all members off (`Space` toggles, `a` toggles all, `Enter` installs,
+`Esc` cancels), and installs the selected members. `tarpi plugin add owner/repo:plugin-a`
+installs one member directly, and `--all` installs every member without prompting. Paths
+must be relative, stay inside the repository, and not be duplicated.
 
 ## Minimal plugin
 

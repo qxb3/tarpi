@@ -18,7 +18,7 @@ Manage native tarpi plugins (stored under the local config directory).
 Plugins are identified by their repository: a full URL or GitHub `owner/repo`.
 
 USAGE:
-    tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
+    tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
     tarpi plugin remove <repo> [--purge]
     tarpi plugin list [--json]
     tarpi plugin ls [--json]
@@ -29,14 +29,18 @@ USAGE:
 
 REPOS:
     qxb3/tarpi-plugins
+    qxb3/tarpi-plugins:tarpi-git-sync
     https://github.com/qxb3/tarpi-plugins
     file:///absolute/path/to/plugin
 
 GROUPED REPOSITORIES:
     A repository may list several plugin directories in its tarpi-plugin.toml
-    using `[group]` and `paths = [...]`. `plugin add` fetches it, shows a CLI
-    checklist (Space toggle, Enter install, Esc/Ctrl+C cancel), and installs the
-    selected plugins. `--all` installs every member without prompting.
+    using `[group]` and `paths = [...]`. `plugin add <repo>:<member>` installs
+    one member directly without prompting. Without a member selector `plugin
+    add` fetches it, shows a CLI checklist starting with all members off
+    (Space toggle, a toggle all, Enter install, Esc/Ctrl+C cancel), and
+    installs the selected plugins. `--all` installs every member without
+    prompting.
 
 ADD OPTIONS:
     `add` streams progress and cargo build logs to stderr by default.
@@ -163,7 +167,7 @@ fn cmd_add<W: Write, E: Write>(
             "--help" | "-h" => {
                 let _ = write!(
                     out,
-                    "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]\n"
+                    "USAGE: tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]\n"
                 );
                 return Ok(0);
             }
@@ -192,10 +196,16 @@ fn cmd_add<W: Write, E: Write>(
     }
     let repo = repo.ok_or_else(|| {
         invalid(
-            "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]"
+            "USAGE: tarpi plugin add <repo>[:<member>] [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]"
                 .into(),
         )
     })?;
+    let (repo, member_path) = split_add_selector(&repo)?;
+    if all && member_path.is_some() {
+        return Err(invalid(
+            "use either a group member selector or --all, not both".into(),
+        ));
+    }
     let opts = InstallOptions {
         repo,
         rev,
@@ -218,6 +228,11 @@ fn cmd_add<W: Write, E: Write>(
     let cloned = clone_plugin_repo(plugins_dir, &opts, &mut events)?;
     match cloned.manifest().clone() {
         RepoManifestInfo::Plugin(manifest) => {
+            if let Some(path) = &member_path {
+                return Err(invalid(format!(
+                    "repository is not a grouped plugin repository; cannot select member `{path}`"
+                )));
+            }
             let outcome =
                 install_cloned_plugin(&cloned, None, &manifest, &opts, &mut events)?;
             write_outcome(out, &outcome);
@@ -226,7 +241,23 @@ fn cmd_add<W: Write, E: Write>(
         RepoManifestInfo::Group {
             name, members, ..
         } => {
-            let selected = if all {
+            let selected = if let Some(path) = &member_path {
+                let want = normalize_member_path(path);
+                if want.is_empty() {
+                    return Err(invalid("group member path is empty".into()));
+                }
+                let Some(idx) = members.iter().position(|member| member.path == want) else {
+                    let available = members
+                        .iter()
+                        .map(|member| member.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(invalid(format!(
+                        "group member `{want}` not found in repository (available: {available})"
+                    )));
+                };
+                vec![idx]
+            } else if all {
                 (0..members.len()).collect::<Vec<_>>()
             } else {
                 let title = name
@@ -260,29 +291,94 @@ fn cmd_add<W: Write, E: Write>(
     }
 }
 
+fn normalize_member_path(path: &str) -> String {
+    path.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn split_colon_member(selector: &str) -> Option<(String, String)> {
+    let (base, raw_path) = selector.rsplit_once(':')?;
+    if base.is_empty() || raw_path.is_empty() {
+        return None;
+    }
+    let path = normalize_member_path(raw_path);
+    if path.is_empty() {
+        return None;
+    }
+    // Keep URL schemes/ports and SCP-style `git@host:owner/repo` intact.
+    if let Some((_scheme, rest)) = base.split_once("://") {
+        if !rest.contains('/') {
+            return None;
+        }
+    } else if !(base.contains('/') || base.contains('\\') || Path::new(base).exists()) {
+        return None;
+    }
+    Some((base.to_string(), path))
+}
+
+fn split_slash_member(s: &str) -> Option<(String, String)> {
+    if s.contains("://")
+        || s.starts_with("git@")
+        || s.starts_with('/')
+        || s.starts_with('.')
+        || s.starts_with('~')
+        || s.contains('\\')
+        || s.chars().any(char::is_whitespace)
+        || Path::new(s).exists()
+    {
+        return None;
+    }
+    let parts: Vec<&str> = s.split('/').collect();
+    if parts.len() > 2 && parts.iter().all(|p| !p.is_empty()) {
+        let repo = format!("{}/{}", parts[0], parts[1]);
+        let path = normalize_member_path(&parts[2..].join("/"));
+        if !path.is_empty() {
+            return Some((repo, path));
+        }
+    }
+    None
+}
+
+fn split_add_selector(selector: &str) -> Result<(String, Option<String>), PluginError> {
+    let s = selector.trim();
+    if s.is_empty() {
+        return Err(invalid(
+            "repository URL, GitHub `owner/repo`, or local path is required".into(),
+        ));
+    }
+    if !Path::new(s).exists() {
+        if let Some((repo, path)) = split_colon_member(s) {
+            return Ok((repo, Some(path)));
+        }
+        if let Some((repo, path)) = split_slash_member(s) {
+            return Ok((repo, Some(path)));
+        }
+    }
+    Ok((s.to_string(), None))
+}
+
 fn split_selector(selector: &str) -> Result<(String, Option<String>), PluginError> {
     let s = selector.trim();
     if s.is_empty() {
         return Err(invalid("plugin repository is required".into()));
     }
-    if let Some((base, path)) = s.rsplit_once('#') {
-        if !base.is_empty() && !path.is_empty() && base.contains('/') {
-            return Ok((base.to_string(), Some(path.to_string())));
+    if !Path::new(s).exists() {
+        if let Some((repo, path)) = split_colon_member(s) {
+            return Ok((repo, Some(path)));
         }
     }
-    if !s.contains("://")
-        && !s.starts_with("git@")
-        && !s.starts_with('/')
-        && !s.starts_with('.')
-        && !s.starts_with('~')
-        && !s.contains('\\')
-        && !s.chars().any(char::is_whitespace)
-        && !Path::new(s).exists()
-    {
-        let parts: Vec<&str> = s.split('/').collect();
-        if parts.len() > 2 && parts.iter().all(|p| !p.is_empty()) {
-            let repo = format!("{}/{}", parts[0], parts[1]);
-            let path = parts[2..].join("/");
+    if let Some((base, path)) = s.rsplit_once('#') {
+        if !base.is_empty() && !path.is_empty() && base.contains('/') {
+            let path = normalize_member_path(path);
+            if !path.is_empty() {
+                return Ok((base.to_string(), Some(path)));
+            }
+        }
+    }
+    if !Path::new(s).exists() {
+        if let Some((repo, path)) = split_slash_member(s) {
             return Ok((repo, Some(path)));
         }
     }
@@ -517,7 +613,7 @@ struct Checklist {
 impl Checklist {
     fn new(count: usize) -> Self {
         Self {
-            selected: vec![true; count],
+            selected: vec![false; count],
             cursor: 0,
         }
     }
@@ -563,7 +659,7 @@ impl Checklist {
 
 fn selector_lines(title: &str, members: &[GroupMember], state: &Checklist) -> Vec<String> {
     let mut lines = vec![format!(
-        "Select plugins from {title} (Space toggle, Enter install, Esc/Ctrl+C):"
+        "Select plugins from {title} (Space toggle, a all, Enter install, Esc/Ctrl+C):"
     )];
     for (i, member) in members.iter().enumerate() {
         let cursor = if i == state.cursor { ">" } else { " " };
@@ -793,24 +889,25 @@ mod tests {
     }
 
     #[test]
-    fn checklist_toggles_items_and_submits_selection() {
+    fn checklist_starts_empty_and_toggles_items_before_submitting() {
         let mut c = Checklist::new(2);
-        assert_eq!(c.selected, vec![true, true]);
+        assert_eq!(c.selected, vec![false, false]);
         assert_eq!(c.handle(SelectKey::Toggle), None);
-        assert_eq!(c.selected, vec![false, true]);
+        assert_eq!(c.selected, vec![true, false]);
         assert_eq!(c.handle(SelectKey::Down), None);
         assert_eq!(c.handle(SelectKey::Toggle), None);
+        assert_eq!(c.selected, vec![true, true]);
+        assert_eq!(c.handle(SelectKey::ToggleAll), None);
         assert_eq!(c.selected, vec![false, false]);
         assert_eq!(c.handle(SelectKey::ToggleAll), None);
         assert_eq!(c.selected, vec![true, true]);
         assert_eq!(c.handle(SelectKey::Down), None);
         assert_eq!(c.handle(SelectKey::Up), None);
         assert_eq!(c.handle(SelectKey::Toggle), None);
-        assert_eq!(
-            c.handle(SelectKey::Submit),
-            Some(Some(vec![1]))
-        );
+        assert_eq!(c.selected, vec![false, true]);
+        assert_eq!(c.handle(SelectKey::Submit), Some(Some(vec![1])));
         assert_eq!(Checklist::new(2).handle(SelectKey::Cancel), Some(None));
+        assert_eq!(Checklist::new(2).handle(SelectKey::Submit), Some(Some(Vec::new())));
     }
 
     #[test]
@@ -851,6 +948,10 @@ mod tests {
     fn selectors_use_repo_specs_and_group_member_paths() {
         assert_eq!(split_selector("qxb3/tarpi-plugins").unwrap(), ("qxb3/tarpi-plugins".to_string(), None));
         assert_eq!(
+            split_selector("qxb3/tarpi-plugins:plugin1").unwrap(),
+            ("qxb3/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+        );
+        assert_eq!(
             split_selector("qxb3/tarpi-plugins/plugin1").unwrap(),
             ("qxb3/tarpi-plugins".to_string(), Some("plugin1".to_string()))
         );
@@ -859,8 +960,36 @@ mod tests {
             ("https://github.com/qxb3/tarpi-plugins".to_string(), None)
         );
         assert_eq!(
+            split_selector("https://github.com/qxb3/tarpi-plugins:plugin1").unwrap(),
+            ("https://github.com/qxb3/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+        );
+        assert_eq!(
+            split_selector("https://github.com:443/qxb3/tarpi-plugins").unwrap(),
+            ("https://github.com:443/qxb3/tarpi-plugins".to_string(), None)
+        );
+        assert_eq!(
             split_selector("file:///tmp/tarpi-plugins#plugin1").unwrap(),
             ("file:///tmp/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+        );
+        assert_eq!(
+            split_selector("file:///tmp/tarpi-plugins:plugin1").unwrap(),
+            ("file:///tmp/tarpi-plugins".to_string(), Some("plugin1".to_string()))
+        );
+        assert_eq!(
+            split_add_selector("qxb3/tarpi-plugins:tarpi-git-sync").unwrap(),
+            ("qxb3/tarpi-plugins".to_string(), Some("tarpi-git-sync".to_string()))
+        );
+        assert_eq!(
+            split_add_selector("git@github.com:qxb3/tarpi-plugins").unwrap(),
+            ("git@github.com:qxb3/tarpi-plugins".to_string(), None)
+        );
+        assert_eq!(
+            split_add_selector("git@github.com:qxb3/tarpi-plugins:ext").unwrap(),
+            ("git@github.com:qxb3/tarpi-plugins".to_string(), Some("ext".to_string()))
+        );
+        assert_eq!(
+            split_add_selector("file:///tmp/tarpi-plugins#main").unwrap(),
+            ("file:///tmp/tarpi-plugins#main".to_string(), None)
         );
     }
 

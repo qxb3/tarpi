@@ -45,7 +45,8 @@ This is the canonical playbook for agents working on tarpi plugins.
   path); logs at `plugins/cache/logs/plugin-<id>.log` and build log path; recovery via
   `/plugins`, `tarpi plugin disable/enable/remove <repo> [--purge]`, `--disable-plugins`.
 - **Grouped repo:** root `[group]` manifest lists relative `paths`; members have their
-  own `tarpi-plugin.toml`; `plugin add` presents the CLI checklist (or `--all`).
+  own `tarpi-plugin.toml`; `plugin add` presents the CLI checklist (all off by default),
+  `repo:member` installs one member directly, and `--all` installs all members.
 - **Compatibility:** additive JSON fields, ignore unknown fields, keep ABI minor/minor
   negotiation; never rename existing hook/operation/provider ids without migration docs.
 - **Completion:** tests (headless), docs updated, generated references regenerated,

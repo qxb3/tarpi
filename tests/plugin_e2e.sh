@@ -55,6 +55,12 @@ XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin1" &&
 XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src#plugin2" || fail "group member 2 removed unexpectedly"
 XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin remove "file://$TMP/group-src" >/dev/null
 XDG_CONFIG_HOME="$GROUP_XDG" "$BIN" plugin list | grep -q "group-src" && fail "group members not removed by repo selector"
+# Direct colon member selector installs one group member without prompting.
+MEMBER_XDG="$TMP/group-member-xdg"
+mkdir -p "$MEMBER_XDG/tarpi"
+XDG_CONFIG_HOME="$MEMBER_XDG" "$BIN" plugin add "file://$TMP/group-src:plugin1" --quiet >/dev/null
+XDG_CONFIG_HOME="$MEMBER_XDG" "$BIN" plugin list | grep -q "group-src#plugin1" || fail "colon member selection did not install plugin1"
+XDG_CONFIG_HOME="$MEMBER_XDG" "$BIN" plugin list | grep -q "group-src#plugin2" && fail "colon member selection installed plugin2"
 python3 - "$BIN" "$GROUP_XDG" "$TMP/group-src" <<'PYGT'
 import os, pty, select, sys, time
 binp, xdg, repo = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -92,7 +98,7 @@ while time.time() < deadline:
         if not data:
             break
         out += data
-        if b"\r> [x] plugin1" in out and b"\r  [x] plugin2" in out:
+        if b"\r> [ ] plugin1" in out and b"\r  [ ] plugin2" in out:
             seen = True
             break
 if not seen:
@@ -102,7 +108,7 @@ status, out = wait_exit(pid, fd, out, 10.0)
 if status != 1:
     raise SystemExit(f"Ctrl+C cancel exit {status}: {out!r}")
 
-# Toggle plugin1 off, submit with Enter, and install only plugin2.
+# All members start off; move to plugin2, toggle it on, submit with Enter.
 pid, fd = pty.fork()
 if pid == 0:
     os.execve(binp, [binp, "plugin", "add", "file://" + repo], env)
@@ -119,11 +125,13 @@ while time.time() < deadline:
         if not data:
             break
         out += data
-        if b"\r> [x] plugin1" in out and b"\r  [x] plugin2" in out:
+        if b"\r> [ ] plugin1" in out and b"\r  [ ] plugin2" in out:
             seen = True
             break
 if not seen:
     os.kill(pid, 9); raise SystemExit(f"checklist did not render: {out!r}")
+os.write(fd, b"j")
+time.sleep(0.1)
 os.write(fd, b" ")
 time.sleep(0.1)
 os.write(fd, b"\r")
