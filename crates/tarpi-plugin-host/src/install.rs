@@ -10,9 +10,9 @@ use crate::sha256::sha256_file;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tarpi_plugin_protocol::{
     error_code, validate_plugin_id, validate_relative_path, AssetRecord, BuildMeta, Health,
@@ -26,6 +26,14 @@ pub struct InstallOptions {
     pub rev: Option<String>,
     pub disabled: bool,
     pub replace: bool,
+}
+
+/// Installer progress and cargo build output events. Callers can print or
+/// ignore build lines; quiet CLI mode simply drops both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallEvent {
+    Progress(String),
+    Build(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,7 +340,7 @@ impl ClonedRepo {
 pub fn clone_plugin_repo(
     plugins_dir: &Path,
     opts: &InstallOptions,
-    progress: &mut dyn FnMut(&str),
+    events: &mut dyn FnMut(InstallEvent),
 ) -> Result<ClonedRepo, PluginError> {
     if opts.repo.trim().is_empty() {
         return Err(PluginError::new(
@@ -360,10 +368,10 @@ pub fn clone_plugin_repo(
     })?;
     let cleanup = StagingCleanup(stage_root.clone());
 
-    progress(&format!("cloning {repo}"));
+    events(InstallEvent::Progress(format!("cloning {repo}")));
     git(&["clone", "--quiet", &repo, &clone_dir.to_string_lossy()], None)?;
     if let Some(r) = &rev {
-        progress(&format!("checking out {r}"));
+        events(InstallEvent::Progress(format!("checking out {r}")));
         git(&["checkout", "--quiet", r], Some(&clone_dir))?;
     }
     let commit = git(&["rev-parse", "HEAD"], Some(&clone_dir))?;
@@ -407,7 +415,7 @@ pub fn install_cloned_plugin(
     member_path: Option<&str>,
     manifest: &PluginManifest,
     opts: &InstallOptions,
-    progress: &mut dyn FnMut(&str),
+    events: &mut dyn FnMut(InstallEvent),
 ) -> Result<InstallOutcome, PluginError> {
     let plugins_dir = &cloned.plugins_dir;
     let clone_dir = &cloned.clone_dir;
@@ -442,10 +450,10 @@ pub fn install_cloned_plugin(
         )
     })?;
 
-    progress(&format!(
+    events(InstallEvent::Progress(format!(
         "building {} {} ({})",
         manifest.id, manifest.version, cloned.short_commit
-    ));
+    )));
     // Group members can share Cargo package names, so each gets its own
     // target directory to avoid cdylib filename collisions.
     let target_dir = if member_path.is_some() {
@@ -460,24 +468,76 @@ pub fn install_cloned_plugin(
         .arg("build")
         .arg("--release")
         .arg("--message-format=json-render-diagnostics")
-        .env("CARGO_TARGET_DIR", &target_dir);
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(crate_name) = &manifest.crate_name {
         cmd.arg("-p").arg(crate_name);
     }
-    let out = cmd.output().map_err(|e| {
+    let mut child = cmd.spawn().map_err(|e| {
         PluginError::new(
             error_code::LOAD_FAILED,
             format!("cannot run cargo (is Cargo installed?): {e}"),
         )
     })?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Drain the JSON stdout on a helper thread while streaming cargo's
+    // human-readable stderr build log line by line to the caller.
+    let mut stdout_pipe = child.stdout.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = stdout_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let mut stderr_bytes = Vec::new();
+    let mut stderr_read_err = None;
+    if let Some(pipe) = child.stderr.take() {
+        let mut reader = BufReader::new(pipe);
+        let mut line_bytes = Vec::new();
+        loop {
+            line_bytes.clear();
+            match reader.read_until(b'\n', &mut line_bytes) {
+                Ok(0) => break,
+                Ok(_) => {
+                    stderr_bytes.extend_from_slice(&line_bytes);
+                    let text = String::from_utf8_lossy(&line_bytes);
+                    let line = text.trim_end_matches(['\r', '\n']);
+                    events(InstallEvent::Build(line.to_string()));
+                }
+                Err(e) => {
+                    stderr_read_err = Some(e);
+                    break;
+                }
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| {
+        PluginError::new(
+            error_code::LOAD_FAILED,
+            format!("wait for cargo build: {e}"),
+        )
+    })?;
+    let stdout_bytes = stdout_reader.join().map_err(|_| {
+        PluginError::new(
+            error_code::LOAD_FAILED,
+            "cargo stdout reader thread panicked",
+        )
+    })?;
+    if let Some(e) = stderr_read_err {
+        return Err(PluginError::new(
+            error_code::LOAD_FAILED,
+            format!("read cargo build output: {e}"),
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     let _ = writeln!(log_file, "stdout:\n{stdout}\nstderr:\n{stderr}");
-    if !out.status.success() {
+    if !status.success() {
         let _ = writeln!(
             log_file,
             "build failed with status {}; log: {}",
-            out.status,
+            status,
             log_path.display()
         );
         return Err(PluginError::new(
@@ -789,12 +849,12 @@ pub fn install_cloned_plugin(
 pub fn install_plugin(
     plugins_dir: &Path,
     opts: &InstallOptions,
-    progress: &mut dyn FnMut(&str),
+    events: &mut dyn FnMut(InstallEvent),
 ) -> Result<InstallOutcome, PluginError> {
-    let cloned = clone_plugin_repo(plugins_dir, opts, progress)?;
+    let cloned = clone_plugin_repo(plugins_dir, opts, events)?;
     match cloned.manifest().clone() {
         RepoManifestInfo::Plugin(manifest) => {
-            install_cloned_plugin(&cloned, None, &manifest, opts, progress)
+            install_cloned_plugin(&cloned, None, &manifest, opts, events)
         }
         RepoManifestInfo::Group { .. } => Err(PluginError::new(
             error_code::INVALID_REQUEST,

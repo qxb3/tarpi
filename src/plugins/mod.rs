@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tarpi_plugin_host::{install_plugin, InstallOptions, InstallOutcome};
+use tarpi_plugin_host::{install_plugin, InstallEvent, InstallOptions, InstallOutcome};
 use tarpi_plugin_protocol::{PluginError, PluginEvent, PluginRegistry};
 
 static FLAG_DISABLED: AtomicBool = AtomicBool::new(false);
@@ -158,9 +158,9 @@ impl PluginManager {
     pub fn install_blocking(
         &self,
         opts: InstallOptions,
-        progress: &mut dyn FnMut(&str),
+        events: &mut dyn FnMut(InstallEvent),
     ) -> Result<InstallOutcome, String> {
-        install_plugin(&self.dir, &opts, progress).map_err(|e| e.message)
+        install_plugin(&self.dir, &opts, events).map_err(|e| e.message)
     }
 
     /// Start an install on the Build lane without blocking the UI. Progress
@@ -182,12 +182,12 @@ impl PluginManager {
             let tx = inbox2.clone();
             let mgr = manager.clone();
             let res = tokio::task::spawn_blocking(move || {
-                let mut progress = |line: &str| {
-                    let _ = tx.try_send(crate::services::UiMsg::Plugin(
-                        PluginUiMsg::BuildProgress {
-                            label: line.to_string(),
-                        },
-                    ));
+                let mut progress = |event: InstallEvent| {
+                    if let InstallEvent::Progress(label) = event {
+                        let _ = tx.try_send(crate::services::UiMsg::Plugin(
+                            PluginUiMsg::BuildProgress { label },
+                        ));
+                    }
                 };
                 mgr.install_blocking(opts, &mut progress)
             })

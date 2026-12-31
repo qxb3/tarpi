@@ -23,7 +23,8 @@ git -C "$TMP/fixture-src" -c user.email=t@e -c user.name=T commit -qm init
 
 export XDG_CONFIG_HOME="$TMP/xdg"
 mkdir -p "$XDG_CONFIG_HOME/tarpi"
-"$BIN" plugin add "file://$TMP/fixture-src" >/dev/null
+"$BIN" plugin add "file://$TMP/fixture-src" >/dev/null 2>"$TMP/fixture-add.err"
+grep -qE "Compiling|Finished" "$TMP/fixture-add.err" || fail "cargo build logs not streamed by default"
 "$BIN" plugin list | grep -q "$TMP/fixture-src" || fail "fixture not listed"
 pass "fixture install/list"
 
@@ -290,8 +291,9 @@ pass "fixture sync provider/category/disable guidance"
 SRV_XDG="$TMP/server-xdg"
 CLI_XDG="$TMP/client-xdg"
 mkdir -p "$SRV_XDG/tarpi/characters" "$CLI_XDG/tarpi"
-XDG_CONFIG_HOME="$SRV_XDG" "$BIN" plugin add "file://$TMP/fixture-src" >/dev/null
-XDG_CONFIG_HOME="$CLI_XDG" "$BIN" plugin add "file://$TMP/fixture-src" >/dev/null
+XDG_CONFIG_HOME="$SRV_XDG" "$BIN" plugin add "file://$TMP/fixture-src" --quiet >/dev/null 2>"$TMP/quiet-add.err"
+[[ ! -s "$TMP/quiet-add.err" ]] || fail "--quiet emitted output: $(cat "$TMP/quiet-add.err")"
+XDG_CONFIG_HOME="$CLI_XDG" "$BIN" plugin add "file://$TMP/fixture-src" >/dev/null 2>/dev/null
 PORT="$(python3 - <<'PYPORT'
 import socket
 s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()
@@ -330,7 +332,10 @@ grep -q "x.org.example.fixture.data" "$TMP/serve.log" || fail "server advertised
 pass "built-in server sync with core + plugin category"
 
 # --- Git sync plugin (if sibling repo exists) ---
-GITPLUGIN="${TARPI_GIT_SYNC_REPO:-$ROOT/../tarpi-git-sync}"
+GITPLUGIN="${TARPI_GIT_SYNC_REPO:-$ROOT/../tarpi-plugins/tarpi-git-sync}"
+if [[ ! -f "$GITPLUGIN/Cargo.toml" && -f "$ROOT/../tarpi-git-sync/Cargo.toml" ]]; then
+  GITPLUGIN="$ROOT/../tarpi-git-sync"
+fi
 if [[ -d "$GITPLUGIN" && -f "$GITPLUGIN/Cargo.toml" ]]; then
   cp -r "$GITPLUGIN" "$TMP/gitsync-src"
   rm -rf "$TMP/gitsync-src/target" "$TMP/gitsync-src/.git"

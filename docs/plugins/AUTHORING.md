@@ -112,8 +112,11 @@ tarpi plugin add owner/repo
 
 `add` clones/copies the repo, pins the commit, builds release, captures the cdylib and
 declared assets, checks ABI and manifest, and atomically updates the registry. Failed
-builds leave the registry unchanged. Use `--disabled` to install without enabling,
-`--rev <rev>` to pin a revision, and `--replace` to replace a plugin from another source.
+builds leave the registry unchanged. Cargo build output is streamed to stderr by
+default; pass `--quiet` to suppress progress and build logs. Use `--disabled` to
+install without enabling, `--rev <rev>` to pin a revision, `--all` to install every
+member of a grouped repository without prompting, and `--replace` to replace a plugin
+from another source.
 
 ## Rules
 

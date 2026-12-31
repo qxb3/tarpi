@@ -841,14 +841,14 @@ tarpi supports native in-process Rust plugins (trusted `cdylib` code, no sandbox
 ### Plugin management
 
 ```
-tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]
+tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
 tarpi plugin remove <repo> [--purge]
 tarpi plugin list [--json]          # alias: ls
 tarpi plugin enable <repo>          # or --all
 tarpi plugin disable <repo>         # or --all
 ```
 
-Plugins are identified by repository: full URL, GitHub `owner/repo`, or local path/`file://` URL. A grouped repository declares `[group]` with `paths = [...]` in its `tarpi-plugin.toml`; `add` shows a CLI checklist (Space toggle, Enter install, Esc cancel), or pass `--all`. Select individual group members with `<repo>#<member>` or `owner/repo/<member>`.
+Plugins are identified by repository: full URL, GitHub `owner/repo`, or local path/`file://` URL. A grouped repository declares `[group]` with `paths = [...]` in its `tarpi-plugin.toml`; `add` shows a CLI checklist (Space toggle, Enter install, Esc cancel), or pass `--all`. Select individual group members with `<repo>#<member>` or `owner/repo/<member>`. `add` streams progress and cargo build logs to stderr by default; `--quiet` suppresses them while still printing the installed summary.
 
 Inside a chat, `/plugins` opens the host-only manager (list, details, toggle, add form with background build, filter, remove/purge confirmation, settings forms, keybinding capture, logs). `/plugins`, the management CLI, the loader, and safety gates cannot be hooked or drawn over by plugins.
 

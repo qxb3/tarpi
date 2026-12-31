@@ -251,7 +251,8 @@ tarpi supports native in-process Rust plugins: trusted code that can add UI laye
 
 ```sh
 tarpi plugin add qxb3/tarpi-plugins        # checklist: tool-call, git-sync, tract/onnx/m2v embed
-tarpi plugin add qxb3/tarpi-plugins --all  # install every official plugin
+tarpi plugin add qxb3/tarpi-plugins --all  # install every official plugin (streams cargo build logs)
+tarpi plugin add qxb3/tarpi-plugins --all --quiet  # same, but silent build
 tarpi plugin list
 tarpi plugin disable qxb3/tarpi-plugins/tarpi-tool-call
 tarpi plugin disable --all

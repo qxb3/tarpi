@@ -11,7 +11,8 @@ Plugins are identified by their repository: a full URL or GitHub shorthand
 (`owner/repo`).
 
 ```sh
-tarpi plugin add qxb3/tarpi-plugins             # checklist of official plugins
+tarpi plugin add qxb3/tarpi-plugins             # checklist of official plugins; streams build logs
+tarpi plugin add qxb3/tarpi-plugins --all --quiet   # silent install of all official plugins
 tarpi plugin list
 tarpi plugin disable qxb3/tarpi-plugins/tarpi-tool-call
 tarpi plugin enable qxb3/tarpi-plugins/tarpi-tool-call

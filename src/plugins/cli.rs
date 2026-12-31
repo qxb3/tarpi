@@ -8,7 +8,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use tarpi_plugin_host::{
     clone_plugin_repo, display_source, install_cloned_plugin, load_registry, normalize_source,
     remove_plugin, resolve_repo_spec, set_master_enabled, set_plugin_enabled, GroupMember,
-    InstallOptions, InstallOutcome, RepoManifestInfo,
+    InstallEvent, InstallOptions, InstallOutcome, RepoManifestInfo,
 };
 use tarpi_plugin_protocol::{InstalledPlugin, PluginError};
 
@@ -18,7 +18,7 @@ Manage native tarpi plugins (stored under the local config directory).
 Plugins are identified by their repository: a full URL or GitHub `owner/repo`.
 
 USAGE:
-    tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]
+    tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]
     tarpi plugin remove <repo> [--purge]
     tarpi plugin list [--json]
     tarpi plugin ls [--json]
@@ -37,6 +37,11 @@ GROUPED REPOSITORIES:
     using `[group]` and `paths = [...]`. `plugin add` fetches it, shows a CLI
     checklist (Space toggle, Enter install, Esc cancel), and installs the
     selected plugins. `--all` installs every member without prompting.
+
+ADD OPTIONS:
+    `add` streams progress and cargo build logs to stderr by default.
+    --quiet suppresses progress and build logs; the installed summary is
+    still printed to stdout.
 
 PLUGINS ARE NATIVE TRUSTED CODE:
     Installing a plugin runs `cargo build` (including its build scripts) and
@@ -151,13 +156,14 @@ fn cmd_add<W: Write, E: Write>(
     let mut disabled = false;
     let mut replace = false;
     let mut all = false;
+    let mut quiet = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
                 let _ = write!(
                     out,
-                    "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]\n"
+                    "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]\n"
                 );
                 return Ok(0);
             }
@@ -171,6 +177,7 @@ fn cmd_add<W: Write, E: Write>(
             "--disabled" => disabled = true,
             "--replace" => replace = true,
             "--all" => all = true,
+            "--quiet" => quiet = true,
             s if s.starts_with('-') => {
                 return Err(invalid(format!("unknown option `{s}` for `plugin add`")))
             }
@@ -185,7 +192,7 @@ fn cmd_add<W: Write, E: Write>(
     }
     let repo = repo.ok_or_else(|| {
         invalid(
-            "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all]"
+            "USAGE: tarpi plugin add <repo> [--rev <rev>] [--disabled] [--replace] [--all] [--quiet]"
                 .into(),
         )
     })?;
@@ -195,14 +202,24 @@ fn cmd_add<W: Write, E: Write>(
         disabled,
         replace,
     };
-    let mut progress = |line: &str| {
-        let _ = writeln!(err, "tarpi plugin add: {line}");
+    let mut events = |event: InstallEvent| {
+        if quiet {
+            return;
+        }
+        match event {
+            InstallEvent::Progress(line) => {
+                let _ = writeln!(err, "tarpi plugin add: {line}");
+            }
+            InstallEvent::Build(line) => {
+                let _ = writeln!(err, "{line}");
+            }
+        }
     };
-    let cloned = clone_plugin_repo(plugins_dir, &opts, &mut progress)?;
+    let cloned = clone_plugin_repo(plugins_dir, &opts, &mut events)?;
     match cloned.manifest().clone() {
         RepoManifestInfo::Plugin(manifest) => {
             let outcome =
-                install_cloned_plugin(&cloned, None, &manifest, &opts, &mut progress)?;
+                install_cloned_plugin(&cloned, None, &manifest, &opts, &mut events)?;
             write_outcome(out, &outcome);
             Ok(0)
         }
@@ -234,7 +251,7 @@ fn cmd_add<W: Write, E: Write>(
                     Some(&member.path),
                     &member.manifest,
                     &opts,
-                    &mut progress,
+                    &mut events,
                 )?;
                 write_outcome(out, &outcome);
             }
@@ -714,6 +731,7 @@ mod tests {
         assert_eq!(code, 0);
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("plugin add"));
+        assert!(text.contains("--quiet"));
         assert!(text.contains("plugin disable --all"));
         assert!(text.contains("TRUSTED"));
     }
