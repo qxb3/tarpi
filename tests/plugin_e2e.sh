@@ -38,6 +38,120 @@ set -e
 [[ $code -eq 3 ]] || fail "CLI exit code $code"
 grep -q "fixture cli failure" "$TMP/err" || fail "CLI stderr"
 pass "plugin CLI help/args/passthrough/exit"
+# Interactive plugin CLI: launches the plugin screen in a host terminal session,
+# routes Esc through the plugin surface, and restores the terminal. Also sends
+# rapid key input and resize signals to exercise the plugin TUI loop.
+python3 - "$BIN" "$XDG_CONFIG_HOME" "$TMP" <<'PYCT'
+import fcntl, os, pty, select, struct, sys, termios, time
+binp, xdg, tmp = sys.argv[1], sys.argv[2], sys.argv[3]
+log = os.path.join(tmp, "surface.log")
+env = {**os.environ, "XDG_CONFIG_HOME": xdg, "TERM": "xterm-256color", "FIXTURE_SURFACE_LOG": log}
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(binp, [binp, "fixture-tui"], env)
+out = b""
+deadline = time.time() + 2.0
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.1)
+    if r:
+        try: out += os.read(fd, 65536)
+        except OSError: break
+if not os.path.exists(log):
+    os.kill(pid, 9); raise SystemExit("interactive plugin screen did not render")
+# Rapid input + resize stress before closing.
+for i in range(30):
+    os.write(fd, b"x")
+    winsz = struct.pack("HHHH", 12 + (i % 10), 40 + (i % 20), 0, 0)
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, winsz)
+        os.kill(pid, 28)  # SIGWINCH
+    except OSError:
+        pass
+    time.sleep(0.005)
+os.write(fd, b"\x1b")
+status = None
+deadline = time.time() + 3.0
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.1)
+    if r:
+        try: out += os.read(fd, 65536)
+        except OSError: pass
+    p, st = os.waitpid(pid, os.WNOHANG)
+    if p:
+        status = os.waitstatus_to_exitcode(st); break
+if status is None:
+    os.kill(pid, 9); raise SystemExit("interactive TUI did not exit on Esc")
+if status != 0: raise SystemExit(f"interactive TUI exit {status}")
+logtxt = open(log).read()
+if "render:fixture_screen" not in logtxt or "event:fixture_screen" not in logtxt:
+    raise SystemExit(f"plugin surface callbacks missing: {logtxt!r}")
+PYCT
+pass "interactive plugin CLI TUI launch/rapid input+resize/Esc/restore"
+
+# Fault injection: worker panic is contained by the ABI boundary and reported.
+set +e
+FIXTURE_CLI_PANIC=1 "$BIN" fixture-cli echo >"$TMP/panic.out" 2>"$TMP/panic.err"; pcode=$?
+set -e
+[[ $pcode -ne 0 ]] || fail "worker panic returned success"
+grep -qi "panic\|fault" "$TMP/panic.err" || fail "worker panic not reported: $(cat "$TMP/panic.err")"
+# Hook panic quarantines the plugin's callbacks; the CLI call fails visibly, process survives.
+set +e
+FIXTURE_PANIC_HOOK=cli.dispatch.before "$BIN" fixture-cli echo >"$TMP/hook.out" 2>"$TMP/hook.err"; hcode=$?
+set -e
+[[ $hcode -ne 0 ]] || fail "hook panic returned success"
+grep -qi "panic\|fault" "$TMP/hook.err" || fail "hook panic not reported: $(cat "$TMP/hook.err")"
+# A quarantine on one process does not persist to the next run.
+"$BIN" fixture-cli echo >/dev/null || fail "plugin did not recover on fresh process"
+pass "fault injection: hook/worker panic containment"
+
+# Worker deadline/timeout: a slow CLI worker times out without wedging the host.
+set +e
+TARPI_PLUGIN_CLI_TIMEOUT_MS=150 FIXTURE_CLI_SLEEP_MS=800 "$BIN" fixture-cli echo >"$TMP/timeout.out" 2>"$TMP/timeout.err"; tcode=$?
+set -e
+[[ $tcode -ne 0 ]] || fail "timeout returned success"
+grep -qi "timed out\|timeout\|deadline" "$TMP/timeout.err" || fail "timeout not reported: $(cat "$TMP/timeout.err")"
+"$BIN" fixture-cli echo >/dev/null || fail "plugin host wedged after timeout"
+pass "worker deadline/timeout and recovery"
+
+# Tampered artifact checksum is refused without crashing the host.
+so_real="$(find "$XDG_CONFIG_HOME/tarpi/plugins/store/org.example.fixture" -name plugin.so | head -1)"
+cp "$so_real" "$TMP/plugin.so.bak"
+printf 'corrupt' >> "$so_real"
+"$BIN" plugin list | grep -qi "checksum\|missing artifact\|bad" || fail "tampered artifact not reported"
+set +e
+"$BIN" fixture-cli echo >/dev/null 2>"$TMP/tamper.err"; tamcode=$?
+set -e
+[[ $tamcode -ne 0 ]] || fail "tampered artifact loaded"
+cp "$TMP/plugin.so.bak" "$so_real"
+pass "tampered artifact rejected and restored"
+
+
+# Corrupt registry fails closed (loads nothing) and management remains available.
+cp "$XDG_CONFIG_HOME/tarpi/plugins/registry.json" "$TMP/registry.bak"
+printf '{ broken\n' > "$XDG_CONFIG_HOME/tarpi/plugins/registry.json"
+set +e
+"$BIN" fixture-cli echo >"$TMP/corrupt.out" 2>"$TMP/corrupt.err"; ccode=$?
+set -e
+[[ $ccode -ne 0 ]] || fail "corrupt registry still loaded plugin"
+grep -qi "not loaded\|unknown\|character" "$TMP/corrupt.err" || fail "corrupt registry error unclear"
+set +e
+"$BIN" plugin list >"$TMP/list-corrupt.out" 2>"$TMP/list-corrupt.err"; lcode=$?
+set -e
+[[ $lcode -ne 0 ]] || fail "plugin list silently accepted corrupt registry"
+mv "$TMP/registry.bak" "$XDG_CONFIG_HOME/tarpi/plugins/registry.json"
+pass "corrupt registry fails closed and recovers"
+
+# Missing artifact: health reports it and the plugin is skipped without crashing tarpi.
+so="$(find "$XDG_CONFIG_HOME/tarpi/plugins/store/org.example.fixture" -name plugin.so | head -1)"
+mv "$so" "$so.bak"
+"$BIN" plugin list | grep -qi "missing artifact" || fail "missing artifact not reported"
+set +e
+"$BIN" fixture-cli echo >/dev/null 2>&1; mcode=$?
+set -e
+[[ $mcode -ne 0 ]] || fail "plugin with missing artifact ran"
+mv "$so.bak" "$so"
+pass "missing artifact handling"
+
 
 # Disable gate: command hidden and marker never written
 set +e
@@ -74,6 +188,49 @@ set +e
 set -e
 [[ $code -ne 0 ]] || fail "disabled provider should fail explicitly"
 pass "fixture sync provider/category/disable guidance"
+
+# --- server provider stays built-in and syncs core + plugin categories ---
+SRV_XDG="$TMP/server-xdg"
+CLI_XDG="$TMP/client-xdg"
+mkdir -p "$SRV_XDG/tarpi/characters" "$CLI_XDG/tarpi"
+XDG_CONFIG_HOME="$SRV_XDG" "$BIN" plugin add "file://$TMP/fixture-src" >/dev/null
+XDG_CONFIG_HOME="$CLI_XDG" "$BIN" plugin add "file://$TMP/fixture-src" >/dev/null
+PORT="$(python3 - <<'PYPORT'
+import socket
+s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()
+PYPORT
+)"
+cat > "$SRV_XDG/tarpi/config.yaml" <<YAML
+sync:
+  server:
+    serve_url: 127.0.0.1:$PORT
+    serve_trust_all: true
+    encrypted: false
+    items: [chat, x.org.example.fixture.data]
+YAML
+cat > "$CLI_XDG/tarpi/config.yaml" <<YAML
+sync:
+  use: server
+  server:
+    serve_url: 127.0.0.1:$PORT
+    serve_trust_all: true
+    encrypted: false
+YAML
+mkdir -p "$SRV_XDG/tarpi/plugins/data/org.example.fixture/sync/data"
+printf '{"name":"ServerAlice"}\n' > "$SRV_XDG/tarpi/characters/alice.json"
+printf 'hello SECRET server\n' > "$SRV_XDG/tarpi/plugins/data/org.example.fixture/sync/data/a.txt"
+XDG_CONFIG_HOME="$SRV_XDG" "$BIN" serve --local --port "$PORT" >"$TMP/serve.log" 2>&1 &
+SERVE_PID=$!
+sleep 1
+set +e
+XDG_CONFIG_HOME="$CLI_XDG" timeout 6 "$BIN" connect --use server </dev/null >"$TMP/connect.log" 2>&1
+set -e
+kill "$SERVE_PID" 2>/dev/null || true
+wait "$SERVE_PID" 2>/dev/null || true
+grep -q "hello REDACTED server" "$CLI_XDG/tarpi/plugins/data/org.example.fixture/sync/data/a.txt" || fail "server category sync"
+grep -q '"ServerAlice"' "$CLI_XDG/tarpi/remote/127.0.0.1-$PORT/characters/alice.json" || fail "server core sync"
+grep -q "x.org.example.fixture.data" "$TMP/serve.log" || fail "server advertised category"
+pass "built-in server sync with core + plugin category"
 
 # --- Git sync plugin (if sibling repo exists) ---
 GITPLUGIN="${TARPI_GIT_SYNC_REPO:-$ROOT/../tarpi-git-sync}"

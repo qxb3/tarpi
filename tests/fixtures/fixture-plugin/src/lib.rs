@@ -268,6 +268,17 @@ impl Plugin for Fixture {
             interactive: false,
             subcommands: vec!["echo".into(), "fail".into(), "sleep".into()],
         }));
+        api.register(Registration::CliCommand(CliCommandRegistration {
+            name: "fixture-tui".into(),
+            aliases: vec![],
+            summary: "Open the fixture plugin screen in a host terminal session".into(),
+            help: "fixture-tui: opens fixture_screen; Esc closes.".into(),
+            args: vec![],
+            globals: vec![],
+            passthrough: false,
+            interactive: true,
+            subcommands: vec![],
+        }));
         api.register(Registration::Service(ServiceRegistration {
             name: "echo".into(),
             methods: vec![
@@ -563,6 +574,12 @@ impl Plugin for Fixture {
     }
 
     fn surface(&mut self, _api: &mut Api, request: SurfaceRequest) -> PluginResult<SurfaceResponse> {
+        if let Some(path) = env_str("FIXTURE_SURFACE_LOG") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{}:{}", request.action, request.surface);
+            }
+        }
         let mut resp = SurfaceResponse::default();
         match request.action.as_str() {
             "render" => {
@@ -839,7 +856,28 @@ impl Plugin for Fixture {
                 }
             }
             "cli.invoke" => {
+                if env_on("FIXTURE_CLI_PANIC") {
+                    panic!("fixture CLI panic requested");
+                }
                 let command = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                if command == "fixture-tui" {
+                    return Ok(json!({
+                        "exit_code": 0,
+                        "stdout": "fixture-tui: opening screen\n",
+                        "stderr": "",
+                        "launch_tui": true,
+                        "tui_surface": "fixture_screen"
+                    }));
+                }
+                if let Some(ms) = env_str("FIXTURE_CLI_SLEEP_MS").and_then(|v| v.parse::<u64>().ok()) {
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_millis(ms) {
+                        if api.cancelled() {
+                            return Ok(json!({"exit_code": 1, "stdout": "", "stderr": "cancelled\n"}));
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
                 let sub = input.get("subcommand").and_then(|v| v.as_str()).unwrap_or("");
                 let fail = input
                     .pointer("/flags/fail")

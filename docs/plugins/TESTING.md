@@ -36,6 +36,31 @@ cargo run --example gen_docs -p tarpi-plugin-protocol
 scripts/plugin_bench.sh             # repeatable baseline benchmark
 ```
 
+## Automated E2E matrix (`tests/plugin_e2e.sh`)
+
+The isolated script covers: fixture install/list; plugin CLI help/args/passthrough/exit;
+interactive CLI TUI launch with render/event callback evidence, rapid key input +
+resize/SIGWINCH stress, Esc close and terminal restore; hook panic quarantine and worker
+panic containment; worker deadline timeout + post-timeout recovery; tampered artifact
+checksum rejection; corrupt registry fail-closed + recovery; missing artifact health;
+`--disable-plugins` / env / master / per-plugin gates and management under gates;
+fixture sync provider/category/status; built-in `serve` + `connect --use server` syncing
+core files and a plugin sync category with cleaning; Git plugin push/pull/status/
+compat alias and missing-provider guidance.
+
+## Migration plugin test suites
+
+- `tarpi-tool-call`: tool execution for all eight tools, legacy result shape/error paths,
+  interactive ask pause/resume/cancel/custom answer, validation and large-result cap.
+- `tarpi-tract-embed` / `tarpi-onnx-embed`: deterministic tiny-ONNX embed parity shape,
+  normalization/finite checks, CPU/GPU metadata validation, concurrent calls, missing/
+  corrupt model errors, changed-model cache invalidation.
+- `tarpi-m2v-embed`: generated valid `.m2v` model validation/embedding determinism,
+  concurrent calls, missing/corrupt model errors, replaced-file version invalidation.
+- `tarpi-git-sync`: config/auth/remote validation, workspace key/cache adoption,
+  provider round-trip with branch/path prefix, `.item-settings`, fetch, conflict on stale
+  expected revision, status and close.
+
 ## Performance budget and benchmarks (Phase 10)
 
 `scripts/plugin_bench.sh` measures a set of repeatable operations in each mode:
@@ -53,6 +78,12 @@ beyond noise; active plugin hot paths precompute chains and avoid per-frame sche
 - `cargo test --workspace`: pass (host 1174, live-harness 21, protocol 7, SDK 3, host crate 1, sync-core 3).
 - `tests/plugin_e2e.sh`: pass (install/list, CLI, disable gates, fixture sync provider/category, Git sync/compat/guidance).
 - `cargo test --manifest-path examples/plugins/Cargo.toml`: pass (9 example plugins + starter template).
-- Manual server category E2E: pass (`connect --use server` synced fixture category file with clean op).
+- Built-in server + plugin category E2E: pass (now automated in `tests/plugin_e2e.sh`).
 - Plugin repos `cargo test`: all five pass; install from GitHub URLs verified for git-sync and tool-call.
 - Performance baseline: `docs/plugins/BENCHMARKS.md`; release binary 21,607,232 bytes.
+
+## Interactive CLI verification
+
+`tests/plugin_e2e.sh` launches `tarpi fixture-tui` under a PTY, verifies the fixture
+screen received `render:fixture_screen`, sends rapid key/resize stress, verifies an Esc
+event reached the plugin surface, and confirms exit code 0 with terminal restoration.

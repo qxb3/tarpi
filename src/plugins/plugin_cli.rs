@@ -33,10 +33,22 @@ pub fn candidate_command(args: &[String]) -> Option<(String, Vec<String>)> {
     None
 }
 
+pub enum CliOutcome {
+    Exit(i32),
+    Interactive {
+        plugin_id: String,
+        command: String,
+        response: CliInvokeResponse,
+        surface_id: String,
+        title: String,
+        key_hints: Vec<String>,
+    },
+}
+
 pub fn try_dispatch(
     services: &std::sync::Arc<Services>,
     raw_args: &[String],
-) -> Option<Result<i32, String>> {
+) -> Option<Result<CliOutcome, String>> {
     let (candidate, rest) = candidate_command(raw_args)?;
     // Built-in top-level commands never resolve to plugin providers.
     if matches!(
@@ -96,14 +108,14 @@ fn run_plugin_cli(
     command: &str,
     reg: &CliCommandRegistration,
     rest: &[String],
-) -> Result<i32, String> {
+) -> Result<CliOutcome, String> {
     // `--help` prints generated help (or provider help text).
     if rest.iter().any(|a| a == "--help" || a == "-h") {
         print!("{}", usage(reg, command));
         if !reg.subcommands.is_empty() {
             println!("\nSUBCOMMANDS:\n    {}", reg.subcommands.join(", "));
         }
-        return Ok(0);
+        return Ok(CliOutcome::Exit(0));
     }
     let mut args_map = BTreeMap::new();
     let mut flags_map = BTreeMap::new();
@@ -255,15 +267,42 @@ fn run_plugin_cli(
     };
     let rt = services.plugin_runtime().ok_or_else(|| "plugin runtime unavailable".to_string())?;
     let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
+    let before_ctx = g.runtime.context();
+    let before = g.runtime.run_hook(
+        "cli.dispatch.before",
+        json!({"command": command, "plugin_id": plugin_id, "subcommand": req.subcommand, "args": req.args, "flags": req.flags}),
+        &before_ctx,
+    );
+    if let tarpi_plugin_protocol::HookOutcome::Cancel { reason } = before.outcome {
+        let _ = g.runtime.run_hook(
+            "cli.dispatch.after",
+            json!({"command": command, "plugin_id": plugin_id, "ok": false, "cancelled": reason}),
+            &before_ctx,
+        );
+        return Err(format!("{command}: {reason}"));
+    }
+    // Diagnostic/test hook for bounded worker deadlines; normal CLI commands
+    // use 60 seconds.
+    let deadline_ms = std::env::var("TARPI_PLUGIN_CLI_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(60_000);
     let val = g
         .runtime
         .worker_call(
             plugin_id,
             "cli.invoke",
             serde_json::to_value(&req).map_err(|e| e.to_string())?,
-            Some(60_000),
+            Some(deadline_ms),
         )
         .map_err(|e| format!("{command}: {}", e.message))?;
+    let after_ctx = g.runtime.context();
+    let _ = g.runtime.run_hook(
+        "cli.dispatch.after",
+        json!({"command": command, "plugin_id": plugin_id, "ok": true}),
+        &after_ctx,
+    );
     let resp: CliInvokeResponse =
         serde_json::from_value(val).map_err(|e| format!("{command}: malformed CLI response: {e}"))?;
     if !resp.stdout.is_empty() {
@@ -273,10 +312,45 @@ fn run_plugin_cli(
         eprint!("{}", resp.stderr);
     }
     if resp.launch_tui || reg.interactive {
-        // Interactive plugin commands run through the normal chat/TUI host;
-        // the headless result is still printed above.
+        // Resolve the plugin screen for the host terminal session. An explicit
+        // `tui_surface` wins; otherwise prefer a screen named after the
+        // command, then the plugin's first registered screen.
+        let (surface_id, title, key_hints) = {
+            let mut screens: Vec<(String, String, Vec<String>)> = Vec::new();
+            if let Some(slot) = g.runtime.slot(plugin_id) {
+                for reg in &slot.registrations.entries {
+                    if let tarpi_plugin_protocol::Registration::Screen(scr) = reg {
+                        if slot.active && !slot.faulted && !slot.removed {
+                            screens.push((scr.id.clone(), scr.title.clone(), scr.key_hints.clone()));
+                        }
+                    }
+                }
+            }
+            let chosen = resp
+                .tui_surface
+                .clone()
+                .and_then(|want| screens.iter().find(|(id, _, _)| id == &want).cloned())
+                .or_else(|| screens.iter().find(|(id, _, _)| id == command).cloned())
+                .or_else(|| screens.first().cloned());
+            match chosen {
+                Some((id, title, hints)) => (id, title, hints),
+                None => {
+                    return Err(format!(
+                        "{command}: interactive CLI requested launch_tui but the plugin registered no screen"
+                    ))
+                }
+            }
+        };
+        return Ok(CliOutcome::Interactive {
+            plugin_id: plugin_id.to_string(),
+            command: command.to_string(),
+            response: resp,
+            surface_id,
+            title,
+            key_hints,
+        });
     }
-    Ok(resp.exit_code)
+    Ok(CliOutcome::Exit(resp.exit_code))
 }
 
 #[allow(dead_code)]

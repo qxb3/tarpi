@@ -1282,14 +1282,14 @@ Check these off in order. Each phase ends with its tests, docs, and acceptance c
 ## Final sign-off evidence (implemented and verified)
 
 - **Host/workspace tests:** `cargo test --workspace` — 1174 host tests + 21 live-harness tests + plugin crates (protocol 7, SDK 3, host 1, sync-core 3) all pass.
-- **Plugin E2E:** `tests/plugin_e2e.sh` — isolated XDG config + local `file://` fixture and git-sync repos: install/list, CLI help/args/passthrough/exit, disable gates (flag/env/master/per-plugin, marker init never runs), fixture sync provider/category status, Git pull/push/status/compat, missing-provider guidance.
-- **Server/category check:** `tarpi serve` with `serve_trust_all`/`encrypted:false` and `sync.server.items` including `x.org.example.fixture.data`; `tarpi connect --use server` synced category file through additive `extra_items` (verified `plugins/.../sync/data/a.txt` content and clean transform).
-- **Migration repos (pushed, SDK tag `plugin-sdk-v1.0.0`, release tag `v0.1.0`):**
-  - https://github.com/qxb3/tarpi-tool-call (`~/Dev/projects/tarpi-tool-call`, commit `378bc256c86db8a701a22d93314dbf9e86347b57`)
-  - https://github.com/qxb3/tarpi-tract-embed (`~/Dev/projects/tarpi-tract-embed`, commit `d86d5a8e55f03db221731fbfd5b7a9952cf4b7e5`)
-  - https://github.com/qxb3/tarpi-onnx-embed (`~/Dev/projects/tarpi-onnx-embed`, commit `cc5d01ad11654f4cd80447a5b8d7f50194431595`)
-  - https://github.com/qxb3/tarpi-m2v-embed (`~/Dev/projects/tarpi-m2v-embed`, commit `2f255166e5fe29ed68ba7cf5ae8018e625741d1a`)
-  - https://github.com/qxb3/tarpi-git-sync (`~/Dev/projects/tarpi-git-sync`, commit `4e851f30555e9327a6228cfd8ba5fbd210357e90`)
+- **Plugin E2E:** `tests/plugin_e2e.sh` — isolated XDG config + local `file://` fixture and git-sync repos: install/list, CLI help/args/passthrough/exit, interactive plugin CLI TUI launch (PTY render/event callbacks, rapid input+resize stress, Esc close, terminal restore), disable gates (flag/env/master/per-plugin, marker init never runs), hook/worker panic containment, worker deadline timeout + recovery, tampered artifact/checksum rejection, corrupt registry fail-closed/recovery, missing artifact, fixture sync provider/category status, built-in `serve` + `connect --use server` core + plugin category sync/clean, Git pull/push/status/compat, missing-provider guidance.
+- **Fault/stress matrix:** hook panic quarantine, worker panic containment, worker deadline timeout/abandonment recovery, corrupt registry, missing/tampered artifact, rapid PTY input+resize for interactive TUI, long-session unit/headless UI suite, and all disable gates covered automatically above; migration parity/concurrency/cache tests live in plugin repos (`tarpi-tool-call` 3 tests, tract 2, onnx 2, m2v 2, git-sync 3, including tiny ONNX/m2v models, missing/corrupt/libraries, concurrent embeds, cache invalidation, provider round-trip/conflict/auth/cache adoption).
+- **Migration repos (pushed, SDK tag `plugin-sdk-v1.0.0`, runtime tag `v0.1.0`):**
+  - https://github.com/qxb3/tarpi-tool-call (`~/Dev/projects/tarpi-tool-call`, main `835a3b3`)
+  - https://github.com/qxb3/tarpi-tract-embed (`~/Dev/projects/tarpi-tract-embed`, main `20f080b`)
+  - https://github.com/qxb3/tarpi-onnx-embed (`~/Dev/projects/tarpi-onnx-embed`, main `f6b4617`)
+  - https://github.com/qxb3/tarpi-m2v-embed (`~/Dev/projects/tarpi-m2v-embed`, main `0dcb32d`)
+  - https://github.com/qxb3/tarpi-git-sync (`~/Dev/projects/tarpi-git-sync`, main `355b1de`)
   Each repo's `cargo test` passed; `tarpi plugin add https://github.com/qxb3/tarpi-git-sync` and `.../tarpi-tool-call` installed successfully from GitHub into fresh XDG roots.
 - **Generated references/examples:** `cargo run -p tarpi-plugin-protocol --example gen_docs`; drift test passes; all 9 example plugins pass tests via `cargo test --manifest-path examples/plugins/Cargo.toml`.
 - **Performance:** release build and `scripts/plugin_bench.sh` recorded in `docs/plugins/BENCHMARKS.md` (no-plugin/disabled noise-level ~1.8 ms; fixture active ~7.4 ms including cdylib load/init; release binary 21.6 MB).

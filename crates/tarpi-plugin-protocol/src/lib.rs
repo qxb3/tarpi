@@ -1569,6 +1569,11 @@ pub struct CliInvokeResponse {
     pub stderr: String,
     #[serde(default)]
     pub launch_tui: bool,
+    /// Optional plugin-registered screen id to open in the host terminal
+    /// session when `launch_tui` is true. When absent the host uses a screen
+    /// matching the command name, then the plugin's first registered screen.
+    #[serde(default)]
+    pub tui_surface: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

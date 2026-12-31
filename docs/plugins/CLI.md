@@ -18,8 +18,14 @@ rejected at init with a clear error. `--disable-plugins` / env/master/per-plugin
 hides plugin commands (they become unknown). Arguments parse into `CliInvokeRequest`;
 the plugin returns `CliInvokeResponse { exit_code, stdout, stderr, launch_tui? }`.
 Headless sessions provide read/operation access and serialize host access on the UI
-safe point; interactive commands can request a TUI launch. Deadlines/cancellation apply
-to CLI worker invocations.
+safe point. Interactive commands (`interactive: true` or returning `launch_tui: true`)
+open a real host terminal session (raw mode, alternate screen, input/tick loop, modal
+stack, terminal restore) and render the plugin's registered screen; `CliInvokeResponse.
+tui_surface` selects a specific screen (fallback: screen named after the command, then
+the plugin's first screen). Esc is always a host recovery escape after the plugin sees
+the event. `--disable-plugins` hides interactive plugin commands like all other plugin
+CLI commands. Deadlines/cancellation apply to CLI worker invocations; `cli.dispatch.before`
+and `cli.dispatch.after` hooks wrap both headless and interactive dispatch.
 
 ## Named services
 

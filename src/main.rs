@@ -1999,11 +1999,17 @@ async fn run() -> Result<()> {
             ));
             services.set_plugin_runtime(session.clone());
             if let Some(res) = crate::plugins::plugin_cli::try_dispatch(&services, &raw_args) {
+                let code = match res {
+                    Ok(outcome) => {
+                        crate::plugins::plugin_cli_tui::finish(outcome, services.clone()).await
+                    }
+                    Err(msg) => Err(msg),
+                };
                 if let Some(rt) = services.plugin_runtime() {
                     rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
                 }
                 services.shutdown_workers();
-                return match res {
+                return match code {
                     Ok(0) => Ok(()),
                     Ok(code) => std::process::exit(code),
                     Err(msg) => Err(anyhow::anyhow!(msg)),
@@ -2032,15 +2038,19 @@ async fn run() -> Result<()> {
                     ));
                     services.set_plugin_runtime(session.clone());
                     if let Some(res) = crate::plugins::plugin_cli::try_dispatch(&services, &raw_args) {
+                        let code = match res {
+                            Ok(outcome) => {
+                                crate::plugins::plugin_cli_tui::finish(outcome, services.clone()).await
+                            }
+                            Err(msg) => Err(msg),
+                        };
                         if let Some(rt) = services.plugin_runtime() {
                             rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
                         }
                         services.shutdown_workers();
-                        return match res {
+                        return match code {
                             Ok(0) => Ok(()),
-                            Ok(code) => {
-                                std::process::exit(code);
-                            }
+                            Ok(code) => std::process::exit(code),
                             Err(msg) => Err(anyhow::anyhow!(msg)),
                         };
                     }
@@ -2139,11 +2149,17 @@ async fn run() -> Result<()> {
     // character name; give registered plugin CLI commands precedence.
     if cli.command.is_none() {
         if let Some(res) = crate::plugins::plugin_cli::try_dispatch(&services, &raw_args) {
+            let code = match res {
+                Ok(outcome) => {
+                    crate::plugins::plugin_cli_tui::finish(outcome, services.clone()).await
+                }
+                Err(msg) => Err(msg),
+            };
             if let Some(rt) = services.plugin_runtime() {
                 rt.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
             }
             services.shutdown_workers();
-            return match res {
+            return match code {
                 Ok(0) => Ok(()),
                 Ok(code) => std::process::exit(code),
                 Err(msg) => Err(anyhow::anyhow!(msg)),

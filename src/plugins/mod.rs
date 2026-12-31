@@ -15,6 +15,7 @@ pub mod operations;
 pub mod screen;
 pub mod session;
 pub mod plugin_cli;
+pub mod plugin_cli_tui;
 pub mod services;
 pub mod settings;
 pub mod sync;
